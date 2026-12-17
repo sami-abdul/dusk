@@ -424,6 +424,158 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(revBad.statusCode).toBe(400);
     expect(store.getCommsById('comm_test_1')!.state).toBe('pending_review');
 
+    // 8. Percent-encoded /%61pi/snapshot cannot bypass cross-site / origin guards
+    const encodedBypass = await app.inject({
+      method: 'GET',
+      url: '/%61pi/snapshot',
+      headers: { 'sec-fetch-site': 'cross-site' },
+    });
+    expect(encodedBypass.statusCode).toBe(403);
+
+    // 9. Archived vault comms reopens when a newer inbound message arrives in the same file
+    store.upsertCommsItem({
+      id: 'comm_vault_1',
+      workspace: 'workspace-b',
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Alex Morgan',
+      subject: 'Alex · 2026-12-17',
+      preview: 'Alex: Morning update',
+      fullText: 'Alex: Morning update',
+      sourceFile: '2026-12-17-alex-whatsapp.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    store.updateCommsState('comm_vault_1', 'archived');
+    store.upsertCommsItem({
+      id: 'comm_vault_1',
+      workspace: 'workspace-b',
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Alex Morgan',
+      subject: 'Alex · 2026-12-17',
+      preview: 'Alex: Follow-up question at 14:00',
+      fullText: 'Alex: Follow-up question at 14:00',
+      sourceFile: '2026-12-17-alex-whatsapp.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T14:00:00Z',
+    });
+    expect(store.getCommsById('comm_vault_1')!.state).toBe('needs_reply');
+
+    // 10. Manually dismissed connector alert recovers cleanly and reopens on next outage
+    const manualAlert = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_conn_manual',
+      kind: 'connector_alert',
+      priority: 'urgent',
+      basePriority: 'urgent',
+      threadId: null,
+      threadTitle: null,
+      threadLink: null,
+    }).card;
+    store.updateCardStatus(manualAlert.id, 'done', { resolutionNote: 'marked_done_in_inbox' });
+    // Connector recovers
+    store.resolveStaleConnectorAlerts(new Set());
+    // Connector breaks again next week -> must reopen
+    const nextOutage = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_conn_manual',
+      kind: 'connector_alert',
+      priority: 'urgent',
+      basePriority: 'urgent',
+      threadId: null,
+      threadTitle: null,
+      threadLink: null,
+    });
+    expect(nextOutage.isNew).toBe(true);
+    expect(nextOutage.card.status).toBe('open');
+
+    // 11. One-off manual priority override survives reapplyRules
+    const prioRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/priority`,
+      payload: { priority: 'urgent', remember: false },
+    });
+    expect(prioRes.statusCode).toBe(200);
+    expect(prioRes.json().snapshot.cards.find((c: InboxCard) => c.id === card.id).priority).toBe(
+      'urgent'
+    );
+    const afterReapply = await app.inject({ method: 'GET', url: '/api/snapshot' });
+    expect(afterReapply.json().cards.find((c: InboxCard) => c.id === card.id).priority).toBe(
+      'urgent'
+    );
+
+    // 12. Duplicate health check IDs do not crash replaceHealthChecks
+    expect(() =>
+      store.replaceHealthChecks([
+        {
+          id: 'dup:check',
+          category: 'connector',
+          name: 'Check A',
+          state: 'ok',
+          summary: 'ok',
+          detail: null,
+          repairHint: null,
+          lastCheckedAt: '2026-12-17T10:00:00Z',
+          lastSuccessAt: '2026-12-17T10:00:00Z',
+        },
+        {
+          id: 'dup:check',
+          category: 'connector',
+          name: 'Check A',
+          state: 'broken',
+          summary: 'broken',
+          detail: null,
+          repairHint: null,
+          lastCheckedAt: '2026-12-17T10:01:00Z',
+          lastSuccessAt: null,
+        },
+      ])
+    ).not.toThrow();
+
     await app.close();
+  });
+
+  it('enforces apiToken via Bearer header or HttpOnly session cookie (including percent-encoded URLs)', async () => {
+    const prev = process.env.COMMAND_INBOX_API_TOKEN;
+    process.env.COMMAND_INBOX_API_TOKEN = 'test-secret-token-123';
+    try {
+      const { app } = await createApp({ dbPath: ':memory:', disableTimer: true });
+
+      const unauth = await app.inject({ method: 'GET', url: '/api/snapshot' });
+      expect(unauth.statusCode).toBe(401);
+
+      const encodedUnauth = await app.inject({ method: 'GET', url: '/%61pi/snapshot' });
+      expect(encodedUnauth.statusCode).toBe(401);
+
+      const login = await app.inject({
+        method: 'POST',
+        url: '/api/auth/session',
+        payload: { token: 'test-secret-token-123' },
+      });
+      expect(login.statusCode).toBe(200);
+      const setCookie = String(login.headers['set-cookie'] ?? '');
+      expect(setCookie).toContain('command_inbox_session=');
+      expect(setCookie).toContain('HttpOnly');
+
+      const cookiePair = setCookie.split(';')[0];
+      const authed = await app.inject({
+        method: 'GET',
+        url: '/api/snapshot',
+        headers: { cookie: cookiePair },
+      });
+      expect(authed.statusCode).toBe(200);
+
+      await app.close();
+    } finally {
+      if (prev === undefined) delete process.env.COMMAND_INBOX_API_TOKEN;
+      else process.env.COMMAND_INBOX_API_TOKEN = prev;
+    }
   });
 });

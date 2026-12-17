@@ -27,6 +27,29 @@ const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
   antigravity: 'gemini-4-neon',
 };
 
+function inferProviderFamily(providerId: string): string {
+  const low = providerId.toLowerCase();
+  if (low.startsWith('claude')) return 'claude';
+  if (low.startsWith('codex')) return 'codex';
+  if (low.startsWith('antigravity')) return 'antigravity';
+  return 'other';
+}
+
+function chooseTargetModel(
+  ws: Workstream,
+  targetProvider: string | undefined
+): string {
+  const currentFamily = inferProviderFamily(ws.activeProvider);
+  if (
+    ws.activeModel &&
+    ws.activeModel !== 'unknown' &&
+    (!targetProvider || targetProvider === currentFamily || targetProvider === 'other')
+  ) {
+    return ws.activeModel;
+  }
+  return (targetProvider && DEFAULT_MODEL_BY_PROVIDER[targetProvider]) || ws.activeModel || 'claude-opus-5-5';
+}
+
 export function WorkstreamsView({
   snapshot,
   workspaceFilter,
@@ -35,6 +58,7 @@ export function WorkstreamsView({
 }: WorkstreamsViewProps) {
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedSub, setSelectedSub] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>('');
 
   const wsLabelMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -174,8 +198,15 @@ export function WorkstreamsView({
                       <button
                         type="button"
                         onClick={() => {
-                          setConfiguringId(isConfigOpen ? null : ws.id);
-                          setSelectedSub(healthySubs[0]?.providerId ?? ws.activeProvider);
+                          if (isConfigOpen) {
+                            setConfiguringId(null);
+                            return;
+                          }
+                          const initialSub = healthySubs[0]?.providerId ?? ws.activeProvider;
+                          const subObj = snapshot.subscriptions.find((s) => s.providerId === initialSub);
+                          setConfiguringId(ws.id);
+                          setSelectedSub(initialSub);
+                          setSelectedModel(chooseTargetModel(ws, subObj?.provider));
                         }}
                         className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs text-[var(--ink)] hover:bg-[var(--bg-hover)]"
                       >
@@ -197,7 +228,12 @@ export function WorkstreamsView({
                       <select
                         aria-label="Select subscription account"
                         value={selectedSub}
-                        onChange={(e) => setSelectedSub(e.target.value)}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setSelectedSub(nextId);
+                          const nextSub = snapshot.subscriptions.find((s) => s.providerId === nextId);
+                          setSelectedModel(chooseTargetModel(ws, nextSub?.provider));
+                        }}
                         className="h-8 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 text-xs text-[var(--ink)]"
                       >
                         {snapshot.subscriptions.map((s) => (
@@ -206,17 +242,28 @@ export function WorkstreamsView({
                           </option>
                         ))}
                       </select>
+                      <input
+                        type="text"
+                        aria-label="Model identifier"
+                        value={selectedModel}
+                        onChange={(e) => setSelectedModel(e.target.value)}
+                        placeholder="Model id"
+                        className="h-8 w-44 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)]"
+                      />
                       <GlassActionButton
                         size="sm"
                         material="tinted"
                         className="bg-[var(--ink)] text-[var(--surface)]"
+                        disabled={!selectedModel.trim()}
                         pendingLabel="Switching"
                         successLabel="Switched"
                         onAction={async () => {
                           const sub = snapshot.subscriptions.find((s) => s.providerId === selectedSub);
-                          const model =
-                            DEFAULT_MODEL_BY_PROVIDER[sub?.provider ?? 'claude'] ?? 'claude-opus-5-5';
-                          const res = await api.configureThread(ws.threadId, selectedSub, model);
+                          const res = await api.configureThread(
+                            ws.threadId,
+                            selectedSub,
+                            selectedModel.trim()
+                          );
                           onSnapshot(res.snapshot);
                           setConfiguringId(null);
                           toast.success(`Moved ${ws.title} to ${sub?.name ?? selectedSub}`);

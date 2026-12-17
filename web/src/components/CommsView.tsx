@@ -102,11 +102,12 @@ export function CommsView({
 
   const items = useMemo(() => {
     return snapshot.comms.filter((c) => {
+      if (c.state === 'archived') return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
       if (tab === 'pending_drafts') return c.direction === 'outbound_draft' && c.state === 'pending_review';
       if (tab === 'inbound') return c.direction === 'inbound';
       if (tab === 'waiting') return c.direction === 'waiting_external';
-      return c.state !== 'archived';
+      return true;
     });
   }, [snapshot.comms, workspaceFilter, tab]);
 

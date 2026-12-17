@@ -46,27 +46,36 @@ export class SyncEngine {
     if (this.inFlight) {
       this.queuedResync = true;
       this.queuedNotifyPush = this.queuedNotifyPush || notifyPush;
-      await this.inFlight;
-      if (this.inFlight) return this.inFlight;
+      try {
+        await this.inFlight;
+      } catch {
+        // First pass failed; fall through to await the queued pass or return snapshot
+      }
+      if (this.inFlight) {
+        return this.inFlight;
+      }
       return this.buildSnapshot();
     }
 
-    const run = async (allowPush: boolean): Promise<DashboardSnapshot> => {
-      try {
-        return await this.runSyncPass(allowPush);
-      } finally {
-        this.inFlight = null;
+    const startPass = (allowPush: boolean): Promise<DashboardSnapshot> => {
+      const passPromise = this.runSyncPass(allowPush).finally(() => {
+        if (this.inFlight === passPromise) {
+          this.inFlight = null;
+        }
         if (this.queuedResync) {
           const nextPush = this.queuedNotifyPush;
           this.queuedResync = false;
           this.queuedNotifyPush = false;
-          this.inFlight = run(nextPush);
+          const next = startPass(nextPush);
+          // Attach error listener so a background queued pass can never crash Node via unhandledRejection
+          next.catch((err) => console.warn('[sync] queued sync failed:', err));
         }
-      }
+      });
+      this.inFlight = passPromise;
+      return passPromise;
     };
 
-    this.inFlight = run(notifyPush);
-    return this.inFlight;
+    return startPass(notifyPush);
   }
 
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
@@ -264,18 +273,20 @@ export class SyncEngine {
       }
     }
 
-    // Re-evaluate all existing open cards against rules
+    // Re-evaluate all existing open cards against rules (preserving explicit one-off manual priority overrides)
     for (const existing of this.store.listCards('open')) {
       const evaluated = evaluateCardWithRules({ ...existing, priority: existing.basePriority }, rules);
+      const nextPriority = existing.manualPriorityOverride ? existing.priority : evaluated.priority;
+      const nextScore = existing.manualPriorityOverride ? existing.score : evaluated.score;
       if (
-        evaluated.priority !== existing.priority ||
-        evaluated.score !== existing.score ||
+        nextPriority !== existing.priority ||
+        nextScore !== existing.score ||
         evaluated.status !== existing.status
       ) {
         this.store.updateCardPriorityAndScore(
           existing.id,
-          evaluated.priority,
-          evaluated.score,
+          nextPriority,
+          nextScore,
           evaluated.appliedRuleIds
         );
         if (evaluated.status === 'hidden') {
@@ -286,10 +297,17 @@ export class SyncEngine {
       }
     }
 
-    if (notifyPush) {
-      for (const card of newOpenCards) {
-        await this.push.notifyForCard(card);
-      }
+    if (notifyPush && newOpenCards.length > 0) {
+      // Bound push delivery so a slow external push gateway never stalls sync or mutations
+      const pushBatch = Promise.allSettled(
+        newOpenCards.map((card) =>
+          Promise.race([
+            this.push.notifyForCard(card),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
+          ])
+        )
+      );
+      pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
     }
 
     this.lastSyncedAt = nowIso;
@@ -311,12 +329,13 @@ export class SyncEngine {
         },
         rules
       );
+      const keepManual = Boolean(card.manualPriorityOverride) && evaluated.appliedRuleIds.length === 0;
       this.store.updateCardPriorityAndScore(
         card.id,
-        evaluated.priority,
-        evaluated.score,
+        keepManual ? card.priority : evaluated.priority,
+        keepManual ? card.score : evaluated.score,
         evaluated.appliedRuleIds,
-        false
+        keepManual
       );
       if (evaluated.status !== card.status) {
         this.store.updateCardStatus(card.id, evaluated.status, {

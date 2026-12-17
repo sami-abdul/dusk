@@ -159,16 +159,20 @@ export function fingerprintAsk(threadId: string, kind: string, keyText: string):
 function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: string): string {
   const clauses: string[] = [];
   for (const rawPat of config.excludeThreadTitlePatterns) {
-    // Convert plain or simple \bword\b exclusion patterns into safe SQL LIKE clauses
-    const cleaned = rawPat
-      .replace(/^\\b|\\b$/g, '')
-      .replace(/[^A-Za-z0-9 _-]/g, '')
-      .trim()
-      .toLowerCase();
-    if (cleaned.length >= 3) {
-      const escaped = cleaned.replace(/'/g, "''");
+    const trimmed = rawPat.trim();
+    // Exact anchored literal: ^literal$ -> exact lowercase equality
+    const exactMatch = trimmed.match(/^\^([A-Za-z0-9 _-]+)\$$/);
+    if (exactMatch && exactMatch[1].length >= 2) {
+      const escaped = exactMatch[1].toLowerCase().replace(/'/g, "''");
+      clauses.push(`AND LOWER(COALESCE(${columnExpr}, '')) != '${escaped}'`);
+      continue;
+    }
+    // Unanchored plain literal (no regex metacharacters) -> safe substring exclusion
+    if (/^[A-Za-z0-9 _-]{3,}$/.test(trimmed)) {
+      const escaped = trimmed.toLowerCase().replace(/'/g, "''");
       clauses.push(`AND LOWER(COALESCE(${columnExpr}, '')) NOT LIKE '%${escaped}%'`);
     }
+    // Regex patterns with anchors/metacharacters are evaluated accurately in JS via isExcludedThreadTitle
   }
   return clauses.join('\n      ');
 }
@@ -210,7 +214,8 @@ export async function isThreadExcludedById(
     config,
     `SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = '${escaped}' LIMIT 1`
   );
-  if (res.error) return false;
+  // Fail closed when exclusion policy cannot be verified
+  if (res.error) return true;
   if (res.rows.length === 0) return false;
   return isExcludedThreadTitle(config, res.rows[0].title ?? '');
 }
@@ -464,24 +469,38 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
         };
       });
 
-    // Detect lane from recent messages
+    // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';
     for (let i = threadMsgs.length - 1; i >= 0; i--) {
-      const txt = (threadMsgs[i].text ?? '').toLowerCase();
-      if (/\bmax lane\b/.test(txt)) {
+      if (threadMsgs[i].role !== 'user' || threadMsgs[i].created_by !== 'user') continue;
+      const txt = (threadMsgs[i].text ?? '').trim();
+      if (/^(?:use\s+|switch(?:\s+to)?\s+)?max\s+lane\b/i.test(txt)) {
         lane = 'max';
         break;
       }
-      if (/\bmin lane\b/.test(txt)) {
+      if (/^(?:use\s+|switch(?:\s+to)?\s+)?min\s+lane\b/i.test(txt)) {
         lane = 'min';
         break;
       }
     }
 
-    // Find newest human reply timestamp
+    // Find newest substantive human reply timestamp (ignore control-plane housekeeping dispatches)
+    const isHousekeepingDispatch = (txt: string): boolean => {
+      const trimmed = txt.trim();
+      return (
+        /^(?:min|max)\s+lane$/i.test(trimmed) ||
+        /^Sent message to .+\.$/i.test(trimmed) ||
+        /^Revise the draft for /i.test(trimmed)
+      );
+    };
+
     let lastHumanIdx = -1;
     for (let i = threadMsgs.length - 1; i >= 0; i--) {
-      if (threadMsgs[i].role === 'user' && threadMsgs[i].created_by === 'user') {
+      if (
+        threadMsgs[i].role === 'user' &&
+        threadMsgs[i].created_by === 'user' &&
+        !isHousekeepingDispatch(threadMsgs[i].text ?? '')
+      ) {
         lastHumanIdx = i;
         latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
         break;
@@ -546,7 +565,9 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
         `${th.title} needs your input`;
       const primaryDefault = items[0]?.defaultAction ?? null;
       const deadlinePkt = items.find((it) => it.deadlinePkt)?.deadlinePkt ?? null;
-      const hasDraft = extractDraftBlocks(askMsg.text ?? '').length > 0;
+      const extractedDrafts = extractDraftBlocks(askMsg.text ?? '');
+      const hasDraft = extractedDrafts.length > 0;
+      const primaryDraft = extractedDrafts[0] ?? null;
 
       const { kind, priority } = inferCardKindAndPriority(
         entry.block.state as 'NEEDS YOU' | 'FAILED',
@@ -604,6 +625,13 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
           lane,
           closingState: entry.block.state,
           openPrCount: openPrs.length,
+          ...(primaryDraft
+            ? {
+                draftBody: primaryDraft.body,
+                draftContact: primaryDraft.contact,
+                draftChannel: primaryDraft.channel,
+              }
+            : {}),
         },
       });
     }

@@ -164,6 +164,7 @@ export function InboxView({
   const [showFullBody, setShowFullBody] = useState(false);
   const [copiedDraft, setCopiedDraft] = useState(false);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const spaceHeldRef = useRef(false);
 
   const wsLabelMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -283,22 +284,33 @@ export function InboxView({
         setHideModalOpen(true);
       } else if (e.code === 'Space' && !e.repeat && activeCard) {
         e.preventDefault();
+        spaceHeldRef.current = true;
         void voice.start();
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && voice.recording) {
+      if (e.code === 'Space' && (spaceHeldRef.current || voice.recording)) {
         e.preventDefault();
+        spaceHeldRef.current = false;
+        voice.stop();
+      }
+    };
+
+    const onBlur = () => {
+      if (spaceHeldRef.current) {
+        spaceHeldRef.current = false;
         voice.stop();
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, [paletteOpen, filteredCards, activeCard, voice, onSelectCard]);
 
@@ -369,12 +381,17 @@ export function InboxView({
             : undefined,
       });
       onSnapshot(res.snapshot);
+      const cardId = activeCard.id;
+      const createdRuleId = res.createdRuleId;
       toast(remember ? 'Hidden and rule remembered' : 'Card hidden', {
         action: {
           label: 'Undo',
           onAction: async () => {
             try {
-              const r = await api.setCardStatus(activeCard.id, 'open');
+              if (createdRuleId) {
+                await api.deleteRule(createdRuleId);
+              }
+              const r = await api.setCardStatus(cardId, 'open');
               onSnapshot(r.snapshot);
             } catch (err) {
               toast.error('Undo failed', { description: (err as Error).message });
@@ -640,9 +657,14 @@ export function InboxView({
                               type="button"
                               onClick={async () => {
                                 try {
-                                  await navigator.clipboard.writeText(activeCard.body);
+                                  const draftBody =
+                                    typeof activeCard.metadata.draftBody === 'string' &&
+                                    activeCard.metadata.draftBody.trim().length > 0
+                                      ? activeCard.metadata.draftBody.trim()
+                                      : activeCard.summary;
+                                  await navigator.clipboard.writeText(draftBody);
                                   setCopiedDraft(true);
-                                  toast.success('Copied to clipboard');
+                                  toast.success('Draft copied to clipboard');
                                   setTimeout(() => setCopiedDraft(false), 2000);
                                 } catch (err) {
                                   toast.error('Copy failed', {
@@ -653,7 +675,7 @@ export function InboxView({
                               className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-4 text-xs font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
                             >
                               {copiedDraft ? <Check className="size-3.5 text-[var(--ok)]" /> : <Copy className="size-3.5" />}
-                              {copiedDraft ? 'Copied' : 'Copy text'}
+                              {copiedDraft ? 'Copied' : 'Copy draft'}
                             </button>
                           </div>
                         ) : activeCard.reversibleDefault && activeCard.recommendedDefault ? (

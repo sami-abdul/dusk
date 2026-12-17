@@ -63,6 +63,7 @@ export interface InboxCard {
   workspace: string;
   priority: Priority;
   basePriority: Priority;
+  manualPriorityOverride?: boolean;
   score: number;
   status: CardStatus;
   title: string;

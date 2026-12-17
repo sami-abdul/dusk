@@ -21,7 +21,7 @@ import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { api, formatRelativeTime } from '@/lib/api';
+import { ApiError, api, formatRelativeTime } from '@/lib/api';
 import type { DashboardSnapshot } from '@/lib/types';
 
 type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health';
@@ -85,6 +85,10 @@ function NavItem({
 export function App() {
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [authTokenInput, setAuthTokenInput] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authNonce, setAuthNonce] = useState(0);
   const [view, setView] = useState<ViewId>(() => {
     const v = new URLSearchParams(window.location.search).get('view');
     if (v === 'inbox' || v === 'workstreams' || v === 'comms' || v === 'health') return v;
@@ -119,10 +123,20 @@ export function App() {
     void api
       .getSnapshot()
       .then((snap) => {
-        if (active && !receivedSse) setSnapshot(snap);
+        if (active && !receivedSse) {
+          setSnapshot(snap);
+          setAuthRequired(false);
+          setError(null);
+        }
       })
       .catch((err) => {
-        if (active && !receivedSse) setError((err as Error).message);
+        if (!active || receivedSse) return;
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthRequired(true);
+          setError(null);
+        } else {
+          setError((err as Error).message);
+        }
       });
 
     const es = new EventSource('/api/events');
@@ -132,6 +146,7 @@ export function App() {
         if (active) {
           receivedSse = true;
           setSnapshot(next);
+          setAuthRequired(false);
           setError(null);
           setSseDisconnected(false);
         }
@@ -146,7 +161,7 @@ export function App() {
       active = false;
       es.close();
     };
-  }, []);
+  }, [authNonce]);
 
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
@@ -404,7 +419,51 @@ export function App() {
 
           {/* Active View */}
           <main className="min-h-0 flex-1 overflow-hidden">
-            {error && !snapshot ? (
+            {authRequired && !snapshot ? (
+              <div className="flex h-full items-center justify-center p-8">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!authTokenInput.trim()) return;
+                    setAuthSubmitting(true);
+                    setError(null);
+                    try {
+                      await api.authenticateSession(authTokenInput.trim());
+                      setAuthTokenInput('');
+                      setAuthRequired(false);
+                      setAuthNonce((n) => n + 1);
+                    } catch (err) {
+                      setError((err as Error).message);
+                    } finally {
+                      setAuthSubmitting(false);
+                    }
+                  }}
+                  className="w-full max-w-sm rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-6 shadow-sm"
+                >
+                  <h2 className="font-editorial text-xl text-[var(--ink)]">Unlock Command Inbox</h2>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                    This host requires an access token. Enter the configured API token to open a
+                    same-origin browser session.
+                  </p>
+                  <input
+                    type="password"
+                    value={authTokenInput}
+                    onChange={(e) => setAuthTokenInput(e.target.value)}
+                    placeholder="Access token"
+                    aria-label="Access token"
+                    className="mt-4 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                  {error && <p className="mt-2 text-xs text-[var(--danger)]">{error}</p>}
+                  <button
+                    type="submit"
+                    disabled={authSubmitting || !authTokenInput.trim()}
+                    className="mt-4 w-full rounded-lg bg-[var(--ink)] px-4 py-2 text-sm font-medium text-[var(--surface)] disabled:opacity-50"
+                  >
+                    {authSubmitting ? 'Unlocking...' : 'Unlock session'}
+                  </button>
+                </form>
+              </div>
+            ) : error && !snapshot ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
                 <div className="max-w-sm rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-6 text-sm text-[var(--danger)]">
                   Could not connect to Command Inbox backend: {error}

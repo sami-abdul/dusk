@@ -74,7 +74,25 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
   const query = `
     query CommandInboxIssues {
       viewer { id name }
-      issues(
+      myIssues: issues(
+        first: 60
+        filter: { assignee: { isMe: { eq: true } }, state: { type: { nin: ["completed", "canceled"] } } }
+        orderBy: updatedAt
+      ) {
+        nodes {
+          id
+          identifier
+          title
+          dueDate
+          priority
+          url
+          updatedAt
+          state { name type }
+          assignee { id name }
+          project { name }
+        }
+      }
+      teamIssues: issues(
         first: 60
         filter: { state: { type: { nin: ["completed", "canceled"] } } }
         orderBy: updatedAt
@@ -108,23 +126,23 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
     if (!res.ok) {
       return { items: [], error: `Linear HTTP ${res.status}` };
     }
+    type LinearNode = {
+      id: string;
+      identifier: string;
+      title: string;
+      dueDate: string | null;
+      priority: number;
+      url: string;
+      updatedAt: string;
+      state: { name: string; type: string };
+      assignee: { id: string; name: string } | null;
+      project: { name: string } | null;
+    };
     const json = (await res.json()) as {
       data?: {
         viewer?: { id: string; name: string };
-        issues?: {
-          nodes: {
-            id: string;
-            identifier: string;
-            title: string;
-            dueDate: string | null;
-            priority: number;
-            url: string;
-            updatedAt: string;
-            state: { name: string; type: string };
-            assignee: { id: string; name: string } | null;
-            project: { name: string } | null;
-          }[];
-        };
+        myIssues?: { nodes: LinearNode[] };
+        teamIssues?: { nodes: LinearNode[] };
       };
       errors?: { message: string }[];
     };
@@ -133,7 +151,12 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
     }
 
     const viewerId = json.data?.viewer?.id ?? '';
-    const nodes = json.data?.issues?.nodes ?? [];
+    const mergedMap = new Map<string, LinearNode>();
+    for (const n of json.data?.myIssues?.nodes ?? []) mergedMap.set(n.id, n);
+    for (const n of json.data?.teamIssues?.nodes ?? []) {
+      if (!mergedMap.has(n.id)) mergedMap.set(n.id, n);
+    }
+    const nodes = Array.from(mergedMap.values());
     const items: TrackerItem[] = nodes.map((n) => {
       const due = n.dueDate ? n.dueDate.slice(0, 10) : null;
       const isOverdue = Boolean(due && due < todayPkt);

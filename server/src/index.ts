@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -41,8 +42,34 @@ function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
   if (process.env.NODE_ENV !== 'production') {
     allowed.add('http://127.0.0.1:5173');
     allowed.add('http://localhost:5173');
+    allowed.add('http://127.0.0.1:8475');
+    allowed.add('http://localhost:8475');
   }
   return allowed;
+}
+
+function timingSafeEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    out[key] = val;
+  }
+  return out;
+}
+
+function computeSessionCookieValue(apiToken: string): string {
+  return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
 }
 
 export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean }) {
@@ -68,9 +95,23 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
   });
   await app.register(multipart, { limits: { fileSize: 15 * 1024 * 1024 } });
 
-  // Strict origin / cross-site fetch guard + optional bearer token on all /api/* endpoints
+  // Strict origin / cross-site fetch guard + optional bearer/cookie token on all /api/* endpoints
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/api/')) return;
+    const rawPath = req.url.split('?')[0] ?? '';
+    let decodedPath: string;
+    try {
+      decodedPath = path.posix.normalize(decodeURIComponent(rawPath));
+    } catch {
+      return reply.code(400).send({ error: 'Malformed request path' });
+    }
+    const isApiRoute =
+      decodedPath === '/api' ||
+      decodedPath.startsWith('/api/') ||
+      rawPath.startsWith('/api/') ||
+      Boolean(req.routeOptions?.url?.startsWith('/api/'));
+
+    if (!isApiRoute) return;
+
     const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
     if (secFetchSite === 'cross-site') {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
@@ -79,9 +120,20 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
     if (origin && !allowedOrigins.has(origin)) {
       return reply.code(403).send({ error: 'Origin not allowed' });
     }
-    if (config.apiToken && req.url !== '/api/health') {
-      const auth = req.headers.authorization ?? '';
-      if (auth !== `Bearer ${config.apiToken}`) {
+    if (
+      config.apiToken &&
+      decodedPath !== '/api/health' &&
+      decodedPath !== '/api/auth/session'
+    ) {
+      const authHeader = req.headers.authorization ?? '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+      const cookies = parseCookieHeader(req.headers.cookie);
+      const expectedCookie = computeSessionCookieValue(config.apiToken);
+      const bearerOk = Boolean(bearerToken) && timingSafeEquals(bearerToken, config.apiToken);
+      const cookieOk =
+        Boolean(cookies.command_inbox_session) &&
+        timingSafeEquals(cookies.command_inbox_session, expectedCookie);
+      if (!bearerOk && !cookieOk) {
         return reply.code(401).send({ error: 'Unauthorized' });
       }
     }
@@ -111,7 +163,27 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
   app.get('/api/health', async () => ({
     ok: true,
     syncedAt: sync.buildSnapshot().syncedAt,
+    authRequired: Boolean(config.apiToken),
   }));
+
+  // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
+  app.post('/api/auth/session', async (req, reply) => {
+    if (!config.apiToken) {
+      return { ok: true, authRequired: false };
+    }
+    const body = z.object({ token: z.string().min(1) }).parse(req.body);
+    if (!timingSafeEquals(body.token, config.apiToken)) {
+      return reply.code(401).send({ error: 'Invalid access token' });
+    }
+    const cookieVal = computeSessionCookieValue(config.apiToken);
+    const secureFlag =
+      req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+    reply.header(
+      'Set-Cookie',
+      `command_inbox_session=${cookieVal}; HttpOnly; SameSite=Strict; Path=/api${secureFlag}`
+    );
+    return { ok: true, authRequired: true };
+  });
 
   // Full live snapshot
   app.get('/api/snapshot', async () => sync.buildSnapshot());
@@ -295,8 +367,9 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       resolutionNote,
     });
 
+    let createdRuleId: string | undefined;
     if (body.status === 'hidden' && body.rememberRule) {
-      store.addRule({
+      const rule = store.addRule({
         ruleType: 'suppress',
         matchField: body.rememberRule.matchField,
         matchValue: body.rememberRule.matchValue,
@@ -304,6 +377,7 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
         reason: body.rememberRule.reason,
         active: true,
       });
+      createdRuleId = rule.id;
       sync.reapplyRules();
     }
 
@@ -315,7 +389,7 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       detail: body.rememberRule?.reason ?? body.note ?? body.snoozedUntil ?? null,
     });
 
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
   });
 
   app.post('/api/cards/:id/priority', async (req, reply) => {

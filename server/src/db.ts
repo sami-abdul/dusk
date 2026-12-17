@@ -462,16 +462,22 @@ export class Store {
 
   resolveStaleConnectorAlerts(activeFingerprints: Set<string>): void {
     const now = new Date().toISOString();
+    // Transition both open alerts AND manually dismissed done alerts to recovered_automatically
+    // once the outage clears, so any subsequent outage of the same connector alerts cleanly again.
     const rows = this.db
-      .prepare(`SELECT id, fingerprint FROM cards WHERE kind = 'connector_alert' AND status = 'open'`)
-      .all() as { id: string; fingerprint: string }[];
+      .prepare(
+        `SELECT id, fingerprint, status, resolution_note FROM cards WHERE kind = 'connector_alert' AND status IN ('open', 'done')`
+      )
+      .all() as { id: string; fingerprint: string; status: string; resolution_note: string | null }[];
     for (const row of rows) {
       if (!activeFingerprints.has(row.fingerprint)) {
-        this.db
-          .prepare(
-            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'recovered_automatically', updated_at = ? WHERE id = ?`
-          )
-          .run(now, now, row.id);
+        if (row.status === 'open' || row.resolution_note !== 'recovered_automatically') {
+          this.db
+            .prepare(
+              `UPDATE cards SET status = 'done', resolved_at = COALESCE(resolved_at, ?), resolution_note = 'recovered_automatically', updated_at = ? WHERE id = ?`
+            )
+            .run(now, now, row.id);
+        }
       }
     }
   }
@@ -523,6 +529,7 @@ export class Store {
       workspace: String(r.workspace),
       priority: r.priority as Priority,
       basePriority: r.base_priority as Priority,
+      manualPriorityOverride: Boolean(r.manual_priority_override),
       score: Number(r.score),
       status: r.status as CardStatus,
       title: String(r.title),
@@ -625,10 +632,20 @@ export class Store {
 
   upsertCommsItem(item: CommsItem): void {
     const existing = this.db
-      .prepare('SELECT state FROM comms_items WHERE id = ?')
-      .get(item.id) as { state: string } | undefined;
+      .prepare('SELECT state, updated_at, preview FROM comms_items WHERE id = ?')
+      .get(item.id) as { state: string; updated_at: string; preview: string } | undefined;
+
+    // Reopen an archived vault conversation when fresh inbound messages arrive later in the same file
+    const hasNewInboundActivity =
+      existing &&
+      existing.state === 'archived' &&
+      item.direction === 'inbound' &&
+      (item.preview !== existing.preview || item.updatedAt > existing.updated_at);
+
     const state =
-      existing && (existing.state === 'approved' || existing.state === 'archived')
+      existing &&
+      !hasNewInboundActivity &&
+      (existing.state === 'approved' || existing.state === 'archived')
         ? existing.state
         : item.state;
     this.db
@@ -671,10 +688,7 @@ export class Store {
   }
 
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
-    const now = new Date().toISOString();
-    this.db
-      .prepare('UPDATE comms_items SET state = ?, updated_at = ? WHERE id = ?')
-      .run(state, now, id);
+    this.db.prepare('UPDATE comms_items SET state = ? WHERE id = ?').run(state, id);
     return this.getCommsById(id);
   }
 
@@ -710,7 +724,7 @@ export class Store {
     this.runInTransaction(() => {
       this.db.exec('DELETE FROM health_checks');
       const stmt = this.db.prepare(
-        `INSERT INTO health_checks (id, category, name, state, summary, detail, repair_hint, last_checked_at, last_success_at)
+        `INSERT OR REPLACE INTO health_checks (id, category, name, state, summary, detail, repair_hint, last_checked_at, last_success_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const h of items) {

@@ -380,7 +380,8 @@ export async function collectHealthAndUsage(
       }
 
       for (const [label, info] of grouped.entries()) {
-        const id = `connector:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+        // Namespace vault-source check IDs so they never collide with direct tracker or bridge checks
+        const id = `vault-connector:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
         health.push({
           id,
           category: 'connector',

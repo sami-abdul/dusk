@@ -1,7 +1,18 @@
 import type { CardStatus, DashboardSnapshot, Priority } from './types';
 
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
+    credentials: 'same-origin',
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
@@ -16,12 +27,17 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore
     }
-    throw new Error(msg);
+    throw new ApiError(msg, res.status);
   }
   return (await res.json()) as T;
 }
 
 export const api = {
+  authenticateSession: (token: string) =>
+    apiFetch<{ ok: boolean; authRequired: boolean }>('/api/auth/session', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
   getSnapshot: () => apiFetch<DashboardSnapshot>('/api/snapshot'),
   syncNow: () => apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }),
 
@@ -50,10 +66,13 @@ export const api = {
       };
     }
   ) =>
-    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/status`, {
-      method: 'POST',
-      body: JSON.stringify({ status, ...opts }),
-    }),
+    apiFetch<{ ok: boolean; createdRuleId?: string; snapshot: DashboardSnapshot }>(
+      `/api/cards/${id}/status`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ status, ...opts }),
+      }
+    ),
 
   setCardPriority: (id: string, priority: Priority, remember = true) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/priority`, {
