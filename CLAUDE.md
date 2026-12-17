@@ -1,0 +1,18 @@
+# Command Inbox
+
+Control plane and decision inbox sitting over stock T3 Code servers, host health probes, issue trackers, and local message logs.
+
+## Architecture
+
+- `server/`: Fastify + TypeScript API, SQLite state store (`node:sqlite`), read-only collectors, T3 CLI dispatcher (`t3 thread send`, `t3 thread configure`), Tier-1 Web Push (VAPID), SSE live stream, and local voice-transcription bridge.
+- `web/`: React 19 + Vite + Tailwind CSS v4 web app using Fluid Functionalism (`@fluid` springs, fluid hover, ghost-span weights), selective Liquid Glass WebGL2 controls (`components/liquid-glass/` verbatim, never hand-edited), and Impeccable Operate mode restraint.
+- `voice/`: `uv`-managed Python helper running local `faster-whisper` for hold-to-talk voice replies.
+- `openspec/`: Change proposals, architecture design, and requirements specs.
+
+## Operating Rules
+
+1. Never edit files inside `web/src/components/liquid-glass/`. Customize only via documented props, `className`, and `--glass-tint`.
+2. Never commit real client names, personal names, secrets, or local runtime paths with private data into this repository. Runtime mappings live in `~/.config/command-inbox/workspaces.json` outside git.
+3. Never auto-send outbound messages to external people. Outbound message actions require explicit human confirmation (`GlassSlideToConfirm` or explicit copy/approve flow).
+4. Keep T3 Code read-only at the database layer (`t3-history sql`); mutate T3 state only through the official `t3 thread` CLI subcommands.
+5. Run `pnpm test` and `pnpm build` before opening a pull request.

@@ -1,0 +1,28 @@
+# Command Inbox — Product Context
+
+## Problem
+
+Running multiple long-lived AI coding-agent HQ threads across several subscriptions, issue trackers, and external communication channels produces high notification noise and buried human asks. Routine turn completions drown out genuine decisions, status polls eat hours every day, and silent connector or login failures go unnoticed until work stalls.
+
+## Product Purpose
+
+Command Inbox is a calm, decision-first control plane over unmodified T3 Code servers. Instead of hunting through dozens of chat threads, one operator works through a single ranked queue of unresolved asks, sees every workstream's blocking state at a glance, reviews outbound message drafts before sending, monitors connectors and subscriptions out-of-band, and dispatches replies or account switches directly back into T3 threads.
+
+## Primary User & Use Scene
+
+- Solo technical founder / engineering lead supervising multiple concurrent coding-agent workstreams across several model subscriptions (Claude, Codex, Antigravity) from desktop web (v1) and later mobile (v2).
+- Used in focused triage windows throughout the day (morning startup, midday sweeps, evening wrap-up) in both daylight and late-night low-light environments.
+
+## Core Surfaces (v1)
+
+1. **Needs You (Decision Inbox):** Ranked, deduplicated queue of unresolved human asks, auth/grant prompts, PR review gates, connector breakages, and tracker triage batches. Later agent turns update cards in place and never bury an open ask. Keyboard-first (`J`/`K`, `Enter`, `R`, `E`, `P`, `X`, hold `Space` for voice).
+2. **Workstreams (Holistic Board):** Per-workstream view organized by three explicit blocking states: Blocked on Me, Waiting on Others, and Running / Scheduled, with active subscription, lane, open PRs, and deep-links into T3 threads.
+3. **Comms & Drafts:** Unified feed of inbound messages, pending outbound drafts (always human-confirmed before send), and waiting-on-external items, strictly isolated by workspace (`workspace` boundaries never cross-contaminate).
+4. **Health & Subscriptions (Out-of-Band Strip + Drawer):** Calm when green, crimson only when broken. Live connector status, host health, `t3-watch` checks, subscription quota bars with reset countdowns, and 1-tap thread account/model reassignment.
+5. **Preference Memory:** Explicit learning loop on priority (`P`) and hide (`X` with optional "why didn't this need you?" rule) that filters future noise and tunes ranking.
+
+## Non-Goals (v1)
+
+- Forking T3 Code or rebuilding coding-agent runtimes.
+- Unattended outbound messaging to external contacts.
+- Native mobile app, multi-host mini sync, Cloudflare Tunnel fallback, and multi-user Team Mode (all deferred cleanly to v2, with workspace isolation already modeled in the v1 schema).
