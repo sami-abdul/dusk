@@ -38,6 +38,7 @@ export interface HealthAndUsageResult {
   health: HealthCheck[];
   subscriptions: SubscriptionStatus[];
   alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[];
+  failedSourcePrefixes: string[];
 }
 
 const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
@@ -131,6 +132,7 @@ export async function collectHealthAndUsage(
   const health: HealthCheck[] = [];
   const subscriptions: SubscriptionStatus[] = [];
   const alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
+  const failedSourcePrefixes: string[] = [];
 
   // 1. Fleet health (host units, timers, t3 tasks, updater)
   const healthPath = path.join(config.wattsonDir, 'health', 'latest.json');
@@ -204,6 +206,7 @@ export async function collectHealthAndUsage(
       }
     }
   } catch (err) {
+    failedSourcePrefixes.push('health:wattson:');
     health.push({
       id: 'wattson:reader',
       category: 'host',
@@ -414,6 +417,7 @@ export async function collectHealthAndUsage(
       }
     }
   } catch (err) {
+    failedSourcePrefixes.push('health:vault-connector:');
     console.warn('[health] source-sync-state read failed:', (err as Error).message);
   }
 
@@ -476,7 +480,7 @@ export async function collectHealthAndUsage(
       }
     }
   } catch {
-    // ignore
+    failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
 
   // 5. Local Host resources (uptime, RAM, load)
@@ -504,7 +508,7 @@ export async function collectHealthAndUsage(
       routing = JSON.parse(fs.readFileSync(routingPath, 'utf8')) as WattsonRoutingFile;
     }
   } catch {
-    // ignore
+    failedSourcePrefixes.push('health:connector:whatsapp-bridge');
   }
   const orderList = routing.order ?? [];
   const lastResort = new Set(routing.last_resort ?? []);
@@ -575,5 +579,5 @@ export async function collectHealthAndUsage(
     });
   }
 
-  return { health, subscriptions, alertCards };
+  return { health, subscriptions, alertCards, failedSourcePrefixes };
 }

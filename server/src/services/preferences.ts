@@ -7,6 +7,13 @@ const PRIORITY_BASE_SCORE: Record<Priority, number> = {
   low: 25,
 };
 
+const PRIORITY_RANK: Record<Priority, number> = {
+  low: 0,
+  normal: 1,
+  high: 2,
+  urgent: 3,
+};
+
 const KIND_BONUS: Record<InboxCard['kind'], number> = {
   connector_alert: 18,
   auth_grant: 16,
@@ -17,10 +24,13 @@ const KIND_BONUS: Record<InboxCard['kind'], number> = {
   tracker_triage: 5,
 };
 
-export function ruleMatchesCard(rule: PreferenceRule, card: Pick<
-  InboxCard,
-  'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
->): boolean {
+export function ruleMatchesCard(
+  rule: PreferenceRule,
+  card: Pick<
+    InboxCard,
+    'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
+  >
+): boolean {
   if (!rule.active) return false;
   const target = rule.matchValue.trim().toLowerCase();
   if (!target) return false;
@@ -74,17 +84,32 @@ export function evaluateCardWithRules(
   let suppressed = false;
   const appliedRuleIds: string[] = [];
 
-  for (const rule of rules) {
+  // Rules arrive newest-first from the store; apply oldest-to-newest so the latest choice wins
+  const chronological = [...rules].reverse();
+
+  for (const rule of chronological) {
     if (!ruleMatchesCard(rule, card)) continue;
     appliedRuleIds.push(rule.id);
     if (rule.ruleType === 'suppress') {
       suppressed = true;
     } else if (rule.ruleType === 'boost') {
-      scoreDelta += 25;
-      if (rule.priorityOverride) priority = rule.priorityOverride;
+      if (rule.priorityOverride) {
+        priority = rule.priorityOverride;
+        if (PRIORITY_RANK[priority] > PRIORITY_RANK[card.basePriority]) {
+          scoreDelta = Math.max(scoreDelta, 15);
+        }
+      } else {
+        scoreDelta += 25;
+      }
     } else if (rule.ruleType === 'demote') {
-      scoreDelta -= 20;
-      if (rule.priorityOverride) priority = rule.priorityOverride;
+      if (rule.priorityOverride) {
+        priority = rule.priorityOverride;
+        if (PRIORITY_RANK[priority] < PRIORITY_RANK[card.basePriority]) {
+          scoreDelta = Math.min(scoreDelta, -15);
+        }
+      } else {
+        scoreDelta -= 20;
+      }
     }
   }
 

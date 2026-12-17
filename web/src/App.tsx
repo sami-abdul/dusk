@@ -163,6 +163,28 @@ export function App() {
     };
   }, [authNonce]);
 
+  // Listen for service-worker notification click deep-links
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (ev: MessageEvent) => {
+      const payload = ev.data as { type?: string; url?: string } | null;
+      if (payload?.type !== 'OPEN_CARD_URL' || !payload.url) return;
+      try {
+        const parsed = new URL(payload.url, window.location.origin);
+        const cardId = parsed.searchParams.get('card');
+        if (cardId) {
+          setWorkspaceFilter('all');
+          setView('inbox');
+          setSelectedCardId(cardId);
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, []);
+
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -167,10 +167,15 @@ function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: string): st
       clauses.push(`AND LOWER(COALESCE(${columnExpr}, '')) != '${escaped}'`);
       continue;
     }
-    // Unanchored plain literal (no regex metacharacters) -> safe substring exclusion
+    // Unanchored plain literal (no regex metacharacters) -> safe escaped substring exclusion
     if (/^[A-Za-z0-9 _-]{3,}$/.test(trimmed)) {
-      const escaped = trimmed.toLowerCase().replace(/'/g, "''");
-      clauses.push(`AND LOWER(COALESCE(${columnExpr}, '')) NOT LIKE '%${escaped}%'`);
+      const escaped = trimmed
+        .toLowerCase()
+        .replace(/\\/g, '\\\\')
+        .replace(/%/g, '\\%')
+        .replace(/_/g, '\\_')
+        .replace(/'/g, "''");
+      clauses.push(`AND LOWER(COALESCE(${columnExpr}, '')) NOT LIKE '%${escaped}%' ESCAPE '\\'`);
     }
     // Regex patterns with anchors/metacharacters are evaluated accurately in JS via isExcludedThreadTitle
   }
@@ -510,6 +515,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
     // Scan assistant messages after the last human reply (anti-burial, retaining all distinct asks)
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
     let latestAsstBlock: ParsedClosingBlock | null = null;
+    const latestDraftByContact = new Map<string, CommsItem>();
 
     for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
@@ -522,11 +528,12 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
         }
       }
 
-      // Extract explicit **Draft for X, channel** blocks into Comms & Drafts
+      // Extract explicit **Draft for X, channel** blocks, keeping only the latest revision per contact
       const drafts = extractDraftBlocks(msg.text);
       for (const dr of drafts) {
+        const contactKey = dr.contact.toLowerCase();
         const commId = `draft_${fingerprintAsk(th.thread_id, 'draft', `${dr.contact}|${dr.body.slice(0, 80)}`)}`;
-        draftComms.push({
+        latestDraftByContact.set(contactKey, {
           id: commId,
           workspace,
           channel: dr.channel,
@@ -543,6 +550,9 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
           updatedAt: msg.created_at,
         });
       }
+    }
+    for (const draftItem of latestDraftByContact.values()) {
+      draftComms.push(draftItem);
     }
 
     const blockedOnMeSummary: string[] = [];

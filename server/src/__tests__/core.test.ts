@@ -578,4 +578,156 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       else process.env.COMMAND_INBOX_API_TOKEN = prev;
     }
   });
+
+  it('guards against DNS rebinding, enforces latest priority rule, keeps non-matching hides hidden, and reopens quick repeat asks', async () => {
+    const { app, store } = await createApp({ dbPath: ':memory:', disableTimer: true });
+
+    // 1. DNS rebinding Host header rejected with 403
+    const rebindRes = await app.inject({
+      method: 'GET',
+      url: '/api/snapshot',
+      headers: { host: 'evil.example:8470' },
+    });
+    expect(rebindRes.statusCode).toBe(403);
+
+    // 2. Changing priority twice with remember=true: latest choice wins
+    const { card } = store.upsertCard(baseCardInput());
+    const p1 = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/priority`,
+      payload: { priority: 'urgent', remember: true },
+    });
+    expect(p1.statusCode).toBe(200);
+    expect(p1.json().snapshot.cards.find((c: InboxCard) => c.id === card.id).priority).toBe('urgent');
+
+    const p2 = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/priority`,
+      payload: { priority: 'low', remember: true },
+    });
+    expect(p2.statusCode).toBe(200);
+    const updatedCard = p2.json().snapshot.cards.find((c: InboxCard) => c.id === card.id) as InboxCard;
+    expect(updatedCard.priority).toBe('low');
+    expect(p2.json().snapshot.rules.filter((r: PreferenceRule) => r.matchField === 'thread_id')).toHaveLength(1);
+
+    // 3. Raising a low card to normal does not apply a demote penalty
+    const lowCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_low_to_normal',
+      priority: 'low',
+      basePriority: 'low',
+      threadId: 'thread-low-1',
+    }).card;
+    const raiseRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${lowCard.id}/priority`,
+      payload: { priority: 'normal', remember: true },
+    });
+    expect(raiseRes.statusCode).toBe(200);
+    const raisedCard = raiseRes
+      .json()
+      .snapshot.cards.find((c: InboxCard) => c.id === lowCard.id) as InboxCard;
+    expect(raisedCard.priority).toBe('normal');
+    expect(raisedCard.score).toBeGreaterThanOrEqual(60);
+
+    // 4. Hiding with remember + edited non-matching keyword keeps the card hidden
+    const hideCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_nonmatch_hide',
+      threadId: 'thread-hide-1',
+    }).card;
+    const hideRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${hideCard.id}/status`,
+      payload: {
+        status: 'hidden',
+        rememberRule: {
+          matchField: 'keyword',
+          matchValue: 'totally_unrelated_phrase_xyz',
+          reason: 'Skip unrelated alerts',
+        },
+      },
+    });
+    expect(hideRes.statusCode).toBe(200);
+    expect(hideRes.json().snapshot.cards.find((c: InboxCard) => c.id === hideCard.id).status).toBe(
+      'hidden'
+    );
+
+    // 5. One-off manual priority preserves BOTH priority AND score across upsertCard
+    const manualCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_manual_score',
+      priority: 'low',
+      basePriority: 'low',
+      score: 35,
+      threadId: 'thread-manual-1',
+    }).card;
+    await app.inject({
+      method: 'POST',
+      url: `/api/cards/${manualCard.id}/priority`,
+      payload: { priority: 'urgent', remember: false },
+    });
+    const afterSyncUpsert = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_manual_score',
+      priority: 'low',
+      basePriority: 'low',
+      score: 35,
+      threadId: 'thread-manual-1',
+    }).card;
+    expect(afterSyncUpsert.priority).toBe('urgent');
+    expect(afterSyncUpsert.score).toBe(110);
+
+    // 6. Agent repeating the same question 10 seconds after resolution reopens cleanly
+    const repeatCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_quick_repeat',
+      threadId: 'thread-repeat-1',
+      askCreatedAt: '2026-12-17T10:00:00Z',
+    }).card;
+    store.updateCardStatus(repeatCard.id, 'done', { resolutionNote: 'answered' });
+    const resolvedAtMs = Date.parse(store.getCardById(repeatCard.id)!.resolvedAt!);
+    const tenSecLaterIso = new Date(resolvedAtMs + 10_000).toISOString();
+    const reopened = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_quick_repeat',
+      threadId: 'thread-repeat-1',
+      askCreatedAt: tenSecLaterIso,
+    });
+    expect(reopened.isNew).toBe(true);
+    expect(reopened.card.status).toBe('open');
+
+    // 7. Failed health source prefix protects open connector alerts from false recovery
+    const connAlert = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_wattson_fail',
+      kind: 'connector_alert',
+      sourceRef: 'health:wattson:units',
+      threadId: null,
+    }).card;
+    store.resolveStaleConnectorAlerts(new Set(), ['health:wattson:']);
+    expect(store.getCardById(connAlert.id)!.status).toBe('open');
+
+    // 8. Retiring stale T3 drafts archives old drafts when thread moves on
+    store.upsertCommsItem({
+      id: 'draft_old_1',
+      workspace: 'workspace-a',
+      channel: 'WhatsApp',
+      direction: 'outbound_draft',
+      state: 'pending_review',
+      contact: 'Alex Morgan',
+      subject: 'Draft v1',
+      preview: 'v1',
+      fullText: 'v1',
+      sourceFile: null,
+      threadId: 'thread-123',
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    store.retireStaleThreadDrafts(new Set(['draft_new_2']));
+    expect(store.getCommsById('draft_old_1')!.state).toBe('archived');
+
+    await app.close();
+  });
 });

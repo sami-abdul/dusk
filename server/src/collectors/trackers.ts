@@ -40,20 +40,26 @@ function mapPlanePriority(p: string | null | undefined): Priority {
   return 'normal';
 }
 
-function matchesOperatorMember(
+const GENERIC_OPERATOR_PRONOUNS = new Set(['me', 'you', 'i', 'myself', 'operator']);
+
+function operatorMatchRank(
   config: RuntimeConfig,
   name: string,
   email: string
-): boolean {
+): 0 | 1 | 2 {
   const lowEmail = email.toLowerCase();
-  const lowName = name.toLowerCase();
+  const lowName = name.trim().toLowerCase();
+  // Email match has highest precedence (rank 2)
   if (config.operatorEmail && lowEmail.includes(config.operatorEmail.toLowerCase())) {
-    return true;
+    return 2;
   }
-  return config.operatorNames.some((n) => {
+  // Exact or whole-word match against non-generic configured operator names (rank 1)
+  const matchedName = config.operatorNames.some((n) => {
     const clean = n.trim().toLowerCase();
-    return clean.length > 2 && lowName.includes(clean);
+    if (clean.length < 3 || GENERIC_OPERATOR_PRONOUNS.has(clean)) return false;
+    return lowName === clean || lowName.split(/\s+/).includes(clean);
   });
+  return matchedName ? 1 : 0;
 }
 
 export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
@@ -236,6 +242,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
     // Resolve members from either raw array or paginated { results: [...] }
     const membersMap = new Map<string, string>();
     let myMemberId: string | null = null;
+    let myMemberMatchRank: 0 | 1 | 2 = 0;
     try {
       const memRes = await fetch(`${base}/members/`, {
         headers,
@@ -257,8 +264,10 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           const email = (m.member?.email ?? m.email ?? '').toLowerCase();
           if (id) {
             membersMap.set(id, name);
-            if (matchesOperatorMember(config, name, email)) {
+            const rank = operatorMatchRank(config, name, email);
+            if (rank > myMemberMatchRank) {
               myMemberId = id;
+              myMemberMatchRank = rank;
             }
           }
         }

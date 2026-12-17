@@ -19,6 +19,7 @@ import { isThreadExcludedById } from './collectors/t3.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { loadConfig } from './config.js';
 import { Store } from './db.js';
+import { ruleMatchesCard } from './services/preferences.js';
 import { isValidPushEndpoint, PushService } from './services/push.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { SyncEngine } from './sync.js';
@@ -46,6 +47,32 @@ function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
     allowed.add('http://localhost:8475');
   }
   return allowed;
+}
+
+function buildAllowedHostnames(tailscaleUrl: string): Set<string> {
+  const hosts = new Set<string>(['127.0.0.1', 'localhost', '::1']);
+  if (tailscaleUrl) {
+    try {
+      hosts.add(new URL(tailscaleUrl).hostname.toLowerCase());
+    } catch {
+      // ignore
+    }
+  }
+  return hosts;
+}
+
+function extractHostnameFromHostHeader(hostHeader: string | undefined): string | null {
+  if (!hostHeader) return null;
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (!trimmed) return null;
+  // IPv6 literal like [::1]:8470
+  if (trimmed.startsWith('[')) {
+    const end = trimmed.indexOf(']');
+    if (end <= 1) return null;
+    return trimmed.slice(1, end);
+  }
+  const colonIdx = trimmed.indexOf(':');
+  return colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
 }
 
 function timingSafeEquals(a: string, b: string): boolean {
@@ -81,6 +108,7 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
   const voice = new VoiceService(REPO_ROOT);
   const sync = new SyncEngine(store, config, push, voice);
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
+  const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
 
   const app = Fastify({ logger: { level: 'warn' } });
   await app.register(cors, {
@@ -111,6 +139,12 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       Boolean(req.routeOptions?.url?.startsWith('/api/'));
 
     if (!isApiRoute) return;
+
+    // Defeat DNS rebinding by validating the Host header hostname on all /api/* routes
+    const reqHostname = extractHostnameFromHostHeader(req.headers.host);
+    if (reqHostname && !allowedHostnames.has(reqHostname)) {
+      return reply.code(403).send({ error: 'Host not allowed' });
+    }
 
     const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
     if (secFetchSite === 'cross-site') {
@@ -296,6 +330,9 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
 
     if (body.markDone) {
       store.updateCardStatus(card.id, 'done', { resolutionNote: body.message.slice(0, 140) });
+      if (card.kind === 'outbound_draft' && card.threadId) {
+        store.approvePendingDraftCommsForThread(card.threadId);
+      }
     }
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
@@ -357,17 +394,9 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
 
-    const resolutionNote =
-      body.status === 'hidden' && body.rememberRule
-        ? 'suppressed_by_rule'
-        : (body.note ?? null);
-
-    store.updateCardStatus(card.id, body.status, {
-      snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
-      resolutionNote,
-    });
-
     let createdRuleId: string | undefined;
+    let resolutionNote = body.note ?? null;
+
     if (body.status === 'hidden' && body.rememberRule) {
       const rule = store.addRule({
         ruleType: 'suppress',
@@ -378,6 +407,19 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
         active: true,
       });
       createdRuleId = rule.id;
+      // Only mark suppressed_by_rule when the new rule actually matches this card;
+      // otherwise keep an explicit hidden note so reapplyRules never snaps it back to open.
+      resolutionNote = ruleMatchesCard(rule, card)
+        ? 'suppressed_by_rule'
+        : (body.note ?? 'hidden_by_operator');
+    }
+
+    store.updateCardStatus(card.id, body.status, {
+      snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
+      resolutionNote,
+    });
+
+    if (createdRuleId) {
       sync.reapplyRules();
     }
 
@@ -404,12 +446,17 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
 
+    const priorityRank = { low: 0, normal: 1, high: 2, urgent: 3 } as const;
     if (body.remember && (card.threadId || card.sender)) {
-      const isBoost = body.priority === 'urgent' || body.priority === 'high';
+      const matchField = card.threadId ? 'thread_id' : 'sender';
+      const matchValue = card.threadId ?? card.sender ?? card.title;
+      const isBoost = priorityRank[body.priority] >= priorityRank[card.basePriority];
+      // Replace any prior boost/demote rule for this same target so the latest operator choice wins
+      store.deletePriorityRulesForTarget(matchField, matchValue);
       store.addRule({
         ruleType: isBoost ? 'boost' : 'demote',
-        matchField: card.threadId ? 'thread_id' : 'sender',
-        matchValue: card.threadId ?? card.sender ?? card.title,
+        matchField,
+        matchValue,
         priorityOverride: body.priority,
         reason: `Prioritized ${card.sender ?? card.threadTitle ?? 'source'} as ${body.priority}`,
         active: true,
@@ -559,6 +606,9 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
 
     const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
     store.updateCommsState(item.id, nextState);
+    if (body.action === 'approved_sent' && item.threadId) {
+      store.resolveOutboundDraftCardsForThread(item.threadId, 'confirmed_sent_in_comms');
+    }
     store.recordAudit({
       action: `comms_${body.action}`,
       targetType: 'comms',

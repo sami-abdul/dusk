@@ -79,7 +79,6 @@ export class SyncEngine {
   }
 
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
-    const rules = this.store.listRules();
     const t3Res = await collectFromT3(this.config);
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultComms = collectVaultComms(this.config);
@@ -167,9 +166,12 @@ export class SyncEngine {
       this.store.resolveAnsweredT3Cards(t3Res.latestHumanReplyByThread);
     }
 
-    // Upsert comms (vault inbound + T3 outbound drafts)
+    // Upsert comms (vault inbound + T3 outbound drafts) and retire stale T3 drafts after thread moves on
     for (const c of [...vaultComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
+    }
+    if (!t3Res.t3Error) {
+      this.store.retireStaleThreadDrafts(new Set(t3Res.draftComms.map((d) => d.id)));
     }
 
     // Create consolidated Tracker Triage card if overdue / due-today items assigned to operator exist
@@ -234,9 +236,12 @@ export class SyncEngine {
       }
     }
 
-    // Resolve stale connector alerts & cleared tracker triage cards
+    // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
     const activeConnectorFingerprints = new Set(healthRes.alertCards.map((c) => c.fingerprint));
-    this.store.resolveStaleConnectorAlerts(activeConnectorFingerprints);
+    this.store.resolveStaleConnectorAlerts(
+      activeConnectorFingerprints,
+      healthRes.failedSourcePrefixes
+    );
 
     if (!linearRes.error && !planeRes.error) {
       const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
@@ -255,6 +260,8 @@ export class SyncEngine {
       }
     }
 
+    // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
+    const rules = this.store.listRules();
     const candidateCards = [...t3Res.cards, ...healthRes.alertCards, ...trackerCards];
     const newOpenCards = [];
 

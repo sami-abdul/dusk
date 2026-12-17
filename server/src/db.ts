@@ -286,6 +286,7 @@ export class Store {
         existing.resolutionNote === 'recovered_automatically';
 
       const inputAskMs = Date.parse(input.askCreatedAt);
+      const existingAskMs = Date.parse(existing.askCreatedAt);
       const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
       const isFreshT3AskEpisode =
         input.status === 'open' &&
@@ -293,7 +294,8 @@ export class Store {
         Boolean(input.threadId) &&
         Number.isFinite(inputAskMs) &&
         Number.isFinite(resolvedMs) &&
-        inputAskMs > resolvedMs + 60_000;
+        inputAskMs > resolvedMs &&
+        (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs);
 
       const isReopenedEpisode = isRecurringConnectorAlert || isFreshT3AskEpisode;
 
@@ -310,10 +312,11 @@ export class Store {
 
       const nextStatus: CardStatus = keepStatus ? existing.status : input.status;
 
-      // Preserve explicit one-off manual priority override only when flagged
+      // Preserve both priority AND ranking score when one-off manual_priority_override is set
       const nextPriority: Priority = existing.manualPriorityOverride
         ? existing.priority
         : input.priority;
+      const nextScore = existing.manualPriorityOverride ? existing.score : input.score;
 
       // Preserve resolution_note for BOTH done and hidden cards (e.g. 'suppressed_by_rule')
       const nextResolutionNote =
@@ -341,7 +344,7 @@ export class Store {
           input.workspace,
           nextPriority,
           input.basePriority,
-          input.score,
+          nextScore,
           nextStatus,
           input.title,
           input.summary,
@@ -460,24 +463,66 @@ export class Store {
     return this.getCardById(id);
   }
 
-  resolveStaleConnectorAlerts(activeFingerprints: Set<string>): void {
+  resolveStaleConnectorAlerts(
+    activeFingerprints: Set<string>,
+    failedSourcePrefixes: string[] = []
+  ): void {
     const now = new Date().toISOString();
     // Transition both open alerts AND manually dismissed done alerts to recovered_automatically
-    // once the outage clears, so any subsequent outage of the same connector alerts cleanly again.
+    // once the outage clears, skipping alerts whose collector source failed to read this tick.
     const rows = this.db
       .prepare(
-        `SELECT id, fingerprint, status, resolution_note FROM cards WHERE kind = 'connector_alert' AND status IN ('open', 'done')`
+        `SELECT id, fingerprint, status, resolution_note, source_ref FROM cards WHERE kind = 'connector_alert' AND status IN ('open', 'done')`
       )
-      .all() as { id: string; fingerprint: string; status: string; resolution_note: string | null }[];
+      .all() as {
+      id: string;
+      fingerprint: string;
+      status: string;
+      resolution_note: string | null;
+      source_ref: string | null;
+    }[];
     for (const row of rows) {
-      if (!activeFingerprints.has(row.fingerprint)) {
-        if (row.status === 'open' || row.resolution_note !== 'recovered_automatically') {
-          this.db
-            .prepare(
-              `UPDATE cards SET status = 'done', resolved_at = COALESCE(resolved_at, ?), resolution_note = 'recovered_automatically', updated_at = ? WHERE id = ?`
-            )
-            .run(now, now, row.id);
-        }
+      if (activeFingerprints.has(row.fingerprint)) continue;
+      const src = row.source_ref ?? '';
+      if (failedSourcePrefixes.some((p) => src.startsWith(p))) continue;
+      if (row.status === 'open' || row.resolution_note !== 'recovered_automatically') {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = COALESCE(resolved_at, ?), resolution_note = 'recovered_automatically', updated_at = ? WHERE id = ?`
+          )
+          .run(now, now, row.id);
+      }
+    }
+  }
+
+  resolveOutboundDraftCardsForThread(threadId: string, resolutionNote: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?, updated_at = ?
+         WHERE thread_id = ? AND kind = 'outbound_draft' AND status IN ('open', 'snoozed')`
+      )
+      .run(now, resolutionNote, now, threadId);
+  }
+
+  approvePendingDraftCommsForThread(threadId: string): void {
+    this.db
+      .prepare(
+        `UPDATE comms_items SET state = 'approved'
+         WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review'`
+      )
+      .run(threadId);
+  }
+
+  retireStaleThreadDrafts(activeDraftIds: Set<string>): void {
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+      )
+      .all() as { id: string }[];
+    for (const row of rows) {
+      if (!activeDraftIds.has(row.id)) {
+        this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       }
     }
   }
@@ -931,6 +976,17 @@ export class Store {
       .prepare('UPDATE preference_rules SET active = ? WHERE id = ?')
       .run(active ? 1 : 0, id);
     return this.listRules().find((r) => r.id === id) ?? null;
+  }
+
+  deletePriorityRulesForTarget(
+    matchField: PreferenceRule['matchField'],
+    matchValue: string
+  ): void {
+    this.db
+      .prepare(
+        `DELETE FROM preference_rules WHERE rule_type IN ('boost', 'demote') AND match_field = ? AND LOWER(match_value) = LOWER(?)`
+      )
+      .run(matchField, matchValue);
   }
 
   deleteRule(id: string): boolean {
