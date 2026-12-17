@@ -138,8 +138,38 @@ export async function collectHealthAndUsage(
   const healthPath = path.join(config.wattsonDir, 'health', 'latest.json');
   try {
     if (fs.existsSync(healthPath)) {
+      const stat = fs.statSync(healthPath);
       const data = JSON.parse(fs.readFileSync(healthPath, 'utf8')) as WattsonHealthFile;
-      const checkedAt = data.at ?? now;
+      const checkedAt = data.at ?? new Date(stat.mtimeMs).toISOString();
+      const checkedMs = Number.isFinite(Date.parse(checkedAt)) ? Date.parse(checkedAt) : stat.mtimeMs;
+      const ageMinutes = (Date.now() - checkedMs) / 60_000;
+      if (ageMinutes > 45) {
+        const staleSummary = `Fleet health snapshot has not updated for ${Math.round(ageMinutes)} minutes (last ${checkedAt}).`;
+        health.push({
+          id: 'wattson:stale',
+          category: 'host',
+          name: 'Host: fleet-health timer',
+          state: 'broken',
+          summary: staleSummary,
+          detail: null,
+          repairHint: `Check systemctl --user status fleet-health timer on ${hostName}.`,
+          lastCheckedAt: now,
+          lastSuccessAt: checkedAt,
+        });
+        alertCards.push(
+          makeBrokenAlertCard(config, {
+            id: 'wattson:stale',
+            title: `Fleet health monitor is stale on ${hostName}`,
+            summary: staleSummary,
+            body: `${staleSummary}\n\nVerify the fleet-health timer so host and subscription alerts stay current.`,
+            ask: `Check why fleet-health stopped updating on ${hostName}`,
+            sender: 'Fleet Health',
+            channel: 'Out-of-Band Monitor',
+            checkedAt: now,
+            score: 114,
+          })
+        );
+      }
       for (const chk of data.checks ?? []) {
         const mappedState: HealthCheck['state'] =
           chk.state === 'ok'
@@ -507,8 +537,8 @@ export async function collectHealthAndUsage(
     if (fs.existsSync(routingPath)) {
       routing = JSON.parse(fs.readFileSync(routingPath, 'utf8')) as WattsonRoutingFile;
     }
-  } catch {
-    failedSourcePrefixes.push('health:connector:whatsapp-bridge');
+  } catch (err) {
+    console.warn('[usage] routing.json parse failed:', (err as Error).message);
   }
   const orderList = routing.order ?? [];
   const lastResort = new Set(routing.last_resort ?? []);

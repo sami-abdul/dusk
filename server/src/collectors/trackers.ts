@@ -237,7 +237,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
     const projData = (await projRes.json()) as {
       results?: { id: string; name: string; identifier: string }[];
     };
-    const projects = (projData.results ?? []).slice(0, 8);
+    const projects = (projData.results ?? []).slice(0, 30);
 
     // Resolve members from either raw array or paginated { results: [...] }
     const membersMap = new Map<string, string>();
@@ -277,6 +277,8 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
     }
 
     const items: TrackerItem[] = [];
+    const failedProjects: string[] = [];
+
     for (const proj of projects) {
       const statesMap = new Map<string, { name: string; group: string }>();
       try {
@@ -284,68 +286,105 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           headers,
           signal: AbortSignal.timeout(8000),
         });
-        if (stRes.ok) {
-          const stJson = (await stRes.json()) as {
-            results?: { id: string; name: string; group: string }[];
-          };
-          for (const st of stJson.results ?? []) {
-            statesMap.set(st.id, { name: st.name, group: st.group });
-          }
+        if (!stRes.ok) {
+          failedProjects.push(`${proj.identifier} states HTTP ${stRes.status}`);
+          continue;
         }
-      } catch {
-        // continue
+        const stJson = (await stRes.json()) as {
+          results?: { id: string; name: string; group: string }[];
+        };
+        for (const st of stJson.results ?? []) {
+          statesMap.set(st.id, { name: st.name, group: st.group });
+        }
+      } catch (err) {
+        failedProjects.push(`${proj.identifier} states ${(err as Error).message}`);
+        continue;
       }
 
-      const issRes = await fetch(`${base}/projects/${proj.id}/issues/?per_page=50`, {
-        headers,
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!issRes.ok) continue;
-      const issJson = (await issRes.json()) as {
-        results?: {
-          id: string;
-          sequence_id: number;
-          name: string;
-          priority: string;
-          state: string;
-          assignees?: string[];
-          target_date?: string | null;
-          updated_at?: string;
-        }[];
+      // Paginate through project issues (up to 5 pages x 100 items) and report errors instead of dropping silently
+      type PlaneIssueRaw = {
+        id: string;
+        sequence_id: number;
+        name: string;
+        priority: string;
+        state: string;
+        assignees?: string[];
+        target_date?: string | null;
+        updated_at?: string;
       };
+      let cursor: string | null = null;
+      let pages = 0;
+      while (pages < 5) {
+        pages++;
+        const url = cursor
+          ? `${base}/projects/${proj.id}/issues/?per_page=100&cursor=${encodeURIComponent(cursor)}`
+          : `${base}/projects/${proj.id}/issues/?per_page=100`;
+        let issRes: Response;
+        try {
+          issRes = await fetch(url, {
+            headers,
+            signal: AbortSignal.timeout(10000),
+          });
+        } catch (err) {
+          failedProjects.push(`${proj.identifier} issues ${(err as Error).message}`);
+          break;
+        }
+        if (!issRes.ok) {
+          failedProjects.push(`${proj.identifier} issues HTTP ${issRes.status}`);
+          break;
+        }
+        const issJson = (await issRes.json()) as {
+          results?: PlaneIssueRaw[];
+          next_page_results?: boolean;
+          next_cursor?: string | null;
+        };
 
-      for (const iss of issJson.results ?? []) {
-        const stInfo = statesMap.get(iss.state) ?? { name: 'Open', group: 'started' };
-        if (stInfo.group === 'completed' || stInfo.group === 'cancelled') continue;
+        for (const iss of issJson.results ?? []) {
+          const stInfo = statesMap.get(iss.state) ?? { name: 'Open', group: 'started' };
+          if (stInfo.group === 'completed' || stInfo.group === 'cancelled') continue;
 
-        const assignees = iss.assignees ?? [];
-        const assigneeNames = assignees.map((id) => membersMap.get(id) ?? id.slice(0, 6));
-        const isMine = myMemberId ? assignees.includes(myMemberId) : false;
-        const ownerBucket: TrackerItem['ownerBucket'] =
-          assignees.length === 0 ? 'unassigned' : isMine ? 'me' : 'others';
-        const due = iss.target_date ? iss.target_date.slice(0, 10) : null;
-        const isOverdue = Boolean(due && due < todayPkt);
-        const isDueToday = Boolean(due && due === todayPkt);
+          const assignees = iss.assignees ?? [];
+          const assigneeNames = assignees.map((id) => membersMap.get(id) ?? id.slice(0, 6));
+          const isMine = myMemberId ? assignees.includes(myMemberId) : false;
+          const ownerBucket: TrackerItem['ownerBucket'] =
+            assignees.length === 0 ? 'unassigned' : isMine ? 'me' : 'others';
+          const due = iss.target_date ? iss.target_date.slice(0, 10) : null;
+          const isOverdue = Boolean(due && due < todayPkt);
+          const isDueToday = Boolean(due && due === todayPkt);
 
-        items.push({
-          id: `plane:${proj.id}:${iss.id}`,
-          source: 'plane',
-          workspace: wsId,
-          issueKey: `${proj.identifier}-${iss.sequence_id}`,
-          title: iss.name,
-          stateName: stInfo.name,
-          stateGroup: stInfo.group,
-          priority: mapPlanePriority(iss.priority),
-          assigneeName: assigneeNames.length > 0 ? assigneeNames.join(', ') : null,
-          ownerBucket,
-          dueDate: due,
-          isOverdue,
-          isDueToday,
-          url: `${config.planeBaseUrl.replace(/\/$/, '')}/${config.planeWorkspaceSlug}/projects/${proj.id}/issues/${iss.id}`,
-          projectName: proj.name,
-          updatedAt: iss.updated_at ?? new Date().toISOString(),
-        });
+          items.push({
+            id: `plane:${proj.id}:${iss.id}`,
+            source: 'plane',
+            workspace: wsId,
+            issueKey: `${proj.identifier}-${iss.sequence_id}`,
+            title: iss.name,
+            stateName: stInfo.name,
+            stateGroup: stInfo.group,
+            priority: mapPlanePriority(iss.priority),
+            assigneeName: assigneeNames.length > 0 ? assigneeNames.join(', ') : null,
+            ownerBucket,
+            dueDate: due,
+            isOverdue,
+            isDueToday,
+            url: `${config.planeBaseUrl.replace(/\/$/, '')}/${config.planeWorkspaceSlug}/projects/${proj.id}/issues/${iss.id}`,
+            projectName: proj.name,
+            updatedAt: iss.updated_at ?? new Date().toISOString(),
+          });
+        }
+
+        if (issJson.next_page_results && issJson.next_cursor) {
+          cursor = issJson.next_cursor;
+        } else {
+          break;
+        }
       }
+    }
+
+    if (failedProjects.length > 0) {
+      return {
+        items,
+        error: `Plane partial sync failed (${failedProjects.slice(0, 2).join('; ')})`,
+      };
     }
 
     return { items, error: null };

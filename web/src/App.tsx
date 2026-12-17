@@ -99,6 +99,10 @@ export function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('card');
   });
+  const [jumpRequest, setJumpRequest] = useState<{ cardId: string; nonce: number } | null>(() => {
+    const id = new URLSearchParams(window.location.search).get('card');
+    return id ? { cardId: id, nonce: 1 } : null;
+  });
   const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
@@ -176,6 +180,7 @@ export function App() {
           setWorkspaceFilter('all');
           setView('inbox');
           setSelectedCardId(cardId);
+          setJumpRequest({ cardId, nonce: Date.now() });
         }
       } catch {
         // ignore invalid URL
@@ -220,6 +225,7 @@ export function App() {
       }
       setView('inbox');
       setSelectedCardId(cardId);
+      setJumpRequest({ cardId, nonce: Date.now() });
     },
     [snapshot, workspaceFilter]
   );
@@ -500,6 +506,7 @@ export function App() {
                 snapshot={snapshot}
                 workspaceFilter={workspaceFilter}
                 selectedCardId={selectedCardId}
+                jumpRequest={jumpRequest}
                 paletteOpen={paletteOpen}
                 onSelectCard={setSelectedCardId}
                 onSnapshot={setSnapshot}

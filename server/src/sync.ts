@@ -163,15 +163,21 @@ export class SyncEngine {
     this.store.replaceSubscriptions(healthRes.subscriptions);
     if (!t3Res.t3Error) {
       this.store.replaceWorkstreams(t3Res.workstreams);
-      this.store.resolveAnsweredT3Cards(t3Res.latestHumanReplyByThread);
+      this.store.resolveAnsweredT3Cards(
+        t3Res.latestHumanReplyByThread,
+        t3Res.latestDoneAtByThread
+      );
     }
 
-    // Upsert comms (vault inbound + T3 outbound drafts) and retire stale T3 drafts after thread moves on
+    // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded/completed T3 drafts
     for (const c of [...vaultComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
     }
     if (!t3Res.t3Error) {
-      this.store.retireStaleThreadDrafts(new Set(t3Res.draftComms.map((d) => d.id)));
+      this.store.retireSupersededThreadDrafts(
+        t3Res.draftComms,
+        t3Res.latestDoneAtByThread
+      );
     }
 
     // Create consolidated Tracker Triage card if overdue / due-today items assigned to operator exist
@@ -304,19 +310,24 @@ export class SyncEngine {
       }
     }
 
-    if (notifyPush && newOpenCards.length > 0) {
-      // Bound push delivery so a slow external push gateway never stalls sync or mutations
-      const pushBatch = Promise.allSettled(
-        newOpenCards.map((card) =>
-          Promise.race([
-            this.push.notifyForCard(card),
-            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
-          ])
-        )
-      );
-      pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+    if (notifyPush) {
+      // Evaluate ALL open cards (push_sent_log deduplicates already-delivered cards, while
+      // cards previously suppressed during PKT quiet hours automatically fire once quiet hours end).
+      const openPushCandidates = this.store.listCards('open');
+      if (openPushCandidates.length > 0) {
+        const pushBatch = Promise.allSettled(
+          openPushCandidates.map((card) =>
+            Promise.race([
+              this.push.notifyForCard(card),
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
+            ])
+          )
+        );
+        pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+      }
     }
 
+    this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;
     return this.emitSnapshot();
   }
@@ -354,7 +365,7 @@ export class SyncEngine {
   }
 
   buildSnapshot(): DashboardSnapshot {
-    const cards = this.store.listCards();
+    const cards = this.store.listSnapshotCards(60);
     const workstreams = this.store.listWorkstreams();
     const comms = this.store.listComms();
     const health = this.store.listHealthChecks();

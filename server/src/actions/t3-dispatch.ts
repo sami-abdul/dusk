@@ -20,7 +20,7 @@ export async function dispatchToT3Thread(
   config: RuntimeConfig,
   threadId: string,
   message: string
-): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+): Promise<{ ok: boolean; stdout: string; stderr: string; timedOut?: boolean }> {
   if (!isValidThreadId(threadId)) {
     return { ok: false, stdout: '', stderr: 'Invalid thread identifier' };
   }
@@ -35,7 +35,7 @@ export async function dispatchToT3Thread(
     let stderr = '';
     let killTimer: NodeJS.Timeout | null = null;
 
-    const finish = (result: { ok: boolean; stdout: string; stderr: string }) => {
+    const finish = (result: { ok: boolean; stdout: string; stderr: string; timedOut?: boolean }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -52,8 +52,14 @@ export async function dispatchToT3Thread(
           // ignore
         }
       }, 2000);
-      finish({ ok: false, stdout, stderr: `${stderr}\nTimed out waiting for t3 thread send`.trim() });
-    }, 20000);
+      finish({
+        ok: false,
+        timedOut: true,
+        stdout,
+        stderr:
+          'T3 send timed out after 60s; check the thread in T3 before retrying to avoid sending twice.',
+      });
+    }, 60000);
 
     child.stdout.on('data', (chunk) => {
       if (stdout.length < MAX_OUTPUT_BYTES) {

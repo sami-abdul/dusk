@@ -47,6 +47,7 @@ interface InboxViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   selectedCardId: string | null;
+  jumpRequest: { cardId: string; nonce: number } | null;
   paletteOpen: boolean;
   onSelectCard: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
@@ -146,6 +147,7 @@ export function InboxView({
   snapshot,
   workspaceFilter,
   selectedCardId,
+  jumpRequest,
   paletteOpen,
   onSelectCard,
   onSnapshot,
@@ -189,14 +191,16 @@ export function InboxView({
     return counts;
   }, [snapshot.cards, workspaceFilter]);
 
-  // If a deep-linked card exists in another status tab, switch to its tab instead of snapping away
+  // Switch status tab ONLY on explicit external card jumps (URL deep-link, push click, CommandPalette, Workstreams)
+  const handledJumpNonceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (!selectedCardId) return;
-    const match = snapshot.cards.find((c) => c.id === selectedCardId);
-    if (match && match.status !== statusTab) {
-      setStatusTab(match.status);
-    }
-  }, [selectedCardId, snapshot.cards, statusTab]);
+    if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
+    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
+    if (!match) return;
+    handledJumpNonceRef.current = jumpRequest.nonce;
+    setStatusTab(match.status);
+    onSelectCard(match.id);
+  }, [jumpRequest, snapshot.cards, onSelectCard]);
 
   const activeCard = useMemo(() => {
     if (filteredCards.length === 0) return null;
@@ -205,14 +209,11 @@ export function InboxView({
 
   useEffect(() => {
     if (activeCard && activeCard.id !== selectedCardId) {
-      const deepMatch = selectedCardId
-        ? snapshot.cards.find((c) => c.id === selectedCardId)
-        : null;
-      if (!deepMatch || deepMatch.status === statusTab) {
-        onSelectCard(activeCard.id);
-      }
+      onSelectCard(activeCard.id);
+    } else if (!activeCard && selectedCardId !== null) {
+      onSelectCard(null);
     }
-  }, [activeCard, selectedCardId, snapshot.cards, statusTab, onSelectCard]);
+  }, [activeCard, selectedCardId, onSelectCard]);
 
   // Reset inline UI when switching card
   useEffect(() => {
@@ -448,7 +449,10 @@ export function InboxView({
               <button
                 key={st}
                 type="button"
-                onClick={() => setStatusTab(st)}
+                onClick={() => {
+                  setStatusTab(st);
+                  onSelectCard(null);
+                }}
                 className={`rounded-md px-2 py-1 capitalize transition-colors ${
                   statusTab === st
                     ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--hairline-strong)] font-medium'
@@ -639,6 +643,7 @@ export function InboxView({
                                   const res = await api.replyCard(
                                     activeCard.id,
                                     'Confirmed sent.',
+                                    true,
                                     true
                                   );
                                   onSnapshot(res.snapshot);

@@ -708,7 +708,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     store.resolveStaleConnectorAlerts(new Set(), ['health:wattson:']);
     expect(store.getCardById(connAlert.id)!.status).toBe('open');
 
-    // 8. Retiring stale T3 drafts archives old drafts when thread moves on
+    // 8. Retiring superseded T3 drafts archives old revisions for same contact, preserves unrelated drafts
     store.upsertCommsItem({
       id: 'draft_old_1',
       workspace: 'workspace-a',
@@ -725,8 +725,81 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       createdAt: '2026-12-17T10:00:00Z',
       updatedAt: '2026-12-17T10:00:00Z',
     });
-    store.retireStaleThreadDrafts(new Set(['draft_new_2']));
+    store.upsertCommsItem({
+      id: 'draft_other_contact',
+      workspace: 'workspace-a',
+      channel: 'WhatsApp',
+      direction: 'outbound_draft',
+      state: 'pending_review',
+      contact: 'Jordan Lee',
+      subject: 'Draft for Jordan',
+      preview: 'hello',
+      fullText: 'hello',
+      sourceFile: null,
+      threadId: 'thread-123',
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    store.retireSupersededThreadDrafts(
+      [{ id: 'draft_new_2', threadId: 'thread-123', contact: 'Alex Morgan' }],
+      new Map()
+    );
     expect(store.getCommsById('draft_old_1')!.state).toBe('archived');
+    expect(store.getCommsById('draft_other_contact')!.state).toBe('pending_review');
+
+    // 9. Multi-card thread does not wipe sibling asks on a single human reply until DONE
+    const multi1 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_multi_1',
+      threadId: 'thread-multi',
+      askCreatedAt: '2026-12-17T10:00:00Z',
+    }).card;
+    const multi2 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_multi_2',
+      threadId: 'thread-multi',
+      askCreatedAt: '2026-12-17T10:01:00Z',
+    }).card;
+    store.resolveAnsweredT3Cards(new Map([['thread-multi', '2026-12-17T10:05:00Z']]));
+    expect(store.getCardById(multi1.id)!.status).toBe('open');
+    expect(store.getCardById(multi2.id)!.status).toBe('open');
+    // Once agent emits DONE after both asks, both resolve cleanly
+    store.resolveAnsweredT3Cards(
+      new Map(),
+      new Map([['thread-multi', '2026-12-17T10:06:00Z']])
+    );
+    expect(store.getCardById(multi1.id)!.status).toBe('done');
+    expect(store.getCardById(multi2.id)!.status).toBe('done');
+
+    // 10. Single-card thread stamps resolved_at with replyAt (not wall-clock sync time) so quick re-ask reopens
+    const quickCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_reply_at_ts',
+      threadId: 'thread-single-ts',
+      askCreatedAt: '2026-12-17T10:00:00Z',
+    }).card;
+    store.resolveAnsweredT3Cards(new Map([['thread-single-ts', '2026-12-17T10:00:10Z']]));
+    expect(store.getCardById(quickCard.id)!.resolvedAt).toBe('2026-12-17T10:00:10Z');
+    const reAsked = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_reply_at_ts',
+      threadId: 'thread-single-ts',
+      askCreatedAt: '2026-12-17T10:00:20Z',
+    });
+    expect(reAsked.isNew).toBe(true);
+    expect(reAsked.card.status).toBe('open');
+
+    // 11. listSnapshotCards bounds resolved cards and truncates oversized archive bodies
+    const longDone = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_long_done',
+      body: 'x'.repeat(8000),
+      status: 'done',
+      threadId: null,
+    }).card;
+    const snapCard = store.listSnapshotCards(60).find((c) => c.id === longDone.id)!;
+    expect(snapCard.body.length).toBeLessThan(4100);
 
     await app.close();
   });

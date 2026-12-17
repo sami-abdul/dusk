@@ -258,6 +258,7 @@ export interface T3CollectionResult {
   draftComms: CommsItem[];
   providerRuns24h: Map<string, { runs: number; failed: number }>;
   latestHumanReplyByThread: Map<string, string>;
+  latestDoneAtByThread: Map<string, string>;
   t3Error: string | null;
 }
 
@@ -313,6 +314,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       draftComms: [],
       providerRuns24h: new Map(),
       latestHumanReplyByThread: new Map(),
+      latestDoneAtByThread: new Map(),
       t3Error: threadsRes.error,
     };
   }
@@ -375,6 +377,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
   const workstreams: Workstream[] = [];
   const draftComms: CommsItem[] = [];
   const latestHumanReplyByThread = new Map<string, string>();
+  const latestDoneAtByThread = new Map<string, string>();
 
   if (topThreads.length === 0) {
     return {
@@ -383,6 +386,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       draftComms,
       providerRuns24h,
       latestHumanReplyByThread,
+      latestDoneAtByThread,
       t3Error: null,
     };
   }
@@ -419,6 +423,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       draftComms: [],
       providerRuns24h,
       latestHumanReplyByThread,
+      latestDoneAtByThread,
       t3Error: msgsRes.error,
     };
   }
@@ -489,13 +494,15 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       }
     }
 
-    // Find newest substantive human reply timestamp (ignore control-plane housekeeping dispatches)
-    const isHousekeepingDispatch = (txt: string): boolean => {
+    // Find newest substantive human reply timestamp (ignore control-plane housekeeping & single-card inbox replies)
+    const isHousekeepingOrSingleCardDispatch = (txt: string): boolean => {
       const trimmed = txt.trim();
       return (
         /^(?:min|max)\s+lane$/i.test(trimmed) ||
         /^Sent message to .+\.$/i.test(trimmed) ||
-        /^Revise the draft for /i.test(trimmed)
+        /^Revise the draft for /i.test(trimmed) ||
+        /^Go with your default:/i.test(trimmed) ||
+        /^Confirmed sent\.$/i.test(trimmed)
       );
     };
 
@@ -504,7 +511,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       if (
         threadMsgs[i].role === 'user' &&
         threadMsgs[i].created_by === 'user' &&
-        !isHousekeepingDispatch(threadMsgs[i].text ?? '')
+        !isHousekeepingOrSingleCardDispatch(threadMsgs[i].text ?? '')
       ) {
         lastHumanIdx = i;
         latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
@@ -525,6 +532,8 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
         latestAsstBlock = parsed;
         if (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED') {
           unresolvedAsks.push({ idx: i, block: parsed });
+        } else if (parsed.state === 'DONE') {
+          latestDoneAtByThread.set(th.thread_id, msg.created_at);
         }
       }
 
@@ -711,6 +720,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
     draftComms,
     providerRuns24h,
     latestHumanReplyByThread,
+    latestDoneAtByThread,
     t3Error: null,
   };
 }

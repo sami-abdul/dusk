@@ -297,6 +297,7 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       .object({
         message: z.string().min(1).max(8000),
         markDone: z.boolean().optional().default(true),
+        confirmSent: z.boolean().optional().default(false),
       })
       .parse(req.body);
 
@@ -309,7 +310,9 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       }
       const res = await dispatchToT3Thread(config, card.threadId, body.message);
       if (!res.ok) {
-        return reply.code(502).send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
+        return reply
+          .code(res.timedOut ? 504 : 502)
+          .send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
       }
       store.recordAudit({
         action: 't3_reply',
@@ -330,8 +333,11 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
 
     if (body.markDone) {
       store.updateCardStatus(card.id, 'done', { resolutionNote: body.message.slice(0, 140) });
-      if (card.kind === 'outbound_draft' && card.threadId) {
-        store.approvePendingDraftCommsForThread(card.threadId);
+      // Only approve the matching contact's draft when explicitly confirmed via slide-to-confirm
+      if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
+        const draftContact =
+          typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : null;
+        store.approvePendingDraftCommsForThread(card.threadId, draftContact);
       }
     }
     return { ok: true, snapshot: sync.emitSnapshot() };
@@ -358,7 +364,9 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       const dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
       const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
       if (!res.ok) {
-        return reply.code(502).send({ error: res.stderr || 'Failed to dispatch default to T3' });
+        return reply
+          .code(res.timedOut ? 504 : 502)
+          .send({ error: res.stderr || 'Failed to dispatch default to T3' });
       }
     }
     store.updateCardStatus(card.id, 'done', {
@@ -538,7 +546,9 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
     const body = z.object({ lane: z.enum(['min', 'max']) }).parse(req.body);
     const res = await dispatchToT3Thread(config, threadId, `${body.lane} lane`);
     if (!res.ok) {
-      return reply.code(502).send({ error: res.stderr || 'Failed to switch lane' });
+      return reply
+        .code(res.timedOut ? 504 : 502)
+        .send({ error: res.stderr || 'Failed to switch lane' });
     }
     store.recordAudit({
       action: 'switch_lane',

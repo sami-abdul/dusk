@@ -259,6 +259,36 @@ export class Store {
     return row ? this.rowToCard(row) : null;
   }
 
+  listSnapshotCards(resolvedLimit = 60): InboxCard[] {
+    const activeRows = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE status IN ('open', 'snoozed') ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, score DESC, ask_created_at DESC`
+      )
+      .all() as Record<string, unknown>[];
+    const resolvedRows = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE status IN ('done', 'hidden') ORDER BY updated_at DESC LIMIT ?`
+      )
+      .all(resolvedLimit) as Record<string, unknown>[];
+    return [
+      ...activeRows.map((r) => this.rowToCard(r)),
+      ...resolvedRows.map((r) => {
+        const card = this.rowToCard(r);
+        return card.body.length > 4000
+          ? { ...card, body: `${card.body.slice(0, 4000)}\n...[truncated in archive view]` }
+          : card;
+      }),
+    ];
+  }
+
+  pruneOldResolvedCards(retentionDays = 30): number {
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 3600 * 1000).toISOString();
+    const res = this.db
+      .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
+      .run(cutoff);
+    return Number(res.changes);
+  }
+
   listCards(status?: CardStatus): InboxCard[] {
     const stmt = status
       ? this.db.prepare(
@@ -505,7 +535,16 @@ export class Store {
       .run(now, resolutionNote, now, threadId);
   }
 
-  approvePendingDraftCommsForThread(threadId: string): void {
+  approvePendingDraftCommsForThread(threadId: string, contact?: string | null): void {
+    if (contact && contact.trim()) {
+      this.db
+        .prepare(
+          `UPDATE comms_items SET state = 'approved'
+           WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review' AND LOWER(contact) = LOWER(?)`
+        )
+        .run(threadId, contact.trim());
+      return;
+    }
     this.db
       .prepare(
         `UPDATE comms_items SET state = 'approved'
@@ -514,14 +553,32 @@ export class Store {
       .run(threadId);
   }
 
-  retireStaleThreadDrafts(activeDraftIds: Set<string>): void {
+  retireSupersededThreadDrafts(
+    activeDrafts: { id: string; threadId: string | null; contact: string }[],
+    latestDoneAtByThread: Map<string, string>
+  ): void {
+    const activeIds = new Set(activeDrafts.map((d) => d.id));
+    const activeKeys = new Set(
+      activeDrafts
+        .filter((d) => d.threadId)
+        .map((d) => `${d.threadId}::${d.contact.toLowerCase()}`)
+    );
     const rows = this.db
       .prepare(
-        `SELECT id FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+        `SELECT id, thread_id, contact, created_at FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
       )
-      .all() as { id: string }[];
+      .all() as { id: string; thread_id: string; contact: string; created_at: string }[];
     for (const row of rows) {
-      if (!activeDraftIds.has(row.id)) {
+      if (activeIds.has(row.id)) continue;
+      const key = `${row.thread_id}::${row.contact.toLowerCase()}`;
+      const supersededByNewRevision = activeKeys.has(key);
+      const doneAt = latestDoneAtByThread.get(row.thread_id);
+      const threadFinishedAfterDraft =
+        Boolean(doneAt) &&
+        Number.isFinite(Date.parse(doneAt!)) &&
+        Number.isFinite(Date.parse(row.created_at)) &&
+        Date.parse(doneAt!) > Date.parse(row.created_at);
+      if (supersededByNewRevision || threadFinishedAfterDraft) {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       }
     }
@@ -543,25 +600,52 @@ export class Store {
     }
   }
 
-  resolveAnsweredT3Cards(latestHumanReplyByThread: Map<string, string>): void {
-    if (latestHumanReplyByThread.size === 0) return;
+  resolveAnsweredT3Cards(
+    latestHumanReplyByThread: Map<string, string>,
+    latestDoneAtByThread: Map<string, string> = new Map()
+  ): void {
+    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) return;
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
         `SELECT id, thread_id, ask_created_at FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
       .all() as { id: string; thread_id: string; ask_created_at: string }[];
+
+    const openCountByThread = new Map<string, number>();
+    for (const r of rows) {
+      openCountByThread.set(r.thread_id, (openCountByThread.get(r.thread_id) ?? 0) + 1);
+    }
+
     for (const row of rows) {
-      const replyAt = latestHumanReplyByThread.get(row.thread_id);
-      if (!replyAt) continue;
-      const replyMs = Date.parse(replyAt);
       const askMs = Date.parse(row.ask_created_at);
-      if (Number.isFinite(replyMs) && Number.isFinite(askMs) && replyMs > askMs) {
+      if (!Number.isFinite(askMs)) continue;
+
+      const replyAt = latestHumanReplyByThread.get(row.thread_id);
+      const doneAt = latestDoneAtByThread.get(row.thread_id);
+      const openCount = openCountByThread.get(row.thread_id) ?? 1;
+
+      const doneMs = doneAt ? Date.parse(doneAt) : NaN;
+      if (Number.isFinite(doneMs) && doneMs > askMs) {
+        // Agent explicitly signaled DONE after this ask
         this.db
           .prepare(
             `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
           )
-          .run(now, now, row.id);
+          .run(doneAt!, now, row.id);
+        continue;
+      }
+
+      // Only auto-resolve directly on a human reply when a single open card exists on the thread;
+      // on multi-card threads, wait for explicit per-card resolution or an agent DONE block so sibling asks are never wiped.
+      const replyMs = replyAt ? Date.parse(replyAt) : NaN;
+      if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
+        // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+          )
+          .run(replyAt!, now, row.id);
       }
     }
   }

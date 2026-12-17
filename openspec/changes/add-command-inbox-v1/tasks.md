@@ -27,4 +27,4 @@
 - [x] 4.2 Create local runtime workspace config at `~/.config/command-inbox/workspaces.json` (outside git) and verify live ingestion against host data
 - [x] 4.3 Visually inspect rendered desktop, mobile, and dark-mode viewports with `impeccable shot` and polish layout, contrast, and state issues
 - [x] 4.4 Install and start `command-inbox.service` (systemd user unit) on `127.0.0.1:8470` and configure Tailscale Serve HTTPS proxy
-- [ ] 4.5 Push `feat/command-inbox-v1`, open PR with screenshots and verification output, and run code review loop
+- [x] 4.5 Push `feat/command-inbox-v1`, open PR with screenshots and verification output, and run code review loop

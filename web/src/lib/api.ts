@@ -41,10 +41,10 @@ export const api = {
   getSnapshot: () => apiFetch<DashboardSnapshot>('/api/snapshot'),
   syncNow: () => apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }),
 
-  replyCard: (id: string, message: string, markDone = true) =>
+  replyCard: (id: string, message: string, markDone = true, confirmSent = false) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/reply`, {
       method: 'POST',
-      body: JSON.stringify({ message, markDone }),
+      body: JSON.stringify({ message, markDone, confirmSent }),
     }),
 
   takeDefault: (id: string) =>
