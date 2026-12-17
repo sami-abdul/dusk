@@ -1,0 +1,660 @@
+import fs from 'node:fs';
+import type { ServerResponse } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import Fastify from 'fastify';
+import { ZodError, z } from 'zod';
+import {
+  configureT3Thread,
+  dispatchToT3Thread,
+  getT3ThreadMessages,
+  isValidProviderOrModel,
+  isValidThreadId,
+} from './actions/t3-dispatch.js';
+import { isThreadExcludedById } from './collectors/t3.js';
+import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
+import { loadConfig } from './config.js';
+import { Store } from './db.js';
+import { isValidPushEndpoint, PushService } from './services/push.js';
+import { VoiceBusyError, VoiceService } from './services/voice.js';
+import { SyncEngine } from './sync.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const MAX_SSE_CLIENTS = 20;
+
+function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
+  const allowed = new Set<string>([
+    `http://127.0.0.1:${port}`,
+    `http://localhost:${port}`,
+  ]);
+  if (tailscaleUrl) {
+    try {
+      allowed.add(new URL(tailscaleUrl).origin);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    allowed.add('http://127.0.0.1:5173');
+    allowed.add('http://localhost:5173');
+  }
+  return allowed;
+}
+
+export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean }) {
+  const config = loadConfig();
+  const dataDir = path.join(REPO_ROOT, 'data');
+  const dbPath = opts?.dbPath ?? path.join(dataDir, 'command-inbox.sqlite');
+  const store = new Store(dbPath);
+  const push = new PushService(store, config, dataDir);
+  const voice = new VoiceService(REPO_ROOT);
+  const sync = new SyncEngine(store, config, push, voice);
+  const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
+
+  const app = Fastify({ logger: { level: 'warn' } });
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      // Allow same-origin / non-browser requests with no Origin header, or explicit allowlist
+      if (!origin || allowedOrigins.has(origin)) {
+        cb(null, true);
+      } else {
+        cb(null, false);
+      }
+    },
+  });
+  await app.register(multipart, { limits: { fileSize: 15 * 1024 * 1024 } });
+
+  // Strict origin / cross-site fetch guard + optional bearer token on all /api/* endpoints
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.url.startsWith('/api/')) return;
+    const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+    if (secFetchSite === 'cross-site') {
+      return reply.code(403).send({ error: 'Cross-site API request rejected' });
+    }
+    const origin = req.headers.origin;
+    if (origin && !allowedOrigins.has(origin)) {
+      return reply.code(403).send({ error: 'Origin not allowed' });
+    }
+    if (config.apiToken && req.url !== '/api/health') {
+      const auth = req.headers.authorization ?? '';
+      if (auth !== `Bearer ${config.apiToken}`) {
+        return reply.code(401).send({ error: 'Unauthorized' });
+      }
+    }
+  });
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof ZodError) {
+      return reply.code(400).send({
+        error: 'Invalid request payload',
+        issues: err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`),
+      });
+    }
+    if (err instanceof VoiceBusyError) {
+      return reply.code(429).send({ error: err.message });
+    }
+    const status = (err as { statusCode?: number }).statusCode;
+    if (status && status >= 400 && status < 500) {
+      return reply.code(status).send({ error: (err as Error).message });
+    }
+    return reply.code(500).send({ error: 'Internal server error' });
+  });
+
+  // Track active SSE connections for clean teardown on shutdown
+  const sseClients = new Set<{ raw: ServerResponse; cleanup: () => void }>();
+
+  // Health probe
+  app.get('/api/health', async () => ({
+    ok: true,
+    syncedAt: sync.buildSnapshot().syncedAt,
+  }));
+
+  // Full live snapshot
+  app.get('/api/snapshot', async () => sync.buildSnapshot());
+
+  // Manual sync trigger
+  app.post('/api/sync', async () => {
+    const snap = await sync.syncNow(false);
+    return snap;
+  });
+
+  // Live SSE stream
+  app.get('/api/events', (req, reply) => {
+    if (sseClients.size >= MAX_SSE_CLIENTS) {
+      return reply.code(429).send({ error: 'Too many active event streams' });
+    }
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+
+    let closed = false;
+    const safeWrite = (chunk: string) => {
+      if (closed || reply.raw.writableEnded || reply.raw.destroyed) {
+        cleanup();
+        return;
+      }
+      try {
+        reply.raw.write(chunk);
+      } catch {
+        cleanup();
+      }
+    };
+
+    const send = (payload: unknown) => {
+      safeWrite(`event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const unsub = sync.subscribe(send);
+    const keepalive = setInterval(() => {
+      safeWrite(': keepalive\n\n');
+    }, 25000);
+
+    const clientEntry = {
+      raw: reply.raw,
+      cleanup: () => {},
+    };
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepalive);
+      unsub();
+      sseClients.delete(clientEntry);
+      if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+        try {
+          reply.raw.end();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    clientEntry.cleanup = cleanup;
+    sseClients.add(clientEntry);
+
+    req.raw.on('close', cleanup);
+    reply.raw.on('error', cleanup);
+    send(sync.buildSnapshot());
+  });
+
+  // ---- Card Actions ----
+
+  app.post('/api/cards/:id/reply', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        message: z.string().min(1).max(8000),
+        markDone: z.boolean().optional().default(true),
+      })
+      .parse(req.body);
+
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+
+    if (card.threadId) {
+      if (await isThreadExcludedById(config, card.threadId)) {
+        return reply.code(403).send({ error: 'Thread is excluded by policy' });
+      }
+      const res = await dispatchToT3Thread(config, card.threadId, body.message);
+      if (!res.ok) {
+        return reply.code(502).send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
+      }
+      store.recordAudit({
+        action: 't3_reply',
+        targetType: 'card',
+        targetId: card.id,
+        summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+        detail: body.message.slice(0, 240),
+      });
+    } else {
+      store.recordAudit({
+        action: 'card_note',
+        targetType: 'card',
+        targetId: card.id,
+        summary: `Recorded response on ${card.title}`,
+        detail: body.message.slice(0, 240),
+      });
+    }
+
+    if (body.markDone) {
+      store.updateCardStatus(card.id, 'done', { resolutionNote: body.message.slice(0, 140) });
+    }
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  app.post('/api/cards/:id/take-default', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (card.kind === 'outbound_draft' || card.kind === 'auth_grant') {
+      return reply
+        .code(400)
+        .send({ error: 'Outbound drafts and auth grants require explicit operator action.' });
+    }
+    if (!card.recommendedDefault || !card.reversibleDefault) {
+      return reply
+        .code(400)
+        .send({ error: 'This card has no reversible default; send an explicit reply instead.' });
+    }
+    if (card.threadId) {
+      if (await isThreadExcludedById(config, card.threadId)) {
+        return reply.code(403).send({ error: 'Thread is excluded by policy' });
+      }
+      const dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
+      const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
+      if (!res.ok) {
+        return reply.code(502).send({ error: res.stderr || 'Failed to dispatch default to T3' });
+      }
+    }
+    store.updateCardStatus(card.id, 'done', {
+      resolutionNote: `default: ${card.recommendedDefault}`,
+    });
+    store.recordAudit({
+      action: 'take_default',
+      targetType: 'card',
+      targetId: card.id,
+      summary: `Accepted default on ${card.title}`,
+      detail: card.recommendedDefault,
+    });
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  app.post('/api/cards/:id/status', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        status: z.enum(['open', 'snoozed', 'done', 'hidden']),
+        snoozedUntil: z.string().datetime().nullable().optional(),
+        note: z.string().max(1000).nullable().optional(),
+        rememberRule: z
+          .object({
+            matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
+            matchValue: z.string().min(1).max(200),
+            reason: z.string().min(1).max(300),
+          })
+          .optional(),
+      })
+      .parse(req.body);
+
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+
+    const resolutionNote =
+      body.status === 'hidden' && body.rememberRule
+        ? 'suppressed_by_rule'
+        : (body.note ?? null);
+
+    store.updateCardStatus(card.id, body.status, {
+      snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
+      resolutionNote,
+    });
+
+    if (body.status === 'hidden' && body.rememberRule) {
+      store.addRule({
+        ruleType: 'suppress',
+        matchField: body.rememberRule.matchField,
+        matchValue: body.rememberRule.matchValue,
+        priorityOverride: null,
+        reason: body.rememberRule.reason,
+        active: true,
+      });
+      sync.reapplyRules();
+    }
+
+    store.recordAudit({
+      action: `card_${body.status}`,
+      targetType: 'card',
+      targetId: card.id,
+      summary: `Marked "${card.title.slice(0, 60)}" as ${body.status}`,
+      detail: body.rememberRule?.reason ?? body.note ?? body.snoozedUntil ?? null,
+    });
+
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  app.post('/api/cards/:id/priority', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        priority: z.enum(['urgent', 'high', 'normal', 'low']),
+        remember: z.boolean().optional().default(true),
+      })
+      .parse(req.body);
+
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+
+    if (body.remember && (card.threadId || card.sender)) {
+      const isBoost = body.priority === 'urgent' || body.priority === 'high';
+      store.addRule({
+        ruleType: isBoost ? 'boost' : 'demote',
+        matchField: card.threadId ? 'thread_id' : 'sender',
+        matchValue: card.threadId ?? card.sender ?? card.title,
+        priorityOverride: body.priority,
+        reason: `Prioritized ${card.sender ?? card.threadTitle ?? 'source'} as ${body.priority}`,
+        active: true,
+      });
+      sync.reapplyRules();
+    } else {
+      const scoreMap = { urgent: 110, high: 85, normal: 55, low: 25 };
+      store.updateCardPriorityAndScore(
+        card.id,
+        body.priority,
+        scoreMap[body.priority],
+        card.appliedRuleIds,
+        true
+      );
+    }
+
+    store.recordAudit({
+      action: 'priority_change',
+      targetType: 'card',
+      targetId: card.id,
+      summary: `Set priority to ${body.priority} on ${card.title.slice(0, 60)}`,
+      detail: body.remember ? 'Saved preference rule' : 'One-off override',
+    });
+
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  // ---- Thread Inspect, Configure (Subscription/Model switch) & Lane ----
+
+  app.get('/api/threads/:threadId/messages', async (req, reply) => {
+    const { threadId } = req.params as { threadId: string };
+    if (!isValidThreadId(threadId)) {
+      return reply.code(400).send({ error: 'Invalid thread identifier' });
+    }
+    if (await isThreadExcludedById(config, threadId)) {
+      return reply.code(403).send({ error: 'Thread is excluded by policy' });
+    }
+    return getT3ThreadMessages(config, threadId, 10);
+  });
+
+  app.post('/api/threads/:threadId/configure', async (req, reply) => {
+    const { threadId } = req.params as { threadId: string };
+    if (!isValidThreadId(threadId)) {
+      return reply.code(400).send({ error: 'Invalid thread identifier' });
+    }
+    if (await isThreadExcludedById(config, threadId)) {
+      return reply.code(403).send({ error: 'Thread is excluded by policy' });
+    }
+    const body = z
+      .object({
+        provider: z.string().refine(isValidProviderOrModel, 'Invalid provider identifier'),
+        model: z.string().refine(isValidProviderOrModel, 'Invalid model identifier'),
+      })
+      .parse(req.body);
+
+    const res = await configureT3Thread(config, threadId, body.provider, body.model);
+    if (!res.ok) {
+      return reply.code(502).send({ error: res.stderr || 'Failed to configure thread' });
+    }
+    store.recordAudit({
+      action: 'switch_subscription',
+      targetType: 'thread',
+      targetId: threadId,
+      summary: `Switched thread to ${body.provider} (${body.model})`,
+      detail: null,
+    });
+    const snapshot = await sync.syncNow(false);
+    return { ok: true, snapshot };
+  });
+
+  app.post('/api/threads/:threadId/lane', async (req, reply) => {
+    const { threadId } = req.params as { threadId: string };
+    if (!isValidThreadId(threadId)) {
+      return reply.code(400).send({ error: 'Invalid thread identifier' });
+    }
+    if (await isThreadExcludedById(config, threadId)) {
+      return reply.code(403).send({ error: 'Thread is excluded by policy' });
+    }
+    const body = z.object({ lane: z.enum(['min', 'max']) }).parse(req.body);
+    const res = await dispatchToT3Thread(config, threadId, `${body.lane} lane`);
+    if (!res.ok) {
+      return reply.code(502).send({ error: res.stderr || 'Failed to switch lane' });
+    }
+    store.recordAudit({
+      action: 'switch_lane',
+      targetType: 'thread',
+      targetId: threadId,
+      summary: `Switched thread lane to ${body.lane}`,
+      detail: null,
+    });
+    const snapshot = await sync.syncNow(false);
+    return { ok: true, snapshot };
+  });
+
+  // ---- Comms Human-Confirm Gate (NEVER auto-sends externally) ----
+
+  app.post('/api/comms/:id/confirm', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        action: z.enum(['approved_sent', 'archive', 'request_revision']),
+        revisionNote: z.string().max(4000).optional(),
+      })
+      .parse(req.body);
+
+    const item = store.getCommsById(id);
+    if (!item) return reply.code(404).send({ error: 'Comms item not found' });
+
+    if (body.action === 'request_revision') {
+      const note = body.revisionNote?.trim() ?? '';
+      if (!item.threadId || !note) {
+        return reply
+          .code(400)
+          .send({ error: 'Revision requests require a linked T3 thread and a non-empty note' });
+      }
+      if (await isThreadExcludedById(config, item.threadId)) {
+        return reply.code(403).send({ error: 'Thread is excluded by policy' });
+      }
+      const res = await dispatchToT3Thread(
+        config,
+        item.threadId,
+        `Revise the draft for ${item.contact}: ${note}`
+      );
+      if (!res.ok) {
+        return reply.code(502).send({ error: res.stderr || 'Failed to dispatch revision request' });
+      }
+      store.recordAudit({
+        action: 'draft_revision',
+        targetType: 'comms',
+        targetId: item.id,
+        summary: `Requested revision on draft for ${item.contact}`,
+        detail: note,
+      });
+      return { ok: true, snapshot: sync.emitSnapshot() };
+    }
+
+    if (body.action === 'approved_sent' && item.threadId) {
+      if (!(await isThreadExcludedById(config, item.threadId))) {
+        const res = await dispatchToT3Thread(config, item.threadId, `Sent message to ${item.contact}.`);
+        if (!res.ok) {
+          return reply
+            .code(502)
+            .send({ error: res.stderr || 'Failed to notify thread of confirmed send' });
+        }
+      }
+    }
+
+    const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
+    store.updateCommsState(item.id, nextState);
+    store.recordAudit({
+      action: `comms_${body.action}`,
+      targetType: 'comms',
+      targetId: item.id,
+      summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
+      detail: item.channel,
+    });
+
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  // ---- Tracker Triage Mutations ----
+
+  app.post('/api/trackers/:id/mutate', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        close: z.boolean().optional(),
+        dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      })
+      .refine((v) => v.close !== undefined || v.dueDate !== undefined, {
+        message: 'Must provide close or dueDate',
+      })
+      .parse(req.body);
+
+    const item = store.getTrackerItemById(id);
+    if (!item) return reply.code(404).send({ error: 'Tracker item not found' });
+
+    const res =
+      item.source === 'linear'
+        ? await mutateLinearIssue(config, item.id, body)
+        : await mutatePlaneIssue(config, item.id, body);
+
+    if (!res.ok) {
+      return reply.code(502).send({ error: res.detail });
+    }
+    store.recordAudit({
+      action: body.close ? 'tracker_close' : 'tracker_reschedule',
+      targetType: 'tracker',
+      targetId: item.issueKey,
+      summary: body.close
+        ? `Closed ${item.issueKey} on ${item.source}`
+        : `Moved ${item.issueKey} due date to ${body.dueDate}`,
+      detail: item.title,
+    });
+    const snapshot = await sync.syncNow(false);
+    return { ok: true, snapshot };
+  });
+
+  // ---- Preference Rules ----
+
+  app.post('/api/rules', async (req) => {
+    const body = z
+      .object({
+        ruleType: z.enum(['boost', 'demote', 'suppress']),
+        matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
+        matchValue: z.string().min(1).max(200),
+        priorityOverride: z.enum(['urgent', 'high', 'normal', 'low']).nullable().optional(),
+        reason: z.string().min(1).max(300),
+      })
+      .parse(req.body);
+    store.addRule({
+      ...body,
+      priorityOverride: body.priorityOverride ?? null,
+      active: true,
+    });
+    return { ok: true, snapshot: sync.reapplyRules() };
+  });
+
+  app.patch('/api/rules/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ active: z.boolean() }).parse(req.body);
+    store.toggleRule(id, body.active);
+    return { ok: true, snapshot: sync.reapplyRules() };
+  });
+
+  app.delete('/api/rules/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    store.deleteRule(id);
+    return { ok: true, snapshot: sync.reapplyRules() };
+  });
+
+  // ---- Push Notifications (Tier-1 VAPID) ----
+
+  app.post('/api/push/subscribe', async (req, reply) => {
+    const body = z
+      .object({
+        endpoint: z.string().url(),
+        keys: z.object({ p256dh: z.string().min(1), auth: z.string().min(1) }),
+      })
+      .parse(req.body);
+    if (!isValidPushEndpoint(body.endpoint)) {
+      return reply
+        .code(400)
+        .send({ error: 'Push subscription endpoint must be a standard HTTPS browser push service' });
+    }
+    store.savePushSubscription({
+      endpoint: body.endpoint,
+      p256dh: body.keys.p256dh,
+      auth: body.keys.auth,
+      userAgent: req.headers['user-agent'] ?? null,
+    });
+    return { ok: true, snapshot: sync.emitSnapshot() };
+  });
+
+  app.post('/api/push/test', async () => {
+    return push.sendTest();
+  });
+
+  // ---- Local Voice Transcription (faster-whisper) ----
+
+  app.post('/api/voice/transcribe', async (req, reply) => {
+    const part = await req.file();
+    if (!part) return reply.code(400).send({ error: 'No audio file uploaded' });
+    const buf = await part.toBuffer();
+    if (buf.length < 128) {
+      return reply.code(400).send({ error: 'Audio recording is empty' });
+    }
+    const ext = part.mimetype.includes('ogg')
+      ? 'ogg'
+      : part.mimetype.includes('wav')
+        ? 'wav'
+        : part.mimetype.includes('mp4')
+          ? 'mp4'
+          : 'webm';
+    try {
+      const result = await voice.transcribeBuffer(buf, ext);
+      return { ok: true, ...result };
+    } catch (err) {
+      if (err instanceof VoiceBusyError) {
+        return reply.code(429).send({ error: err.message });
+      }
+      return reply.code(500).send({ error: 'Voice transcription failed' });
+    }
+  });
+
+  // Serve built frontend when web/dist exists
+  const webDist = path.join(REPO_ROOT, 'web', 'dist');
+  if (fs.existsSync(webDist)) {
+    await app.register(fastifyStatic, { root: webDist, prefix: '/' });
+    app.setNotFoundHandler((req, reply) => {
+      if (req.url.startsWith('/api/')) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  let syncInterval: NodeJS.Timeout | null = null;
+  if (!opts?.disableTimer) {
+    void sync.syncNow(false).catch((err) => console.warn('[sync] initial sync failed:', err));
+    syncInterval = setInterval(() => {
+      void sync.syncNow(true).catch((err) => console.warn('[sync] periodic sync failed:', err));
+    }, 30000);
+  }
+
+  app.addHook('onClose', async () => {
+    if (syncInterval) clearInterval(syncInterval);
+    for (const client of Array.from(sseClients)) {
+      client.cleanup();
+    }
+    store.close();
+  });
+
+  return { app, store, sync, config };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const { app, config } = await createApp();
+  await app.listen({ port: config.port, host: config.host });
+  console.log(`Command Inbox listening on http://${config.host}:${config.port}`);
+}

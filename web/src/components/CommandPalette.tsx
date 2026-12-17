@@ -1,0 +1,261 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  Activity,
+  Inbox,
+  MessageSquare,
+  RefreshCw,
+  Search,
+  Server,
+} from 'lucide-react';
+import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { spring } from '@/lib/springs';
+import type { DashboardSnapshot } from '@/lib/types';
+
+interface PaletteResult {
+  id: string;
+  group: string;
+  label: string;
+  sublabel: string;
+  icon: typeof Inbox;
+  onSelect: () => void;
+}
+
+function ResultRow({
+  item,
+  index,
+  selected,
+  registerItem,
+}: {
+  item: PaletteResult;
+  index: number;
+  selected: boolean;
+  registerItem: (index: number, el: HTMLElement | null) => void;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useRegisterFluidHoverItem(registerItem, index, ref);
+  const Icon = item.icon;
+  return (
+    <button
+      ref={ref}
+      type="button"
+      onClick={item.onSelect}
+      className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm ${
+        selected ? 'bg-[var(--bg-active)]' : ''
+      }`}
+    >
+      <Icon className="relative z-10 size-4 shrink-0 text-[var(--ink-muted)]" />
+      <div className="relative z-10 min-w-0 flex-1">
+        <div className="truncate font-medium text-[var(--ink)]">{item.label}</div>
+        <div className="truncate text-xs text-[var(--ink-muted)]">{item.sublabel}</div>
+      </div>
+      <span className="relative z-10 shrink-0 font-mono text-[10.5px] uppercase text-[var(--ink-muted)]">
+        {item.group}
+      </span>
+    </button>
+  );
+}
+
+export function CommandPalette({
+  open,
+  onClose,
+  snapshot,
+  onNavigate,
+  onSelectCard,
+  onSelectComms,
+  onSyncNow,
+}: {
+  open: boolean;
+  onClose: () => void;
+  snapshot: DashboardSnapshot;
+  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health') => void;
+  onSelectCard: (id: string) => void;
+  onSelectComms: (id: string) => void;
+  onSyncNow: () => void;
+}) {
+  const [query, setQuery] = useState('');
+  const [cursor, setCursor] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const hover = useFluidHover(listRef, { axis: 'y' });
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setCursor(0);
+      setTimeout(() => inputRef.current?.focus(), 20);
+    }
+  }, [open]);
+
+  const results = useMemo<PaletteResult[]>(() => {
+    const q = query.trim().toLowerCase();
+    const out: PaletteResult[] = [];
+
+    // Actions
+    if (!q || 'sync refresh now'.includes(q)) {
+      out.push({
+        id: 'act_sync',
+        group: 'Action',
+        label: 'Sync all connectors & threads now',
+        sublabel: 'Refresh T3, wattson-t3, Plane, Linear, and vault logs',
+        icon: RefreshCw,
+        onSelect: () => {
+          onSyncNow();
+          onClose();
+        },
+      });
+    }
+
+    for (const c of snapshot.cards.filter((x) => x.status === 'open')) {
+      if (!q || `${c.title} ${c.summary} ${c.sender ?? ''}`.toLowerCase().includes(q)) {
+        out.push({
+          id: c.id,
+          group: 'Needs You',
+          label: c.summary,
+          sublabel: c.sender ?? c.threadTitle ?? c.kind,
+          icon: Inbox,
+          onSelect: () => {
+            onNavigate('inbox');
+            onSelectCard(c.id);
+            onClose();
+          },
+        });
+      }
+    }
+
+    for (const w of snapshot.workstreams) {
+      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel}`.toLowerCase().includes(q)) {
+        out.push({
+          id: w.id,
+          group: 'Workstream',
+          label: w.title,
+          sublabel: `${w.activeProvider} · ${w.blockedOnMeCount} blocked · ${w.runningWorkersCount} running`,
+          icon: Activity,
+          onSelect: () => {
+            onNavigate('workstreams');
+            onClose();
+          },
+        });
+      }
+    }
+
+    for (const cm of snapshot.comms.slice(0, 15)) {
+      if (!q || `${cm.contact} ${cm.preview} ${cm.channel}`.toLowerCase().includes(q)) {
+        out.push({
+          id: cm.id,
+          group: cm.channel,
+          label: cm.contact,
+          sublabel: cm.preview,
+          icon: MessageSquare,
+          onSelect: () => {
+            onSelectComms(cm.id);
+            onClose();
+          },
+        });
+      }
+    }
+
+    for (const h of snapshot.health.filter((x) => x.state !== 'ok')) {
+      if (!q || `${h.name} ${h.summary}`.toLowerCase().includes(q)) {
+        out.push({
+          id: h.id,
+          group: 'Health',
+          label: h.name,
+          sublabel: h.summary,
+          icon: Server,
+          onSelect: () => {
+            onNavigate('health');
+            onClose();
+          },
+        });
+      }
+    }
+
+    return out.slice(0, 14);
+  }, [query, snapshot, onNavigate, onSelectCard, onSelectComms, onSyncNow, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setCursor((c) => (results.length ? (c + 1) % results.length : 0));
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setCursor((c) => (results.length ? (c - 1 + results.length) % results.length : 0));
+      } else if (e.key === 'Enter' && results[cursor]) {
+        e.preventDefault();
+        results[cursor].onSelect();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, results, cursor, onClose]);
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0, transition: spring.fast.exit }}
+          transition={spring.fast}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-[12vh] backdrop-blur-[2px]"
+        >
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Command palette"
+            initial={{ opacity: 0, scale: 0.98, y: -6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.98, y: -4, transition: spring.fast.exit }}
+            transition={spring.moderate}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+          >
+            <div className="flex items-center gap-2.5 border-b border-[var(--hairline)] px-4 py-3">
+              <Search className="size-4 text-[var(--ink-muted)]" />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setCursor(0);
+                }}
+                placeholder="Search asks, workstreams, drafts, connectors..."
+                className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+              />
+              <span className="font-mono text-[11px] text-[var(--ink-muted)]">ESC</span>
+            </div>
+            <div className="max-h-[55vh] overflow-y-auto p-2">
+              {results.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
+                  No matches found.
+                </div>
+              ) : (
+                <div ref={listRef} {...hover.handlers} className="relative flex flex-col">
+                  <FluidHoverHighlight hover={hover} className="rounded-lg" />
+                  {results.map((r, i) => (
+                    <ResultRow
+                      key={r.id}
+                      item={r}
+                      index={i}
+                      selected={i === cursor}
+                      registerItem={hover.registerItem}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

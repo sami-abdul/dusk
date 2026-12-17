@@ -1,0 +1,9 @@
+{
+  "name": "Command Inbox",
+  "short_name": "Inbox",
+  "description": "Agentic software engineering control plane and decision inbox over T3 Code",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F4",
+  "theme_color": "#FAF8F4"
+}
