@@ -210,7 +210,11 @@ async function launchChrome(chromeBin, userDataDir, url) {
 }
 
 function seedSyntheticFixtures(store) {
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const inTwoHoursIso = new Date(nowMs + 2 * 3600 * 1000).toISOString();
+  const inFourHoursIso = new Date(nowMs + 4 * 3600 * 1000).toISOString();
+  const twoHoursAgoIso = new Date(nowMs - 2 * 3600 * 1000).toISOString();
 
   store.upsertCard({
     fingerprint: 'e2e_open_urgent_buried',
@@ -225,6 +229,7 @@ function seedSyntheticFixtures(store) {
     body: 'Migration steps:\n\n3. Approve the rollback plan\n4. Run `pnpm migrate` on staging\n\nNEEDS YOU\nNeeds operator: Approve `prod-db-cutover` before 18:00 PKT\nDefault: hold until approved',
     recommendedDefault: 'hold until approved',
     defaultDeadlinePkt: '18:00 PKT',
+    dueAt: inTwoHoursIso,
     reversibleDefault: false,
     items: [
       {
@@ -232,6 +237,7 @@ function seedSyntheticFixtures(store) {
         defaultAction: 'hold until approved',
         reversible: false,
         deadlinePkt: '18:00 PKT',
+        deadlineAt: inTwoHoursIso,
       },
     ],
     threadId: 'thread-e2e-1',
@@ -260,15 +266,18 @@ function seedSyntheticFixtures(store) {
     title: 'Client Thread: Confirm Thursday call',
     summary: 'Send draft confirmation to Partner One',
     body: '**Draft for Partner One, WhatsApp**\nHi *Partner One*, confirming Thursday at 15:00.',
-    recommendedDefault: 'wait',
-    defaultDeadlinePkt: null,
+    recommendedDefault: null,
+    defaultDeadlinePkt: '18:00 PKT',
+    dueAt: inFourHoursIso,
     reversibleDefault: false,
     items: [
       {
         ask: 'Send draft confirmation to Partner One',
-        defaultAction: 'wait',
+        defaultAction: null,
+        hasDefault: false,
         reversible: false,
-        deadlinePkt: null,
+        deadlinePkt: '18:00 PKT',
+        deadlineAt: inFourHoursIso,
       },
     ],
     threadId: 'thread-e2e-2',
@@ -291,6 +300,46 @@ function seedSyntheticFixtures(store) {
   });
 
   store.upsertCard({
+    fingerprint: 'e2e_open_waiting',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 40,
+    status: 'open',
+    title: 'Docs Thread: Review architecture notes',
+    summary: 'Confirm section layout when convenient',
+    body: 'Please confirm section layout for the docs refresh.',
+    recommendedDefault: 'Keep current layout',
+    defaultDeadlinePkt: null,
+    dueAt: null,
+    reversibleDefault: true,
+    items: [
+      {
+        ask: 'Confirm section layout when convenient',
+        defaultAction: 'Keep current layout',
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+        deadlineAt: null,
+      },
+    ],
+    threadId: 'thread-e2e-3',
+    threadTitle: 'Docs Thread',
+    threadLink: 't3-thread://v2/env-e2e/thread-e2e-3',
+    sourceRef: 't3:thread-e2e-3',
+    sender: 'Docs Thread',
+    channel: 'T3 Thread',
+    buriedTurns: 0,
+    askCreatedAt: twoHoursAgoIso,
+    snoozedUntil: null,
+    resolvedAt: null,
+    resolutionNote: null,
+    appliedRuleIds: [],
+    metadata: {},
+  });
+
+  store.upsertCard({
     fingerprint: 'e2e_snoozed_card',
     kind: 'decision',
     workspace: 'ws-alpha',
@@ -303,6 +352,7 @@ function seedSyntheticFixtures(store) {
     body: 'Snoozed benchmark item.',
     recommendedDefault: null,
     defaultDeadlinePkt: null,
+    dueAt: null,
     reversibleDefault: false,
     items: [],
     threadId: null,
@@ -313,9 +363,40 @@ function seedSyntheticFixtures(store) {
     channel: 'T3 Thread',
     buriedTurns: 0,
     askCreatedAt: nowIso,
-    snoozedUntil: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
+    snoozedUntil: new Date(nowMs + 24 * 3600 * 1000).toISOString(),
     resolvedAt: null,
     resolutionNote: null,
+    appliedRuleIds: [],
+    metadata: {},
+  });
+
+  store.upsertCard({
+    fingerprint: 'e2e_closed_card',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 20,
+    status: 'done',
+    title: 'Closed Followup',
+    summary: 'Completed staging verification',
+    body: 'Staging check already verified.',
+    recommendedDefault: null,
+    defaultDeadlinePkt: null,
+    dueAt: null,
+    reversibleDefault: false,
+    items: [],
+    threadId: null,
+    threadTitle: null,
+    threadLink: null,
+    sourceRef: 't3:closed',
+    sender: 'Staging',
+    channel: 'T3 Thread',
+    buriedTurns: 0,
+    askCreatedAt: twoHoursAgoIso,
+    snoozedUntil: null,
+    resolvedAt: nowIso,
+    resolutionNote: 'verified',
     appliedRuleIds: [],
     metadata: {},
   });
@@ -418,11 +499,11 @@ function seedSyntheticFixtures(store) {
     channel: 'Email',
     direction: 'inbound',
     state: 'needs_reply',
-    contact: 'Jordan Lee',
+    contact: 'Contact A',
     subject: 'Q4 Scope · 2026-12-18',
-    preview: 'Jordan Lee: Ready to review the draft contract',
+    preview: 'Contact A: Ready to review the draft contract',
     fullText: 'Ready to review the draft contract before Friday.',
-    sourceFile: '2026-12-18-jordan-zoho-0600.md',
+    sourceFile: '2026-12-18-contact-a-email-0600.md',
     threadId: null,
     threadLink: null,
     createdAt: nowIso,
@@ -486,6 +567,17 @@ function seedSyntheticFixtures(store) {
   ]);
 
   store.replaceHealthChecks([
+    {
+      id: 'vault-connector:email',
+      category: 'connector',
+      name: 'Email Connector',
+      state: 'ok',
+      summary: 'Synced 2m ago',
+      detail: null,
+      repairHint: null,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: nowIso,
+    },
     {
       id: 'host:local-resources',
       category: 'host',
@@ -580,36 +672,106 @@ async function main() {
     await cdp.send('Page.navigate', { url: baseUrl });
     await Promise.race([loaded, new Promise((r) => setTimeout(r, 4000))]);
 
-    // 1. Wait for Needs You view + synthetic card + Markdown <ol start="3"> & inline <code>
+    // 1. Wait for Needs You view + Nocturne dark default + strict Urgent->Due->Waiting sections + zero buried-turn clutter
     await cdp.waitFor(
       `document.body.innerText.includes('Approve') && document.body.innerText.includes('prod-db-cutover')`,
       'Needs You initial card render'
     );
-    const hasInlineCodeAndOrderedStart = await cdp.evalJs(`(() => {
+    const initialThemeAndOrder = await cdp.evalJs(`(() => {
+      const dark = document.documentElement.classList.contains('dark');
+      const themeColor = document.querySelector('meta[name="theme-color"]')?.getAttribute('content');
+      const queueTone = document.documentElement.dataset.queueTone;
       const codes = Array.from(document.querySelectorAll('code')).map((c) => c.textContent);
       const ol = document.querySelector('ol[start="3"]');
-      return codes.includes('prod-db-cutover') && Boolean(ol);
+      const rows = Array.from(document.querySelectorAll('aside button[data-urgency]')).map((b) => ({
+        urgency: b.getAttribute('data-urgency'),
+        text: (b.textContent || '').trim(),
+      }));
+      const asideText = (document.querySelector('aside')?.innerText || '').toLowerCase();
+      return {
+        dark,
+        themeColor,
+        queueTone,
+        hasInlineCodeAndOrderedStart: codes.includes('prod-db-cutover') && Boolean(ol),
+        hasBuriedText: asideText.includes('buried'),
+        rowCount: rows.length,
+        firstIsCutover: rows[0]?.text.includes('prod-db-cutover') && rows[0]?.urgency === 'urgent',
+        secondIsPartner: rows[1]?.text.includes('Partner One'),
+        thirdIsDocs: rows[2]?.text.includes('Confirm section layout'),
+        hasSectionOrder:
+          asideText.indexOf('urgent') >= 0 &&
+          asideText.indexOf('due') > asideText.indexOf('urgent') &&
+          asideText.indexOf('waiting') > asideText.indexOf('due'),
+      };
     })()`);
-    assert.equal(hasInlineCodeAndOrderedStart, true, 'Expected inline <code> and <ol start="3"> in MarkdownText');
+    assert.equal(initialThemeAndOrder.dark, true, 'Expected Nocturne dark theme by default');
+    assert.equal(initialThemeAndOrder.themeColor, '#070A13', 'Expected Nocturne theme-color');
+    assert.equal(initialThemeAndOrder.queueTone, 'urgent', 'Expected data-queue-tone="urgent"');
+    assert.equal(
+      initialThemeAndOrder.hasInlineCodeAndOrderedStart,
+      true,
+      'Expected inline <code> and <ol start="3"> in MarkdownText'
+    );
+    assert.equal(initialThemeAndOrder.hasBuriedText, false, 'Buried turns clutter must be removed');
+    assert.equal(initialThemeAndOrder.rowCount, 3, 'Expected 3 open cards');
+    assert.equal(initialThemeAndOrder.firstIsCutover, true, 'Urgent card must sort first');
+    assert.equal(initialThemeAndOrder.secondIsPartner, true, 'Due card must sort second');
+    assert.equal(initialThemeAndOrder.thirdIsDocs, true, 'Waiting card must sort third');
+    assert.equal(initialThemeAndOrder.hasSectionOrder, true, 'Expected Urgent -> Due -> Waiting section order');
 
-    // 2. Snoozed status tab stays selected (regression guard against tab snap-back)
-    await cdp.clickButtonByText('Snoozed');
+    // 2. Later & Closed status tabs stay selected (regression guard against tab snap-back)
+    await cdp.clickButtonByText('Later');
     await cdp.waitFor(
       `document.body.innerText.includes('Revisit benchmark threshold tomorrow')`,
-      'Snoozed tab content'
+      'Later tab content'
     );
     await new Promise((r) => setTimeout(r, 350));
-    const stillSnoozed = await cdp.evalJs(`document.body.innerText.includes('Revisit benchmark threshold tomorrow')`);
-    assert.equal(stillSnoozed, true, 'Snoozed tab snapped back unexpectedly');
+    const stillLater = await cdp.evalJs(`document.body.innerText.includes('Revisit benchmark threshold tomorrow')`);
+    assert.equal(stillLater, true, 'Later tab snapped back unexpectedly');
+    await cdp.clickButtonByText('Closed');
+    await cdp.waitFor(
+      `document.body.innerText.includes('Completed staging verification')`,
+      'Closed tab content'
+    );
     await cdp.clickButtonByText('Open');
     await cdp.waitFor(`document.body.innerText.includes('Send draft confirmation')`, 'Return to Open tab');
 
-    // 3. Workspace filter switching (All -> Beta -> All)
+    // 3. Workspace filter switching updates both queue AND left-rail counters accurately (All -> Beta -> All)
+    const allBadges = await cdp.evalJs(`(() => {
+      const navBtns = Array.from(document.querySelectorAll('nav button'));
+      const read = (label) => {
+        const b = navBtns.find((el) => (el.textContent || '').includes(label));
+        return b?.querySelector('[data-badge-count]')?.getAttribute('data-badge-count') ?? '';
+      };
+      return {
+        inbox: read('Needs you'),
+        workstreams: read('Workstreams'),
+        comms: read('Comms'),
+        health: read('Health'),
+      };
+    })()`);
+    assert.equal(allBadges.inbox, '3', 'Expected Needs you badge = 3 under All');
+    assert.equal(allBadges.workstreams, '1', 'Expected Workstreams badge = 1 under All');
+    assert.equal(allBadges.comms, '1', 'Expected Comms badge = 1 under All');
+    assert.equal(allBadges.health, '', 'Expected Health badge hidden (0) when quota exhausted but connectors ok');
+
     await cdp.clickButtonByText('Beta');
     await cdp.waitFor(
       `document.body.innerText.includes('Partner One') && !document.body.innerText.includes('prod-db-cutover')`,
       'Beta workspace filter'
     );
+    await cdp.waitFor(
+      `(() => {
+        const navBtns = Array.from(document.querySelectorAll('nav button'));
+        const read = (label) => {
+          const b = navBtns.find((el) => (el.textContent || '').includes(label));
+          return b?.querySelector('[data-badge-count]')?.getAttribute('data-badge-count') ?? '';
+        };
+        return read('Needs you') === '1' && read('Workstreams') === '' && read('Comms') === '';
+      })()`,
+      'Beta workspace rail badge update'
+    );
+
     await cdp.clickButtonByText('All');
     await cdp.waitFor(`document.body.innerText.includes('prod-db-cutover')`, 'Reset workspace filter to All');
 
@@ -628,12 +790,14 @@ async function main() {
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
     await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'Command palette close on Escape');
 
-    // 6. Workstreams view: rich PR CI failing badge + diff stats + New Workstream modal
+    // 6. Workstreams view: simplified grouping + rich PR CI failing badge + diff stats + NO quota failover clutter + New Workstream modal
     await cdp.clickButtonByText('Workstreams');
     await cdp.waitFor(
-      `document.body.innerText.includes('CI failing') && document.body.innerText.includes('+12') && document.body.innerText.includes('Move to slot-b')`,
-      'Workstreams PR diagnostics and quota failover CTA'
+      `document.body.innerText.includes('Blocked on you') && document.body.innerText.includes('CI failing') && document.body.innerText.includes('+12')`,
+      'Workstreams simplified grouping and PR diagnostics'
     );
+    const hasQuotaFailoverClutter = await cdp.evalJs(`document.body.innerText.includes('Move to slot-b')`);
+    assert.equal(hasQuotaFailoverClutter, false, 'Workstreams view should not render subscription quota failover banners');
     await cdp.clickButtonByText('New workstream');
     await cdp.waitFor(
       `Boolean(document.querySelector('[aria-label="Start new workstream"]')) && (document.querySelector('#nw-project')?.textContent || '').includes('Alpha Service')`,
@@ -645,34 +809,41 @@ async function main() {
     // 7. Comms view: channel pills (Email + Calls) filter cleanly
     await cdp.clickButtonByText('Comms');
     await cdp.waitFor(
-      `document.body.innerText.includes('Jordan Lee') && document.body.innerText.includes('Partner Weekly Sync')`,
+      `document.body.innerText.includes('Contact A') && document.body.innerText.includes('Partner Weekly Sync')`,
       'Comms view multi-channel render'
     );
     await cdp.clickButtonByText('Calls');
     await cdp.waitFor(
-      `document.body.innerText.includes('Partner Weekly Sync') && !document.body.innerText.includes('Jordan Lee')`,
+      `document.body.innerText.includes('Partner Weekly Sync') && !document.body.innerText.includes('Contact A')`,
       'Comms Calls channel filter'
     );
 
-    // 8. Health view: dual 5h/7d quota bars, batch failover CTA, tracker due-date filters
+    // 8. Health view: calm hero when connectors healthy, zero quota progress bars or tracker tables
     await cdp.clickButtonByText('Health');
     await cdp.waitFor(
-      `document.body.innerText.includes('5-hour window') && document.body.innerText.includes('Reassign 1 stream to slot-b') && document.body.innerText.includes('ENG-101')`,
-      'Health view dual quota bars, batch failover, and trackers'
+      `document.body.innerText.includes('All connectors healthy') && document.body.innerText.includes('2 subscription accounts authenticated')`,
+      'Health view calm authenticated hero'
     );
-    await cdp.clickButtonByText('Overdue');
-    await cdp.waitFor(
-      `document.body.innerText.includes('ENG-101') && !document.body.innerText.includes('ENG-102')`,
-      'Tracker Overdue filter'
-    );
+    const healthClutter = await cdp.evalJs(`({
+      hasQuotaWindow: document.body.innerText.includes('5-hour window'),
+      hasBatchFailover: document.body.innerText.includes('Reassign 1 stream'),
+      hasTrackerTable: document.body.innerText.includes('ENG-101'),
+    })`);
+    assert.equal(healthClutter.hasQuotaWindow, false, 'Health view must not show quota usage bars');
+    assert.equal(healthClutter.hasBatchFailover, false, 'Health view must not show quota failover controls');
+    assert.equal(healthClutter.hasTrackerTable, false, 'Health view must not show tracker tables');
 
-    // 9. Theme toggle switches html.dark class AND meta[name="theme-color"] cleanly
+    // 9. Theme toggle switches Nocturne dark -> Ice light -> Nocturne dark AND updates meta[name="theme-color"]
     const darkBefore = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
+    assert.equal(darkBefore, true, 'Expected Nocturne dark mode before toggle');
     await cdp.clickAriaLabel('Toggle theme');
     const darkAfter = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
-    assert.notEqual(darkBefore, darkAfter, 'Theme toggle should flip html.dark class');
-    const themeColor = await cdp.evalJs(`document.querySelector('meta[name="theme-color"]')?.getAttribute('content')`);
-    assert.equal(themeColor, darkAfter ? '#141311' : '#FAF8F4', 'theme-color meta should match active theme');
+    assert.equal(darkAfter, false, 'Theme toggle should switch to Ice light mode');
+    const lightThemeColor = await cdp.evalJs(`document.querySelector('meta[name="theme-color"]')?.getAttribute('content')`);
+    assert.equal(lightThemeColor, '#F2F5FC', 'theme-color meta should match Ice light theme');
+    await cdp.clickAriaLabel('Toggle theme');
+    const darkRestored = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
+    assert.equal(darkRestored, true, 'Second toggle should restore Nocturne dark mode');
 
     // 10. Keyboard shortcuts modal opens via click and closes on Escape
     await cdp.clickButtonByText('Needs you');
@@ -690,9 +861,9 @@ async function main() {
 
     // 11. Batch select mode marks all visible cards done and Undo restores them cleanly
     await cdp.clickButtonByText('Select');
-    await cdp.waitFor(`document.body.innerText.includes('Select all (2)')`, 'Batch select toolbar');
-    await cdp.clickButtonByText('Select all (2)');
-    await cdp.waitFor(`document.body.innerText.includes('2 selected')`, 'All 2 open cards selected');
+    await cdp.waitFor(`document.body.innerText.includes('Select all (3)')`, 'Batch select toolbar');
+    await cdp.clickButtonByText('Select all (3)');
+    await cdp.waitFor(`document.body.innerText.includes('3 selected')`, 'All 3 open cards selected');
     await cdp.clickButtonByText('Mark done');
     await cdp.waitFor(
       `document.body.innerText.includes('No open cards in this view') && document.body.innerText.includes('Undo')`,

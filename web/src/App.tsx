@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { MotionConfig } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
@@ -26,10 +26,19 @@ import {
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel, Kbd } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { ApiError, api, formatRelativeTime } from '@/lib/api';
+import { ApiError, api } from '@/lib/api';
+import {
+  type BadgeTone,
+  computeRailBadges,
+  getActionableHealthSummary,
+  isSnapshotStale,
+} from '@/lib/badges';
+import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 
 class ChunkErrorBoundary extends Component<
@@ -99,7 +108,7 @@ class ChunkErrorBoundary extends Component<
       return (
         <div className="flex h-full items-center justify-center p-8 text-center">
           <div className="max-w-sm rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-6 shadow-sm">
-            <h2 className="font-editorial text-xl text-[var(--ink)]">
+            <h2 className="font-display text-xl text-[var(--ink)]">
               Could not load {this.props.label}
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
@@ -156,13 +165,20 @@ function ViewFallback() {
 
 type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health';
 
+const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
+  crimson: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)] ring-1 ring-inset ring-[var(--u-urgent)]/25',
+  amber: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)] ring-1 ring-inset ring-[var(--u-high)]/25',
+  cobalt: 'bg-[var(--accent-soft)] text-[var(--accent-ink)] ring-1 ring-inset ring-[var(--accent)]/20',
+};
+
 function NavItem({
   index,
   active,
   label,
   shortLabel,
   badge,
-  dangerBadge,
+  tone,
+  stale,
   icon: Icon,
   registerItem,
   onClick,
@@ -171,8 +187,9 @@ function NavItem({
   active: boolean;
   label: string;
   shortLabel: string;
-  badge?: number;
-  dangerBadge?: boolean;
+  badge: number;
+  tone: BadgeTone;
+  stale: boolean;
   icon: typeof Inbox;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onClick: () => void;
@@ -184,30 +201,46 @@ function NavItem({
       ref={ref}
       type="button"
       onClick={onClick}
-      className={`relative flex w-full items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs transition-colors md:justify-between md:px-3 md:text-sm ${
-        active
-          ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--hairline-strong)]'
-          : 'text-[var(--ink-secondary)]'
+      aria-current={active ? 'page' : undefined}
+      className={`relative flex w-full min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-xl px-1 py-1.5 text-[10.5px] transition-colors md:flex-row md:justify-between md:gap-1.5 md:px-3 md:py-2 md:text-[13.5px] ${
+        active ? 'text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
       }`}
     >
-      <span className="relative z-10 flex items-center gap-1.5 md:gap-2.5">
-        <Icon className="size-4 shrink-0" />
-        <span className="md:hidden font-medium">{shortLabel}</span>
+      {active && (
+        <motion.span
+          layoutId="rail-active"
+          transition={spring.moderate}
+          className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--hairline-strong),0_2px_10px_-4px_rgba(0,0,0,0.28)]"
+        />
+      )}
+      <span className="relative z-10 flex flex-col items-center gap-0.5 md:flex-row md:gap-2.5">
+        <span className="relative inline-flex items-center justify-center">
+          <Icon
+            className="size-4 shrink-0 transition-colors"
+            style={{ color: active ? 'var(--accent)' : undefined }}
+          />
+        </span>
+        <span className="font-medium md:hidden">{shortLabel}</span>
         <span className="hidden md:inline">
           <FluidLabel active={active}>{label}</FluidLabel>
         </span>
       </span>
-      {badge !== undefined && badge > 0 && (
-        <span
-          className={`relative z-10 rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums ${
-            dangerBadge
-              ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
-              : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
-          }`}
-        >
-          {badge}
-        </span>
-      )}
+      <AnimatePresence initial={false}>
+        {badge > 0 && (
+          <motion.span
+            key="badge"
+            initial={{ opacity: 0, scale: 0.65, filter: 'blur(4px)' }}
+            animate={{ opacity: stale ? 0.5 : 1, scale: 1, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, scale: 0.65, filter: 'blur(4px)' }}
+            transition={spring.fast}
+            data-badge-tone={tone}
+            data-badge-count={badge}
+            className={`absolute top-1 right-2 z-10 inline-flex min-w-[17px] shrink-0 items-center justify-center rounded-full px-1 py-0 font-mono text-[9.5px] font-medium tabular-nums md:static md:min-w-[22px] md:px-1.5 md:py-0.5 md:text-[11px] ${BADGE_TONE_CLASS[tone]}`}
+          >
+            <GlassCounter value={badge} follow />
+          </motion.span>
+        )}
+      </AnimatePresence>
     </button>
   );
 }
@@ -218,6 +251,7 @@ export function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const authLockRef = useRef(false);
   const [authNonce, setAuthNonce] = useState(0);
   const [view, setView] = useState<ViewId>(() => {
     const v = new URLSearchParams(window.location.search).get('view');
@@ -266,22 +300,66 @@ export function App() {
   useEffect(() => {
     if (shortcutsOpen && !shortcutsEverOpened) setShortcutsEverOpened(true);
   }, [shortcutsOpen, shortcutsEverOpened]);
-  const [dark, setDark] = useState(() => {
+  const themeQueryOverride = useMemo(() => {
     const param = new URLSearchParams(window.location.search).get('theme');
-    if (param === 'dark') return true;
-    if (param === 'light') return false;
-    const saved = localStorage.getItem('command-inbox-theme');
-    return saved === 'dark';
+    return param === 'dark' || param === 'light' ? param : null;
+  }, []);
+  const themeUserToggledRef = useRef(false);
+  const [dark, setDark] = useState(() => {
+    if (themeQueryOverride === 'dark') return true;
+    if (themeQueryOverride === 'light') return false;
+    try {
+      const saved = localStorage.getItem('command-inbox-theme');
+      // Nocturne dark is the default unless the operator explicitly chose light
+      return saved !== 'light';
+    } catch {
+      return true;
+    }
   });
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('command-inbox-theme', dark ? 'dark' : 'light');
+    if (!themeQueryOverride || themeUserToggledRef.current) {
+      try {
+        localStorage.setItem('command-inbox-theme', dark ? 'dark' : 'light');
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
+    }
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
-      themeMeta.setAttribute('content', dark ? '#141311' : '#FAF8F4');
+      themeMeta.setAttribute('content', dark ? '#070A13' : '#F2F5FC');
     }
-  }, [dark]);
+  }, [dark, themeQueryOverride]);
+
+  const authenticateUnlock = useCallback(async () => {
+    const token = authTokenInput.trim();
+    if (!token) {
+      throw new Error('Enter an access token');
+    }
+    if (authLockRef.current) {
+      throw new Error('Authentication already in progress');
+    }
+    authLockRef.current = true;
+    setAuthSubmitting(true);
+    setError(null);
+    try {
+      await api.authenticateSession(token);
+    } catch (err) {
+      setError((err as Error).message);
+      authLockRef.current = false;
+      setAuthSubmitting(false);
+      throw err;
+    }
+  }, [authTokenInput]);
+
+  const completeUnlock = useCallback(() => {
+    authLockRef.current = false;
+    setAuthSubmitting(false);
+    setAuthTokenInput('');
+    setAuthRequired(false);
+    setAuthNonce((n) => n + 1);
+  }, []);
 
   // Initial load + live SSE subscription with reconnect indicator
   useEffect(() => {
@@ -477,58 +555,87 @@ export function App() {
     ];
   }, [snapshot]);
 
-  const brokenAlerts = useMemo(
-    () => (snapshot?.health ?? []).filter((h) => h.state === 'broken'),
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const railBadges = useMemo(
+    () => computeRailBadges(snapshot, workspaceFilter, clockMs),
+    [snapshot, workspaceFilter, clockMs]
+  );
+
+  const badgesStale = useMemo(
+    () => sseDisconnected || isSnapshotStale(snapshot?.syncedAt, clockMs),
+    [sseDisconnected, snapshot?.syncedAt, clockMs]
+  );
+
+  // Reflect urgent queue ambience on the ambient radial aura and live count in browser tab title
+  useEffect(() => {
+    if (railBadges.inbox.tone === 'crimson' && railBadges.inbox.count > 0) {
+      document.documentElement.dataset.queueTone = 'urgent';
+    } else {
+      delete document.documentElement.dataset.queueTone;
+    }
+    document.title =
+      railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
+  }, [railBadges.inbox.count, railBadges.inbox.tone]);
+
+  const actionableHealthAlerts = useMemo(
+    () => getActionableHealthSummary(snapshot).labels,
     [snapshot]
   );
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-screen flex-col overflow-hidden bg-[var(--canvas)] text-[var(--ink)]">
+      <div className="flex h-screen flex-col overflow-hidden bg-transparent text-[var(--ink)]">
         <GlassToaster side="top" align="end" />
 
-        {/* Out-of-band broken connector banner: invisible when calm, crimson only when broken */}
-        {brokenAlerts.length > 0 && (
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--danger)]/25 bg-[var(--danger-soft)] px-4 py-2 text-xs text-[var(--danger)]">
-            <div className="flex min-w-0 items-center gap-2">
-              <AlertTriangle className="size-3.5 shrink-0" />
-              <span className="truncate font-medium">
-                {brokenAlerts.length} health issue{brokenAlerts.length === 1 ? '' : 's'}:{' '}
-                {brokenAlerts.map((b) => b.name).join(', ')}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setView('health')}
-              className="shrink-0 rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
+        {/* Actionable Health strip: ONLY shown for broken connectors or subscriptions requiring re-auth */}
+        <AnimatePresence>
+          {actionableHealthAlerts.length > 0 && (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={spring.fast}
+              className="shrink-0 overflow-hidden border-b border-[var(--u-urgent)]/25 bg-[var(--u-urgent-soft)] backdrop-blur-md"
             >
-              Inspect
-            </button>
-          </div>
-        )}
+              <div className="flex items-center justify-between gap-3 px-4 py-2 text-xs text-[var(--u-urgent-ink)]">
+                <div className="flex min-w-0 items-center gap-2">
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  <span className="truncate font-medium">
+                    {actionableHealthAlerts.length} connector or auth issue
+                    {actionableHealthAlerts.length === 1 ? '' : 's'}:{' '}
+                    {actionableHealthAlerts.join(', ')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setView('health')}
+                  className="shrink-0 rounded-lg bg-[var(--u-urgent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-urgent)] hover:opacity-90"
+                >
+                  Inspect
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-        {/* Top Chrome */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--rail)] px-4 py-2.5">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <span
-                className={`size-2 rounded-full ${
-                  brokenAlerts.length > 0 ? 'bg-[var(--danger)]' : 'bg-[var(--ok)]'
-                }`}
-              />
-              <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">
-                Command Inbox
+        {/* Top Chrome: translucent glass over the cool aura */}
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--rail)]/80 px-4 py-2.5 backdrop-blur-md">
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5">
+              <span className="flex size-7 items-center justify-center rounded-lg bg-gradient-to-br from-[var(--accent)]/25 via-[var(--violet)]/20 to-[var(--cyan)]/20 ring-1 ring-inset ring-[var(--accent)]/30">
+                <Inbox className="size-3.5 text-[var(--accent-ink)]" />
               </span>
+              <span className="font-display text-[15px] text-[var(--ink)]">Command Inbox</span>
             </div>
-            {snapshot && (
-              <span className="hidden font-mono text-[11px] text-[var(--ink-muted)] sm:inline">
-                {snapshot.hostName} ·{' '}
-                {sseDisconnected
-                  ? 'reconnecting...'
-                  : (() => {
-                      const rel = formatRelativeTime(snapshot.syncedAt);
-                      return rel === 'syncing...' ? rel : `synced ${rel}`;
-                    })()}
+            {sseDisconnected && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--u-high-ink)]">
+                <span className="ci-breathe size-1.5 rounded-full bg-[var(--u-high)]" />
+                Reconnecting
               </span>
             )}
           </div>
@@ -548,7 +655,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+              className="inline-flex h-8 items-center gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 px-2.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
             >
               <Search className="size-3.5" />
               <span className="hidden md:inline">Search</span>
@@ -557,30 +664,31 @@ export function App() {
             <button
               type="button"
               aria-label="Recent activity"
+              title="Recent activity"
               onClick={() => setActivityOpen(true)}
-              className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+              className="inline-flex size-8 items-center justify-center rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
             >
               <History className="size-3.5" />
-              {snapshot && snapshot.recentAudit.length > 0 && (
-                <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
-                  {snapshot.recentAudit.length}
-                </span>
-              )}
             </button>
             <button
               type="button"
               aria-label="Sync now"
+              title="Sync now"
               disabled={syncing}
               onClick={() => void handleSync()}
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-50"
+              className="inline-flex size-8 items-center justify-center rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)] disabled:opacity-50"
             >
               <RefreshCw className={`size-3.5 ${syncing ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
               aria-label="Toggle theme"
-              onClick={() => setDark((d) => !d)}
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+              title={dark ? 'Switch to Ice light theme' : 'Switch to Nocturne dark theme'}
+              onClick={() => {
+                themeUserToggledRef.current = true;
+                setDark((d) => !d);
+              }}
+              className="inline-flex size-8 items-center justify-center rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
             >
               {dark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
             </button>
@@ -590,16 +698,24 @@ export function App() {
         {/* Main Workspace */}
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Left Rail Navigation */}
-          <nav className="flex shrink-0 flex-row items-center gap-1 border-b border-[var(--hairline)] bg-[var(--rail)] px-2 py-1.5 md:w-[216px] md:flex-col md:items-stretch md:border-r md:border-b-0 md:p-3">
-            <div ref={navRef} {...navHover.handlers} className="relative grid w-full grid-cols-4 gap-1 md:flex md:flex-col">
-              <FluidHoverHighlight hover={navHover} className="rounded-lg" />
+          <nav
+            aria-label="Primary navigation"
+            className="flex shrink-0 flex-row items-center gap-1 border-b border-[var(--hairline)] bg-[var(--rail)]/75 px-2 py-1.5 backdrop-blur-md md:w-[220px] md:flex-col md:items-stretch md:border-r md:border-b-0 md:p-3"
+          >
+            <div
+              ref={navRef}
+              {...navHover.handlers}
+              className="relative grid w-full grid-cols-4 gap-1 md:flex md:flex-col md:gap-1"
+            >
+              <FluidHoverHighlight hover={navHover} className="rounded-xl" />
               <NavItem
                 index={0}
                 active={view === 'inbox'}
                 label="Needs you"
                 shortLabel="Inbox"
-                badge={snapshot?.counts.needsYou}
-                dangerBadge={(snapshot?.counts.urgent ?? 0) > 0}
+                badge={railBadges.inbox.count}
+                tone={railBadges.inbox.tone}
+                stale={badgesStale}
                 icon={Inbox}
                 registerItem={navHover.registerItem}
                 onClick={() => setView('inbox')}
@@ -609,7 +725,9 @@ export function App() {
                 active={view === 'workstreams'}
                 label="Workstreams"
                 shortLabel="Streams"
-                badge={snapshot?.workstreams.length}
+                badge={railBadges.workstreams.count}
+                tone={railBadges.workstreams.tone}
+                stale={badgesStale}
                 icon={Activity}
                 registerItem={navHover.registerItem}
                 onClick={() => setView('workstreams')}
@@ -619,7 +737,9 @@ export function App() {
                 active={view === 'comms'}
                 label="Comms"
                 shortLabel="Comms"
-                badge={snapshot?.counts.pendingDrafts}
+                badge={railBadges.comms.count}
+                tone={railBadges.comms.tone}
+                stale={badgesStale}
                 icon={MessageSquare}
                 registerItem={navHover.registerItem}
                 onClick={() => setView('comms')}
@@ -629,52 +749,26 @@ export function App() {
                 active={view === 'health'}
                 label="Health"
                 shortLabel="Health"
-                badge={snapshot?.counts.brokenHealth}
-                dangerBadge={(snapshot?.counts.brokenHealth ?? 0) > 0}
+                badge={railBadges.health.count}
+                tone={railBadges.health.tone}
+                stale={badgesStale}
                 icon={Server}
                 registerItem={navHover.registerItem}
                 onClick={() => setView('health')}
               />
             </div>
 
-            {/* Compact Subscription Pulse in Sidebar Footer (Desktop) */}
-            {snapshot && snapshot.subscriptions.length > 0 && (
-              <div className="mt-auto hidden border-t border-[var(--hairline)] pt-3 md:block">
-                <div className="mb-2 px-1 text-[11px] font-medium text-[var(--ink-muted)]">
-                  Subscriptions
-                </div>
-                <div className="space-y-1.5 px-1">
-                  {snapshot.subscriptions.slice(0, 6).map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => setView('health')}
-                      className="flex w-full items-center justify-between text-left text-xs text-[var(--ink-secondary)] hover:text-[var(--ink)]"
-                    >
-                      <span className="flex items-center gap-1.5 truncate">
-                        <span
-                          className={`size-1.5 rounded-full ${
-                            !s.canServe
-                              ? 'bg-[var(--danger)]'
-                              : (s.sevenDayPct ?? 0) >= 80
-                                ? 'bg-[var(--warn)]'
-                                : 'bg-[var(--ok)]'
-                          }`}
-                        />
-                        <span className="truncate">{s.name}</span>
-                      </span>
-                      <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
-                        {!s.canServe
-                          ? 'down'
-                          : s.sevenDayPct !== null
-                            ? `${Math.round(s.sevenDayPct)}%`
-                            : `${s.runs24h}/d`}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            <div className="mt-auto hidden pt-3 md:block">
+              <button
+                type="button"
+                aria-label="Keyboard shortcuts"
+                onClick={() => setShortcutsOpen(true)}
+                className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink-secondary)]"
+              >
+                <span>Shortcuts</span>
+                <Kbd>?</Kbd>
+              </button>
+            </div>
           </nav>
 
           {/* Active View */}
@@ -684,23 +778,17 @@ export function App() {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    if (!authTokenInput.trim()) return;
-                    setAuthSubmitting(true);
-                    setError(null);
+                    if (!authTokenInput.trim() || authLockRef.current) return;
                     try {
-                      await api.authenticateSession(authTokenInput.trim());
-                      setAuthTokenInput('');
-                      setAuthRequired(false);
-                      setAuthNonce((n) => n + 1);
-                    } catch (err) {
-                      setError((err as Error).message);
-                    } finally {
-                      setAuthSubmitting(false);
+                      await authenticateUnlock();
+                      completeUnlock();
+                    } catch {
+                      // error already captured in authenticateUnlock
                     }
                   }}
-                  className="w-full max-w-sm rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-6 shadow-sm"
+                  className="w-full max-w-sm rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)]/95 p-6 shadow-xl backdrop-blur-md"
                 >
-                  <h2 className="font-editorial text-xl text-[var(--ink)]">Unlock Command Inbox</h2>
+                  <h2 className="font-display text-xl text-[var(--ink)]">Unlock Command Inbox</h2>
                   <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                     This host requires an access token. Enter the configured API token to open a
                     same-origin browser session.
@@ -708,19 +796,32 @@ export function App() {
                   <input
                     type="password"
                     value={authTokenInput}
+                    disabled={authSubmitting}
                     onChange={(e) => setAuthTokenInput(e.target.value)}
                     placeholder="Access token"
                     aria-label="Access token"
-                    className="mt-4 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2 text-sm text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                    className="mt-4 w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
                   />
-                  {error && <p className="mt-2 text-xs text-[var(--danger)]">{error}</p>}
-                  <button
-                    type="submit"
-                    disabled={authSubmitting || !authTokenInput.trim()}
-                    className="mt-4 w-full rounded-lg bg-[var(--ink)] px-4 py-2 text-sm font-medium text-[var(--surface)] disabled:opacity-50"
-                  >
-                    {authSubmitting ? 'Unlocking...' : 'Unlock session'}
-                  </button>
+                  {error && <p className="mt-2 text-xs text-[var(--u-urgent-ink)]">{error}</p>}
+                  <div className="mt-4">
+                    <GlassActionButton
+                      type="button"
+                      onAction={authenticateUnlock}
+                      sweep={{
+                        from: 'center',
+                        colors: dark
+                          ? ['#070A13', '#1E3A8A', '#4F8BFF', '#22D3EE']
+                          : ['#F2F5FC', '#DBEAFE', '#4F8BFF', '#22D3EE'],
+                        change: completeUnlock,
+                      }}
+                      pendingLabel="Unlocking..."
+                      successLabel="Unlocked"
+                      disabled={!authTokenInput.trim()}
+                      className="w-full justify-center"
+                    >
+                      Unlock session
+                    </GlassActionButton>
+                  </div>
                 </form>
               </div>
             ) : error && !snapshot ? (
@@ -739,11 +840,11 @@ export function App() {
                 workspaceFilter={workspaceFilter}
                 selectedCardId={selectedCardId}
                 jumpRequest={jumpRequest}
+                onJumpHandled={() => setJumpRequest(null)}
                 paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
                 onSelectCard={setSelectedCardId}
                 onSnapshot={setSnapshot}
                 onOpenHealth={() => setView('health')}
-                onOpenShortcuts={() => setShortcutsOpen(true)}
                 onBusyChange={setInboxBusy}
               />
             ) : view === 'workstreams' ? (

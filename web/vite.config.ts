@@ -33,6 +33,9 @@ export default defineConfig({
           ) {
             return 'motion-vendor';
           }
+          if (pkg.startsWith('@ui-sdk/')) {
+            return 'glass-vendor';
+          }
           if (pkg.startsWith('lucide-react/')) {
             return 'icons-vendor';
           }

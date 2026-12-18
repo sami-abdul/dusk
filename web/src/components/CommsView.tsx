@@ -48,12 +48,14 @@ function CommsRow({
   item,
   index,
   selected,
+  handledInInbox,
   registerItem,
   onSelect,
 }: {
   item: CommsItem;
   index: number;
   selected: boolean;
+  handledInInbox: boolean;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onSelect: () => void;
 }) {
@@ -85,9 +87,15 @@ function CommsRow({
           {item.channel}
         </span>
         {item.direction === 'outbound_draft' && item.state === 'pending_review' && (
-          <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-medium text-[var(--warn)]">
-            Needs confirm
-          </span>
+          handledInInbox ? (
+            <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-medium text-[var(--ink-muted)]">
+              In Needs you
+            </span>
+          ) : (
+            <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-medium text-[var(--warn)]">
+              Needs confirm
+            </span>
+          )
         )}
         {item.direction === 'inbound' && (
           <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-medium text-[var(--accent)]">
@@ -142,16 +150,32 @@ export function CommsView({
     onJumpHandled?.();
   }, [jumpRequest, snapshot.comms, onJumpHandled]);
 
+  const openDraftThreadIds = useMemo(
+    () =>
+      new Set(
+        snapshot.cards
+          .filter((c) => c.status === 'open' && c.kind === 'outbound_draft' && c.threadId)
+          .map((c) => c.threadId!)
+      ),
+    [snapshot.cards]
+  );
+
   const tabScopedItems = useMemo(() => {
     return snapshot.comms.filter((c) => {
       if (c.state === 'archived') return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
-      if (tab === 'pending_drafts') return c.direction === 'outbound_draft' && c.state === 'pending_review';
+      if (tab === 'pending_drafts') {
+        return (
+          c.direction === 'outbound_draft' &&
+          c.state === 'pending_review' &&
+          (!c.threadId || !openDraftThreadIds.has(c.threadId))
+        );
+      }
       if (tab === 'inbound') return c.direction === 'inbound';
       if (tab === 'waiting') return c.direction === 'waiting_external';
       return true;
     });
-  }, [snapshot.comms, workspaceFilter, tab]);
+  }, [snapshot.comms, workspaceFilter, tab, openDraftThreadIds]);
 
   const channelCounts = useMemo(() => {
     const counts: Record<ChannelFilter, number> = {
@@ -205,7 +229,7 @@ export function CommsView({
         } min-h-0 w-full flex-1 flex-col border-b border-[var(--hairline)] bg-[var(--rail)]/65 lg:w-[360px] lg:flex-none lg:border-r lg:border-b-0`}
       >
         <div className="border-b border-[var(--hairline)] px-4 py-3">
-          <h1 className="font-editorial text-[22px] text-[var(--ink)]">Comms &amp; Drafts</h1>
+          <h1 className="font-display text-[22px] text-[var(--ink)]">Comms &amp; Drafts</h1>
           <div className="mt-2.5 flex flex-wrap gap-1 text-xs">
             {(
               [
@@ -291,6 +315,12 @@ export function CommsView({
                   item={item}
                   index={i}
                   selected={item.id === active?.id}
+                  handledInInbox={Boolean(
+                    item.direction === 'outbound_draft' &&
+                      item.state === 'pending_review' &&
+                      item.threadId &&
+                      openDraftThreadIds.has(item.threadId)
+                  )}
                   registerItem={hover.registerItem}
                   onSelect={() => {
                     setSelectedId(item.id);
@@ -355,7 +385,7 @@ export function CommsView({
               </div>
             </div>
 
-            <h2 className="font-editorial mt-2 text-2xl text-[var(--ink)]">{active.subject}</h2>
+            <h2 className="font-display mt-2 text-2xl text-[var(--ink)]">{active.subject}</h2>
 
             <div className="mt-4 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-5">
               {active.direction === 'outbound_draft' && active.state === 'pending_review' ? (
@@ -427,7 +457,7 @@ export function CommsView({
                       size="md"
                       pendingLabel="Updating"
                       successLabel="Marked sent"
-                      fillClassName="bg-[var(--accent)] text-white"
+                      fillClassName="bg-[var(--accent)] text-[var(--on-accent)]"
                       onConfirm={async () => {
                         const res = await api.confirmComms(active.id, 'approved_sent');
                         onSnapshot(res.snapshot);

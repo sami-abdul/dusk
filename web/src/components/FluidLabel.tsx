@@ -35,10 +35,10 @@ export function FluidLabel({
 
 export function PriorityPill({ priority }: { priority: Priority }) {
   const styles: Record<Priority, string> = {
-    urgent: 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger)]/25',
-    high: 'bg-[var(--warn-soft)] text-[var(--warn)] border-[var(--warn)]/25',
-    normal: 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] border-[var(--hairline)]',
-    low: 'bg-transparent text-[var(--ink-muted)] border-[var(--hairline)]',
+    urgent: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)] border-[var(--u-urgent)]/30',
+    high: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)] border-[var(--u-high)]/30',
+    normal: 'bg-[var(--u-normal-soft)] text-[var(--u-normal-ink)] border-[var(--u-normal)]/25',
+    low: 'bg-[var(--u-low-soft)] text-[var(--u-low-ink)] border-[var(--hairline-strong)]',
   };
   const labels: Record<Priority, string> = {
     urgent: 'Urgent',

@@ -8,7 +8,6 @@ import {
   Copy,
   ExternalLink,
   EyeOff,
-  Flame,
   GitPullRequest,
   KeyRound,
   Layers,
@@ -27,7 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
-import { Kbd, PriorityPill } from '@/components/FluidLabel';
+import { PriorityPill } from '@/components/FluidLabel';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import {
   GlassButtonGroup,
@@ -43,7 +42,6 @@ import {
   api,
   type CardStateSnapshot,
   formatPktTime,
-  formatRelativeTime,
   tomorrowMorningPktIso,
   tomorrowPktDate,
 } from '@/lib/api';
@@ -56,19 +54,27 @@ import type {
   ThreadMessageItem,
   TrackerItem,
 } from '@/lib/types';
+import {
+  formatDueChip,
+  formatElapsedShort,
+  getUrgencyLevel,
+  getUrgencyStyle,
+  groupOpenCards,
+  sortOpenCards,
+} from '@/lib/urgency';
 
-type QueueFilter = 'all' | 'urgent' | 'buried' | 'drafts' | 'auth' | 'alerts';
+type QueueStatusTab = 'open' | 'later' | 'closed';
 
 interface InboxViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   selectedCardId: string | null;
   jumpRequest: { cardId: string; nonce: number } | null;
+  onJumpHandled?: () => void;
   paletteOpen: boolean;
   onSelectCard: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
-  onOpenShortcuts?: () => void;
   onBusyChange?: (busy: boolean) => void;
 }
 
@@ -91,6 +97,7 @@ function CardRow({
   selected,
   selectMode,
   checked,
+  showWorkspace,
   registerItem,
   onSelect,
   workspaceLabel,
@@ -100,6 +107,7 @@ function CardRow({
   selected: boolean;
   selectMode: boolean;
   checked: boolean;
+  showWorkspace: boolean;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onSelect: () => void;
   workspaceLabel: string;
@@ -107,22 +115,52 @@ function CardRow({
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
   const Icon = KIND_META[card.kind].icon;
-  const isDanger = card.priority === 'urgent' || card.kind === 'connector_alert';
+  const urgencyLevel = getUrgencyLevel(card);
+  const urgency = getUrgencyStyle(urgencyLevel);
+  const dueChip = formatDueChip(card);
+  const elapsed = formatElapsedShort(card.askCreatedAt);
 
   return (
-    <button
+    <motion.button
       ref={ref}
+      layout="position"
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, x: 24, transition: spring.fast.exit }}
+      transition={spring.moderate}
       type="button"
       onClick={onSelect}
       aria-pressed={selectMode ? checked : undefined}
-      className={`relative flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors ${
+      data-urgency={urgencyLevel}
+      className={`relative flex w-full flex-col gap-1.5 rounded-xl py-3 pr-3.5 pl-4 text-left transition-colors ${
         selectMode && checked
-          ? 'rounded-xl bg-[var(--accent-soft)]/70 shadow-[inset_0_0_0_1px_var(--accent)] z-10'
+          ? 'z-10 bg-[var(--accent-soft)]/75 shadow-[inset_0_0_0_1px_var(--accent)]'
           : selected
-            ? 'bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--hairline-strong)] rounded-xl z-10'
-            : 'rounded-xl'
+            ? 'z-10'
+            : ''
       }`}
     >
+      {/* Gliding selection plate */}
+      {selected && !(selectMode && checked) && (
+        <motion.span
+          layoutId="queue-selected"
+          transition={spring.moderate}
+          className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--hairline-strong),0_4px_14px_-6px_rgba(0,0,0,0.35)]"
+        />
+      )}
+
+      {/* Floating 3x24px urgency capsule inset 5px from edge (not a border stripe) */}
+      {urgency.capsuleColor && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-3.5 left-[5px] z-10 h-6 w-[3px] rounded-full"
+          style={{
+            backgroundColor: urgency.capsuleColor,
+            opacity: urgency.capsuleOpacity,
+          }}
+        />
+      )}
+
       <div className="relative z-10 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           {selectMode ? (
@@ -130,32 +168,43 @@ function CardRow({
               aria-hidden="true"
               className={`flex size-4 shrink-0 items-center justify-center rounded border transition-colors ${
                 checked
-                  ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--surface)]'
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]'
                   : 'border-[var(--hairline-strong)] bg-[var(--surface)]'
               }`}
             >
               {checked && <Check className="size-3" />}
             </span>
           ) : (
-            <Icon
-              className={`size-3.5 shrink-0 ${
-                isDanger ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
-              }`}
-            />
+            <span className="relative flex size-3.5 shrink-0 items-center justify-center">
+              {urgency.pulse && (
+                <span
+                  className="ci-urgent-ring absolute inset-0 rounded-full"
+                  style={{ backgroundColor: urgency.dotColor }}
+                />
+              )}
+              <span
+                className={`relative rounded-full ${urgency.dotSizeClass}`}
+                style={{
+                  backgroundColor: urgency.dotColor,
+                  boxShadow: urgency.dotGlow ?? undefined,
+                }}
+              />
+            </span>
           )}
-          <span className="truncate text-xs text-[var(--ink-secondary)]">
+          <Icon className="size-3.5 shrink-0" style={{ color: urgency.iconColor }} />
+          <span className="truncate text-xs font-medium text-[var(--ink-secondary)]">
             {card.sender ?? card.threadTitle ?? KIND_META[card.kind].label}
           </span>
         </div>
         <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
-          {formatRelativeTime(card.askCreatedAt)}
+          {elapsed}
         </span>
       </div>
 
       <div
-        className="relative z-10 line-clamp-2 text-[13.5px] leading-snug text-[var(--ink)] transition-[color,font-variation-settings] duration-100"
+        className="relative z-10 line-clamp-2 text-[13.5px] leading-[19px] text-[var(--ink)] transition-[color,font-variation-settings] duration-100"
         style={{
-          fontVariationSettings: selected ? "'wght' 550, 'opsz' 18" : "'wght' 400, 'opsz' 14",
+          fontVariationSettings: selected ? "'wght' 580, 'opsz' 18" : "'wght' 420, 'opsz' 14",
         }}
       >
         <InlineMarkdown
@@ -168,25 +217,40 @@ function CardRow({
         />
       </div>
 
-      <div className="relative z-10 mt-0.5 flex flex-wrap items-center gap-1.5">
-        <PriorityPill priority={card.priority} />
-        <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)]">
-          {workspaceLabel}
-        </span>
-        {card.buriedTurns > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--warn)]">
-            <Flame className="size-3" />
-            Buried ×{card.buriedTurns}
-          </span>
-        )}
-        {card.defaultDeadlinePkt && (
-          <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--ink-muted)]">
-            <Clock className="size-3" />
-            {card.defaultDeadlinePkt}
-          </span>
-        )}
-      </div>
-    </button>
+      {(urgency.showPill || dueChip || showWorkspace || card.items.length > 1) && (
+        <div className="relative z-10 mt-0.5 flex flex-wrap items-center gap-1.5">
+          {urgency.showPill && (
+            <span className="inline-flex items-center rounded-full bg-[var(--u-urgent-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--u-urgent-ink)]">
+              Urgent
+            </span>
+          )}
+          {dueChip && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium tabular-nums ${
+                dueChip.tone === 'overdue'
+                  ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+                  : dueChip.tone === 'soon'
+                    ? 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
+                    : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
+              }`}
+            >
+              <Clock className="size-2.5" />
+              {dueChip.label}
+            </span>
+          )}
+          {card.items.length > 1 && (
+            <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--accent-ink)]">
+              {card.items.length} decisions
+            </span>
+          )}
+          {showWorkspace && (
+            <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--ink-muted)]">
+              {workspaceLabel}
+            </span>
+          )}
+        </div>
+      )}
+    </motion.button>
   );
 }
 
@@ -195,15 +259,14 @@ export function InboxView({
   workspaceFilter,
   selectedCardId,
   jumpRequest,
+  onJumpHandled,
   paletteOpen,
   onSelectCard,
   onSnapshot,
   onOpenHealth,
-  onOpenShortcuts,
   onBusyChange,
 }: InboxViewProps) {
-  const [statusTab, setStatusTab] = useState<CardStatus>('open');
-  const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
+  const [statusTab, setStatusTab] = useState<QueueStatusTab>('open');
   const [queueQuery, setQueueQuery] = useState('');
   const [threadFilter, setThreadFilter] = useState<{ threadId: string; title: string } | null>(
     null
@@ -240,11 +303,13 @@ export function InboxView({
   }, [snapshot.workspaces]);
 
   const statusScopedCards = useMemo(() => {
-    return snapshot.cards.filter((c) => {
-      if (c.status !== statusTab) return false;
+    const matches = snapshot.cards.filter((c) => {
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
-      return true;
+      if (statusTab === 'open') return c.status === 'open';
+      if (statusTab === 'later') return c.status === 'snoozed';
+      return c.status === 'done' || c.status === 'hidden';
     });
+    return statusTab === 'open' ? sortOpenCards(matches) : matches;
   }, [snapshot.cards, statusTab, workspaceFilter]);
 
   const threadCardCounts = useMemo(() => {
@@ -256,41 +321,22 @@ export function InboxView({
     return counts;
   }, [statusScopedCards]);
 
-  const quickFilterCounts = useMemo(() => {
-    return {
-      all: statusScopedCards.length,
-      urgent: statusScopedCards.filter((c) => c.priority === 'urgent').length,
-      buried: statusScopedCards.filter((c) => c.buriedTurns > 0).length,
-      drafts: statusScopedCards.filter((c) => c.kind === 'outbound_draft').length,
-      auth: statusScopedCards.filter((c) => c.kind === 'auth_grant').length,
-      alerts: statusScopedCards.filter(
-        (c) => c.kind === 'connector_alert' || c.kind === 'failed_run'
-      ).length,
-    };
-  }, [statusScopedCards]);
-
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
-      if (queueFilter === 'urgent' && c.priority !== 'urgent') return false;
-      if (queueFilter === 'buried' && c.buriedTurns <= 0) return false;
-      if (queueFilter === 'drafts' && c.kind !== 'outbound_draft') return false;
-      if (queueFilter === 'auth' && c.kind !== 'auth_grant') return false;
-      if (
-        queueFilter === 'alerts' &&
-        c.kind !== 'connector_alert' &&
-        c.kind !== 'failed_run'
-      ) {
-        return false;
-      }
       if (q) {
         const hay = `${c.title} ${c.summary} ${c.sender ?? ''} ${c.threadTitle ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [statusScopedCards, threadFilter, queueFilter, queueQuery]);
+  }, [statusScopedCards, threadFilter, queueQuery]);
+
+  const openSections = useMemo(
+    () => (statusTab === 'open' ? groupOpenCards(filteredCards) : null),
+    [statusTab, filteredCards]
+  );
 
   // Clear batch selection and thread filter when switching workspace or status tab
   useEffect(() => {
@@ -428,43 +474,66 @@ export function InboxView({
     [batchBusy, selectedVisibleIds, onSnapshot]
   );
 
-  const statusCounts = useMemo(() => {
-    const counts = { open: 0, snoozed: 0, done: 0, hidden: 0 };
-    for (const c of snapshot.cards) {
-      if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) continue;
-      counts[c.status]++;
-    }
-    return counts;
-  }, [snapshot.cards, workspaceFilter]);
-
   // Switch status tab ONLY on explicit external card jumps (URL deep-link, push click, CommandPalette, Workstreams)
   const handledJumpNonceRef = useRef<number | null>(null);
+  const pendingJumpCardIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
-    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
-    if (!match) return;
     handledJumpNonceRef.current = jumpRequest.nonce;
-    setStatusTab(match.status);
-    setQueueFilter('all');
+    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
+    if (!match) {
+      onJumpHandled?.();
+      return;
+    }
+    const targetTab: QueueStatusTab =
+      match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed';
+    const alreadyVisible =
+      targetTab === statusTab &&
+      !queueQuery &&
+      !threadFilter &&
+      filteredCards.some((c) => c.id === match.id);
+    pendingJumpCardIdRef.current = alreadyVisible ? null : match.id;
+    setStatusTab(targetTab);
     setQueueQuery('');
     setThreadFilter(null);
     setSelectMode(false);
     setSelectedIds(new Set());
+    setMobileDetailOpen(true);
     onSelectCard(match.id);
-  }, [jumpRequest, snapshot.cards, onSelectCard]);
+    onJumpHandled?.();
+  }, [jumpRequest, snapshot.cards, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
 
   const activeCard = useMemo(() => {
     if (filteredCards.length === 0) return null;
+    if (pendingJumpCardIdRef.current) {
+      const pendingMatch = filteredCards.find((c) => c.id === pendingJumpCardIdRef.current);
+      if (pendingMatch) return pendingMatch;
+    }
     return filteredCards.find((c) => c.id === selectedCardId) ?? filteredCards[0];
   }, [filteredCards, selectedCardId]);
 
   useEffect(() => {
+    const pendingId = pendingJumpCardIdRef.current;
+    if (pendingId) {
+      if (filteredCards.some((c) => c.id === pendingId)) {
+        pendingJumpCardIdRef.current = null;
+        if (selectedCardId !== pendingId) {
+          onSelectCard(pendingId);
+        }
+        return;
+      }
+      // Wait for the tab switch commit before falling back, unless the card was removed
+      if (snapshot.cards.some((c) => c.id === pendingId)) {
+        return;
+      }
+      pendingJumpCardIdRef.current = null;
+    }
     if (activeCard && activeCard.id !== selectedCardId) {
       onSelectCard(activeCard.id);
     } else if (!activeCard && selectedCardId !== null) {
       onSelectCard(null);
     }
-  }, [activeCard, selectedCardId, onSelectCard]);
+  }, [activeCard, filteredCards, selectedCardId, snapshot.cards, onSelectCard]);
 
   const originalDraftBody = useMemo(() => {
     if (!activeCard) return '';
@@ -791,64 +860,69 @@ export function InboxView({
       <aside
         className={`${
           mobileDetailOpen ? 'hidden lg:flex' : 'flex'
-        } min-h-0 w-full flex-1 flex-col border-b border-[var(--hairline)] bg-[var(--rail)]/65 lg:w-[372px] lg:flex-none lg:border-r lg:border-b-0`}
+        } min-h-0 w-full flex-1 flex-col border-b border-[var(--hairline)] bg-[var(--rail)]/70 backdrop-blur-md lg:w-[376px] lg:flex-none lg:border-r lg:border-b-0`}
       >
-        <div className="border-b border-[var(--hairline)] px-4 pt-3.5 pb-2.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <h1 className="font-editorial text-[24px] leading-none font-normal text-[var(--ink)]">
+        <div className="border-b border-[var(--hairline)] px-4 pt-3.5 pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="font-display text-[22px] leading-none text-[var(--ink)]">
               Needs you
             </h1>
-            <div className="flex items-center gap-2">
-              {filteredCards.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (selectMode) {
-                      setSelectMode(false);
-                      setSelectedIds(new Set());
-                    } else {
-                      setSelectMode(true);
-                    }
-                  }}
-                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                    selectMode
-                      ? 'bg-[var(--ink)] text-[var(--surface)]'
-                      : 'border border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
-                  }`}
-                >
-                  {selectMode ? 'Cancel' : 'Select'}
-                </button>
-              )}
-              <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
-                {statusCounts.open} open
-              </span>
-            </div>
+            {filteredCards.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectMode) {
+                    setSelectMode(false);
+                    setSelectedIds(new Set());
+                  } else {
+                    setSelectMode(true);
+                  }
+                }}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  selectMode
+                    ? 'bg-[var(--accent)] text-[var(--on-accent)]'
+                    : 'border border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {selectMode ? 'Cancel' : 'Select'}
+              </button>
+            )}
           </div>
-          <div className="mt-2.5 flex items-center gap-1 text-xs">
-            {(['open', 'snoozed', 'done', 'hidden'] as CardStatus[]).map((st) => (
+
+          <div className="mt-3 inline-flex w-full items-center rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] p-0.5 text-xs">
+            {(
+              [
+                ['open', 'Open'],
+                ['later', 'Later'],
+                ['closed', 'Closed'],
+              ] as [QueueStatusTab, string][]
+            ).map(([st, label]) => (
               <button
                 key={st}
                 type="button"
                 onClick={() => {
                   setStatusTab(st);
-                  setQueueFilter('all');
                   onSelectCard(null);
                 }}
-                className={`rounded-md px-2 py-1 capitalize transition-colors ${
+                className={`relative flex-1 rounded-lg px-2.5 py-1.5 font-medium transition-colors ${
                   statusTab === st
-                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--hairline-strong)] font-medium'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    ? 'text-[var(--ink)]'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
                 }`}
               >
-                {st}
-                <span className="ml-1 font-mono text-[10.5px] tabular-nums opacity-75">
-                  {statusCounts[st]}
-                </span>
+                {statusTab === st && (
+                  <motion.span
+                    layoutId="inbox-tab-pill"
+                    transition={spring.moderate}
+                    className="absolute inset-0 rounded-lg bg-[var(--surface)] shadow-xs"
+                  />
+                )}
+                <span className="relative z-10">{label}</span>
               </button>
             ))}
           </div>
 
-          {/* Queue Search + Quick Filters */}
+          {/* Queue Search */}
           <div className="mt-2.5 space-y-2">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
@@ -858,7 +932,7 @@ export function InboxView({
                 onChange={(e) => setQueueQuery(e.target.value)}
                 placeholder="Filter queue..."
                 aria-label="Filter queue"
-                className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] pr-7 pl-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+                className="h-8 w-full rounded-xl border border-[var(--hairline)] bg-[var(--surface)] pr-7 pl-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
               />
               {queueQuery && (
                 <button
@@ -871,42 +945,8 @@ export function InboxView({
                 </button>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-1 text-[11px]">
-              {(
-                [
-                  ['all', 'All'],
-                  ['urgent', 'Urgent'],
-                  ['buried', 'Buried'],
-                  ['drafts', 'Drafts'],
-                  ['auth', 'Auth'],
-                  ['alerts', 'Alerts'],
-                ] as [QueueFilter, string][]
-              ).map(([fk, label]) => {
-                const cnt = quickFilterCounts[fk];
-                if (fk !== 'all' && cnt === 0 && queueFilter !== fk) return null;
-                return (
-                  <button
-                    key={fk}
-                    type="button"
-                    onClick={() => setQueueFilter(fk)}
-                    className={`rounded-full px-2 py-0.5 transition-colors ${
-                      queueFilter === fk
-                        ? 'bg-[var(--ink)] font-medium text-[var(--surface)]'
-                        : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    {label}
-                    {fk !== 'all' && (
-                      <span className="ml-1 font-mono text-[10px] tabular-nums opacity-80">
-                        {cnt}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
             {threadFilter && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--accent)]">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--accent-ink)]">
                 <span className="truncate font-medium">
                   Thread: {threadFilter.title} ({filteredCards.length})
                 </span>
@@ -914,7 +954,7 @@ export function InboxView({
                   type="button"
                   aria-label="Clear thread filter"
                   onClick={() => setThreadFilter(null)}
-                  className="shrink-0 rounded p-0.5 hover:bg-[var(--accent)]/10"
+                  className="shrink-0 rounded p-0.5 hover:bg-[var(--accent)]/15"
                 >
                   <X className="size-3" />
                 </button>
@@ -936,7 +976,7 @@ export function InboxView({
                           setSelectedIds(new Set(filteredCards.map((c) => c.id)));
                         }
                       }}
-                      className="font-medium text-[var(--accent)] hover:underline"
+                      className="font-medium text-[var(--accent-ink)] hover:underline"
                     >
                       {selectedVisibleIds.length === filteredCards.length
                         ? 'Clear all'
@@ -951,7 +991,7 @@ export function InboxView({
                         type="button"
                         disabled={batchBusy || selectedVisibleIds.length === 0}
                         onClick={() => void handleBatchStatus('done', { label: 'Marked done' })}
-                        className="inline-flex items-center gap-1 rounded-md bg-[var(--ink)] px-2.5 py-1 text-[11px] font-medium text-[var(--surface)] hover:opacity-90 disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:opacity-90 disabled:opacity-40"
                       >
                         <CheckCheck className="size-3" />
                         Mark done
@@ -965,7 +1005,7 @@ export function InboxView({
                             label: 'Snoozed 4h',
                           })
                         }
-                        className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
                       >
                         Snooze 4h
                       </button>
@@ -978,7 +1018,7 @@ export function InboxView({
                             label: 'Snoozed until tomorrow',
                           })
                         }
-                        className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
                       >
                         Tomorrow 09:00
                       </button>
@@ -986,7 +1026,7 @@ export function InboxView({
                         type="button"
                         disabled={batchBusy || selectedVisibleIds.length === 0}
                         onClick={() => void handleBatchStatus('hidden', { label: 'Hidden' })}
-                        className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
                       >
                         Hide
                       </button>
@@ -997,17 +1037,17 @@ export function InboxView({
                         type="button"
                         disabled={batchBusy || selectedVisibleIds.length === 0}
                         onClick={() => void handleBatchStatus('open', { label: 'Reopened' })}
-                        className="inline-flex items-center gap-1 rounded-md bg-[var(--ink)] px-2.5 py-1 text-[11px] font-medium text-[var(--surface)] hover:opacity-90 disabled:opacity-40"
+                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-accent)] hover:opacity-90 disabled:opacity-40"
                       >
                         <RotateCcw className="size-3" />
                         Reopen
                       </button>
-                      {statusTab !== 'done' && (
+                      {statusTab !== 'closed' && (
                         <button
                           type="button"
                           disabled={batchBusy || selectedVisibleIds.length === 0}
                           onClick={() => void handleBatchStatus('done', { label: 'Marked done' })}
-                          className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                          className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
                         >
                           Mark done
                         </button>
@@ -1025,55 +1065,84 @@ export function InboxView({
             <div className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
               No {statusTab} cards in this view.
             </div>
-          ) : (
-            <div ref={listRef} {...hover.handlers} className="relative flex flex-col">
+          ) : openSections ? (
+            <div ref={listRef} {...hover.handlers} className="relative flex flex-col gap-3">
               <FluidHoverHighlight hover={hover} className="rounded-xl" />
-              {filteredCards.map((card, i) => (
-                <CardRow
-                  key={card.id}
-                  card={card}
-                  index={i}
-                  selected={card.id === activeCard?.id}
-                  selectMode={selectMode}
-                  checked={selectedIds.has(card.id)}
-                  registerItem={hover.registerItem}
-                  onSelect={() => {
-                    if (selectMode) {
-                      toggleSelectId(card.id);
-                    } else {
-                      onSelectCard(card.id);
-                      setMobileDetailOpen(true);
-                    }
-                  }}
-                  workspaceLabel={wsLabelMap.get(card.workspace) ?? card.workspace}
-                />
-              ))}
+              {(() => {
+                let rowIdx = 0;
+                return openSections.map((sec) => (
+                  <div key={sec.id} className="space-y-0.5">
+                    <div
+                      className={`px-3 pt-1 pb-1 font-mono text-[10.5px] font-medium uppercase tracking-wider ${
+                        sec.id === 'urgent'
+                          ? 'text-[var(--u-urgent-ink)]'
+                          : sec.id === 'due'
+                            ? 'text-[var(--u-high-ink)]'
+                            : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {sec.label}
+                    </div>
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {sec.cards.map((card) => {
+                        const myIdx = rowIdx++;
+                        return (
+                          <CardRow
+                            key={card.id}
+                            card={card}
+                            index={myIdx}
+                            selected={card.id === activeCard?.id}
+                            selectMode={selectMode}
+                            checked={selectedIds.has(card.id)}
+                            showWorkspace={workspaceFilter === 'all'}
+                            registerItem={hover.registerItem}
+                            onSelect={() => {
+                              pendingJumpCardIdRef.current = null;
+                              if (selectMode) {
+                                toggleSelectId(card.id);
+                              } else {
+                                onSelectCard(card.id);
+                                setMobileDetailOpen(true);
+                              }
+                            }}
+                            workspaceLabel={wsLabelMap.get(card.workspace) ?? card.workspace}
+                          />
+                        );
+                      })}
+                    </AnimatePresence>
+                  </div>
+                ));
+              })()}
+            </div>
+          ) : (
+            <div ref={listRef} {...hover.handlers} className="relative flex flex-col gap-0.5">
+              <FluidHoverHighlight hover={hover} className="rounded-xl" />
+              <AnimatePresence mode="popLayout" initial={false}>
+                {filteredCards.map((card, i) => (
+                  <CardRow
+                    key={card.id}
+                    card={card}
+                    index={i}
+                    selected={card.id === activeCard?.id}
+                    selectMode={selectMode}
+                    checked={selectedIds.has(card.id)}
+                    showWorkspace={workspaceFilter === 'all'}
+                    registerItem={hover.registerItem}
+                    onSelect={() => {
+                      pendingJumpCardIdRef.current = null;
+                      if (selectMode) {
+                        toggleSelectId(card.id);
+                      } else {
+                        onSelectCard(card.id);
+                        setMobileDetailOpen(true);
+                      }
+                    }}
+                    workspaceLabel={wsLabelMap.get(card.workspace) ?? card.workspace}
+                  />
+                ))}
+              </AnimatePresence>
             </div>
           )}
-        </div>
-
-        <div className="hidden items-center justify-between border-t border-[var(--hairline)] px-4 py-2 text-[11px] text-[var(--ink-muted)] lg:flex">
-          <span className="flex items-center gap-1.5">
-            <Kbd>J</Kbd>
-            <Kbd>K</Kbd> move
-            <Kbd>R</Kbd> reply
-            <Kbd>E</Kbd> done
-          </span>
-          <span className="flex items-center gap-2">
-            <span className="flex items-center gap-1">
-              <Kbd>Space</Kbd> talk
-            </span>
-            {onOpenShortcuts && (
-              <button
-                type="button"
-                aria-label="Keyboard shortcuts"
-                onClick={onOpenShortcuts}
-                className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
-              >
-                <Kbd>?</Kbd>
-              </button>
-            )}
-          </span>
         </div>
       </aside>
 
@@ -1081,14 +1150,14 @@ export function InboxView({
       <section
         className={`${
           mobileDetailOpen ? 'flex' : 'hidden lg:flex'
-        } relative min-h-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)]`}
+        } relative min-h-0 flex-1 flex-col overflow-hidden bg-transparent`}
       >
         {mobileDetailOpen && (
-          <div className="flex items-center justify-between border-b border-[var(--hairline)] bg-[var(--rail)] px-4 py-2 lg:hidden">
+          <div className="flex items-center justify-between border-b border-[var(--hairline)] bg-[var(--rail)]/80 px-4 py-2 backdrop-blur-md lg:hidden">
             <button
               type="button"
               onClick={() => setMobileDetailOpen(false)}
-              className="text-xs font-medium text-[var(--accent)]"
+              className="text-xs font-medium text-[var(--accent-ink)]"
             >
               ← Back to Needs you
             </button>
@@ -1096,31 +1165,28 @@ export function InboxView({
         )}
         {!activeCard ? (
           <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
-            <div className="max-w-md rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-8 shadow-sm">
-              <div className="mx-auto mb-4 flex size-10 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok)]">
+            <div className="max-w-sm rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-8 shadow-sm">
+              <div className="mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl bg-[var(--ok-soft)] text-[var(--ok-ink)]">
                 <CheckCheck className="size-5" />
               </div>
-              <h2 className="font-editorial text-2xl text-[var(--ink)]">You&apos;re caught up</h2>
+              <h2 className="font-display text-2xl text-[var(--ink)]">
+                {queueQuery.trim()
+                  ? 'No matching cards'
+                  : statusTab === 'later'
+                    ? 'Nothing snoozed'
+                    : statusTab === 'closed'
+                      ? 'Nothing closed'
+                      : "You're caught up"}
+              </h2>
               <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
-                Nothing waits on your decision right now.{' '}
-                {snapshot.workstreams.filter((w) => w.status === 'running').length} workstreams are
-                running in the background and health checks stay monitored out of band.
+                {queueQuery.trim()
+                  ? 'Try clearing or widening your queue filter.'
+                  : statusTab === 'later'
+                    ? 'Snoozed items return here until their reminder arrives.'
+                    : statusTab === 'closed'
+                      ? 'Completed and hidden cards appear here.'
+                      : 'Nothing waits on your decision right now.'}
               </p>
-              {snapshot.recentAudit.length > 0 && (
-                <div className="mt-5 border-t border-[var(--hairline)] pt-4 text-left">
-                  <div className="mb-2 text-xs font-medium text-[var(--ink-muted)]">
-                    Recent actions finished
-                  </div>
-                  <ul className="space-y-1.5 text-xs text-[var(--ink-secondary)]">
-                    {snapshot.recentAudit.slice(0, 4).map((a) => (
-                      <li key={a.id} className="flex items-center gap-2">
-                        <Check className="size-3.5 shrink-0 text-[var(--ok)]" />
-                        <span className="truncate">{a.summary}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </div>
           </div>
         ) : (
@@ -1133,8 +1199,12 @@ export function InboxView({
                     <span className="font-medium text-[var(--ink)]">
                       {activeCard.sender ?? activeCard.threadTitle ?? KIND_META[activeCard.kind].label}
                     </span>
-                    <span className="text-[var(--ink-muted)]">/</span>
-                    <span>{wsLabelMap.get(activeCard.workspace) ?? activeCard.workspace}</span>
+                    {workspaceFilter === 'all' && (
+                      <>
+                        <span className="text-[var(--ink-muted)]">/</span>
+                        <span>{wsLabelMap.get(activeCard.workspace) ?? activeCard.workspace}</span>
+                      </>
+                    )}
                     <PriorityPill priority={activeCard.priority} />
                     {activeCard.threadId && (threadCardCounts.get(activeCard.threadId) ?? 0) >= 2 && (
                       <button
@@ -1152,19 +1222,12 @@ export function InboxView({
                         }}
                         className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] transition-colors ${
                           threadFilter?.threadId === activeCard.threadId
-                            ? 'bg-[var(--ink)] text-[var(--surface)]'
+                            ? 'bg-[var(--accent)] text-[var(--on-accent)]'
                             : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]'
                         }`}
                       >
                         {threadCardCounts.get(activeCard.threadId)} in thread
                       </button>
-                    )}
-                    {activeCard.buriedTurns > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--warn)]">
-                        <Flame className="size-3" />
-                        Buried under {activeCard.buriedTurns} later agent turn
-                        {activeCard.buriedTurns === 1 ? '' : 's'}
-                      </span>
                     )}
                   </div>
                   <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
@@ -1172,7 +1235,7 @@ export function InboxView({
                     {activeCard.threadLink && (
                       <a
                         href={activeCard.threadLink}
-                        className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                        className="inline-flex items-center gap-1 text-[var(--accent-ink)] hover:underline"
                       >
                         Open in T3
                         <ExternalLink className="size-3" />
@@ -1182,7 +1245,7 @@ export function InboxView({
                 </div>
 
                 {/* Main Card Heading */}
-                <h2 className="font-editorial mt-3 text-[25px] leading-snug text-[var(--ink)]">
+                <h2 className="font-display mt-3 text-[23px] leading-snug text-[var(--ink)]">
                   <InlineMarkdown
                     text={
                       activeCard.kind === 'connector_alert' || activeCard.kind === 'tracker_triage'
@@ -1277,7 +1340,7 @@ export function InboxView({
                                 size="md"
                                 pendingLabel="Confirming"
                                 successLabel="Marked sent"
-                                fillClassName="bg-[var(--accent)] text-white"
+                                fillClassName="bg-[var(--accent)] text-[var(--on-accent)]"
                                 onConfirm={async () => {
                                   const res = await api.replyCard(
                                     activeCard.id,
@@ -1346,7 +1409,7 @@ export function InboxView({
                           <button
                             type="button"
                             onClick={onOpenHealth}
-                            className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--danger)] px-4 text-sm font-medium text-white hover:opacity-90"
+                            className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--u-urgent)] px-4 text-sm font-medium text-[var(--on-urgent)] hover:opacity-90"
                           >
                             <ShieldAlert className="size-3.5" />
                             Inspect health &amp; subscriptions
@@ -1364,7 +1427,9 @@ export function InboxView({
                           >
                             <Send className="size-3.5" />
                             Write reply
-                            <Kbd>R</Kbd>
+                            <kbd className="rounded border border-[var(--hairline)] px-1 font-mono text-[10px] text-[var(--ink-muted)]">
+                              R
+                            </kbd>
                           </button>
                         )}
                       </div>
@@ -1529,7 +1594,7 @@ export function InboxView({
                           <GlassActionButton
                             size="sm"
                             material="tinted"
-                            className="bg-[var(--accent)] text-white"
+                            className="bg-[var(--accent)] text-[var(--on-accent)]"
                             disabled={!replyText.trim() || replySending}
                             pendingLabel="Sending"
                             successLabel="Sent"
@@ -1648,43 +1713,24 @@ export function InboxView({
                         <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
                           {(() => {
                             const askMs = Date.parse(activeCard.askCreatedAt);
-                            let dividerShown = false;
                             return timelineMessages.map((msg) => {
                               const isOperator = msg.role === 'user' && msg.createdBy === 'user';
                               const msgMs = Date.parse(msg.createdAt);
                               const isAskTurn =
-                                Number.isFinite(askMs) &&
-                                Number.isFinite(msgMs) &&
-                                Math.abs(msgMs - askMs) < 1500 &&
-                                msg.role === 'assistant';
-                              const isAfterAsk =
-                                activeCard.buriedTurns > 0 &&
-                                Number.isFinite(askMs) &&
-                                Number.isFinite(msgMs) &&
-                                msgMs > askMs + 1500;
-                              const showDividerBefore = isAfterAsk && !dividerShown;
-                              if (showDividerBefore) dividerShown = true;
+                                (activeCard.askMessageId && msg.id === activeCard.askMessageId) ||
+                                (Number.isFinite(askMs) &&
+                                  Number.isFinite(msgMs) &&
+                                  Math.abs(msgMs - askMs) < 1500 &&
+                                  msg.role === 'assistant');
 
                               return (
                                 <div key={msg.id}>
-                                  {showDividerBefore && (
-                                    <div className="my-2 flex items-center gap-2 text-[11px] font-medium text-[var(--warn)]">
-                                      <div className="h-px flex-1 bg-[var(--warn)]/35" />
-                                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 font-mono">
-                                        <Flame className="size-3" />
-                                        {activeCard.buriedTurns} later turn
-                                        {activeCard.buriedTurns === 1 ? '' : 's'} landed after this
-                                        ask
-                                      </span>
-                                      <div className="h-px flex-1 bg-[var(--warn)]/35" />
-                                    </div>
-                                  )}
                                   <div
                                     className={`rounded-xl border p-3 ${
                                       isAskTurn
-                                        ? 'border-[var(--warn)]/50 bg-[var(--warn-soft)]/35'
+                                        ? 'border-[var(--accent)]/45 bg-[var(--accent-soft)]/35'
                                         : isOperator
-                                          ? 'border-[var(--accent)]/30 bg-[var(--accent-soft)]/35'
+                                          ? 'border-[var(--accent)]/25 bg-[var(--accent-soft)]/25'
                                           : 'border-[var(--hairline)] bg-[var(--surface-subtle)]/70'
                                     }`}
                                   >
@@ -1697,11 +1743,6 @@ export function InboxView({
                                               ? 'Agent'
                                               : 'System'}
                                         </span>
-                                        {isAskTurn && (
-                                          <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--warn)]">
-                                            This ask
-                                          </span>
-                                        )}
                                       </div>
                                       {msg.createdAt && (
                                         <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
@@ -1870,7 +1911,7 @@ export function InboxView({
                 <GlassButtonGroup
                   aria-label="Card actions"
                   size="md"
-                  className="dark:bg-[#23201e] dark:text-[#f2eee8]"
+                  material="clear"
                 >
                   <GlassButtonGroupItem
                     onClick={() => {

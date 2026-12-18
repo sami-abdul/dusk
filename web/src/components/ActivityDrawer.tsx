@@ -73,7 +73,7 @@ export function ActivityDrawer({
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
               <div className="flex items-center gap-2">
                 <History className="size-4 text-[var(--ink-muted)]" />
-                <h2 className="font-editorial text-xl text-[var(--ink)]">Recent activity</h2>
+                <h2 className="font-display text-xl text-[var(--ink)]">Recent activity</h2>
                 <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
                   {entries.length}
                 </span>
