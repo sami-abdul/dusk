@@ -32,6 +32,14 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface CardStateSnapshot {
+  id: string;
+  status: CardStatus;
+  snoozedUntil: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+}
+
 export const api = {
   authenticateSession: (token: string) =>
     apiFetch<{ ok: boolean; authRequired: boolean }>('/api/auth/session', {
@@ -79,6 +87,31 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ priority, remember }),
     }),
+
+  batchSetCardStatus: (
+    ids: string[],
+    status: CardStatus,
+    opts?: { snoozedUntil?: string | null; note?: string | null }
+  ) =>
+    apiFetch<{
+      ok: boolean;
+      updatedCount: number;
+      updatedIds: string[];
+      previousStates: CardStateSnapshot[];
+      snapshot: DashboardSnapshot;
+    }>('/api/cards/batch-status', {
+      method: 'POST',
+      body: JSON.stringify({ ids, status, ...opts }),
+    }),
+
+  batchRestoreCardStates: (entries: CardStateSnapshot[]) =>
+    apiFetch<{ ok: boolean; restoredCount: number; snapshot: DashboardSnapshot }>(
+      '/api/cards/batch-restore',
+      {
+        method: 'POST',
+        body: JSON.stringify({ entries }),
+      }
+    ),
 
   startThread: (payload: {
     projectId: string;
@@ -217,6 +250,11 @@ export function pktDateOffset(days: number, nowMs = Date.now()): string {
 
 export function tomorrowPktDate(): string {
   return pktDateOffset(1);
+}
+
+export function tomorrowMorningPktIso(): string {
+  // PKT is fixed UTC+5 with no DST; 04:00 UTC is 09:00 PKT.
+  return `${tomorrowPktDate()}T04:00:00.000Z`;
 }
 
 export function nextMondayPktDate(): string {

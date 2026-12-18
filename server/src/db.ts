@@ -17,6 +17,36 @@ import type {
   Workstream,
 } from './types.js';
 
+export function normalizeCommsChannel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'Unknown';
+  const low = trimmed.toLowerCase();
+  if (low === 'email' || low === 'mail' || low.includes('zoho') || low.includes('gmail')) {
+    return 'Email';
+  }
+  if (low === 'whatsapp' || low.includes('whatsapp')) {
+    return 'WhatsApp';
+  }
+  if (low === 'missive' || low.includes('missive')) {
+    return 'Missive';
+  }
+  if (low === 'call' || low === 'calls' || low.includes('fathom')) {
+    return 'Calls';
+  }
+  if (low === 'slack') {
+    return 'Slack';
+  }
+  return trimmed;
+}
+
+export interface CardStateSnapshot {
+  id: string;
+  status: CardStatus;
+  snoozedUntil: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+}
+
 export class Store {
   readonly db: DatabaseSync;
 
@@ -238,6 +268,11 @@ export class Store {
       );
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS kv_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     `);
 
     // Backfill manual_priority_override column on existing SQLite files
@@ -249,6 +284,30 @@ export class Store {
     if (!drCols.some((c) => c.name === 'message_id')) {
       this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN message_id TEXT');
     }
+
+    // Normalize legacy lowercase channel labels in comms_items
+    this.db.exec(`
+      UPDATE comms_items SET channel = 'Email' WHERE LOWER(channel) IN ('email', 'mail');
+      UPDATE comms_items SET channel = 'WhatsApp' WHERE LOWER(channel) = 'whatsapp' AND channel != 'WhatsApp';
+      UPDATE comms_items SET channel = 'Missive' WHERE LOWER(channel) = 'missive' AND channel != 'Missive';
+      UPDATE comms_items SET channel = 'Calls' WHERE LOWER(channel) IN ('call', 'calls') AND channel != 'Calls';
+    `);
+  }
+
+  getMeta(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM kv_meta WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    return row ? String(row.value) : null;
+  }
+
+  setMeta(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO kv_meta (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(key, value);
   }
 
   close(): void {
@@ -584,6 +643,116 @@ export class Store {
     return this.getCardById(id);
   }
 
+  batchUpdateCardStatus(
+    ids: string[],
+    status: CardStatus,
+    opts?: { snoozedUntil?: string | null; resolutionNote?: string | null }
+  ): { updatedIds: string[]; previousStates: CardStateSnapshot[] } {
+    const uniqueIds = Array.from(new Set(ids));
+    const now = new Date().toISOString();
+    const resolvedAt = status === 'done' || status === 'hidden' ? now : null;
+    const snoozedUntil = status === 'snoozed' ? (opts?.snoozedUntil ?? null) : null;
+    const resolutionNote = opts?.resolutionNote ?? null;
+    const updatedIds: string[] = [];
+    const previousStates: CardStateSnapshot[] = [];
+
+    this.runInTransaction(() => {
+      const sel = this.db.prepare(
+        'SELECT id, status, snoozed_until, resolved_at, resolution_note FROM cards WHERE id = ?'
+      );
+      const upd = this.db.prepare(
+        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
+      );
+      for (const id of uniqueIds) {
+        const existing = sel.get(id) as
+          | {
+              id: string;
+              status: string;
+              snoozed_until: string | null;
+              resolved_at: string | null;
+              resolution_note: string | null;
+            }
+          | undefined;
+        if (!existing) continue;
+        previousStates.push({
+          id: String(existing.id),
+          status: existing.status as CardStatus,
+          snoozedUntil: existing.snoozed_until ? String(existing.snoozed_until) : null,
+          resolvedAt: existing.resolved_at ? String(existing.resolved_at) : null,
+          resolutionNote: existing.resolution_note ? String(existing.resolution_note) : null,
+        });
+        upd.run(status, resolvedAt, resolutionNote, snoozedUntil, now, id);
+        updatedIds.push(id);
+      }
+    });
+
+    if (updatedIds.length > 0) {
+      this.reconcileWorkstreamsFromOpenCards();
+    }
+    return { updatedIds, previousStates };
+  }
+
+  restoreCardStates(entries: CardStateSnapshot[]): number {
+    const deduped = new Map<string, CardStateSnapshot>();
+    for (const entry of entries) {
+      if (!deduped.has(entry.id)) deduped.set(entry.id, entry);
+    }
+    const now = new Date().toISOString();
+    let restored = 0;
+    this.runInTransaction(() => {
+      const upd = this.db.prepare(
+        `UPDATE cards SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ? WHERE id = ?`
+      );
+      for (const entry of deduped.values()) {
+        const res = upd.run(
+          entry.status,
+          entry.snoozedUntil ?? null,
+          entry.resolvedAt ?? null,
+          entry.resolutionNote ?? null,
+          now,
+          entry.id
+        );
+        restored += Number(res.changes);
+      }
+    });
+    if (restored > 0) {
+      this.reconcileWorkstreamsFromOpenCards();
+    }
+    return restored;
+  }
+
+  reconcileWorkstreamsFromOpenCards(): void {
+    const workstreams = this.listWorkstreams();
+    if (workstreams.length === 0) return;
+    const openByThread = new Map<string, InboxCard[]>();
+    for (const c of this.listCards('open')) {
+      if (!c.threadId) continue;
+      const arr = openByThread.get(c.threadId) ?? [];
+      arr.push(c);
+      openByThread.set(c.threadId, arr);
+    }
+    this.runInTransaction(() => {
+      const upd = this.db.prepare(
+        `UPDATE workstreams SET status = ?, blocked_on_me_count = ?, blocked_on_me_summary_json = ? WHERE id = ?`
+      );
+      for (const w of workstreams) {
+        const openCards = openByThread.get(w.threadId) ?? [];
+        const blockedSummary = openCards.map((c) => c.summary);
+        const hasFailed = openCards.some((c) => c.kind === 'failed_run');
+        const nextStatus: Workstream['status'] = hasFailed
+          ? 'failed'
+          : blockedSummary.length > 0
+            ? 'needs_you'
+            : w.runningWorkersCount > 0 || w.runningSummary.length > 0
+              ? 'running'
+              : w.waitingOnOthersCount > 0
+                ? 'waiting_others'
+                : 'idle';
+        upd.run(nextStatus, blockedSummary.length, JSON.stringify(blockedSummary), w.id);
+      }
+    });
+  }
+
   updateCardPriorityAndScore(
     id: string,
     priority: Priority,
@@ -911,6 +1080,7 @@ export class Store {
   }
 
   upsertCommsItem(item: CommsItem): void {
+    const normalizedChannel = normalizeCommsChannel(item.channel);
     let existing = this.db
       .prepare('SELECT state, updated_at, preview, full_text FROM comms_items WHERE id = ?')
       .get(item.id) as
@@ -964,7 +1134,7 @@ export class Store {
       existing &&
       existing.state === 'archived' &&
       item.direction === 'inbound' &&
-      item.channel !== 'Calls' &&
+      normalizedChannel !== 'Calls' &&
       latestMessageChanged;
 
     const state =
@@ -996,7 +1166,7 @@ export class Store {
       .run(
         item.id,
         item.workspace,
-        item.channel,
+        normalizedChannel,
         item.direction,
         state,
         item.contact,

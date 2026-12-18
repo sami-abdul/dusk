@@ -142,6 +142,9 @@ const ActivityDrawer = lazy(() =>
 const NewWorkstreamModal = lazy(() =>
   import('@/components/NewWorkstreamModal').then((m) => ({ default: m.NewWorkstreamModal }))
 );
+const ShortcutsModal = lazy(() =>
+  import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
 
 function ViewFallback() {
   return (
@@ -239,10 +242,12 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Keep overlays unmounted until first open (lazy chunk), then mounted so AnimatePresence exit springs play
   const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   const [activityEverOpened, setActivityEverOpened] = useState(false);
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
+  const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
   useEffect(() => {
     if (paletteOpen && !paletteEverOpened) setPaletteEverOpened(true);
@@ -255,6 +260,10 @@ export function App() {
   useEffect(() => {
     if (newWorkstreamOpen && !newWorkstreamEverOpened) setNewWorkstreamEverOpened(true);
   }, [newWorkstreamOpen, newWorkstreamEverOpened]);
+
+  useEffect(() => {
+    if (shortcutsOpen && !shortcutsEverOpened) setShortcutsEverOpened(true);
+  }, [shortcutsOpen, shortcutsEverOpened]);
   const [dark, setDark] = useState(() => {
     const param = new URLSearchParams(window.location.search).get('theme');
     if (param === 'dark') return true;
@@ -266,6 +275,10 @@ export function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('command-inbox-theme', dark ? 'dark' : 'light');
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', dark ? '#141311' : '#FAF8F4');
+    }
   }, [dark]);
 
   // Initial load + live SSE subscription with reconnect indicator
@@ -338,17 +351,47 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
 
-  // Global Cmd+K / Ctrl+K shortcut
+  // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-4 view switching outside inputs
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (authRequired || !snapshot) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target?.closest('input, textarea, select, [contenteditable="true"]')
+      );
+      if (inEditable) return;
+
+      if (e.key === '?') {
+        if (paletteOpen || activityOpen || newWorkstreamOpen) return;
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) return;
+      if (target?.closest('[role="dialog"], button, a, [role="tab"], [role="slider"]')) return;
+      if (e.key === '1') {
+        e.preventDefault();
+        setView('inbox');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        setView('workstreams');
+      } else if (e.key === '3') {
+        e.preventDefault();
+        setView('comms');
+      } else if (e.key === '4') {
+        e.preventDefault();
+        setView('health');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [authRequired, snapshot, paletteOpen, activityOpen, newWorkstreamOpen, shortcutsOpen]);
 
   const handleSync = useCallback(async () => {
     setSyncing(true);
@@ -683,10 +726,11 @@ export function App() {
                 workspaceFilter={workspaceFilter}
                 selectedCardId={selectedCardId}
                 jumpRequest={jumpRequest}
-                paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen}
+                paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
                 onSelectCard={setSelectedCardId}
                 onSnapshot={setSnapshot}
                 onOpenHealth={() => setView('health')}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
@@ -793,6 +837,21 @@ export function App() {
                     onSnapshot={setSnapshot}
                     onStarted={() => setView('workstreams')}
                   />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+            {(shortcutsEverOpened || shortcutsOpen) && (
+              <ChunkErrorBoundary
+                label="Keyboard shortcuts"
+                inline
+                resetKey={String(shortcutsOpen)}
+                onDismiss={() => {
+                  setShortcutsOpen(false);
+                  setShortcutsEverOpened(false);
+                }}
+              >
+                <Suspense fallback={null}>
+                  <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
                 </Suspense>
               </ChunkErrorBoundary>
             )}

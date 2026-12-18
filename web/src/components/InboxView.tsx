@@ -39,7 +39,13 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { InlineMarkdown, MarkdownText } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
-import { api, formatPktTime, formatRelativeTime, tomorrowPktDate } from '@/lib/api';
+import {
+  api,
+  formatPktTime,
+  formatRelativeTime,
+  tomorrowMorningPktIso,
+  tomorrowPktDate,
+} from '@/lib/api';
 import { spring } from '@/lib/springs';
 import type {
   CardStatus,
@@ -50,7 +56,7 @@ import type {
   TrackerItem,
 } from '@/lib/types';
 
-type QueueFilter = 'all' | 'urgent' | 'buried' | 'drafts' | 'alerts';
+type QueueFilter = 'all' | 'urgent' | 'buried' | 'drafts' | 'auth' | 'alerts';
 
 interface InboxViewProps {
   snapshot: DashboardSnapshot;
@@ -61,6 +67,7 @@ interface InboxViewProps {
   onSelectCard: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
+  onOpenShortcuts?: () => void;
 }
 
 const KIND_META: Record<
@@ -80,6 +87,8 @@ function CardRow({
   card,
   index,
   selected,
+  selectMode,
+  checked,
   registerItem,
   onSelect,
   workspaceLabel,
@@ -87,6 +96,8 @@ function CardRow({
   card: InboxCard;
   index: number;
   selected: boolean;
+  selectMode: boolean;
+  checked: boolean;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onSelect: () => void;
   workspaceLabel: string;
@@ -101,17 +112,35 @@ function CardRow({
       ref={ref}
       type="button"
       onClick={onSelect}
+      aria-pressed={selectMode ? checked : undefined}
       className={`relative flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors ${
-        selected ? 'bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--hairline-strong)] rounded-xl z-10' : 'rounded-xl'
+        selectMode && checked
+          ? 'rounded-xl bg-[var(--accent-soft)]/70 shadow-[inset_0_0_0_1px_var(--accent)] z-10'
+          : selected
+            ? 'bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--hairline-strong)] rounded-xl z-10'
+            : 'rounded-xl'
       }`}
     >
       <div className="relative z-10 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <Icon
-            className={`size-3.5 shrink-0 ${
-              isDanger ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
-            }`}
-          />
+          {selectMode ? (
+            <span
+              aria-hidden="true"
+              className={`flex size-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                checked
+                  ? 'border-[var(--ink)] bg-[var(--ink)] text-[var(--surface)]'
+                  : 'border-[var(--hairline-strong)] bg-[var(--surface)]'
+              }`}
+            >
+              {checked && <Check className="size-3" />}
+            </span>
+          ) : (
+            <Icon
+              className={`size-3.5 shrink-0 ${
+                isDanger ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
+              }`}
+            />
+          )}
           <span className="truncate text-xs text-[var(--ink-secondary)]">
             {card.sender ?? card.threadTitle ?? KIND_META[card.kind].label}
           </span>
@@ -127,7 +156,14 @@ function CardRow({
           fontVariationSettings: selected ? "'wght' 550, 'opsz' 18" : "'wght' 400, 'opsz' 14",
         }}
       >
-        {card.kind === 'connector_alert' || card.kind === 'tracker_triage' ? card.title : card.summary}
+        <InlineMarkdown
+          plainLinks
+          text={
+            card.kind === 'connector_alert' || card.kind === 'tracker_triage'
+              ? card.title
+              : card.summary
+          }
+        />
       </div>
 
       <div className="relative z-10 mt-0.5 flex flex-wrap items-center gap-1.5">
@@ -161,10 +197,17 @@ export function InboxView({
   onSelectCard,
   onSnapshot,
   onOpenHealth,
+  onOpenShortcuts,
 }: InboxViewProps) {
   const [statusTab, setStatusTab] = useState<CardStatus>('open');
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
   const [queueQuery, setQueueQuery] = useState('');
+  const [threadFilter, setThreadFilter] = useState<{ threadId: string; title: string } | null>(
+    null
+  );
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState('');
@@ -201,14 +244,24 @@ export function InboxView({
     });
   }, [snapshot.cards, statusTab, workspaceFilter]);
 
+  const threadCardCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of statusScopedCards) {
+      if (!c.threadId) continue;
+      counts.set(c.threadId, (counts.get(c.threadId) ?? 0) + 1);
+    }
+    return counts;
+  }, [statusScopedCards]);
+
   const quickFilterCounts = useMemo(() => {
     return {
       all: statusScopedCards.length,
       urgent: statusScopedCards.filter((c) => c.priority === 'urgent').length,
       buried: statusScopedCards.filter((c) => c.buriedTurns > 0).length,
       drafts: statusScopedCards.filter((c) => c.kind === 'outbound_draft').length,
+      auth: statusScopedCards.filter((c) => c.kind === 'auth_grant').length,
       alerts: statusScopedCards.filter(
-        (c) => c.kind === 'connector_alert' || c.kind === 'auth_grant' || c.kind === 'failed_run'
+        (c) => c.kind === 'connector_alert' || c.kind === 'failed_run'
       ).length,
     };
   }, [statusScopedCards]);
@@ -216,13 +269,14 @@ export function InboxView({
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
+      if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (queueFilter === 'urgent' && c.priority !== 'urgent') return false;
       if (queueFilter === 'buried' && c.buriedTurns <= 0) return false;
       if (queueFilter === 'drafts' && c.kind !== 'outbound_draft') return false;
+      if (queueFilter === 'auth' && c.kind !== 'auth_grant') return false;
       if (
         queueFilter === 'alerts' &&
         c.kind !== 'connector_alert' &&
-        c.kind !== 'auth_grant' &&
         c.kind !== 'failed_run'
       ) {
         return false;
@@ -233,7 +287,84 @@ export function InboxView({
       }
       return true;
     });
-  }, [statusScopedCards, queueFilter, queueQuery]);
+  }, [statusScopedCards, threadFilter, queueFilter, queueQuery]);
+
+  // Clear batch selection and thread filter when switching workspace or status tab
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    setThreadFilter(null);
+  }, [statusTab, workspaceFilter]);
+
+  const selectedVisibleIds = useMemo(
+    () => filteredCards.filter((c) => selectedIds.has(c.id)).map((c) => c.id),
+    [filteredCards, selectedIds]
+  );
+
+  const toggleSelectId = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const handleBatchStatus = useCallback(
+    async (
+      targetStatus: CardStatus,
+      opts?: { snoozedUntil?: string | null; label?: string }
+    ) => {
+      if (batchBusy || selectedVisibleIds.length === 0) return;
+      setBatchBusy(true);
+      try {
+        const res = await api.batchSetCardStatus(selectedVisibleIds, targetStatus, {
+          snoozedUntil: opts?.snoozedUntil ?? null,
+          note: `batch_${targetStatus}_in_inbox`,
+        });
+        onSnapshot(res.snapshot);
+        setSelectMode(false);
+        setSelectedIds(new Set());
+        const actionLabel =
+          opts?.label ??
+          (targetStatus === 'done'
+            ? 'Marked done'
+            : targetStatus === 'snoozed'
+              ? 'Snoozed'
+              : targetStatus === 'hidden'
+                ? 'Hidden'
+                : 'Reopened');
+        toast.success(
+          `${actionLabel} ${res.updatedCount} card${res.updatedCount === 1 ? '' : 's'}`,
+          {
+            description:
+              targetStatus === 'snoozed' && opts?.snoozedUntil
+                ? `Returns ${formatPktTime(opts.snoozedUntil)}`
+                : undefined,
+            action: {
+              label: 'Undo',
+              onAction: async () => {
+                try {
+                  const restored = await api.batchRestoreCardStates(res.previousStates);
+                  onSnapshot(restored.snapshot);
+                  toast.success(
+                    `Restored ${restored.restoredCount} card${restored.restoredCount === 1 ? '' : 's'}`
+                  );
+                } catch (err) {
+                  toast.error('Batch undo failed', { description: (err as Error).message });
+                }
+              },
+            },
+          }
+        );
+      } catch (err) {
+        toast.error('Batch action failed', { description: (err as Error).message });
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, selectedVisibleIds, onSnapshot]
+  );
 
   const statusCounts = useMemo(() => {
     const counts = { open: 0, snoozed: 0, done: 0, hidden: 0 };
@@ -254,6 +385,9 @@ export function InboxView({
     setStatusTab(match.status);
     setQueueFilter('all');
     setQueueQuery('');
+    setThreadFilter(null);
+    setSelectMode(false);
+    setSelectedIds(new Set());
     onSelectCard(match.id);
   }, [jumpRequest, snapshot.cards, onSelectCard]);
 
@@ -394,11 +528,14 @@ export function InboxView({
         setHideModalOpen(false);
         setPriorityMenuOpen(false);
         setSnoozeMenuOpen(false);
+        setSelectMode(false);
+        setSelectedIds(new Set());
         return;
       }
 
       if (inInteractive) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (selectMode) return;
 
       if (e.key === 'j' || e.key === 'ArrowDown') {
         e.preventDefault();
@@ -457,7 +594,7 @@ export function InboxView({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [paletteOpen, filteredCards, activeCard, voice, onSelectCard]);
+  }, [paletteOpen, selectMode, filteredCards, activeCard, voice, onSelectCard]);
 
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
@@ -584,9 +721,31 @@ export function InboxView({
             <h1 className="font-editorial text-[24px] leading-none font-normal text-[var(--ink)]">
               Needs you
             </h1>
-            <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
-              {statusCounts.open} open
-            </span>
+            <div className="flex items-center gap-2">
+              {filteredCards.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectMode) {
+                      setSelectMode(false);
+                      setSelectedIds(new Set());
+                    } else {
+                      setSelectMode(true);
+                    }
+                  }}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    selectMode
+                      ? 'bg-[var(--ink)] text-[var(--surface)]'
+                      : 'border border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {selectMode ? 'Cancel' : 'Select'}
+                </button>
+              )}
+              <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                {statusCounts.open} open
+              </span>
+            </div>
           </div>
           <div className="mt-2.5 flex items-center gap-1 text-xs">
             {(['open', 'snoozed', 'done', 'hidden'] as CardStatus[]).map((st) => (
@@ -642,6 +801,7 @@ export function InboxView({
                   ['urgent', 'Urgent'],
                   ['buried', 'Buried'],
                   ['drafts', 'Drafts'],
+                  ['auth', 'Auth'],
                   ['alerts', 'Alerts'],
                 ] as [QueueFilter, string][]
               ).map(([fk, label]) => {
@@ -668,6 +828,118 @@ export function InboxView({
                 );
               })}
             </div>
+            {threadFilter && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/30 bg-[var(--accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--accent)]">
+                <span className="truncate font-medium">
+                  Thread: {threadFilter.title} ({filteredCards.length})
+                </span>
+                <button
+                  type="button"
+                  aria-label="Clear thread filter"
+                  onClick={() => setThreadFilter(null)}
+                  className="shrink-0 rounded p-0.5 hover:bg-[var(--accent)]/10"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            )}
+            {selectMode && (
+              <div className="space-y-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-2.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-mono font-medium tabular-nums text-[var(--ink)]">
+                    {selectedVisibleIds.length} selected
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedVisibleIds.length === filteredCards.length) {
+                          setSelectedIds(new Set());
+                        } else {
+                          setSelectedIds(new Set(filteredCards.map((c) => c.id)));
+                        }
+                      }}
+                      className="font-medium text-[var(--accent)] hover:underline"
+                    >
+                      {selectedVisibleIds.length === filteredCards.length
+                        ? 'Clear all'
+                        : `Select all (${filteredCards.length})`}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {statusTab === 'open' ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={batchBusy || selectedVisibleIds.length === 0}
+                        onClick={() => void handleBatchStatus('done', { label: 'Marked done' })}
+                        className="inline-flex items-center gap-1 rounded-md bg-[var(--ink)] px-2.5 py-1 text-[11px] font-medium text-[var(--surface)] hover:opacity-90 disabled:opacity-40"
+                      >
+                        <CheckCheck className="size-3" />
+                        Mark done
+                      </button>
+                      <button
+                        type="button"
+                        disabled={batchBusy || selectedVisibleIds.length === 0}
+                        onClick={() =>
+                          void handleBatchStatus('snoozed', {
+                            snoozedUntil: new Date(Date.now() + 4 * 3600 * 1000).toISOString(),
+                            label: 'Snoozed 4h',
+                          })
+                        }
+                        className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      >
+                        Snooze 4h
+                      </button>
+                      <button
+                        type="button"
+                        disabled={batchBusy || selectedVisibleIds.length === 0}
+                        onClick={() =>
+                          void handleBatchStatus('snoozed', {
+                            snoozedUntil: tomorrowMorningPktIso(),
+                            label: 'Snoozed until tomorrow',
+                          })
+                        }
+                        className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      >
+                        Tomorrow 09:00
+                      </button>
+                      <button
+                        type="button"
+                        disabled={batchBusy || selectedVisibleIds.length === 0}
+                        onClick={() => void handleBatchStatus('hidden', { label: 'Hidden' })}
+                        className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      >
+                        Hide
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={batchBusy || selectedVisibleIds.length === 0}
+                        onClick={() => void handleBatchStatus('open', { label: 'Reopened' })}
+                        className="inline-flex items-center gap-1 rounded-md bg-[var(--ink)] px-2.5 py-1 text-[11px] font-medium text-[var(--surface)] hover:opacity-90 disabled:opacity-40"
+                      >
+                        <RotateCcw className="size-3" />
+                        Reopen
+                      </button>
+                      {statusTab !== 'done' && (
+                        <button
+                          type="button"
+                          disabled={batchBusy || selectedVisibleIds.length === 0}
+                          onClick={() => void handleBatchStatus('done', { label: 'Marked done' })}
+                          className="rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        >
+                          Mark done
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -685,10 +957,16 @@ export function InboxView({
                   card={card}
                   index={i}
                   selected={card.id === activeCard?.id}
+                  selectMode={selectMode}
+                  checked={selectedIds.has(card.id)}
                   registerItem={hover.registerItem}
                   onSelect={() => {
-                    onSelectCard(card.id);
-                    setMobileDetailOpen(true);
+                    if (selectMode) {
+                      toggleSelectId(card.id);
+                    } else {
+                      onSelectCard(card.id);
+                      setMobileDetailOpen(true);
+                    }
                   }}
                   workspaceLabel={wsLabelMap.get(card.workspace) ?? card.workspace}
                 />
@@ -704,8 +982,20 @@ export function InboxView({
             <Kbd>R</Kbd> reply
             <Kbd>E</Kbd> done
           </span>
-          <span className="flex items-center gap-1.5">
-            <Kbd>Space</Kbd> hold to talk
+          <span className="flex items-center gap-2">
+            <span className="flex items-center gap-1">
+              <Kbd>Space</Kbd> talk
+            </span>
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                aria-label="Keyboard shortcuts"
+                onClick={onOpenShortcuts}
+                className="inline-flex items-center gap-1 rounded px-1 py-0.5 hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+              >
+                <Kbd>?</Kbd>
+              </button>
+            )}
           </span>
         </div>
       </aside>
@@ -769,6 +1059,29 @@ export function InboxView({
                     <span className="text-[var(--ink-muted)]">/</span>
                     <span>{wsLabelMap.get(activeCard.workspace) ?? activeCard.workspace}</span>
                     <PriorityPill priority={activeCard.priority} />
+                    {activeCard.threadId && (threadCardCounts.get(activeCard.threadId) ?? 0) >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const tid = activeCard.threadId!;
+                          setThreadFilter((prev) =>
+                            prev?.threadId === tid
+                              ? null
+                              : {
+                                  threadId: tid,
+                                  title: activeCard.threadTitle ?? activeCard.sender ?? tid,
+                                }
+                          );
+                        }}
+                        className={`rounded-full px-2 py-0.5 font-mono text-[10.5px] transition-colors ${
+                          threadFilter?.threadId === activeCard.threadId
+                            ? 'bg-[var(--ink)] text-[var(--surface)]'
+                            : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        {threadCardCounts.get(activeCard.threadId)} in thread
+                      </button>
+                    )}
                     {activeCard.buriedTurns > 0 && (
                       <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--warn)]">
                         <Flame className="size-3" />

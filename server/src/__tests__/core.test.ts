@@ -18,7 +18,7 @@ import {
   normalizeOpenPullRequests,
   parseClosingBlock,
 } from '../collectors/t3.js';
-import { Store } from '../db.js';
+import { normalizeCommsChannel, Store } from '../db.js';
 import { createApp } from '../index.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
@@ -1655,6 +1655,136 @@ printf "RIFF0000WAVE" > "$out"
       expect(voice.getStatus().warm).toBe(false);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('persists last_synced_at via kv_meta, normalizes comms channels, and supports atomic batch card triage + undo', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-batch-test-'));
+    const dbPath = path.join(tmpDir, 'test.sqlite');
+    try {
+      // 1. Channel normalization + kv_meta persistence across DB reopen
+      expect(normalizeCommsChannel('email')).toBe('Email');
+      expect(normalizeCommsChannel('whatsapp')).toBe('WhatsApp');
+      expect(normalizeCommsChannel('missive')).toBe('Missive');
+      expect(normalizeCommsChannel('call')).toBe('Calls');
+      expect(normalizeCommsChannel('Zoho Mail')).toBe('Email');
+
+      const s1 = new Store(dbPath);
+      s1.setMeta('last_synced_at', '2026-12-18T12:00:00.000Z');
+      s1.upsertCommsItem({
+        id: 'draft_lower_email',
+        workspace: 'ws-a',
+        channel: 'email',
+        direction: 'outbound_draft',
+        state: 'pending_review',
+        contact: 'Vendor Support',
+        subject: 'Follow-up',
+        preview: 'Hi team',
+        fullText: 'Hi team',
+        sourceFile: null,
+        threadId: 'thread-1',
+        threadLink: null,
+        createdAt: '2026-12-18T11:00:00.000Z',
+        updatedAt: '2026-12-18T11:00:00.000Z',
+      });
+      // Inject a raw legacy lowercase row to verify migration normalizes it on reopen
+      s1.db
+        .prepare(`UPDATE comms_items SET channel = 'email' WHERE id = 'draft_lower_email'`)
+        .run();
+      s1.close();
+
+      const s2 = new Store(dbPath);
+      expect(s2.getMeta('last_synced_at')).toBe('2026-12-18T12:00:00.000Z');
+      expect(s2.getCommsById('draft_lower_email')?.channel).toBe('Email');
+      s2.close();
+
+      // 2. Batch card triage + exact prior-state Undo via HTTP API + immediate workstream reconciliation
+      const { app, store } = await createApp({
+        dbPath,
+        disableTimer: true,
+        configOverride: { apiToken: null },
+      });
+      try {
+        const c1 = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_batch_1',
+          threadId: 'thread-batch-ws',
+          summary: 'Batch ask one',
+        }).card;
+        const c2 = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_batch_2',
+          threadId: 'thread-batch-ws',
+          summary: 'Batch ask two',
+        }).card;
+        store.replaceWorkstreams([
+          {
+            id: 'ws_thread-batch-ws',
+            workspace: 'ws-a',
+            title: 'Batch Thread',
+            threadId: 'thread-batch-ws',
+            threadLink: 't3-thread://v2/env/thread-batch-ws',
+            status: 'needs_you',
+            activeProvider: 'claude',
+            activeModel: 'claude-opus',
+            lane: 'max',
+            blockedOnMeCount: 2,
+            waitingOnOthersCount: 0,
+            runningWorkersCount: 0,
+            itemCount: 10,
+            compactionRisk: false,
+            openPrs: [],
+            blockedOnMeSummary: ['Batch ask one', 'Batch ask two'],
+            waitingOnOthersSummary: [],
+            runningSummary: [],
+            lastActivityAt: '2026-12-18T12:00:00.000Z',
+          },
+        ]);
+
+        // Snoozing without snoozedUntil must fail with 400
+        const badSnooze = await app.inject({
+          method: 'POST',
+          url: '/api/cards/batch-status',
+          headers: { origin: 'http://127.0.0.1:8470', host: '127.0.0.1:8470' },
+          payload: { ids: [c1.id], status: 'snoozed' },
+        });
+        expect(badSnooze.statusCode).toBe(400);
+
+        // Batch mark done updates both cards and flips workstream to idle immediately
+        const batchDone = await app.inject({
+          method: 'POST',
+          url: '/api/cards/batch-status',
+          headers: { origin: 'http://127.0.0.1:8470', host: '127.0.0.1:8470' },
+          payload: { ids: [c1.id, c2.id, c1.id], status: 'done' },
+        });
+        expect(batchDone.statusCode).toBe(200);
+        const doneBody = batchDone.json();
+        expect(doneBody.updatedCount).toBe(2);
+        expect(doneBody.previousStates).toHaveLength(2);
+        expect(store.getCardById(c1.id)?.status).toBe('done');
+        expect(store.getCardById(c2.id)?.status).toBe('done');
+        expect(doneBody.snapshot.workstreams[0].status).toBe('idle');
+        expect(doneBody.snapshot.workstreams[0].blockedOnMeCount).toBe(0);
+
+        // Batch undo restores both cards to open and reconciles workstream back to needs_you
+        const undoRes = await app.inject({
+          method: 'POST',
+          url: '/api/cards/batch-restore',
+          headers: { origin: 'http://127.0.0.1:8470', host: '127.0.0.1:8470' },
+          payload: { entries: doneBody.previousStates },
+        });
+        expect(undoRes.statusCode).toBe(200);
+        const undoBody = undoRes.json();
+        expect(undoBody.restoredCount).toBe(2);
+        expect(store.getCardById(c1.id)?.status).toBe('open');
+        expect(store.getCardById(c2.id)?.status).toBe('open');
+        expect(undoBody.snapshot.workstreams[0].status).toBe('needs_you');
+        expect(undoBody.snapshot.workstreams[0].blockedOnMeCount).toBe(2);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
