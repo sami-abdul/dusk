@@ -77,7 +77,7 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
               <div className="flex items-center gap-2">
                 <Keyboard className="size-4 text-[var(--accent)]" />
-                <h2 className="font-editorial text-xl text-[var(--ink)]">Keyboard shortcuts</h2>
+                <h2 className="font-display text-xl text-[var(--ink)]">Keyboard shortcuts</h2>
               </div>
               <button
                 type="button"

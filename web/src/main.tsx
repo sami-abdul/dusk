@@ -1,3 +1,6 @@
+import '@fontsource-variable/inter/opsz.css';
+import '@fontsource-variable/mona-sans/wdth.css';
+import '@fontsource-variable/geist-mono';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';

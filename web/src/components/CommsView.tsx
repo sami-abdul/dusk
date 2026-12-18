@@ -205,7 +205,7 @@ export function CommsView({
         } min-h-0 w-full flex-1 flex-col border-b border-[var(--hairline)] bg-[var(--rail)]/65 lg:w-[360px] lg:flex-none lg:border-r lg:border-b-0`}
       >
         <div className="border-b border-[var(--hairline)] px-4 py-3">
-          <h1 className="font-editorial text-[22px] text-[var(--ink)]">Comms &amp; Drafts</h1>
+          <h1 className="font-display text-[22px] text-[var(--ink)]">Comms &amp; Drafts</h1>
           <div className="mt-2.5 flex flex-wrap gap-1 text-xs">
             {(
               [
@@ -355,7 +355,7 @@ export function CommsView({
               </div>
             </div>
 
-            <h2 className="font-editorial mt-2 text-2xl text-[var(--ink)]">{active.subject}</h2>
+            <h2 className="font-display mt-2 text-2xl text-[var(--ink)]">{active.subject}</h2>
 
             <div className="mt-4 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-5">
               {active.direction === 'outbound_draft' && active.state === 'pending_review' ? (
