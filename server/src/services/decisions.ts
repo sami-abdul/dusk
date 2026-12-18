@@ -1,0 +1,321 @@
+import crypto from 'node:crypto';
+import { inferCardKindAndPriority } from '../collectors/t3.js';
+import type { InboxCard, NeedsOperatorItem } from '../types.js';
+import { resolveUploadedAttachmentPath } from './media.js';
+
+export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
+
+export interface DecisionSelectionInput {
+  index: number;
+  choice: DecisionChoice;
+  overrideText?: string;
+  expectedDefaultAction?: string;
+  expectedItemHash?: string;
+}
+
+export interface DecisionRequestPayload {
+  decisions: DecisionSelectionInput[];
+  note?: string;
+  lane?: 'min' | 'max' | null;
+  attachments?: { path: string }[];
+  markDone?: boolean;
+  expectedAskMessageId?: string | null;
+}
+
+export interface StoredAnsweredDecision {
+  choice: DecisionChoice;
+  text: string;
+  answeredAt: string;
+  itemHash: string;
+  itemNumber: number;
+}
+
+export interface StoredAnsweredDecisionsState {
+  askMessageId: string | null;
+  items: Record<string, StoredAnsweredDecision>;
+}
+
+export interface DecisionCompositionResult {
+  ok: true;
+  message: string;
+  allResolved: boolean;
+  nextAnsweredDecisions: StoredAnsweredDecisionsState;
+  summaryLines: string[];
+}
+
+export interface DecisionCompositionError {
+  ok: false;
+  status: 400 | 409;
+  error: string;
+}
+
+export function hashDecisionItem(item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>): string {
+  return crypto
+    .createHash('sha1')
+    .update(`${item.ask.trim().toLowerCase()}|${(item.defaultAction ?? '').trim().toLowerCase()}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export function extractValidAnsweredDecisions(
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+): Record<string, StoredAnsweredDecision> {
+  const raw = card.metadata?.answeredDecisions;
+  if (!raw || typeof raw !== 'object') return {};
+
+  const obj = raw as Record<string, unknown>;
+  let entries: Record<string, StoredAnsweredDecision> = {};
+  if ('items' in obj && obj.items && typeof obj.items === 'object') {
+    const storedAskId = typeof obj.askMessageId === 'string' ? obj.askMessageId : null;
+    const currentAskId = card.askMessageId ?? null;
+    if (storedAskId !== currentAskId) return {};
+    entries = obj.items as Record<string, StoredAnsweredDecision>;
+  } else {
+    // Backward-compatible fallback for older flat shape without askMessageId binding
+    if (card.askMessageId) return {};
+    entries = obj as Record<string, StoredAnsweredDecision>;
+  }
+
+  const valid: Record<string, StoredAnsweredDecision> = {};
+  for (let i = 0; i < card.items.length; i++) {
+    const stored = entries[String(i)];
+    if (!stored || typeof stored !== 'object') continue;
+    const expectedHash = hashDecisionItem(card.items[i]);
+    if (stored.itemHash && stored.itemHash !== expectedHash) continue;
+    valid[String(i)] = {
+      ...stored,
+      itemHash: expectedHash,
+      itemNumber: card.items[i].itemNumber ?? i + 1,
+    };
+  }
+  return valid;
+}
+
+export function isDecisionItemSensitive(
+  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>
+): boolean {
+  const classified = inferCardKindAndPriority(
+    'NEEDS YOU',
+    `${item.ask} ${item.context ?? ''} ${item.defaultAction ?? ''}`,
+    false
+  );
+  return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
+}
+
+export function validateAndComposeDecisions(
+  card: InboxCard,
+  payload: DecisionRequestPayload,
+  uploadsDir: string
+): DecisionCompositionResult | DecisionCompositionError {
+  const note = (payload.note ?? '').trim();
+  const rawAttachments = payload.attachments ?? [];
+  const lane = payload.lane ?? null;
+
+  // Reject stale ask versions BEFORE any dispatch when the client supplies expectedAskMessageId
+  if (
+    payload.expectedAskMessageId !== undefined &&
+    (card.askMessageId ?? null) !== (payload.expectedAskMessageId ?? null)
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'This card updated with a newer ask; refresh and review before confirming.',
+    };
+  }
+
+  // Validate and resolve canonical paths inside uploadsDir (never dispatch caller-supplied raw strings)
+  const canonicalAttachmentPaths: string[] = [];
+  for (const att of rawAttachments) {
+    const canonical = resolveUploadedAttachmentPath(att.path, uploadsDir);
+    if (!canonical) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Attachment path must be a valid uploaded file',
+      };
+    }
+    canonicalAttachmentPaths.push(canonical);
+  }
+
+  const seenIndices = new Set<number>();
+  const decisions = payload.decisions ?? [];
+  for (const d of decisions) {
+    if (!Number.isInteger(d.index) || d.index < 0 || d.index >= card.items.length) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Decision index ${d.index} is out of range`,
+      };
+    }
+    if (seenIndices.has(d.index)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Duplicate decision for item ${d.index + 1}`,
+      };
+    }
+    seenIndices.add(d.index);
+
+    const item = card.items[d.index];
+    const itemNum = item.itemNumber ?? d.index + 1;
+    const hasRealDefault = Boolean(item.hasDefault && item.defaultAction.trim().length > 0);
+    const sensitiveItem = isDecisionItemSensitive(item);
+
+    if (d.choice === 'default' || d.choice === 'approve') {
+      if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || sensitiveItem) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Item ${itemNum} requires explicit operator action (outbound message or auth grant).`,
+        };
+      }
+      if (!hasRealDefault) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Item ${itemNum} has no proposed default; send an explicit override instead.`,
+        };
+      }
+      if (d.choice === 'default' && !item.reversible) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Item ${itemNum} is irreversible and requires explicit approval or override.`,
+        };
+      }
+      if (d.choice === 'approve') {
+        const expectedDef = (d.expectedDefaultAction ?? '').trim();
+        if (!expectedDef) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Item ${itemNum} approval must confirm the exact proposed default action.`,
+          };
+        }
+        if (expectedDef !== item.defaultAction.trim()) {
+          return {
+            ok: false,
+            status: 409,
+            error: `Item ${itemNum} proposed default changed since you viewed it; review before approving.`,
+          };
+        }
+      } else if (
+        d.expectedDefaultAction !== undefined &&
+        d.expectedDefaultAction.trim() !== item.defaultAction.trim()
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Item ${itemNum} proposed default changed since you viewed it.`,
+        };
+      }
+    }
+
+    if (d.expectedItemHash !== undefined && d.expectedItemHash !== hashDecisionItem(item)) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+      };
+    }
+
+    if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Item ${itemNum} override requires a non-empty response.`,
+      };
+    }
+  }
+
+  if (decisions.length === 0 && !note && canonicalAttachmentPaths.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Select at least one decision or enter a reply note.',
+    };
+  }
+
+  const sortedDecisions = decisions.slice().sort((a, b) => a.index - b.index);
+  const nowIso = new Date().toISOString();
+  const prevAnswered = extractValidAnsweredDecisions(card);
+
+  const summaryLines: string[] = [];
+  const multi = card.items.length > 1;
+
+  for (const d of sortedDecisions) {
+    const item = card.items[d.index];
+    const itemNum = item.itemNumber ?? d.index + 1;
+    const numPrefix = multi ? `${itemNum}. ` : '';
+    let line = '';
+    let storedText = '';
+
+    if (d.choice === 'default') {
+      storedText = item.defaultAction.trim();
+      line = multi
+        ? `${numPrefix}Default: ${storedText}`
+        : `Go with your default: ${storedText}`;
+    } else if (d.choice === 'approve') {
+      storedText = item.defaultAction.trim();
+      line = multi
+        ? `${numPrefix}Approved: ${storedText}`
+        : `Approved: ${storedText}`;
+    } else if (d.choice === 'override') {
+      storedText = (d.overrideText ?? '').trim();
+      line = multi ? `${numPrefix}Override: ${storedText}` : storedText;
+    } else if (d.choice === 'done') {
+      storedText = 'Done on my side.';
+      line = multi ? `${numPrefix}Done on my side.` : 'Done on my side.';
+    } else if (d.choice === 'hold') {
+      storedText = 'Hold on this for now.';
+      line = multi ? `${numPrefix}Hold. Do not act on this yet.` : 'Hold on this for now.';
+    }
+
+    if (line) summaryLines.push(line);
+
+    if (d.choice === 'hold') {
+      delete prevAnswered[String(d.index)];
+    } else {
+      prevAnswered[String(d.index)] = {
+        choice: d.choice,
+        text: storedText,
+        answeredAt: nowIso,
+        itemHash: hashDecisionItem(item),
+        itemNumber: itemNum,
+      };
+    }
+  }
+
+  const sections: string[] = [];
+  if (lane) {
+    sections.push(`${lane} lane`);
+  }
+  if (summaryLines.length > 0) {
+    sections.push(summaryLines.join('\n'));
+  }
+  if (note) {
+    sections.push(note);
+  }
+  if (canonicalAttachmentPaths.length > 0) {
+    sections.push(`Attached files:\n${canonicalAttachmentPaths.map((p) => `- ${p}`).join('\n')}`);
+  }
+
+  const message = sections.join('\n\n').trim();
+  const hasHold = sortedDecisions.some((d) => d.choice === 'hold');
+  const everyItemAnswered =
+    card.items.length === 0
+      ? Boolean(note || canonicalAttachmentPaths.length > 0)
+      : card.items.every((_it, idx) => Boolean(prevAnswered[String(idx)]));
+  const allResolved = !hasHold && everyItemAnswered && payload.markDone !== false;
+
+  return {
+    ok: true,
+    message,
+    allResolved,
+    nextAnsweredDecisions: {
+      askMessageId: card.askMessageId ?? null,
+      items: prevAnswered,
+    },
+    summaryLines,
+  };
+}

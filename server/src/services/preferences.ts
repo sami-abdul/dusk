@@ -96,7 +96,7 @@ export function evaluateCardWithRules(
       if (rule.priorityOverride) {
         priority = rule.priorityOverride;
         if (PRIORITY_RANK[priority] > PRIORITY_RANK[card.basePriority]) {
-          scoreDelta = Math.max(scoreDelta, 15);
+          scoreDelta = Math.max(scoreDelta, 25);
         }
       } else {
         scoreDelta += 25;
@@ -113,10 +113,9 @@ export function evaluateCardWithRules(
     }
   }
 
-  const buriedBonus = Math.min(card.buriedTurns * 4, 20);
   const score = Math.max(
     0,
-    PRIORITY_BASE_SCORE[priority] + KIND_BONUS[card.kind] + buriedBonus + scoreDelta
+    PRIORITY_BASE_SCORE[priority] + KIND_BONUS[card.kind] + scoreDelta
   );
 
   const status: CardStatus =
