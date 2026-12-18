@@ -904,16 +904,56 @@ export class Store {
   }
 
   upsertCommsItem(item: CommsItem): void {
-    const existing = this.db
-      .prepare('SELECT state, updated_at, preview FROM comms_items WHERE id = ?')
-      .get(item.id) as { state: string; updated_at: string; preview: string } | undefined;
+    let existing = this.db
+      .prepare('SELECT state, updated_at, preview, full_text FROM comms_items WHERE id = ?')
+      .get(item.id) as
+      | { state: string; updated_at: string; preview: string; full_text: string }
+      | undefined;
 
-    // Reopen an archived vault conversation when fresh inbound messages arrive later in the same file
+    // Seamless upgrade migration: when a vault item's ID changed (e.g. hourly snapshot dedup),
+    // inherit archived/approved state from the prior row for the same file or same-day snapshot feed.
+    if (!existing && item.sourceFile && !item.threadId) {
+      const byFile = this.db
+        .prepare(
+          `SELECT state, updated_at, preview, full_text FROM comms_items
+           WHERE source_file = ? AND thread_id IS NULL LIMIT 1`
+        )
+        .get(item.sourceFile) as
+        | { state: string; updated_at: string; preview: string; full_text: string }
+        | undefined;
+      if (byFile) {
+        existing = byFile;
+      } else {
+        const snapshotPrefix = item.sourceFile.replace(
+          /-(?:[01]\d|2[0-3])(?:00|[0-5]\d[0-5]\d)\.md$/i,
+          '-'
+        );
+        if (snapshotPrefix !== item.sourceFile) {
+          const escapedPrefix = snapshotPrefix.replace(/[\\%_]/g, (m) => `\\${m}`);
+          existing = this.db
+            .prepare(
+              `SELECT state, updated_at, preview, full_text FROM comms_items
+               WHERE thread_id IS NULL AND source_file LIKE ? ESCAPE '\\'
+               ORDER BY updated_at DESC LIMIT 1`
+            )
+            .get(`${escapedPrefix}%`) as
+            | { state: string; updated_at: string; preview: string; full_text: string }
+            | undefined;
+        }
+      }
+    }
+
+    // Reopen an archived vault conversation ONLY when actual message content changes
+    // (never on identical hourly snapshots or mtime-only git touches, and never for static Call summaries).
+    const contentChanged = Boolean(
+      existing && (item.preview !== existing.preview || item.fullText !== existing.full_text)
+    );
     const hasNewInboundActivity =
       existing &&
       existing.state === 'archived' &&
       item.direction === 'inbound' &&
-      (item.preview !== existing.preview || item.updatedAt > existing.updated_at);
+      item.channel !== 'Calls' &&
+      contentChanged;
 
     const state =
       existing &&

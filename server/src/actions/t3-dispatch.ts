@@ -59,9 +59,12 @@ export async function dispatchToT3Thread(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
       resolve(result);
     };
+
+    child.once('exit', () => {
+      if (killTimer) clearTimeout(killTimer);
+    });
 
     const timer = setTimeout(() => {
       child.kill('SIGTERM');
@@ -72,6 +75,7 @@ export async function dispatchToT3Thread(
           // ignore
         }
       }, 2000);
+      killTimer.unref?.();
       finish({
         ok: false,
         timedOut: true,
@@ -150,6 +154,54 @@ export async function configureT3Thread(
   }
 }
 
+export function extractStartedThreadId(rawOut: string): string | null {
+  const trimmed = rawOut.trim();
+  if (!trimmed) return null;
+
+  const pickFromObj = (parsed: unknown): string | null => {
+    if (!parsed || typeof parsed !== 'object') return null;
+    const obj = parsed as Record<string, unknown>;
+    const direct = obj.threadId ?? obj.thread_id ?? obj.id;
+    if (typeof direct === 'string' && isValidThreadId(direct.trim())) {
+      return direct.trim();
+    }
+    const th = obj.thread as Record<string, unknown> | undefined;
+    if (th && typeof th.id === 'string' && isValidThreadId(th.id.trim())) {
+      return th.id.trim();
+    }
+    return null;
+  };
+
+  // 1. Whole stdout is a single JSON document
+  try {
+    const id = pickFromObj(JSON.parse(trimmed));
+    if (id) return id;
+  } catch {
+    // try line-by-line JSON extraction (handles progress lines printed before JSON output)
+  }
+
+  // 2. Scan lines from bottom to top for a JSON object line
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.startsWith('{') && line.endsWith('}')) {
+      try {
+        const id = pickFromObj(JSON.parse(line));
+        if (id) return id;
+      } catch {
+        // continue scanning
+      }
+    }
+  }
+
+  // 3. Fallback: plain thread ID on final non-empty line
+  const lastLine = lines[lines.length - 1] ?? '';
+  return isValidThreadId(lastLine) ? lastLine : null;
+}
+
 export async function startT3Thread(
   config: RuntimeConfig,
   opts: {
@@ -223,26 +275,6 @@ export async function startT3Thread(
     let stderr = '';
     let killTimer: NodeJS.Timeout | null = null;
 
-    const extractThreadId = (rawOut: string): string | null => {
-      const trimmed = rawOut.trim();
-      if (!trimmed) return null;
-      try {
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        const direct = parsed.threadId ?? parsed.thread_id ?? parsed.id;
-        if (typeof direct === 'string' && isValidThreadId(direct.trim())) {
-          return direct.trim();
-        }
-        const th = parsed.thread as Record<string, unknown> | undefined;
-        if (th && typeof th.id === 'string' && isValidThreadId(th.id.trim())) {
-          return th.id.trim();
-        }
-      } catch {
-        const line = trimmed.split(/\r?\n/).pop()?.trim() ?? '';
-        if (isValidThreadId(line)) return line;
-      }
-      return null;
-    };
-
     const finish = (result: {
       ok: boolean;
       threadId: string | null;
@@ -253,9 +285,12 @@ export async function startT3Thread(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
       resolve(result);
     };
+
+    child.once('exit', () => {
+      if (killTimer) clearTimeout(killTimer);
+    });
 
     const timer = setTimeout(() => {
       child.kill('SIGTERM');
@@ -266,6 +301,7 @@ export async function startT3Thread(
           // ignore
         }
       }, 2000);
+      killTimer.unref?.();
       finish({
         ok: false,
         threadId: null,
@@ -296,7 +332,7 @@ export async function startT3Thread(
       const ok = code === 0;
       finish({
         ok,
-        threadId: ok ? extractThreadId(stdout) : null,
+        threadId: ok ? extractStartedThreadId(stdout) : null,
         stdout: stdout.trim(),
         stderr: stderr.trim(),
       });

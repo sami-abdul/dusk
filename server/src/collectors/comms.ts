@@ -32,11 +32,20 @@ function isOperatorSender(
 }
 
 export function dedupeKeyForVaultFilename(filename: string): string {
-  // Strip extension and trailing hourly snapshot clock timestamps (-HHMM or -HHMMSS)
-  return filename
-    .replace(/\.md$/i, '')
-    .replace(/-(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?$/, '')
-    .toLowerCase();
+  // Only collapse scheduled snapshot timestamps (-HH00 or -HHMMSS) on snapshot feeds
+  // (Missive / Zoho / Gmail / inbox / backlog). Regular files keep their exact filename so
+  // unrelated numbered notes (e.g. -2031.md vs -2045.md) never collide and existing IDs stay stable.
+  const isSnapshotFeed = /(?:missive|zoho|gmail|backlog|inbox)/i.test(filename);
+  if (isSnapshotFeed) {
+    const stripped = filename.replace(
+      /-(?:[01]\d|2[0-3])(?:00|[0-5]\d[0-5]\d)\.md$/i,
+      ''
+    );
+    if (stripped !== filename) {
+      return stripped.toLowerCase();
+    }
+  }
+  return filename.toLowerCase();
 }
 
 function shouldSkipFilename(filename: string): boolean {
@@ -91,7 +100,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
   const h1Match = content.match(/^#\s+(.+)$/m);
   const dateMatch = filename.match(/^(\d{4}-\d{2}-\d{2})-(.+?)(?:-whatsapp)?\.md$/i);
   const rawSlug = (dateMatch ? dateMatch[2] : filename.replace(/\.md$/i, '')).replace(
-    /-\d{4,6}$/,
+    /-(?:[01]\d|2[0-3])(?:00|[0-5]\d[0-5]\d)$/,
     ''
   );
   const rawTitle = (titleMatch?.[1] ?? h1Match?.[1] ?? '').trim();
@@ -314,32 +323,42 @@ function parseEmailBody(
   operatorNames: string[],
   operatorEmail?: string
 ): ParsedMessageBlock | null {
-  // Extract latest Sender / From and Subject metadata bullets if present
+  // Strip fenced blocks first so metadata extraction only inspects top-of-note headers,
+  // never quoted email chains or ordinary prose inside the message body.
+  const unfenced = body.replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '');
+  const quoteBoundary = unfenced.search(
+    /^(?:On\s+.{8,140}\bwrote:\s*|-{3,}\s*Original Message\s*-{3,}|>)/im
+  );
+  const topSection = (quoteBoundary > 0 ? unfenced.slice(0, quoteBoundary) : unfenced)
+    .split(/\r?\n/)
+    .slice(0, 25)
+    .join('\n');
+
   let sender = '';
   let subject = '';
-  const senderMatches = [...body.matchAll(/^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:?\s*(.+)$/gim)];
-  if (senderMatches.length > 0) {
-    sender = senderMatches[senderMatches.length - 1][1].replace(/[`*]/g, '').trim();
+  // Require an explicit colon and take the first header match in the top metadata section
+  const senderMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:\s*(.+)$/im);
+  if (senderMatch) {
+    sender = senderMatch[1].replace(/[`*]/g, '').trim();
   }
-  const subjectMatches = [...body.matchAll(/^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:?\s*(.+)$/gim)];
-  if (subjectMatches.length > 0) {
-    subject = subjectMatches[subjectMatches.length - 1][1].replace(/[`*]/g, '').trim();
+  const subjectMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:\s*(.+)$/im);
+  if (subjectMatch) {
+    subject = subjectMatch[1].replace(/[`*]/g, '').trim();
   }
 
   // Extract prose outside fenced blocks (skipping boilerplate metadata lines)
-  const proseLines = body
-    .replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '')
+  const proseLines = unfenced
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(
       (l) =>
         l.length > 0 &&
         !l.startsWith('#') &&
-        !/^-\s*(?:Received|Sender|From|To|Cc|Subject|Message ID|Folder|Account|Source)\b/i.test(l)
+        !/^-\s*(?:Received|Sender|From|To|Cc|Subject|Message ID|Folder|Account|Source)\s*:/i.test(l)
     );
   const proseSummary = proseLines.join('\n').trim();
 
-  // Extract cleaned text from the newest JSON or HTML/text fenced block (e.g. Zoho htmlContent / Gmail body)
+  // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent)
   let decodedBody = '';
   const jsonBlocks = [...body.matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)];
   for (let i = jsonBlocks.length - 1; i >= 0; i--) {
@@ -355,9 +374,14 @@ function parseEmailBody(
               : '';
       if (html.trim()) {
         decodedBody = stripHtmlToText(html);
-        if (!sender && typeof parsed.sender === 'string') sender = parsed.sender.trim();
-        if (!sender && typeof parsed.fromAddress === 'string') sender = parsed.fromAddress.trim();
-        if (!subject && typeof parsed.subject === 'string') subject = parsed.subject.trim();
+        if (typeof parsed.sender === 'string' && parsed.sender.trim()) {
+          sender = parsed.sender.trim();
+        } else if (typeof parsed.fromAddress === 'string' && parsed.fromAddress.trim()) {
+          sender = parsed.fromAddress.trim();
+        }
+        if (typeof parsed.subject === 'string' && parsed.subject.trim()) {
+          subject = parsed.subject.trim();
+        }
         break;
       }
     } catch {
@@ -553,18 +577,34 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       // Newest modified first; tiebreak lexicographically descending so -1200 beats -1000
       .sort((a, b) => b.mtimeMs - a.mtimeMs || b.f.localeCompare(a.f));
 
-    // Deduplicate hourly snapshots by logical date-and-topic key
+    // Deduplicate scheduled snapshots by logical key WITHOUT capping before channel filtering,
+    // so generic non-comms meeting notes can never crowd out real conversations.
     const seenKeys = new Set<string>();
     const deduped: typeof candidates = [];
     for (const c of candidates) {
       if (seenKeys.has(c.dedupeKey)) continue;
       seenKeys.add(c.dedupeKey);
       deduped.push(c);
-      if (deduped.length >= 60) break;
     }
+
+    const readHead = (filePath: string, maxBytes = 1536): string => {
+      const fd = fs.openSync(filePath, 'r');
+      try {
+        const buf = Buffer.alloc(maxBytes);
+        const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
+        return buf.subarray(0, bytesRead).toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+    };
 
     for (const entry of deduped) {
       if (items.length >= 40) break;
+      // Fast frontmatter peek to skip non-comms or internal notes without reading large files
+      const head = readHead(entry.full);
+      const fmPeek = parseFrontmatter(head, entry.f);
+      if (fmPeek.internal || !fmPeek.channel) continue;
+
       const content = fs.readFileSync(entry.full, 'utf8');
       const fm = parseFrontmatter(content, entry.f);
       if (fm.internal || !fm.channel) continue;

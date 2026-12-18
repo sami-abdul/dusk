@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
+import { extractStartedThreadId, isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
 import {
   collectVaultComms,
   dedupeKeyForVaultFilename,
@@ -994,7 +994,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
   });
 
   it('deduplicates hourly vault snapshots, strips email HTML/quotes, summarizes calls, and validates thread launch inputs', async () => {
-    // 1. Hourly snapshot dedupe keys collapse -HHMM / -HHMMSS without collapsing unrelated numbers
+    // 1. Scheduled snapshot dedupe keys collapse -HH00 / -HHMMSS on snapshot feeds without colliding unrelated numbered files
     expect(dedupeKeyForVaultFilename('2026-12-18-client-missive-tech-0500.md')).toBe(
       '2026-12-18-client-missive-tech'
     );
@@ -1004,8 +1004,15 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(dedupeKeyForVaultFilename('2026-12-18-acme-zoho-inbox-080026.md')).toBe(
       '2026-12-18-acme-zoho-inbox'
     );
+    // Unrelated numbered notes and WhatsApp logs keep their exact filename
+    expect(dedupeKeyForVaultFilename('2026-12-18-acme-invoice-2031.md')).not.toBe(
+      dedupeKeyForVaultFilename('2026-12-18-acme-invoice-2045.md')
+    );
+    expect(dedupeKeyForVaultFilename('2026-12-18-client-whatsapp.md')).toBe(
+      '2026-12-18-client-whatsapp.md'
+    );
 
-    // 2. Email HTML stripping drops style/script/quoted blockquotes, decodes entities, and keeps forwarded blockquote fallback
+    // 2. Email HTML stripping drops style/script/quoted blockquotes, ignores Outlook quoted From:, and keeps forwarded fallback
     const cleanedEmail = stripHtmlToText(
       '<style>.x{color:red}</style><p>Hi team &amp; partners,</p><p>Please review the Q4 budget.</p><blockquote><p>On Mon wrote: old quoted thread</p></blockquote>'
     );
@@ -1016,6 +1023,30 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
 
     const forwardedOnly = stripHtmlToText('<blockquote><p>Forwarded contract attached.</p></blockquote>');
     expect(forwardedOnly).toContain('Forwarded contract attached.');
+
+    const quotedReplyEmail = `---
+source: gmail
+title: Client Reply
+---
+- Sender: Casey <casey@acme.example>
+- Subject: Launch timeline
+
+From the call notes we agreed on Thursday.
+
+On Tue, 17 Dec 2026 Alex wrote:
+From: Alex <alex@team.example>
+Subject: Old thread
+Sounds good!
+`;
+    const parsedQuotedEmail = extractLastMessages(
+      quotedReplyEmail,
+      'Email',
+      ['Alex'],
+      'alex@team.example'
+    );
+    expect(parsedQuotedEmail).not.toBeNull();
+    expect(parsedQuotedEmail!.lastSender).toContain('Casey');
+    expect(parsedQuotedEmail!.isOperatorLast).toBe(false);
 
     const zohoNote = `---
 source: zoho-mail
@@ -1092,6 +1123,14 @@ Summary intro paragraph for the weekly call.
         '---\ninternal: true\n---\nInternal note.'
       );
 
+      // Non-comms generic notes (>65 of them) must NEVER crowd out real conversations
+      for (let i = 0; i < 65; i++) {
+        fs.writeFileSync(
+          path.join(meetingsDir, `2026-12-18-generic-note-${String(i).padStart(2, '0')}.md`),
+          `---\ntitle: Generic Note ${i}\n---\nInternal meeting note without comms channel.`
+        );
+      }
+
       const res = collectVaultComms({
         port: 8470,
         host: '127.0.0.1',
@@ -1135,7 +1174,7 @@ Summary intro paragraph for the weekly call.
       fs.rmSync(tmpVault, { recursive: true, force: true });
     }
 
-    // 5. Store prunes stale vault snapshot rows while keeping T3 drafts and persists T3 projects
+    // 5. Store preserves archived state across identical hourly refreshes, call mtime touches, and snapshot ID migrations
     const store = new Store(':memory:');
     store.upsertCommsItem({
       id: 'comm_old_hourly',
@@ -1145,14 +1184,70 @@ Summary intro paragraph for the weekly call.
       state: 'needs_reply',
       contact: 'Client',
       subject: 'Old snapshot',
-      preview: 'old',
-      fullText: 'old',
+      preview: 'Client: Same message',
+      fullText: 'Client: Same message',
       sourceFile: '2026-12-18-client-missive-0500.md',
       threadId: null,
       threadLink: null,
       createdAt: '2026-12-18T05:00:00Z',
       updatedAt: '2026-12-18T05:00:00Z',
     });
+    store.updateCommsState('comm_old_hourly', 'archived');
+    // Migrating to new deduplicated ID with identical content preserves 'archived'
+    store.upsertCommsItem({
+      id: 'comm_new_dedup',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client',
+      subject: 'Newer snapshot',
+      preview: 'Client: Same message',
+      fullText: 'Client: Same message',
+      sourceFile: '2026-12-18-client-missive-1200.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T12:00:00Z',
+      updatedAt: '2026-12-18T12:00:00Z',
+    });
+    expect(store.getCommsById('comm_new_dedup')!.state).toBe('archived');
+
+    // Archived Call summary stays archived even if git pull updates mtime/updatedAt
+    store.upsertCommsItem({
+      id: 'comm_call_1',
+      workspace: 'general',
+      channel: 'Calls',
+      direction: 'inbound',
+      state: 'waiting',
+      contact: 'Client Call',
+      subject: 'Client Call · 2026-12-18',
+      preview: 'Summary bullet',
+      fullText: 'Summary bullet',
+      sourceFile: '2026-12-18-client-call-1-transcript.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T10:00:00Z',
+      updatedAt: '2026-12-18T10:00:00Z',
+    });
+    store.updateCommsState('comm_call_1', 'archived');
+    store.upsertCommsItem({
+      id: 'comm_call_1',
+      workspace: 'general',
+      channel: 'Calls',
+      direction: 'inbound',
+      state: 'waiting',
+      contact: 'Client Call',
+      subject: 'Client Call · 2026-12-18',
+      preview: 'Summary bullet updated',
+      fullText: 'Summary bullet updated',
+      sourceFile: '2026-12-18-client-call-1-transcript.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T12:00:00Z',
+      updatedAt: '2026-12-18T12:00:00Z',
+    });
+    expect(store.getCommsById('comm_call_1')!.state).toBe('archived');
+
     store.upsertCommsItem({
       id: 'draft_keep_me',
       workspace: 'general',
@@ -1169,9 +1264,14 @@ Summary intro paragraph for the weekly call.
       createdAt: '2026-12-18T06:00:00Z',
       updatedAt: '2026-12-18T06:00:00Z',
     });
-    expect(store.pruneStaleVaultComms(new Set(['comm_new_dedup']))).toBe(1);
+    expect(store.pruneStaleVaultComms(new Set(['comm_new_dedup', 'comm_call_1']))).toBe(1);
     expect(store.getCommsById('comm_old_hourly')).toBeNull();
     expect(store.getCommsById('draft_keep_me')).not.toBeNull();
+
+    // extractStartedThreadId handles progress text followed by JSON line
+    expect(extractStartedThreadId('Creating thread...\n{"threadId":"thread:abc123"}\n')).toBe(
+      'thread:abc123'
+    );
 
     store.replaceProjects([
       {
