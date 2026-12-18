@@ -111,14 +111,18 @@ export function WorkstreamsView({
   );
 
   const chooseTargetModel = useCallback(
-    (targetProviderId: string, currentModel: string) => {
+    (targetProviderId: string, currentProvider: string, currentModel: string) => {
       const targetSub = snapshot.subscriptions.find((s) => s.providerId === targetProviderId);
       const targetFamily = inferProviderFamily(targetSub?.provider || targetProviderId);
       const presets = MODEL_PRESETS_BY_PROVIDER[targetFamily] ?? [];
+      const currentSub = snapshot.subscriptions.find((s) => s.providerId === currentProvider);
+      const currentFamily = inferProviderFamily(currentSub?.provider || currentProvider);
       if (
         currentModel &&
         currentModel !== 'unknown' &&
-        (targetFamily === 'unknown' || inferProviderFamily(currentModel) === targetFamily)
+        (targetFamily === 'other' ||
+          currentFamily === targetFamily ||
+          presets.includes(currentModel))
       ) {
         return currentModel;
       }
@@ -286,7 +290,7 @@ export function WorkstreamsView({
                     snapshot.subscriptions[0]?.providerId ??
                     '';
                   setSelectedSub(initialSub);
-                  setSelectedModel(chooseTargetModel(initialSub, ws.activeModel));
+                  setSelectedModel(chooseTargetModel(initialSub, ws.activeProvider, ws.activeModel));
                 }
               }}
               className={`inline-flex size-7 items-center justify-center rounded-lg border transition-colors ${

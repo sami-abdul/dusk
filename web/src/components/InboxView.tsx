@@ -1129,6 +1129,7 @@ export function InboxView({
                     showWorkspace={workspaceFilter === 'all'}
                     registerItem={hover.registerItem}
                     onSelect={() => {
+                      pendingJumpCardIdRef.current = null;
                       if (selectMode) {
                         toggleSelectId(card.id);
                       } else {
