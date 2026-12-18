@@ -1,6 +1,5 @@
 import {
   Component,
-  type ComponentType,
   type ErrorInfo,
   lazy,
   type ReactNode,
@@ -33,43 +32,15 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { ApiError, api, formatRelativeTime } from '@/lib/api';
 import type { DashboardSnapshot } from '@/lib/types';
 
-const CHUNK_RELOAD_KEY = 'command-inbox-chunk-reload-ts';
-
-function isChunkLoadError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return /dynamically imported module|importing a module script|chunkloaderror|loading chunk|failed to fetch/i.test(
-    msg
-  );
-}
-
-// Wrap React.lazy so a browser tab left open across a redeploy reloads once cleanly instead of blanking
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function lazyWithRecovery<T extends ComponentType<any>>(factory: () => Promise<{ default: T }>) {
-  return lazy<T>(async () => {
-    try {
-      return await factory();
-    } catch (err) {
-      if (isChunkLoadError(err)) {
-        try {
-          const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? '0');
-          if (!Number.isFinite(last) || Date.now() - last > 15_000) {
-            sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
-            window.location.reload();
-            return await new Promise<{ default: T }>(() => {
-              // Keep Suspense pending while the browser reloads fresh assets
-            });
-          }
-        } catch {
-          // sessionStorage unavailable; fall through to ChunkErrorBoundary
-        }
-      }
-      throw err;
-    }
-  });
-}
-
 class ChunkErrorBoundary extends Component<
-  { resetKey: string; inline?: boolean; onDismiss?: () => void; children: ReactNode },
+  {
+    label: string;
+    resetKey?: string;
+    inline?: boolean;
+    onReset?: () => void;
+    onDismiss?: () => void;
+    children: ReactNode;
+  },
   { hasError: boolean; message: string }
 > {
   state = { hasError: false, message: '' };
@@ -79,12 +50,23 @@ class ChunkErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error('[ChunkErrorBoundary]', error, info.componentStack);
+    console.error(`[ChunkErrorBoundary:${this.props.label}]`, error, info.componentStack);
   }
 
-  componentDidUpdate(prevProps: { resetKey: string }) {
+  componentDidUpdate(prevProps: { resetKey?: string }) {
     if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
       this.setState({ hasError: false, message: '' });
+      if (this.props.onDismiss) {
+        this.props.onDismiss();
+      } else {
+        this.props.onReset?.();
+      }
+    }
+  }
+
+  componentWillUnmount() {
+    if (this.state.hasError) {
+      this.props.onReset?.();
     }
   }
 
@@ -92,12 +74,29 @@ class ChunkErrorBoundary extends Component<
     if (this.state.hasError) {
       if (this.props.inline) {
         return (
-          <div className="fixed right-4 bottom-4 z-50 max-w-xs rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-4 shadow-xl">
-            <div className="text-xs font-semibold text-[var(--ink)]">App update available</div>
+          <div
+            role="alert"
+            className="fixed right-4 bottom-4 z-50 max-w-xs rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-4 shadow-xl"
+          >
+            <div className="text-xs font-semibold text-[var(--ink)]">
+              Could not load {this.props.label}
+            </div>
             <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-              Reload to open this dialog on the latest build.
+              Retry if you were offline, or reload if Command Inbox was updated.
             </p>
-            <div className="mt-3 flex items-center gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              {this.props.onReset && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    this.props.onReset?.();
+                    this.setState({ hasError: false, message: '' });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                >
+                  Retry
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => window.location.reload()}
@@ -112,7 +111,7 @@ class ChunkErrorBoundary extends Component<
                   this.setState({ hasError: false, message: '' });
                   this.props.onDismiss?.();
                 }}
-                className="rounded-lg px-2.5 py-1.5 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                className="rounded-lg px-2 py-1.5 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
               >
                 Dismiss
               </button>
@@ -123,18 +122,35 @@ class ChunkErrorBoundary extends Component<
       return (
         <div className="flex h-full items-center justify-center p-8 text-center">
           <div className="max-w-sm rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-6 shadow-sm">
-            <h2 className="font-editorial text-xl text-[var(--ink)]">App update available</h2>
+            <h2 className="font-editorial text-xl text-[var(--ink)]">
+              Could not load {this.props.label}
+            </h2>
             <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
-              This view could not load ({this.state.message}). Reload to pick up the latest build.
+              {this.state.message}. Retry if your connection dropped, or reload to pick up the
+              latest build.
             </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3.5 py-2 text-xs font-medium text-[var(--surface)] hover:opacity-90"
-            >
-              <RefreshCw className="size-3.5" />
-              Reload Command Inbox
-            </button>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              {this.props.onReset && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    this.props.onReset?.();
+                    this.setState({ hasError: false, message: '' });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3.5 py-2 text-xs font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3.5 py-2 text-xs font-medium text-[var(--surface)] hover:opacity-90"
+              >
+                <RefreshCw className="size-3.5" />
+                Reload Command Inbox
+              </button>
+            </div>
           </div>
         </div>
       );
@@ -143,25 +159,19 @@ class ChunkErrorBoundary extends Component<
   }
 }
 
-// Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
-const WorkstreamsView = lazyWithRecovery(() =>
-  import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }))
-);
-const CommsView = lazyWithRecovery(() =>
-  import('@/components/CommsView').then((m) => ({ default: m.CommsView }))
-);
-const HealthView = lazyWithRecovery(() =>
-  import('@/components/HealthView').then((m) => ({ default: m.HealthView }))
-);
-const CommandPalette = lazyWithRecovery(() =>
-  import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
-);
-const ActivityDrawer = lazyWithRecovery(() =>
-  import('@/components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }))
-);
-const NewWorkstreamModal = lazyWithRecovery(() =>
-  import('@/components/NewWorkstreamModal').then((m) => ({ default: m.NewWorkstreamModal }))
-);
+// Dynamic import factories for lazy secondary views and overlays (re-instantiated cleanly on retry)
+const loadWorkstreamsView = () =>
+  import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }));
+const loadCommsView = () =>
+  import('@/components/CommsView').then((m) => ({ default: m.CommsView }));
+const loadHealthView = () =>
+  import('@/components/HealthView').then((m) => ({ default: m.HealthView }));
+const loadCommandPalette = () =>
+  import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }));
+const loadActivityDrawer = () =>
+  import('@/components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }));
+const loadNewWorkstreamModal = () =>
+  import('@/components/NewWorkstreamModal').then((m) => ({ default: m.NewWorkstreamModal }));
 
 function ViewFallback() {
   return (
@@ -263,6 +273,23 @@ export function App() {
   const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   const [activityEverOpened, setActivityEverOpened] = useState(false);
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
+  // Retry nonces recreate React.lazy slots after a failed dynamic import without forcing a full page reload
+  const [viewRetry, setViewRetry] = useState({ workstreams: 0, comms: 0, health: 0 });
+  const [overlayRetry, setOverlayRetry] = useState({
+    palette: 0,
+    activity: 0,
+    newWorkstream: 0,
+  });
+
+  const WorkstreamsView = useMemo(() => lazy(loadWorkstreamsView), [viewRetry.workstreams]);
+  const CommsView = useMemo(() => lazy(loadCommsView), [viewRetry.comms]);
+  const HealthView = useMemo(() => lazy(loadHealthView), [viewRetry.health]);
+  const CommandPalette = useMemo(() => lazy(loadCommandPalette), [overlayRetry.palette]);
+  const ActivityDrawer = useMemo(() => lazy(loadActivityDrawer), [overlayRetry.activity]);
+  const NewWorkstreamModal = useMemo(
+    () => lazy(loadNewWorkstreamModal),
+    [overlayRetry.newWorkstream]
+  );
 
   useEffect(() => {
     if (paletteOpen && !paletteEverOpened) setPaletteEverOpened(true);
@@ -709,7 +736,11 @@ export function App() {
                 onOpenHealth={() => setView('health')}
               />
             ) : view === 'workstreams' ? (
-              <ChunkErrorBoundary resetKey={view}>
+              <ChunkErrorBoundary
+                key="workstreams"
+                label="Workstreams"
+                onReset={() => setViewRetry((r) => ({ ...r, workstreams: r.workstreams + 1 }))}
+              >
                 <Suspense fallback={<ViewFallback />}>
                   <WorkstreamsView
                     snapshot={snapshot}
@@ -721,7 +752,11 @@ export function App() {
                 </Suspense>
               </ChunkErrorBoundary>
             ) : view === 'comms' ? (
-              <ChunkErrorBoundary resetKey={view}>
+              <ChunkErrorBoundary
+                key="comms"
+                label="Comms"
+                onReset={() => setViewRetry((r) => ({ ...r, comms: r.comms + 1 }))}
+              >
                 <Suspense fallback={<ViewFallback />}>
                   <CommsView
                     snapshot={snapshot}
@@ -735,7 +770,11 @@ export function App() {
                 </Suspense>
               </ChunkErrorBoundary>
             ) : (
-              <ChunkErrorBoundary resetKey={view}>
+              <ChunkErrorBoundary
+                key="health"
+                label="Health"
+                onReset={() => setViewRetry((r) => ({ ...r, health: r.health + 1 }))}
+              >
                 <Suspense fallback={<ViewFallback />}>
                   <HealthView
                     snapshot={snapshot}
@@ -749,48 +788,82 @@ export function App() {
         </div>
 
         {snapshot && (
-          <ChunkErrorBoundary
-            inline
-            resetKey={`${paletteOpen}:${activityOpen}:${newWorkstreamOpen}`}
-            onDismiss={() => {
-              setPaletteOpen(false);
-              setActivityOpen(false);
-              setNewWorkstreamOpen(false);
-            }}
-          >
-            <Suspense fallback={null}>
-              {(paletteEverOpened || paletteOpen) && (
-                <CommandPalette
-                  open={paletteOpen}
-                  onClose={() => setPaletteOpen(false)}
-                  snapshot={snapshot}
-                  onNavigate={setView}
-                  onSelectCard={handleJumpToCard}
-                  onSelectComms={handleJumpToComms}
-                  onSyncNow={() => void handleSync()}
-                  onOpenActivity={() => setActivityOpen(true)}
-                  onNewWorkstream={() => setNewWorkstreamOpen(true)}
-                />
-              )}
-              {(activityEverOpened || activityOpen) && (
-                <ActivityDrawer
-                  open={activityOpen}
-                  onClose={() => setActivityOpen(false)}
-                  entries={snapshot.recentAudit}
-                />
-              )}
-              {(newWorkstreamEverOpened || newWorkstreamOpen) && (
-                <NewWorkstreamModal
-                  open={newWorkstreamOpen}
-                  onClose={() => setNewWorkstreamOpen(false)}
-                  snapshot={snapshot}
-                  workspaceFilter={workspaceFilter}
-                  onSnapshot={setSnapshot}
-                  onStarted={() => setView('workstreams')}
-                />
-              )}
-            </Suspense>
-          </ChunkErrorBoundary>
+          <>
+            {(paletteEverOpened || paletteOpen) && (
+              <ChunkErrorBoundary
+                label="Command Palette"
+                inline
+                resetKey={String(paletteOpen)}
+                onReset={() => setOverlayRetry((r) => ({ ...r, palette: r.palette + 1 }))}
+                onDismiss={() => {
+                  setPaletteOpen(false);
+                  setPaletteEverOpened(false);
+                  setOverlayRetry((r) => ({ ...r, palette: r.palette + 1 }));
+                }}
+              >
+                <Suspense fallback={null}>
+                  <CommandPalette
+                    open={paletteOpen}
+                    onClose={() => setPaletteOpen(false)}
+                    snapshot={snapshot}
+                    onNavigate={setView}
+                    onSelectCard={handleJumpToCard}
+                    onSelectComms={handleJumpToComms}
+                    onSyncNow={() => void handleSync()}
+                    onOpenActivity={() => setActivityOpen(true)}
+                    onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+            {(activityEverOpened || activityOpen) && (
+              <ChunkErrorBoundary
+                label="Activity Drawer"
+                inline
+                resetKey={String(activityOpen)}
+                onReset={() => setOverlayRetry((r) => ({ ...r, activity: r.activity + 1 }))}
+                onDismiss={() => {
+                  setActivityOpen(false);
+                  setActivityEverOpened(false);
+                  setOverlayRetry((r) => ({ ...r, activity: r.activity + 1 }));
+                }}
+              >
+                <Suspense fallback={null}>
+                  <ActivityDrawer
+                    open={activityOpen}
+                    onClose={() => setActivityOpen(false)}
+                    entries={snapshot.recentAudit}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+            {(newWorkstreamEverOpened || newWorkstreamOpen) && (
+              <ChunkErrorBoundary
+                label="New Workstream dialog"
+                inline
+                resetKey={String(newWorkstreamOpen)}
+                onReset={() =>
+                  setOverlayRetry((r) => ({ ...r, newWorkstream: r.newWorkstream + 1 }))
+                }
+                onDismiss={() => {
+                  setNewWorkstreamOpen(false);
+                  setNewWorkstreamEverOpened(false);
+                  setOverlayRetry((r) => ({ ...r, newWorkstream: r.newWorkstream + 1 }));
+                }}
+              >
+                <Suspense fallback={null}>
+                  <NewWorkstreamModal
+                    open={newWorkstreamOpen}
+                    onClose={() => setNewWorkstreamOpen(false)}
+                    snapshot={snapshot}
+                    workspaceFilter={workspaceFilter}
+                    onSnapshot={setSnapshot}
+                    onStarted={() => setView('workstreams')}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+          </>
         )}
       </div>
     </MotionConfig>
