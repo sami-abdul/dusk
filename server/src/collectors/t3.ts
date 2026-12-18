@@ -25,6 +25,335 @@ export interface ParsedClosingBlock {
   hadExplicitAskLine: boolean;
 }
 
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+};
+
+const WEEKDAY_INDEX: Record<string, number> = {
+  sun: 0,
+  sunday: 0,
+  mon: 1,
+  monday: 1,
+  tue: 2,
+  tues: 2,
+  tuesday: 2,
+  wed: 3,
+  wednesday: 3,
+  thu: 4,
+  thur: 4,
+  thurs: 4,
+  thursday: 4,
+  fri: 5,
+  friday: 5,
+  sat: 6,
+  saturday: 6,
+};
+
+const PKT_OFFSET_MS = 5 * 3600 * 1000;
+
+function pktWallToUtcIso(year: number, month0: number, day: number, hour: number, minute: number): string | null {
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || day < 1 || day > 31) return null;
+  const utcMs = Date.UTC(year, month0, day, hour, minute, 0, 0) - PKT_OFFSET_MS;
+  if (!Number.isFinite(utcMs)) return null;
+  return new Date(utcMs).toISOString();
+}
+
+export function extractDeadlineLabel(text: string): string | null {
+  if (!text) return null;
+  const m = text.match(
+    /\b((?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day)?(?:'s)?\s+)?(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?\d{1,2}:\d{2}\s*PKT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day)?(?:'s)?\s+\d{1,2}:\d{2}|(?:due|by|before)\s+(?:today|tomorrow|\d{4}-\d{2}-\d{2})|\d{4}-\d{2}-\d{2})\b/i
+  );
+  return m ? m[1].trim() : null;
+}
+
+export function parseDeadlineToIso(
+  text: string | null | undefined,
+  anchorIso?: string
+): string | null {
+  if (!text || !text.trim()) return null;
+  const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
+  const anchorPkt = new Date(anchorMs + PKT_OFFSET_MS);
+  const aYear = anchorPkt.getUTCFullYear();
+  const aMonth = anchorPkt.getUTCMonth();
+  const aDay = anchorPkt.getUTCDate();
+  const aDow = anchorPkt.getUTCDay();
+
+  // 1. Explicit ISO date YYYY-MM-DD with optional HH:MM
+  const isoMatch = text.match(/\b(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const mo = Number(isoMatch[2]) - 1;
+    const d = Number(isoMatch[3]);
+    const h = isoMatch[4] !== undefined ? Number(isoMatch[4]) : 23;
+    const mi = isoMatch[5] !== undefined ? Number(isoMatch[5]) : 59;
+    return pktWallToUtcIso(y, mo, d, h, mi);
+  }
+
+  // 2. Explicit Day + Month (+ optional Year + optional HH:MM PKT)
+  const dmMatch = text.match(
+    /\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
+  );
+  if (dmMatch) {
+    const day = Number(dmMatch[1]);
+    const month0 = MONTH_INDEX[dmMatch[2].toLowerCase()];
+    let year = dmMatch[3] ? Number(dmMatch[3]) : aYear;
+    const hour = dmMatch[4] !== undefined ? Number(dmMatch[4]) : 23;
+    const minute = dmMatch[5] !== undefined ? Number(dmMatch[5]) : 59;
+    if (month0 !== undefined) {
+      let candidate = pktWallToUtcIso(year, month0, day, hour, minute);
+      if (candidate && !dmMatch[3] && Date.parse(candidate) < anchorMs - 180 * 24 * 3600 * 1000) {
+        year += 1;
+        candidate = pktWallToUtcIso(year, month0, day, hour, minute);
+      }
+      return candidate;
+    }
+  }
+
+  // 3. Weekday + optional HH:MM (e.g. "Saturday's 11:00 PKT", "Mon 09:30 PKT", "by Friday")
+  const dowMatch = text.match(
+    /\b(Sun(?:day)?|Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:r(?:s(?:day)?)?)?|Fri(?:day)?|Sat(?:urday)?)(?:'s)?(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
+  );
+  if (dowMatch && (dowMatch[2] !== undefined || /\b(?:by|before|on|until|due)\s+/i.test(text))) {
+    const targetDow = WEEKDAY_INDEX[dowMatch[1].toLowerCase()];
+    if (targetDow !== undefined) {
+      const hour = dowMatch[2] !== undefined ? Number(dowMatch[2]) : 18;
+      const minute = dowMatch[3] !== undefined ? Number(dowMatch[3]) : 0;
+      let deltaDays = (targetDow - aDow + 7) % 7;
+      let iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
+      if (iso && deltaDays === 0 && Date.parse(iso) < anchorMs - 30 * 60_000) {
+        deltaDays = 7;
+        iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
+      }
+      return iso;
+    }
+  }
+
+  // 4. Tomorrow / Today with optional HH:MM
+  const relDayMatch = text.match(/\b(today|tomorrow)(?:\s+(?:at|by|before)?\s*(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i);
+  if (relDayMatch && (relDayMatch[2] !== undefined || /\b(?:due|by|before|until)\s+(?:today|tomorrow)\b/i.test(text))) {
+    const offsetDays = relDayMatch[1].toLowerCase() === 'tomorrow' ? 1 : 0;
+    const hour = relDayMatch[2] !== undefined ? Number(relDayMatch[2]) : 23;
+    const minute = relDayMatch[3] !== undefined ? Number(relDayMatch[3]) : 59;
+    return pktWallToUtcIso(aYear, aMonth, aDay + offsetDays, hour, minute);
+  }
+
+  // 5. Bare HH:MM PKT
+  const timeMatch = text.match(/\b(\d{1,2}):(\d{2})\s*PKT\b/i);
+  if (timeMatch) {
+    const hour = Number(timeMatch[1]);
+    const minute = Number(timeMatch[2]);
+    let iso = pktWallToUtcIso(aYear, aMonth, aDay, hour, minute);
+    if (iso && Date.parse(iso) < anchorMs - 30 * 60_000) {
+      iso = pktWallToUtcIso(aYear, aMonth, aDay + 1, hour, minute);
+    }
+    return iso;
+  }
+
+  return null;
+}
+
+function classifyDefaultAction(rawDef: string | null | undefined): {
+  hasDefault: boolean;
+  defaultAction: string;
+  reversible: boolean;
+} {
+  const defText = (rawDef ?? '').trim();
+  const lowerDef = defText.toLowerCase();
+  if (
+    !defText ||
+    /^(?:none(?:\s+needed|\s+proposed)?|n\/a|no\s+default)\.?$/i.test(lowerDef)
+  ) {
+    return { hasDefault: false, defaultAction: '', reversible: false };
+  }
+  // Explicit "wait" / "hold" / "do nothing" means the agent will not act autonomously
+  if (/^(?:wait|hold|pause|do\s+nothing)\.?$/i.test(lowerDef)) {
+    return { hasDefault: false, defaultAction: '', reversible: false };
+  }
+  if (/^(?:wait\b|hold\b|pause\b|stop\b|do\s+nothing\b|none\b)/i.test(lowerDef)) {
+    return { hasDefault: false, defaultAction: defText, reversible: false };
+  }
+  const nonReversibleRe =
+    /^(send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
+  return {
+    hasDefault: true,
+    defaultAction: defText,
+    reversible: !nonReversibleRe.test(lowerDef),
+  };
+}
+
+function splitInlineNumbered(text: string): string[] | null {
+  const trimmed = text.trim();
+  const matches = [...trimmed.matchAll(/(?:^|[;\s])(?:\((\d{1,2})\)|(\d{1,2})\))\s+/g)];
+  if (matches.length < 2) return null;
+  // Require sequential 1, 2, ...
+  for (let i = 0; i < matches.length; i++) {
+    const num = Number(matches[i][1] ?? matches[i][2]);
+    if (num !== i + 1) return null;
+  }
+  const parts: string[] = [];
+  for (let i = 0; i < matches.length; i++) {
+    const start = (matches[i].index ?? 0) + matches[i][0].length;
+    const end = i + 1 < matches.length ? (matches[i + 1].index ?? trimmed.length) : trimmed.length;
+    const seg = trimmed.slice(start, end).replace(/[;\s]+$/, '').trim();
+    if (seg) parts.push(seg);
+  }
+  return parts.length >= 2 ? parts : null;
+}
+
+function extractBodyNumberedDecisions(
+  bodyBeforeClosing: string,
+  closingSummaryAsk: string | null,
+  closingDeadlinePkt: string | null,
+  closingDeadlineAt: string | null,
+  anchorIso?: string
+): NeedsOperatorItem[] | null {
+  // Scan the last ~6000 chars before NEEDS YOU for numbered decision sections (1. ..., 2. ...)
+  const windowText = bodyBeforeClosing.slice(-6000);
+  const lines = windowText.split(/\r?\n/);
+
+  interface RawBlock {
+    num: number;
+    headingLine: string;
+    bodyLines: string[];
+  }
+
+  const runs: RawBlock[][] = [];
+  let currentRun: RawBlock[] = [];
+  let currentBlock: RawBlock | null = null;
+
+  for (const rawLine of lines) {
+    const numMatch = rawLine.match(/^\s*(\d{1,2})\.\s+(.+)$/);
+    if (numMatch) {
+      const num = Number(numMatch[1]);
+      if (num === 1) {
+        if (currentBlock) {
+          currentRun.push(currentBlock);
+          currentBlock = null;
+        }
+        if (currentRun.length > 0) {
+          runs.push(currentRun);
+        }
+        currentRun = [];
+        currentBlock = { num, headingLine: numMatch[2].trim(), bodyLines: [] };
+        continue;
+      }
+      if (currentBlock && num === currentBlock.num + 1) {
+        currentRun.push(currentBlock);
+        currentBlock = { num, headingLine: numMatch[2].trim(), bodyLines: [] };
+        continue;
+      }
+    }
+    if (currentBlock) {
+      // A top-level markdown heading breaks the numbered list run
+      if (/^#{1,3}\s+/.test(rawLine.trim())) {
+        currentRun.push(currentBlock);
+        currentBlock = null;
+        if (currentRun.length > 0) {
+          runs.push(currentRun);
+          currentRun = [];
+        }
+        continue;
+      }
+      currentBlock.bodyLines.push(rawLine);
+    }
+  }
+  if (currentBlock) currentRun.push(currentBlock);
+  if (currentRun.length > 0) runs.push(currentRun);
+
+  const referencesNumberedItems = Boolean(
+    closingSummaryAsk &&
+      /\b(?:items?\s+\d|#\d|\d\s*(?:and|&|[-–])\s*\d|above|numbered|each\s+(?:item|decision|option))\b/i.test(
+        closingSummaryAsk
+      )
+  );
+
+  // Pick the last contiguous numbered run with >= 2 items that either has explicit Default lines
+  // OR is explicitly referenced by the closing summary ask
+  for (let r = runs.length - 1; r >= 0; r--) {
+    const run = runs[r];
+    if (run.length < 2 || run.length > 12) continue;
+
+    let explicitDefaultCount = 0;
+    const parsed: NeedsOperatorItem[] = [];
+
+    for (const blk of run) {
+      const boldLead = blk.headingLine.match(/^\*\*(.+?)\*\*\s*[:—–-]?\s*(.*)$/);
+      const askRaw = boldLead
+        ? boldLead[1].replace(/:$/, '').trim()
+        : blk.headingLine.replace(/^\*\*|\*\*$/g, '').trim();
+      const firstContext = boldLead ? boldLead[2].trim() : '';
+
+      let rawDefault: string | null = null;
+      const ctxParts: string[] = [];
+      if (firstContext) ctxParts.push(firstContext);
+
+      for (const subLine of blk.bodyLines) {
+        const trimmedSub = subLine.trim();
+        if (!trimmedSub) continue;
+        const defLineMatch = trimmedSub.match(
+          /^(?:[-*]\s+)?(?:\*\*)?(?:Proposed\s+)?Default(?:\s+action)?(?:\*\*)?\s*:?\s*(?:\*\*)?\s*(.+)$/i
+        );
+        if (defLineMatch && rawDefault === null) {
+          rawDefault = defLineMatch[1].replace(/^\*+|\*+$/g, '').trim();
+          explicitDefaultCount++;
+          continue;
+        }
+        ctxParts.push(trimmedSub);
+      }
+
+      if (!askRaw || isNoOpAsk(askRaw)) continue;
+      const defInfo = classifyDefaultAction(rawDefault);
+      const itemDeadlinePkt =
+        extractDeadlineLabel(`${askRaw} ${defInfo.defaultAction} ${ctxParts.join(' ')}`) ??
+        (defInfo.hasDefault ? closingDeadlinePkt : null);
+      const itemDeadlineAt =
+        parseDeadlineToIso(
+          itemDeadlinePkt ?? `${askRaw} ${defInfo.defaultAction}`,
+          anchorIso
+        ) ?? (defInfo.hasDefault ? closingDeadlineAt : null);
+
+      parsed.push({
+        ask: askRaw.slice(0, 260),
+        context: ctxParts.length > 0 ? ctxParts.join('\n').slice(0, 500) : null,
+        defaultAction: defInfo.defaultAction,
+        hasDefault: defInfo.hasDefault,
+        reversible: defInfo.reversible,
+        deadlinePkt: itemDeadlinePkt,
+        deadlineAt: itemDeadlineAt,
+      });
+    }
+
+    if (parsed.length >= 2 && (explicitDefaultCount >= 1 || referencesNumberedItems)) {
+      return parsed;
+    }
+  }
+
+  return null;
+}
+
 export function isNoOpAsk(ask: string): boolean {
   const trimmed = ask.trim();
   if (!trimmed) return true;
@@ -59,10 +388,11 @@ function stripFencedCodeBlocks(text: string): string {
   return text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
 }
 
-export function parseClosingBlock(text: string): ParsedClosingBlock | null {
+export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosingBlock | null {
   if (!text) return null;
   const cleaned = stripFencedCodeBlocks(text);
-  const tail = cleaned.slice(-3500);
+  const tailOffset = Math.max(0, cleaned.length - 3500);
+  const tail = cleaned.slice(tailOffset);
   const lines = tail.split(/\r?\n/).map((l) => l.trim());
   let stateIdx = -1;
   let state: ParsedClosingBlock['state'] | null = null;
@@ -81,14 +411,18 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
   let currentAsk: string | null = null;
   let hadExplicitAskLine = false;
 
-  const classifyReversible = (defText: string): boolean => {
-    const lowerDef = defText.toLowerCase().trim();
-    if (!lowerDef || lowerDef === 'none') return false;
-    // Non-reversible, external outbound send/contact, or explicit waiting phrases always require explicit operator input
-    const nonReversibleRe =
-      /^(wait\b|hold\b|pause\b|stop\b|do nothing\b|none\b|send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
-    if (nonReversibleRe.test(lowerDef)) return false;
-    return true;
+  const pushAskWithDefault = (ask: string, rawDef: string | null) => {
+    const defInfo = classifyDefaultAction(rawDef);
+    const deadlinePkt = extractDeadlineLabel(`${defInfo.defaultAction} ${ask}`);
+    const deadlineAt = parseDeadlineToIso(deadlinePkt ?? `${defInfo.defaultAction} ${ask}`, anchorIso);
+    items.push({
+      ask,
+      defaultAction: defInfo.defaultAction,
+      hasDefault: defInfo.hasDefault,
+      reversible: defInfo.reversible,
+      deadlinePkt,
+      deadlineAt,
+    });
   };
 
   for (let i = stateIdx + 1; i < lines.length; i++) {
@@ -98,12 +432,7 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     if (askMatch) {
       hadExplicitAskLine = true;
       if (currentAsk && !isNoOpAsk(currentAsk)) {
-        items.push({
-          ask: currentAsk,
-          defaultAction: 'wait',
-          reversible: false,
-          deadlinePkt: null,
-        });
+        pushAskWithDefault(currentAsk, null);
       }
       currentAsk = askMatch[1].trim();
       continue;
@@ -112,15 +441,7 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     if (defMatch) {
       const defText = defMatch[1].trim();
       if (currentAsk && !isNoOpAsk(currentAsk)) {
-        const pktMatch = defText.match(
-          /\b(\d{1,2}:\d{2}\s*PKT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^.,;]*PKT)\b/i
-        );
-        items.push({
-          ask: currentAsk,
-          defaultAction: defText,
-          reversible: classifyReversible(defText),
-          deadlinePkt: pktMatch ? pktMatch[1] : null,
-        });
+        pushAskWithDefault(currentAsk, defText);
         currentAsk = null;
       } else if (currentAsk) {
         currentAsk = null;
@@ -128,12 +449,57 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     }
   }
   if (currentAsk && !isNoOpAsk(currentAsk)) {
-    items.push({
-      ask: currentAsk,
-      defaultAction: 'wait',
-      reversible: false,
-      deadlinePkt: null,
-    });
+    pushAskWithDefault(currentAsk, null);
+  }
+
+  // Upgrade single-summary closing block into granular per-decision items when body or inline text enumerates them
+  if (state === 'NEEDS YOU' && items.length <= 1 && !(hadExplicitAskLine && items.length === 0)) {
+    const closingAsk = items[0]?.ask ?? null;
+    const closingDef = items[0]?.defaultAction ?? '';
+    const closingDeadlinePkt = items[0]?.deadlinePkt ?? null;
+    const closingDeadlineAt = items[0]?.deadlineAt ?? null;
+
+    // 1. Check inline numbered asks like "(1) ...; (2) ..."
+    if (closingAsk) {
+      const inlineAsks = splitInlineNumbered(closingAsk);
+      if (inlineAsks && inlineAsks.length >= 2) {
+        const inlineDefs = closingDef ? splitInlineNumbered(closingDef) : null;
+        const expanded: NeedsOperatorItem[] = [];
+        for (let i = 0; i < inlineAsks.length; i++) {
+          const subAsk = inlineAsks[i];
+          if (isNoOpAsk(subAsk)) continue;
+          const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
+          const defInfo = classifyDefaultAction(subRawDef);
+          const dlPkt = extractDeadlineLabel(`${defInfo.defaultAction} ${subAsk}`) ?? closingDeadlinePkt;
+          const dlIso = parseDeadlineToIso(dlPkt ?? `${defInfo.defaultAction} ${subAsk}`, anchorIso) ?? closingDeadlineAt;
+          expanded.push({
+            ask: subAsk,
+            defaultAction: defInfo.defaultAction,
+            hasDefault: defInfo.hasDefault,
+            reversible: defInfo.reversible,
+            deadlinePkt: dlPkt,
+            deadlineAt: dlIso,
+          });
+        }
+        if (expanded.length >= 2) {
+          return { state, items: expanded, hadExplicitAskLine };
+        }
+      }
+    }
+
+    // 2. Check numbered decision blocks in the message body before the closing block
+    const beforeLines = tail.split(/\r?\n/).slice(0, stateIdx).join('\n');
+    const bodyBeforeClosing = cleaned.slice(0, tailOffset) + beforeLines;
+    const bodyDecisions = extractBodyNumberedDecisions(
+      bodyBeforeClosing,
+      closingAsk,
+      closingDeadlinePkt,
+      closingDeadlineAt,
+      anchorIso
+    );
+    if (bodyDecisions && bodyDecisions.length >= 2) {
+      return { state, items: bodyDecisions, hadExplicitAskLine };
+    }
   }
 
   return { state, items, hadExplicitAskLine };
@@ -332,15 +698,28 @@ export async function lookupActiveT3Project(
   };
 }
 
+export function isValidMessageId(id: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(id);
+}
+
+interface RawTimelineMsgRow extends RawMsgRow {
+  is_truncated?: number;
+}
+
 export async function getThreadTimelineMessages(
   config: RuntimeConfig,
   threadId: string,
-  limit = 16
+  limit = 20,
+  beforeIso?: string
 ): Promise<ThreadMessageItem[] | null> {
   if (!isValidThreadId(threadId)) return null;
-  const safeLimit = Math.max(1, Math.min(30, Math.floor(limit)));
+  const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
   const escaped = threadId.replace(/'/g, "''");
-  const res = await runT3Sql<RawMsgRow>(
+  const beforeClause =
+    beforeIso && Number.isFinite(Date.parse(beforeIso))
+      ? `AND created_at < '${beforeIso.replace(/'/g, "''")}'`
+      : '';
+  const res = await runT3Sql<RawTimelineMsgRow>(
     config,
     `SELECT
       message_id,
@@ -349,13 +728,18 @@ export async function getThreadTimelineMessages(
       json_extract(payload_json, '$.createdBy') AS created_by,
       created_at,
       CASE
-        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 4500
-        THEN substr(json_extract(payload_json, '$.text'), 1, 1400) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -3000)
+        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
+        ELSE 0
+      END AS is_truncated,
+      CASE
+        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000
+        THEN substr(json_extract(payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -13500)
         ELSE COALESCE(json_extract(payload_json, '$.text'), '')
       END AS text
     FROM orchestration_v2_projection_messages
     WHERE thread_id = '${escaped}'
       AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+      ${beforeClause}
     ORDER BY created_at DESC
     LIMIT ${safeLimit}`
   );
@@ -369,7 +753,42 @@ export async function getThreadTimelineMessages(
       createdBy: m.created_by,
       createdAt: m.created_at,
       text: (m.text ?? '').trim(),
+      truncated: Boolean(m.is_truncated),
     }));
+}
+
+export async function getThreadSingleMessage(
+  config: RuntimeConfig,
+  threadId: string,
+  messageId: string
+): Promise<ThreadMessageItem | null> {
+  if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) return null;
+  const escThread = threadId.replace(/'/g, "''");
+  const escMsg = messageId.replace(/'/g, "''");
+  const res = await runT3Sql<RawMsgRow>(
+    config,
+    `SELECT
+      message_id,
+      thread_id,
+      role,
+      json_extract(payload_json, '$.createdBy') AS created_by,
+      created_at,
+      substr(COALESCE(json_extract(payload_json, '$.text'), ''), 1, 500000) AS text
+    FROM orchestration_v2_projection_messages
+    WHERE thread_id = '${escThread}'
+      AND message_id = '${escMsg}'
+    LIMIT 1`
+  );
+  if (res.error || res.rows.length === 0) return null;
+  const m = res.rows[0];
+  return {
+    id: m.message_id,
+    role: m.role === 'user' || m.role === 'assistant' ? m.role : 'system',
+    createdBy: m.created_by,
+    createdAt: m.created_at,
+    text: (m.text ?? '').trim(),
+    truncated: false,
+  };
 }
 
 export interface T3CollectionResult {
@@ -381,6 +800,8 @@ export interface T3CollectionResult {
   providerRuns24h: Map<string, { runs: number; failed: number }>;
   latestHumanReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
+  activeUserThreadIds: Set<string>;
+  userThreadFilterOk: boolean;
   t3Error: string | null;
 }
 
@@ -553,7 +974,7 @@ export async function collectFromT3(
   const titleExclSql = buildSqlExclusionClauses(config, 't.title');
   const parentTitleExclSql = buildSqlExclusionClauses(config, 'pt.title');
 
-  // 1. Active non-subagent threads from last 14 days
+  // 1. Active operator-opened root threads from last 14 days (never agent-opened or scheduled project threads)
   const threadsRes = await runT3Sql<RawThreadRow>(
     config,
     `SELECT
@@ -568,13 +989,16 @@ export async function collectFromT3(
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
       AND t.archived_at IS NULL
+      AND json_extract(t.payload_json, '$.createdBy') = 'user'
       AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
+      AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+      AND t.thread_id NOT LIKE 'thread:project:%'
       AND t.thread_id NOT LIKE 'thread:delegated-task:%'
       AND t.thread_id NOT LIKE 'thread:subagent:%'
       AND t.updated_at >= '${since14d}'
       ${titleExclSql}
     ORDER BY t.updated_at DESC
-    LIMIT 60`
+    LIMIT 100`
   );
 
   if (threadsRes.error) {
@@ -587,8 +1011,36 @@ export async function collectFromT3(
       providerRuns24h: new Map(),
       latestHumanReplyByThread: new Map(),
       latestDoneAtByThread: new Map(),
+      activeUserThreadIds: new Set(),
+      userThreadFilterOk: false,
       t3Error: threadsRes.error,
     };
+  }
+
+  // 1a. Complete set of non-archived operator-opened root thread IDs (for safely pruning legacy non-user cards)
+  const allUserIdsRes = await runT3Sql<{ thread_id: string; title: string }>(
+    config,
+    `SELECT t.thread_id, t.title
+    FROM orchestration_v2_projection_threads t
+    WHERE t.deleted_at IS NULL
+      AND t.archived_at IS NULL
+      AND json_extract(t.payload_json, '$.createdBy') = 'user'
+      AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
+      AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+      AND t.thread_id NOT LIKE 'thread:project:%'
+      AND t.thread_id NOT LIKE 'thread:delegated-task:%'
+      AND t.thread_id NOT LIKE 'thread:subagent:%'
+      ${titleExclSql}
+    LIMIT 400`
+  );
+  const activeUserThreadIds = new Set<string>();
+  const userThreadFilterOk = !allUserIdsRes.error && allUserIdsRes.rows.length < 400;
+  if (!allUserIdsRes.error) {
+    for (const r of allUserIdsRes.rows) {
+      if (!isExcludedThreadTitle(config, r.title) && !isMetaThreadTitle(config, r.title)) {
+        activeUserThreadIds.add(r.thread_id);
+      }
+    }
   }
 
   // 1b. Active non-excluded T3 projects for direct New Workstream launch
@@ -637,11 +1089,14 @@ export async function collectFromT3(
   const activeThreads = threadsRes.rows.filter((t) => {
     if (isExcludedThreadTitle(config, t.title)) return false;
     if (isMetaThreadTitle(config, t.title)) return false;
+    if (t.thread_id.startsWith('thread:project:')) return false;
     try {
       const payload = JSON.parse(t.payload_json) as Record<string, unknown>;
-      if (payload.settled === true && payload.createdBy !== 'user') return false;
+      if (payload.createdBy !== 'user') return false;
+      const lineage = payload.lineage as Record<string, unknown> | undefined;
+      if (payload.parentThreadId || lineage?.parentThreadId) return false;
     } catch {
-      // keep
+      return false;
     }
     return true;
   });
@@ -686,8 +1141,8 @@ export async function collectFromT3(
     providerRuns24h.set(r.acct, { runs: Number(r.runs), failed: Number(r.failed) });
   }
 
-  // 4. For the top 25 most active threads, inspect recent messages (head+tail preserved so closing blocks are never truncated)
-  const topThreads = activeThreads.slice(0, 25).filter((t) => isValidThreadId(t.thread_id));
+  // 4. For the top 40 most active user-opened threads, inspect recent messages (head+tail preserved so closing blocks are never truncated)
+  const topThreads = activeThreads.slice(0, 40).filter((t) => isValidThreadId(t.thread_id));
   const cards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const workstreams: Workstream[] = [];
   const draftComms: CommsItem[] = [];
@@ -704,6 +1159,8 @@ export async function collectFromT3(
       providerRuns24h,
       latestHumanReplyByThread,
       latestDoneAtByThread,
+      activeUserThreadIds,
+      userThreadFilterOk,
       t3Error: null,
     };
   }
@@ -719,8 +1176,8 @@ export async function collectFromT3(
         json_extract(m.payload_json, '$.createdBy') AS created_by,
         m.created_at,
         CASE
-          WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 12000
-          THEN substr(json_extract(m.payload_json, '$.text'), 1, 2000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -10000)
+          WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
+          THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
           ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
         END AS text,
         ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC) AS rn
@@ -743,6 +1200,8 @@ export async function collectFromT3(
       providerRuns24h,
       latestHumanReplyByThread,
       latestDoneAtByThread,
+      activeUserThreadIds,
+      userThreadFilterOk: false,
       t3Error: msgsRes.error,
     };
   }
@@ -848,7 +1307,7 @@ export async function collectFromT3(
       const completedByDone =
         Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
 
-      const parsed = parseClosingBlock(msg.text);
+      const parsed = parseClosingBlock(msg.text, msg.created_at);
       if (parsed) {
         latestAsstBlock = parsed;
         if (
@@ -909,8 +1368,19 @@ export async function collectFromT3(
         items[0]?.ask ??
         askMsg.text?.split(/\r?\n/).find((l) => l.trim().length > 12)?.trim().slice(0, 160) ??
         `${th.title} needs your input`;
-      const primaryDefault = items[0]?.defaultAction ?? null;
+      const defaultItems = items.filter((it) => it.hasDefault && it.defaultAction.trim().length > 0);
+      const primaryDefault =
+        items.length === 1
+          ? (defaultItems[0]?.defaultAction ?? null)
+          : defaultItems.length > 0
+            ? defaultItems.map((it, idx) => `${idx + 1}. ${it.defaultAction}`).join(' | ')
+            : null;
       const deadlinePkt = items.find((it) => it.deadlinePkt)?.deadlinePkt ?? null;
+      const dueAt =
+        items
+          .map((it) => it.deadlineAt)
+          .filter((d): d is string => Boolean(d) && Number.isFinite(Date.parse(d!)))
+          .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
       const extractedDrafts = extractDraftBlocks(askMsg.text ?? '');
       const hasDraft = extractedDrafts.length > 0;
       const primaryDraft = extractedDrafts[0] ?? null;
@@ -921,11 +1391,13 @@ export async function collectFromT3(
         hasDraft
       );
 
-      // Outbound drafts & auth grants are never eligible for one-tap Take Default
+      // Outbound drafts & auth grants are never eligible for one-tap Take Default;
+      // multi-item cards are only one-tap reversible when EVERY item has a real reversible default.
       const reversibleDefault =
         kind !== 'outbound_draft' &&
         kind !== 'auth_grant' &&
-        Boolean(items[0]?.reversible);
+        items.length > 0 &&
+        items.every((it) => Boolean(it.hasDefault) && Boolean(it.reversible) && it.defaultAction.trim().length > 0);
 
       const fp = fingerprintAsk(th.thread_id, kind, primaryAsk);
       if (seenFingerprints.has(fp)) continue;
@@ -951,6 +1423,8 @@ export async function collectFromT3(
         body: (askMsg.text ?? '').trim(),
         recommendedDefault: primaryDefault,
         defaultDeadlinePkt: deadlinePkt,
+        dueAt,
+        askMessageId: askMsg.message_id,
         reversibleDefault,
         items,
         threadId: th.thread_id,
@@ -1050,6 +1524,8 @@ export async function collectFromT3(
     providerRuns24h,
     latestHumanReplyByThread,
     latestDoneAtByThread,
+    activeUserThreadIds,
+    userThreadFilterOk,
     t3Error: null,
   };
 }

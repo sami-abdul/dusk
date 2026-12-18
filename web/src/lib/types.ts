@@ -18,9 +18,12 @@ export interface WorkspaceDefinition {
 
 export interface NeedsOperatorItem {
   ask: string;
+  context?: string | null;
   defaultAction: string;
+  hasDefault?: boolean;
   reversible: boolean;
   deadlinePkt: string | null;
+  deadlineAt?: string | null;
 }
 
 export interface InboxCard {
@@ -37,6 +40,8 @@ export interface InboxCard {
   body: string;
   recommendedDefault: string | null;
   defaultDeadlinePkt: string | null;
+  dueAt?: string | null;
+  askMessageId?: string | null;
   reversibleDefault: boolean;
   items: NeedsOperatorItem[];
   threadId: string | null;
@@ -95,6 +100,14 @@ export interface Workstream {
   lastActivityAt: string;
 }
 
+export interface CommsMessage {
+  id: string;
+  sender: string;
+  isOperator: boolean;
+  sentAt: string | null;
+  text: string;
+}
+
 export interface CommsItem {
   id: string;
   workspace: string;
@@ -105,6 +118,7 @@ export interface CommsItem {
   subject: string;
   preview: string;
   fullText: string;
+  messages?: CommsMessage[];
   sourceFile: string | null;
   threadId: string | null;
   threadLink: string | null;
@@ -188,6 +202,7 @@ export interface ThreadMessageItem {
   createdBy: string | null;
   createdAt: string;
   text: string;
+  truncated?: boolean;
 }
 
 export interface T3Project {
@@ -208,7 +223,9 @@ export interface DashboardSnapshot {
     urgent: number;
     buried: number;
     brokenHealth: number;
+    healthIssues: number;
     pendingDrafts: number;
+    commsActionableByWorkspace?: Record<string, number>;
     dueTrackerMe: number;
     waitingOnOthers: number;
   };

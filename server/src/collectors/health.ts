@@ -41,6 +41,20 @@ export interface HealthAndUsageResult {
   failedSourcePrefixes: string[];
 }
 
+export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
+  if (check.state !== 'broken') return false;
+  if (check.category === 'connector') return true;
+  if (check.id.startsWith('sub-auth:') || check.id === 'wattson:logins') return true;
+  return false;
+}
+
+export function isTrackerAuthError(errorMsg: string | null | undefined): boolean {
+  if (!errorMsg) return false;
+  return /\b(?:401|403|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
+    errorMsg
+  );
+}
+
 const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
 
 function readLastLineTail(filePath: string, maxBytes = 65536): string | null {
@@ -102,9 +116,11 @@ function makeBrokenAlertCard(
     items: [
       {
         ask: opts.ask,
-        defaultAction: 'wait',
+        defaultAction: '',
+        hasDefault: false,
         reversible: false,
         deadlinePkt: null,
+        deadlineAt: null,
       },
     ],
     threadId: null,
@@ -134,7 +150,126 @@ export async function collectHealthAndUsage(
   const alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const failedSourcePrefixes: string[] = [];
 
-  // 1. Fleet health (host units, timers, t3 tasks, updater)
+  // 0. Subscriptions & Usage FIRST so signed-out re-auth checks are authoritative
+  //    (quota low / exhausted is managed by agents and NEVER triggers Health alerts or inbox cards).
+  const readingsPath = path.join(config.wattsonDir, 'usage', 'readings.jsonl');
+  const routingPath = path.join(config.wattsonDir, 'usage', 'routing.json');
+  let routing: WattsonRoutingFile = {};
+  try {
+    if (fs.existsSync(routingPath)) {
+      routing = JSON.parse(fs.readFileSync(routingPath, 'utf8')) as WattsonRoutingFile;
+    }
+  } catch (err) {
+    console.warn('[usage] routing.json parse failed:', (err as Error).message);
+  }
+  const orderList = routing.order ?? [];
+  const lastResort = new Set(routing.last_resort ?? []);
+  const seenProviders = new Set<string>();
+  const signedOutSubs: { name: string; provider: string; updatedAt: string }[] = [];
+
+  try {
+    const lastLine = readLastLineTail(readingsPath);
+    if (lastLine) {
+      const parsed = JSON.parse(lastLine) as WattsonUsageLine;
+      const updatedAt = parsed.at ?? now;
+      for (const acc of parsed.accounts ?? []) {
+        seenProviders.add(acc.provider_id);
+        const stats = providerRuns24h.get(acc.provider_id) ?? { runs: 0, failed: 0 };
+        const lowAccState = (acc.state ?? '').toLowerCase();
+        const needsReauth =
+          !acc.can_serve &&
+          /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i.test(
+            lowAccState
+          );
+        const state: SubscriptionStatus['state'] = acc.can_serve
+          ? 'can_serve'
+          : needsReauth
+            ? 'signed_out'
+            : 'limited';
+        const orderIdx = orderList.indexOf(acc.name);
+        subscriptions.push({
+          id: `sub_${acc.name}`,
+          name: acc.name,
+          provider: acc.provider,
+          providerId: acc.provider_id,
+          state,
+          canServe: Boolean(acc.can_serve),
+          fiveHourPct: acc.five_hour,
+          sevenDayPct: acc.seven_day,
+          fiveHourResetsAt: acc.five_hour_resets,
+          sevenDayResetsAt: acc.seven_day_resets,
+          runs24h: stats.runs,
+          failedRuns24h: stats.failed,
+          routingOrder: orderIdx >= 0 ? orderIdx + 1 : null,
+          isLastResort: lastResort.has(acc.name),
+          updatedAt,
+        });
+        if (state === 'signed_out') {
+          signedOutSubs.push({ name: acc.name, provider: acc.provider, updatedAt });
+          const checkId = `sub-auth:${acc.name}`;
+          health.push({
+            id: checkId,
+            category: 't3',
+            name: `Subscription Auth: ${acc.name}`,
+            state: 'broken',
+            summary: `${acc.name} (${acc.provider}) is signed out and needs re-authentication`,
+            detail: `Reported state: ${acc.state}`,
+            repairHint: `Re-authenticate ${acc.name} on ${hostName} so agents can use it again.`,
+            lastCheckedAt: updatedAt,
+            lastSuccessAt: null,
+          });
+          alertCards.push(
+            makeBrokenAlertCard(config, {
+              id: checkId,
+              title: `Re-authenticate subscription: ${acc.name}`,
+              summary: `${acc.name} (${acc.provider}) is signed out and needs re-authentication.`,
+              body: `Subscription **${acc.name}** (${acc.provider}) reported state \`${acc.state}\` at ${updatedAt}.\n\nRe-authenticate this account so agents can resume serving from it.`,
+              ask: `Re-authenticate ${acc.name} (${acc.provider})`,
+              sender: 'Subscription Auth',
+              channel: 'Auth Monitor',
+              checkedAt: updatedAt,
+              score: 118,
+            })
+          );
+        }
+      }
+    }
+  } catch (err) {
+    failedSourcePrefixes.push('health:sub-auth:');
+    console.warn('[usage] readings.jsonl parse failed:', (err as Error).message);
+  }
+
+  for (const [providerId, stats] of providerRuns24h.entries()) {
+    if (seenProviders.has(providerId)) continue;
+    const provider = providerId.startsWith('antigravity')
+      ? 'antigravity'
+      : providerId.startsWith('codex')
+        ? 'codex'
+        : providerId.startsWith('claude')
+          ? 'claude'
+          : 'other';
+    subscriptions.push({
+      id: `sub_${providerId}`,
+      name: providerId.replace(/^antigravity_/, 'antigravity:'),
+      provider,
+      providerId,
+      state: 'can_serve',
+      canServe: true,
+      fiveHourPct: null,
+      sevenDayPct: null,
+      fiveHourResetsAt: null,
+      sevenDayResetsAt: null,
+      runs24h: stats.runs,
+      failedRuns24h: stats.failed,
+      routingOrder: null,
+      isLastResort: false,
+      updatedAt: now,
+    });
+  }
+
+  // 1. Fleet health (host units, timers, t3 tasks, updater, logins)
+  //    Only vault updater connector failures and login re-auth failures are actionable Health alerts;
+  //    quota/routing/unit/scheduled-task notes stay informational ('degraded') because agents manage them.
   const healthPath = path.join(config.wattsonDir, 'health', 'latest.json');
   try {
     if (fs.existsSync(healthPath)) {
@@ -149,87 +284,75 @@ export async function collectHealthAndUsage(
           id: 'wattson:stale',
           category: 'host',
           name: 'Host: fleet-health timer',
-          state: 'broken',
+          state: 'degraded',
           summary: staleSummary,
           detail: null,
           repairHint: `Check systemctl --user status fleet-health timer on ${hostName}.`,
           lastCheckedAt: now,
           lastSuccessAt: checkedAt,
         });
-        alertCards.push(
-          makeBrokenAlertCard(config, {
-            id: 'wattson:stale',
-            title: `Fleet health monitor is stale on ${hostName}`,
-            summary: staleSummary,
-            body: `${staleSummary}\n\nVerify the fleet-health timer so host and subscription alerts stay current.`,
-            ask: `Check why fleet-health stopped updating on ${hostName}`,
-            sender: 'Fleet Health',
-            channel: 'Out-of-Band Monitor',
-            checkedAt: now,
-            score: 114,
-          })
-        );
       }
       for (const chk of data.checks ?? []) {
+        const isUpdaterConnector = chk.name === 'updater';
+        const isLoginAuthCheck = chk.name === 'logins';
+        const allowBrokenAlert =
+          isUpdaterConnector || (isLoginAuthCheck && signedOutSubs.length === 0);
+
+        const rawBroken = chk.state === 'broken';
         const mappedState: HealthCheck['state'] =
           chk.state === 'ok'
             ? 'ok'
-            : chk.state === 'broken'
-              ? 'broken'
+            : rawBroken
+              ? allowBrokenAlert
+                ? 'broken'
+                : 'degraded'
               : chk.state === 'note' || chk.state === 'warn'
                 ? 'degraded'
                 : 'unknown';
-        const category: HealthCheck['category'] = chk.name.startsWith('t3.')
-          ? 't3'
-          : chk.name.includes('updater') || chk.name.includes('git')
-            ? 'connector'
+        const category: HealthCheck['category'] = isUpdaterConnector
+          ? 'connector'
+          : chk.name.startsWith('t3.') || isLoginAuthCheck
+            ? 't3'
             : 'host';
         const checkId = `wattson:${chk.name}`;
         health.push({
           id: checkId,
           category,
-          name: `Host: ${chk.name}`,
+          name: isUpdaterConnector
+            ? 'Vault Updater Connector'
+            : isLoginAuthCheck
+              ? 'Subscription Logins'
+              : `Host: ${chk.name}`,
           state: mappedState,
           summary: chk.line,
           detail: chk.items && chk.items.length > 0 ? chk.items.join(', ') : null,
-          repairHint:
-            chk.name === 't3.accounts'
-              ? 'Re-sign the affected subscription slot or reassign scheduled tasks to a healthy account.'
-              : chk.name === 'units'
-                ? `Inspect failed systemd user units on ${hostName} with systemctl --user --failed.`
-                : chk.name === 'routing'
-                  ? 'Review routing conditions and quota slots under Health & Subscriptions.'
-                  : null,
+          repairHint: isLoginAuthCheck
+            ? 'Re-authenticate expired provider login files on the host.'
+            : isUpdaterConnector
+              ? `Inspect vault updater connector logs on ${hostName}.`
+              : null,
           lastCheckedAt: checkedAt,
           lastSuccessAt: mappedState === 'ok' ? checkedAt : null,
         });
 
         if (mappedState === 'broken') {
-          const title =
-            chk.name === 't3.accounts'
-              ? 'Subscription account cannot serve scheduled T3 tasks'
-              : chk.name === 'units'
-                ? `Systemd user units failed on ${hostName}`
-                : chk.name === 'routing'
-                  ? 'Subscription routing condition needs attention'
-                  : `Host health check broken: ${chk.name}`;
-          const ask =
-            chk.name === 't3.accounts'
-              ? 'Renew or reassign tasks running on the blocked subscription slot'
-              : chk.name === 'units'
-                ? `Inspect and restart failed user units on ${hostName}`
-                : `Inspect ${chk.name} in Health & Subscriptions`;
+          const title = isLoginAuthCheck
+            ? 'Subscription login needs re-authentication'
+            : 'Vault updater connector failed';
+          const ask = isLoginAuthCheck
+            ? 'Re-authenticate the expired subscription login on the host'
+            : `Inspect and repair the vault updater connector on ${hostName}`;
           alertCards.push(
             makeBrokenAlertCard(config, {
               id: checkId,
               title,
               summary: chk.line,
-              body: `Detected out-of-band by fleet-health at ${checkedAt}.\n\n${chk.line}\n\nOpen Health & Subscriptions to inspect and resolve.`,
+              body: `Detected at ${checkedAt}.\n\n${chk.line}\n\nOpen Health to inspect and resolve.`,
               ask,
-              sender: 'Fleet Health',
-              channel: 'Out-of-Band Monitor',
+              sender: isLoginAuthCheck ? 'Subscription Auth' : 'Connector Monitor',
+              channel: isLoginAuthCheck ? 'Auth Monitor' : 'Connector Monitor',
               checkedAt,
-              score: chk.name === 't3.accounts' ? 115 : 110,
+              score: isLoginAuthCheck ? 116 : 112,
             })
           );
         }
@@ -250,7 +373,7 @@ export async function collectHealthAndUsage(
     });
   }
 
-  // 2. t3-watch status
+  // 2. t3-watch status (informational watch monitor; does not emit connector_alert noise)
   try {
     if (fs.existsSync(config.t3WatchEntry)) {
       const { stdout } = await execFileAsync(
@@ -262,7 +385,7 @@ export async function collectHealthAndUsage(
       const failingMatch = line.match(/(\d+)\s+failing/i);
       const failingCount = failingMatch ? Number(failingMatch[1]) : 0;
       const state: HealthCheck['state'] = !line.toLowerCase().startsWith('running')
-        ? 'broken'
+        ? 'degraded'
         : failingCount > 0
           ? 'degraded'
           : 'ok';
@@ -274,28 +397,12 @@ export async function collectHealthAndUsage(
         summary: line || 'Running',
         detail: null,
         repairHint:
-          state === 'broken'
-            ? 'Restart t3-watch.service with systemctl --user restart t3-watch.service'
-            : failingCount > 0
-              ? 'Open t3-watch page to inspect failing external checks.'
-              : null,
+          state !== 'ok'
+            ? 'Inspect t3-watch.service with systemctl --user status t3-watch.service'
+            : null,
         lastCheckedAt: now,
         lastSuccessAt: state === 'ok' ? now : null,
       });
-      if (state === 'broken') {
-        alertCards.push(
-          makeBrokenAlertCard(config, {
-            id: 'watch:t3-watch',
-            title: 'Out-of-band t3-watch monitor is down',
-            summary: line || 't3-watch is not running',
-            body: `t3-watch status reported: "${line || 'not running'}".`,
-            ask: 'Inspect and restart t3-watch.service',
-            sender: 't3-watch Monitor',
-            channel: 'Out-of-Band Monitor',
-            checkedAt: now,
-          })
-        );
-      }
     }
   } catch (err) {
     const errMsg = (err as Error).message;
@@ -303,25 +410,13 @@ export async function collectHealthAndUsage(
       id: 'watch:t3-watch',
       category: 'watch',
       name: 't3-watch Monitor',
-      state: 'broken',
+      state: 'degraded',
       summary: `t3-watch status failed: ${errMsg}`,
       detail: null,
       repairHint: 'Check systemctl --user status t3-watch.service',
       lastCheckedAt: now,
       lastSuccessAt: null,
     });
-    alertCards.push(
-      makeBrokenAlertCard(config, {
-        id: 'watch:t3-watch',
-        title: 'Out-of-band t3-watch monitor failed health probe',
-        summary: errMsg,
-        body: `t3-watch probe failed at ${now}: ${errMsg}`,
-        ask: 'Check systemctl --user status t3-watch.service',
-        sender: 't3-watch Monitor',
-        channel: 'Out-of-Band Monitor',
-        checkedAt: now,
-      })
-    );
   }
 
   // 3. Vault source connectors (source-sync-state.json)
@@ -414,7 +509,7 @@ export async function collectHealthAndUsage(
 
       for (const [label, info] of grouped.entries()) {
         // Namespace vault-source check IDs so they never collide with direct tracker or bridge checks
-        const id = `vault-connector:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+        const id = `vault-connector:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
         health.push({
           id,
           category: 'connector',
@@ -528,86 +623,6 @@ export async function collectHealthAndUsage(
     lastCheckedAt: now,
     lastSuccessAt: now,
   });
-
-  // 6. Subscriptions & Usage (tail-read readings.jsonl + routing.json)
-  const readingsPath = path.join(config.wattsonDir, 'usage', 'readings.jsonl');
-  const routingPath = path.join(config.wattsonDir, 'usage', 'routing.json');
-  let routing: WattsonRoutingFile = {};
-  try {
-    if (fs.existsSync(routingPath)) {
-      routing = JSON.parse(fs.readFileSync(routingPath, 'utf8')) as WattsonRoutingFile;
-    }
-  } catch (err) {
-    console.warn('[usage] routing.json parse failed:', (err as Error).message);
-  }
-  const orderList = routing.order ?? [];
-  const lastResort = new Set(routing.last_resort ?? []);
-  const seenProviders = new Set<string>();
-
-  try {
-    const lastLine = readLastLineTail(readingsPath);
-    if (lastLine) {
-      const parsed = JSON.parse(lastLine) as WattsonUsageLine;
-      const updatedAt = parsed.at ?? now;
-      for (const acc of parsed.accounts ?? []) {
-        seenProviders.add(acc.provider_id);
-        const stats = providerRuns24h.get(acc.provider_id) ?? { runs: 0, failed: 0 };
-        const state: SubscriptionStatus['state'] = acc.can_serve
-          ? 'can_serve'
-          : acc.state.includes('signed') || acc.state.includes('auth')
-            ? 'signed_out'
-            : 'limited';
-        const orderIdx = orderList.indexOf(acc.name);
-        subscriptions.push({
-          id: `sub_${acc.name}`,
-          name: acc.name,
-          provider: acc.provider,
-          providerId: acc.provider_id,
-          state,
-          canServe: Boolean(acc.can_serve),
-          fiveHourPct: acc.five_hour,
-          sevenDayPct: acc.seven_day,
-          fiveHourResetsAt: acc.five_hour_resets,
-          sevenDayResetsAt: acc.seven_day_resets,
-          runs24h: stats.runs,
-          failedRuns24h: stats.failed,
-          routingOrder: orderIdx >= 0 ? orderIdx + 1 : null,
-          isLastResort: lastResort.has(acc.name),
-          updatedAt,
-        });
-      }
-    }
-  } catch (err) {
-    console.warn('[usage] readings.jsonl parse failed:', (err as Error).message);
-  }
-
-  for (const [providerId, stats] of providerRuns24h.entries()) {
-    if (seenProviders.has(providerId)) continue;
-    const provider = providerId.startsWith('antigravity')
-      ? 'antigravity'
-      : providerId.startsWith('codex')
-        ? 'codex'
-        : providerId.startsWith('claude')
-          ? 'claude'
-          : 'other';
-    subscriptions.push({
-      id: `sub_${providerId}`,
-      name: providerId.replace(/^antigravity_/, 'antigravity:'),
-      provider,
-      providerId,
-      state: 'can_serve',
-      canServe: true,
-      fiveHourPct: null,
-      sevenDayPct: null,
-      fiveHourResetsAt: null,
-      sevenDayResetsAt: null,
-      runs24h: stats.runs,
-      failedRuns24h: stats.failed,
-      routingOrder: null,
-      isLastResort: false,
-      updatedAt: now,
-    });
-  }
 
   return { health, subscriptions, alertCards, failedSourcePrefixes };
 }

@@ -19,14 +19,22 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import {
+  getThreadSingleMessage,
   getThreadTimelineMessages,
   hashReplyText,
   isThreadExcludedById,
+  isValidMessageId,
   lookupActiveT3Project,
 } from './collectors/t3.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { isExcludedThreadTitle, loadConfig } from './config.js';
 import { Store } from './db.js';
+import { validateAndComposeDecisions } from './services/decisions.js';
+import {
+  isPathInsideUploadsDir,
+  resolveSafeMediaPath,
+  saveUploadedFile,
+} from './services/media.js';
 import { ruleMatchesCard } from './services/preferences.js';
 import { isValidPushEndpoint, PushService } from './services/push.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
@@ -129,6 +137,7 @@ export async function createApp(opts?: {
 }) {
   const config: RuntimeConfig = { ...loadConfig(), ...(opts?.configOverride ?? {}) };
   const dataDir = path.join(REPO_ROOT, 'data');
+  const uploadsDir = path.join(dataDir, 'uploads');
   const dbPath = opts?.dbPath ?? path.join(dataDir, 'command-inbox.sqlite');
   const store = new Store(dbPath);
   const push = new PushService(store, config, dataDir);
@@ -325,18 +334,38 @@ export async function createApp(opts?: {
         message: z.string().min(1).max(8000),
         markDone: z.boolean().optional().default(true),
         confirmSent: z.boolean().optional().default(false),
+        lane: z.enum(['min', 'max']).nullable().optional(),
+        attachments: z
+          .array(z.object({ path: z.string().min(1).max(512) }))
+          .max(10)
+          .optional()
+          .default([]),
       })
       .parse(req.body);
 
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
 
+    for (const att of body.attachments) {
+      if (!isPathInsideUploadsDir(att.path, uploadsDir)) {
+        return reply.code(400).send({ error: 'Attachment path must be a valid uploaded file' });
+      }
+    }
+
+    const parts: string[] = [];
+    if (body.lane) parts.push(`${body.lane} lane`);
+    parts.push(body.message.trim());
+    if (body.attachments.length > 0) {
+      parts.push(`Attached files:\n${body.attachments.map((a) => `- ${a.path}`).join('\n')}`);
+    }
+    const finalMessage = parts.join('\n\n');
+
     if (card.threadId) {
       if (await isThreadExcludedById(config, card.threadId)) {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       const dispatchedAt = new Date().toISOString();
-      const res = await dispatchToT3Thread(config, card.threadId, body.message);
+      const res = await dispatchToT3Thread(config, card.threadId, finalMessage);
       if (!res.ok) {
         return reply
           .code(res.timedOut ? 504 : 502)
@@ -345,7 +374,7 @@ export async function createApp(opts?: {
       store.recordDispatchedReply(
         card.threadId,
         card.id,
-        hashReplyText(body.message),
+        hashReplyText(finalMessage),
         dispatchedAt,
         extractDispatchedMessageId(res.stdout)
       );
@@ -354,7 +383,7 @@ export async function createApp(opts?: {
         targetType: 'card',
         targetId: card.id,
         summary: `Replied to ${card.threadTitle ?? card.threadId}`,
-        detail: body.message.slice(0, 240),
+        detail: finalMessage.slice(0, 240),
       });
     } else {
       store.recordAudit({
@@ -362,12 +391,12 @@ export async function createApp(opts?: {
         targetType: 'card',
         targetId: card.id,
         summary: `Recorded response on ${card.title}`,
-        detail: body.message.slice(0, 240),
+        detail: finalMessage.slice(0, 240),
       });
     }
 
     if (body.markDone) {
-      store.updateCardStatus(card.id, 'done', { resolutionNote: body.message.slice(0, 140) });
+      store.updateCardStatus(card.id, 'done', { resolutionNote: finalMessage.slice(0, 140) });
       // Only approve the matching contact's draft when explicitly confirmed via slide-to-confirm
       if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
         const draftContact =
@@ -376,7 +405,88 @@ export async function createApp(opts?: {
       }
       store.reconcileWorkstreamsFromOpenCards();
     }
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    return { ok: true, dispatchedMessage: finalMessage, snapshot: sync.emitSnapshot() };
+  });
+
+  app.post('/api/cards/:id/decide', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        decisions: z
+          .array(
+            z.object({
+              index: z.number().int().min(0).max(50),
+              choice: z.enum(['default', 'approve', 'override', 'hold', 'done']),
+              overrideText: z.string().max(4000).optional(),
+            })
+          )
+          .max(50)
+          .default([]),
+        note: z.string().max(8000).optional(),
+        lane: z.enum(['min', 'max']).nullable().optional(),
+        attachments: z
+          .array(z.object({ path: z.string().min(1).max(512) }))
+          .max(10)
+          .optional()
+          .default([]),
+        markDone: z.boolean().optional(),
+      })
+      .parse(req.body);
+
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+
+    const composed = validateAndComposeDecisions(card, body, uploadsDir);
+    if (!composed.ok) {
+      return reply.code(composed.status).send({ error: composed.error });
+    }
+
+    if (card.threadId) {
+      if (await isThreadExcludedById(config, card.threadId)) {
+        return reply.code(403).send({ error: 'Thread is excluded by policy' });
+      }
+      const dispatchedAt = new Date().toISOString();
+      const res = await dispatchToT3Thread(config, card.threadId, composed.message);
+      if (!res.ok) {
+        return reply
+          .code(res.timedOut ? 504 : 502)
+          .send({ error: res.stderr || 'Failed to dispatch decisions to T3 thread' });
+      }
+      store.recordDispatchedReply(
+        card.threadId,
+        card.id,
+        hashReplyText(composed.message),
+        dispatchedAt,
+        extractDispatchedMessageId(res.stdout)
+      );
+    }
+
+    store.updateCardMetadata(card.id, {
+      ...card.metadata,
+      answeredDecisions: composed.nextAnsweredDecisions,
+    });
+
+    if (composed.allResolved) {
+      store.updateCardStatus(card.id, 'done', {
+        resolutionNote: composed.message.slice(0, 140),
+      });
+      store.reconcileWorkstreamsFromOpenCards();
+    }
+
+    store.recordAudit({
+      action: 'card_decide',
+      targetType: 'card',
+      targetId: card.id,
+      summary: `${composed.allResolved ? 'Decided' : 'Partially answered'} ${card.title.slice(0, 60)}`,
+      detail: composed.message.slice(0, 280),
+    });
+
+    return {
+      ok: true,
+      allResolved: composed.allResolved,
+      dispatchedMessage: composed.message,
+      snapshot: sync.emitSnapshot(),
+    };
   });
 
   app.post('/api/cards/:id/take-default', async (req, reply) => {
@@ -388,16 +498,36 @@ export async function createApp(opts?: {
         .code(400)
         .send({ error: 'Outbound drafts and auth grants require explicit operator action.' });
     }
-    if (!card.recommendedDefault || !card.reversibleDefault) {
-      return reply
-        .code(400)
-        .send({ error: 'This card has no reversible default; send an explicit reply instead.' });
+
+    let dispatchMsg: string;
+    let nextAnswered: Record<string, unknown> | null = null;
+    if (card.items.length > 0) {
+      const composed = validateAndComposeDecisions(
+        card,
+        {
+          decisions: card.items.map((_it, idx) => ({ index: idx, choice: 'default' as const })),
+          markDone: true,
+        },
+        uploadsDir
+      );
+      if (!composed.ok) {
+        return reply.code(400).send({ error: composed.error });
+      }
+      dispatchMsg = composed.message;
+      nextAnswered = composed.nextAnsweredDecisions;
+    } else {
+      if (!card.recommendedDefault || !card.reversibleDefault) {
+        return reply
+          .code(400)
+          .send({ error: 'This card has no reversible default; send an explicit reply instead.' });
+      }
+      dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
     }
+
     if (card.threadId) {
       if (await isThreadExcludedById(config, card.threadId)) {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
-      const dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
       const dispatchedAt = new Date().toISOString();
       const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
       if (!res.ok) {
@@ -413,8 +543,14 @@ export async function createApp(opts?: {
         extractDispatchedMessageId(res.stdout)
       );
     }
+    if (nextAnswered) {
+      store.updateCardMetadata(card.id, {
+        ...card.metadata,
+        answeredDecisions: nextAnswered,
+      });
+    }
     store.updateCardStatus(card.id, 'done', {
-      resolutionNote: `default: ${card.recommendedDefault}`,
+      resolutionNote: `default: ${(card.recommendedDefault ?? dispatchMsg).slice(0, 140)}`,
     });
     store.reconcileWorkstreamsFromOpenCards();
     store.recordAudit({
@@ -422,9 +558,9 @@ export async function createApp(opts?: {
       targetType: 'card',
       targetId: card.id,
       summary: `Accepted default on ${card.title}`,
-      detail: card.recommendedDefault,
+      detail: dispatchMsg.slice(0, 280),
     });
-    return { ok: true, snapshot: sync.emitSnapshot() };
+    return { ok: true, dispatchedMessage: dispatchMsg, snapshot: sync.emitSnapshot() };
   });
 
   app.post('/api/cards/:id/status', async (req, reply) => {
@@ -730,11 +866,15 @@ export async function createApp(opts?: {
     if (await isThreadExcludedById(config, threadId)) {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
-    const query = req.query as { limit?: string } | undefined;
-    const rawLimit = Number(query?.limit ?? 16);
-    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(30, Math.floor(rawLimit))) : 16;
+    const query = req.query as { limit?: string; before?: string } | undefined;
+    const rawLimit = Number(query?.limit ?? 20);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(40, Math.floor(rawLimit))) : 20;
+    const beforeIso =
+      typeof query?.before === 'string' && Number.isFinite(Date.parse(query.before))
+        ? query.before
+        : undefined;
 
-    const timeline = await getThreadTimelineMessages(config, threadId, limit);
+    const timeline = await getThreadTimelineMessages(config, threadId, limit, beforeIso);
     if (timeline !== null) {
       return { ok: true, threadId, messages: timeline };
     }
@@ -755,8 +895,24 @@ export async function createApp(opts?: {
         createdBy: m.role === 'user' ? 'user' : null,
         createdAt: m.createdAt ?? '',
         text: (m.text ?? '').trim(),
+        truncated: false,
       }));
     return { ok: true, threadId, messages: normalized };
+  });
+
+  app.get('/api/threads/:threadId/messages/:messageId', async (req, reply) => {
+    const { threadId, messageId } = req.params as { threadId: string; messageId: string };
+    if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) {
+      return reply.code(400).send({ error: 'Invalid thread or message identifier' });
+    }
+    if (await isThreadExcludedById(config, threadId)) {
+      return reply.code(403).send({ error: 'Thread is excluded by policy' });
+    }
+    const msg = await getThreadSingleMessage(config, threadId, messageId);
+    if (!msg) {
+      return reply.code(404).send({ error: 'Message not found' });
+    }
+    return { ok: true, threadId, message: msg };
   });
 
   app.post('/api/threads/:threadId/configure', async (req, reply) => {
@@ -982,6 +1138,64 @@ export async function createApp(opts?: {
 
   app.post('/api/push/test', async () => {
     return push.sendTest();
+  });
+
+  // ---- Authenticated Uploads & Safe Local Media / Artifacts ----
+
+  app.post('/api/uploads', async (req, reply) => {
+    const part = await req.file();
+    if (!part) return reply.code(400).send({ error: 'No file uploaded' });
+    const buf = await part.toBuffer();
+    const saved = saveUploadedFile(uploadsDir, part.filename || 'attachment.bin', buf);
+    if (!saved.ok) {
+      return reply.code(saved.status).send({ error: saved.error });
+    }
+    return {
+      ok: true,
+      path: saved.path,
+      name: saved.name,
+      mime: saved.mime,
+      size: saved.size,
+      isImage: saved.isImage,
+      url: `/api/media?path=${encodeURIComponent(saved.path)}`,
+    };
+  });
+
+  app.get('/api/media', async (req, reply) => {
+    const query = req.query as { path?: string } | undefined;
+    const rawPath = typeof query?.path === 'string' ? query.path : '';
+    const resolved = resolveSafeMediaPath(rawPath, config, [uploadsDir], 'binary');
+    if (!resolved.ok) {
+      return reply.code(resolved.status).send({ error: resolved.error });
+    }
+    reply.header('Content-Type', resolved.mime);
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Cache-Control', 'private, max-age=300');
+    if (resolved.isSvg) {
+      reply.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    }
+    return reply.send(fs.createReadStream(resolved.realPath));
+  });
+
+  app.get('/api/media/text', async (req, reply) => {
+    const query = req.query as { path?: string } | undefined;
+    const rawPath = typeof query?.path === 'string' ? query.path : '';
+    const resolved = resolveSafeMediaPath(rawPath, config, [uploadsDir], 'text');
+    if (!resolved.ok) {
+      return reply.code(resolved.status).send({ error: resolved.error });
+    }
+    const content = fs.readFileSync(resolved.realPath, 'utf8');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Cache-Control', 'private, max-age=60');
+    return {
+      ok: true,
+      path: resolved.realPath,
+      name: path.basename(resolved.realPath),
+      ext: resolved.ext,
+      mime: resolved.mime,
+      size: resolved.size,
+      content,
+    };
   });
 
   // ---- Local Voice Transcription (faster-whisper) ----

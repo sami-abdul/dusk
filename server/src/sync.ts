@@ -1,19 +1,26 @@
 import os from 'node:os';
 import { collectVaultComms } from './collectors/comms.js';
-import { collectHealthAndUsage } from './collectors/health.js';
-import { collectFromT3, fingerprintAsk, isNoOpAsk } from './collectors/t3.js';
+import {
+  collectHealthAndUsage,
+  isActionableHealthIssue,
+  isTrackerAuthError,
+} from './collectors/health.js';
+import { collectFromT3, fingerprintAsk, isNoOpAsk, parseDeadlineToIso } from './collectors/t3.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import type { Store } from './db.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
-import type { DashboardSnapshot, HealthCheck, RuntimeConfig } from './types.js';
+import type { DashboardSnapshot, HealthCheck, InboxCard, RuntimeConfig } from './types.js';
+
+const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
 
 export class SyncEngine {
   private lastSyncedAt = new Date(0).toISOString();
   private inFlight: Promise<DashboardSnapshot> | null = null;
   private queuedResync = false;
   private queuedNotifyPush = false;
+  private trackerFailureSince = new Map<string, number>();
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
 
   constructor(
@@ -92,13 +99,64 @@ export class SyncEngine {
     ]);
 
     const extraHealth: HealthCheck[] = [];
+    const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
     const nowIso = new Date().toISOString();
+    const nowTickMs = Date.now();
+    const defaultAlertWs =
+      this.config.workspaces[1]?.id ?? this.config.workspaces[0]?.id ?? 'workspace-b';
+
+    const makeConnectorAlert = (
+      id: string,
+      title: string,
+      summary: string,
+      ask: string,
+      sender: string
+    ): Omit<InboxCard, 'id' | 'updatedAt'> => ({
+      fingerprint: fingerprintAsk('health', 'connector_alert', id),
+      kind: 'connector_alert',
+      workspace: defaultAlertWs,
+      priority: 'urgent',
+      basePriority: 'urgent',
+      score: 114,
+      status: 'open',
+      title,
+      summary,
+      body: `${summary}\n\nOpen Health to inspect and repair this connector.`,
+      recommendedDefault: null,
+      defaultDeadlinePkt: null,
+      dueAt: null,
+      askMessageId: null,
+      reversibleDefault: false,
+      items: [
+        {
+          ask,
+          defaultAction: '',
+          hasDefault: false,
+          reversible: false,
+          deadlinePkt: null,
+          deadlineAt: null,
+        },
+      ],
+      threadId: null,
+      threadTitle: null,
+      threadLink: null,
+      sourceRef: `health:${id}`,
+      sender,
+      channel: 'Connector Monitor',
+      buriedTurns: 0,
+      askCreatedAt: nowIso,
+      snoozedUntil: null,
+      resolvedAt: null,
+      resolutionNote: null,
+      appliedRuleIds: [],
+      metadata: { checkId: id },
+    });
 
     if (t3Res.t3Error) {
       extraHealth.push({
         id: 't3:history-reader',
-        category: 't3',
-        name: 'T3 History Collector',
+        category: 'connector',
+        name: 'T3 History Connector',
         state: 'broken',
         summary: `T3 read failed: ${t3Res.t3Error.slice(0, 140)}`,
         detail: null,
@@ -106,61 +164,103 @@ export class SyncEngine {
         lastCheckedAt: nowIso,
         lastSuccessAt: null,
       });
+      extraAlertCards.push(
+        makeConnectorAlert(
+          't3:history-reader',
+          'Connector broken: T3 History',
+          `T3 read failed: ${t3Res.t3Error.slice(0, 140)}`,
+          'Check t3-history CLI and local T3 database availability',
+          'T3 History'
+        )
+      );
     }
+
+    const evaluateTrackerHealth = (
+      id: string,
+      name: string,
+      error: string | null,
+      okSummary: string,
+      repairHint: string
+    ) => {
+      if (!error) {
+        this.trackerFailureSince.delete(id);
+        extraHealth.push({
+          id,
+          category: 'connector',
+          name,
+          state: 'ok',
+          summary: okSummary,
+          detail: null,
+          repairHint: null,
+          lastCheckedAt: nowIso,
+          lastSuccessAt: nowIso,
+        });
+        return;
+      }
+      if (/not configured/i.test(error)) {
+        this.trackerFailureSince.delete(id);
+        extraHealth.push({
+          id,
+          category: 'connector',
+          name,
+          state: 'unknown',
+          summary: error,
+          detail: null,
+          repairHint,
+          lastCheckedAt: nowIso,
+          lastSuccessAt: null,
+        });
+        return;
+      }
+      const firstFail = this.trackerFailureSince.get(id) ?? nowTickMs;
+      this.trackerFailureSince.set(id, firstFail);
+      const isBroken =
+        isTrackerAuthError(error) || nowTickMs - firstFail >= TRACKER_PERSISTENT_FAILURE_MS;
+      extraHealth.push({
+        id,
+        category: 'connector',
+        name,
+        state: isBroken ? 'broken' : 'degraded',
+        summary: error,
+        detail: null,
+        repairHint,
+        lastCheckedAt: nowIso,
+        lastSuccessAt: null,
+      });
+      if (isBroken) {
+        extraAlertCards.push(
+          makeConnectorAlert(
+            id,
+            `Connector broken: ${name}`,
+            error,
+            `Repair or re-authenticate ${name}`,
+            name
+          )
+        );
+      }
+    };
 
     if (!linearRes.error) {
       this.store.replaceTrackerItems('linear', linearRes.items);
-      extraHealth.push({
-        id: 'connector:linear',
-        category: 'connector',
-        name: 'Linear Tracker',
-        state: 'ok',
-        summary: `${linearRes.items.length} open issues synced`,
-        detail: null,
-        repairHint: null,
-        lastCheckedAt: nowIso,
-        lastSuccessAt: nowIso,
-      });
-    } else {
-      extraHealth.push({
-        id: 'connector:linear',
-        category: 'connector',
-        name: 'Linear Tracker',
-        state: 'degraded',
-        summary: linearRes.error,
-        detail: null,
-        repairHint: 'Verify Linear API key configuration in local runtime settings.',
-        lastCheckedAt: nowIso,
-        lastSuccessAt: null,
-      });
     }
+    evaluateTrackerHealth(
+      'connector:linear',
+      'Linear Tracker',
+      linearRes.error,
+      `${linearRes.items.length} open issues synced`,
+      'Verify Linear API key configuration in local runtime settings.'
+    );
 
     if (!planeRes.error) {
       this.store.replaceTrackerItems('plane', planeRes.items);
-      extraHealth.push({
-        id: 'connector:plane',
-        category: 'connector',
-        name: 'Plane Tracker',
-        state: 'ok',
-        summary: `${planeRes.items.length} open work items synced`,
-        detail: null,
-        repairHint: null,
-        lastCheckedAt: nowIso,
-        lastSuccessAt: nowIso,
-      });
-    } else {
-      extraHealth.push({
-        id: 'connector:plane',
-        category: 'connector',
-        name: 'Plane Tracker',
-        state: 'degraded',
-        summary: planeRes.error,
-        detail: null,
-        repairHint: 'Verify Plane API key and workspace slug in local runtime settings.',
-        lastCheckedAt: nowIso,
-        lastSuccessAt: null,
-      });
     }
+    evaluateTrackerHealth(
+      'connector:plane',
+      'Plane Tracker',
+      planeRes.error,
+      `${planeRes.items.length} open work items synced`,
+      'Verify Plane API key and workspace slug in local runtime settings.'
+    );
 
     // Replace health and subscriptions; resolve T3 cards before upserting fresh candidates
     this.store.replaceHealthChecks([...healthRes.health, ...extraHealth]);
@@ -168,6 +268,9 @@ export class SyncEngine {
     if (!t3Res.t3Error) {
       if (t3Res.projectsOk) {
         this.store.replaceProjects(t3Res.projects);
+      }
+      if (t3Res.userThreadFilterOk) {
+        this.store.pruneCardsFromNonUserThreads(t3Res.activeUserThreadIds);
       }
       this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
       this.store.resolveAnsweredT3Cards(
@@ -210,6 +313,11 @@ export class SyncEngine {
           .slice(0, 3)
           .map((x) => `${x.issueKey}: ${x.title}`)
           .join(' · ');
+        const earliestDueIso =
+          list
+            .map((x) => parseDeadlineToIso(x.dueDate, nowIso))
+            .filter((d): d is string => Boolean(d))
+            .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
         trackerCards.push({
           fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
           kind: 'tracker_triage' as const,
@@ -226,14 +334,18 @@ export class SyncEngine {
                 `- [${x.issueKey}] ${x.title} (${x.stateName}, due ${x.dueDate ?? 'none'})`
             )
             .join('\n'),
-          recommendedDefault: 'Triage due items directly below (Close or Move to tomorrow)',
-          defaultDeadlinePkt: null,
+          recommendedDefault: null,
+          defaultDeadlinePkt: list[0]?.dueDate ?? null,
+          dueAt: earliestDueIso,
+          askMessageId: null,
           reversibleDefault: false,
           items: list.slice(0, 6).map((x) => ({
             ask: `${x.issueKey}: ${x.title} (${x.stateName})`,
-            defaultAction: x.isOverdue ? 'Move to tomorrow or close if done' : 'Review today',
-            reversible: true,
+            defaultAction: '',
+            hasDefault: false,
+            reversible: false,
             deadlinePkt: x.dueDate,
+            deadlineAt: parseDeadlineToIso(x.dueDate, nowIso),
           })),
           threadId: null,
           threadTitle: null,
@@ -253,7 +365,8 @@ export class SyncEngine {
     }
 
     // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
-    const activeConnectorFingerprints = new Set(healthRes.alertCards.map((c) => c.fingerprint));
+    const allAlertCards = [...healthRes.alertCards, ...extraAlertCards];
+    const activeConnectorFingerprints = new Set(allAlertCards.map((c) => c.fingerprint));
     this.store.resolveStaleConnectorAlerts(
       activeConnectorFingerprints,
       healthRes.failedSourcePrefixes
@@ -278,7 +391,7 @@ export class SyncEngine {
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
-    const candidateCards = [...t3Res.cards, ...healthRes.alertCards, ...trackerCards];
+    const candidateCards = [...t3Res.cards, ...allAlertCards, ...trackerCards];
     const newOpenCards = [];
 
     for (const rawCard of candidateCards) {
@@ -428,6 +541,9 @@ export class SyncEngine {
       workstreams.reduce((sum, w) => sum + w.waitingOnOthersCount, 0) +
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
+    const healthIssues = health.filter(isActionableHealthIssue).length;
+    const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace();
+
     return {
       syncedAt: this.lastSyncedAt,
       hostName: os.hostname(),
@@ -437,10 +553,12 @@ export class SyncEngine {
         needsYou: openCards.length,
         urgent: openCards.filter((c) => c.priority === 'urgent').length,
         buried: openCards.filter((c) => c.buriedTurns > 0).length,
-        brokenHealth: health.filter((h) => h.state === 'broken').length,
+        brokenHealth: healthIssues,
+        healthIssues,
         pendingDrafts: comms.filter(
           (c) => c.direction === 'outbound_draft' && c.state === 'pending_review'
         ).length,
+        commsActionableByWorkspace,
         dueTrackerMe,
         waitingOnOthers,
       },

@@ -107,6 +107,15 @@ export function loadConfig(): RuntimeConfig {
         : DEFAULT_META_PATTERNS,
     prReviewerRules: userOverrides.prReviewerRules ?? [],
     quietHoursPkt: userOverrides.quietHoursPkt ?? { start: 22, end: 7 },
+    mediaRoots:
+      userOverrides.mediaRoots && userOverrides.mediaRoots.length > 0
+        ? userOverrides.mediaRoots
+        : [
+            userOverrides.vaultDir ?? path.join(HOME, 'vault'),
+            path.join(HOME, '.t3', 'userdata', 'attachments'),
+            path.join(HOME, '.t3', 'worktrees'),
+            path.join(HOME, 'Projects'),
+          ],
     workspaces:
       userOverrides.workspaces && userOverrides.workspaces.length > 0
         ? userOverrides.workspaces

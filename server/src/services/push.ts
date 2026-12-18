@@ -56,6 +56,20 @@ export function isTier1PushWorthy(
   if (card.priority === 'low') {
     return { shouldSend: false, reason: 'low_priority' };
   }
+  if (card.kind === 'connector_alert') {
+    const checkId = String(card.metadata?.checkId ?? '');
+    if (
+      checkId &&
+      !checkId.startsWith('connector:') &&
+      !checkId.startsWith('vault-connector:') &&
+      !checkId.startsWith('sub-auth:') &&
+      checkId !== 'wattson:updater' &&
+      checkId !== 'wattson:logins' &&
+      checkId !== 't3:history-reader'
+    ) {
+      return { shouldSend: false, reason: 'non_connector_or_quota_health' };
+    }
+  }
 
   // Quiet hours in Asia/Karachi (UTC+5), where Urgent overrides quiet hours
   const pktHour = (nowDate.getUTCHours() + 5) % 24;

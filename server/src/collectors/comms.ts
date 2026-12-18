@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { classifyWorkspace } from '../config.js';
-import type { CommsItem, RuntimeConfig } from '../types.js';
+import type { CommsItem, CommsMessage, RuntimeConfig } from '../types.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
 
@@ -161,6 +161,15 @@ export interface ParsedMessageBlock {
   tailBlock: string;
   isOperatorLast: boolean;
   subjectOverride?: string;
+  messages: CommsMessage[];
+}
+
+function parseWaTimestampToIso(rawTs: string): string | null {
+  const m = rawTs.trim().match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(?::(\d{2}))?(?:\s+([+-]\d{2}:\d{2}))?$/);
+  if (!m) return null;
+  const isoCandidate = `${m[1]}T${m[2]}:${m[3] ?? '00'}${m[4] ?? '+05:00'}`;
+  const ms = Date.parse(isoCandidate);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
 function formatEpochPkt(epochSec: number | undefined): string {
@@ -327,11 +336,19 @@ function parseMissiveBody(
           })
           .join('\n');
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
+        const structuredMessages: CommsMessage[] = entries.slice(-40).map((e, idx) => ({
+          id: `missive_${idx}_${e.ts}`,
+          sender: e.sender,
+          isOperator: isOperatorSender(e.sender, operatorNames, operatorEmail),
+          sentAt: e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null,
+          text: e.text,
+        }));
         return {
           lastSender: last.sender,
           lastLine: last.text.slice(0, 260),
           tailBlock: fullBlock.slice(0, 2400),
           isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
+          messages: structuredMessages,
         };
       }
     } catch {
@@ -345,6 +362,15 @@ function parseMissiveBody(
     lastLine: proseIntro.slice(0, 260),
     tailBlock: proseIntro.slice(0, 2400),
     isOperatorLast: false,
+    messages: [
+      {
+        id: 'missive_0',
+        sender: 'Missive',
+        isOperator: false,
+        sentAt: null,
+        text: proseIntro.slice(0, 2400),
+      },
+    ],
   };
 }
 
@@ -449,12 +475,27 @@ function parseEmailBody(
       .find((l) => l.length > 0 && l !== '---') ?? combined;
 
   const resolvedSender = sender || 'Email';
+  const isOp = isOperatorSender(resolvedSender, operatorNames, operatorEmail);
+  const receivedMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:\s*(.+)$/im);
+  const parsedReceived =
+    receivedMatch && Number.isFinite(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim()))
+      ? new Date(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim())).toISOString()
+      : null;
   return {
     lastSender: resolvedSender,
     lastLine: (subject ? `${subject} - ${firstMeaningfulLine}` : firstMeaningfulLine).slice(0, 260),
     tailBlock: combined.slice(0, 2600),
-    isOperatorLast: isOperatorSender(resolvedSender, operatorNames, operatorEmail),
+    isOperatorLast: isOp,
     subjectOverride: subject || undefined,
+    messages: [
+      {
+        id: 'email_0',
+        sender: resolvedSender,
+        isOperator: isOp,
+        sentAt: parsedReceived,
+        text: combined.slice(0, 8000),
+      },
+    ],
   };
 }
 
@@ -484,6 +525,15 @@ function parseCallBody(body: string): ParsedMessageBlock | null {
     lastLine: previewLine.slice(0, 260),
     tailBlock: cleaned.slice(0, 2600),
     isOperatorLast: false,
+    messages: [
+      {
+        id: 'call_0',
+        sender: 'Call summary',
+        isOperator: false,
+        sentAt: null,
+        text: cleaned.slice(0, 8000),
+      },
+    ],
   };
 }
 
@@ -520,16 +570,18 @@ export function extractLastMessages(
   if (rawLines.length === 0) return null;
 
   // Parse timestamped bridge lines: [2026-12-17 22:47:55 +03:00] [id HEX] Sender Name: text
-  const messages: { time: string; sender: string; text: string }[] = [];
+  const messages: { id: string; time: string; sentAt: string | null; sender: string; text: string }[] = [];
   for (const line of rawLines) {
     const waMatch = line.match(
-      /^\[(\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})(?::\d{2})?(?:\s+[+-]\d{2}:\d{2})?)\]\s*(?:\[id\s+[^\]]+\]\s*)?([^:]{1,64}):\s*(.+)$/
+      /^\[(\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})(?::\d{2})?(?:\s+[+-]\d{2}:\d{2})?)\]\s*(?:\[id\s+([^\]]+)\]\s*)?([^:]{1,64}):\s*(.+)$/
     );
     if (waMatch) {
       messages.push({
+        id: waMatch[3]?.trim() || `wa_${messages.length}`,
         time: waMatch[2],
-        sender: waMatch[3].trim(),
-        text: waMatch[4].trim(),
+        sentAt: parseWaTimestampToIso(waMatch[1]),
+        sender: waMatch[4].trim(),
+        text: waMatch[5].trim(),
       });
       continue;
     }
@@ -539,10 +591,18 @@ export function extractLastMessages(
       line.match(/^-\s*`?([\d:]+)`?\s*\*\*([^*]+)\*\*:\s*(.+)$/);
     if (simpleMatch) {
       if (simpleMatch.length === 3) {
-        messages.push({ time: '', sender: simpleMatch[1].trim(), text: simpleMatch[2].trim() });
+        messages.push({
+          id: `wa_${messages.length}`,
+          time: '',
+          sentAt: null,
+          sender: simpleMatch[1].trim(),
+          text: simpleMatch[2].trim(),
+        });
       } else {
         messages.push({
+          id: `wa_${messages.length}`,
           time: simpleMatch[1].trim(),
+          sentAt: parseWaTimestampToIso(simpleMatch[1]),
           sender: simpleMatch[2].trim(),
           text: simpleMatch[3].trim(),
         });
@@ -553,7 +613,7 @@ export function extractLastMessages(
     if (messages.length > 0) {
       messages[messages.length - 1].text += `\n${line}`;
     } else {
-      messages.push({ time: '', sender: 'Contact', text: line });
+      messages.push({ id: 'wa_0', time: '', sentAt: null, sender: 'Contact', text: line });
     }
   }
 
@@ -565,11 +625,20 @@ export function extractLastMessages(
     .join('\n')
     .slice(0, 2400);
 
+  const structured: CommsMessage[] = messages.slice(-40).map((m) => ({
+    id: m.id,
+    sender: m.sender,
+    isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
+    sentAt: m.sentAt,
+    text: m.text,
+  }));
+
   return {
     lastSender: last.sender,
     lastLine: last.text.replace(/\s+/g, ' ').trim().slice(0, 260),
     tailBlock,
     isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
+    messages: structured,
   };
 }
 
@@ -714,6 +783,10 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
               ? parsed.lastLine
               : `${parsed.lastSender}: ${parsed.lastLine}`,
           fullText: parsed.tailBlock,
+          messages: parsed.messages.map((m) => ({
+            ...m,
+            sentAt: m.sentAt ?? updatedIso,
+          })),
           sourceFile: entry.f,
           threadId: null,
           threadLink: null,

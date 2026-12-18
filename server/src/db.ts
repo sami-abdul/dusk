@@ -278,10 +278,20 @@ export class Store {
       );
     `);
 
-    // Backfill manual_priority_override column on existing SQLite files
+    // Backfill newer columns on existing SQLite files
     const cols = this.db.prepare('PRAGMA table_info(cards)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'manual_priority_override')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN manual_priority_override INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!cols.some((c) => c.name === 'due_at')) {
+      this.db.exec('ALTER TABLE cards ADD COLUMN due_at TEXT');
+    }
+    if (!cols.some((c) => c.name === 'ask_message_id')) {
+      this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
+    }
+    const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
+    if (!commsCols.some((c) => c.name === 'messages_json')) {
+      this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
     }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
     if (!drCols.some((c) => c.name === 'message_id')) {
@@ -349,7 +359,14 @@ export class Store {
   listSnapshotCards(resolvedLimit = 60): InboxCard[] {
     const activeRows = this.db
       .prepare(
-        `SELECT * FROM cards WHERE status IN ('open', 'snoozed') ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, score DESC, ask_created_at DESC`
+        `SELECT * FROM cards
+         WHERE status IN ('open', 'snoozed')
+         ORDER BY
+           CASE status WHEN 'open' THEN 0 ELSE 1 END,
+           CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
+           COALESCE(due_at, '9999-12-31T23:59:59Z') ASC,
+           ask_created_at ASC,
+           id ASC`
       )
       .all() as Record<string, unknown>[];
     const resolvedRows = this.db
@@ -450,13 +467,55 @@ export class Store {
   listCards(status?: CardStatus): InboxCard[] {
     const stmt = status
       ? this.db.prepare(
-          'SELECT * FROM cards WHERE status = ? ORDER BY score DESC, ask_created_at DESC'
+          status === 'open' || status === 'snoozed'
+            ? `SELECT * FROM cards WHERE status = ?
+               ORDER BY
+                 CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
+                 COALESCE(due_at, '9999-12-31T23:59:59Z') ASC,
+                 ask_created_at ASC,
+                 id ASC`
+            : 'SELECT * FROM cards WHERE status = ? ORDER BY updated_at DESC, ask_created_at DESC'
         )
       : this.db.prepare(
-          `SELECT * FROM cards ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'done' THEN 2 ELSE 3 END, score DESC, ask_created_at DESC`
+          `SELECT * FROM cards
+           ORDER BY
+             CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'done' THEN 2 ELSE 3 END,
+             CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
+             COALESCE(due_at, '9999-12-31T23:59:59Z') ASC,
+             ask_created_at ASC,
+             id ASC`
         );
     const rows = (status ? stmt.all(status) : stmt.all()) as Record<string, unknown>[];
     return rows.map((r) => this.rowToCard(r));
+  }
+
+  pruneCardsFromNonUserThreads(activeUserThreadIds: Set<string>): number {
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
+      )
+      .all() as { id: string; thread_id: string }[];
+    let pruned = 0;
+    for (const row of rows) {
+      if (!activeUserThreadIds.has(row.thread_id)) {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'non_user_thread_filtered', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+          )
+          .run(now, now, row.id);
+        pruned++;
+      }
+    }
+    return pruned;
+  }
+
+  updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`UPDATE cards SET metadata_json = ?, updated_at = ? WHERE id = ?`)
+      .run(JSON.stringify(metadata), now, id);
+    return this.getCardById(id);
   }
 
   upsertCard(
@@ -535,15 +594,28 @@ export class Store {
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? existing.snoozedUntil : null;
 
+      const mergedMetadata: Record<string, unknown> = {
+        ...input.metadata,
+        ...(!isReopenedEpisode && existing.metadata?.answeredDecisions
+          ? { answeredDecisions: existing.metadata.answeredDecisions }
+          : {}),
+      };
+
+      const nextAskCreatedAt = isReopenedEpisode
+        ? isRecurringConnectorAlert
+          ? now
+          : input.askCreatedAt
+        : existing.askCreatedAt;
+
       this.db
         .prepare(
           `UPDATE cards SET
             kind = ?, workspace = ?, priority = ?, base_priority = ?, score = ?, status = ?,
             title = ?, summary = ?, body = ?, recommended_default = ?, default_deadline_pkt = ?,
-            reversible_default = ?, items_json = ?, thread_id = ?, thread_title = ?, thread_link = ?,
-            source_ref = ?, sender = ?, channel = ?, buried_turns = ?, ask_created_at = ?,
-            snoozed_until = ?, resolved_at = ?, resolution_note = ?, applied_rule_ids_json = ?,
-            metadata_json = ?, updated_at = ?
+            due_at = ?, ask_message_id = ?, reversible_default = ?, items_json = ?, thread_id = ?,
+            thread_title = ?, thread_link = ?, source_ref = ?, sender = ?, channel = ?,
+            buried_turns = ?, ask_created_at = ?, snoozed_until = ?, resolved_at = ?,
+            resolution_note = ?, applied_rule_ids_json = ?, metadata_json = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
@@ -558,6 +630,8 @@ export class Store {
           input.body,
           input.recommendedDefault,
           input.defaultDeadlinePkt,
+          input.dueAt ?? existing.dueAt ?? null,
+          input.askMessageId ?? existing.askMessageId ?? null,
           input.reversibleDefault ? 1 : 0,
           JSON.stringify(input.items),
           input.threadId,
@@ -567,12 +641,12 @@ export class Store {
           input.sender,
           input.channel,
           input.buriedTurns,
-          isReopenedEpisode ? now : input.askCreatedAt,
+          nextAskCreatedAt,
           nextSnoozedUntil,
           nextResolvedAt,
           nextResolutionNote,
           JSON.stringify(input.appliedRuleIds),
-          JSON.stringify(input.metadata),
+          JSON.stringify(mergedMetadata),
           now,
           existing.id
         );
@@ -584,11 +658,11 @@ export class Store {
       .prepare(
         `INSERT INTO cards (
           id, fingerprint, kind, workspace, priority, base_priority, manual_priority_override, score, status,
-          title, summary, body, recommended_default, default_deadline_pkt, reversible_default,
+          title, summary, body, recommended_default, default_deadline_pkt, due_at, ask_message_id, reversible_default,
           items_json, thread_id, thread_title, thread_link, source_ref, sender, channel,
           buried_turns, ask_created_at, snoozed_until, resolved_at, resolution_note,
           applied_rule_ids_json, metadata_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -604,6 +678,8 @@ export class Store {
         input.body,
         input.recommendedDefault,
         input.defaultDeadlinePkt,
+        input.dueAt ?? null,
+        input.askMessageId ?? null,
         input.reversibleDefault ? 1 : 0,
         JSON.stringify(input.items),
         input.threadId,
@@ -968,6 +1044,23 @@ export class Store {
   }
 
   private rowToCard(r: Record<string, unknown>): InboxCard {
+    const rawItems = JSON.parse(String(r.items_json || '[]')) as InboxCard['items'];
+    const normalizedItems = Array.isArray(rawItems)
+      ? rawItems.map((it) => {
+          const def = String(it.defaultAction ?? '').trim();
+          const legacyFakeWait = def.toLowerCase() === 'wait' && !it.reversible;
+          const hasDefault =
+            typeof it.hasDefault === 'boolean'
+              ? it.hasDefault
+              : Boolean(def && !legacyFakeWait && !/^(?:none|n\/a)\.?$/i.test(def));
+          return {
+            ...it,
+            defaultAction: legacyFakeWait && it.hasDefault === undefined ? '' : def,
+            hasDefault,
+            deadlineAt: it.deadlineAt ?? null,
+          };
+        })
+      : [];
     return {
       id: String(r.id),
       fingerprint: String(r.fingerprint),
@@ -983,8 +1076,10 @@ export class Store {
       body: String(r.body),
       recommendedDefault: r.recommended_default ? String(r.recommended_default) : null,
       defaultDeadlinePkt: r.default_deadline_pkt ? String(r.default_deadline_pkt) : null,
+      dueAt: r.due_at ? String(r.due_at) : null,
+      askMessageId: r.ask_message_id ? String(r.ask_message_id) : null,
       reversibleDefault: Boolean(r.reversible_default),
-      items: JSON.parse(String(r.items_json || '[]')),
+      items: normalizedItems,
       threadId: r.thread_id ? String(r.thread_id) : null,
       threadTitle: r.thread_title ? String(r.thread_title) : null,
       threadLink: r.thread_link ? String(r.thread_link) : null,
@@ -1174,12 +1269,13 @@ export class Store {
       (existing.state === 'approved' || existing.state === 'archived')
         ? existing.state
         : item.state;
+    const messagesJson = JSON.stringify(item.messages ?? []);
     this.db
       .prepare(
         `INSERT INTO comms_items (
-          id, workspace, channel, direction, state, contact, subject, preview, full_text,
+          id, workspace, channel, direction, state, contact, subject, preview, full_text, messages_json,
           source_file, thread_id, thread_link, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           workspace = excluded.workspace,
           channel = excluded.channel,
@@ -1189,6 +1285,7 @@ export class Store {
           subject = excluded.subject,
           preview = excluded.preview,
           full_text = excluded.full_text,
+          messages_json = excluded.messages_json,
           source_file = excluded.source_file,
           thread_id = excluded.thread_id,
           thread_link = excluded.thread_link,
@@ -1204,6 +1301,7 @@ export class Store {
         item.subject,
         item.preview,
         item.fullText,
+        messagesJson,
         item.sourceFile,
         item.threadId,
         item.threadLink,
@@ -1250,7 +1348,39 @@ export class Store {
     return rows.map((r) => this.rowToComms(r));
   }
 
+  countActionableCommsByWorkspace(): Record<string, number> {
+    const openDraftThreads = new Set(
+      (
+        this.db
+          .prepare(
+            `SELECT DISTINCT thread_id FROM cards WHERE status = 'open' AND kind = 'outbound_draft' AND thread_id IS NOT NULL`
+          )
+          .all() as { thread_id: string }[]
+      ).map((r) => r.thread_id)
+    );
+    const rows = this.db
+      .prepare(
+        `SELECT workspace, state, thread_id FROM comms_items WHERE state IN ('needs_reply', 'pending_review')`
+      )
+      .all() as { workspace: string; state: string; thread_id: string | null }[];
+    const counts: Record<string, number> = {};
+    for (const r of rows) {
+      if (r.state === 'pending_review' && r.thread_id && openDraftThreads.has(r.thread_id)) {
+        continue;
+      }
+      counts[r.workspace] = (counts[r.workspace] ?? 0) + 1;
+    }
+    return counts;
+  }
+
   private rowToComms(r: Record<string, unknown>): CommsItem {
+    let parsedMessages: CommsItem['messages'] = [];
+    try {
+      const raw = JSON.parse(String(r.messages_json || '[]'));
+      if (Array.isArray(raw)) parsedMessages = raw;
+    } catch {
+      parsedMessages = [];
+    }
     return {
       id: String(r.id),
       workspace: String(r.workspace),
@@ -1261,6 +1391,7 @@ export class Store {
       subject: String(r.subject),
       preview: String(r.preview),
       fullText: String(r.full_text),
+      messages: parsedMessages,
       sourceFile: r.source_file ? String(r.source_file) : null,
       threadId: r.thread_id ? String(r.thread_id) : null,
       threadLink: r.thread_link ? String(r.thread_link) : null,

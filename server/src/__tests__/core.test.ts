@@ -10,6 +10,11 @@ import {
   stripHtmlToText,
 } from '../collectors/comms.js';
 import {
+  collectHealthAndUsage,
+  isActionableHealthIssue,
+  isTrackerAuthError,
+} from '../collectors/health.js';
+import {
   extractDraftBlocks,
   findDispatchedMessageIndices,
   hashReplyText,
@@ -17,7 +22,9 @@ import {
   isNoOpAsk,
   normalizeOpenPullRequests,
   parseClosingBlock,
+  parseDeadlineToIso,
 } from '../collectors/t3.js';
+import { loadConfig } from '../config.js';
 import { normalizeCommsChannel, Store } from '../db.js';
 import { createApp } from '../index.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
@@ -1819,6 +1826,568 @@ printf "RIFF0000WAVE" > "$out"
         expect(store.getCardById(c1.id)?.status).toBe('done');
         expect(store.getCardById(c1.id)?.resolutionNote).toBe('answered_in_t3');
         expect(store.getCardById(c2.id)?.status).toBe('open');
+      } finally {
+        await app.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('extracts multi-decision body blocks and inline lists without fabricating defaults, and parses PKT deadlines', () => {
+    const anchor = '2026-12-18T11:00:00.000Z'; // 16:00 PKT on Friday 18 Dec 2026
+    const bodyDoc = `
+Here are the three items waiting on your decision:
+
+1. **Reopen and approve staging rollout:** Three tickets are ready for QA.
+   - **Default:** Reopen all three to In Progress and trigger staging deploy at 18:00 PKT.
+2. **Manual DNS cutover:** Update the apex A record on Cloudflare.
+3. **Send follow-up note to client:** Draft is queued.
+   - **Default:** Send WhatsApp nudge to client on Saturday 11:00 PKT.
+
+NEEDS YOU
+Needs operator: Reply on items 1, 2, and 3 above.
+Default: Apply item 1 default at 18:00 PKT.
+    `;
+    const parsed = parseClosingBlock(bodyDoc, anchor);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.state).toBe('NEEDS YOU');
+    expect(parsed!.items).toHaveLength(3);
+
+    // Item 1: real reversible default + 18:00 PKT -> 13:00 UTC same day
+    expect(parsed!.items[0].ask).toContain('Reopen and approve staging rollout');
+    expect(parsed!.items[0].hasDefault).toBe(true);
+    expect(parsed!.items[0].reversible).toBe(true);
+    expect(parsed!.items[0].defaultAction).toContain('Reopen all three');
+    expect(parsed!.items[0].deadlineAt).toBe('2026-12-18T13:00:00.000Z');
+
+    // Item 2: no Default line -> hasDefault false, never fabricated 'wait'
+    expect(parsed!.items[1].ask).toContain('Manual DNS cutover');
+    expect(parsed!.items[1].hasDefault).toBe(false);
+    expect(parsed!.items[1].defaultAction).toBe('');
+    expect(parsed!.items[1].reversible).toBe(false);
+
+    // Item 3: real default, but irreversible outbound client message + Saturday 11:00 PKT -> 2026-12-19T06:00:00Z
+    expect(parsed!.items[2].hasDefault).toBe(true);
+    expect(parsed!.items[2].reversible).toBe(false);
+    expect(parsed!.items[2].deadlineAt).toBe('2026-12-19T06:00:00.000Z');
+
+    // Inline numbered asks in closing block
+    const inlineDoc = `
+NEEDS YOU
+Needs operator: (1) Merge PR #42; (2) Pick dark or light default
+Default: (1) Merge PR #42 at 20:00 PKT; (2) Keep dark default
+    `;
+    const inlineParsed = parseClosingBlock(inlineDoc, anchor);
+    expect(inlineParsed!.items).toHaveLength(2);
+    expect(inlineParsed!.items[0].hasDefault).toBe(true);
+    expect(inlineParsed!.items[0].defaultAction).toContain('Merge PR #42');
+    expect(inlineParsed!.items[1].defaultAction).toContain('Keep dark default');
+
+    // Standalone ask with no Default line never fabricates 'wait'
+    const noDef = parseClosingBlock('NEEDS YOU\nNeeds operator: Choose region A or B', anchor);
+    expect(noDef!.items).toHaveLength(1);
+    expect(noDef!.items[0].hasDefault).toBe(false);
+    expect(noDef!.items[0].defaultAction).toBe('');
+
+    // PKT time rollover: 09:00 PKT asked at 16:00 PKT rolls to next morning (2026-12-19T04:00:00Z)
+    expect(parseDeadlineToIso('09:00 PKT', anchor)).toBe('2026-12-19T04:00:00.000Z');
+    expect(parseDeadlineToIso('2026-12-22', anchor)).toBe('2026-12-22T18:59:00.000Z');
+  });
+
+  it('preserves first-seen askCreatedAt, sorts open cards by Urgent -> Due -> Elapsed, and prunes non-user thread cards', () => {
+    const store = new Store(':memory:');
+
+    const olderUndated = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_sort_older',
+      priority: 'normal',
+      basePriority: 'normal',
+      dueAt: null,
+      askCreatedAt: '2026-12-17T08:00:00.000Z',
+      threadId: 'user-thread-1',
+    }).card;
+
+    const newerUndated = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_sort_newer',
+      priority: 'high',
+      basePriority: 'high',
+      dueAt: null,
+      askCreatedAt: '2026-12-18T10:00:00.000Z',
+      threadId: 'user-thread-2',
+    }).card;
+
+    const dueSoon = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_sort_due',
+      priority: 'normal',
+      basePriority: 'normal',
+      dueAt: '2026-12-18T14:00:00.000Z',
+      askCreatedAt: '2026-12-18T11:00:00.000Z',
+      threadId: 'user-thread-3',
+    }).card;
+
+    const urgentLater = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_sort_urgent',
+      priority: 'urgent',
+      basePriority: 'urgent',
+      dueAt: null,
+      askCreatedAt: '2026-12-18T12:00:00.000Z',
+      threadId: 'agent-thread-99',
+    }).card;
+
+    // Re-upserting an open card must preserve its original askCreatedAt
+    const reSynced = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_sort_older',
+      priority: 'normal',
+      basePriority: 'normal',
+      dueAt: null,
+      askCreatedAt: '2026-12-18T22:00:00.000Z',
+      threadId: 'user-thread-1',
+    }).card;
+    expect(reSynced.askCreatedAt).toBe('2026-12-17T08:00:00.000Z');
+
+    // Order must be: Urgent -> Due soonest -> Oldest elapsed -> Newest elapsed
+    const ordered = store.listCards('open').map((c) => c.id);
+    expect(ordered).toEqual([urgentLater.id, dueSoon.id, olderUndated.id, newerUndated.id]);
+
+    // Pruning against active user-opened thread IDs closes agent-opened cards only
+    const pruned = store.pruneCardsFromNonUserThreads(
+      new Set(['user-thread-1', 'user-thread-2', 'user-thread-3'])
+    );
+    expect(pruned).toBe(1);
+    expect(store.getCardById(urgentLater.id)?.status).toBe('done');
+    expect(store.getCardById(urgentLater.id)?.resolutionNote).toBe('non_user_thread_filtered');
+    expect(store.getCardById(dueSoon.id)?.status).toBe('open');
+    store.close();
+  });
+
+  it('alerts Health strictly on faulty connectors and signed-out subscriptions, never on quota exhaustion or fleet notes', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-health-filter-'));
+    try {
+      const wattsonDir = path.join(tmpDir, 'wattson');
+      const vaultDir = path.join(tmpDir, 'vault');
+      fs.mkdirSync(path.join(wattsonDir, 'health'), { recursive: true });
+      fs.mkdirSync(path.join(wattsonDir, 'usage'), { recursive: true });
+      fs.mkdirSync(path.join(vaultDir, '_index'), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(wattsonDir, 'health', 'latest.json'),
+        JSON.stringify({
+          at: new Date().toISOString(),
+          checks: [
+            { name: 'units', state: 'broken', line: '2 systemd user units failed' },
+            { name: 't3.accounts', state: 'broken', line: '14 tasks on quota-limited account' },
+            { name: 'routing', state: 'broken', line: '1 open condition: would_strand' },
+            { name: 't3.failed', state: 'broken', line: '2 scheduled tasks failed' },
+            { name: 'logins', state: 'ok', line: '5 login files valid' },
+            { name: 'updater', state: 'ok', line: 'vault updater healthy' },
+          ],
+        })
+      );
+
+      // Case 1: quota exhausted ('limited') -> zero actionable Health issues and zero alertCards
+      fs.writeFileSync(
+        path.join(wattsonDir, 'usage', 'readings.jsonl'),
+        `${JSON.stringify({
+          at: new Date().toISOString(),
+          accounts: [
+            {
+              name: 'acct-a',
+              provider: 'claude',
+              provider_id: 'claude_a',
+              state: 'rate_limited',
+              can_serve: false,
+              five_hour: 100,
+              seven_day: 100,
+              five_hour_resets: null,
+              seven_day_resets: null,
+            },
+          ],
+        })}\n`
+      );
+      fs.writeFileSync(
+        path.join(vaultDir, '_index', 'source-sync-state.json'),
+        JSON.stringify({
+          sources: {
+            'gmail:primary': { status: 'ok', last_successful_ingestion: new Date().toISOString() },
+          },
+        })
+      );
+
+      const cfg = {
+        ...loadConfig(),
+        wattsonDir,
+        vaultDir,
+        t3WatchEntry: '/nonexistent/t3-watch.js',
+      };
+
+      const resQuota = await collectHealthAndUsage(cfg, new Map());
+      expect(resQuota.alertCards).toHaveLength(0);
+      expect(resQuota.health.filter(isActionableHealthIssue)).toHaveLength(0);
+      expect(resQuota.subscriptions[0].state).toBe('limited');
+
+      // Case 2: subscription signed_out + broken Gmail connector -> exactly 2 actionable alerts
+      fs.writeFileSync(
+        path.join(wattsonDir, 'usage', 'readings.jsonl'),
+        `${JSON.stringify({
+          at: new Date().toISOString(),
+          accounts: [
+            {
+              name: 'acct-b',
+              provider: 'codex',
+              provider_id: 'codex_b',
+              state: 'signed_out',
+              can_serve: false,
+              five_hour: null,
+              seven_day: null,
+              five_hour_resets: null,
+              seven_day_resets: null,
+            },
+          ],
+        })}\n`
+      );
+      fs.writeFileSync(
+        path.join(vaultDir, '_index', 'source-sync-state.json'),
+        JSON.stringify({
+          sources: {
+            'gmail:primary': { status: 'token_expired', last_attempt_at: new Date().toISOString() },
+          },
+        })
+      );
+
+      const resAuth = await collectHealthAndUsage(cfg, new Map());
+      expect(resAuth.subscriptions[0].state).toBe('signed_out');
+      expect(resAuth.health.filter(isActionableHealthIssue)).toHaveLength(2);
+      expect(resAuth.alertCards).toHaveLength(2);
+      expect(resAuth.alertCards.map((c) => c.metadata.checkId).sort()).toEqual([
+        'sub-auth:acct-b',
+        'vault-connector:email-primary',
+      ]);
+
+      // Helper checks for tracker auth errors vs unconfigured
+      expect(isTrackerAuthError('Linear HTTP 401 Unauthorized')).toBe(true);
+      expect(isTrackerAuthError('Plane API returned 403 Forbidden')).toBe(true);
+      expect(isTrackerAuthError('Linear API key file not configured')).toBe(false);
+
+      // Push defense-in-depth blocks legacy quota connector_alert cards
+      const legacyQuotaAlert: InboxCard = {
+        ...baseCardInput(),
+        id: 'card_legacy_quota',
+        updatedAt: new Date().toISOString(),
+        kind: 'connector_alert',
+        priority: 'urgent',
+        metadata: { checkId: 'wattson:t3.accounts' },
+      };
+      expect(
+        isTier1PushWorthy(legacyQuotaAlert, new Date('2026-12-18T10:00:00Z'), { start: 22, end: 7 })
+          .shouldSend
+      ).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('persists structured comms messages and counts actionable comms across workspaces accurately', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-comms-msg-'));
+    try {
+      const meetingsDir = path.join(tmpDir, 'meetings');
+      fs.mkdirSync(meetingsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-alex-whatsapp.md'),
+        `---
+title: "Alex Morgan on WhatsApp, 18 December 2026"
+---
+# Alex Morgan on WhatsApp
+
+\`\`\`text
+[2026-12-18 14:10:00 +05:00] [id M1] Operator: Checking in on the proposal.
+[2026-12-18 14:12:30 +05:00] [id M2] Alex Morgan: Looks good, can we launch Monday?
+\`\`\`
+`
+      );
+      const cfg = {
+        ...loadConfig(),
+        vaultDir: tmpDir,
+        operatorNames: ['operator'],
+      };
+      const collected = collectVaultComms(cfg);
+      expect(collected.scannedOk).toBe(true);
+      expect(collected.items).toHaveLength(1);
+      expect(collected.items[0].messages).toHaveLength(2);
+      expect(collected.items[0].messages![0].isOperator).toBe(true);
+      expect(collected.items[0].messages![1].isOperator).toBe(false);
+      expect(collected.items[0].messages![1].sentAt).toBe('2026-12-18T09:12:30.000Z');
+
+      const store = new Store(':memory:');
+      store.upsertCommsItem(collected.items[0]);
+      // Pending draft linked to a thread with an open outbound_draft card must NOT be double-counted
+      store.upsertCommsItem({
+        id: 'draft_linked_1',
+        workspace: collected.items[0].workspace,
+        channel: 'WhatsApp',
+        direction: 'outbound_draft',
+        state: 'pending_review',
+        contact: 'Alex Morgan',
+        subject: 'Draft',
+        preview: 'Sure, Monday works.',
+        fullText: 'Sure, Monday works.',
+        messages: [],
+        sourceFile: null,
+        threadId: 'thread-draft-dup',
+        threadLink: null,
+        createdAt: '2026-12-18T10:00:00Z',
+        updatedAt: '2026-12-18T10:00:00Z',
+      });
+      store.upsertCard({
+        ...baseCardInput(),
+        fingerprint: 'fp_draft_dup',
+        kind: 'outbound_draft',
+        workspace: collected.items[0].workspace,
+        threadId: 'thread-draft-dup',
+      });
+      // Standalone pending draft without an open card IS counted
+      store.upsertCommsItem({
+        id: 'draft_standalone_2',
+        workspace: 'workspace-a',
+        channel: 'Missive',
+        direction: 'outbound_draft',
+        state: 'pending_review',
+        contact: 'Jordan Lee',
+        subject: 'Draft',
+        preview: 'Updated timeline attached.',
+        fullText: 'Updated timeline attached.',
+        messages: [],
+        sourceFile: null,
+        threadId: 'thread-no-card',
+        threadLink: null,
+        createdAt: '2026-12-18T10:00:00Z',
+        updatedAt: '2026-12-18T10:00:00Z',
+      });
+
+      const reloaded = store.getCommsById(collected.items[0].id)!;
+      expect(reloaded.messages).toHaveLength(2);
+
+      const actionable = store.countActionableCommsByWorkspace();
+      expect(actionable[collected.items[0].workspace]).toBe(1);
+      expect(actionable['workspace-a']).toBe(1);
+      store.close();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports per-decision dispatch with partial progress, upload attachments, and strict media security guards', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-decide-media-'));
+    try {
+      const allowedRoot = path.join(tmpDir, 'allowed');
+      const outsideRoot = path.join(tmpDir, 'outside');
+      const excludedDir = path.join(allowedRoot, 'SecretProject');
+      const gitDir = path.join(allowedRoot, '.git');
+      fs.mkdirSync(allowedRoot, { recursive: true });
+      fs.mkdirSync(outsideRoot, { recursive: true });
+      fs.mkdirSync(excludedDir, { recursive: true });
+      fs.mkdirSync(gitDir, { recursive: true });
+
+      const samplePng = path.join(allowedRoot, 'mockup.png');
+      const sampleSvg = path.join(allowedRoot, 'diagram.svg');
+      const sampleCsv = path.join(allowedRoot, 'metrics.csv');
+      const secretEnv = path.join(allowedRoot, '.env.local');
+      const gitConfig = path.join(gitDir, 'config.png');
+      const excludedPng = path.join(excludedDir, 'screen.png');
+      const outsidePng = path.join(outsideRoot, 'leak.png');
+      const symlinkEscape = path.join(allowedRoot, 'escape.png');
+
+      fs.writeFileSync(samplePng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      fs.writeFileSync(sampleSvg, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+      fs.writeFileSync(sampleCsv, 'name,score\nalpha,98\nbeta,92\n');
+      fs.writeFileSync(secretEnv, 'SECRET=123');
+      fs.writeFileSync(gitConfig, 'fake');
+      fs.writeFileSync(excludedPng, 'excluded');
+      fs.writeFileSync(outsidePng, 'outside');
+      fs.symlinkSync(outsidePng, symlinkEscape);
+
+      const { app, store } = await createApp({
+        dbPath: ':memory:',
+        disableTimer: true,
+        configOverride: {
+          mediaRoots: [allowedRoot],
+          excludeThreadTitlePatterns: ['SecretProject'],
+        },
+      });
+
+      try {
+        // 1. Safe media endpoint serves valid PNG, SVG (with sandbox CSP), and CSV text
+        const pngRes = await app.inject({
+          method: 'GET',
+          url: `/api/media?path=${encodeURIComponent(samplePng)}`,
+        });
+        expect(pngRes.statusCode).toBe(200);
+        expect(pngRes.headers['content-type']).toBe('image/png');
+        expect(pngRes.headers['x-content-type-options']).toBe('nosniff');
+
+        const svgRes = await app.inject({
+          method: 'GET',
+          url: `/api/media?path=${encodeURIComponent(sampleSvg)}`,
+        });
+        expect(svgRes.statusCode).toBe(200);
+        expect(svgRes.headers['content-type']).toBe('image/svg+xml');
+        expect(String(svgRes.headers['content-security-policy'])).toContain('sandbox');
+
+        const csvRes = await app.inject({
+          method: 'GET',
+          url: `/api/media/text?path=${encodeURIComponent(sampleCsv)}`,
+        });
+        expect(csvRes.statusCode).toBe(200);
+        expect(csvRes.json().content).toContain('alpha,98');
+
+        // 2. Security blocks: outside root, symlink escape, .env, .git, and excluded project
+        for (const blockedPath of [outsidePng, symlinkEscape, secretEnv, gitConfig, excludedPng]) {
+          const blocked = await app.inject({
+            method: 'GET',
+            url: `/api/media?path=${encodeURIComponent(blockedPath)}`,
+          });
+          expect(blocked.statusCode).toBe(403);
+        }
+
+        // 3. Per-decision API: rejects default on missing-default item and forged attachment path
+        const multiCard = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_multi_decide',
+          threadId: null,
+          reversibleDefault: false,
+          items: [
+            {
+              ask: 'Rebase branch onto main?',
+              defaultAction: 'Rebase onto main before CI',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: '18:00 PKT',
+              deadlineAt: '2026-12-18T13:00:00.000Z',
+            },
+            {
+              ask: 'Pick production cluster region',
+              defaultAction: '',
+              hasDefault: false,
+              reversible: false,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        }).card;
+
+        const badDefault = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${multiCard.id}/decide`,
+          payload: {
+            decisions: [{ index: 1, choice: 'default' }],
+          },
+        });
+        expect(badDefault.statusCode).toBe(400);
+
+        const badAttach = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${multiCard.id}/decide`,
+          payload: {
+            decisions: [{ index: 0, choice: 'default' }],
+            attachments: [{ path: outsidePng }],
+          },
+        });
+        expect(badAttach.statusCode).toBe(400);
+
+        // 4. Partial decision (item 0 default, item 1 hold) keeps card open and persists answered progress
+        const partial = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${multiCard.id}/decide`,
+          payload: {
+            decisions: [
+              { index: 0, choice: 'default' },
+              { index: 1, choice: 'hold' },
+            ],
+            lane: 'max',
+          },
+        });
+        expect(partial.statusCode).toBe(200);
+        const partialJson = partial.json();
+        expect(partialJson.allResolved).toBe(false);
+        expect(partialJson.dispatchedMessage).toContain('max lane');
+        expect(partialJson.dispatchedMessage).toContain('1. Default: Rebase onto main before CI');
+        expect(partialJson.dispatchedMessage).toContain('2. Hold. Do not act on this yet.');
+        expect(store.getCardById(multiCard.id)?.status).toBe('open');
+
+        // Upload a PNG via POST /api/uploads and finish item 1 via override -> resolves card to done
+        const boundary = '----CommandInboxTestBoundary';
+        const uploadPayload = Buffer.concat([
+          Buffer.from(
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="shot.png"\r\nContent-Type: image/png\r\n\r\n`
+          ),
+          Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          Buffer.from(`\r\n--${boundary}--\r\n`),
+        ]);
+        const upRes = await app.inject({
+          method: 'POST',
+          url: '/api/uploads',
+          headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+          payload: uploadPayload,
+        });
+        expect(upRes.statusCode).toBe(200);
+        const uploadedPath = upRes.json().path as string;
+        try {
+          const finish = await app.inject({
+            method: 'POST',
+            url: `/api/cards/${multiCard.id}/decide`,
+            payload: {
+              decisions: [{ index: 1, choice: 'override', overrideText: 'Use eu-central-1' }],
+              note: 'Deploy right after.',
+              attachments: [{ path: uploadedPath }],
+            },
+          });
+          expect(finish.statusCode).toBe(200);
+          expect(finish.json().allResolved).toBe(true);
+          expect(finish.json().dispatchedMessage).toContain('2. Override: Use eu-central-1');
+          expect(finish.json().dispatchedMessage).toContain(`- ${uploadedPath}`);
+          expect(store.getCardById(multiCard.id)?.status).toBe('done');
+        } finally {
+          if (fs.existsSync(uploadedPath)) fs.unlinkSync(uploadedPath);
+        }
+
+        // 5. Multi-item take-default dispatches ALL items verbatim (never drops item 2)
+        const allRevCard = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_all_rev_take_default',
+          threadId: null,
+          reversibleDefault: true,
+          items: [
+            {
+              ask: 'Task A',
+              defaultAction: 'Run migration A',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+            {
+              ask: 'Task B',
+              defaultAction: 'Backfill index B',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        }).card;
+        const tdRes = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${allRevCard.id}/take-default`,
+          payload: {},
+        });
+        expect(tdRes.statusCode).toBe(200);
+        expect(tdRes.json().dispatchedMessage).toContain('1. Default: Run migration A');
+        expect(tdRes.json().dispatchedMessage).toContain('2. Default: Backfill index B');
+        expect(store.getCardById(allRevCard.id)?.status).toBe('done');
       } finally {
         await app.close();
       }
