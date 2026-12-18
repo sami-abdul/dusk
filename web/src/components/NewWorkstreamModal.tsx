@@ -5,21 +5,8 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { api } from '@/lib/api';
 import { spring } from '@/lib/springs';
+import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
 import type { DashboardSnapshot } from '@/lib/types';
-
-const MODEL_PRESETS_BY_PROVIDER: Record<string, string[]> = {
-  claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
-  codex: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'],
-  antigravity: ['gemini-4-neon'],
-};
-
-function inferProviderFamily(providerId: string): string {
-  const low = providerId.toLowerCase();
-  if (low.startsWith('claude')) return 'claude';
-  if (low.startsWith('codex')) return 'codex';
-  if (low.startsWith('antigravity')) return 'antigravity';
-  return 'other';
-}
 
 export function NewWorkstreamModal({
   open,

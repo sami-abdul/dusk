@@ -15,6 +15,7 @@ import {
   hashReplyText,
   inferCardKindAndPriority,
   isNoOpAsk,
+  normalizeOpenPullRequests,
   parseClosingBlock,
 } from '../collectors/t3.js';
 import { Store } from '../db.js';
@@ -1461,5 +1462,116 @@ Summary intro paragraph for the weekly call.
     expect(failClosedProj.statusCode).toBe(403);
 
     await app.close();
+  });
+
+  it('extracts rich open pull request snapshot metadata (CI checks, draft, review decision, diff stats)', () => {
+    const prs = normalizeOpenPullRequests(
+      [
+        {
+          repository: 'org/service-api',
+          number: 42,
+          url: 'https://github.com/org/service-api/pull/42',
+          snapshot: {
+            state: 'OPEN',
+            title: 'feat: add retry jitter',
+            headBranch: 'feat/retry-jitter',
+            isDraft: false,
+            checksState: 'failing',
+            reviewDecision: 'changes-requested',
+            mergeability: 'CONFLICTING',
+            additions: 120,
+            deletions: 35,
+            changedFiles: 4,
+            updatedAt: '2026-12-18T10:00:00Z',
+          },
+        },
+        {
+          repository: 'org/web-app',
+          number: 99,
+          url: 'https://github.com/org/web-app/pull/99',
+          snapshot: {
+            state: 'OPEN',
+            title: 'wip: dashboard filters',
+            isDraft: true,
+            checksState: 'success',
+            reviewDecision: 'APPROVED',
+            additions: 18,
+            deletions: 2,
+          },
+        },
+        {
+          repository: 'org/timeout-repo',
+          number: 55,
+          url: 'https://github.com/org/timeout-repo/pull/55',
+          snapshot: {
+            state: 'OPEN',
+            title: 'chore: flaky integration test',
+            checksState: 'TIMED_OUT',
+          },
+        },
+        {
+          repository: 'org/closed-repo',
+          number: 7,
+          url: 'https://github.com/org/closed-repo/pull/7',
+          snapshot: {
+            state: 'MERGED',
+            title: 'already merged',
+          },
+        },
+      ],
+      {
+        port: 8470,
+        host: '127.0.0.1',
+        tailscaleUrl: '',
+        apiToken: null,
+        t3EnvironmentId: 'env-test',
+        t3HistoryBin: '/bin/false',
+        t3CliBin: '/bin/false',
+        t3WatchEntry: '',
+        wattsonDir: '',
+        vaultDir: '',
+        linearEnvFile: '',
+        linearEnvVar: '',
+        planeEnvFile: '',
+        planeBaseUrl: '',
+        planeWorkspaceSlug: '',
+        operatorNames: [],
+        operatorEmail: '',
+        excludeThreadTitlePatterns: [],
+        metaThreadTitlePatterns: [],
+        prReviewerRules: [{ repoPattern: 'service-api', label: 'Lead reviewer' }],
+        quietHoursPkt: { start: 23, end: 8 },
+        workspaces: [],
+      }
+    );
+
+    expect(prs).toHaveLength(3);
+    expect(prs[0]).toMatchObject({
+      repository: 'org/service-api',
+      number: 42,
+      title: 'feat: add retry jitter',
+      headBranch: 'feat/retry-jitter',
+      isDraft: false,
+      checksState: 'failing',
+      reviewDecision: 'changes-requested',
+      waitingOn: 'Changes requested',
+      additions: 120,
+      deletions: 35,
+      changedFiles: 4,
+    });
+    expect(prs[1]).toMatchObject({
+      repository: 'org/web-app',
+      number: 99,
+      isDraft: true,
+      checksState: 'passing',
+      waitingOn: 'Approved',
+      additions: 18,
+      deletions: 2,
+    });
+    expect(prs[2]).toMatchObject({
+      repository: 'org/timeout-repo',
+      number: 55,
+      checksState: 'failing',
+    });
   });
 });

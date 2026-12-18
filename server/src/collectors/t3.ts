@@ -465,6 +465,84 @@ function resolvePrReviewer(config: RuntimeConfig, repository: string): string | 
   return null;
 }
 
+export function normalizeOpenPullRequests(
+  rawPrs: Record<string, unknown>[],
+  config: RuntimeConfig
+): OpenPullRequest[] {
+  const mapChecksState = (raw: unknown): OpenPullRequest['checksState'] => {
+    const low = String(raw ?? '').toLowerCase().trim().replace(/-/g, '_');
+    if (low === 'passing' || low === 'success' || low === 'passed' || low === 'neutral' || low === 'skipped') {
+      return 'passing';
+    }
+    if (
+      low === 'failing' ||
+      low === 'failure' ||
+      low === 'failed' ||
+      low === 'error' ||
+      low === 'timed_out' ||
+      low === 'cancelled' ||
+      low === 'canceled' ||
+      low === 'action_required' ||
+      low === 'startup_failure' ||
+      low === 'stale'
+    ) {
+      return 'failing';
+    }
+    if (
+      low === 'pending' ||
+      low === 'running' ||
+      low === 'queued' ||
+      low === 'in_progress' ||
+      low === 'waiting' ||
+      low === 'requested' ||
+      low === 'expected'
+    ) {
+      return 'pending';
+    }
+    return 'unknown';
+  };
+  const optNum = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null;
+  const optStr = (v: unknown): string | null =>
+    typeof v === 'string' && v.trim().length > 0 ? v.trim() : null;
+
+  return rawPrs
+    .filter((pr) => {
+      const snap = (pr.snapshot ?? {}) as Record<string, unknown>;
+      const st = String(snap.state ?? pr.state ?? '').toLowerCase();
+      return st === 'open';
+    })
+    .map((pr) => {
+      const snap = (pr.snapshot ?? {}) as Record<string, unknown>;
+      const repo = String(pr.repository ?? '');
+      const reviewDecisionRaw = optStr(snap.reviewDecision ?? pr.reviewDecision);
+      const reviewDecisionNorm = (reviewDecisionRaw ?? '').toLowerCase().replace(/-/g, '_');
+      const waitingOn =
+        reviewDecisionNorm === 'changes_requested'
+          ? 'Changes requested'
+          : reviewDecisionNorm === 'approved'
+            ? 'Approved'
+            : resolvePrReviewer(config, repo);
+      return {
+        repository: repo,
+        number: Number(pr.number ?? 0),
+        url: String(pr.url ?? ''),
+        state: String(snap.state ?? pr.state ?? 'open'),
+        waitingOn,
+        title: optStr(snap.title ?? pr.title),
+        headBranch: optStr(snap.headBranch ?? pr.headBranch),
+        isDraft: Boolean(snap.isDraft ?? pr.isDraft ?? false),
+        checksState: mapChecksState(snap.checksState ?? pr.checksState),
+        reviewDecision: reviewDecisionRaw,
+        mergeability: optStr(snap.mergeability ?? pr.mergeability),
+        additions: optNum(snap.additions ?? pr.additions),
+        deletions: optNum(snap.deletions ?? pr.deletions),
+        changedFiles: optNum(snap.changedFiles ?? pr.changedFiles),
+        updatedAt: optStr(snap.updatedAt ?? pr.updatedAt),
+      };
+    });
+}
+
 export async function collectFromT3(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map()
@@ -692,32 +770,11 @@ export async function collectFromT3(
     );
     const activeModel = String(modelSelection.model ?? 'unknown');
 
-    // Open PRs from thread payload (T3 stores state under pr.snapshot.state)
+    // Open PRs from thread payload (T3 stores state and CI/review details under pr.snapshot)
     const rawPrs = Array.isArray(payload.pullRequests)
       ? (payload.pullRequests as Record<string, unknown>[])
       : [];
-    const openPrs: OpenPullRequest[] = rawPrs
-      .filter((pr) => {
-        const snap = (pr.snapshot ?? {}) as Record<string, unknown>;
-        const st = String(snap.state ?? pr.state ?? '').toLowerCase();
-        return st === 'open';
-      })
-      .map((pr) => {
-        const snap = (pr.snapshot ?? {}) as Record<string, unknown>;
-        const repo = String(pr.repository ?? '');
-        const reviewDecision = snap.reviewDecision ? String(snap.reviewDecision).toLowerCase() : '';
-        const waitingOn =
-          reviewDecision === 'changes_requested'
-            ? 'Changes requested'
-            : resolvePrReviewer(config, repo);
-        return {
-          repository: repo,
-          number: Number(pr.number ?? 0),
-          url: String(pr.url ?? ''),
-          state: String(snap.state ?? pr.state ?? 'open'),
-          waitingOn,
-        };
-      });
+    const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
 
     // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';

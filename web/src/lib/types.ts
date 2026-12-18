@@ -61,6 +61,16 @@ export interface OpenPullRequest {
   url: string;
   state: string;
   waitingOn: string | null;
+  title?: string | null;
+  headBranch?: string | null;
+  isDraft?: boolean;
+  checksState?: 'passing' | 'failing' | 'pending' | 'unknown';
+  reviewDecision?: string | null;
+  mergeability?: string | null;
+  additions?: number | null;
+  deletions?: number | null;
+  changedFiles?: number | null;
+  updatedAt?: string | null;
 }
 
 export interface Workstream {

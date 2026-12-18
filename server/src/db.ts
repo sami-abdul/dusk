@@ -867,6 +867,12 @@ export class Store {
     }));
   }
 
+  updateWorkstreamProvider(threadId: string, provider: string, model: string): void {
+    this.db
+      .prepare('UPDATE workstreams SET active_provider = ?, active_model = ? WHERE thread_id = ?')
+      .run(provider, model, threadId);
+  }
+
   // ---- T3 Projects ----
 
   replaceProjects(items: T3Project[]): void {
