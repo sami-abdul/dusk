@@ -79,8 +79,8 @@ export class SyncEngine {
   }
 
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
-    const dispatchedReplyHashes = this.store.getRecentDispatchedReplyHashes(14);
-    const t3Res = await collectFromT3(this.config, dispatchedReplyHashes);
+    const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
+    const t3Res = await collectFromT3(this.config, dispatchedReplies);
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultComms = collectVaultComms(this.config);
     const [linearRes, planeRes] = await Promise.all([
@@ -167,8 +167,7 @@ export class SyncEngine {
       this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
       this.store.resolveAnsweredT3Cards(
         t3Res.latestHumanReplyByThread,
-        t3Res.latestDoneAtByThread,
-        t3Res.supersededBeforeByThread
+        t3Res.latestDoneAtByThread
       );
     }
 

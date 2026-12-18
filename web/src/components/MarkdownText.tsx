@@ -96,6 +96,50 @@ export function InlineMarkdown({ text }: { text: string }) {
   return <>{renderInline(text, 'inline')}</>;
 }
 
+function parseFenceOpen(line: string): { fence: string; len: number; info: string } | null {
+  const m = line.trim().match(/^(`{3,}|~{3,})(.*)$/);
+  if (!m) return null;
+  return { fence: m[1][0], len: m[1].length, info: m[2] };
+}
+
+function isHorizontalRule(line: string): boolean {
+  return /^[-*_]{3,}\s*$/.test(line.trim());
+}
+
+function matchHeading(line: string): { level: number; text: string } | null {
+  const m = line.match(/^(#{1,4})\s+(.+)$/);
+  if (!m) return null;
+  const text = m[2].trim();
+  if (!text) return null;
+  return { level: m[1].length, text };
+}
+
+function isBlockquote(line: string): boolean {
+  return line.trim().startsWith('>');
+}
+
+function isUnorderedListItem(line: string): boolean {
+  return /^\s*[-*•]\s+/.test(line);
+}
+
+function matchOrderedListItem(line: string): { num: number; text: string } | null {
+  const m = line.match(/^\s*(\d+)[.)]\s+(.*)$/);
+  if (!m) return null;
+  return { num: Number(m[1]), text: m[2] };
+}
+
+function isSpecialBlockStart(line: string): boolean {
+  return (
+    line.trim() === '' ||
+    parseFenceOpen(line) !== null ||
+    matchHeading(line) !== null ||
+    isUnorderedListItem(line) ||
+    matchOrderedListItem(line) !== null ||
+    isBlockquote(line) ||
+    isHorizontalRule(line)
+  );
+}
+
 export function MarkdownText({
   content,
   className = '',
@@ -119,18 +163,36 @@ export function MarkdownText({
       continue;
     }
 
-    // Fenced code block (``` or ~~~)
-    const fenceMatch = line.trim().match(/^(`{3,}|~{3,})([\w-]*)$/);
-    if (fenceMatch) {
-      const fence = fenceMatch[1][0];
-      const fenceLen = fenceMatch[1].length;
-      const lang = fenceMatch[2];
+    // Fenced code block (``` or ~~~), supporting info strings with spaces and single-line fences
+    const fenceOpen = parseFenceOpen(line);
+    if (fenceOpen) {
+      const { fence, len: fenceLen, info } = fenceOpen;
+      const closingFence = fence.repeat(fenceLen);
+      const trimmedInfo = info.trim();
+      // Single-line fence like ```bash npm install``` or ```npm i```
+      if (trimmedInfo.endsWith(closingFence) && trimmedInfo.length > closingFence.length) {
+        const inlineCode = trimmedInfo.slice(0, -closingFence.length).trim();
+        blocks.push(
+          <div
+            key={`b_${blockKey++}`}
+            className="overflow-x-auto rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2"
+          >
+            <pre className="m-0 font-mono text-[12px] leading-relaxed text-[var(--ink)]">
+              <code>{inlineCode}</code>
+            </pre>
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      const lang = trimmedInfo.split(/\s+/)[0] ?? '';
       const codeLines: string[] = [];
       i++;
       while (i < lines.length) {
         const trimmed = lines[i].trim();
         if (
-          trimmed.startsWith(fence.repeat(fenceLen)) &&
+          trimmed.startsWith(closingFence) &&
           trimmed.replace(new RegExp(`\\${fence}`, 'g'), '').trim() === ''
         ) {
           i++;
@@ -158,26 +220,24 @@ export function MarkdownText({
     }
 
     // Horizontal rule
-    if (/^[-*_]{3,}\s*$/.test(line.trim())) {
+    if (isHorizontalRule(line)) {
       blocks.push(<hr key={`b_${blockKey++}`} className="border-[var(--hairline)]" />);
       i++;
       continue;
     }
 
     // Heading (#, ##, ###)
-    const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      const text = headingMatch[2].trim();
+    const heading = matchHeading(line);
+    if (heading) {
       const cls =
-        level === 1
+        heading.level === 1
           ? 'text-[15px] font-semibold text-[var(--ink)]'
-          : level === 2
+          : heading.level === 2
             ? 'text-[14px] font-semibold text-[var(--ink)]'
             : 'text-[13px] font-semibold text-[var(--ink)]';
       blocks.push(
         <div key={`b_${blockKey++}`} className={cls}>
-          {renderInline(text, `h_${blockKey}`)}
+          {renderInline(heading.text, `h_${blockKey}`)}
         </div>
       );
       i++;
@@ -185,9 +245,9 @@ export function MarkdownText({
     }
 
     // Blockquote
-    if (line.trim().startsWith('>')) {
+    if (isBlockquote(line)) {
       const quoteLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
+      while (i < lines.length && isBlockquote(lines[i])) {
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
         i++;
       }
@@ -207,9 +267,9 @@ export function MarkdownText({
     }
 
     // Unordered list (- or *)
-    if (/^\s*[-*•]\s+/.test(line)) {
+    if (isUnorderedListItem(line)) {
       const items: string[] = [];
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+      while (i < lines.length && isUnorderedListItem(lines[i])) {
         items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
         i++;
       }
@@ -223,35 +283,32 @@ export function MarkdownText({
       continue;
     }
 
-    // Ordered list (1. )
-    if (/^\s*\d+[.)]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+[.)]\s+/, ''));
+    // Ordered list (preserve original item numbers via <ol start> and <li value>)
+    if (matchOrderedListItem(line)) {
+      const items: { num: number; text: string }[] = [];
+      while (i < lines.length) {
+        const m = matchOrderedListItem(lines[i]);
+        if (!m) break;
+        items.push(m);
         i++;
       }
+      const startNum = items[0]?.num ?? 1;
       blocks.push(
-        <ol key={`b_${blockKey++}`} className="list-decimal space-y-1 pl-5">
+        <ol key={`b_${blockKey++}`} start={startNum} className="list-decimal space-y-1 pl-5">
           {items.map((it, idx) => (
-            <li key={idx}>{renderInline(it, `ol_${blockKey}_${idx}`)}</li>
+            <li key={idx} value={it.num}>
+              {renderInline(it.text, `ol_${blockKey}_${idx}`)}
+            </li>
           ))}
         </ol>
       );
       continue;
     }
 
-    // Paragraph (preserve deliberate single line breaks inside a paragraph block)
-    const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i].trim() !== '' &&
-      !/^(`{3,}|~{3,})/.test(lines[i].trim()) &&
-      !/^#{1,4}\s+/.test(lines[i]) &&
-      !/^\s*[-*•]\s+/.test(lines[i]) &&
-      !/^\s*\d+[.)]\s+/.test(lines[i]) &&
-      !lines[i].trim().startsWith('>') &&
-      !/^[-*_]{3,}\s*$/.test(lines[i].trim())
-    ) {
+    // Paragraph (guaranteed to consume at least 1 line so parser can never stall)
+    const paraLines: string[] = [lines[i]];
+    i++;
+    while (i < lines.length && !isSpecialBlockStart(lines[i])) {
       paraLines.push(lines[i]);
       i++;
     }

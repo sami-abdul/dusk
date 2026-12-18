@@ -312,13 +312,14 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       if (await isThreadExcludedById(config, card.threadId)) {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
+      const dispatchedAt = new Date().toISOString();
       const res = await dispatchToT3Thread(config, card.threadId, body.message);
       if (!res.ok) {
         return reply
           .code(res.timedOut ? 504 : 502)
           .send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
       }
-      store.recordDispatchedReply(card.threadId, card.id, hashReplyText(body.message));
+      store.recordDispatchedReply(card.threadId, card.id, hashReplyText(body.message), dispatchedAt);
       store.recordAudit({
         action: 't3_reply',
         targetType: 'card',
@@ -367,13 +368,14 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       const dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
+      const dispatchedAt = new Date().toISOString();
       const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
       if (!res.ok) {
         return reply
           .code(res.timedOut ? 504 : 502)
           .send({ error: res.stderr || 'Failed to dispatch default to T3' });
       }
-      store.recordDispatchedReply(card.threadId, card.id, hashReplyText(dispatchMsg));
+      store.recordDispatchedReply(card.threadId, card.id, hashReplyText(dispatchMsg), dispatchedAt);
     }
     store.updateCardStatus(card.id, 'done', {
       resolutionNote: `default: ${card.recommendedDefault}`,

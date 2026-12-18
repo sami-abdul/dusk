@@ -301,29 +301,38 @@ export class Store {
     return Number(res.changes);
   }
 
-  recordDispatchedReply(threadId: string, cardId: string | null, messageHash: string): void {
+  recordDispatchedReply(
+    threadId: string,
+    cardId: string | null,
+    messageHash: string,
+    dispatchedAt: string = new Date().toISOString()
+  ): void {
     const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
     this.db
       .prepare(
         `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, created_at)
          VALUES (?, ?, ?, ?, ?)`
       )
-      .run(id, threadId, cardId, messageHash, new Date().toISOString());
+      .run(id, threadId, cardId, messageHash, dispatchedAt);
   }
 
-  getRecentDispatchedReplyHashes(days = 14): Map<string, Set<string>> {
+  getRecentDispatchedReplies(days = 14): Map<string, Map<string, number[]>> {
     const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
-      .prepare(`SELECT thread_id, message_hash FROM dispatched_replies WHERE created_at >= ?`)
-      .all(cutoff) as { thread_id: string; message_hash: string }[];
-    const map = new Map<string, Set<string>>();
+      .prepare(`SELECT thread_id, message_hash, created_at FROM dispatched_replies WHERE created_at >= ?`)
+      .all(cutoff) as { thread_id: string; message_hash: string; created_at: string }[];
+    const map = new Map<string, Map<string, number[]>>();
     for (const r of rows) {
-      let set = map.get(r.thread_id);
-      if (!set) {
-        set = new Set<string>();
-        map.set(r.thread_id, set);
+      const ts = Date.parse(r.created_at);
+      if (!Number.isFinite(ts)) continue;
+      let byHash = map.get(r.thread_id);
+      if (!byHash) {
+        byHash = new Map<string, number[]>();
+        map.set(r.thread_id, byHash);
       }
-      set.add(r.message_hash);
+      const list = byHash.get(r.message_hash) ?? [];
+      list.push(ts);
+      byHash.set(r.message_hash, list);
     }
     return map;
   }
@@ -331,7 +340,9 @@ export class Store {
   resolveNoOpOpenT3Cards(isNoOp: (summary: string) => boolean): number {
     const now = new Date().toISOString();
     const rows = this.db
-      .prepare(`SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND status = 'open'`)
+      .prepare(
+        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind != 'failed_run' AND status = 'open'`
+      )
       .all() as { id: string; summary: string }[];
     let cleared = 0;
     for (const row of rows) {
@@ -679,14 +690,9 @@ export class Store {
 
   resolveAnsweredT3Cards(
     latestHumanReplyByThread: Map<string, string>,
-    latestDoneAtByThread: Map<string, string> = new Map(),
-    supersededBeforeByThread: Map<string, string> = new Map()
+    latestDoneAtByThread: Map<string, string> = new Map()
   ): void {
-    if (
-      latestHumanReplyByThread.size === 0 &&
-      latestDoneAtByThread.size === 0 &&
-      supersededBeforeByThread.size === 0
-    ) {
+    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) {
       return;
     }
     const now = new Date().toISOString();
@@ -707,7 +713,6 @@ export class Store {
 
       const replyAt = latestHumanReplyByThread.get(row.thread_id);
       const doneAt = latestDoneAtByThread.get(row.thread_id);
-      const supersededBefore = supersededBeforeByThread.get(row.thread_id);
       const openCount = openCountByThread.get(row.thread_id) ?? 1;
 
       const doneMs = doneAt ? Date.parse(doneAt) : NaN;
@@ -721,18 +726,8 @@ export class Store {
         continue;
       }
 
-      // Direct human reply in T3 followed by a completed agent turn supersedes prior-cycle asks
-      const supersededMs = supersededBefore ? Date.parse(supersededBefore) : NaN;
-      if (Number.isFinite(supersededMs) && supersededMs > askMs) {
-        this.db
-          .prepare(
-            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
-          )
-          .run(supersededBefore!, now, row.id);
-        continue;
-      }
-
       // On single-card threads, a direct human reply in T3 resolves the open card immediately
+      // (multi-card threads keep sibling asks open until individually answered or DONE)
       const replyMs = replyAt ? Date.parse(replyAt) : NaN;
       if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
         // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens

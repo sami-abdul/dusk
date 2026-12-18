@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Check,
@@ -99,6 +99,7 @@ export function CommsView({
   };
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [revisionNote, setRevisionNote] = useState('');
+  const [editableDraft, setEditableDraft] = useState('');
   const [copied, setCopied] = useState(false);
 
   const items = useMemo(() => {
@@ -113,6 +114,12 @@ export function CommsView({
   }, [snapshot.comms, workspaceFilter, tab]);
 
   const active = items.find((i) => i.id === selectedId) ?? items[0] ?? null;
+  const activeId = active?.id ?? null;
+  const activeFullText = active?.fullText ?? '';
+  useEffect(() => {
+    setEditableDraft(activeFullText);
+    setCopied(false);
+  }, [activeId, activeFullText]);
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
 
@@ -229,10 +236,39 @@ export function CommsView({
             <h2 className="font-editorial mt-2 text-2xl text-[var(--ink)]">{active.subject}</h2>
 
             <div className="mt-4 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-5">
-              <MarkdownText
-                content={active.fullText}
-                className="max-w-[68ch] text-[var(--ink)]"
-              />
+              {active.direction === 'outbound_draft' && active.state === 'pending_review' ? (
+                <div>
+                  <div className="mb-2 flex items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+                    <span>Exact outgoing text (formatting characters preserved verbatim)</span>
+                    {editableDraft !== active.fullText && (
+                      <button
+                        type="button"
+                        onClick={() => setEditableDraft(active.fullText)}
+                        className="text-[var(--accent)] hover:underline"
+                      >
+                        Reset draft
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    aria-label="Editable draft message"
+                    rows={Math.min(12, Math.max(4, editableDraft.split('\n').length + 1))}
+                    value={editableDraft}
+                    onChange={(e) => setEditableDraft(e.target.value)}
+                    className="w-full resize-y rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] p-3 font-sans text-sm leading-relaxed text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+              ) : active.direction === 'outbound_draft' ||
+                active.channel.toLowerCase() === 'whatsapp' ? (
+                <pre className="m-0 max-w-[68ch] whitespace-pre-wrap break-words font-sans text-[13.5px] leading-relaxed text-[var(--ink)]">
+                  {active.fullText}
+                </pre>
+              ) : (
+                <MarkdownText
+                  content={active.fullText}
+                  className="max-w-[68ch] text-[var(--ink)]"
+                />
+              )}
             </div>
 
             {/* Human-confirm gate for pending outbound drafts */}
@@ -249,7 +285,9 @@ export function CommsView({
                     type="button"
                     onClick={async () => {
                       try {
-                        await navigator.clipboard.writeText(active.fullText);
+                        const textToCopy =
+                          editableDraft.trim().length > 0 ? editableDraft : active.fullText;
+                        await navigator.clipboard.writeText(textToCopy);
                         setCopied(true);
                         toast.success('Draft copied to clipboard');
                         setTimeout(() => setCopied(false), 2000);

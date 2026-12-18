@@ -182,6 +182,8 @@ export function InboxView({
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [timelineMessages, setTimelineMessages] = useState<ThreadMessageItem[]>([]);
   const timelineCacheRef = useRef<Map<string, ThreadMessageItem[]>>(new Map());
+  const timelineRequestIdRef = useRef(0);
+  const activeThreadIdRef = useRef<string | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
   const spaceHeldRef = useRef(false);
 
@@ -275,8 +277,12 @@ export function InboxView({
       : '';
   }, [activeCard]);
 
+  // Keep ref in sync so async timeline responses never overwrite another thread's view
+  activeThreadIdRef.current = activeCard?.threadId ?? null;
+
   // Reset inline UI when switching card
   useEffect(() => {
+    timelineRequestIdRef.current += 1;
     setReplyOpen(false);
     setReplyText('');
     setHideModalOpen(false);
@@ -286,25 +292,38 @@ export function InboxView({
     setCopiedDraft(false);
     setEditableDraft(originalDraftBody);
     setContextTab('message');
+    setTimelineLoading(false);
     setTimelineError(null);
+    setTimelineMessages([]);
   }, [activeCard?.id, originalDraftBody]);
 
   const loadTimeline = useCallback(async (threadId: string, force = false) => {
+    const reqId = ++timelineRequestIdRef.current;
     if (!force && timelineCacheRef.current.has(threadId)) {
-      setTimelineMessages(timelineCacheRef.current.get(threadId)!);
-      setTimelineError(null);
+      if (activeThreadIdRef.current === threadId) {
+        setTimelineMessages(timelineCacheRef.current.get(threadId)!);
+        setTimelineLoading(false);
+        setTimelineError(null);
+      }
       return;
     }
+    setTimelineMessages([]);
     setTimelineLoading(true);
     setTimelineError(null);
     try {
       const res = await api.getThreadMessages(threadId, 16);
       timelineCacheRef.current.set(threadId, res.messages);
-      setTimelineMessages(res.messages);
+      if (timelineRequestIdRef.current === reqId && activeThreadIdRef.current === threadId) {
+        setTimelineMessages(res.messages);
+      }
     } catch (err) {
-      setTimelineError((err as Error).message);
+      if (timelineRequestIdRef.current === reqId && activeThreadIdRef.current === threadId) {
+        setTimelineError((err as Error).message);
+      }
     } finally {
-      setTimelineLoading(false);
+      if (timelineRequestIdRef.current === reqId && activeThreadIdRef.current === threadId) {
+        setTimelineLoading(false);
+      }
     }
   }, []);
 

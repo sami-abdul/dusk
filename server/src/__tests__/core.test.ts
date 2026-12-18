@@ -5,6 +5,7 @@ import {
   hashReplyText,
   inferCardKindAndPriority,
   isNoOpAsk,
+  matchDispatchedReplyWindow,
   parseClosingBlock,
 } from '../collectors/t3.js';
 import { Store } from '../db.js';
@@ -806,12 +807,16 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     await app.close();
   });
 
-  it('filters no-op asks, tightens outbound_draft classification, migrates fingerprints, and resolves superseded HQ cycles', () => {
-    // 1. No-op Needs operator lines do not emit asks, while explicit conditional asks stay intact
+  it('filters no-op asks safely, enforces outbound_draft gates, matches dispatched replies by time window, and preserves sibling asks', () => {
+    // 1. No-op Needs operator lines require a clause boundary; real asks starting with None/Nothing/No action stay intact
     expect(isNoOpAsk('None; the growth thread stays fully autonomous.')).toBe(true);
     expect(isNoOpAsk('None right now; wait roughly 10 minutes for transcript.')).toBe(true);
     expect(isNoOpAsk('No action needed right now.')).toBe(true);
     expect(isNoOpAsk('nothing unless you want #234 at 09:00; press Retry before 08:15.')).toBe(false);
+    expect(isNoOpAsk('None of the three PRs pass CI, choose which to revert.')).toBe(false);
+    expect(isNoOpAsk('None of the migrations applied; pick rollback or retry.')).toBe(false);
+    expect(isNoOpAsk('Nothing could build because the lockfile is corrupt.')).toBe(false);
+    expect(isNoOpAsk('No action was taken because deployment timed out.')).toBe(false);
 
     const noOpBlock = parseClosingBlock(
       'Status update.\n\nNEEDS YOU\nNeeds operator: None; rollout is on track.\nDefault: continue monitoring.'
@@ -820,23 +825,47 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(noOpBlock!.hadExplicitAskLine).toBe(true);
     expect(noOpBlock!.items).toHaveLength(0);
 
-    // 2. Mentioning WhatsApp in a lookup ask is a decision, not an outbound_draft
+    // 2. Outbound asks without **Draft for** still classify as outbound_draft and never become reversible defaults,
+    // while passive mentions of messaging channels stay standard decisions
     expect(
       inferCardKindAndPriority('NEEDS YOU', 'Pull the EIN from your 3 November WhatsApp chat', false)
     ).toEqual({ kind: 'decision', priority: 'normal' });
     expect(
       inferCardKindAndPriority('NEEDS YOU', 'Send the message to Alex on WhatsApp', false)
     ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
+      inferCardKindAndPriority(
+        'NEEDS YOU',
+        'Send a WhatsApp to the client confirming the Thursday call',
+        false
+      )
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Reply to the client with the updated schedule', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    const outboundDefaultBlock = parseClosingBlock(
+      'NEEDS YOU\nNeeds operator: Send a WhatsApp to the client confirming Thursday\nDefault: send at 10:00 PKT'
+    );
+    expect(outboundDefaultBlock!.items[0].reversible).toBe(false);
 
     const store = new Store(':memory:');
 
-    // 3. Dispatched reply hashes round-trip cleanly for single-card Command Inbox sibling protection
-    const h = hashReplyText('  Approve item 1  ');
-    store.recordDispatchedReply('thread-hq', 'card_1', h);
-    const map = store.getRecentDispatchedReplyHashes(14);
-    expect(map.get('thread-hq')?.has(hashReplyText('Approve item 1'))).toBe(true);
+    // 3. Dispatched reply matching is time-windowed and 1-to-1 so repeated quick-reply text days later is not ignored
+    const h = hashReplyText('  Proceed.  ');
+    store.recordDispatchedReply('thread-hq', 'card_1', h, '2026-12-16T10:00:00.000Z');
+    const map = store.getRecentDispatchedReplies(14);
+    const threadMap = map.get('thread-hq');
+    expect(threadMap).toBeDefined();
+    // Matches the T3 echo 3 seconds after dispatch
+    expect(matchDispatchedReplyWindow('Proceed.', '2026-12-16T10:00:03.000Z', threadMap)).toBe(true);
+    // Consumed 1-to-1: a second message with identical text 10 seconds later is NOT ignored
+    expect(matchDispatchedReplyWindow('Proceed.', '2026-12-16T10:00:13.000Z', threadMap)).toBe(false);
+    // And a direct T3 reply with the same text two days later is NEVER ignored
+    store.recordDispatchedReply('thread-hq-2', 'card_2', h, '2026-12-16T10:00:00.000Z');
+    const threadMap2 = store.getRecentDispatchedReplies(14).get('thread-hq-2');
+    expect(matchDispatchedReplyWindow('Proceed.', '2026-12-18T10:00:00.000Z', threadMap2)).toBe(false);
 
-    // 4. Superseded HQ cycles resolve prior-cycle multi-cards while preserving asks in the current cycle
+    // 4. Multi-card sibling asks survive direct human check-ins without DONE, and resolve cleanly once DONE arrives
     const oldAsk1 = store.upsertCard({
       ...baseCardInput(),
       fingerprint: 'fp_hq_old_1',
@@ -855,24 +884,40 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       threadId: 'thread-hq-cycle',
       askCreatedAt: '2026-12-18T02:05:00Z',
     }).card;
+    // Human types "update?" at 01:30 without agent emitting DONE -> all open asks remain open
     store.resolveAnsweredT3Cards(
-      new Map([['thread-hq-cycle', '2026-12-18T02:00:00Z']]),
-      new Map(),
+      new Map([['thread-hq-cycle', '2026-12-18T01:30:00Z']]),
+      new Map()
+    );
+    expect(store.getCardById(oldAsk1.id)!.status).toBe('open');
+    expect(store.getCardById(oldAsk2.id)!.status).toBe('open');
+    expect(store.getCardById(currentAsk.id)!.status).toBe('open');
+    // Explicit DONE at 02:00 resolves earlier cycle asks (01:00, 01:05) while preserving 02:05 ask
+    store.resolveAnsweredT3Cards(
+      new Map([['thread-hq-cycle', '2026-12-18T02:02:00Z']]),
       new Map([['thread-hq-cycle', '2026-12-18T02:00:00Z']])
     );
     expect(store.getCardById(oldAsk1.id)!.status).toBe('done');
     expect(store.getCardById(oldAsk2.id)!.status).toBe('done');
     expect(store.getCardById(currentAsk.id)!.status).toBe('open');
 
-    // 5. Legacy no-op open T3 cards auto-clean without touching real asks
+    // 5. Legacy no-op open T3 cards auto-clean without touching real asks or failed_run cards
     const legacyNoOp = store.upsertCard({
       ...baseCardInput(),
       fingerprint: 'fp_legacy_noop',
       threadId: 'thread-noop',
       summary: 'None; waiting for CI to finish.',
     }).card;
+    const failedRunCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_failed_nothing',
+      kind: 'failed_run',
+      threadId: 'thread-failed',
+      summary: 'Nothing: lockfile parse error.',
+    }).card;
     expect(store.resolveNoOpOpenT3Cards(isNoOpAsk)).toBe(1);
     expect(store.getCardById(legacyNoOp.id)!.status).toBe('done');
+    expect(store.getCardById(failedRunCard.id)!.status).toBe('open');
     expect(store.getCardById(currentAsk.id)!.status).toBe('open');
 
     // 6. Seamless classifier migration updates fingerprint/kind in place without duplicating cards
