@@ -942,6 +942,7 @@ export async function createApp(opts?: {
     for (const client of Array.from(sseClients)) {
       client.cleanup();
     }
+    voice.close();
     store.close();
   });
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import {
   Activity,
@@ -12,20 +12,42 @@ import {
   Server,
   Sun,
 } from 'lucide-react';
-import { ActivityDrawer } from '@/components/ActivityDrawer';
-import { CommsView } from '@/components/CommsView';
-import { CommandPalette } from '@/components/CommandPalette';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel, Kbd } from '@/components/FluidLabel';
-import { HealthView } from '@/components/HealthView';
 import { InboxView } from '@/components/InboxView';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
-import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
-import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, formatRelativeTime } from '@/lib/api';
 import type { DashboardSnapshot } from '@/lib/types';
+
+// Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
+const WorkstreamsView = lazy(() =>
+  import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }))
+);
+const CommsView = lazy(() =>
+  import('@/components/CommsView').then((m) => ({ default: m.CommsView }))
+);
+const HealthView = lazy(() =>
+  import('@/components/HealthView').then((m) => ({ default: m.HealthView }))
+);
+const CommandPalette = lazy(() =>
+  import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ActivityDrawer = lazy(() =>
+  import('@/components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }))
+);
+const NewWorkstreamModal = lazy(() =>
+  import('@/components/NewWorkstreamModal').then((m) => ({ default: m.NewWorkstreamModal }))
+);
+
+function ViewFallback() {
+  return (
+    <div className="flex h-full items-center justify-center p-8 text-xs text-[var(--ink-muted)]">
+      Loading view...
+    </div>
+  );
+}
 
 type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health';
 
@@ -549,60 +571,72 @@ export function App() {
                 onOpenHealth={() => setView('health')}
               />
             ) : view === 'workstreams' ? (
-              <WorkstreamsView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                onSnapshot={setSnapshot}
-                onJumpToCard={handleJumpToThreadCard}
-                onNewWorkstream={() => setNewWorkstreamOpen(true)}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <WorkstreamsView
+                  snapshot={snapshot}
+                  workspaceFilter={workspaceFilter}
+                  onSnapshot={setSnapshot}
+                  onJumpToCard={handleJumpToThreadCard}
+                  onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                />
+              </Suspense>
             ) : view === 'comms' ? (
-              <CommsView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                selectedId={selectedCommsId}
-                jumpRequest={commsJumpRequest}
-                onJumpHandled={() => setCommsJumpRequest(null)}
-                onSelectId={setSelectedCommsId}
-                onSnapshot={setSnapshot}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <CommsView
+                  snapshot={snapshot}
+                  workspaceFilter={workspaceFilter}
+                  selectedId={selectedCommsId}
+                  jumpRequest={commsJumpRequest}
+                  onJumpHandled={() => setCommsJumpRequest(null)}
+                  onSelectId={setSelectedCommsId}
+                  onSnapshot={setSnapshot}
+                />
+              </Suspense>
             ) : (
-              <HealthView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                onSnapshot={setSnapshot}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <HealthView
+                  snapshot={snapshot}
+                  workspaceFilter={workspaceFilter}
+                  onSnapshot={setSnapshot}
+                />
+              </Suspense>
             )}
           </main>
         </div>
 
         {snapshot && (
-          <>
-            <CommandPalette
-              open={paletteOpen}
-              onClose={() => setPaletteOpen(false)}
-              snapshot={snapshot}
-              onNavigate={setView}
-              onSelectCard={handleJumpToCard}
-              onSelectComms={handleJumpToComms}
-              onSyncNow={() => void handleSync()}
-              onOpenActivity={() => setActivityOpen(true)}
-              onNewWorkstream={() => setNewWorkstreamOpen(true)}
-            />
-            <ActivityDrawer
-              open={activityOpen}
-              onClose={() => setActivityOpen(false)}
-              entries={snapshot.recentAudit}
-            />
-            <NewWorkstreamModal
-              open={newWorkstreamOpen}
-              onClose={() => setNewWorkstreamOpen(false)}
-              snapshot={snapshot}
-              workspaceFilter={workspaceFilter}
-              onSnapshot={setSnapshot}
-              onStarted={() => setView('workstreams')}
-            />
-          </>
+          <Suspense fallback={null}>
+            {paletteOpen && (
+              <CommandPalette
+                open={paletteOpen}
+                onClose={() => setPaletteOpen(false)}
+                snapshot={snapshot}
+                onNavigate={setView}
+                onSelectCard={handleJumpToCard}
+                onSelectComms={handleJumpToComms}
+                onSyncNow={() => void handleSync()}
+                onOpenActivity={() => setActivityOpen(true)}
+                onNewWorkstream={() => setNewWorkstreamOpen(true)}
+              />
+            )}
+            {activityOpen && (
+              <ActivityDrawer
+                open={activityOpen}
+                onClose={() => setActivityOpen(false)}
+                entries={snapshot.recentAudit}
+              />
+            )}
+            {newWorkstreamOpen && (
+              <NewWorkstreamModal
+                open={newWorkstreamOpen}
+                onClose={() => setNewWorkstreamOpen(false)}
+                snapshot={snapshot}
+                workspaceFilter={workspaceFilter}
+                onSnapshot={setSnapshot}
+                onStarted={() => setView('workstreams')}
+              />
+            )}
+          </Suspense>
         )}
       </div>
     </MotionConfig>

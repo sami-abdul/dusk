@@ -264,5 +264,6 @@ export interface DashboardSnapshot {
   voiceStatus: {
     available: boolean;
     model: string;
+    warm?: boolean;
   };
 }

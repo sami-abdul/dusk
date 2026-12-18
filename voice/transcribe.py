@@ -1,4 +1,11 @@
-"""Local faster-whisper transcription script invoked by Command Inbox."""
+"""Local faster-whisper transcription script invoked by Command Inbox.
+
+Supports two modes:
+  1. Single-shot: `python transcribe.py <wav_path>` -> prints one JSON object to stdout.
+  2. Persistent worker: `python transcribe.py --worker` -> loads model once, emits
+     `{"ready": true, "model": "..."}` on stdout, then reads JSON lines
+     `{"id": "...", "wav_path": "..."}` from stdin and writes one JSON response line per job.
+"""
 
 from __future__ import annotations
 
@@ -26,7 +33,77 @@ def load_pcm16_wav(wav_path: str) -> np.ndarray:
     return pcm
 
 
+def create_model() -> WhisperModel:
+    return WhisperModel(
+        MODEL_NAME,
+        device="cpu",
+        compute_type=COMPUTE_TYPE,
+        cpu_threads=CPU_THREADS,
+    )
+
+
+def transcribe_wav(model: WhisperModel, audio_path: str) -> dict[str, object]:
+    if not audio_path or not os.path.exists(audio_path):
+        return {"error": f"audio file not found: {audio_path}"}
+    audio = load_pcm16_wav(audio_path)
+    segments, info = model.transcribe(audio, vad_filter=True, beam_size=1)
+    text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+    return {
+        "text": text,
+        "language": info.language,
+        "duration_seconds": round(float(info.duration or 0.0), 2),
+        "model": MODEL_NAME,
+    }
+
+
+def run_worker() -> int:
+    # Keep a dedicated handle to protocol stdout and redirect library prints to stderr
+    proto_out = sys.stdout
+    sys.stdout = sys.stderr
+
+    try:
+        model = create_model()
+    except Exception as exc:  # noqa: BLE001
+        proto_out.write(json.dumps({"ready": False, "error": str(exc)}) + "\n")
+        proto_out.flush()
+        return 1
+
+    proto_out.write(json.dumps({"ready": True, "model": MODEL_NAME}) + "\n")
+    proto_out.flush()
+
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        req_id = None
+        try:
+            req = json.loads(line)
+            if isinstance(req, dict) and req.get("cmd") == "shutdown":
+                proto_out.write(json.dumps({"shutdown": True}) + "\n")
+                proto_out.flush()
+                return 0
+            req_id = req.get("id") if isinstance(req, dict) else None
+            wav_path = req.get("wav_path") if isinstance(req, dict) else None
+            if not isinstance(wav_path, str):
+                raise ValueError("missing wav_path")
+            result = transcribe_wav(model, wav_path)
+            if req_id is not None:
+                result["id"] = req_id
+        except Exception as exc:  # noqa: BLE001
+            result = {"error": str(exc)}
+            if req_id is not None:
+                result["id"] = req_id
+
+        proto_out.write(json.dumps(result) + "\n")
+        proto_out.flush()
+
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--worker":
+        return run_worker()
+
     if len(sys.argv) < 2:
         print(json.dumps({"error": "missing audio file path"}))
         return 2
@@ -36,26 +113,10 @@ def main() -> int:
         print(json.dumps({"error": f"audio file not found: {audio_path}"}))
         return 2
 
-    audio = load_pcm16_wav(audio_path)
-    model = WhisperModel(
-        MODEL_NAME,
-        device="cpu",
-        compute_type=COMPUTE_TYPE,
-        cpu_threads=CPU_THREADS,
-    )
-    segments, info = model.transcribe(audio, vad_filter=True, beam_size=1)
-    text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
-    print(
-        json.dumps(
-            {
-                "text": text,
-                "language": info.language,
-                "duration_seconds": round(float(info.duration or 0.0), 2),
-                "model": MODEL_NAME,
-            }
-        )
-    )
-    return 0
+    model = create_model()
+    result = transcribe_wav(model, audio_path)
+    print(json.dumps(result))
+    return 0 if "error" not in result else 2
 
 
 if __name__ == "__main__":
