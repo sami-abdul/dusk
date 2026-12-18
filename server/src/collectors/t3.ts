@@ -165,14 +165,16 @@ export function inferCardKindAndPriority(
   }
   if (
     hasDraft ||
-    /\b(?:send|forward|post|dispatch|deliver|shoot)\s+(?:a\s+|an\s+|the\s+|this\s+|out\s+)?(?:[\w-]+\s+){0,2}(?:draft|message|note|reply|whatsapp|email|missive|text|update|follow-?up)\b/.test(
+    /\b(?:send|forward|deliver|reply\s+via|shoot)\s+(?:a\s+|an\s+|the\s+|this\s+|out\s+)?(?:[\w-]+\s+){0,2}(?:draft|whatsapp|email|missive|sms|text\s+message)\b/.test(
       low
     ) ||
-    /\b(?:send|email|text|whatsapp|message|reply\s+to)\s+(?:the\s+|this\s+|a\s+|to\s+)?(?:client|customer|contact|partner|vendor|team|him|her|them)\b/.test(
+    /\b(?:send|forward|email|whatsapp|missive|text|message|reply\s+to)\s+(?:a\s+|an\s+|the\s+|this\s+|to\s+)?(?:[\w-]+\s+){0,2}(?:to\s+)?(?:the\s+|this\s+|a\s+)?(?:client|customer|contact|partner|vendor|prospect|lead)\b/.test(
       low
     ) ||
-    /\b(?:reply\s+to|message\s+to|email\s+to|whatsapp\s+to|missive\s+to)\b/.test(low) ||
-    /\b(?:approve\s+(?:a\s+|the\s+|this\s+)?draft|review\s+and\s+send|confirm\s+sending|ready\s+to\s+send|ok\s+to\s+send|send\s+to\s+client)\b/.test(
+    /\b(?:send|reply|message|follow\s+up)\b[^.\n]{0,60}\bon\s+(?:whatsapp|missive|email|gmail|zoho)\b/.test(
+      low
+    ) ||
+    /\b(?:approve\s+(?:a\s+|the\s+|this\s+)?draft|review\s+and\s+send|confirm\s+sending|ready\s+to\s+send|ok\s+to\s+send)\b/.test(
       low
     )
   ) {
@@ -345,23 +347,61 @@ export interface T3CollectionResult {
   t3Error: string | null;
 }
 
-export type DispatchedRepliesByThread = Map<string, Map<string, number[]>>;
+export interface DispatchedReplyRecord {
+  messageHash: string;
+  messageId: string | null;
+  createdAtMs: number;
+}
 
-export function matchDispatchedReplyWindow(
-  msgText: string,
-  msgCreatedAt: string,
-  dispatchedByHash: Map<string, number[]> | undefined
-): boolean {
-  if (!dispatchedByHash) return false;
-  const msgMs = Date.parse(msgCreatedAt);
-  if (!Number.isFinite(msgMs)) return false;
-  const timestamps = dispatchedByHash.get(hashReplyText(msgText));
-  if (!timestamps || timestamps.length === 0) return false;
-  // Match a recorded Command Inbox dispatch within [-15s, +120s] and consume it once (1-to-1)
-  const idx = timestamps.findIndex((ts) => msgMs >= ts - 15_000 && msgMs <= ts + 120_000);
-  if (idx === -1) return false;
-  timestamps.splice(idx, 1);
-  return true;
+export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
+
+const DISPATCH_MATCH_BACKWARD_MS = 15_000;
+const DISPATCH_MATCH_FORWARD_MS = 60 * 60_000;
+
+export function findDispatchedMessageIndices(
+  messages: { message_id: string; role: string; created_by: string | null; created_at: string; text: string | null }[],
+  dispatched: DispatchedReplyRecord[] | undefined
+): Set<number> {
+  const matched = new Set<number>();
+  if (!dispatched || dispatched.length === 0) return matched;
+
+  const remaining = dispatched
+    .slice()
+    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+  // Pass 1: exact message_id matching (unconditional, handles arbitrarily delayed turns)
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== 'user' || m.created_by !== 'user') continue;
+    const idIdx = remaining.findIndex((r) => r.messageId !== null && r.messageId === m.message_id);
+    if (idIdx !== -1) {
+      matched.add(i);
+      remaining.splice(idIdx, 1);
+    }
+  }
+
+  // Pass 2: chronological 1-to-1 hash + time-window matching [-15s, +60m]
+  // Chronological order ensures an inbox echo consumes its dispatch before any later direct human reply with the same text.
+  for (let i = 0; i < messages.length; i++) {
+    if (matched.has(i)) continue;
+    const m = messages[i];
+    if (m.role !== 'user' || m.created_by !== 'user') continue;
+    const msgMs = Date.parse(m.created_at);
+    if (!Number.isFinite(msgMs)) continue;
+    const hash = hashReplyText(m.text ?? '');
+    const idx = remaining.findIndex(
+      (r) =>
+        r.messageHash === hash &&
+        msgMs >= r.createdAtMs - DISPATCH_MATCH_BACKWARD_MS &&
+        msgMs <= r.createdAtMs + DISPATCH_MATCH_FORWARD_MS
+    );
+    if (idx !== -1) {
+      matched.add(i);
+      remaining.splice(idx, 1);
+    }
+  }
+
+  return matched;
 }
 
 function resolvePrReviewer(config: RuntimeConfig, repository: string): string | null {
@@ -599,23 +639,20 @@ export async function collectFromT3(
       }
     }
 
-    // Find newest substantive human reply directly in T3 (ignoring housekeeping and time-matched single-card inbox dispatches)
-    const rawThreadDispatched = dispatchedRepliesByThread.get(th.thread_id);
-    const threadDispatchedCopy = rawThreadDispatched
-      ? new Map(Array.from(rawThreadDispatched.entries(), ([k, v]) => [k, [...v]]))
-      : undefined;
-    const isHousekeepingOrSingleCardDispatch = (txt: string, createdAt: string): boolean => {
+    // Find newest substantive human reply directly in T3 (ignoring housekeeping and matched single-card inbox dispatches)
+    const dispatchedIndices = findDispatchedMessageIndices(
+      threadMsgs,
+      dispatchedRepliesByThread.get(th.thread_id)
+    );
+    const isHousekeepingText = (txt: string): boolean => {
       const trimmed = txt.trim();
-      if (
+      return (
         /^(?:min|max)\s+lane$/i.test(trimmed) ||
         /^Sent message to .+\.$/i.test(trimmed) ||
         /^Revise the draft for /i.test(trimmed) ||
         /^Go with your default:/i.test(trimmed) ||
         /^Confirmed sent\.$/i.test(trimmed)
-      ) {
-        return true;
-      }
-      return matchDispatchedReplyWindow(trimmed, createdAt, threadDispatchedCopy);
+      );
     };
 
     let lastHumanIdx = -1;
@@ -623,7 +660,8 @@ export async function collectFromT3(
       if (
         threadMsgs[i].role === 'user' &&
         threadMsgs[i].created_by === 'user' &&
-        !isHousekeepingOrSingleCardDispatch(threadMsgs[i].text ?? '', threadMsgs[i].created_at)
+        !dispatchedIndices.has(i) &&
+        !isHousekeepingText(threadMsgs[i].text ?? '')
       ) {
         lastHumanIdx = i;
         latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
@@ -641,6 +679,9 @@ export async function collectFromT3(
         latestDoneAtByThread.set(th.thread_id, msg.created_at);
       }
     }
+    const latestDoneMs = latestDoneAtByThread.has(th.thread_id)
+      ? Date.parse(latestDoneAtByThread.get(th.thread_id)!)
+      : NaN;
 
     // Scan assistant messages after the last human reply (anti-burial, retaining all distinct asks)
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
@@ -650,39 +691,47 @@ export async function collectFromT3(
     for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
       if (msg.role !== 'assistant' || !msg.text) continue;
+      const msgMs = Date.parse(msg.created_at);
+      const completedByDone =
+        Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
+
       const parsed = parseClosingBlock(msg.text);
       if (parsed) {
         latestAsstBlock = parsed;
-        if (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED') {
-          // Skip status-only updates where Needs operator explicitly said None/Nothing
-          if (parsed.state === 'NEEDS YOU' && parsed.hadExplicitAskLine && parsed.items.length === 0) {
-            continue;
-          }
+        if (
+          !completedByDone &&
+          (parsed.state === 'FAILED' ||
+            (parsed.state === 'NEEDS YOU' &&
+              !(parsed.hadExplicitAskLine && parsed.items.length === 0)))
+        ) {
           unresolvedAsks.push({ idx: i, block: parsed });
         }
       }
 
-      // Extract explicit **Draft for X, channel** blocks, keeping only the latest revision per contact
-      const drafts = extractDraftBlocks(msg.text);
-      for (const dr of drafts) {
-        const contactKey = dr.contact.toLowerCase();
-        const commId = `draft_${fingerprintAsk(th.thread_id, 'draft', `${dr.contact}|${dr.body.slice(0, 80)}`)}`;
-        latestDraftByContact.set(contactKey, {
-          id: commId,
-          workspace,
-          channel: dr.channel,
-          direction: 'outbound_draft',
-          state: 'pending_review',
-          contact: dr.contact,
-          subject: `Draft reply for ${dr.contact}`,
-          preview: dr.body.slice(0, 220),
-          fullText: dr.body,
-          sourceFile: null,
-          threadId: th.thread_id,
-          threadLink,
-          createdAt: msg.created_at,
-          updatedAt: msg.created_at,
-        });
+      // Always extract explicit **Draft for X, channel** blocks (never skipped by no-op NEEDS YOU lines),
+      // keeping only the latest revision per contact
+      if (!completedByDone) {
+        const drafts = extractDraftBlocks(msg.text);
+        for (const dr of drafts) {
+          const contactKey = dr.contact.toLowerCase();
+          const commId = `draft_${fingerprintAsk(th.thread_id, 'draft', `${dr.contact}|${dr.body.slice(0, 80)}`)}`;
+          latestDraftByContact.set(contactKey, {
+            id: commId,
+            workspace,
+            channel: dr.channel,
+            direction: 'outbound_draft',
+            state: 'pending_review',
+            contact: dr.contact,
+            subject: `Draft reply for ${dr.contact}`,
+            preview: dr.body.slice(0, 220),
+            fullText: dr.body,
+            sourceFile: null,
+            threadId: th.thread_id,
+            threadLink,
+            createdAt: msg.created_at,
+            updatedAt: msg.created_at,
+          });
+        }
       }
     }
     for (const draftItem of latestDraftByContact.values()) {

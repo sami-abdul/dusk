@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { extractLastMessages } from '../collectors/comms.js';
 import {
   extractDraftBlocks,
+  findDispatchedMessageIndices,
   hashReplyText,
   inferCardKindAndPriority,
   isNoOpAsk,
-  matchDispatchedReplyWindow,
   parseClosingBlock,
 } from '../collectors/t3.js';
 import { Store } from '../db.js';
@@ -826,9 +826,18 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(noOpBlock!.items).toHaveLength(0);
 
     // 2. Outbound asks without **Draft for** still classify as outbound_draft and never become reversible defaults,
-    // while passive mentions of messaging channels stay standard decisions
+    // while passive channel mentions and internal engineering asks stay decision / pr_review
     expect(
       inferCardKindAndPriority('NEEDS YOU', 'Pull the EIN from your 3 November WhatsApp chat', false)
+    ).toEqual({ kind: 'decision', priority: 'normal' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Reply to the review comments on PR #12?', false)
+    ).toEqual({ kind: 'pr_review', priority: 'high' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Message the team about the freeze', false)
+    ).toEqual({ kind: 'decision', priority: 'normal' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Post the status update on Plane', false)
     ).toEqual({ kind: 'decision', priority: 'normal' });
     expect(
       inferCardKindAndPriority('NEEDS YOU', 'Send the message to Alex on WhatsApp', false)
@@ -850,20 +859,31 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
 
     const store = new Store(':memory:');
 
-    // 3. Dispatched reply matching is time-windowed and 1-to-1 so repeated quick-reply text days later is not ignored
+    // 3. Dispatched reply matching handles exact messageId, delayed turns (e.g. 5 min),
+    // chronological 1-to-1 binding (later direct T3 "Proceed." is NOT swallowed), and days-later direct replies
     const h = hashReplyText('  Proceed.  ');
     store.recordDispatchedReply('thread-hq', 'card_1', h, '2026-12-16T10:00:00.000Z');
-    const map = store.getRecentDispatchedReplies(14);
-    const threadMap = map.get('thread-hq');
-    expect(threadMap).toBeDefined();
-    // Matches the T3 echo 3 seconds after dispatch
-    expect(matchDispatchedReplyWindow('Proceed.', '2026-12-16T10:00:03.000Z', threadMap)).toBe(true);
-    // Consumed 1-to-1: a second message with identical text 10 seconds later is NOT ignored
-    expect(matchDispatchedReplyWindow('Proceed.', '2026-12-16T10:00:13.000Z', threadMap)).toBe(false);
-    // And a direct T3 reply with the same text two days later is NEVER ignored
-    store.recordDispatchedReply('thread-hq-2', 'card_2', h, '2026-12-16T10:00:00.000Z');
-    const threadMap2 = store.getRecentDispatchedReplies(14).get('thread-hq-2');
-    expect(matchDispatchedReplyWindow('Proceed.', '2026-12-18T10:00:00.000Z', threadMap2)).toBe(false);
+    store.recordDispatchedReply('thread-hq', 'card_2', hashReplyText('Queued'), '2026-12-16T11:00:00.000Z', 'msg_exact_99');
+    const threadDispatched = store.getRecentDispatchedReplies(14).get('thread-hq');
+    expect(threadDispatched).toBeDefined();
+
+    const matched = findDispatchedMessageIndices(
+      [
+        // Index 0: delayed 5-minute inbox echo of "Proceed." -> matched & consumed
+        { message_id: 'm1', role: 'user', created_by: 'user', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
+        // Index 1: operator types "Proceed." directly in T3 2 minutes later -> NOT matched (already consumed!)
+        { message_id: 'm2', role: 'user', created_by: 'user', created_at: '2026-12-16T10:07:00.000Z', text: 'Proceed.' },
+        // Index 2: exact message_id match even hours later -> matched unconditionally
+        { message_id: 'msg_exact_99', role: 'user', created_by: 'user', created_at: '2026-12-16T15:00:00.000Z', text: 'Queued' },
+        // Index 3: direct T3 "Proceed." two days later -> NOT matched
+        { message_id: 'm4', role: 'user', created_by: 'user', created_at: '2026-12-18T10:00:00.000Z', text: 'Proceed.' },
+      ],
+      threadDispatched
+    );
+    expect(matched.has(0)).toBe(true);
+    expect(matched.has(1)).toBe(false);
+    expect(matched.has(2)).toBe(true);
+    expect(matched.has(3)).toBe(false);
 
     // 4. Multi-card sibling asks survive direct human check-ins without DONE, and resolve cleanly once DONE arrives
     const oldAsk1 = store.upsertCard({

@@ -159,11 +159,10 @@ export class SyncEngine {
       });
     }
 
-    // Replace health and subscriptions; only replace workstreams when T3 read succeeded
+    // Replace health and subscriptions; resolve T3 cards before upserting fresh candidates
     this.store.replaceHealthChecks([...healthRes.health, ...extraHealth]);
     this.store.replaceSubscriptions(healthRes.subscriptions);
     if (!t3Res.t3Error) {
-      this.store.replaceWorkstreams(t3Res.workstreams);
       this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
       this.store.resolveAnsweredT3Cards(
         t3Res.latestHumanReplyByThread,
@@ -310,6 +309,39 @@ export class SyncEngine {
           });
         }
       }
+    }
+
+    // Reconcile workstreams with actual persisted open cards so cards answered, snoozed,
+    // or suppressed in Command Inbox never keep a workstream stuck in 'needs_you'.
+    if (!t3Res.t3Error) {
+      const openByThread = new Map<string, typeof newOpenCards>();
+      for (const c of this.store.listCards('open')) {
+        if (!c.threadId) continue;
+        const arr = openByThread.get(c.threadId) ?? [];
+        arr.push(c);
+        openByThread.set(c.threadId, arr);
+      }
+      const reconciledWorkstreams = t3Res.workstreams.map((w) => {
+        const openCards = openByThread.get(w.threadId) ?? [];
+        const blockedSummary = openCards.map((c) => c.summary);
+        const hasFailed = openCards.some((c) => c.kind === 'failed_run');
+        const nextStatus: typeof w.status = hasFailed
+          ? 'failed'
+          : blockedSummary.length > 0
+            ? 'needs_you'
+            : w.runningWorkersCount > 0 || w.runningSummary.length > 0
+              ? 'running'
+              : w.waitingOnOthersCount > 0
+                ? 'waiting_others'
+                : 'idle';
+        return {
+          ...w,
+          status: nextStatus,
+          blockedOnMeCount: blockedSummary.length,
+          blockedOnMeSummary: blockedSummary,
+        };
+      });
+      this.store.replaceWorkstreams(reconciledWorkstreams);
     }
 
     if (notifyPush) {

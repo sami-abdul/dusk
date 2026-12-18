@@ -103,6 +103,20 @@ function computeSessionCookieValue(apiToken: string): string {
   return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
 }
 
+function extractDispatchedMessageId(stdout: string): string | null {
+  if (!stdout) return null;
+  try {
+    const parsed = JSON.parse(stdout) as Record<string, unknown>;
+    const direct = parsed.messageId ?? parsed.message_id;
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+    const msg = parsed.message as Record<string, unknown> | undefined;
+    if (msg && typeof msg.id === 'string' && msg.id.trim()) return msg.id.trim();
+  } catch {
+    // non-JSON output
+  }
+  return null;
+}
+
 export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean }) {
   const config = loadConfig();
   const dataDir = path.join(REPO_ROOT, 'data');
@@ -319,7 +333,13 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
           .code(res.timedOut ? 504 : 502)
           .send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
       }
-      store.recordDispatchedReply(card.threadId, card.id, hashReplyText(body.message), dispatchedAt);
+      store.recordDispatchedReply(
+        card.threadId,
+        card.id,
+        hashReplyText(body.message),
+        dispatchedAt,
+        extractDispatchedMessageId(res.stdout)
+      );
       store.recordAudit({
         action: 't3_reply',
         targetType: 'card',
@@ -375,7 +395,13 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
           .code(res.timedOut ? 504 : 502)
           .send({ error: res.stderr || 'Failed to dispatch default to T3' });
       }
-      store.recordDispatchedReply(card.threadId, card.id, hashReplyText(dispatchMsg), dispatchedAt);
+      store.recordDispatchedReply(
+        card.threadId,
+        card.id,
+        hashReplyText(dispatchMsg),
+        dispatchedAt,
+        extractDispatchedMessageId(res.stdout)
+      );
     }
     store.updateCardStatus(card.id, 'done', {
       resolutionNote: `default: ${card.recommendedDefault}`,

@@ -223,6 +223,7 @@ export class Store {
         thread_id TEXT NOT NULL,
         card_id TEXT,
         message_hash TEXT NOT NULL,
+        message_id TEXT,
         created_at TEXT NOT NULL
       );
 
@@ -233,6 +234,10 @@ export class Store {
     const cols = this.db.prepare('PRAGMA table_info(cards)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'manual_priority_override')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN manual_priority_override INTEGER NOT NULL DEFAULT 0');
+    }
+    const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
+    if (!drCols.some((c) => c.name === 'message_id')) {
+      this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN message_id TEXT');
     }
   }
 
@@ -305,34 +310,46 @@ export class Store {
     threadId: string,
     cardId: string | null,
     messageHash: string,
-    dispatchedAt: string = new Date().toISOString()
+    dispatchedAt: string = new Date().toISOString(),
+    messageId: string | null = null
   ): void {
     const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
     this.db
       .prepare(
-        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, created_at)
-         VALUES (?, ?, ?, ?, ?)`
+        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .run(id, threadId, cardId, messageHash, dispatchedAt);
+      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt);
   }
 
-  getRecentDispatchedReplies(days = 14): Map<string, Map<string, number[]>> {
+  getRecentDispatchedReplies(
+    days = 14
+  ): Map<string, { messageHash: string; messageId: string | null; createdAtMs: number }[]> {
     const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
-      .prepare(`SELECT thread_id, message_hash, created_at FROM dispatched_replies WHERE created_at >= ?`)
-      .all(cutoff) as { thread_id: string; message_hash: string; created_at: string }[];
-    const map = new Map<string, Map<string, number[]>>();
+      .prepare(
+        `SELECT thread_id, message_hash, message_id, created_at FROM dispatched_replies WHERE created_at >= ? ORDER BY created_at ASC`
+      )
+      .all(cutoff) as {
+      thread_id: string;
+      message_hash: string;
+      message_id: string | null;
+      created_at: string;
+    }[];
+    const map = new Map<
+      string,
+      { messageHash: string; messageId: string | null; createdAtMs: number }[]
+    >();
     for (const r of rows) {
       const ts = Date.parse(r.created_at);
       if (!Number.isFinite(ts)) continue;
-      let byHash = map.get(r.thread_id);
-      if (!byHash) {
-        byHash = new Map<string, number[]>();
-        map.set(r.thread_id, byHash);
-      }
-      const list = byHash.get(r.message_hash) ?? [];
-      list.push(ts);
-      byHash.set(r.message_hash, list);
+      const list = map.get(r.thread_id) ?? [];
+      list.push({
+        messageHash: r.message_hash,
+        messageId: r.message_id ? String(r.message_id) : null,
+        createdAtMs: ts,
+      });
+      map.set(r.thread_id, list);
     }
     return map;
   }

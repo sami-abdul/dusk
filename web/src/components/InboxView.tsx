@@ -336,11 +336,19 @@ export function InboxView({
   const quickReplyChips = useMemo(() => {
     if (!activeCard) return [];
     const chips: { label: string; text: string }[] = [];
-    if (activeCard.reversibleDefault && activeCard.recommendedDefault) {
-      chips.push({
-        label: 'Go with defaults',
-        text: 'Go with the defaults.',
-      });
+    const allItemsReversible =
+      activeCard.kind !== 'outbound_draft' &&
+      activeCard.kind !== 'auth_grant' &&
+      activeCard.reversibleDefault &&
+      Boolean(activeCard.recommendedDefault) &&
+      activeCard.items.length > 0 &&
+      activeCard.items.every((it) => it.reversible);
+    if (allItemsReversible) {
+      chips.push(
+        activeCard.items.length === 1
+          ? { label: 'Go with default', text: 'Go with your default.' }
+          : { label: 'Go with all defaults', text: 'Go with the defaults.' }
+      );
     }
     chips.push({ label: 'Proceed', text: 'Proceed.' });
     chips.push({ label: 'Hold for now', text: 'Hold on this for now.' });
