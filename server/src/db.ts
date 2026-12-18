@@ -358,7 +358,7 @@ export class Store {
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind != 'failed_run' AND status = 'open'`
+        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft') AND status = 'open'`
       )
       .all() as { id: string; summary: string }[];
     let cleared = 0;

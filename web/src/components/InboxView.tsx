@@ -335,9 +335,17 @@ export function InboxView({
 
   const quickReplyChips = useMemo(() => {
     if (!activeCard) return [];
+    // Never offer "Proceed." / "Done" / "Go with defaults" on outbound_draft cards;
+    // sending requires explicit human confirmation via GlassSlideToConfirm.
+    if (activeCard.kind === 'outbound_draft') {
+      return [
+        { label: 'Hold for now', text: 'Hold on sending this for now.' },
+        { label: 'Shorten draft', text: 'Please shorten this draft and keep it direct.' },
+        { label: 'Rewrite warmer', text: 'Please rewrite this draft in a warmer tone.' },
+      ];
+    }
     const chips: { label: string; text: string }[] = [];
     const allItemsReversible =
-      activeCard.kind !== 'outbound_draft' &&
       activeCard.kind !== 'auth_grant' &&
       activeCard.reversibleDefault &&
       Boolean(activeCard.recommendedDefault) &&

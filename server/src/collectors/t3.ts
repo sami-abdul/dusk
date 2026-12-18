@@ -30,18 +30,23 @@ export function isNoOpAsk(ask: string): boolean {
   // so real asks like "None of the migrations applied; pick rollback" or "Nothing builds..." are never dropped.
   const noOpLeadRe =
     /^(?:none(?:\s+(?:right\s+now|for\s+now|yet|pending|needed|required|on\s+your\s+side|from\s+you))?|nothing(?:\s+(?:right\s+now|now|for\s+now|yet|pending|needed|required|to\s+do|on\s+your\s+side|from\s+you))?|no\s+(?:operator\s+)?action(?:\s+(?:needed|required))?(?:\s+(?:right\s+now|for\s+now|yet))?|n\/a)(?:$|\s*[.,;:—–\-(/])/i;
-  if (noOpLeadRe.test(trimmed)) {
-    // Preserve explicit conditional asks ("nothing unless you want X; confirm/override/press Retry")
-    if (
-      /\b(unless|if you want|confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+)\b/i.test(
-        trimmed
-      )
-    ) {
-      return false;
-    }
-    return true;
+  const leadMatch = trimmed.match(noOpLeadRe);
+  if (!leadMatch) return false;
+
+  const remainder = trimmed.slice(leadMatch[0].length).trim();
+  if (!remainder) return true;
+
+  // Never treat a trailing contrast, command, URL, or concrete operator action as a no-op
+  if (/`[^`]+`|https?:\/\//i.test(remainder)) return false;
+  if (/\b(?:but|except|however|unless|if|until|only)\b/i.test(remainder)) return false;
+  if (
+    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke)\b/i.test(
+      remainder
+    )
+  ) {
+    return false;
   }
-  return false;
+  return true;
 }
 
 export function hashReplyText(text: string): string {
@@ -77,9 +82,9 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
   const classifyReversible = (defText: string): boolean => {
     const lowerDef = defText.toLowerCase().trim();
     if (!lowerDef || lowerDef === 'none') return false;
-    // Non-reversible, external outbound send, or explicit waiting phrases always require explicit operator input
+    // Non-reversible, external outbound send/contact, or explicit waiting phrases always require explicit operator input
     const nonReversibleRe =
-      /^(wait\b|hold\b|pause\b|stop\b|do nothing\b|none\b|send\b|email\b|whatsapp\b|message\b|reply\s+to\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)|\b(?:send|email|whatsapp|missive|text|message)\b.*\b(?:client|customer|contact|partner|external)\b/i;
+      /^(wait\b|hold\b|pause\b|stop\b|do nothing\b|none\b|send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
     if (nonReversibleRe.test(lowerDef)) return false;
     return true;
   };
@@ -163,6 +168,10 @@ export function inferCardKindAndPriority(
   if (state === 'FAILED') {
     return { kind: 'failed_run', priority: 'high' };
   }
+  const isInternalCodeReply =
+    /\breply\s+to\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:pr\b|pull\s+request|review|comment|ci\b|issue|ticket|linear|plane|github)\b/.test(
+      low
+    );
   if (
     hasDraft ||
     /\b(?:send|forward|deliver|reply\s+via|shoot)\s+(?:a\s+|an\s+|the\s+|this\s+|out\s+)?(?:[\w-]+\s+){0,2}(?:draft|whatsapp|email|missive|sms|text\s+message)\b/.test(
@@ -171,9 +180,10 @@ export function inferCardKindAndPriority(
     /\b(?:send|forward|email|whatsapp|missive|text|message|reply\s+to)\s+(?:a\s+|an\s+|the\s+|this\s+|to\s+)?(?:[\w-]+\s+){0,2}(?:to\s+)?(?:the\s+|this\s+|a\s+)?(?:client|customer|contact|partner|vendor|prospect|lead)\b/.test(
       low
     ) ||
-    /\b(?:send|reply|message|follow\s+up)\b[^.\n]{0,60}\bon\s+(?:whatsapp|missive|email|gmail|zoho)\b/.test(
+    /\b(?:send|reply|message|ask|ping|text|contact|notify|tell|update|confirm|check\s+with|reach\s+out|follow\s+up)\b[^.\n]{0,60}\bon\s+(?:whatsapp|missive|email|gmail|zoho)\b/.test(
       low
     ) ||
+    (!isInternalCodeReply && /\breply\s+to\s+[a-z0-9@._-]{2,}\b/.test(low)) ||
     /\b(?:approve\s+(?:a\s+|the\s+|this\s+)?draft|review\s+and\s+send|confirm\s+sending|ready\s+to\s+send|ok\s+to\s+send)\b/.test(
       low
     )
@@ -356,7 +366,8 @@ export interface DispatchedReplyRecord {
 export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
 
 const DISPATCH_MATCH_BACKWARD_MS = 15_000;
-const DISPATCH_MATCH_FORWARD_MS = 60 * 60_000;
+const DISPATCH_MATCH_FORWARD_MS = 10 * 60_000;
+const THREAD_MSG_WINDOW_SIZE = 30;
 
 export function findDispatchedMessageIndices(
   messages: { message_id: string; role: string; created_by: string | null; created_at: string; text: string | null }[],
@@ -380,7 +391,12 @@ export function findDispatchedMessageIndices(
     }
   }
 
-  // Pass 2: chronological 1-to-1 hash + time-window matching [-15s, +60m]
+  // If the fetched window is full (>=30 rows), any dispatch older than the earliest message in the window
+  // already scrolled off; skip it in Pass 2 so a later direct T3 message with identical text is never swallowed.
+  const earliestWindowMs =
+    messages.length >= THREAD_MSG_WINDOW_SIZE ? Date.parse(messages[0]?.created_at ?? '') : NaN;
+
+  // Pass 2: chronological 1-to-1 hash + time-window matching [-15s, +10m]
   // Chronological order ensures an inbox echo consumes its dispatch before any later direct human reply with the same text.
   for (let i = 0; i < messages.length; i++) {
     if (matched.has(i)) continue;
@@ -389,12 +405,16 @@ export function findDispatchedMessageIndices(
     const msgMs = Date.parse(m.created_at);
     if (!Number.isFinite(msgMs)) continue;
     const hash = hashReplyText(m.text ?? '');
-    const idx = remaining.findIndex(
-      (r) =>
-        r.messageHash === hash &&
+    const idx = remaining.findIndex((r) => {
+      if (r.messageHash !== hash) return false;
+      if (Number.isFinite(earliestWindowMs) && earliestWindowMs > r.createdAtMs + 2 * 60_000) {
+        return false;
+      }
+      return (
         msgMs >= r.createdAtMs - DISPATCH_MATCH_BACKWARD_MS &&
         msgMs <= r.createdAtMs + DISPATCH_MATCH_FORWARD_MS
-    );
+      );
+    });
     if (idx !== -1) {
       matched.add(i);
       remaining.splice(idx, 1);

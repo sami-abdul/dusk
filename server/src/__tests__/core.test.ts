@@ -813,6 +813,7 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(isNoOpAsk('None right now; wait roughly 10 minutes for transcript.')).toBe(true);
     expect(isNoOpAsk('No action needed right now.')).toBe(true);
     expect(isNoOpAsk('nothing unless you want #234 at 09:00; press Retry before 08:15.')).toBe(false);
+    expect(isNoOpAsk('None, but run `aws sso login` before 10:00 so the deploy can continue')).toBe(false);
     expect(isNoOpAsk('None of the three PRs pass CI, choose which to revert.')).toBe(false);
     expect(isNoOpAsk('None of the migrations applied; pick rollback or retry.')).toBe(false);
     expect(isNoOpAsk('Nothing could build because the lockfile is corrupt.')).toBe(false);
@@ -843,6 +844,12 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       inferCardKindAndPriority('NEEDS YOU', 'Send the message to Alex on WhatsApp', false)
     ).toEqual({ kind: 'outbound_draft', priority: 'high' });
     expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Ask Sara on WhatsApp whether Thursday works', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Reply to Ahmed on the invoice thread', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
       inferCardKindAndPriority(
         'NEEDS YOU',
         'Send a WhatsApp to the client confirming the Thursday call',
@@ -853,14 +860,14 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
       inferCardKindAndPriority('NEEDS YOU', 'Reply to the client with the updated schedule', false)
     ).toEqual({ kind: 'outbound_draft', priority: 'high' });
     const outboundDefaultBlock = parseClosingBlock(
-      'NEEDS YOU\nNeeds operator: Send a WhatsApp to the client confirming Thursday\nDefault: send at 10:00 PKT'
+      'NEEDS YOU\nNeeds operator: Ask Sara on WhatsApp whether Thursday works\nDefault: Ask her at 10:00 PKT'
     );
     expect(outboundDefaultBlock!.items[0].reversible).toBe(false);
 
     const store = new Store(':memory:');
 
     // 3. Dispatched reply matching handles exact messageId, delayed turns (e.g. 5 min),
-    // chronological 1-to-1 binding (later direct T3 "Proceed." is NOT swallowed), and days-later direct replies
+    // chronological 1-to-1 binding, scrolled-off 30-msg window, and later direct T3 replies
     const h = hashReplyText('  Proceed.  ');
     store.recordDispatchedReply('thread-hq', 'card_1', h, '2026-12-16T10:00:00.000Z');
     store.recordDispatchedReply('thread-hq', 'card_2', hashReplyText('Queued'), '2026-12-16T11:00:00.000Z', 'msg_exact_99');
@@ -875,8 +882,8 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
         { message_id: 'm2', role: 'user', created_by: 'user', created_at: '2026-12-16T10:07:00.000Z', text: 'Proceed.' },
         // Index 2: exact message_id match even hours later -> matched unconditionally
         { message_id: 'msg_exact_99', role: 'user', created_by: 'user', created_at: '2026-12-16T15:00:00.000Z', text: 'Queued' },
-        // Index 3: direct T3 "Proceed." two days later -> NOT matched
-        { message_id: 'm4', role: 'user', created_by: 'user', created_at: '2026-12-18T10:00:00.000Z', text: 'Proceed.' },
+        // Index 3: direct T3 "Proceed." 40 minutes later -> NOT matched (outside +10m window)
+        { message_id: 'm4', role: 'user', created_by: 'user', created_at: '2026-12-16T10:40:00.000Z', text: 'Proceed.' },
       ],
       threadDispatched
     );
@@ -884,6 +891,19 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(matched.has(1)).toBe(false);
     expect(matched.has(2)).toBe(true);
     expect(matched.has(3)).toBe(false);
+
+    // Full 30-message window whose earliest message is after the 10:00 dispatch does not swallow a 10:06 direct T3 reply
+    const busyWindow = Array.from({ length: 30 }, (_, idx) => ({
+      message_id: `busy_${idx}`,
+      role: idx === 29 ? 'user' : 'assistant',
+      created_by: idx === 29 ? 'user' : 'assistant',
+      created_at: new Date(Date.parse('2026-12-16T10:03:00.000Z') + idx * 6000).toISOString(),
+      text: idx === 29 ? 'Proceed.' : `Turn ${idx}`,
+    }));
+    const busyMatched = findDispatchedMessageIndices(busyWindow, [
+      { messageHash: h, messageId: null, createdAtMs: Date.parse('2026-12-16T10:00:00.000Z') },
+    ]);
+    expect(busyMatched.size).toBe(0);
 
     // 4. Multi-card sibling asks survive direct human check-ins without DONE, and resolve cleanly once DONE arrives
     const oldAsk1 = store.upsertCard({
