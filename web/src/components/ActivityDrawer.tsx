@@ -6,6 +6,7 @@ import {
   Cpu,
   History,
   Layers,
+  Plus,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -16,6 +17,7 @@ import { spring } from '@/lib/springs';
 import type { AuditEntry } from '@/lib/types';
 
 function iconForAction(action: string) {
+  if (action === 'start_workstream') return Plus;
   if (action.includes('reply') || action.includes('revision')) return Send;
   if (action.includes('default')) return Sparkles;
   if (action.includes('subscription') || action.includes('lane')) return Cpu;

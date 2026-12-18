@@ -11,6 +11,7 @@ import type {
   PreferenceRule,
   Priority,
   SubscriptionStatus,
+  T3Project,
   TrackerItem,
   Workstream,
 } from './types.js';
@@ -216,6 +217,14 @@ export class Store {
         summary TEXT NOT NULL,
         detail TEXT,
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS t3_projects (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        default_provider TEXT,
+        default_model TEXT
       );
 
       CREATE TABLE IF NOT EXISTS dispatched_replies (
@@ -857,6 +866,34 @@ export class Store {
     }));
   }
 
+  // ---- T3 Projects ----
+
+  replaceProjects(items: T3Project[]): void {
+    this.runInTransaction(() => {
+      this.db.exec('DELETE FROM t3_projects');
+      const stmt = this.db.prepare(
+        `INSERT INTO t3_projects (id, title, workspace, default_provider, default_model)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const p of items) {
+        stmt.run(p.id, p.title, p.workspace, p.defaultProvider, p.defaultModel);
+      }
+    });
+  }
+
+  listProjects(): T3Project[] {
+    const rows = this.db
+      .prepare('SELECT * FROM t3_projects ORDER BY title COLLATE NOCASE ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      workspace: String(r.workspace),
+      defaultProvider: r.default_provider ? String(r.default_provider) : null,
+      defaultModel: r.default_model ? String(r.default_model) : null,
+    }));
+  }
+
   // ---- Comms ----
 
   getCommsById(id: string): CommsItem | null {
@@ -926,6 +963,20 @@ export class Store {
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
     this.db.prepare('UPDATE comms_items SET state = ? WHERE id = ?').run(state, id);
     return this.getCommsById(id);
+  }
+
+  pruneStaleVaultComms(activeIds: Set<string>): number {
+    const rows = this.db
+      .prepare(`SELECT id FROM comms_items WHERE source_file IS NOT NULL AND thread_id IS NULL`)
+      .all() as { id: string }[];
+    let removed = 0;
+    for (const row of rows) {
+      if (!activeIds.has(row.id)) {
+        this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+        removed++;
+      }
+    }
+    return removed;
   }
 
   listComms(): CommsItem[] {

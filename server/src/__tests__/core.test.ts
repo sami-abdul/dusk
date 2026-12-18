@@ -1,5 +1,14 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { extractLastMessages } from '../collectors/comms.js';
+import { isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
+import {
+  collectVaultComms,
+  dedupeKeyForVaultFilename,
+  extractLastMessages,
+  stripHtmlToText,
+} from '../collectors/comms.js';
 import {
   extractDraftBlocks,
   findDispatchedMessageIndices,
@@ -982,5 +991,253 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(store.listCards('open').filter((c) => c.threadId === 'thread-migrate')).toHaveLength(1);
 
     store.close();
+  });
+
+  it('deduplicates hourly vault snapshots, strips email HTML/quotes, summarizes calls, and validates thread launch inputs', async () => {
+    // 1. Hourly snapshot dedupe keys collapse -HHMM / -HHMMSS without collapsing unrelated numbers
+    expect(dedupeKeyForVaultFilename('2026-12-18-client-missive-tech-0500.md')).toBe(
+      '2026-12-18-client-missive-tech'
+    );
+    expect(dedupeKeyForVaultFilename('2026-12-18-client-missive-tech-1200.md')).toBe(
+      '2026-12-18-client-missive-tech'
+    );
+    expect(dedupeKeyForVaultFilename('2026-12-18-acme-zoho-inbox-080026.md')).toBe(
+      '2026-12-18-acme-zoho-inbox'
+    );
+
+    // 2. Email HTML stripping drops style/script/quoted blockquotes, decodes entities, and keeps forwarded blockquote fallback
+    const cleanedEmail = stripHtmlToText(
+      '<style>.x{color:red}</style><p>Hi team &amp; partners,</p><p>Please review the Q4 budget.</p><blockquote><p>On Mon wrote: old quoted thread</p></blockquote>'
+    );
+    expect(cleanedEmail).toContain('Hi team & partners,');
+    expect(cleanedEmail).toContain('Please review the Q4 budget.');
+    expect(cleanedEmail).not.toContain('old quoted thread');
+    expect(cleanedEmail).not.toContain('color:red');
+
+    const forwardedOnly = stripHtmlToText('<blockquote><p>Forwarded contract attached.</p></blockquote>');
+    expect(forwardedOnly).toContain('Forwarded contract attached.');
+
+    const zohoNote = `---
+source: zoho-mail
+title: Acme Partner Update
+---
+- Sender: Casey <casey@acme.example>
+- Subject: Launch timeline
+
+~~~json
+{"htmlContent":"<div><p>Can we move the launch to Thursday?</p><blockquote><p>Previous quote</p></blockquote></div>"}
+~~~`;
+    const parsedEmail = extractLastMessages(zohoNote, 'Email', ['Alex'], 'alex@team.example');
+    expect(parsedEmail).not.toBeNull();
+    expect(parsedEmail!.lastSender).toContain('Casey');
+    expect(parsedEmail!.tailBlock).toContain('Can we move the launch to Thursday?');
+    expect(parsedEmail!.tailBlock).not.toContain('Previous quote');
+    expect(parsedEmail!.isOperatorLast).toBe(false);
+
+    // 3. Call recording parser extracts summary bullets and omits raw transcript wall
+    const callNote = `---
+channel: call-recording
+title: Weekly Sync
+---
+# Weekly Sync, 18 December 2026
+
+Summary intro paragraph for the weekly call.
+
+## What was said
+
+1. **Shipping plan locked.** Move staging release to Friday morning.
+2. **Billing audit.** Reconcile invoices next week.
+
+## Full transcript
+
+00:00 Speaker A: This raw transcript wall should not appear in the preview card.
+`;
+    const parsedCall = extractLastMessages(callNote, 'Calls', ['Alex']);
+    expect(parsedCall).not.toBeNull();
+    expect(parsedCall!.lastLine).toContain('Shipping plan locked.');
+    expect(parsedCall!.tailBlock).toContain('Billing audit.');
+    expect(parsedCall!.tailBlock).not.toContain('raw transcript wall');
+
+    // 4. Temp vault scan deduplicates hourly snapshots, parses Email + Calls, and skips rollups/metadata/drafts
+    const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-vault-'));
+    try {
+      const meetingsDir = path.join(tmpVault, 'meetings');
+      fs.mkdirSync(meetingsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-missive-team-0500.md'),
+        '---\ntitle: Client Missive\n---\nOlder 05:00 snapshot.'
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-missive-team-1200.md'),
+        '---\ntitle: Client Missive\n---\nNewer 12:00 snapshot.'
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-zoho-0600.md'),
+        zohoNote
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-call-1-transcript.md'),
+        callNote
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-business-github-current-1200.md'),
+        '---\ntitle: GitHub Rollup\n---\nRollup body.'
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-drive-audio-metadata-1200.md'),
+        '---\ntitle: Audio Metadata\n---\nMetadata.'
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-internal-drafts-whatsapp.md'),
+        '---\ninternal: true\n---\nInternal note.'
+      );
+
+      const res = collectVaultComms({
+        port: 8470,
+        host: '127.0.0.1',
+        tailscaleUrl: '',
+        apiToken: null,
+        t3EnvironmentId: 'env-test',
+        t3HistoryBin: '/bin/false',
+        t3CliBin: '/bin/false',
+        t3WatchEntry: '',
+        wattsonDir: '',
+        vaultDir: tmpVault,
+        linearEnvFile: '',
+        linearEnvVar: '',
+        planeEnvFile: '',
+        planeBaseUrl: '',
+        planeWorkspaceSlug: '',
+        operatorNames: ['Alex'],
+        operatorEmail: 'alex@team.example',
+        excludeThreadTitlePatterns: [],
+        metaThreadTitlePatterns: [],
+        prReviewerRules: [],
+        quietHoursPkt: { start: 23, end: 8 },
+        workspaces: [
+          {
+            id: 'general',
+            label: 'General',
+            threadTitlePatterns: [],
+            commsFilePatterns: [],
+            trackerSources: [],
+          },
+        ],
+      });
+
+      expect(res.scannedOk).toBe(true);
+      expect(res.items).toHaveLength(3);
+      const channels = res.items.map((i) => i.channel).sort();
+      expect(channels).toEqual(['Calls', 'Email', 'Missive']);
+      const missive = res.items.find((i) => i.channel === 'Missive')!;
+      expect(missive.fullText).toContain('Newer 12:00 snapshot.');
+    } finally {
+      fs.rmSync(tmpVault, { recursive: true, force: true });
+    }
+
+    // 5. Store prunes stale vault snapshot rows while keeping T3 drafts and persists T3 projects
+    const store = new Store(':memory:');
+    store.upsertCommsItem({
+      id: 'comm_old_hourly',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client',
+      subject: 'Old snapshot',
+      preview: 'old',
+      fullText: 'old',
+      sourceFile: '2026-12-18-client-missive-0500.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T05:00:00Z',
+      updatedAt: '2026-12-18T05:00:00Z',
+    });
+    store.upsertCommsItem({
+      id: 'draft_keep_me',
+      workspace: 'general',
+      channel: 'WhatsApp',
+      direction: 'outbound_draft',
+      state: 'pending_review',
+      contact: 'Client',
+      subject: 'Draft',
+      preview: 'hello',
+      fullText: 'hello',
+      sourceFile: null,
+      threadId: 'thread-1',
+      threadLink: null,
+      createdAt: '2026-12-18T06:00:00Z',
+      updatedAt: '2026-12-18T06:00:00Z',
+    });
+    expect(store.pruneStaleVaultComms(new Set(['comm_new_dedup']))).toBe(1);
+    expect(store.getCommsById('comm_old_hourly')).toBeNull();
+    expect(store.getCommsById('draft_keep_me')).not.toBeNull();
+
+    store.replaceProjects([
+      {
+        id: 'proj_1',
+        title: 'Alpha App',
+        workspace: 'workspace-a',
+        defaultProvider: 'claude-primary',
+        defaultModel: 'claude-opus-5-5',
+      },
+    ]);
+    expect(store.listProjects()).toHaveLength(1);
+    expect(store.listProjects()[0].title).toBe('Alpha App');
+    store.close();
+
+    // 6. Git ref & project id validation + POST /api/threads/start security guards
+    expect(isValidProjectId('mcp:a080c0da-7b39-451c-964e-482be650f461')).toBe(true);
+    expect(isValidProjectId('.')).toBe(false);
+    expect(isValidProjectId('../etc')).toBe(false);
+    expect(isValidProjectId('--help')).toBe(false);
+    expect(isValidGitRef('origin/main')).toBe(true);
+    expect(isValidGitRef('feat/my-branch')).toBe(true);
+    expect(isValidGitRef('-flag')).toBe(false);
+    expect(isValidGitRef('main..evil')).toBe(false);
+    expect(isValidGitRef('refs/heads/foo.lock')).toBe(false);
+
+    const { app } = await createApp({
+      dbPath: ':memory:',
+      disableTimer: true,
+      configOverride: {
+        apiToken: null,
+        t3HistoryBin: '/nonexistent/t3-history',
+        t3CliBin: '/bin/false',
+      },
+    });
+    // Reject path-like projectId (400)
+    const badProj = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: '.', message: 'hello' },
+    });
+    expect(badProj.statusCode).toBe(400);
+
+    // Reject provider without model (400)
+    const unpairedProvider = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: 'proj_123', message: 'hello', provider: 'claude-primary' },
+    });
+    expect(unpairedProvider.statusCode).toBe(400);
+
+    // Reject branch without worktree (400)
+    const branchWithoutWorktree = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: 'proj_123', message: 'hello', branch: 'feat/test' },
+    });
+    expect(branchWithoutWorktree.statusCode).toBe(400);
+
+    // Fail closed with 403 when T3 SQL cannot verify project exclusion
+    const failClosedProj = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: 'proj_123', message: 'hello' },
+    });
+    expect(failClosedProj.statusCode).toBe(403);
+
+    await app.close();
   });
 });

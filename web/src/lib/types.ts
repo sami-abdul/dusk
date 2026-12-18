@@ -180,6 +180,14 @@ export interface ThreadMessageItem {
   text: string;
 }
 
+export interface T3Project {
+  id: string;
+  title: string;
+  workspace: string;
+  defaultProvider: string | null;
+  defaultModel: string | null;
+}
+
 export interface DashboardSnapshot {
   syncedAt: string;
   hostName: string;
@@ -196,6 +204,7 @@ export interface DashboardSnapshot {
   };
   cards: InboxCard[];
   workstreams: Workstream[];
+  projects: T3Project[];
   comms: CommsItem[];
   health: HealthCheck[];
   subscriptions: SubscriptionStatus[];

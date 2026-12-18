@@ -4,56 +4,130 @@ import path from 'node:path';
 import { classifyWorkspace } from '../config.js';
 import type { CommsItem, RuntimeConfig } from '../types.js';
 
+export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
+
 interface ParsedFrontmatter {
   internal: boolean;
-  channel: string;
+  channel: VaultCommsChannel | null;
   contact: string;
+  title: string;
   date: string;
+  source: string;
 }
 
-function isOperatorSender(sender: string, operatorNames: string[]): boolean {
+function isOperatorSender(
+  sender: string,
+  operatorNames: string[],
+  operatorEmail?: string
+): boolean {
   const low = sender.trim().toLowerCase();
+  if (!low) return false;
+  if (operatorEmail && low.includes(operatorEmail.trim().toLowerCase())) {
+    return true;
+  }
   return operatorNames.some((name) => {
     const n = name.trim().toLowerCase();
-    return n.length > 0 && (low === n || low.split(/\s+/).includes(n));
+    return n.length > 0 && (low === n || low.split(/[\s<>,@]+/).includes(n));
   });
 }
 
+export function dedupeKeyForVaultFilename(filename: string): string {
+  // Strip extension and trailing hourly snapshot clock timestamps (-HHMM or -HHMMSS)
+  return filename
+    .replace(/\.md$/i, '')
+    .replace(/-(?:[01]\d|2[0-3])[0-5]\d(?:[0-5]\d)?$/, '')
+    .toLowerCase();
+}
+
+function shouldSkipFilename(filename: string): boolean {
+  const low = filename.toLowerCase();
+  if (!low.endsWith('.md')) return true;
+  if (low.includes('-drafts-')) return true;
+  if (low.includes('-github-current-')) return true;
+  if (low.includes('-audio-metadata-')) return true;
+  return false;
+}
+
+function inferChannelFromFilenameOrFm(
+  filename: string,
+  fmRaw: string
+): VaultCommsChannel | null {
+  const low = filename.toLowerCase();
+  const sourceMatch = fmRaw.match(/^source:\s*["']?([^"'\n]+)["']?/im);
+  const channelMatch = fmRaw.match(/^channel:\s*["']?([^"'\n]+)["']?/im);
+  const fmSource = (sourceMatch?.[1] ?? '').trim().toLowerCase();
+  const fmChannel = (channelMatch?.[1] ?? '').trim().toLowerCase();
+
+  if (low.endsWith('-whatsapp.md') || fmChannel === 'whatsapp' || fmSource.includes('whatsapp')) {
+    return 'WhatsApp';
+  }
+  if (low.includes('missive') || fmChannel === 'missive' || fmSource.includes('missive')) {
+    return 'Missive';
+  }
+  if (
+    fmChannel === 'call-recording' ||
+    fmChannel === 'call' ||
+    /(?:fathom|transcript|-call-\d)/i.test(low)
+  ) {
+    return 'Calls';
+  }
+  if (
+    fmSource === 'zoho-mail' ||
+    fmSource === 'gmail' ||
+    fmChannel === 'email' ||
+    /(?:zoho|gmail|-email-)/i.test(low)
+  ) {
+    return 'Email';
+  }
+  return null;
+}
+
 function parseFrontmatter(content: string, filename: string): ParsedFrontmatter {
-  const fmMatch = content.match(/^---\n([\s\S]*?)\n---/);
+  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   const fm = fmMatch ? fmMatch[1] : '';
-  const internal = /\binternal:\s*true\b/i.test(fm) || filename.includes('-drafts-');
+  const internal = /\binternal:\s*true\b/i.test(fm) || filename.toLowerCase().includes('-drafts-');
   const titleMatch = fm.match(/^title:\s*["']?([^"'\n]+)["']?/m);
-  const dateMatch = filename.match(/^(\d{4}-\d{2}-\d{2})-(.+?)(?:-whatsapp)?\.md$/);
-  const slug = dateMatch ? dateMatch[2] : filename.replace(/\.md$/, '');
-  const rawTitle = titleMatch ? titleMatch[1].trim() : '';
+  const sourceMatch = fm.match(/^source:\s*["']?([^"'\n]+)["']?/im);
+  const h1Match = content.match(/^#\s+(.+)$/m);
+  const dateMatch = filename.match(/^(\d{4}-\d{2}-\d{2})-(.+?)(?:-whatsapp)?\.md$/i);
+  const rawSlug = (dateMatch ? dateMatch[2] : filename.replace(/\.md$/i, '')).replace(
+    /-\d{4,6}$/,
+    ''
+  );
+  const rawTitle = (titleMatch?.[1] ?? h1Match?.[1] ?? '').trim();
 
   const cleanedTitle = rawTitle
     .replace(/\s+on WhatsApp,\s+\d{1,2}\s+\w+\s+\d{4}.*$/i, '')
     .replace(/\s*[-—]\s*WhatsApp.*$/i, '')
     .replace(/\s+Missive\s+comments?\s+through.*$/i, ' (Missive)')
+    .replace(/,\s*\d{1,2}\s+\w+\s+\d{4}\s*$/i, '')
     .trim();
 
-  const contact =
-    cleanedTitle ||
-    slug
-      .split('-')
-      .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-      .join(' ');
+  const fallbackName = rawSlug
+    .replace(/-(?:missive|zoho|gmail|backlog|inbox|transcript|fathom|email)$/i, '')
+    .split('-')
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+
+  const contact = cleanedTitle || fallbackName || filename.replace(/\.md$/i, '');
 
   return {
     internal,
-    channel: filename.includes('missive') ? 'Missive' : 'WhatsApp',
+    channel: inferChannelFromFilenameOrFm(filename, fm),
     contact,
+    title: cleanedTitle || contact,
     date: dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10),
+    source: (sourceMatch?.[1] ?? '').trim().toLowerCase(),
   };
 }
 
-interface ParsedMessageBlock {
+export interface ParsedMessageBlock {
   lastSender: string;
   lastLine: string;
   tailBlock: string;
   isOperatorLast: boolean;
+  subjectOverride?: string;
 }
 
 function formatEpochPkt(epochSec: number | undefined): string {
@@ -70,9 +144,90 @@ function formatEpochPkt(epochSec: number | undefined): string {
   }
 }
 
+export function decodeHtmlEntities(input: string): string {
+  const named: Record<string, string> = {
+    '&nbsp;': ' ',
+    '&amp;': '&',
+    '&lt;': '<',
+    '&gt;': '>',
+    '&quot;': '"',
+    '&#39;': "'",
+    '&apos;': "'",
+    '&mdash;': '-',
+    '&ndash;': '-',
+    '&rsquo;': "'",
+    '&lsquo;': "'",
+    '&rdquo;': '"',
+    '&ldquo;': '"',
+    '&hellip;': '...',
+  };
+  return input
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39|apos|mdash|ndash|rsquo|lsquo|rdquo|ldquo|hellip);/gi, (m) =>
+      named[m.toLowerCase()] ?? m
+    )
+    .replace(/&#(\d{1,7});/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    })
+    .replace(/&#x([0-9a-f]{1,6});/gi, (_m, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : '';
+    });
+}
+
+export function stripHtmlToText(html: string, dropBlockquotes = true): string {
+  let text = html;
+  // Drop style and script blocks
+  text = text.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+  text = text.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+
+  // Strip quoted reply chains (iteratively remove innermost <blockquote> up to 6 levels safely)
+  if (dropBlockquotes) {
+    for (let pass = 0; pass < 6; pass++) {
+      const next = text.replace(
+        /<blockquote\b[^>]*>(?:(?!<blockquote\b)[\s\S])*?<\/blockquote>/gi,
+        ''
+      );
+      if (next === text) break;
+      text = next;
+    }
+  }
+
+  // Convert structural tags to clean newlines / list prefixes
+  text = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|h[1-6]|tr|section|article|header|footer|ul|ol)>/gi, '\n')
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/li>/gi, '');
+
+  // Strip remaining HTML tags and decode entities
+  text = text.replace(/<[^>]+>/g, '');
+  text = decodeHtmlEntities(text);
+
+  // Clean whitespace and collapse excessive blank lines
+  const cleaned = text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  // If the entire message lived inside a blockquote (e.g. forwarded message), fall back to keeping it
+  if (!cleaned && dropBlockquotes && /<blockquote\b/i.test(html)) {
+    return stripHtmlToText(html, false);
+  }
+  return cleaned;
+}
+
 function parseMissiveBody(
   body: string,
-  operatorNames: string[]
+  operatorNames: string[],
+  operatorEmail?: string
 ): ParsedMessageBlock | null {
   const jsonFence = body.match(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/);
   const proseIntro = body
@@ -110,7 +265,10 @@ function parseMissiveBody(
         });
       }
       for (const m of payload.external_messages ?? []) {
-        const text = String(m.preview ?? m.body ?? '').replace(/\s+/g, ' ').trim();
+        const rawText = String(m.preview ?? m.body ?? '');
+        const text = (rawText.includes('<') ? stripHtmlToText(rawText) : rawText)
+          .replace(/\s+/g, ' ')
+          .trim();
         if (!text) continue;
         entries.push({
           ts: Number(m.delivered_at ?? 0),
@@ -133,8 +291,8 @@ function parseMissiveBody(
         return {
           lastSender: last.sender,
           lastLine: last.text.slice(0, 260),
-          tailBlock: fullBlock.slice(0, 2400),
-          isOperatorLast: isOperatorSender(last.sender, operatorNames),
+          tailBlock: fullBlock.slice(0, 2600),
+          isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
         };
       }
     } catch {
@@ -146,7 +304,133 @@ function parseMissiveBody(
   return {
     lastSender: 'Missive',
     lastLine: proseIntro.slice(0, 260),
-    tailBlock: proseIntro.slice(0, 2400),
+    tailBlock: proseIntro.slice(0, 2600),
+    isOperatorLast: false,
+  };
+}
+
+function parseEmailBody(
+  body: string,
+  operatorNames: string[],
+  operatorEmail?: string
+): ParsedMessageBlock | null {
+  // Extract latest Sender / From and Subject metadata bullets if present
+  let sender = '';
+  let subject = '';
+  const senderMatches = [...body.matchAll(/^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:?\s*(.+)$/gim)];
+  if (senderMatches.length > 0) {
+    sender = senderMatches[senderMatches.length - 1][1].replace(/[`*]/g, '').trim();
+  }
+  const subjectMatches = [...body.matchAll(/^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:?\s*(.+)$/gim)];
+  if (subjectMatches.length > 0) {
+    subject = subjectMatches[subjectMatches.length - 1][1].replace(/[`*]/g, '').trim();
+  }
+
+  // Extract prose outside fenced blocks (skipping boilerplate metadata lines)
+  const proseLines = body
+    .replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l.length > 0 &&
+        !l.startsWith('#') &&
+        !/^-\s*(?:Received|Sender|From|To|Cc|Subject|Message ID|Folder|Account|Source)\b/i.test(l)
+    );
+  const proseSummary = proseLines.join('\n').trim();
+
+  // Extract cleaned text from the newest JSON or HTML/text fenced block (e.g. Zoho htmlContent / Gmail body)
+  let decodedBody = '';
+  const jsonBlocks = [...body.matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)];
+  for (let i = jsonBlocks.length - 1; i >= 0; i--) {
+    try {
+      const parsed = JSON.parse(jsonBlocks[i][1]) as Record<string, unknown>;
+      const html =
+        typeof parsed.htmlContent === 'string'
+          ? parsed.htmlContent
+          : typeof parsed.content === 'string'
+            ? parsed.content
+            : typeof parsed.body === 'string'
+              ? parsed.body
+              : '';
+      if (html.trim()) {
+        decodedBody = stripHtmlToText(html);
+        if (!sender && typeof parsed.sender === 'string') sender = parsed.sender.trim();
+        if (!sender && typeof parsed.fromAddress === 'string') sender = parsed.fromAddress.trim();
+        if (!subject && typeof parsed.subject === 'string') subject = parsed.subject.trim();
+        break;
+      }
+    } catch {
+      // keep trying earlier block
+    }
+  }
+
+  if (!decodedBody) {
+    const rawBlockMatch = body.match(
+      /##\s+Original(?:\s+text\/html)?\s+body\s*\n+(?:~~~|```)[^\n]*\n([\s\S]*?)\n(?:~~~|```)/i
+    );
+    if (rawBlockMatch) {
+      const raw = rawBlockMatch[1];
+      decodedBody = raw.includes('<') ? stripHtmlToText(raw) : raw.trim();
+    }
+  }
+
+  // Strip common plain-text email quoted reply footers ("On Tue, ... wrote:")
+  if (decodedBody) {
+    const quoteCut = decodedBody.search(/\nOn\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^\n]{10,120}\bwrote:\s*$/im);
+    if (quoteCut > 40) {
+      decodedBody = decodedBody.slice(0, quoteCut).trim();
+    }
+  }
+
+  const combined =
+    proseSummary && decodedBody && !decodedBody.startsWith(proseSummary.slice(0, 60))
+      ? `${proseSummary}\n\n---\n\n${decodedBody}`
+      : decodedBody || proseSummary;
+
+  if (!combined) return null;
+
+  const firstMeaningfulLine =
+    combined
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.length > 0 && l !== '---') ?? combined;
+
+  const resolvedSender = sender || 'Email';
+  return {
+    lastSender: resolvedSender,
+    lastLine: (subject ? `${subject} - ${firstMeaningfulLine}` : firstMeaningfulLine).slice(0, 260),
+    tailBlock: combined.slice(0, 2600),
+    isOperatorLast: isOperatorSender(resolvedSender, operatorNames, operatorEmail),
+    subjectOverride: subject || undefined,
+  };
+}
+
+function parseCallBody(body: string): ParsedMessageBlock | null {
+  // Remove leading # heading
+  let cleaned = body.replace(/^#\s+.+\r?\n+/, '').trim();
+  // Cut before raw ASR transcript sections so Comms stays scannable
+  const rawIdx = cleaned.search(/^##\s+(?:(?:full|raw|complete|verbatim)\s+)?transcript\b/im);
+  if (rawIdx > 40) {
+    cleaned = cleaned.slice(0, rawIdx).trim();
+  }
+  if (!cleaned) return null;
+
+  // Prefer first numbered summary point or opening paragraph for preview
+  const bulletMatch = cleaned.match(/^\s*(?:1\.|[-*])\s+\*\*(.+?)\*\*\s*(.*)$/m);
+  const firstPara =
+    cleaned
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 12 && !l.startsWith('#')) ?? cleaned;
+  const previewLine = bulletMatch
+    ? `${bulletMatch[1]} ${bulletMatch[2]}`.replace(/\s+/g, ' ').trim()
+    : firstPara.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+
+  return {
+    lastSender: 'Call summary',
+    lastLine: previewLine.slice(0, 260),
+    tailBlock: cleaned.slice(0, 2600),
     isOperatorLast: false,
   };
 }
@@ -154,13 +438,20 @@ function parseMissiveBody(
 export function extractLastMessages(
   content: string,
   channel: string,
-  operatorNames: string[]
+  operatorNames: string[],
+  operatorEmail?: string
 ): ParsedMessageBlock | null {
-  const body = content.replace(/^---\n[\s\S]*?\n---\s*/, '').trim();
+  const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\s*/, '').trim();
   if (!body) return null;
 
   if (channel === 'Missive') {
-    return parseMissiveBody(body, operatorNames);
+    return parseMissiveBody(body, operatorNames, operatorEmail);
+  }
+  if (channel === 'Email') {
+    return parseEmailBody(body, operatorNames, operatorEmail);
+  }
+  if (channel === 'Calls') {
+    return parseCallBody(body);
   }
 
   // WhatsApp / generic bridge transcript: strip markdown fences and bridge boilerplate lines
@@ -220,63 +511,102 @@ export function extractLastMessages(
   const tailBlock = recent
     .map((m) => `${m.time ? `[${m.time}] ` : ''}${m.sender}: ${m.text}`)
     .join('\n')
-    .slice(0, 2400);
+    .slice(0, 2600);
 
   return {
     lastSender: last.sender,
     lastLine: last.text.replace(/\s+/g, ' ').trim().slice(0, 260),
     tailBlock,
-    isOperatorLast: isOperatorSender(last.sender, operatorNames),
+    isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
   };
 }
 
-export function collectVaultComms(config: RuntimeConfig): CommsItem[] {
-  const meetingsDir = path.join(config.vaultDir, 'meetings');
-  if (!fs.existsSync(meetingsDir)) return [];
+export interface VaultCommsResult {
+  items: CommsItem[];
+  scannedOk: boolean;
+}
 
-  const cutoffMs = Date.now() - 5 * 24 * 3600 * 1000;
+export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
+  const meetingsDir = path.join(config.vaultDir, 'meetings');
+  if (!fs.existsSync(meetingsDir)) return { items: [], scannedOk: false };
+
+  const cutoffMs = Date.now() - 7 * 24 * 3600 * 1000;
   const items: CommsItem[] = [];
 
   try {
-    const entries = fs
+    const candidates = fs
       .readdirSync(meetingsDir)
-      .filter((f) => f.endsWith('-whatsapp.md') || f.includes('missive'))
+      .filter((f) => !shouldSkipFilename(f))
       .map((f) => {
         const full = path.join(meetingsDir, f);
         try {
           const st = fs.statSync(full);
-          if (!st.isFile()) return null;
-          return { f, full, mtimeMs: st.mtimeMs };
+          if (!st.isFile() || st.mtimeMs < cutoffMs) return null;
+          return { f, full, mtimeMs: st.mtimeMs, dedupeKey: dedupeKeyForVaultFilename(f) };
         } catch {
           return null;
         }
       })
-      .filter((e): e is { f: string; full: string; mtimeMs: number } => e !== null && e.mtimeMs >= cutoffMs)
-      .sort((a, b) => b.mtimeMs - a.mtimeMs)
-      .slice(0, 24);
+      .filter(
+        (e): e is { f: string; full: string; mtimeMs: number; dedupeKey: string } => e !== null
+      )
+      // Newest modified first; tiebreak lexicographically descending so -1200 beats -1000
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || b.f.localeCompare(a.f));
 
-    for (const entry of entries) {
+    // Deduplicate hourly snapshots by logical date-and-topic key
+    const seenKeys = new Set<string>();
+    const deduped: typeof candidates = [];
+    for (const c of candidates) {
+      if (seenKeys.has(c.dedupeKey)) continue;
+      seenKeys.add(c.dedupeKey);
+      deduped.push(c);
+      if (deduped.length >= 60) break;
+    }
+
+    for (const entry of deduped) {
+      if (items.length >= 40) break;
       const content = fs.readFileSync(entry.full, 'utf8');
       const fm = parseFrontmatter(content, entry.f);
-      // Skip internal draft-forwarding logs from client comms so they never mix
-      if (fm.internal) continue;
+      if (fm.internal || !fm.channel) continue;
 
-      const parsed = extractLastMessages(content, fm.channel, config.operatorNames);
+      const parsed = extractLastMessages(
+        content,
+        fm.channel,
+        config.operatorNames,
+        config.operatorEmail
+      );
       if (!parsed) continue;
 
-      const workspace = classifyWorkspace(config, `${entry.f} ${fm.contact}`, 'comms');
-      const id = `comm_${crypto.createHash('sha1').update(entry.f).digest('hex').slice(0, 14)}`;
+      const workspace = classifyWorkspace(config, `${entry.f} ${fm.contact} ${fm.title}`, 'comms');
+      const id = `comm_${crypto.createHash('sha1').update(entry.dedupeKey).digest('hex').slice(0, 14)}`;
       const updatedIso = new Date(entry.mtimeMs).toISOString();
+      const direction: CommsItem['direction'] =
+        fm.channel === 'Calls'
+          ? 'inbound'
+          : parsed.isOperatorLast
+            ? 'waiting_external'
+            : 'inbound';
+      const state: CommsItem['state'] =
+        fm.channel === 'Calls'
+          ? 'waiting'
+          : parsed.isOperatorLast
+            ? 'waiting'
+            : 'needs_reply';
 
       items.push({
         id,
         workspace,
         channel: fm.channel,
-        direction: parsed.isOperatorLast ? 'waiting_external' : 'inbound',
-        state: parsed.isOperatorLast ? 'waiting' : 'needs_reply',
+        direction,
+        state,
         contact: fm.contact,
-        subject: `${fm.contact} · ${fm.date}`,
-        preview: `${parsed.lastSender}: ${parsed.lastLine}`,
+        subject: parsed.subjectOverride
+          ? `${parsed.subjectOverride} · ${fm.date}`
+          : `${fm.title} · ${fm.date}`,
+        preview:
+          fm.channel === 'Calls'
+            ? parsed.lastLine
+            : `${parsed.lastSender}: ${parsed.lastLine}`,
         fullText: parsed.tailBlock,
         sourceFile: entry.f,
         threadId: null,
@@ -285,9 +615,9 @@ export function collectVaultComms(config: RuntimeConfig): CommsItem[] {
         updatedAt: updatedIso,
       });
     }
+    return { items, scannedOk: true };
   } catch (err) {
     console.warn('[comms-collector] failed:', (err as Error).message);
+    return { items: [], scannedOk: false };
   }
-
-  return items;
 }

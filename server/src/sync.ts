@@ -82,7 +82,8 @@ export class SyncEngine {
     const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
     const t3Res = await collectFromT3(this.config, dispatchedReplies);
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
-    const vaultComms = collectVaultComms(this.config);
+    const vaultCommsRes = collectVaultComms(this.config);
+    const vaultComms = vaultCommsRes.items;
     const [linearRes, planeRes] = await Promise.all([
       collectLinearTrackers(this.config),
       collectPlaneTrackers(this.config),
@@ -163,6 +164,9 @@ export class SyncEngine {
     this.store.replaceHealthChecks([...healthRes.health, ...extraHealth]);
     this.store.replaceSubscriptions(healthRes.subscriptions);
     if (!t3Res.t3Error) {
+      if (t3Res.projectsOk) {
+        this.store.replaceProjects(t3Res.projects);
+      }
       this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
       this.store.resolveAnsweredT3Cards(
         t3Res.latestHumanReplyByThread,
@@ -170,9 +174,12 @@ export class SyncEngine {
       );
     }
 
-    // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded/completed T3 drafts
+    // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     for (const c of [...vaultComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
+    }
+    if (vaultCommsRes.scannedOk) {
+      this.store.pruneStaleVaultComms(new Set(vaultComms.map((c) => c.id)));
     }
     if (!t3Res.t3Error) {
       this.store.retireSupersededThreadDrafts(
@@ -401,6 +408,7 @@ export class SyncEngine {
   buildSnapshot(): DashboardSnapshot {
     const cards = this.store.listSnapshotCards(60);
     const workstreams = this.store.listWorkstreams();
+    const projects = this.store.listProjects();
     const comms = this.store.listComms();
     const health = this.store.listHealthChecks();
     const subscriptions = this.store.listSubscriptions();
@@ -434,6 +442,7 @@ export class SyncEngine {
       },
       cards,
       workstreams,
+      projects,
       comms,
       health,
       subscriptions,

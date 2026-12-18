@@ -6,8 +6,11 @@ import {
   ExternalLink,
   Mail,
   MessageSquare,
+  Phone,
+  Search,
   Send,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -22,11 +25,22 @@ interface CommsViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   selectedId?: string | null;
+  jumpRequest?: { commsId: string; nonce: number } | null;
   onSelectId?: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
 }
 
 type CommsTab = 'pending_drafts' | 'inbound' | 'waiting' | 'all';
+type ChannelFilter = 'all' | 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
+
+function normalizeChannelGroup(channel: string): ChannelFilter {
+  const low = channel.toLowerCase();
+  if (low.includes('whatsapp')) return 'WhatsApp';
+  if (low.includes('missive')) return 'Missive';
+  if (low.includes('mail') || low.includes('zoho') || low.includes('gmail')) return 'Email';
+  if (low.includes('call') || low.includes('fathom')) return 'Calls';
+  return 'all';
+}
 
 function CommsRow({
   item,
@@ -87,10 +101,13 @@ export function CommsView({
   snapshot,
   workspaceFilter,
   selectedId: controlledSelectedId,
+  jumpRequest,
   onSelectId,
   onSnapshot,
 }: CommsViewProps) {
   const [tab, setTab] = useState<CommsTab>('all');
+  const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all');
+  const [query, setQuery] = useState('');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const selectedId = controlledSelectedId ?? localSelectedId;
   const setSelectedId = (id: string | null) => {
@@ -101,8 +118,22 @@ export function CommsView({
   const [revisionNote, setRevisionNote] = useState('');
   const [editableDraft, setEditableDraft] = useState('');
   const [copied, setCopied] = useState(false);
+  const handledJumpNonceRef = useRef<number | null>(null);
 
-  const items = useMemo(() => {
+  // Reset filters ONLY once per explicit external jump (e.g. CommandPalette), never on SSE ticks
+  useEffect(() => {
+    if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
+    const match = snapshot.comms.find((c) => c.id === jumpRequest.commsId);
+    if (!match || match.state === 'archived') return;
+    handledJumpNonceRef.current = jumpRequest.nonce;
+    setTab('all');
+    setChannelFilter('all');
+    setQuery('');
+    setLocalSelectedId(match.id);
+    setMobileDetailOpen(true);
+  }, [jumpRequest, snapshot.comms]);
+
+  const tabScopedItems = useMemo(() => {
     return snapshot.comms.filter((c) => {
       if (c.state === 'archived') return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
@@ -112,6 +143,32 @@ export function CommsView({
       return true;
     });
   }, [snapshot.comms, workspaceFilter, tab]);
+
+  const channelCounts = useMemo(() => {
+    const counts: Record<ChannelFilter, number> = {
+      all: tabScopedItems.length,
+      WhatsApp: 0,
+      Missive: 0,
+      Email: 0,
+      Calls: 0,
+    };
+    for (const c of tabScopedItems) {
+      const grp = normalizeChannelGroup(c.channel);
+      if (grp !== 'all') counts[grp]++;
+    }
+    return counts;
+  }, [tabScopedItems]);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tabScopedItems.filter((c) => {
+      if (channelFilter !== 'all' && normalizeChannelGroup(c.channel) !== channelFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return `${c.contact} ${c.subject} ${c.preview} ${c.channel}`.toLowerCase().includes(q);
+    });
+  }, [tabScopedItems, channelFilter, query]);
 
   const active = items.find((i) => i.id === selectedId) ?? items[0] ?? null;
   const activeId = active?.id ?? null;
@@ -154,6 +211,52 @@ export function CommsView({
                 {label}
               </button>
             ))}
+          </div>
+
+          {/* Search box */}
+          <div className="relative mt-2.5">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+            <input
+              type="text"
+              aria-label="Filter comms"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter by contact, subject, channel..."
+              className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] pr-7 pl-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear comms filter"
+                onClick={() => setQuery('')}
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink)]"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Channel pills */}
+          <div className="mt-2 flex flex-wrap gap-1 text-[11px]">
+            {(['all', 'WhatsApp', 'Missive', 'Email', 'Calls'] as ChannelFilter[]).map((ch) => {
+              const count = channelCounts[ch];
+              if (ch !== 'all' && count === 0 && channelFilter !== ch) return null;
+              return (
+                <button
+                  key={ch}
+                  type="button"
+                  onClick={() => setChannelFilter(ch)}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 transition-colors ${
+                    channelFilter === ch
+                      ? 'bg-[var(--ink)] font-medium text-[var(--surface)]'
+                      : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <span>{ch === 'all' ? 'All channels' : ch}</span>
+                  <span className="font-mono text-[10px] tabular-nums opacity-75">{count}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -210,8 +313,10 @@ export function CommsView({
           <div className="mx-auto w-full max-w-[720px]">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
               <div className="flex items-center gap-2">
-                {active.channel.toLowerCase().includes('mail') ? (
+                {normalizeChannelGroup(active.channel) === 'Email' ? (
                   <Mail className="size-3.5 text-[var(--ink-muted)]" />
+                ) : normalizeChannelGroup(active.channel) === 'Calls' ? (
+                  <Phone className="size-3.5 text-[var(--ink-muted)]" />
                 ) : (
                   <MessageSquare className="size-3.5 text-[var(--ink-muted)]" />
                 )}

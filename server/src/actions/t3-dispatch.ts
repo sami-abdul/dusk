@@ -7,13 +7,33 @@ const execFileAsync = promisify(execFile);
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,127}$/;
 const IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
+const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 
 export function isValidThreadId(threadId: string): boolean {
   return THREAD_ID_RE.test(threadId);
 }
 
+export function isValidProjectId(projectId: string): boolean {
+  return THREAD_ID_RE.test(projectId) && !projectId.includes('..');
+}
+
 export function isValidProviderOrModel(value: string): boolean {
   return IDENT_RE.test(value);
+}
+
+export function isValidGitRef(ref: string): boolean {
+  if (!GIT_REF_RE.test(ref)) return false;
+  if (
+    ref.includes('..') ||
+    ref.includes('//') ||
+    ref.includes('@{') ||
+    ref.endsWith('/') ||
+    ref.endsWith('.') ||
+    ref.endsWith('.lock')
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export async function dispatchToT3Thread(
@@ -128,6 +148,167 @@ export async function configureT3Thread(
       stderr: (e.stderr ?? e.message ?? 't3 thread configure failed').trim(),
     };
   }
+}
+
+export async function startT3Thread(
+  config: RuntimeConfig,
+  opts: {
+    projectId: string;
+    message: string;
+    title?: string;
+    providerInstanceId?: string;
+    model?: string;
+    worktree?: string;
+    branch?: string;
+  }
+): Promise<{ ok: boolean; threadId: string | null; stdout: string; stderr: string; timedOut?: boolean }> {
+  if (!isValidProjectId(opts.projectId)) {
+    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid project identifier' };
+  }
+  const hasProvider = Boolean(opts.providerInstanceId?.trim());
+  const hasModel = Boolean(opts.model?.trim());
+  if (hasProvider !== hasModel) {
+    return {
+      ok: false,
+      threadId: null,
+      stdout: '',
+      stderr: 'Provider and model must be specified together',
+    };
+  }
+  if (
+    hasProvider &&
+    hasModel &&
+    (!isValidProviderOrModel(opts.providerInstanceId!.trim()) ||
+      !isValidProviderOrModel(opts.model!.trim()))
+  ) {
+    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid provider or model identifier' };
+  }
+  if (opts.worktree && !isValidGitRef(opts.worktree.trim())) {
+    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid worktree base ref' };
+  }
+  if (opts.branch) {
+    if (!opts.worktree) {
+      return { ok: false, threadId: null, stdout: '', stderr: 'Branch requires a worktree base ref' };
+    }
+    if (!isValidGitRef(opts.branch.trim())) {
+      return { ok: false, threadId: null, stdout: '', stderr: 'Invalid branch name' };
+    }
+  }
+
+  const args: string[] = ['thread', 'start', '--json'];
+  const cleanTitle = opts.title?.replace(/[\r\n\0\t]+/g, ' ').trim();
+  if (cleanTitle) {
+    args.push(`--title=${cleanTitle.slice(0, 160)}`);
+  } else {
+    args.push('--generate-title');
+  }
+  if (hasProvider && hasModel) {
+    args.push('--provider', opts.providerInstanceId!.trim(), '--model', opts.model!.trim());
+  }
+  if (opts.worktree) {
+    args.push('--worktree', opts.worktree.trim());
+  }
+  if (opts.branch) {
+    args.push('--branch', opts.branch.trim());
+  }
+  args.push(opts.projectId, '-');
+
+  return new Promise((resolve) => {
+    const child = spawn(config.t3CliBin, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    let killTimer: NodeJS.Timeout | null = null;
+
+    const extractThreadId = (rawOut: string): string | null => {
+      const trimmed = rawOut.trim();
+      if (!trimmed) return null;
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        const direct = parsed.threadId ?? parsed.thread_id ?? parsed.id;
+        if (typeof direct === 'string' && isValidThreadId(direct.trim())) {
+          return direct.trim();
+        }
+        const th = parsed.thread as Record<string, unknown> | undefined;
+        if (th && typeof th.id === 'string' && isValidThreadId(th.id.trim())) {
+          return th.id.trim();
+        }
+      } catch {
+        const line = trimmed.split(/\r?\n/).pop()?.trim() ?? '';
+        if (isValidThreadId(line)) return line;
+      }
+      return null;
+    };
+
+    const finish = (result: {
+      ok: boolean;
+      threadId: string | null;
+      stdout: string;
+      stderr: string;
+      timedOut?: boolean;
+    }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM');
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }, 2000);
+      finish({
+        ok: false,
+        threadId: null,
+        timedOut: true,
+        stdout,
+        stderr:
+          'T3 thread start timed out after 60s; check T3 before retrying to avoid starting duplicate threads.',
+      });
+    }, 60000);
+
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length < MAX_OUTPUT_BYTES) {
+        stdout += String(chunk).slice(0, MAX_OUTPUT_BYTES - stdout.length);
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < MAX_OUTPUT_BYTES) {
+        stderr += String(chunk).slice(0, MAX_OUTPUT_BYTES - stderr.length);
+      }
+    });
+    child.stdin.on('error', () => {
+      // Prevent uncaught EPIPE if child exits before stdin finishes writing
+    });
+    child.on('error', (err) => {
+      finish({ ok: false, threadId: null, stdout, stderr: err.message });
+    });
+    child.on('close', (code) => {
+      const ok = code === 0;
+      finish({
+        ok,
+        threadId: ok ? extractThreadId(stdout) : null,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+      });
+    });
+
+    try {
+      child.stdin.write(opts.message);
+      child.stdin.end();
+    } catch {
+      // handled by close/error listeners
+    }
+  });
 }
 
 export async function getT3ThreadMessages(
