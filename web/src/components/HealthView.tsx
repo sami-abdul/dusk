@@ -189,13 +189,13 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
     if (reassigningSubId || streams.length === 0) return;
     setReassigningSubId(sourceSub.id);
     let moved = 0;
-    let failed = 0;
+    const failures: { title: string; reason: string }[] = [];
     let latestSnap: DashboardSnapshot | null = null;
     try {
       for (const ws of streams) {
         try {
           const nextModel = chooseTargetModel(ws, targetSub.provider);
-          // Skip per-stream full sync so batch failover completes quickly, then run one final sync
+          // Skip per-stream full sync so batch failover completes quickly; server still updates workstreams row immediately
           const res = await api.configureThread(
             ws.threadId,
             targetSub.providerId,
@@ -204,8 +204,11 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
           );
           latestSnap = res.snapshot;
           moved++;
-        } catch {
-          failed++;
+        } catch (err) {
+          failures.push({
+            title: ws.title,
+            reason: (err as Error)?.message || 'Configuration error',
+          });
         }
       }
       if (moved > 0) {
@@ -217,14 +220,20 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
       } else if (latestSnap) {
         onSnapshot(latestSnap);
       }
-      if (moved > 0 && failed === 0) {
+      const failSummary = failures
+        .slice(0, 3)
+        .map((f) => `${f.title}: ${f.reason}`)
+        .join('; ');
+      if (moved > 0 && failures.length === 0) {
         toast.success(`Reassigned ${moved} stream${moved === 1 ? '' : 's'} to ${targetSub.name}`);
       } else if (moved > 0) {
         toast.warning(`Moved ${moved} of ${streams.length} streams to ${targetSub.name}`, {
-          description: `${failed} failed to reconfigure`,
+          description: `${failures.length} failed (${failSummary})`,
         });
       } else {
-        toast.error(`Could not reassign streams to ${targetSub.name}`);
+        toast.error(`Could not reassign streams to ${targetSub.name}`, {
+          description: failSummary || 'Configuration error',
+        });
       }
     } finally {
       setReassigningSubId(null);
@@ -316,7 +325,8 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
             {snapshot.subscriptions.map((sub) => {
               const pct = Math.max(sub.sevenDayPct ?? 0, sub.fiveHourPct ?? 0);
-              const isWarn = sub.canServe && pct >= 70 && pct < 90;
+              const isCritical = !sub.canServe || pct >= 90;
+              const isWarn = !isCritical && pct >= 70;
               const boundStreams = boundStreamsByProvider.get(sub.providerId) ?? [];
               const stressed = isSubscriptionStressed(sub);
               const failoverTarget =
@@ -359,14 +369,18 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
                       </div>
                       <span
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          !sub.canServe
+                          isCritical
                             ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
                             : isWarn
                               ? 'bg-[var(--warn-soft)] text-[var(--warn)]'
                               : 'bg-[var(--ok-soft)] text-[var(--ok)]'
                         }`}
                       >
-                        {sub.canServe ? 'Serving' : sub.state.replace('_', ' ')}
+                        {!sub.canServe
+                          ? sub.state.replace('_', ' ')
+                          : pct >= 90
+                            ? 'Near limit'
+                            : 'Serving'}
                       </span>
                     </div>
 

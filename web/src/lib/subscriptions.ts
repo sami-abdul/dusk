@@ -40,9 +40,14 @@ export function chooseTargetModel(
   );
 }
 
-export function worstQuotaPct(sub: SubscriptionStatus | undefined): number {
-  if (!sub) return 0;
+export function measuredQuotaPct(sub: SubscriptionStatus | undefined): number | null {
+  if (!sub) return null;
+  if (sub.sevenDayPct === null && sub.fiveHourPct === null) return null;
   return Math.max(sub.sevenDayPct ?? 0, sub.fiveHourPct ?? 0);
+}
+
+export function worstQuotaPct(sub: SubscriptionStatus | undefined): number {
+  return measuredQuotaPct(sub) ?? 0;
 }
 
 export function isSubscriptionStressed(sub: SubscriptionStatus | undefined): boolean {
@@ -55,7 +60,8 @@ export function isSubscriptionStressed(sub: SubscriptionStatus | undefined): boo
 
 /**
  * Find the healthiest serving subscription slot in the same provider family,
- * excluding the current slot. Prefers non-stressed, non-last-resort slots with lowest quota usage.
+ * excluding the current slot. Uses a strictly transitive lexicographic ranking:
+ * unstressed -> measured quota -> non-last-resort -> 20% quota bucket -> routingOrder -> exact quota -> id.
  */
 export function findBestFailoverTarget(
   currentProviderId: string,
@@ -72,25 +78,32 @@ export function findBestFailoverTarget(
   });
   if (candidates.length === 0) return null;
 
+  const rankTuple = (s: SubscriptionStatus): [number, number, number, number, number, number] => {
+    const pct = measuredQuotaPct(s);
+    const stressed = isSubscriptionStressed(s) ? 1 : 0;
+    const unmeasured = pct === null ? 1 : 0;
+    const lastResort = s.isLastResort ? 1 : 0;
+    const bucket = pct === null ? 99 : Math.floor(pct / 20);
+    const order = s.routingOrder ?? 99;
+    return [stressed, unmeasured, lastResort, bucket, order, pct ?? 100];
+  };
+
   candidates.sort((a, b) => {
-    // Unstressed slots always beat nearly-full slots
-    const aStressed = isSubscriptionStressed(a) ? 1 : 0;
-    const bStressed = isSubscriptionStressed(b) ? 1 : 0;
-    if (aStressed !== bStressed) return aStressed - bStressed;
-    if (a.isLastResort !== b.isLastResort) return a.isLastResort ? 1 : -1;
-    const ap = worstQuotaPct(a);
-    const bp = worstQuotaPct(b);
-    if (Math.abs(ap - bp) >= 15) return ap - bp;
-    const ao = a.routingOrder ?? 99;
-    const bo = b.routingOrder ?? 99;
-    if (ao !== bo) return ao - bo;
-    return ap - bp;
+    const ra = rankTuple(a);
+    const rb = rankTuple(b);
+    for (let i = 0; i < ra.length; i++) {
+      if (ra[i] !== rb[i]) return ra[i] - rb[i];
+    }
+    return a.providerId.localeCompare(b.providerId);
   });
 
   const best = candidates[0];
-  // If the current slot is still serving, only suggest failover if the target actually has more headroom
-  if (currentSub?.canServe && worstQuotaPct(best) >= worstQuotaPct(currentSub)) {
-    return null;
+  const bestPct = measuredQuotaPct(best);
+  const currentPct = measuredQuotaPct(currentSub);
+  // If the current slot is still serving, only suggest a target with a measured quota strictly lower than current
+  if (currentSub?.canServe) {
+    if (bestPct === null) return null;
+    if (currentPct !== null && bestPct >= currentPct) return null;
   }
   return best;
 }

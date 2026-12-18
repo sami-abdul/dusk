@@ -685,6 +685,7 @@ export async function createApp(opts?: {
     if (!res.ok) {
       return reply.code(502).send({ error: res.stderr || 'Failed to configure thread' });
     }
+    store.updateWorkstreamProvider(threadId, body.provider, body.model);
     store.recordAudit({
       action: 'switch_subscription',
       targetType: 'thread',
