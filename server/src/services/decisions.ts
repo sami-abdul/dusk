@@ -9,6 +9,8 @@ export interface DecisionSelectionInput {
   index: number;
   choice: DecisionChoice;
   overrideText?: string;
+  expectedDefaultAction?: string;
+  expectedItemHash?: string;
 }
 
 export interface DecisionRequestPayload {
@@ -17,6 +19,7 @@ export interface DecisionRequestPayload {
   lane?: 'min' | 'max' | null;
   attachments?: { path: string }[];
   markDone?: boolean;
+  expectedAskMessageId?: string | null;
 }
 
 export interface StoredAnsweredDecision {
@@ -42,7 +45,7 @@ export interface DecisionCompositionResult {
 
 export interface DecisionCompositionError {
   ok: false;
-  status: 400;
+  status: 400 | 409;
   error: string;
 }
 
@@ -108,6 +111,18 @@ export function validateAndComposeDecisions(
   const rawAttachments = payload.attachments ?? [];
   const lane = payload.lane ?? null;
 
+  // Reject stale ask versions BEFORE any dispatch when the client supplies expectedAskMessageId
+  if (
+    payload.expectedAskMessageId !== undefined &&
+    (card.askMessageId ?? null) !== (payload.expectedAskMessageId ?? null)
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'This card updated with a newer ask; refresh and review before confirming.',
+    };
+  }
+
   // Validate and resolve canonical paths inside uploadsDir (never dispatch caller-supplied raw strings)
   const canonicalAttachmentPaths: string[] = [];
   for (const att of rawAttachments) {
@@ -168,6 +183,40 @@ export function validateAndComposeDecisions(
           error: `Item ${itemNum} is irreversible and requires explicit approval or override.`,
         };
       }
+      if (d.choice === 'approve') {
+        const expectedDef = (d.expectedDefaultAction ?? '').trim();
+        if (!expectedDef) {
+          return {
+            ok: false,
+            status: 400,
+            error: `Item ${itemNum} approval must confirm the exact proposed default action.`,
+          };
+        }
+        if (expectedDef !== item.defaultAction.trim()) {
+          return {
+            ok: false,
+            status: 409,
+            error: `Item ${itemNum} proposed default changed since you viewed it; review before approving.`,
+          };
+        }
+      } else if (
+        d.expectedDefaultAction !== undefined &&
+        d.expectedDefaultAction.trim() !== item.defaultAction.trim()
+      ) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Item ${itemNum} proposed default changed since you viewed it.`,
+        };
+      }
+    }
+
+    if (d.expectedItemHash !== undefined && d.expectedItemHash !== hashDecisionItem(item)) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+      };
     }
 
     if (d.choice === 'override' && !(d.overrideText ?? '').trim()) {

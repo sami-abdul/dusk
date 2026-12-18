@@ -2644,6 +2644,46 @@ title: "Contact A on WhatsApp, 18 December 2026"
         expect(answerOnlyFirst.statusCode).toBe(200);
         expect(answerOnlyFirst.json().allResolved).toBe(false);
         expect(store.getCardById(changingCard.id)?.status).toBe('open');
+
+        // 9. Stale irreversible approval and stale askMessageId are rejected with 409 before dispatch
+        const irrevCard = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_stale_approve',
+          threadId: null,
+          askMessageId: 'msg_prod_2',
+          items: [
+            {
+              ask: 'Clean up archive',
+              defaultAction: 'Delete the production archive',
+              hasDefault: true,
+              reversible: false,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        }).card;
+        const staleApprove = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${irrevCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: 'msg_prod_2',
+            decisions: [
+              {
+                index: 0,
+                choice: 'approve',
+                expectedDefaultAction: 'Delete the test archive',
+              },
+            ],
+          },
+        });
+        expect(staleApprove.statusCode).toBe(409);
+        const staleReply = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${irrevCard.id}/reply`,
+          payload: { message: 'Approved', expectedAskMessageId: 'msg_old_1' },
+        });
+        expect(staleReply.statusCode).toBe(409);
+        expect(store.getCardById(irrevCard.id)?.status).toBe('open');
       } finally {
         await app.close();
       }

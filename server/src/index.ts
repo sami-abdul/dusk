@@ -355,6 +355,7 @@ export async function createApp(opts?: {
         markDone: z.boolean().optional().default(true),
         confirmSent: z.boolean().optional().default(false),
         lane: z.enum(['min', 'max']).nullable().optional(),
+        expectedAskMessageId: z.string().max(200).nullable().optional(),
         attachments: z
           .array(z.object({ path: z.string().min(1).max(512) }))
           .max(10)
@@ -363,77 +364,103 @@ export async function createApp(opts?: {
       })
       .parse(req.body);
 
-    const card = store.getCardById(id);
-    if (!card) return reply.code(404).send({ error: 'Card not found' });
-
-    const canonicalAttachments: string[] = [];
-    for (const att of body.attachments) {
-      const canonical = resolveUploadedAttachmentPath(att.path, uploadsDir);
-      if (!canonical) {
-        return reply.code(400).send({ error: 'Attachment path must be a valid uploaded file' });
-      }
-      canonicalAttachments.push(canonical);
+    if (inFlightCardMutations.has(id)) {
+      return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card' });
     }
-
-    const parts: string[] = [];
-    if (body.lane) parts.push(`${body.lane} lane`);
-    parts.push(body.message.trim());
-    if (canonicalAttachments.length > 0) {
-      parts.push(`Attached files:\n${canonicalAttachments.map((p) => `- ${p}`).join('\n')}`);
-    }
-    const finalMessage = parts.join('\n\n');
-
-    if (card.threadId) {
-      if (await isThreadExcludedById(config, card.threadId)) {
-        return reply.code(403).send({ error: 'Thread is excluded by policy' });
-      }
-      const dispatchedAt = new Date().toISOString();
-      // Reserve dispatch BEFORE spawning t3 so any concurrent sync recognizes the echo immediately
-      const dispatchId = store.recordDispatchedReply(
-        card.threadId,
-        card.id,
-        hashReplyText(finalMessage),
-        dispatchedAt,
-        null
-      );
-      const res = await dispatchToT3Thread(config, card.threadId, finalMessage);
-      if (!res.ok) {
-        if (!res.timedOut) {
-          store.deleteDispatchedReply(dispatchId);
-        }
+    inFlightCardMutations.add(id);
+    try {
+      const card = store.getCardById(id);
+      if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (
+        body.expectedAskMessageId !== undefined &&
+        (card.askMessageId ?? null) !== (body.expectedAskMessageId ?? null)
+      ) {
         return reply
-          .code(res.timedOut ? 504 : 502)
-          .send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
+          .code(409)
+          .send({ error: 'This card updated with a newer ask; refresh before replying.' });
       }
-      store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
-      store.recordAudit({
-        action: 't3_reply',
-        targetType: 'card',
-        targetId: card.id,
-        summary: `Replied to ${card.threadTitle ?? card.threadId}`,
-        detail: finalMessage.slice(0, 240),
-      });
-    } else {
-      store.recordAudit({
-        action: 'card_note',
-        targetType: 'card',
-        targetId: card.id,
-        summary: `Recorded response on ${card.title}`,
-        detail: finalMessage.slice(0, 240),
-      });
-    }
 
-    if (body.markDone) {
-      store.updateCardStatus(card.id, 'done', { resolutionNote: finalMessage.slice(0, 140) });
-      // Only approve the matching contact's draft when explicitly confirmed via slide-to-confirm
-      if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
-        const draftContact =
-          typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : null;
-        store.approvePendingDraftCommsForThread(card.threadId, draftContact);
+      const expectedAskMsgId = card.askMessageId ?? null;
+      const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+
+      const canonicalAttachments: string[] = [];
+      for (const att of body.attachments) {
+        const canonical = resolveUploadedAttachmentPath(att.path, uploadsDir);
+        if (!canonical) {
+          return reply.code(400).send({ error: 'Attachment path must be a valid uploaded file' });
+        }
+        canonicalAttachments.push(canonical);
       }
-      store.reconcileWorkstreamsFromOpenCards();
+
+      const parts: string[] = [];
+      if (body.lane) parts.push(`${body.lane} lane`);
+      parts.push(body.message.trim());
+      if (canonicalAttachments.length > 0) {
+        parts.push(`Attached files:\n${canonicalAttachments.map((p) => `- ${p}`).join('\n')}`);
+      }
+      const finalMessage = parts.join('\n\n');
+
+      if (card.threadId) {
+        if (await isThreadExcludedById(config, card.threadId)) {
+          return reply.code(403).send({ error: 'Thread is excluded by policy' });
+        }
+        const dispatchedAt = new Date().toISOString();
+        // Reserve dispatch BEFORE spawning t3 so any concurrent sync recognizes the echo immediately
+        const dispatchId = store.recordDispatchedReply(
+          card.threadId,
+          card.id,
+          hashReplyText(finalMessage),
+          dispatchedAt,
+          null
+        );
+        const res = await dispatchToT3Thread(config, card.threadId, finalMessage);
+        if (!res.ok) {
+          if (!res.timedOut) {
+            store.deleteDispatchedReply(dispatchId);
+          }
+          return reply
+            .code(res.timedOut ? 504 : 502)
+            .send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
+        }
+        store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+        store.recordAudit({
+          action: 't3_reply',
+          targetType: 'card',
+          targetId: card.id,
+          summary: `Replied to ${card.threadTitle ?? card.threadId}`,
+          detail: finalMessage.slice(0, 240),
+        });
+      } else {
+        store.recordAudit({
+          action: 'card_note',
+          targetType: 'card',
+          targetId: card.id,
+          summary: `Recorded response on ${card.title}`,
+          detail: finalMessage.slice(0, 240),
+        });
+      }
+
+      const freshCard = store.getCardById(card.id);
+      const stillSameAsk = cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes);
+      if (body.markDone && stillSameAsk) {
+        store.updateCardStatus(card.id, 'done', { resolutionNote: finalMessage.slice(0, 140) });
+        // Only approve the matching contact's draft when explicitly confirmed via slide-to-confirm
+        if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
+          const draftContact =
+            typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : null;
+          store.approvePendingDraftCommsForThread(card.threadId, draftContact);
+        }
+        store.reconcileWorkstreamsFromOpenCards();
+      }
+      return {
+        ok: true,
+        askSuperseded: !stillSameAsk,
+        dispatchedMessage: finalMessage,
+        snapshot: sync.emitSnapshot(),
+      };
+    } finally {
+      inFlightCardMutations.delete(id);
     }
-    return { ok: true, dispatchedMessage: finalMessage, snapshot: sync.emitSnapshot() };
   });
 
   app.post('/api/cards/:id/decide', async (req, reply) => {
@@ -446,12 +473,15 @@ export async function createApp(opts?: {
               index: z.number().int().min(0).max(50),
               choice: z.enum(['default', 'approve', 'override', 'hold', 'done']),
               overrideText: z.string().max(4000).optional(),
+              expectedDefaultAction: z.string().max(4000).optional(),
+              expectedItemHash: z.string().max(64).optional(),
             })
           )
           .max(50)
           .default([]),
         note: z.string().max(8000).optional(),
         lane: z.enum(['min', 'max']).nullable().optional(),
+        expectedAskMessageId: z.string().max(200).nullable().optional(),
         attachments: z
           .array(z.object({ path: z.string().min(1).max(512) }))
           .max(10)
@@ -544,6 +574,12 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/take-default', async (req, reply) => {
     const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        expectedAskMessageId: z.string().max(200).nullable().optional(),
+      })
+      .optional()
+      .parse(req.body ?? {});
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card' });
     }
@@ -553,6 +589,14 @@ export async function createApp(opts?: {
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (card.status !== 'open') {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
+      }
+      if (
+        body?.expectedAskMessageId !== undefined &&
+        (card.askMessageId ?? null) !== (body.expectedAskMessageId ?? null)
+      ) {
+        return reply
+          .code(409)
+          .send({ error: 'This card updated with a newer ask; refresh before accepting defaults.' });
       }
       if (card.kind === 'outbound_draft' || card.kind === 'auth_grant') {
         return reply
