@@ -41,6 +41,7 @@ import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hove
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import {
   api,
+  type CardStateSnapshot,
   formatPktTime,
   formatRelativeTime,
   tomorrowMorningPktIso,
@@ -317,48 +318,107 @@ export function InboxView({
     ) => {
       if (batchBusy || selectedVisibleIds.length === 0) return;
       setBatchBusy(true);
+      const CHUNK_SIZE = 200;
+      const allPreviousStates: CardStateSnapshot[] = [];
+      let totalUpdated = 0;
+      let latestSnap: DashboardSnapshot | null = null;
+      let chunkError: Error | null = null;
+
       try {
-        const res = await api.batchSetCardStatus(selectedVisibleIds, targetStatus, {
-          snoozedUntil: opts?.snoozedUntil ?? null,
-          note: `batch_${targetStatus}_in_inbox`,
-        });
-        onSnapshot(res.snapshot);
-        setSelectMode(false);
-        setSelectedIds(new Set());
-        const actionLabel =
-          opts?.label ??
-          (targetStatus === 'done'
-            ? 'Marked done'
-            : targetStatus === 'snoozed'
-              ? 'Snoozed'
-              : targetStatus === 'hidden'
-                ? 'Hidden'
-                : 'Reopened');
-        toast.success(
-          `${actionLabel} ${res.updatedCount} card${res.updatedCount === 1 ? '' : 's'}`,
-          {
-            description:
-              targetStatus === 'snoozed' && opts?.snoozedUntil
-                ? `Returns ${formatPktTime(opts.snoozedUntil)}`
-                : undefined,
-            action: {
-              label: 'Undo',
-              onAction: async () => {
-                try {
-                  const restored = await api.batchRestoreCardStates(res.previousStates);
-                  onSnapshot(restored.snapshot);
-                  toast.success(
-                    `Restored ${restored.restoredCount} card${restored.restoredCount === 1 ? '' : 's'}`
-                  );
-                } catch (err) {
-                  toast.error('Batch undo failed', { description: (err as Error).message });
-                }
-              },
-            },
+        for (let i = 0; i < selectedVisibleIds.length; i += CHUNK_SIZE) {
+          const chunk = selectedVisibleIds.slice(i, i + CHUNK_SIZE);
+          try {
+            const res = await api.batchSetCardStatus(chunk, targetStatus, {
+              snoozedUntil: opts?.snoozedUntil ?? null,
+              note: `batch_${targetStatus}_in_inbox`,
+            });
+            totalUpdated += res.updatedCount;
+            allPreviousStates.push(...res.previousStates);
+            latestSnap = res.snapshot;
+          } catch (err) {
+            chunkError = err as Error;
+            break;
           }
-        );
-      } catch (err) {
-        toast.error('Batch action failed', { description: (err as Error).message });
+        }
+
+        if (latestSnap) {
+          onSnapshot(latestSnap);
+        }
+
+        const undoAction =
+          allPreviousStates.length > 0
+            ? {
+                label: 'Undo',
+                onAction: async () => {
+                  try {
+                    let restoredTotal = 0;
+                    let skippedTotal = 0;
+                    let undoSnap: DashboardSnapshot | null = null;
+                    for (let i = 0; i < allPreviousStates.length; i += CHUNK_SIZE) {
+                      const slice = allPreviousStates.slice(i, i + CHUNK_SIZE);
+                      const restored = await api.batchRestoreCardStates(slice);
+                      restoredTotal += restored.restoredCount;
+                      skippedTotal += restored.skippedCount;
+                      undoSnap = restored.snapshot;
+                    }
+                    if (undoSnap) onSnapshot(undoSnap);
+                    if (restoredTotal > 0) {
+                      toast.success(
+                        `Restored ${restoredTotal} card${restoredTotal === 1 ? '' : 's'}`,
+                        {
+                          description:
+                            skippedTotal > 0
+                              ? `${skippedTotal} skipped because they changed after the batch`
+                              : undefined,
+                        }
+                      );
+                    } else {
+                      toast('Nothing to undo', {
+                        description: 'Selected cards already changed after the batch action.',
+                      });
+                    }
+                  } catch (err) {
+                    toast.error('Batch undo failed', { description: (err as Error).message });
+                  }
+                },
+              }
+            : undefined;
+
+        if (totalUpdated > 0) {
+          setSelectMode(false);
+          setSelectedIds(new Set());
+          const actionLabel =
+            opts?.label ??
+            (targetStatus === 'done'
+              ? 'Marked done'
+              : targetStatus === 'snoozed'
+                ? 'Snoozed'
+                : targetStatus === 'hidden'
+                  ? 'Hidden'
+                  : 'Reopened');
+          if (chunkError) {
+            toast.warning(
+              `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards`,
+              {
+                description: chunkError.message,
+                action: undoAction,
+              }
+            );
+          } else {
+            toast.success(
+              `${actionLabel} ${totalUpdated} card${totalUpdated === 1 ? '' : 's'}`,
+              {
+                description:
+                  targetStatus === 'snoozed' && opts?.snoozedUntil
+                    ? `Returns ${formatPktTime(opts.snoozedUntil)}`
+                    : undefined,
+                action: undoAction,
+              }
+            );
+          }
+        } else if (chunkError) {
+          toast.error('Batch action failed', { description: chunkError.message });
+        }
       } finally {
         setBatchBusy(false);
       }

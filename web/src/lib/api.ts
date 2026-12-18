@@ -38,6 +38,8 @@ export interface CardStateSnapshot {
   snoozedUntil: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
+  expectedStatus?: CardStatus;
+  expectedUpdatedAt?: string;
 }
 
 export const api = {
@@ -105,13 +107,15 @@ export const api = {
     }),
 
   batchRestoreCardStates: (entries: CardStateSnapshot[]) =>
-    apiFetch<{ ok: boolean; restoredCount: number; snapshot: DashboardSnapshot }>(
-      '/api/cards/batch-restore',
-      {
-        method: 'POST',
-        body: JSON.stringify({ entries }),
-      }
-    ),
+    apiFetch<{
+      ok: boolean;
+      restoredCount: number;
+      skippedCount: number;
+      snapshot: DashboardSnapshot;
+    }>('/api/cards/batch-restore', {
+      method: 'POST',
+      body: JSON.stringify({ entries }),
+    }),
 
   startThread: (payload: {
     projectId: string;

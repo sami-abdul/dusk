@@ -1776,10 +1776,41 @@ printf "RIFF0000WAVE" > "$out"
         expect(undoRes.statusCode).toBe(200);
         const undoBody = undoRes.json();
         expect(undoBody.restoredCount).toBe(2);
+        expect(undoBody.skippedCount).toBe(0);
         expect(store.getCardById(c1.id)?.status).toBe('open');
         expect(store.getCardById(c2.id)?.status).toBe('open');
         expect(undoBody.snapshot.workstreams[0].status).toBe('needs_you');
         expect(undoBody.snapshot.workstreams[0].blockedOnMeCount).toBe(2);
+
+        // Optimistic lock guard: batch-snooze both, then manually resolve c1; Undo must NOT overwrite c1!
+        const batchSnooze = await app.inject({
+          method: 'POST',
+          url: '/api/cards/batch-status',
+          headers: { origin: 'http://127.0.0.1:8470', host: '127.0.0.1:8470' },
+          payload: {
+            ids: [c1.id, c2.id],
+            status: 'snoozed',
+            snoozedUntil: new Date(Date.now() + 4 * 3600 * 1000).toISOString(),
+          },
+        });
+        expect(batchSnooze.statusCode).toBe(200);
+        const snoozeBody = batchSnooze.json();
+        // Later decision on c1 before Undo is clicked
+        store.updateCardStatus(c1.id, 'done', { resolutionNote: 'answered_in_t3' });
+
+        const guardedUndo = await app.inject({
+          method: 'POST',
+          url: '/api/cards/batch-restore',
+          headers: { origin: 'http://127.0.0.1:8470', host: '127.0.0.1:8470' },
+          payload: { entries: snoozeBody.previousStates },
+        });
+        expect(guardedUndo.statusCode).toBe(200);
+        const guardedBody = guardedUndo.json();
+        expect(guardedBody.restoredCount).toBe(1);
+        expect(guardedBody.skippedCount).toBe(1);
+        expect(store.getCardById(c1.id)?.status).toBe('done');
+        expect(store.getCardById(c1.id)?.resolutionNote).toBe('answered_in_t3');
+        expect(store.getCardById(c2.id)?.status).toBe('open');
       } finally {
         await app.close();
       }

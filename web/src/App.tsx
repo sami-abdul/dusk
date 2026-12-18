@@ -374,7 +374,7 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) return;
-      if (target?.closest('[role="dialog"], button, a, [role="tab"], [role="slider"]')) return;
+      if (target?.closest('[role="dialog"], [role="slider"]')) return;
       if (e.key === '1') {
         e.preventDefault();
         setView('inbox');

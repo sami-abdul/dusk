@@ -45,6 +45,8 @@ export interface CardStateSnapshot {
   snoozedUntil: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
+  expectedStatus?: CardStatus;
+  expectedUpdatedAt?: string;
 }
 
 export class Store {
@@ -680,6 +682,8 @@ export class Store {
           snoozedUntil: existing.snoozed_until ? String(existing.snoozed_until) : null,
           resolvedAt: existing.resolved_at ? String(existing.resolved_at) : null,
           resolutionNote: existing.resolution_note ? String(existing.resolution_note) : null,
+          expectedStatus: status,
+          expectedUpdatedAt: now,
         });
         upd.run(status, resolvedAt, resolutionNote, snoozedUntil, now, id);
         updatedIds.push(id);
@@ -692,33 +696,48 @@ export class Store {
     return { updatedIds, previousStates };
   }
 
-  restoreCardStates(entries: CardStateSnapshot[]): number {
+  restoreCardStates(entries: CardStateSnapshot[]): { restoredCount: number; skippedCount: number } {
     const deduped = new Map<string, CardStateSnapshot>();
     for (const entry of entries) {
       if (!deduped.has(entry.id)) deduped.set(entry.id, entry);
     }
     const now = new Date().toISOString();
-    let restored = 0;
+    let restoredCount = 0;
+    let skippedCount = 0;
     this.runInTransaction(() => {
-      const upd = this.db.prepare(
-        `UPDATE cards SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ? WHERE id = ?`
+      const updGuarded = this.db.prepare(
+        `UPDATE cards
+         SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ?
+         WHERE id = ?
+           AND (? IS NULL OR status = ?)
+           AND (? IS NULL OR updated_at = ?)`
       );
       for (const entry of deduped.values()) {
-        const res = upd.run(
+        const expStatus = entry.expectedStatus ?? null;
+        const expUpdatedAt = entry.expectedUpdatedAt ?? null;
+        const res = updGuarded.run(
           entry.status,
           entry.snoozedUntil ?? null,
           entry.resolvedAt ?? null,
           entry.resolutionNote ?? null,
           now,
-          entry.id
+          entry.id,
+          expStatus,
+          expStatus,
+          expUpdatedAt,
+          expUpdatedAt
         );
-        restored += Number(res.changes);
+        if (Number(res.changes) > 0) {
+          restoredCount++;
+        } else {
+          skippedCount++;
+        }
       }
     });
-    if (restored > 0) {
+    if (restoredCount > 0) {
       this.reconcileWorkstreamsFromOpenCards();
     }
-    return restored;
+    return { restoredCount, skippedCount };
   }
 
   reconcileWorkstreamsFromOpenCards(): void {

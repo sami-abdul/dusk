@@ -539,6 +539,8 @@ export async function createApp(opts?: {
               snoozedUntil: z.string().datetime().nullable().optional(),
               resolvedAt: z.string().datetime().nullable().optional(),
               resolutionNote: z.string().max(1000).nullable().optional(),
+              expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
+              expectedUpdatedAt: z.string().datetime().optional(),
             })
           )
           .min(1)
@@ -546,29 +548,33 @@ export async function createApp(opts?: {
       })
       .parse(req.body);
 
-    const restored = store.restoreCardStates(
+    const { restoredCount, skippedCount } = store.restoreCardStates(
       body.entries.map((e) => ({
         id: e.id,
         status: e.status,
         snoozedUntil: e.snoozedUntil ?? null,
         resolvedAt: e.resolvedAt ?? null,
         resolutionNote: e.resolutionNote ?? null,
+        expectedStatus: e.expectedStatus,
+        expectedUpdatedAt: e.expectedUpdatedAt,
       }))
     );
 
-    if (restored === 0) {
+    if (restoredCount === 0 && skippedCount === 0) {
       return reply.code(404).send({ error: 'No matching cards found to restore' });
     }
 
-    store.recordAudit({
-      action: 'batch_card_undo',
-      targetType: 'card',
-      targetId: body.entries[0].id,
-      summary: `Restored ${restored} card${restored === 1 ? '' : 's'} from batch action`,
-      detail: null,
-    });
+    if (restoredCount > 0) {
+      store.recordAudit({
+        action: 'batch_card_undo',
+        targetType: 'card',
+        targetId: body.entries[0].id,
+        summary: `Restored ${restoredCount} card${restoredCount === 1 ? '' : 's'} from batch action`,
+        detail: skippedCount > 0 ? `${skippedCount} skipped because card changed since batch` : null,
+      });
+    }
 
-    return { ok: true, restoredCount: restored, snapshot: sync.emitSnapshot() };
+    return { ok: true, restoredCount, skippedCount, snapshot: sync.emitSnapshot() };
   });
 
   app.post('/api/cards/:id/priority', async (req, reply) => {

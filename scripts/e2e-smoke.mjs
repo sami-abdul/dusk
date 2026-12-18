@@ -694,7 +694,10 @@ async function main() {
     await cdp.clickButtonByText('Select all (2)');
     await cdp.waitFor(`document.body.innerText.includes('2 selected')`, 'All 2 open cards selected');
     await cdp.clickButtonByText('Mark done');
-    await cdp.waitFor(`document.body.innerText.includes('No open cards in this view')`, 'Batch mark done clears open queue');
+    await cdp.waitFor(
+      `document.body.innerText.includes('No open cards in this view') && document.body.innerText.includes('Undo')`,
+      'Batch mark done clears open queue and shows Undo toast'
+    );
     await cdp.clickButtonByText('Undo');
     await cdp.waitFor(
       `document.body.innerText.includes('prod-db-cutover') && document.body.innerText.includes('Partner One')`,
