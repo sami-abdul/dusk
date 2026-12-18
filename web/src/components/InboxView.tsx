@@ -485,10 +485,15 @@ export function InboxView({
       onJumpHandled?.();
       return;
     }
-    pendingJumpCardIdRef.current = match.id;
-    setStatusTab(
-      match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed'
-    );
+    const targetTab: QueueStatusTab =
+      match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed';
+    const alreadyVisible =
+      targetTab === statusTab &&
+      !queueQuery &&
+      !threadFilter &&
+      filteredCards.some((c) => c.id === match.id);
+    pendingJumpCardIdRef.current = alreadyVisible ? null : match.id;
+    setStatusTab(targetTab);
     setQueueQuery('');
     setThreadFilter(null);
     setSelectMode(false);
@@ -496,7 +501,7 @@ export function InboxView({
     setMobileDetailOpen(true);
     onSelectCard(match.id);
     onJumpHandled?.();
-  }, [jumpRequest, snapshot.cards, onSelectCard, onJumpHandled]);
+  }, [jumpRequest, snapshot.cards, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
 
   const activeCard = useMemo(() => {
     if (filteredCards.length === 0) return null;
@@ -1092,6 +1097,7 @@ export function InboxView({
                             showWorkspace={workspaceFilter === 'all'}
                             registerItem={hover.registerItem}
                             onSelect={() => {
+                              pendingJumpCardIdRef.current = null;
                               if (selectMode) {
                                 toggleSelectId(card.id);
                               } else {

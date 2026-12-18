@@ -58,21 +58,27 @@ export function getActionableHealthSummary(
   const reauthChecks = hasSpecificSubAuth
     ? rawReauthChecks.filter((h) => h.id !== 'wattson:logins')
     : rawReauthChecks;
-  const signedOutSubscriptions = snapshot.subscriptions.filter(
+  const identifiedSignedOut = snapshot.subscriptions.filter(
     (s) =>
       s.state === 'signed_out' &&
-      !rawReauthChecks.some((h) => h.id === `sub-auth:${s.name}` || h.id === 'wattson:logins')
+      !reauthChecks.some((h) => h.id === `sub-auth:${s.name}`)
   );
+  // Keep aggregate wattson:logins only when no individual signed-out account can be identified
+  const effectiveReauthChecks =
+    identifiedSignedOut.length > 0
+      ? reauthChecks.filter((h) => h.id !== 'wattson:logins')
+      : reauthChecks;
+  const signedOutSubscriptions = identifiedSignedOut;
   const labels = [
-    ...reauthChecks.map((h) => h.name),
+    ...effectiveReauthChecks.map((h) => h.name),
     ...faultyConnectors.map((h) => h.name),
     ...signedOutSubscriptions.map((s) => `${s.name} needs sign-in`),
   ];
   return {
     faultyConnectors,
-    reauthChecks,
+    reauthChecks: effectiveReauthChecks,
     signedOutSubscriptions,
-    count: reauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length,
+    count: effectiveReauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length,
     labels,
   };
 }
@@ -91,7 +97,7 @@ export function isSnapshotStale(
 /**
  * Pure, single source of truth for the left-rail attention badges and tab title.
  * Every number matches the exact actionable item count in its view for `workspaceFilter`:
- * - inbox: open cards in workspace (crimson if any urgent/overdue, amber if any due < 24h, else cobalt)
+ * - inbox: open cards in workspace (crimson if any urgent priority, amber if any due < 24h, else cobalt)
  * - workstreams: streams in workspace with status needs_you or failed (crimson if failed, else amber)
  * - comms: full-table unarchived needs_reply + pending_review drafts without an open outbound_draft card
  * - health: global faulty connectors + signed-out subscriptions only (never quota low/exhausted)

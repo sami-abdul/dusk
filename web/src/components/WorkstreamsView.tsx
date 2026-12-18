@@ -52,7 +52,7 @@ export function WorkstreamsView({
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedSub, setSelectedSub] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('');
-  const [laneBusyThreadId, setLaneBusyThreadId] = useState<string | null>(null);
+  const [laneBusyThreadIds, setLaneBusyThreadIds] = useState<Set<string>>(() => new Set());
   const [peekThreadId, setPeekThreadId] = useState<string | null>(null);
   const [peekMessages, setPeekMessages] = useState<ThreadMessageItem[]>([]);
   const [peekLoading, setPeekLoading] = useState(false);
@@ -110,19 +110,21 @@ export function WorkstreamsView({
     [snapshot.subscriptions]
   );
 
-  const pickInitialSub = useCallback(
-    (activeProvider: string) => {
-      const current = snapshot.subscriptions.find(
-        (s) => s.providerId === activeProvider && s.state !== 'signed_out'
-      );
-      if (current) return current.providerId;
-      const firstHealthy = healthySubs[0];
-      if (firstHealthy) return firstHealthy.providerId;
-      const firstSignedIn = snapshot.subscriptions.find((s) => s.state !== 'signed_out');
-      if (firstSignedIn) return firstSignedIn.providerId;
-      return snapshot.subscriptions[0]?.providerId ?? '';
+  const chooseTargetModel = useCallback(
+    (targetProviderId: string, currentModel: string) => {
+      const targetSub = snapshot.subscriptions.find((s) => s.providerId === targetProviderId);
+      const targetFamily = inferProviderFamily(targetSub?.provider || targetProviderId);
+      const presets = MODEL_PRESETS_BY_PROVIDER[targetFamily] ?? [];
+      if (
+        currentModel &&
+        currentModel !== 'unknown' &&
+        (targetFamily === 'unknown' || inferProviderFamily(currentModel) === targetFamily)
+      ) {
+        return currentModel;
+      }
+      return presets[0] ?? '';
     },
-    [snapshot.subscriptions, healthySubs]
+    [snapshot.subscriptions]
   );
 
   const selectedConfigPresets = useMemo(() => {
@@ -274,8 +276,17 @@ export function WorkstreamsView({
                   setConfiguringId(null);
                 } else {
                   setConfiguringId(ws.id);
-                  setSelectedSub(pickInitialSub(ws.activeProvider));
-                  setSelectedModel(ws.activeModel !== 'unknown' ? ws.activeModel : '');
+                  const current = snapshot.subscriptions.find(
+                    (s) => s.providerId === ws.activeProvider && s.state !== 'signed_out'
+                  );
+                  const initialSub =
+                    current?.providerId ??
+                    healthySubs[0]?.providerId ??
+                    snapshot.subscriptions.find((s) => s.state !== 'signed_out')?.providerId ??
+                    snapshot.subscriptions[0]?.providerId ??
+                    '';
+                  setSelectedSub(initialSub);
+                  setSelectedModel(chooseTargetModel(initialSub, ws.activeModel));
                 }
               }}
               className={`inline-flex size-7 items-center justify-center rounded-lg border transition-colors ${
@@ -472,7 +483,7 @@ export function WorkstreamsView({
                 <div className="ml-auto flex items-center gap-1">
                   {(['min', 'max'] as const).map((laneVal) => {
                     const isCurrentLane = ws.lane === laneVal;
-                    const isLaneBusy = laneBusyThreadId === ws.threadId;
+                    const isLaneBusy = laneBusyThreadIds.has(ws.threadId);
                     return (
                       <button
                         key={laneVal}
@@ -480,7 +491,11 @@ export function WorkstreamsView({
                         disabled={isCurrentLane || isLaneBusy}
                         onClick={async () => {
                           if (isCurrentLane || isLaneBusy) return;
-                          setLaneBusyThreadId(ws.threadId);
+                          setLaneBusyThreadIds((prev) => {
+                            const next = new Set(prev);
+                            next.add(ws.threadId);
+                            return next;
+                          });
                           try {
                             const res = await api.setThreadLane(ws.threadId, laneVal);
                             onSnapshot(res.snapshot);
@@ -490,7 +505,12 @@ export function WorkstreamsView({
                               description: (err as Error).message,
                             });
                           } finally {
-                            setLaneBusyThreadId((cur) => (cur === ws.threadId ? null : cur));
+                            setLaneBusyThreadIds((prev) => {
+                              if (!prev.has(ws.threadId)) return prev;
+                              const next = new Set(prev);
+                              next.delete(ws.threadId);
+                              return next;
+                            });
                           }
                         }}
                         className={`h-7 rounded-lg border px-2 font-mono text-[11px] uppercase transition-colors disabled:cursor-default ${

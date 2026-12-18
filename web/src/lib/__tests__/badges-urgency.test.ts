@@ -296,12 +296,29 @@ describe('rail badges and actionable health logic', () => {
     });
     expect(getActionableHealthSummary(coveredSnap).count).toBe(2);
 
-    // Aggregate wattson:logins alone with signed_out subscription -> 1 (not 2)
-    const aggregateOnlySnap = makeSnapshot({
-      subscriptions: [signedOutSub],
+    // Aggregate wattson:logins with 2 signed_out subscriptions -> 2 (counts each signed-out account, drops aggregate)
+    const secondSignedOutSub: SubscriptionStatus = {
+      ...signedOutSub,
+      id: 'sub_3',
+      name: 'slot-c',
+      providerId: 'claude-slot-c',
+    };
+    const twoSignedOutWithAggregate = makeSnapshot({
+      subscriptions: [signedOutSub, secondSignedOutSub],
       health: [wattsonLoginsCheck],
     });
-    expect(getActionableHealthSummary(aggregateOnlySnap).count).toBe(1);
+    expect(getActionableHealthSummary(twoSignedOutWithAggregate).count).toBe(2);
+    expect(getActionableHealthSummary(twoSignedOutWithAggregate).labels).toEqual([
+      'slot-b needs sign-in',
+      'slot-c needs sign-in',
+    ]);
+
+    // Aggregate wattson:logins alone with NO identified signed_out subscription -> 1
+    const aggregateWithoutSub = makeSnapshot({
+      subscriptions: [quotaLimitedSub],
+      health: [wattsonLoginsCheck],
+    });
+    expect(getActionableHealthSummary(aggregateWithoutSub).count).toBe(1);
 
     // Signed-out subscription with NO matching health check -> still counted once
     const uncoveredSnap = makeSnapshot({
