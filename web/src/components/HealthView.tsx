@@ -97,7 +97,7 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
   const [dueBucket, setDueBucket] = useState<DueBucket>('all');
   const [trackerQuery, setTrackerQuery] = useState('');
   const [showAllTrackers, setShowAllTrackers] = useState(false);
-  const [mutatingTrackerId, setMutatingTrackerId] = useState<string | null>(null);
+  const [mutatingTrackerIds, setMutatingTrackerIds] = useState<Set<string>>(() => new Set());
   const [datePickerTrackerId, setDatePickerTrackerId] = useState<string | null>(null);
   const [customDate, setCustomDate] = useState('');
   const [reassigningSubId, setReassigningSubId] = useState<string | null>(null);
@@ -159,17 +159,25 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
     mutation: { close?: boolean; dueDate?: string },
     successLabel: string
   ) => {
-    if (mutatingTrackerId) return;
-    setMutatingTrackerId(item.id);
+    if (mutatingTrackerIds.has(item.id)) return;
+    setMutatingTrackerIds((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
     try {
       const res = await api.mutateTracker(item.id, mutation);
       onSnapshot(res.snapshot);
-      setDatePickerTrackerId(null);
+      setDatePickerTrackerId((cur) => (cur === item.id ? null : cur));
       toast.success(successLabel);
     } catch (err) {
       toast.error('Tracker mutation failed', { description: (err as Error).message });
     } finally {
-      setMutatingTrackerId(null);
+      setMutatingTrackerIds((prev) => {
+        const next = new Set(prev);
+        next.delete(item.id);
+        return next;
+      });
     }
   };
 
@@ -517,7 +525,7 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
               <>
                 <div className="divide-y divide-[var(--hairline)]">
                   {visibleTrackers.map((t) => {
-                    const isMutating = mutatingTrackerId === t.id;
+                    const isMutating = mutatingTrackerIds.has(t.id);
                     const isDateOpen = datePickerTrackerId === t.id;
                     return (
                       <div key={t.id} className="px-4 py-2.5 text-sm">
