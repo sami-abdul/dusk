@@ -210,9 +210,21 @@ export function formatPktTime(iso: string | null | undefined): string {
   }
 }
 
-export function tomorrowPktDate(): string {
-  const pkt = new Date(Date.now() + 5 * 3600 * 1000 + 24 * 3600 * 1000);
+export function pktDateOffset(days: number, nowMs = Date.now()): string {
+  const pkt = new Date(nowMs + 5 * 3600 * 1000 + days * 24 * 3600 * 1000);
   return pkt.toISOString().slice(0, 10);
+}
+
+export function tomorrowPktDate(): string {
+  return pktDateOffset(1);
+}
+
+export function nextMondayPktDate(): string {
+  const nowMs = Date.now();
+  const pkt = new Date(nowMs + 5 * 3600 * 1000);
+  const dow = pkt.getUTCDay(); // 0=Sun .. 6=Sat
+  const daysUntilMon = dow === 0 ? 1 : 8 - dow;
+  return pktDateOffset(daysUntilMon, nowMs);
 }
 
 export function safeHttpUrl(raw: string | null | undefined): string | null {
