@@ -23,6 +23,8 @@ export interface NeedsOperatorItem {
   defaultAction: string;
   hasDefault?: boolean;
   reversible: boolean;
+  /** The server refuses `default` and `approve` for this item (outbound message or auth grant). */
+  sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
 }
@@ -109,12 +111,17 @@ export interface CommsMessage {
   text: string;
 }
 
+/** Why an inbound conversation is not waiting on the operator. */
+export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call';
+
 export interface CommsItem {
   id: string;
   workspace: string;
   channel: string;
   direction: 'inbound' | 'outbound_draft' | 'waiting_external';
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
+  conversationKey?: string | null;
+  waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;
   preview: string;

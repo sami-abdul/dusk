@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { collectVaultComms } from './collectors/comms.js';
+import { classifyStoredCommsItem, collectVaultComms } from './collectors/comms.js';
 import {
   collectHealthAndUsage,
   isActionableHealthIssue,
@@ -15,6 +15,7 @@ import {
 } from './collectors/t3.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import type { Store } from './db.js';
+import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
@@ -327,7 +328,12 @@ export class SyncEngine {
       this.store.upsertCommsItem(c);
     }
     if (vaultCommsRes.scannedOk) {
-      this.store.pruneSupersededVaultSnapshots(vaultComms);
+      this.store.pruneSupersededVaultSnapshots(vaultComms, vaultCommsRes.supersededFiles);
+      // Rows the scan no longer reaches keep the state an older build gave them. Apply the same
+      // attention rules to what is stored so only a waiting person keeps the Comms badge lit.
+      this.store.reclassifyStoredVaultComms(new Set(vaultComms.map((c) => c.id)), (item) =>
+        classifyStoredCommsItem(item, this.config.operatorNames)
+      );
     }
     if (!t3Res.t3Error) {
       this.store.retireSupersededThreadDrafts(
@@ -566,7 +572,18 @@ export class SyncEngine {
   }
 
   buildSnapshot(): DashboardSnapshot {
-    const cards = this.store.listSnapshotCards(60);
+    // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
+    const cards = this.store.listSnapshotCards(60).map((card) =>
+      card.items.length === 0
+        ? card
+        : {
+            ...card,
+            items: card.items.map((item) => ({
+              ...item,
+              sensitive: isDecisionItemSensitive(item),
+            })),
+          }
+    );
     const workstreams = this.store.listWorkstreams();
     const projects = this.store.listProjects();
     const comms = this.store.listComms();

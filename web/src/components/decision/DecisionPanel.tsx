@@ -1,0 +1,375 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { ChevronDown, Eye, ListChecks } from 'lucide-react';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import { ToneBadge } from '@/components/ToneBadge';
+import { Button } from '@/components/ui/button';
+import { ChatMessage } from '@/components/ui/chat-message';
+import type { DecisionSelection } from '@/lib/api';
+import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import { spring } from '@/lib/springs';
+import { cn } from '@/lib/utils';
+import { DecisionRow } from './DecisionRow';
+import {
+  canTakeAllDefaults,
+  EMPTY_ROW,
+  isPending,
+  remainingAfter,
+  safeDefaultRows,
+  sendSummary,
+  willResolve,
+  type RowModel,
+} from './logic';
+import type { DecisionDraftState } from './useDecisionDraft';
+
+export interface DecisionPanelProps {
+  state: DecisionDraftState;
+  /** The card cannot take answers right now (a send is in flight, or the card is closed). */
+  disabled: boolean;
+  sending: boolean;
+  /** The composer holds text that will ride along as a note. */
+  hasNote: boolean;
+  /** Files attached in the composer that will ride along. */
+  fileCount: number;
+  /** The exact message the agent will receive if the operator sends now. */
+  previewText: string;
+  /** Send the chosen answers, with the note and the files. */
+  onSend: () => void;
+  /** Send these answers at once, without going through the per-row choices. */
+  onSendSelections: (selections: DecisionSelection[]) => Promise<void>;
+  /** False while another surface owns the keyboard (batch select, the palette). */
+  keysEnabled: boolean;
+}
+
+/**
+ * The agent's open questions, one row each, docked above the composer. Each row shows the exact
+ * ask and the exact default, and takes one choice. Nothing is sent until the operator presses
+ * Send, except "Take all defaults", which is offered only when every open row is a reversible
+ * default.
+ */
+export function DecisionPanel({
+  state,
+  disabled,
+  sending,
+  hasNote,
+  fileCount,
+  previewText,
+  onSend,
+  onSendSelections,
+  keysEnabled,
+}: DecisionPanelProps) {
+  const { rows, draft, pending, selections, problems, setChoice, setText, reopen, closeReopened, selectSafe } = state;
+  const multi = rows.length > 1;
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const listId = useId();
+  // The list can fold away so the conversation gets the room, which matters most on a phone.
+  const [folded, setFolded] = useState(false);
+  // Key hints are noise where there is no keyboard.
+  const touch = useTouchPrimary();
+  const rowRefs = useRef(new Map<number, HTMLDivElement>());
+  const inputRefs = useRef(new Map<number, HTMLTextAreaElement>());
+  const focusInputFor = useRef<number | null>(null);
+  // The row a digit key asked to focus on the next frame. A choice made before that frame
+  // withdraws it, so the row never takes the caret back out of an override field.
+  const focusRowFor = useRef<number | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+
+  const hasChoices = selections.length > 0 || problems.length > 0;
+  const takeAll = canTakeAllDefaults(rows, draft) && !hasChoices;
+  const safeUnset = useMemo(
+    () => safeDefaultRows(rows, draft).filter((row) => !(draft.rows[String(row.index)] ?? EMPTY_ROW).choice),
+    [rows, draft]
+  );
+
+  // The row the keyboard acts on: the one picked, or the only one there is.
+  const activeRow: RowModel | null = useMemo(() => {
+    const picked = pending.find((row) => row.index === activeIndex);
+    if (picked) return picked;
+    return pending.length === 1 ? pending[0] : null;
+  }, [pending, activeIndex]);
+
+  useEffect(() => {
+    claimDecisionDigits(keysEnabled && pending.length >= 2);
+    return () => claimDecisionDigits(false);
+  }, [keysEnabled, pending.length]);
+
+  // Once the override field for a row exists, put the caret in it.
+  useEffect(() => {
+    const index = focusInputFor.current;
+    if (index === null) return;
+    const input = inputRefs.current.get(index);
+    if (input) {
+      focusInputFor.current = null;
+      input.focus();
+    }
+  });
+
+  const choose = useCallback(
+    (row: RowModel, choice: DecisionSelection['choice']) => {
+      const current = (draft.rows[String(row.index)] ?? EMPTY_ROW).choice;
+      focusRowFor.current = null;
+      setChoice(row.index, choice);
+      setActiveIndex(row.index);
+      if (choice === 'override' && current !== 'override') focusInputFor.current = row.index;
+    },
+    [draft.rows, setChoice]
+  );
+
+  useEffect(() => {
+    if (!keysEnabled || disabled) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !isPlainKey(event)) return;
+      if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
+      const key = event.key;
+
+      if (/^[1-9]$/.test(key) && pending.length >= 2) {
+        const wanted = Number(key);
+        const row = pending.find((r) => r.number === wanted) ?? pending[wanted - 1];
+        if (!row) return;
+        event.preventDefault();
+        setFolded(false);
+        setActiveIndex(row.index);
+        // The row may be unfolding: focus it once it is back in the layout.
+        focusRowFor.current = row.index;
+        requestAnimationFrame(() => {
+          if (focusRowFor.current !== row.index) return;
+          focusRowFor.current = null;
+          const el = rowRefs.current.get(row.index);
+          if (!el || isTypingTarget(document.activeElement)) return;
+          el.focus({ preventScroll: true });
+          el.scrollIntoView({ block: 'nearest' });
+        });
+        return;
+      }
+
+      const letter = key.toLowerCase();
+      if (letter === 'd' && event.shiftKey) {
+        if (safeUnset.length === 0) return;
+        event.preventDefault();
+        setFolded(false);
+        selectSafe();
+        return;
+      }
+      // A folded list takes no blind choices: its letter keys wait until it is open again.
+      if (event.shiftKey || !activeRow || folded) return;
+      if (letter === 'd' && activeRow.accept) {
+        event.preventDefault();
+        choose(activeRow, activeRow.accept);
+      } else if (letter === 'o') {
+        event.preventDefault();
+        choose(activeRow, 'override');
+      } else if (letter === 'h') {
+        event.preventDefault();
+        choose(activeRow, 'hold');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [keysEnabled, disabled, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
+
+  // The preview closes on Escape and on a click anywhere outside the footer.
+  useEffect(() => {
+    if (!previewOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setPreviewOpen(false);
+      }
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (footerRef.current && event.target instanceof Node && !footerRef.current.contains(event.target)) {
+        setPreviewOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('pointerdown', onPointer);
+    };
+  }, [previewOpen]);
+
+  useEffect(() => {
+    if (!hasChoices) setPreviewOpen(false);
+  }, [hasChoices]);
+
+  if (rows.length === 0) return null;
+
+  const closes = selections.length > 0 && problems.length === 0 && willResolve(rows, selections);
+  const left = remainingAfter(rows, selections);
+  const sendLabel = sendSummary(selections.length, hasNote, fileCount);
+  const takeAllSelections = (): DecisionSelection[] =>
+    pending.map((row) => ({ index: row.index, choice: 'default', expectedDefaultAction: row.defaultAction }));
+
+  return (
+    <section data-decision-panel data-open-count={pending.length} aria-label="Decisions" className="flex min-h-0 flex-col">
+      <header className={cn('flex min-h-8 items-center gap-2 px-1', folded ? 'pb-0.5' : 'pb-2')}>
+        <button
+          type="button"
+          data-decision-fold
+          aria-expanded={!folded}
+          aria-controls={listId}
+          onClick={() => setFolded((value) => !value)}
+          className="-ml-1 flex min-h-8 items-center gap-2 rounded-lg px-1 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+        >
+          <ListChecks size={14} className="shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
+          <h3 className="text-[12.5px] leading-[18px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
+            {multi ? 'Decisions' : 'Decision'}
+          </h3>
+          {multi && (
+            <ToneBadge tone={pending.length > 0 ? 'brand' : 'ok'} numeric data-decision-count>
+              {pending.length > 0 ? `${pending.length} open` : 'All answered'}
+            </ToneBadge>
+          )}
+          <ChevronDown
+            size={13}
+            aria-hidden
+            className={cn('shrink-0 text-[var(--ink-tertiary)] transition-transform duration-150', folded && '-rotate-90')}
+          />
+          <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
+        </button>
+        <span className="flex-1" />
+        {takeAll ? (
+          <GlassActionButton
+            size="sm"
+            disabled={disabled}
+            resetKey={draft.askMessageId ?? 'none'}
+            pendingLabel="Sending"
+            successLabel="Sent"
+            errorLabel="Not sent"
+            onAction={() => onSendSelections(takeAllSelections())}
+          >
+            {pending.length === 1 ? 'Take default' : 'Take all defaults'}
+          </GlassActionButton>
+        ) : (
+          safeUnset.length > 0 && (
+            <Button
+              type="button"
+              size="compact"
+              variant="tertiary"
+              disabled={disabled}
+              shortcut={touch ? undefined : '⇧D'}
+              data-safe-defaults
+              onClick={selectSafe}
+            >
+              {`Use ${safeUnset.length} safe ${safeUnset.length === 1 ? 'default' : 'defaults'}`}
+            </Button>
+          )
+        )}
+      </header>
+
+      <div
+        id={listId}
+        data-decision-rows
+        hidden={folded}
+        className={cn(
+          '-mx-1 min-h-0 flex-col gap-1.5 overflow-y-auto overscroll-contain px-1 pb-1 max-h-[min(30dvh,340px)] sm:max-h-[min(38dvh,340px)]',
+          folded ? 'hidden' : 'flex'
+        )}
+      >
+        {rows.map((row) => (
+          <DecisionRow
+            key={row.index}
+            ref={(el) => {
+              if (el) rowRefs.current.set(row.index, el);
+              else rowRefs.current.delete(row.index);
+            }}
+            row={row}
+            draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
+            pending={isPending(row, draft)}
+            multi={multi}
+            active={activeRow?.index === row.index && pending.length > 1}
+            disabled={disabled}
+            onChoice={(choice) => choose(row, choice)}
+            onText={(text) => setText(row.index, text)}
+            onReopen={() => {
+              reopen(row.index);
+              setActiveIndex(row.index);
+            }}
+            onKeepAnswer={() => closeReopened(row.index)}
+            onActivate={() => setActiveIndex(row.index)}
+            registerInput={(el) => {
+              if (el) inputRefs.current.set(row.index, el);
+              else inputRefs.current.delete(row.index);
+            }}
+          />
+        ))}
+      </div>
+
+      <AnimatePresence initial={false}>
+        {hasChoices && (
+          <motion.div
+            ref={footerRef}
+            key="footer"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={spring.fast}
+            className="relative"
+          >
+            <div data-decision-footer className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1 pt-2">
+              <button
+                type="button"
+                data-preview-toggle
+                aria-expanded={previewOpen}
+                onClick={() => setPreviewOpen((open) => !open)}
+                disabled={selections.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[12px] leading-[16px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:opacity-60"
+              >
+                <Eye size={13} aria-hidden />
+                <span data-send-summary>{sendLabel.replace(/^Send/, 'Sends')}</span>
+              </button>
+              <span data-decision-outcome className="text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
+                {problems.length > 0
+                  ? problems[0].message
+                  : closes
+                    ? 'Closes the card'
+                    : `${left} ${left === 1 ? 'item stays' : 'items stay'} open`}
+              </span>
+              <span className="flex-1" />
+              <Button
+                type="button"
+                size="compact"
+                variant="primary"
+                data-send-decisions
+                disabled={disabled || selections.length === 0 || problems.length > 0}
+                loading={sending}
+                shortcut={touch ? undefined : '⌘↵'}
+                onClick={onSend}
+              >
+                {sendLabel}
+              </Button>
+            </div>
+
+            <AnimatePresence>
+              {previewOpen && selections.length > 0 && (
+                <motion.div
+                  key="preview"
+                  role="group"
+                  aria-label="Reply preview"
+                  data-reply-preview
+                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
+                  transition={spring.fast}
+                  className="absolute bottom-full left-0 z-[var(--z-popover)] mb-2 w-[min(460px,100%)] origin-bottom-left rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-3 shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]"
+                >
+                  <p className="mb-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+                    The agent receives exactly this.
+                  </p>
+                  <div className="max-h-[260px] overflow-y-auto">
+                    <ChatMessage from="user" size="compact">
+                      <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{previewText}</span>
+                    </ChatMessage>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </section>
+  );
+}

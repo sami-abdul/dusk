@@ -1,0 +1,200 @@
+/** Delimiters the sniffer considers, in tie-break order. */
+const CANDIDATE_DELIMITERS = [',', '\t', ';', '|'] as const;
+
+export type Delimiter = (typeof CANDIDATE_DELIMITERS)[number];
+
+export interface ParsedTable {
+  delimiter: Delimiter;
+  header: string[];
+  rows: string[][];
+  /** True for a column whose every filled cell reads as a number. */
+  numeric: boolean[];
+}
+
+/**
+ * Split delimited text into records per RFC 4180: quoted fields may hold the delimiter, line
+ * breaks and doubled quotes; records end on LF, CRLF or a bare CR. A quote that opens mid-field
+ * is kept as a literal character, which is what spreadsheets do with sloppy exports.
+ */
+export function parseRecords(text: string, delimiter: string): string[][] {
+  const records: string[][] = [];
+  let record: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  let fieldStart = true;
+  const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+
+  const endField = () => {
+    record.push(field);
+    field = '';
+    fieldStart = true;
+  };
+  const endRecord = () => {
+    endField();
+    records.push(record);
+    record = [];
+  };
+
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && fieldStart) {
+      inQuotes = true;
+      fieldStart = false;
+    } else if (ch === delimiter) {
+      endField();
+    } else if (ch === '\n') {
+      endRecord();
+    } else if (ch === '\r') {
+      if (src[i + 1] === '\n') i++;
+      endRecord();
+    } else {
+      field += ch;
+      fieldStart = false;
+    }
+  }
+  // A trailing line break ends the last record; anything else is one more record.
+  if (field.length > 0 || record.length > 0 || inQuotes) endRecord();
+  return records.filter((r) => !(r.length === 1 && r[0] === ''));
+}
+
+/**
+ * Pick the delimiter that splits the first lines into the most columns with the same count on
+ * every line. Counting happens after parsing, so a comma inside quotes never votes.
+ */
+export function sniffDelimiter(text: string, sampleLines = 12): Delimiter {
+  let best: Delimiter = ',';
+  let bestScore = -1;
+  for (const candidate of CANDIDATE_DELIMITERS) {
+    const sample = parseRecords(text, candidate).slice(0, sampleLines);
+    if (sample.length === 0) continue;
+    const width = sample[0].length;
+    if (width < 2) continue;
+    const consistent = sample.filter((r) => r.length === width).length / sample.length;
+    const score = consistent * 1000 + width;
+    if (consistent >= 0.8 && score > bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+const NUMERIC_RE = /^[-+]?[$€£¥₹]?\(?[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?\)?\s?(?:%|[kKmMbB])?$/;
+
+/** A cell that reads as a number: digits with optional sign, grouping, currency, percent. */
+export function isNumericLike(value: string): boolean {
+  const v = value.trim();
+  if (!v || !/\d/.test(v)) return false;
+  return NUMERIC_RE.test(v);
+}
+
+/** Numeric value of a cell for sorting. Parentheses mean negative, as in accounts. */
+export function toNumber(value: string): number {
+  const v = value.trim();
+  const negative = /^\(.*\)$/.test(v) || /^-/.test(v.replace(/^[$€£¥₹]/, ''));
+  const digits = v.replace(/[^0-9.]/g, '');
+  const n = Number.parseFloat(digits);
+  if (!Number.isFinite(n)) return Number.NaN;
+  const scale = /[kK]$/.test(v) ? 1e3 : /[mM]$/.test(v) ? 1e6 : /[bB]$/.test(v) ? 1e9 : 1;
+  return (negative ? -n : n) * scale;
+}
+
+export function detectNumericColumns(rows: string[][], width: number): boolean[] {
+  const numeric: boolean[] = [];
+  for (let c = 0; c < width; c++) {
+    let filled = 0;
+    let ok = true;
+    for (const row of rows) {
+      const cell = (row[c] ?? '').trim();
+      if (!cell) continue;
+      filled++;
+      if (!isNumericLike(cell)) {
+        ok = false;
+        break;
+      }
+    }
+    numeric.push(ok && filled > 0);
+  }
+  return numeric;
+}
+
+/** Parse delimited text into a header row, body rows padded to one width, and column kinds. */
+export function parseDelimited(text: string, forced?: Delimiter): ParsedTable {
+  const delimiter = forced ?? sniffDelimiter(text);
+  const records = parseRecords(text, delimiter);
+  if (records.length === 0) return { delimiter, header: [], rows: [], numeric: [] };
+  const width = Math.max(...records.map((r) => r.length));
+  const pad = (r: string[]) => (r.length === width ? r : [...r, ...Array(width - r.length).fill('')]);
+  const header = pad(records[0]).map((h, i) => h.trim() || `Column ${i + 1}`);
+  const rows = records.slice(1).map(pad);
+  return { delimiter, header, rows, numeric: detectNumericColumns(rows, width) };
+}
+
+function escapeField(value: string, delimiter: string): string {
+  return /["\r\n]/.test(value) || value.includes(delimiter) || /^\s|\s$/.test(value)
+    ? `"${value.replace(/"/g, '""')}"`
+    : value;
+}
+
+export function toDelimited(header: string[], rows: string[][], delimiter = ','): string {
+  return [header, ...rows]
+    .map((r) => r.map((cell) => escapeField(cell ?? '', delimiter)).join(delimiter))
+    .join('\n');
+}
+
+export function toMarkdownTable(header: string[], rows: string[][], numeric: boolean[] = []): string {
+  const cell = (value: string) => (value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
+  const line = (cells: string[]) => `| ${cells.map(cell).join(' | ')} |`;
+  const rule = `| ${header.map((_, i) => (numeric[i] ? '---:' : '---')).join(' | ')} |`;
+  return [line(header), rule, ...rows.map(line)].join('\n');
+}
+
+export type SortDirection = 'asc' | 'desc' | null;
+
+/** Header click cycle: unsorted, ascending, descending, unsorted. */
+export function nextSortDirection(current: SortDirection): SortDirection {
+  return current === null ? 'asc' : current === 'asc' ? 'desc' : null;
+}
+
+/** Stable sort by one column. Empty cells always sink to the bottom. */
+export function sortRows(
+  rows: string[][],
+  column: number,
+  direction: SortDirection,
+  numeric: boolean
+): string[][] {
+  if (direction === null) return rows;
+  const sign = direction === 'asc' ? 1 : -1;
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const av = (a.row[column] ?? '').trim();
+      const bv = (b.row[column] ?? '').trim();
+      if (!av && !bv) return a.index - b.index;
+      if (!av) return 1;
+      if (!bv) return -1;
+      const cmp = numeric ? toNumber(av) - toNumber(bv) : collator.compare(av, bv);
+      return cmp !== 0 && Number.isFinite(cmp) ? cmp * sign : a.index - b.index;
+    })
+    .map((entry) => entry.row);
+}
+
+export function filterRows(rows: string[][], query: string): string[][] {
+  const q = query.trim().toLowerCase();
+  if (!q) return rows;
+  return rows.filter((row) => row.some((cell) => cell.toLowerCase().includes(q)));
+}

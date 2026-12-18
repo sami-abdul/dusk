@@ -4,8 +4,8 @@
   "description": "Agentic software engineering control plane and decision inbox over T3 Code",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#070A13",
-  "theme_color": "#070A13",
+  "background_color": "#F7F5F0",
+  "theme_color": "#F7F5F0",
   "icons": [
     {
       "src": "/icon.svg",

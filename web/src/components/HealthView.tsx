@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { SectionLabel } from '@/components/SectionLabel';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { api, formatRelativeTime } from '@/lib/api';
 import { getActionableHealthSummary, isActionableHealthCheck } from '@/lib/badges';
@@ -121,9 +122,9 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
           </div>
         ) : (
           <section className="space-y-3">
-            <h2 className="px-1 font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--u-urgent-ink)]">
-              Needs repair · {totalActionable}
-            </h2>
+            <SectionLabel tone="urgent" count={totalActionable} className="px-1">
+              Needs repair
+            </SectionLabel>
             <div className="space-y-2.5">
               {[...reauthAlerts, ...faultyConnectors].map((h) => (
                 <div
@@ -149,7 +150,7 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                         )}
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
                       {formatRelativeTime(h.lastCheckedAt)}
                     </span>
                   </div>
@@ -174,7 +175,7 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                         </p>
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
                       {formatRelativeTime(s.updatedAt)}
                     </span>
                   </div>
@@ -205,9 +206,9 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                 </span>
               </div>
               {showAccountsExpanded ? (
-                <ChevronDown className="size-4 text-[var(--ink-muted)]" />
+                <ChevronDown className="size-4 text-[var(--ink-tertiary)]" />
               ) : (
-                <ChevronRight className="size-4 text-[var(--ink-muted)]" />
+                <ChevronRight className="size-4 text-[var(--ink-tertiary)]" />
               )}
             </button>
 
@@ -235,13 +236,13 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                               <CheckCircle2 className="size-3.5 text-[var(--ok-ink)]" />
                             )}
                             <span className="font-medium text-[var(--ink)]">{sub.name}</span>
-                            <span className="font-mono text-[10.5px] text-[var(--ink-muted)]">
+                            <span className="font-mono text-[10.5px] text-[var(--ink-tertiary)]">
                               {sub.provider}
                             </span>
                           </div>
                           <span
                             className={`font-mono text-[11px] ${
-                              signedOut ? 'font-semibold text-[var(--u-urgent-ink)]' : 'text-[var(--ink-muted)]'
+                              signedOut ? 'font-semibold text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'
                             }`}
                           >
                             {signedOut ? 'Needs sign-in' : 'Authenticated'}
@@ -276,9 +277,9 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                 </span>
               </div>
               {passingOpen ? (
-                <ChevronDown className="size-4 text-[var(--ink-muted)]" />
+                <ChevronDown className="size-4 text-[var(--ink-tertiary)]" />
               ) : (
-                <ChevronRight className="size-4 text-[var(--ink-muted)]" />
+                <ChevronRight className="size-4 text-[var(--ink-tertiary)]" />
               )}
             </button>
             <AnimatePresence>
@@ -300,14 +301,14 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                           <div className="flex items-center gap-2">
                             <span className="font-medium text-[var(--ink)]">{h.name}</span>
                             {h.state !== 'ok' && (
-                              <span className="rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-[var(--u-high-ink)]">
+                              <span className="rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10.5px] font-medium capitalize text-[var(--u-high-ink)]">
                                 {h.state}
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-[var(--ink-muted)]">{h.summary}</div>
+                          <div className="truncate text-[var(--ink-tertiary)]">{h.summary}</div>
                         </div>
-                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
                           {formatRelativeTime(h.lastCheckedAt)}
                         </span>
                       </div>
@@ -325,7 +326,7 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
             <button
               type="button"
               onClick={() => setNotesOpen((v) => !v)}
-              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
+              className="flex w-full items-center justify-between px-4 py-3 text-left text-xs text-[var(--ink-tertiary)] hover:text-[var(--ink-secondary)]"
             >
               <span>Host and agent-managed notes ({fleetNotes.length})</span>
               {notesOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
@@ -347,9 +348,9 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                       >
                         <div className="min-w-0">
                           <span className="font-medium text-[var(--ink)]">{h.name}</span>
-                          <span className="ml-2 text-[var(--ink-muted)]">{h.summary}</span>
+                          <span className="ml-2 text-[var(--ink-tertiary)]">{h.summary}</span>
                         </div>
-                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-tertiary)]">
                           {formatRelativeTime(h.lastCheckedAt)}
                         </span>
                       </div>
@@ -365,7 +366,7 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
         <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-              <Bell className="size-4 text-[var(--accent)]" />
+              <Bell className="size-4 text-[var(--brand)]" />
               Push &amp; Local Voice
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
@@ -392,7 +393,7 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                     toast.error('Push setup failed', { description: (err as Error).message });
                   }
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-[var(--on-accent)] disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-[var(--on-brand)] disabled:opacity-50"
               >
                 <BellRing className="size-3.5" />
                 Enable Push ({snapshot.pushStatus.subscriptionCount})
@@ -430,11 +431,11 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
 
           <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4">
             <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-              <SlidersHorizontal className="size-4 text-[var(--accent)]" />
+              <SlidersHorizontal className="size-4 text-[var(--brand)]" />
               Priority &amp; Noise Rules ({snapshot.rules.length})
             </h2>
             {snapshot.rules.length === 0 ? (
-              <p className="mt-2 text-xs leading-relaxed text-[var(--ink-muted)]">
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
                 No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
                 inbox.
               </p>
@@ -445,19 +446,19 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span
-                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] uppercase ${
+                          className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
                             r.ruleType === 'suppress'
                               ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
                               : r.ruleType === 'boost'
-                                ? 'bg-[var(--accent-soft)] text-[var(--accent-ink)]'
-                                : 'bg-[var(--surface-subtle)] text-[var(--ink-muted)]'
+                                ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
+                                : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
                           }`}
                         >
                           {r.ruleType}
                         </span>
                         <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
                       </div>
-                      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-muted)]">
+                      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
                         {r.matchField} = &ldquo;{r.matchValue}&rdquo;
                       </div>
                     </div>
@@ -487,7 +488,7 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                             toast.error('Rule delete failed', { description: (err as Error).message });
                           }
                         }}
-                        className="p-1 text-[var(--ink-muted)] hover:text-[var(--u-urgent-ink)]"
+                        className="p-1 text-[var(--ink-tertiary)] hover:text-[var(--u-urgent-ink)]"
                       >
                         <Trash2 className="size-3.5" />
                       </button>

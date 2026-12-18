@@ -1,3 +1,4 @@
+import { countWaitingOnOperator } from './comms';
 import type { DashboardSnapshot, HealthCheck, SubscriptionStatus } from './types';
 import { getNearestDueMs } from './urgency';
 
@@ -99,7 +100,9 @@ export function isSnapshotStale(
  * Every number matches the exact actionable item count in its view for `workspaceFilter`:
  * - inbox: open cards in workspace (crimson if any urgent priority, amber if any due < 24h, else cobalt)
  * - workstreams: streams in workspace with status needs_you or failed (crimson if failed, else amber)
- * - comms: full-table unarchived needs_reply + pending_review drafts without an open outbound_draft card
+ * - comms: people waiting on a reply, and nothing else: inbound conversations in state needs_reply.
+ *   Bots, bulk mail, closing acknowledgments, calls, drafts and conversations where the operator
+ *   spoke last never count. The server count, this fallback and the default Comms tab share the rule.
  * - health: global faulty connectors + signed-out subscriptions only (never quota low/exhausted)
  */
 export function computeRailBadges(
@@ -142,19 +145,7 @@ export function computeRailBadges(
       if (inWs(ws)) commsCount += n;
     }
   } else {
-    const openDraftThreads = new Set(
-      snapshot.cards
-        .filter((c) => c.status === 'open' && c.kind === 'outbound_draft' && c.threadId)
-        .map((c) => c.threadId!)
-    );
-    commsCount = snapshot.comms.filter((c) => {
-      if (!inWs(c.workspace)) return false;
-      if (c.state === 'needs_reply') return true;
-      if (c.state === 'pending_review') {
-        return !c.threadId || !openDraftThreads.has(c.threadId);
-      }
-      return false;
-    }).length;
+    commsCount = countWaitingOnOperator(snapshot.comms, workspaceFilter);
   }
 
   // 4. Health (global: faulty connectors + re-auth-needed subscriptions ONLY)

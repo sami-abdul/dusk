@@ -191,14 +191,14 @@ export function NewWorkstreamModal({
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
               <div className="flex items-center gap-2">
-                <Plus className="size-4 text-[var(--accent)]" />
+                <Plus className="size-4 text-[var(--brand)]" />
                 <h2 className="font-display text-xl text-[var(--ink)]">Start new workstream</h2>
               </div>
               <button
                 type="button"
                 aria-label="Close modal"
                 onClick={onClose}
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+                className="rounded-lg p-1.5 text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
               >
                 <X className="size-4" />
               </button>
@@ -223,7 +223,7 @@ export function NewWorkstreamModal({
                         id="nw-project"
                         value={projectId}
                         onChange={(e) => setProjectId(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
                       >
                         {projects.map((p) => (
                           <option key={p.id} value={p.id}>
@@ -244,7 +244,7 @@ export function NewWorkstreamModal({
                         id="nw-sub"
                         value={selectedSub}
                         onChange={(e) => handleSelectSub(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
                       >
                         <option value="default">Project default</option>
                         {sortedSubs.map((s) => (
@@ -286,7 +286,7 @@ export function NewWorkstreamModal({
                           value={model}
                           onChange={(e) => setModel(e.target.value)}
                           placeholder="Model identifier"
-                          className="h-8 min-w-[160px] flex-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                          className="h-8 min-w-[160px] flex-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
                         />
                       </div>
                     </div>
@@ -307,7 +307,7 @@ export function NewWorkstreamModal({
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
                         placeholder="Auto-generated if left blank"
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none"
                       />
                     </div>
 
@@ -319,7 +319,7 @@ export function NewWorkstreamModal({
                           onChange={(e) => setUseWorktree(e.target.checked)}
                           className="rounded border-[var(--hairline-strong)]"
                         />
-                        <GitBranch className="size-3.5 text-[var(--ink-muted)]" />
+                        <GitBranch className="size-3.5 text-[var(--ink-tertiary)]" />
                         Isolate in git worktree
                       </label>
                     </div>
@@ -340,7 +340,7 @@ export function NewWorkstreamModal({
                           value={worktreeRef}
                           onChange={(e) => setWorktreeRef(e.target.value)}
                           placeholder="main"
-                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
                         />
                       </div>
                       <div>
@@ -356,7 +356,7 @@ export function NewWorkstreamModal({
                           value={branchName}
                           onChange={(e) => setBranchName(e.target.value)}
                           placeholder="feat/my-task"
-                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
                         />
                       </div>
                     </div>
@@ -377,7 +377,7 @@ export function NewWorkstreamModal({
                           disabled={voice.transcribing}
                           className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                             voice.recording
-                              ? 'bg-[var(--u-urgent)] text-[var(--on-urgent)]'
+                              ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
                               : 'border border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
                           }`}
                         >
@@ -403,7 +403,7 @@ export function NewWorkstreamModal({
                       value={message}
                       onChange={(e) => setMessage(e.target.value)}
                       placeholder="Describe the goal, constraints, or first task for this agent..."
-                      className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+                      className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none"
                     />
                     {voice.error && (
                       <p className="mt-1 text-xs text-[var(--danger)]">{voice.error}</p>

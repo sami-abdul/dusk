@@ -1,0 +1,528 @@
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ClipboardEvent } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Check, ChevronDown, Cpu, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
+import { Button } from '@/components/ui/button';
+import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
+import { InputMessage } from '@/components/ui/input-message';
+import { MenuItem } from '@/components/ui/menu-item';
+import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
+import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { api } from '@/lib/api';
+import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import { spring } from '@/lib/springs';
+import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER, splitModelId } from '@/lib/subscriptions';
+import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import { formatElapsed } from '@/lib/voice-levels';
+import { COMPOSER_ACCEPT, fileKey, type CardReplyState } from './useCardReply';
+
+const PILL =
+  'inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
+
+/** Words a pill drops when the reply field is as narrow as a phone, so the controls stay on one row. */
+const WIDE_ONLY = '@max-[26rem]/composer:hidden';
+
+const HOLD_TO_TALK_MS = 220;
+
+function VoiceBar({
+  levels,
+  elapsedMs,
+  recording,
+  onCancel,
+  onStop,
+}: {
+  levels: number[];
+  elapsedMs: number;
+  recording: boolean;
+  onCancel: () => void;
+  onStop: () => void;
+}) {
+  return (
+    <motion.div
+      data-voice-bar={recording ? 'recording' : 'transcribing'}
+      role="status"
+      aria-live="polite"
+      initial={{ opacity: 0, height: 0 }}
+      animate={{ opacity: 1, height: 'auto' }}
+      exit={{ opacity: 0, height: 0 }}
+      transition={spring.fast}
+      className="overflow-hidden"
+    >
+      <div className="mb-2 flex h-10 items-center gap-2.5 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3">
+        {recording ? (
+          <>
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="absolute inset-0 animate-ping rounded-full bg-[var(--u-urgent)] opacity-60 motion-reduce:hidden" />
+              <span className="relative h-2 w-2 rounded-full bg-[var(--u-urgent-strong)]" />
+            </span>
+            <span className="w-9 shrink-0 font-mono text-[12px] tabular-nums text-[var(--ink-secondary)]">
+              {formatElapsed(elapsedMs)}
+            </span>
+            <span aria-hidden className="flex h-6 min-w-0 flex-1 items-center justify-end gap-[2px] overflow-hidden">
+              {levels.map((level, i) => (
+                <span
+                  key={i}
+                  className="w-[3px] shrink-0 rounded-full bg-[var(--brand)] transition-[height] duration-75"
+                  style={{ height: `${Math.max(10, Math.round(level * 100))}%`, opacity: 0.35 + level * 0.65 }}
+                />
+              ))}
+            </span>
+            <span className="sr-only">Recording. {formatElapsed(elapsedMs)} so far.</span>
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Discard recording" onClick={onCancel}>
+              <X />
+            </Button>
+            <Button type="button" size="compact" variant="primary" leadingIcon={Check} onClick={onStop}>
+              Use
+            </Button>
+          </>
+        ) : (
+          <>
+            <Loader2 size={14} className="shrink-0 animate-spin text-[var(--ink-tertiary)]" aria-hidden />
+            <span className="text-[12.5px] text-[var(--ink-secondary)]">Turning speech into text</span>
+          </>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+export interface PromptComposerHandle {
+  focus: () => void;
+}
+
+export interface PromptComposerProps {
+  card: InboxCard;
+  reply: CardReplyState;
+  snapshot: DashboardSnapshot;
+  onSnapshot: (snapshot: DashboardSnapshot) => void;
+  /** False while another surface owns the keyboard (batch select, the palette). */
+  keysEnabled: boolean;
+  placeholder?: string;
+}
+
+/**
+ * The reply field under every card: always there, never focused for the operator. Text, files
+ * and a dictated take all stay a draft until Send. Enter sends, Shift+Enter breaks the line,
+ * and Cmd+Enter sends from anywhere on the card, the override fields included.
+ */
+export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(function PromptComposer(
+  { card, reply, snapshot, onSnapshot, keysEnabled, placeholder },
+  ref
+) {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const caret = useRef<{ start: number; end: number } | null>(null);
+  const noteRef = useRef(reply.note);
+  noteRef.current = reply.note;
+  const submitRef = useRef(reply.submit);
+  submitRef.current = reply.submit;
+
+  const textarea = useCallback(() => rootRef.current?.querySelector('textarea') ?? null, []);
+  const focus = useCallback(() => {
+    const el = textarea();
+    if (!el || el.disabled) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [textarea]);
+  useImperativeHandle(ref, () => ({ focus }), [focus]);
+
+  /** A dictated take lands where the caret was, as text the operator can still edit. */
+  const insertTranscript = useCallback(
+    (text: string) => {
+      const value = noteRef.current;
+      const el = textarea();
+      const live = el && document.activeElement === el;
+      const start = live ? el.selectionStart : (caret.current?.start ?? value.length);
+      const end = live ? el.selectionEnd : (caret.current?.end ?? value.length);
+      const before = value.slice(0, start);
+      const after = value.slice(end);
+      const lead = before && !/\s$/.test(before) ? ' ' : '';
+      const tail = after && !/^\s/.test(after) ? ' ' : '';
+      const next = `${before}${lead}${text}${tail}${after}`;
+      const at = before.length + lead.length + text.length;
+      reply.setNote(next);
+      caret.current = { start: at, end: at };
+      requestAnimationFrame(() => {
+        const field = textarea();
+        if (field && document.activeElement === field) field.setSelectionRange(at, at);
+      });
+    },
+    [reply, textarea]
+  );
+  const voice = useVoiceRecorder(insertTranscript);
+  const voiceAvailable = snapshot.voiceStatus.available;
+
+  useEffect(() => {
+    if (!voice.error) return;
+    toast.error('Voice note not captured', { description: voice.error });
+    voice.clearError();
+  }, [voice]);
+
+  // R or / puts the caret in the reply. Cmd+Enter sends from anywhere on the card.
+  useEffect(() => {
+    if (!keysEnabled) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.isComposing) {
+        if (isOverlayTarget(event.target)) return;
+        // Inside the reply field the composer's own handler already sends.
+        if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
+        event.preventDefault();
+        void submitRef.current();
+        return;
+      }
+      if (!isPlainKey(event) || event.shiftKey) return;
+      if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
+      if (event.key === 'r' || event.key === 'R' || event.key === '/') {
+        event.preventDefault();
+        focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [keysEnabled, focus]);
+
+  // Hold Space to talk: recording runs while the key is down, and the take becomes draft text.
+  const voiceRef = useRef(voice);
+  voiceRef.current = voice;
+  useEffect(() => {
+    if (!keysEnabled || !voiceAvailable || !reply.open) return;
+    let timer: number | null = null;
+    let holding = false;
+    const onDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || !isPlainKey(event) || event.shiftKey) return;
+      if (isTypingTarget(event.target) || isOverlayTarget(event.target) || isControlTarget(event.target)) return;
+      event.preventDefault();
+      if (event.repeat || timer !== null || holding) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        holding = true;
+        void voiceRef.current.start();
+      }, HOLD_TO_TALK_MS);
+    };
+    const release = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      if (holding) {
+        holding = false;
+        voiceRef.current.stop();
+      }
+    };
+    const onUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') release();
+    };
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+      window.removeEventListener('blur', release);
+      release();
+    };
+  }, [keysEnabled, voiceAvailable, reply.open]);
+
+  const onPaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
+      if (images.length === 0) return;
+      event.preventDefault();
+      const stamp = Date.now();
+      reply.addFiles(
+        images.map((file, i) => {
+          const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg');
+          return new File([file], `pasted-${stamp}-${i + 1}.${ext}`, { type: file.type, lastModified: stamp + i });
+        })
+      );
+    },
+    [reply]
+  );
+
+  const workstream: Workstream | null = useMemo(
+    () => (card.threadId ? (snapshot.workstreams.find((w) => w.threadId === card.threadId) ?? null) : null),
+    [card.threadId, snapshot.workstreams]
+  );
+  const models = useMemo(() => {
+    if (!workstream) return [];
+    const presets = MODEL_PRESETS_BY_PROVIDER[inferProviderFamily(workstream.activeProvider)] ?? [];
+    return presets.includes(workstream.activeModel) || !workstream.activeModel
+      ? presets
+      : [workstream.activeModel, ...presets];
+  }, [workstream]);
+
+  const applyModel = useCallback(
+    async (model: string) => {
+      if (!workstream || model === workstream.activeModel) return;
+      const previous = workstream.activeModel;
+      const { threadId, activeProvider } = workstream;
+      try {
+        const res = await api.configureThread(threadId, activeProvider, model);
+        onSnapshot(res.snapshot);
+        toast.success(`Model set to ${model}`, {
+          description: 'Applies from the next turn.',
+          action: previous
+            ? {
+                label: 'Undo',
+                onAction: async () => {
+                  try {
+                    const back = await api.configureThread(threadId, activeProvider, previous);
+                    onSnapshot(back.snapshot);
+                  } catch (err) {
+                    toast.error('Could not restore the model', { description: (err as Error).message });
+                  }
+                },
+              }
+            : undefined,
+        });
+      } catch (err) {
+        toast.error('Model not changed', { description: (err as Error).message });
+      }
+    },
+    [workstream, onSnapshot]
+  );
+
+  const currentLane = workstream && workstream.lane !== 'unknown' ? workstream.lane : null;
+  const pickLane = useCallback(
+    (lane: 'min' | 'max') => {
+      // Choosing the lane the thread is already on, or the staged one again, stages nothing.
+      reply.setLane(lane === currentLane || lane === reply.lane ? null : lane);
+    },
+    [reply, currentLane]
+  );
+  const shownLane = reply.lane ?? currentLane;
+  const modelLabel = splitModelId(workstream?.activeModel ?? '');
+
+  const waiting = reply.files.filter((file) => reply.uploads[fileKey(file)]?.status !== 'ready');
+  const resolvedPlaceholder =
+    placeholder ??
+    (!reply.open ? 'Reopen this card to reply' : card.threadId ? 'Reply to the agent' : 'Add a note to this card');
+
+  return (
+    <div data-prompt-composer data-sending={reply.sending ? 'true' : undefined} className="@container/composer min-w-0">
+      <AnimatePresence initial={false}>
+        {reply.unconfirmed && (
+          <motion.div
+            key="unconfirmed"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={spring.fast}
+            className="overflow-hidden"
+          >
+            <Banner status="warning" size="compact" className="mb-2" data-unconfirmed={reply.unconfirmed.checked}>
+              <BannerTitle>T3 did not confirm this reply in time</BannerTitle>
+              <BannerDescription>
+                {reply.unconfirmed.checked === 'missing'
+                  ? 'It is not in the thread yet. Check again, or send it once more.'
+                  : 'It may still have arrived. Check the thread before sending it again.'}
+              </BannerDescription>
+              <BannerActions>
+                <BannerAction variant="primary" onClick={() => void reply.checkUnconfirmed()} disabled={reply.checking}>
+                  {reply.checking ? 'Checking' : 'Verify'}
+                </BannerAction>
+                {reply.unconfirmed.checked === 'missing' && (
+                  <BannerAction variant="secondary" onClick={() => void reply.retryUnconfirmed()} disabled={reply.sending}>
+                    Retry
+                  </BannerAction>
+                )}
+                <BannerAction variant="ghost" onClick={reply.dismissUnconfirmed}>
+                  Dismiss
+                </BannerAction>
+              </BannerActions>
+            </Banner>
+          </motion.div>
+        )}
+        {(voice.recording || voice.transcribing) && (
+          <VoiceBar
+            key="voice"
+            levels={voice.levels}
+            elapsedMs={voice.elapsedMs}
+            recording={voice.recording}
+            onCancel={voice.cancel}
+            onStop={voice.stop}
+          />
+        )}
+      </AnimatePresence>
+
+      {waiting.length > 0 && (
+        <ul data-upload-status className="mb-1.5 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11.5px] leading-[16px]">
+          {waiting.map((file) => {
+            const state = reply.uploads[fileKey(file)];
+            const failed = state?.status === 'error';
+            return (
+              <li
+                key={fileKey(file)}
+                className={cn(
+                  'inline-flex min-w-0 items-center gap-1',
+                  failed ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'
+                )}
+              >
+                {failed ? null : <Loader2 size={11} className="shrink-0 animate-spin" aria-hidden />}
+                <span className="max-w-[220px] truncate">{file.name}</span>
+                <span>{failed ? `did not upload: ${state.message}` : 'uploading'}</span>
+                {failed && (
+                  <button
+                    type="button"
+                    onClick={() => reply.retryUpload(file)}
+                    className="inline-flex items-center gap-1 rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
+                  >
+                    <RotateCw size={10} aria-hidden />
+                    Try again
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <InputMessage
+        ref={rootRef}
+        data-composer-input
+        value={reply.note}
+        onValueChange={reply.setNote}
+        onSend={() => void reply.submit()}
+        onKeyDown={(event) => {
+          if (!(event.target instanceof HTMLTextAreaElement)) return;
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            event.target.blur();
+            return;
+          }
+          // Enter on an empty field still sends when answers are chosen above.
+          if (
+            event.key === 'Enter' &&
+            !event.shiftKey &&
+            !event.nativeEvent.isComposing &&
+            !reply.hasNote &&
+            reply.files.length === 0
+          ) {
+            event.preventDefault();
+            void reply.submit();
+          }
+        }}
+        placeholder={resolvedPlaceholder}
+        disabled={!reply.open}
+        minRows={1}
+        maxRows={8}
+        sendLabel="Send reply"
+        files={reply.files}
+        onFilesChange={reply.setFiles}
+        accept={COMPOSER_ACCEPT}
+        maxFiles={8}
+        filePreviewSize={64}
+        history={reply.history}
+        textareaProps={{
+          'aria-label': 'Reply',
+          onPaste,
+          onSelect: (event) => {
+            caret.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd };
+          },
+        }}
+        leftSlot={({ openFilePicker }) => (
+          <TooltipGroup>
+            <span className="flex min-w-0 items-center gap-1">
+              <Tooltip content="Attach files">
+                <Button
+                  type="button"
+                  size="icon-compact"
+                  variant="ghost"
+                  aria-label="Attach files"
+                  className="shrink-0"
+                  disabled={!reply.open}
+                  onClick={() => openFilePicker()}
+                >
+                  <Paperclip />
+                </Button>
+              </Tooltip>
+              <Tooltip
+                content={voiceAvailable ? (voice.recording ? 'Stop and use' : 'Record a voice note') : 'Voice is not set up on this host'}
+                shortcut={voiceAvailable && !voice.recording ? 'Space' : undefined}
+              >
+                <Button
+                  type="button"
+                  size="icon-compact"
+                  variant={voice.recording ? 'secondary' : 'ghost'}
+                  aria-label={voice.recording ? 'Stop recording' : 'Record a voice note'}
+                  aria-pressed={voice.recording}
+                  data-voice-button
+                  className="shrink-0"
+                  disabled={!voiceAvailable || !reply.open || voice.transcribing}
+                  onClick={() => (voice.recording ? voice.stop() : void voice.start())}
+                >
+                  <Mic />
+                </Button>
+              </Tooltip>
+
+              {workstream && models.length > 0 && (
+                <DropdownMenu size="compact">
+                  <DropdownTrigger
+                    render={
+                      <button type="button" className={PILL} aria-label={`Model: ${workstream.activeModel || 'not set'}`} data-model-pill>
+                        <Cpu size={12} className="shrink-0" aria-hidden />
+                        <span className="truncate">
+                          {modelLabel.prefix && <span className={WIDE_ONLY}>{modelLabel.prefix}</span>}
+                          {modelLabel.name || 'Model'}
+                        </span>
+                        <ChevronDown size={11} className="shrink-0 opacity-70" aria-hidden />
+                      </button>
+                    }
+                  />
+                  <DropdownContent side="top" align="start" checkedIndex={models.indexOf(workstream.activeModel)}>
+                    <DropdownLabel>Model for this thread</DropdownLabel>
+                    {models.map((model, index) => (
+                      <MenuItem
+                        key={model}
+                        index={index}
+                        label={model}
+                        checked={model === workstream.activeModel}
+                        onSelect={() => void applyModel(model)}
+                      />
+                    ))}
+                  </DropdownContent>
+                </DropdownMenu>
+              )}
+
+              {workstream && (
+                <DropdownMenu size="compact">
+                  <DropdownTrigger
+                    render={
+                      <button
+                        type="button"
+                        className={cn(PILL, reply.lane && 'border-[var(--brand)]/45 bg-[var(--brand-soft)] text-[var(--brand-ink)]')}
+                        aria-label={reply.lane ? `Lane: ${reply.lane} on send` : `Lane: ${currentLane ?? 'not set'}`}
+                        data-lane-pill={reply.lane ?? 'current'}
+                      >
+                        <Gauge size={12} className="shrink-0" aria-hidden />
+                        <span className="truncate">
+                          {shownLane ? (
+                            <>
+                              {shownLane}
+                              <span className={WIDE_ONLY}> lane</span>
+                              {reply.lane ? ' on send' : ''}
+                            </>
+                          ) : (
+                            'Lane'
+                          )}
+                        </span>
+                        <ChevronDown size={11} className="shrink-0 opacity-70" aria-hidden />
+                      </button>
+                    }
+                  />
+                  <DropdownContent side="top" align="start" checkedIndex={shownLane === 'max' ? 1 : shownLane === 'min' ? 0 : undefined}>
+                    <DropdownLabel>Lane, sent with your reply</DropdownLabel>
+                    <MenuItem index={0} label="min lane" checked={shownLane === 'min'} onSelect={() => pickLane('min')} />
+                    <MenuItem index={1} label="max lane" checked={shownLane === 'max'} onSelect={() => pickLane('max')} />
+                  </DropdownContent>
+                </DropdownMenu>
+              )}
+            </span>
+          </TooltipGroup>
+        )}
+      />
+    </div>
+  );
+});

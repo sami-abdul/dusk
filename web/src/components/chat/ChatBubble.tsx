@@ -1,0 +1,208 @@
+import { forwardRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { motion } from 'motion/react';
+import { Check, CheckCheck, Clock, type LucideIcon } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { RichContent } from '@/components/rich/RichContent';
+import { exceedsLineBudget } from '@/components/rich/text';
+import { ToneBadge, type Tone } from '@/components/ToneBadge';
+import { spring } from '@/lib/springs';
+import { cn } from '@/lib/utils';
+import { avatarHue, bubbleRadius, initialsOf, pktClock, type ChatDelivery, type ChatMessage } from './grouping';
+
+/** Lines a past message shows before it folds behind "Show more". */
+export const CLAMP_LINES = 14;
+
+/** A 24px avatar: the sender's initials on a quiet tint of their own, with the channel's icon. */
+export function ChatAvatar({ name, icon: Icon }: { name: string; icon?: LucideIcon }) {
+  return (
+    <span
+      data-chat-avatar
+      aria-hidden
+      style={{ '--av-h': avatarHue(name) } as CSSProperties}
+      className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--av-h)_38%_88%)] text-[9.5px] leading-none font-semibold tracking-[0.02em] text-[hsl(var(--av-h)_45%_26%)] select-none dark:bg-[hsl(var(--av-h)_22%_30%)] dark:text-[hsl(var(--av-h)_45%_86%)]"
+    >
+      {initialsOf(name)}
+      {Icon && (
+        <span className="absolute -right-1 -bottom-1 inline-flex size-3.5 items-center justify-center rounded-full border border-[var(--hairline)] bg-[var(--surface-raised)] text-[var(--ink-secondary)]">
+          <Icon className="size-2" strokeWidth={2} />
+        </span>
+      )}
+    </span>
+  );
+}
+
+const DELIVERY: Record<ChatDelivery, { icon: LucideIcon; label: string; className: string }> = {
+  pending: { icon: Clock, label: 'Sending', className: 'text-[var(--ink-tertiary)]' },
+  sent: { icon: Check, label: 'Sent', className: 'text-[var(--ink-tertiary)]' },
+  read: { icon: CheckCheck, label: 'Delivered', className: 'text-[var(--brand-ink)]' },
+};
+
+export function DeliveryTicks({ state }: { state: ChatDelivery }) {
+  const { icon: Icon, label, className } = DELIVERY[state];
+  return (
+    <span role="img" aria-label={label} data-delivery={state} className={cn('inline-flex', className)}>
+      <Icon className="size-3" strokeWidth={2} aria-hidden />
+    </span>
+  );
+}
+
+/** The date marker between days. It sticks to the top of the thread while its day scrolls by. */
+export function DatePill({ label }: { label: string }) {
+  return (
+    <div data-date-pill-row className="pointer-events-none sticky top-2 z-30 flex justify-center py-1.5">
+      <span
+        data-date-pill
+        className="rounded-full border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 py-0.5 text-[11px] leading-[16px] text-[var(--ink-tertiary)] shadow-[0_1px_2px_rgb(17_25_48/0.05)]"
+      >
+        {label}
+      </span>
+    </div>
+  );
+}
+
+export interface ChatBubbleProps {
+  message: ChatMessage;
+  first: boolean;
+  last: boolean;
+  /** Show the sender's name on the first bubble of a group (group chats, mixed senders). */
+  showSender?: boolean;
+  channelIcon?: LucideIcon;
+  /** Spring in. Off for history that is already there when the thread opens. */
+  animateIn?: boolean;
+  /** Urgency of the card, for the ask bubble's edge and badge. */
+  tone?: Tone;
+  /** Badge text on an ask or a draft. */
+  badge?: string;
+  /** Fetch the whole text of a message the server cut short. */
+  onLoadFull?: (id: string) => Promise<string>;
+  /** Replaces the message body: an inline editor for a draft, for example. */
+  children?: ReactNode;
+  /** Sits under the body, inside the bubble. */
+  footer?: ReactNode;
+}
+
+/**
+ * One message. The agent or the contact sits on the left on a quiet fill with a foot avatar;
+ * the operator sits on the right on a soft tint with delivery ticks. An ask spans the column
+ * with an urgency edge and never folds. A draft is dashed: written, not sent.
+ */
+export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function ChatBubble(
+  { message, first, last, showSender = false, channelIcon, animateIn = false, tone = 'normal', badge, onLoadFull, children, footer },
+  ref
+) {
+  const variant = message.variant ?? 'message';
+  const isOut = message.side === 'out';
+  const isAsk = variant === 'ask';
+  const isDraft = variant === 'draft';
+
+  const [fullText, setFullText] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  const text = fullText ?? message.text;
+  // An ask is the thing to read: it never folds. Everything else folds past the line budget.
+  const foldable = !isAsk && !isDraft && !children && (Boolean(message.truncated) || exceedsLineBudget(message.text, CLAMP_LINES));
+  const folded = foldable && !expanded;
+
+  const toggle = async () => {
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
+    if (message.truncated && fullText === null && onLoadFull) {
+      setLoading(true);
+      setLoadFailed(false);
+      try {
+        setFullText(await onLoadFull(message.id));
+      } catch {
+        setLoadFailed(true);
+      } finally {
+        setLoading(false);
+      }
+    }
+    setExpanded(true);
+  };
+
+  const [tl, tr, br, bl] = bubbleRadius(message.side, first);
+  const clock = pktClock(message.sentAt);
+
+  return (
+    <div
+      ref={ref}
+      data-chat-row
+      data-chat-side={message.side}
+      data-chat-variant={variant}
+      data-message-id={message.id}
+      className={cn('flex items-end gap-2', isOut ? 'justify-end pl-8' : 'justify-start', first ? 'mt-2.5' : 'mt-0.5')}
+    >
+      {!isOut && (last ? <ChatAvatar name={message.sender} icon={channelIcon} /> : <span className="w-6 shrink-0" aria-hidden />)}
+      <motion.div
+        data-chat-bubble
+        initial={animateIn ? { opacity: 0, y: 8, scale: 0.97 } : false}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={spring.slow}
+        style={{
+          borderRadius: `${tl}px ${tr}px ${br}px ${bl}px`,
+          transformOrigin: isOut ? 'bottom right' : 'bottom left',
+          ...(isAsk ? ({ '--ask-edge': `var(--u-${tone === 'ok' || tone === 'brand' || tone === 'neutral' ? 'normal' : tone}-edge)` } as CSSProperties) : null),
+        }}
+        className={cn(
+          'relative min-w-0 px-3.5 py-2.5',
+          isAsk
+            ? 'flex-1 border border-[var(--ask-edge)] bg-[var(--surface-raised)] shadow-[0_1px_2px_rgb(17_25_48/0.04)] dark:shadow-none'
+            : isDraft
+              ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface)]'
+              : isOut
+                ? 'max-w-[min(100%,640px)] border border-[var(--bubble-out-edge)] bg-[var(--bubble-out)]'
+                : 'max-w-[min(calc(100%-32px),680px)] bg-[var(--bubble-in)]',
+          isAsk && tone === 'urgent' && 'bg-[image:linear-gradient(var(--u-urgent-wash),var(--u-urgent-wash))]'
+        )}
+      >
+        {(isAsk || isDraft || (showSender && first && !isOut)) && (
+          <div className="mb-1.5 flex items-center gap-2">
+            {(isAsk || isDraft) && badge && <ToneBadge tone={isDraft ? 'neutral' : tone}>{badge}</ToneBadge>}
+            {!isOut && (
+              <span data-chat-sender className="min-w-0 truncate text-[12px] leading-4 font-semibold text-[var(--ink-secondary)]">
+                {message.sender}
+              </span>
+            )}
+          </div>
+        )}
+
+        {children ?? (
+          <div className={cn('relative', folded && 'max-h-[294px] overflow-hidden')} data-folded={folded || undefined}>
+            <RichContent content={text} />
+            {folded && (
+              <div
+                aria-hidden
+                className={cn(
+                  'pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-linear-to-b from-transparent',
+                  isOut ? 'to-[var(--bubble-out)]' : 'to-[var(--bubble-in)]'
+                )}
+              />
+            )}
+          </div>
+        )}
+
+        {foldable && (
+          <div className="mt-1 -ml-2 flex items-center gap-2">
+            <Button type="button" variant="ghost" size="compact" loading={loading} onClick={() => void toggle()} aria-expanded={expanded} className="px-2">
+              {expanded ? 'Show less' : 'Show more'}
+            </Button>
+            {loadFailed && <span className="text-[11.5px] text-[var(--ink-tertiary)]">Could not load the rest. Showing what arrived.</span>}
+          </div>
+        )}
+
+        {footer}
+
+        {(clock || message.delivery) && (
+          <div className="mt-1 flex items-center justify-end gap-1 font-mono text-[10.5px] leading-[14px] tabular-nums text-[var(--ink-tertiary)]">
+            {clock && <time dateTime={message.sentAt ?? undefined}>{clock}</time>}
+            {isOut && message.delivery && <DeliveryTicks state={message.delivery} />}
+          </div>
+        )}
+      </motion.div>
+    </div>
+  );
+});

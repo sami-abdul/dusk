@@ -1,41 +1,71 @@
 # Command Inbox: Design System
 
-## Mode & Visual World
+## Mode and visual world
 
-- **Impeccable Mode:** Operate. Scanability, crisp urgency hierarchy, cool atmospheric depth, and tactile speed in task flow outrank decorative noise.
-- **Visual World ("Nocturne" Dark Default + "Ice" Cool Light):**
-  - **Nocturne (`.dark`, default):** Deep midnight indigo canvas (`#070A13`), rail (`#0A0E1A`), solid surfaces (`#10152A` / `#161C36`), crisp hairlines (`#14192B` / `#1F253D`), luminous cool ink (`#EDF1FF` / `#AAB3D0` / `#7F8AAD`), electric sapphire accent (`#7C9DFF`), cyan (`#4FD6F0`), violet (`#A990FF`), emerald (`#3FDBA0`), layered over a fixed sapphire/violet/cyan ambient radial aura (`body::before`) that shifts bottom glow to rose (`data-queue-tone="urgent"`) when urgent asks are open.
-  - **Ice (`:root`, light):** Cool frost canvas (`#F2F5FC`), slate-blue rail (`#E8EDF8`), crisp white surfaces (`#FFFFFF`), cobalt accent (`#2B55E0`), cool hairlines (`#DCE1EC`).
-- **Urgency Color Discipline:** Priority and time are distinct visual channels with WCAG-AA contrast across both themes:
-  - **Urgent:** Crimson-rose (`#FF4D6A` dark / `#E11D48` light), floating 3x24px capsule, 8px glowing dot with 2.4s ping ring, tinted kind icon, and `"Urgent"` pill.
-  - **High:** Amber (`#FFB224` dark / `#DB5205` light), floating 3x24px capsule, 8px static glow dot, tinted kind icon.
-  - **Normal:** Ice blue (`#5CB0FF` dark / `#1F6FDB` light), 60% capsule, 6px dot.
-  - **Low:** Slate (`#66719A` dark / `#7A84A0` light), 6px muted dot, no capsule.
-  - **Due Chips:** Overdue uses crimson soft/ink (`Overdue 2h`), due within 24h uses amber soft/ink (`Due 3h`), later uses neutral mono (`Sat 11:00`).
+- **Impeccable mode:** Operate. Scanning speed, a clear urgency order and fast task flow outrank decoration.
+- **Soft Light (`:root`, the default):** warm paper canvas `#F7F5F0`, fog rail `#F6F5F2`, surfaces `#FEFEFE` / `#FFFFFF` / `#F4F4F7`, selection `#EAEEF7`, hairlines `rgba(17,25,48,0.075)` and `rgba(17,25,48,0.13)`, ink `#12182A` / `#4A5266` / `#767E94`, slate-indigo brand `#3F5F9A`.
+- **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
+- The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.
+- **Shell:** a fog sidebar holds Search (`⌘K`) at the top, 30px navigation rows with rolling counters at the right edge, the workspace filter and a utility footer. The work area is one inset rounded card (`rounded-2xl`, 1px hairline, `--surface`). Phones get a top bar and a bottom tab bar.
+
+## Urgency
+
+Priority reads from a four-bar signal meter together with colour, never from colour alone.
+
+| Level | Bars | Light | Dark |
+|---|---|---|---|
+| Urgent | 4 | `#EE6018`, strong `#D93848` | `#FF6B4A`, strong `#FF6E7F` |
+| High, due soon | 3 | `#D97706` | `#F0A84B` |
+| Normal | 2 | `#4E6FA8` | `#7FA6E0` |
+| Low | 1 | `#8A91A3` | `#7B8190` |
+| Done, healthy | none | `#2E8540` | `#6DCB84` |
+
+- An urgent row also carries a faint tint wash (`--u-urgent-wash`) and an `Urgent` badge.
+- Each level has a fill (`--u-*`), a text colour that passes on its own soft fill (`--u-*-ink`), a soft fill (`--u-*-soft`) and an edge (`--u-*-edge`).
+- `web/src/lib/__tests__/contrast.test.ts` holds every text and pill pair to WCAG AA, 4.5:1, in both themes. Add the pair there when adding a colour.
 
 ## Typography
 
-- **Self-hosted Variable Fonts (zero external font CDN requests):**
-  - **UI & Body:** `Inter Variable` (`@fontsource-variable/inter/opsz.css`, optical sizing enabled for zero-reflow weight shifts).
-  - **Display Headings & Empty States:** `Mona Sans Variable` (`@fontsource-variable/mona-sans/wdth.css`, `wght 620, wdth 112`).
-  - **Counters, Timestamps & Keys:** `Geist Mono Variable` (`@fontsource-variable/geist-mono`, `tabular-nums`).
+- Self-hosted variable fonts, with no request to a font CDN: `Geist Variable` for interface and reading text, `Geist Mono Variable` for counters, timestamps, keys, ids and code.
+- The root font size stays at the browser's 16px, so every `rem` in the Fluid and Liquid Glass components and in the spacing scale keeps its designed size. The 13px reading size (`--fs-body`, 20px line) sits on `body`. Never put a font size on `html`: it shrinks every component at once.
+- Type scale tokens, size over line height: display 28/34, title 16/22, subtitle 14/20, body 13/20, caption 12/16, micro 11/14.
+- Message text uses the Fluid `.typeset` rules through `.ci-prose`. Both live in the `prose` cascade layer (`theme, base, components, prose, utilities`), so a utility class still wins over a prose style.
 
-## Motion & Tactile Controls
+## Components
 
-- **Fluid Functionalism (`@fluid`):** Navigation rails, lists, and row selection use `useFluidHover` + `FluidHoverHighlight`, gliding `layoutId` pills (`rail-active`, `queue-selected`), and the three spring tiers (`spring.fast`, `spring.moderate`, `spring.slow`) inside `<MotionConfig reducedMotion="user">`.
-- **Liquid Glass (`@/components/liquid-glass`, installed verbatim and unedited):** Used purposefully over the cool ambient aura:
-  - `GlassCounter`: rolling digit drums on left-rail notification badges.
-  - `GlassTabs`: workspace isolation switcher (`All`, workspaces).
-  - `GlassActionButton`: async promise-bound dispatch controls (`Take Default`, `Send`, `Unlock session`).
-  - `GlassButtonGroup`: header/dock action group (`Done`, `Snooze`, `Priority`, `Hide`).
-  - `GlassSlideToConfirm`: irreversible human-confirm gates for outbound drafts.
-  - `GlassToaster`: non-blocking confirmations with Undo.
-- **Reduced Motion:** `prefers-reduced-motion: reduce` disables ambient pings, breathing dots, aura transitions, and drum blur while keeping clarity intact.
+Use an installed component before writing a control by hand.
 
-## Craft Floor Rules
+- **Fluid Functionalism (`web/src/components/ui/`, installed from the `@fluid` registry with the shadcn CLI and kept stock):** `button`, `badge`, `tabs`, `tooltip`, `dropdown`, `table`, `code-block`, `banner`, `confirmation`, `scroll-area`, `message-scroller`, `chat-message`, `input-message` and `file-thumbnail`, with `FluidProvider` at the root. Project behaviour goes in wrappers such as `ToneBadge`, `JumpToLatest` and `PromptComposer`, never in these files, so an update is a rerun of the CLI.
+- **Liquid Glass (`web/src/components/liquid-glass/`, verbatim, never hand-edited):** `GlassCounter` on navigation badges, `GlassTabs` for the workspace filter on phones, `GlassButtonGroup` for a card's `Done`, `Snooze`, `Priority` and `Hide`, `GlassActionButton` for a send that waits on a promise, `GlassSlideToConfirm` for confirming a draft was sent by hand, and `GlassToaster` for confirmations with Undo. Change them through props, `className` and `--glass-tint` only.
+- `pdfjs-dist` is aliased to `web/src/lib/pdfjs-stub.ts`. The file thumbnail imports it, the app never renders a PDF, and the stub keeps the library out of the bundle.
+- No chunk may pass 500 kB. `web/vite.config.ts` splits the vendors, and the image viewer, CSV table and HTML preview load on demand.
+
+## Card canvas
+
+- A card is three stacked rows that never overlap: a 48px header with the action group, the conversation, and a docked decision list above the reply field.
+- The ask is always open, at full column width, with a soft urgency border. A card opens scrolled to its ask, with the message before it in view.
+- The reply field is always on screen and never takes focus by itself.
+- Day pills ride the top of the conversation while the reader scrolls and fade once the view rests. A scroll the app makes, as when a card opens, does not raise them.
+- The jump-to-latest button sits in the right corner of the conversation, clear of the text.
+- Toasts stand bottom-left on desktop and top-centre on phones, clear of the card's action group and the send button.
+- A draft for a person is copied and sent by the operator, then confirmed with the slider. The app never sends it.
+
+## Motion
+
+- Fluid springs (`spring.fast`, `spring.moderate`, `spring.slow` in `web/src/lib/springs.ts`) and the Fluid hover highlight that glides from row to row.
+- `prefers-reduced-motion: reduce` stops the urgent ring, the breathing dots and the view reveal.
+
+## Focus and keys
+
+- Focus rings follow `:focus-visible`. The Fluid tabs draw their ring from script, and Radix focuses a tab from script on mouse down, which the browser reports as visible once any key has been pressed. `web/src/lib/focus-source.ts` marks `<html data-focus-from>` and the stylesheet keeps that ring for focus that arrived by keyboard.
+- Key hints are hidden on touch-first devices.
+- The shortcut guide (`?`) renders `SHORTCUT_GROUPS` from `web/src/components/ShortcutsModal.tsx`. Keep the README list in step with it.
+
+## Craft floor rules
 
 - No eyebrow kickers above headings.
 - No nested cards or stat-card walls standing in for real content.
-- No full-height one-sided border stripes on rounded boxes (floating rounded capsules inset from the edge are allowed).
-- No emoji or raw Unicode glyphs standing in for icons (use consistent stroke Lucide icons).
-- Theme browser defaults (`::selection`, `caret-color`, `:focus-visible`, subtle scrollbars, `tabular-nums`).
+- No full-height one-sided border stripes on rounded boxes.
+- No emoji or raw Unicode glyphs standing in for icons. Use Lucide icons at one stroke weight.
+- Theme the browser defaults: `::selection`, `caret-color`, `:focus-visible`, scrollbars, `tabular-nums` on numbers.
+- A text field that grows with its text uses `useAutoHeight`, which fits again when the width changes. A field measured while its panel is hidden reads as empty.

@@ -5,17 +5,19 @@ export type UrgencyLevel = 'urgent' | 'high' | 'normal' | 'low';
 export interface UrgencyStyle {
   level: UrgencyLevel;
   label: string;
+  /** Lit bars in the four-bar signal meter. The count carries the level without colour. */
+  bars: 1 | 2 | 3 | 4;
+  /** Only Urgent earns a text badge; the meter carries the other levels. */
   showPill: boolean;
-  capsuleColor: string | null;
-  capsuleOpacity: number;
-  dotColor: string;
-  dotSizeClass: string;
-  dotGlow: string | null;
+  /** Non-text marks: meter bars, dots, rings. */
+  fill: string;
+  /** Text on a surface or on `soft`. Passes 4.5:1 in both themes. */
+  ink: string;
+  /** Whisper tint wash behind a row, pill or bubble. */
+  soft: string;
+  /** Hairline in the level's hue. */
+  edge: string;
   pulse: boolean;
-  iconColor: string;
-  softBg: string;
-  textColor: string;
-  ringColor: string;
 }
 
 export interface DueChipInfo {
@@ -65,73 +67,55 @@ export function getUrgencyLevel(
   return card.priority === 'low' ? 'low' : 'normal';
 }
 
+const URGENCY_STYLES: Record<UrgencyLevel, UrgencyStyle> = {
+  urgent: {
+    level: 'urgent',
+    label: 'Urgent',
+    bars: 4,
+    showPill: true,
+    fill: 'var(--u-urgent)',
+    ink: 'var(--u-urgent-ink)',
+    soft: 'var(--u-urgent-soft)',
+    edge: 'var(--u-urgent-edge)',
+    pulse: true,
+  },
+  high: {
+    level: 'high',
+    label: 'High',
+    bars: 3,
+    showPill: false,
+    fill: 'var(--u-high)',
+    ink: 'var(--u-high-ink)',
+    soft: 'var(--u-high-soft)',
+    edge: 'var(--u-high-edge)',
+    pulse: false,
+  },
+  normal: {
+    level: 'normal',
+    label: 'Normal',
+    bars: 2,
+    showPill: false,
+    fill: 'var(--u-normal)',
+    ink: 'var(--u-normal-ink)',
+    soft: 'var(--u-normal-soft)',
+    edge: 'var(--u-normal-edge)',
+    pulse: false,
+  },
+  low: {
+    level: 'low',
+    label: 'Low',
+    bars: 1,
+    showPill: false,
+    fill: 'var(--u-low)',
+    ink: 'var(--u-low-ink)',
+    soft: 'var(--u-low-soft)',
+    edge: 'var(--u-low-edge)',
+    pulse: false,
+  },
+};
+
 export function getUrgencyStyle(level: UrgencyLevel | Priority): UrgencyStyle {
-  switch (level) {
-    case 'urgent':
-      return {
-        level: 'urgent',
-        label: 'Urgent',
-        showPill: true,
-        capsuleColor: 'var(--u-urgent)',
-        capsuleOpacity: 1,
-        dotColor: 'var(--u-urgent)',
-        dotSizeClass: 'size-2',
-        dotGlow: '0 0 10px var(--u-urgent-glow)',
-        pulse: true,
-        iconColor: 'var(--u-urgent-ink)',
-        softBg: 'var(--u-urgent-soft)',
-        textColor: 'var(--u-urgent-ink)',
-        ringColor: 'var(--u-urgent)',
-      };
-    case 'high':
-      return {
-        level: 'high',
-        label: 'High',
-        showPill: false,
-        capsuleColor: 'var(--u-high)',
-        capsuleOpacity: 1,
-        dotColor: 'var(--u-high)',
-        dotSizeClass: 'size-2',
-        dotGlow: '0 0 8px var(--u-high-glow)',
-        pulse: false,
-        iconColor: 'var(--u-high-ink)',
-        softBg: 'var(--u-high-soft)',
-        textColor: 'var(--u-high-ink)',
-        ringColor: 'var(--u-high)',
-      };
-    case 'normal':
-      return {
-        level: 'normal',
-        label: 'Normal',
-        showPill: false,
-        capsuleColor: 'var(--u-normal)',
-        capsuleOpacity: 0.6,
-        dotColor: 'var(--u-normal)',
-        dotSizeClass: 'size-1.5',
-        dotGlow: null,
-        pulse: false,
-        iconColor: 'var(--ink-muted)',
-        softBg: 'var(--u-normal-soft)',
-        textColor: 'var(--u-normal-ink)',
-        ringColor: 'var(--u-normal)',
-      };
-    default:
-      return {
-        level: 'low',
-        label: 'Low',
-        showPill: false,
-        capsuleColor: null,
-        capsuleOpacity: 0,
-        dotColor: 'var(--u-low)',
-        dotSizeClass: 'size-1.5',
-        dotGlow: null,
-        pulse: false,
-        iconColor: 'var(--ink-muted)',
-        softBg: 'var(--u-low-soft)',
-        textColor: 'var(--u-low-ink)',
-        ringColor: 'var(--hairline-strong)',
-      };
-  }
+  return URGENCY_STYLES[level] ?? URGENCY_STYLES.low;
 }
 
 function formatDurationCompact(absMs: number): string {

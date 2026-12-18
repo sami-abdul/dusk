@@ -57,6 +57,11 @@ export interface NeedsOperatorItem {
   defaultAction: string;
   hasDefault?: boolean;
   reversible: boolean;
+  /**
+   * Set on snapshot items only: the item asks for an outbound message or an auth grant, so the
+   * decide endpoint rejects `default` and `approve` for it. Derived, never stored.
+   */
+  sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
 }
@@ -144,12 +149,21 @@ export interface CommsMessage {
   text: string;
 }
 
+/**
+ * Why an item is not waiting on the operator. `null` on items that need a reply and on
+ * outbound drafts. Stored so the UI can explain why something is not counted.
+ */
+export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call';
+
 export interface CommsItem {
   id: string;
   workspace: string;
   channel: string;
   direction: 'inbound' | 'outbound_draft' | 'waiting_external';
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
+  /** Stable identity of the conversation across dated snapshot files. */
+  conversationKey?: string | null;
+  waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;
   preview: string;

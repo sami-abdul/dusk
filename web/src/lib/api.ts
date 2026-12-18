@@ -32,6 +32,56 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
+
+export interface DecisionSelection {
+  index: number;
+  choice: DecisionChoice;
+  overrideText?: string;
+  /** Required for `default` and `approve`: the exact default the operator saw. */
+  expectedDefaultAction?: string;
+}
+
+export interface ReplyAttachment {
+  path: string;
+}
+
+export interface CardReplyResult {
+  ok: boolean;
+  askSuperseded: boolean;
+  dispatchedMessage: string;
+  snapshot: DashboardSnapshot;
+}
+
+export interface CardDecideResult extends CardReplyResult {
+  allResolved: boolean;
+}
+
+export interface UploadedFile {
+  ok: boolean;
+  path: string;
+  name: string;
+  mime: string;
+  size: number;
+  isImage: boolean;
+  url: string;
+}
+
+export interface MediaText {
+  ok: boolean;
+  path: string;
+  name: string;
+  ext: string;
+  mime: string;
+  size: number;
+  content: string;
+}
+
+/** Same-origin URL for a local image or PDF the server is allowed to serve. */
+export function mediaUrl(path: string): string {
+  return `/api/media?path=${encodeURIComponent(path)}`;
+}
+
 export interface CardStateSnapshot {
   id: string;
   status: CardStatus;
@@ -52,17 +102,71 @@ export const api = {
   getSnapshot: () => apiFetch<DashboardSnapshot>('/api/snapshot'),
   syncNow: () => apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }),
 
-  replyCard: (id: string, message: string, markDone = true, confirmSent = false) =>
-    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/reply`, {
+  /**
+   * Free-text reply to the card's thread. Always pass `expectedAskMessageId` from the card the
+   * operator is looking at, so a reply to an ask that changed underneath is refused with 409.
+   */
+  replyCard: (
+    id: string,
+    message: string,
+    opts: {
+      expectedAskMessageId: string | null;
+      markDone?: boolean;
+      confirmSent?: boolean;
+      lane?: 'min' | 'max' | null;
+      attachments?: ReplyAttachment[];
+    }
+  ) =>
+    apiFetch<CardReplyResult>(`/api/cards/${id}/reply`, {
       method: 'POST',
-      body: JSON.stringify({ message, markDone, confirmSent }),
+      body: JSON.stringify({
+        message,
+        markDone: opts.markDone ?? true,
+        confirmSent: opts.confirmSent ?? false,
+        lane: opts.lane ?? null,
+        expectedAskMessageId: opts.expectedAskMessageId,
+        attachments: opts.attachments ?? [],
+      }),
     }),
 
-  takeDefault: (id: string) =>
-    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/take-default`, {
+  takeDefault: (id: string, expectedAskMessageId: string | null) =>
+    apiFetch<CardReplyResult>(`/api/cards/${id}/take-default`, {
       method: 'POST',
-      body: '{}',
+      body: JSON.stringify({ expectedAskMessageId }),
     }),
+
+  /** Per-item answers plus an optional note, sent as one message to the card's thread. */
+  decideCard: (
+    id: string,
+    payload: {
+      decisions: DecisionSelection[];
+      expectedAskMessageId: string | null;
+      note?: string;
+      lane?: 'min' | 'max' | null;
+      attachments?: ReplyAttachment[];
+      markDone?: boolean;
+    }
+  ) =>
+    apiFetch<CardDecideResult>(`/api/cards/${id}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({
+        decisions: payload.decisions,
+        expectedAskMessageId: payload.expectedAskMessageId,
+        note: payload.note?.trim() ? payload.note.trim() : undefined,
+        lane: payload.lane ?? null,
+        attachments: payload.attachments ?? [],
+        markDone: payload.markDone,
+      }),
+    }),
+
+  uploadFile: (file: File, signal?: AbortSignal) => {
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'attachment.bin');
+    return apiFetch<UploadedFile>('/api/uploads', { method: 'POST', body: fd, signal });
+  },
+
+  getMediaText: (path: string, signal?: AbortSignal) =>
+    apiFetch<MediaText>(`/api/media/text?path=${encodeURIComponent(path)}`, { signal }),
 
   setCardStatus: (
     id: string,
@@ -137,9 +241,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getThreadMessages: (threadId: string, limit = 16) =>
+  /** Oldest first. `before` is an ISO time: pass the oldest loaded message's time to page back. */
+  getThreadMessages: (threadId: string, limit = 16, before?: string) =>
     apiFetch<{ ok: boolean; threadId: string; messages: ThreadMessageItem[] }>(
-      `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}`
+      `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}${
+        before ? `&before=${encodeURIComponent(before)}` : ''
+      }`
+    ),
+
+  /** One message in full, for a timeline row the list endpoint returned truncated. */
+  getThreadMessage: (threadId: string, messageId: string) =>
+    apiFetch<{ ok: boolean; threadId: string; message: ThreadMessageItem }>(
+      `/api/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`
     ),
 
   configureThread: (threadId: string, provider: string, model: string, skipSync = false) =>

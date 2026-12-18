@@ -4,9 +4,15 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { extractStartedThreadId, isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
 import {
+  classifyCommsAttention,
+  classifyStoredCommsItem,
   collectVaultComms,
+  conversationKeyForVaultFile,
   dedupeKeyForVaultFilename,
   extractLastMessages,
+  isAutomatedContent,
+  isAutomatedSender,
+  isClosingAcknowledgment,
   stripHtmlToText,
 } from '../collectors/comms.js';
 import {
@@ -30,7 +36,7 @@ import { createApp } from '../index.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
 import { VoiceService } from '../services/voice.js';
-import type { InboxCard, PreferenceRule } from '../types.js';
+import type { CommsItem, InboxCard, PreferenceRule, RuntimeConfig } from '../types.js';
 
 describe('T3 closing block, draft extraction, and comms parsing', () => {
   it('parses multi-item NEEDS YOU block with PKT deadlines and reversibility', () => {
@@ -2223,7 +2229,8 @@ title: "Contact A on WhatsApp, 18 December 2026"
         workspace: collected.items[0].workspace,
         threadId: 'thread-draft-dup',
       });
-      // Standalone pending draft without an open card IS counted
+      // Standalone pending draft without an open card is the operator's own work, not a person
+      // waiting, so the strict rule never counts it either
       store.upsertCommsItem({
         id: 'draft_standalone_2',
         workspace: 'workspace-a',
@@ -2246,8 +2253,11 @@ title: "Contact A on WhatsApp, 18 December 2026"
       expect(reloaded.messages).toHaveLength(2);
 
       const actionable = store.countActionableCommsByWorkspace();
+      // Contact A asked a question and is waiting: counted once, never doubled by the draft
+      expect(collected.items[0].direction).toBe('inbound');
+      expect(collected.items[0].state).toBe('needs_reply');
       expect(actionable[collected.items[0].workspace]).toBe(1);
-      expect(actionable['workspace-a']).toBe(1);
+      expect(Object.values(actionable).reduce((sum, n) => sum + n, 0)).toBe(1);
       store.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2684,11 +2694,713 @@ title: "Contact A on WhatsApp, 18 December 2026"
         });
         expect(staleReply.statusCode).toBe(409);
         expect(store.getCardById(irrevCard.id)?.status).toBe('open');
+
+        // 10. The snapshot marks sensitive items with the same rule the decide endpoint enforces,
+        // so the client only offers choices the server accepts
+        const mixedCard = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_sensitive_flag',
+          threadId: null,
+          askMessageId: 'msg_sensitive_1',
+          items: [
+            {
+              ask: 'Pick the retry count',
+              defaultAction: 'Use three retries',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+            {
+              ask: 'Send the draft to the client on WhatsApp',
+              defaultAction: 'Send it as written',
+              hasDefault: true,
+              reversible: false,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        }).card;
+        const flagged = (await app.inject({ method: 'GET', url: '/api/snapshot' })).json() as {
+          cards: { id: string; items: { sensitive?: boolean }[] }[];
+        };
+        const flaggedItems = flagged.cards.find((c) => c.id === mixedCard.id)!.items;
+        expect(flaggedItems.map((it) => it.sensitive)).toEqual([false, true]);
+        expect(store.getCardById(mixedCard.id)?.items[1]).not.toHaveProperty('sensitive');
+        const approveSensitive = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${mixedCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: 'msg_sensitive_1',
+            decisions: [
+              { index: 1, choice: 'approve', expectedDefaultAction: 'Send it as written' },
+            ],
+          },
+        });
+        expect(approveSensitive.statusCode).toBe(400);
+        const overrideSensitive = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${mixedCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: 'msg_sensitive_1',
+            decisions: [
+              { index: 0, choice: 'default', expectedDefaultAction: 'Use three retries' },
+              { index: 1, choice: 'override', overrideText: 'I sent it myself.' },
+            ],
+          },
+        });
+        expect(overrideSensitive.statusCode).toBe(200);
+        expect(overrideSensitive.json().allResolved).toBe(true);
       } finally {
         await app.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Human-waiting Comms attention filter', () => {
+  const commsConfig = (vaultDir: string): RuntimeConfig => ({
+    port: 8470,
+    host: '127.0.0.1',
+    tailscaleUrl: '',
+    apiToken: null,
+    t3EnvironmentId: 'env-test',
+    t3HistoryBin: '/bin/false',
+    t3CliBin: '/bin/false',
+    t3WatchEntry: '',
+    wattsonDir: '',
+    vaultDir,
+    linearEnvFile: '',
+    linearEnvVar: '',
+    planeEnvFile: '',
+    planeBaseUrl: '',
+    planeWorkspaceSlug: '',
+    operatorNames: ['Operator'],
+    operatorEmail: 'operator@team.example',
+    excludeThreadTitlePatterns: [],
+    metaThreadTitlePatterns: [],
+    prReviewerRules: [],
+    quietHoursPkt: { start: 23, end: 8 },
+    workspaces: [
+      {
+        id: 'ws-alpha',
+        label: 'Alpha',
+        threadTitlePatterns: [],
+        commsFilePatterns: ['contact-a', 'partner[-. ]one'],
+        trackerSources: [],
+      },
+      {
+        id: 'ws-beta',
+        label: 'Beta',
+        threadTitlePatterns: [],
+        commsFilePatterns: [],
+        trackerSources: [],
+      },
+    ],
+  });
+
+  const whatsappLog = (title: string, lines: string[]): string =>
+    `---\ntitle: "${title} on WhatsApp, 18 December 2026"\n---\n# ${title} on WhatsApp\n\n\`\`\`text\n${lines.join('\n')}\n\`\`\`\n`;
+
+  const emailNote = (headers: string[], body: string): string =>
+    `---\nsource: zoho-mail\ntitle: Team Inbox\n---\n${headers.map((h) => `- ${h}`).join('\n')}\n\n${body}\n`;
+
+  const storedRow = (overrides: Partial<CommsItem>): CommsItem => ({
+    id: 'comm_row',
+    workspace: 'ws-alpha',
+    channel: 'WhatsApp',
+    direction: 'inbound',
+    state: 'needs_reply',
+    contact: 'Contact A',
+    subject: 'Contact A · 2026-12-01',
+    preview: 'Contact A: Can we talk today?',
+    fullText: 'Contact A: Can we talk today?',
+    messages: [],
+    sourceFile: '2026-12-01-contact-a-whatsapp.md',
+    threadId: null,
+    threadLink: null,
+    createdAt: '2026-12-01T10:00:00.000Z',
+    updatedAt: '2026-12-01T10:00:00.000Z',
+    ...overrides,
+  });
+
+  it('separates machine senders, machine subjects, and bulk-mail bodies from people', () => {
+    for (const sender of [
+      'noreply@service.example',
+      'Service <no-reply@service.example>',
+      'donotreply@service.example',
+      'Do-Not-Reply <mail@service.example>',
+      'MAILER-DAEMON@mail.example',
+      'postmaster@mail.example',
+      'Tracker <notifications@tracker.example>',
+      'alerts@cloud.example',
+      'billing@vendor.example',
+      'receipts+team@vendor.example',
+      'updates@vendor.example',
+      'newsletter@vendor.example',
+      'Automated Alerts <ops@vendor.example>',
+      'GitHub <ci@vendor.example>',
+      'Stripe Billing',
+      'Google Calendar <calendar-notification@google.example>',
+      'Zoho Accounts',
+      'Linear',
+    ]) {
+      expect(isAutomatedSender(sender), sender).toBe(true);
+    }
+    for (const sender of [
+      'Contact A <contact.a@client.example>',
+      'Partner One',
+      'Teammate One at Linear <teammate.one@vendor.example>',
+      'support@vendor.example',
+      'billing.manager@client.example',
+      'Teammate',
+      '',
+    ]) {
+      expect(isAutomatedSender(sender), sender).toBe(false);
+    }
+
+    for (const subject of [
+      'Your verification code',
+      '482913 is your sign-in code',
+      'OTP: 482913',
+      'Security alert',
+      'New sign-in to your account',
+      'Weekly digest',
+      'Reset your password',
+      'Invitation: Planning Sync @ Mon 21 Dec 2026 10am (Contact A)',
+      'Declined: Planning Sync @ Mon 21 Dec 2026 10am (Contact A)',
+    ]) {
+      expect(isAutomatedContent({ subject }), subject).toBe(true);
+    }
+    // A person writing about the same topics is never hidden
+    for (const subject of [
+      'OTP emails are delayed for our users',
+      'Password reset is broken, can you look?',
+      'Newsletter draft for review',
+      'Invitation to bid on the redesign',
+      'Launch timeline',
+    ]) {
+      expect(isAutomatedContent({ subject }), subject).toBe(false);
+    }
+
+    for (const text of [
+      'Big sale this week.\n\nUnsubscribe from this list',
+      'You can manage your preferences at any time.',
+      'Please do not reply to this email.',
+      'View this email in your browser',
+      'This is an automated message.',
+    ]) {
+      expect(isAutomatedContent({ text }), text).toBe(true);
+    }
+    expect(isAutomatedContent({ text: 'Please do not reply to all, just to me.' })).toBe(false);
+    expect(isAutomatedContent({ text: 'Can we move the launch to Thursday?' })).toBe(false);
+  });
+
+  it('recognises short closing acknowledgments and nothing that asks for something', () => {
+    for (const text of [
+      'ok',
+      'okay',
+      'k',
+      'thanks',
+      'thank you',
+      'thx',
+      'got it',
+      'sounds good',
+      'noted',
+      'great',
+      'cool',
+      'perfect',
+      'will do',
+      'sure',
+      'np',
+      '👍',
+      '🙏',
+      '👌',
+      '✅',
+      'Ok thanks 👍',
+      'Perfect, thank you so much!',
+      'Thanks for the quick update.',
+      'Sounds good, will do',
+      'Noted with thanks',
+    ]) {
+      expect(isClosingAcknowledgment(text), text).toBe(true);
+    }
+    // A trailing name is still an acknowledgment when the caller names the people involved
+    expect(isClosingAcknowledgment('Thanks, Operator')).toBe(false);
+    expect(isClosingAcknowledgment('Thanks, Operator', ['Operator'])).toBe(true);
+
+    for (const text of [
+      '',
+      'ok?',
+      'Thanks, can you also add the export',
+      'ok will check and call you',
+      'Great, when can we start',
+      'yes',
+      '😕',
+      'Thanks. I read the whole plan and I have a few changes for the second milestone before we sign.',
+    ]) {
+      expect(isClosingAcknowledgment(text), text).toBe(false);
+    }
+  });
+
+  it('classifies who is waiting: person, operator, machine, acknowledgment, or call', () => {
+    const classifyWhatsapp = (lines: string[]) => {
+      const parsed = extractLastMessages(whatsappLog('Contact A', lines), 'WhatsApp', ['Operator'])!;
+      return classifyCommsAttention({ channel: 'WhatsApp', parsed, operatorNames: ['Operator'] });
+    };
+
+    expect(
+      classifyWhatsapp([
+        '[2026-12-18 14:10:00 +05:00] [id A1] Operator: Checking in on the proposal.',
+        '[2026-12-18 14:12:30 +05:00] [id A2] Contact A: Looks good, can we launch Monday?',
+      ])
+    ).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+
+    expect(
+      classifyWhatsapp([
+        '[2026-12-18 14:12:30 +05:00] [id B1] Contact A: Can we launch Monday?',
+        '[2026-12-18 14:20:00 +05:00] [id B2] Operator: Yes, Monday works.',
+      ])
+    ).toEqual({ direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' });
+
+    expect(
+      classifyWhatsapp([
+        '[2026-12-18 14:20:00 +05:00] [id C1] Operator: Yes, Monday works.',
+        '[2026-12-18 14:21:00 +05:00] [id C2] Contact A: ok thanks 👍',
+      ])
+    ).toEqual({ direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' });
+
+    // A question followed by "thanks" is still a question nobody answered
+    expect(
+      classifyWhatsapp([
+        '[2026-12-18 14:20:00 +05:00] [id D1] Operator: Sent the invoice.',
+        '[2026-12-18 14:21:00 +05:00] [id D2] Contact A: Can you also add the export?',
+        '[2026-12-18 14:21:30 +05:00] [id D3] Contact A: thanks',
+      ])
+    ).toEqual({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+
+    const missive = (payload: unknown) =>
+      `---\ntitle: "Team Missive comments"\n---\n# Team Missive\n\n~~~json\n${JSON.stringify(payload)}\n~~~\n`;
+
+    // A teammate asking the operator something is a person waiting
+    const teammate = extractLastMessages(
+      missive({
+        internal_comments: [
+          { created_at: 1797480715, body: 'Operator, which branch should I deploy?', author: { name: 'Teammate One' } },
+        ],
+        external_messages: [],
+      }),
+      'Missive',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Missive', parsed: teammate }).state).toBe('needs_reply');
+
+    // A teammate's chat is never scanned for bulk-mail markers
+    const teammateQuote = extractLastMessages(
+      missive({
+        internal_comments: [
+          {
+            created_at: 1797480715,
+            body: 'Their footer says do not reply to this email, so where do I answer?',
+            author: { name: 'Teammate One' },
+          },
+        ],
+      }),
+      'Missive',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Missive', parsed: teammateQuote }).state).toBe('needs_reply');
+
+    // A machine address hidden behind a display name is still a machine
+    const vendorMail = extractLastMessages(
+      missive({
+        external_messages: [
+          {
+            delivered_at: 1797480715,
+            preview: 'Your invoice is ready.',
+            from_field: { name: 'Vendor', address: 'noreply@vendor.example' },
+          },
+        ],
+      }),
+      'Missive',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Missive', parsed: vendorMail })).toEqual({
+      direction: 'inbound',
+      state: 'waiting',
+      waitReason: 'automated',
+    });
+
+    const call = extractLastMessages(
+      '---\nchannel: call-recording\ntitle: Partner Weekly Sync\n---\n# Partner Weekly Sync\n\nSummary of the weekly call with the partner team.\n',
+      'Calls',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Calls', parsed: call })).toEqual({
+      direction: 'inbound',
+      state: 'waiting',
+      waitReason: 'call',
+    });
+
+    // An email that only says thanks, with a sign-off, closes the thread
+    const thanksMail = extractLastMessages(
+      emailNote(
+        ['Sender: Partner One <partner.one@client.example>', 'Subject: Re: Launch timeline'],
+        'Thanks, got it.\n\nBest,\nPartner One'
+      ),
+      'Email',
+      ['Operator'],
+      'operator@team.example'
+    )!;
+    expect(classifyCommsAttention({ channel: 'Email', parsed: thanksMail }).waitReason).toBe('acknowledged');
+  });
+
+  it('gives one conversation one identity across dated files and snapshots', () => {
+    expect(conversationKeyForVaultFile('2026-12-17-contact-a-whatsapp.md', 'WhatsApp')).toBe(
+      conversationKeyForVaultFile('2026-12-18-contact-a-whatsapp.md', 'WhatsApp')
+    );
+    expect(conversationKeyForVaultFile('2026-12-17-client-missive-tech-1200.md', 'Missive')).toBe(
+      conversationKeyForVaultFile('2026-12-18-client-missive-tech-0500.md', 'Missive')
+    );
+    // A sibling topic with a longer name stays its own conversation
+    expect(conversationKeyForVaultFile('2026-12-18-client-missive-tech-ops-0900.md', 'Missive')).not.toBe(
+      conversationKeyForVaultFile('2026-12-18-client-missive-tech-1200.md', 'Missive')
+    );
+    // Each call keeps its own row and its existing id
+    expect(conversationKeyForVaultFile('2026-12-18-client-call-1-transcript.md', 'Calls')).toBe(
+      dedupeKeyForVaultFilename('2026-12-18-client-call-1-transcript.md')
+    );
+
+    const inbound = {
+      subjectOverride: 'Launch timeline',
+      lastSender: 'Partner One <partner.one@client.example>',
+      isOperatorLast: false,
+    };
+    const followUp = { ...inbound, subjectOverride: 'RE: Fwd: Launch timeline' };
+    const operatorReply = {
+      subjectOverride: 'Re: Launch timeline',
+      lastSender: 'Operator <operator@team.example>',
+      isOperatorLast: true,
+      recipient: 'Partner One <partner.one@client.example>',
+    };
+    const otherSender = { ...inbound, lastSender: 'Contact C <contact.c@client.example>' };
+    const key = conversationKeyForVaultFile('2026-12-17-team-zoho-inbox-080000.md', 'Email', inbound);
+    expect(conversationKeyForVaultFile('2026-12-18-team-zoho-inbox-090000.md', 'Email', followUp)).toBe(key);
+    expect(conversationKeyForVaultFile('2026-12-18-team-zoho-sent-101500.md', 'Email', operatorReply)).toBe(key);
+    expect(conversationKeyForVaultFile('2026-12-18-team-zoho-inbox-091500.md', 'Email', otherSender)).not.toBe(key);
+  });
+
+  it('scans a vault into one row per conversation and counts only people who are waiting', () => {
+    const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-attention-'));
+    try {
+      const meetingsDir = path.join(tmpVault, 'meetings');
+      fs.mkdirSync(meetingsDir, { recursive: true });
+      const write = (name: string, content: string) => fs.writeFileSync(path.join(meetingsDir, name), content);
+
+      // Contact A asked late on the 17th, the operator answered on the 18th: nobody is waiting
+      write(
+        '2026-12-17-contact-a-whatsapp.md',
+        whatsappLog('Contact A', ['[2026-12-17 23:50:00 +05:00] [id W1] Contact A: Can we launch Monday?'])
+      );
+      write(
+        '2026-12-18-contact-a-whatsapp.md',
+        whatsappLog('Contact A', ['[2026-12-18 09:05:00 +05:00] [id W2] Operator: Yes, Monday works.'])
+      );
+      // Contact B asked on the 17th and only said thanks on the 18th: the question still waits
+      write(
+        '2026-12-17-contact-b-whatsapp.md',
+        whatsappLog('Contact B', [
+          '[2026-12-17 21:00:00 +05:00] [id X1] Operator: Sent the invoice.',
+          '[2026-12-17 21:05:00 +05:00] [id X2] Contact B: Can you also add the export?',
+        ])
+      );
+      write(
+        '2026-12-18-contact-b-whatsapp.md',
+        whatsappLog('Contact B', ['[2026-12-18 08:00:00 +05:00] [id X3] Contact B: thanks'])
+      );
+      // The same email thread captured on two days is one row
+      write(
+        '2026-12-17-team-zoho-inbox-080000.md',
+        emailNote(
+          ['Sender: Partner One <partner.one@client.example>', 'Subject: Launch timeline'],
+          'Can we move the launch to Thursday?'
+        )
+      );
+      write(
+        '2026-12-18-team-zoho-inbox-090000.md',
+        emailNote(
+          ['Sender: Partner One <partner.one@client.example>', 'Subject: Re: Launch timeline'],
+          'Following up, can we move the launch to Thursday?'
+        )
+      );
+      // A second person in the same inbox on the same day is their own row
+      write(
+        '2026-12-18-team-zoho-inbox-091500.md',
+        emailNote(
+          ['Sender: Contact C <contact.c@client.example>', 'Subject: Contract question'],
+          'Which clause covers the handover?'
+        )
+      );
+      // Machines never wait
+      write(
+        '2026-12-18-team-zoho-inbox-093000.md',
+        emailNote(['Sender: Tracker <notifications@tracker.example>', 'Subject: Issue assigned to you'], 'Issue 42 was assigned to you.')
+      );
+      write(
+        '2026-12-18-team-zoho-inbox-094500.md',
+        emailNote(
+          ['Sender: Vendor News <hello@vendor.example>', 'Subject: December product news'],
+          'Here is what shipped this month.\n\nUnsubscribe from these emails'
+        )
+      );
+      write(
+        '2026-12-18-team-zoho-inbox-095000.md',
+        emailNote(['Sender: Vendor <accounts@vendor.example>', 'Subject: Your verification code'], 'Use 482913 to sign in.')
+      );
+      // The operator answered Contact D by email: the thread is one row and nobody is waiting
+      write(
+        '2026-12-18-team-zoho-inbox-100000.md',
+        emailNote(['Sender: Contact D <contact.d@client.example>', 'Subject: Invoice 42'], 'Can you resend invoice 42?')
+      );
+      write(
+        '2026-12-18-team-zoho-sent-101500.md',
+        emailNote(
+          ['Sender: Operator <operator@team.example>', 'To: Contact D <contact.d@client.example>', 'Subject: Re: Invoice 42'],
+          'Resent just now.'
+        )
+      );
+      // A Missive conversation across two days is one row; the operator spoke last
+      const missiveSnapshot = (entries: { ts: number; name: string; text: string }[]) =>
+        `---\ntitle: "Client Tech Missive comments"\n---\n# Client Tech\n\n~~~json\n${JSON.stringify({
+          internal_comments: entries.map((e) => ({ created_at: e.ts, body: e.text, author: { name: e.name } })),
+        })}\n~~~\n`;
+      write(
+        '2026-12-17-client-missive-tech-1200.md',
+        missiveSnapshot([{ ts: 1797500000, name: 'Teammate One', text: 'Which branch should I deploy?' }])
+      );
+      write(
+        '2026-12-18-client-missive-tech-0900.md',
+        missiveSnapshot([
+          { ts: 1797500000, name: 'Teammate One', text: 'Which branch should I deploy?' },
+          { ts: 1797570000, name: 'Operator', text: 'Deploy the release branch.' },
+        ])
+      );
+      write(
+        '2026-12-18-partner-call-1-transcript.md',
+        '---\nchannel: call-recording\ntitle: Partner Weekly Sync\n---\n# Partner Weekly Sync\n\nSummary of the weekly call with the partner team.\n'
+      );
+
+      const res = collectVaultComms(commsConfig(tmpVault));
+      expect(res.scannedOk).toBe(true);
+      const byContact = (name: string) => res.items.filter((i) => i.contact.includes(name));
+
+      // 15 files, 10 conversations
+      expect(res.items).toHaveLength(10);
+      expect(new Set(res.items.map((i) => i.id)).size).toBe(10);
+      expect([...res.supersededFiles].sort()).toEqual([
+        '2026-12-17-client-missive-tech-1200.md',
+        '2026-12-17-contact-a-whatsapp.md',
+        '2026-12-17-contact-b-whatsapp.md',
+        '2026-12-17-team-zoho-inbox-080000.md',
+        '2026-12-18-team-zoho-inbox-100000.md',
+      ]);
+
+      const contactA = byContact('Contact A');
+      expect(contactA).toHaveLength(1);
+      expect(contactA[0]).toMatchObject({
+        direction: 'waiting_external',
+        state: 'waiting',
+        waitReason: 'operator_replied',
+        sourceFile: '2026-12-18-contact-a-whatsapp.md',
+        workspace: 'ws-alpha',
+      });
+      // The thread reads across midnight, oldest first
+      expect(contactA[0].messages!.map((m) => m.id)).toEqual(['W1', 'W2']);
+      expect(contactA[0].updatedAt).toBe('2026-12-18T04:05:00.000Z');
+
+      const contactB = byContact('Contact B');
+      expect(contactB).toHaveLength(1);
+      expect(contactB[0]).toMatchObject({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+      expect(contactB[0].messages!.map((m) => m.id)).toEqual(['X1', 'X2', 'X3']);
+
+      const partner = byContact('Partner One');
+      expect(partner).toHaveLength(1);
+      expect(partner[0]).toMatchObject({
+        channel: 'Email',
+        state: 'needs_reply',
+        sourceFile: '2026-12-18-team-zoho-inbox-090000.md',
+        workspace: 'ws-alpha',
+      });
+      expect(byContact('Contact C')[0]).toMatchObject({ channel: 'Email', state: 'needs_reply' });
+      expect(byContact('Contact D')).toHaveLength(1);
+      expect(byContact('Contact D')[0]).toMatchObject({
+        direction: 'waiting_external',
+        state: 'waiting',
+        waitReason: 'operator_replied',
+      });
+      for (const name of ['Tracker', 'Vendor News', 'Vendor']) {
+        const bot = res.items.find((i) => i.contact === name)!;
+        expect(bot, name).toMatchObject({ direction: 'inbound', state: 'waiting', waitReason: 'automated' });
+      }
+      expect(res.items.find((i) => i.channel === 'Missive')).toMatchObject({
+        direction: 'waiting_external',
+        state: 'waiting',
+        waitReason: 'operator_replied',
+        sourceFile: '2026-12-18-client-missive-tech-0900.md',
+      });
+      expect(res.items.find((i) => i.channel === 'Calls')).toMatchObject({ state: 'waiting', waitReason: 'call' });
+
+      // Store: three people wait (Contact B, Partner One, Contact C), and the list holds exactly those
+      const store = new Store(':memory:');
+      // A row an older build wrote for the superseded day must not survive as a second bubble
+      store.upsertCommsItem(
+        storedRow({
+          id: 'comm_legacy_day',
+          preview: 'Contact A: Can we launch Monday?',
+          sourceFile: '2026-12-17-contact-a-whatsapp.md',
+        })
+      );
+      for (const item of res.items) store.upsertCommsItem(item);
+      store.pruneSupersededVaultSnapshots(res.items, res.supersededFiles);
+      expect(store.getCommsById('comm_legacy_day')).toBeNull();
+
+      const counts = store.countActionableCommsByWorkspace();
+      expect(counts).toEqual({ 'ws-alpha': 1, 'ws-beta': 2 });
+      const waiting = store.listComms().filter((i) => i.direction === 'inbound' && i.state === 'needs_reply');
+      expect(waiting.map((i) => i.contact).sort()).toEqual(['Contact B', 'Contact C', 'Partner One']);
+      expect(store.getCommsById(contactA[0].id)).toMatchObject({
+        waitReason: 'operator_replied',
+        conversationKey: 'whatsapp:contact-a-whatsapp',
+      });
+
+      // A second scan of the same vault changes nothing
+      const again = collectVaultComms(commsConfig(tmpVault));
+      for (const item of again.items) store.upsertCommsItem(item);
+      store.pruneSupersededVaultSnapshots(again.items, again.supersededFiles);
+      expect(store.countActionableCommsByWorkspace()).toEqual(counts);
+      expect(store.listComms()).toHaveLength(10);
+      store.close();
+    } finally {
+      fs.rmSync(tmpVault, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the badge and the list in step for stored rows, archived rows, and drafts', () => {
+    const store = new Store(':memory:');
+    const classify = (item: CommsItem) => classifyStoredCommsItem(item, ['Operator']);
+
+    // Two rows an older build wrote for one chat on two days: only the newest day is the truth
+    store.upsertCommsItem(
+      storedRow({ id: 'comm_day_1', sourceFile: '2026-12-01-contact-a-whatsapp.md', updatedAt: '2026-12-01T10:00:00.000Z' })
+    );
+    store.upsertCommsItem(
+      storedRow({
+        id: 'comm_day_2',
+        direction: 'waiting_external',
+        state: 'waiting',
+        preview: 'Operator: Yes, today at four.',
+        sourceFile: '2026-12-02-contact-a-whatsapp.md',
+        updatedAt: '2026-12-02T10:00:00.000Z',
+      })
+    );
+    // A single stored conversation outside the scan is never deleted
+    store.upsertCommsItem(
+      storedRow({
+        id: 'comm_partner',
+        contact: 'Partner One',
+        preview: 'Partner One: Please confirm the scope.',
+        sourceFile: '2026-12-03-partner-one-whatsapp.md',
+        workspace: 'ws-beta',
+      })
+    );
+    // Older bot mail and an older closing acknowledgment that an earlier build marked needs_reply
+    store.upsertCommsItem(
+      storedRow({
+        id: 'comm_bot',
+        channel: 'Email',
+        contact: 'Service',
+        subject: 'Your receipt · 2026-12-04',
+        preview: 'Service <noreply@service.example>: Your receipt - Payment received.',
+        fullText: 'Payment received.',
+        sourceFile: '2026-12-04-team-zoho-inbox-080000.md',
+      })
+    );
+    store.upsertCommsItem(
+      storedRow({
+        id: 'comm_ack',
+        contact: 'Contact E',
+        preview: 'Contact E: ok thanks 👍',
+        messages: [
+          { id: 'm1', sender: 'Operator', isOperator: true, sentAt: '2026-12-05T10:00:00.000Z', text: 'Deployed.' },
+          { id: 'm2', sender: 'Contact E', isOperator: false, sentAt: '2026-12-05T10:01:00.000Z', text: 'ok thanks 👍' },
+        ],
+        sourceFile: '2026-12-05-contact-e-whatsapp.md',
+      })
+    );
+    // Things that are never a person waiting
+    store.upsertCommsItem(
+      storedRow({ id: 'comm_call', channel: 'Calls', state: 'waiting', waitReason: 'call', sourceFile: '2026-12-05-partner-call-1-transcript.md' })
+    );
+    store.upsertCommsItem(
+      storedRow({
+        id: 'draft_pending',
+        direction: 'outbound_draft',
+        state: 'pending_review',
+        sourceFile: null,
+        threadId: 'thread-draft-1',
+      })
+    );
+    store.upsertCommsItem(storedRow({ id: 'comm_archived', contact: 'Contact F', sourceFile: '2026-12-06-contact-f-whatsapp.md' }));
+    store.updateCommsState('comm_archived', 'archived');
+
+    expect(store.pruneSupersededVaultSnapshots([])).toBe(1);
+    expect(store.getCommsById('comm_day_1')).toBeNull();
+    expect(store.getCommsById('comm_day_2')).not.toBeNull();
+    expect(store.getCommsById('comm_partner')).not.toBeNull();
+
+    expect(store.reclassifyStoredVaultComms(new Set(), classify)).toBe(2);
+    expect(store.getCommsById('comm_bot')).toMatchObject({ state: 'waiting', waitReason: 'automated' });
+    expect(store.getCommsById('comm_ack')).toMatchObject({ state: 'waiting', waitReason: 'acknowledged' });
+    expect(store.getCommsById('comm_partner')).toMatchObject({ state: 'needs_reply', waitReason: null });
+    // A row the current scan refreshed is left to the collector
+    store.upsertCommsItem(storedRow({ id: 'comm_fresh_bot', preview: 'noreply@service.example: Hello', sourceFile: '2026-12-07-other-whatsapp.md' }));
+    expect(store.reclassifyStoredVaultComms(new Set(['comm_fresh_bot']), classify)).toBe(0);
+    store.updateCommsState('comm_fresh_bot', 'archived');
+
+    // Only Partner One waits: drafts, calls, archived rows, bots, and acknowledgments never count
+    expect(store.countActionableCommsByWorkspace()).toEqual({ 'ws-beta': 1 });
+
+    // A waiting person is never pushed out of the list by newer rows that nobody waits on
+    for (let i = 0; i < 90; i++) {
+      store.upsertCommsItem(
+        storedRow({
+          id: `comm_noise_${i}`,
+          state: 'waiting',
+          waitReason: 'automated',
+          contact: `Service ${i}`,
+          sourceFile: `2026-12-10-service-${i}-whatsapp.md`,
+          updatedAt: `2026-12-10T10:${String(i % 60).padStart(2, '0')}:00.000Z`,
+        })
+      );
+    }
+    const listed = store.listComms();
+    const listedWaiting = listed.filter((i) => i.direction === 'inbound' && i.state === 'needs_reply');
+    expect(listedWaiting.map((i) => i.id)).toEqual(['comm_partner']);
+    expect(listedWaiting.length).toBe(
+      Object.values(store.countActionableCommsByWorkspace()).reduce((sum, n) => sum + n, 0)
+    );
+
+    // An archived conversation reopens for a real request, never for a closing "thanks"
+    store.upsertCommsItem(
+      storedRow({ id: 'comm_archived', contact: 'Contact F', state: 'waiting', waitReason: 'acknowledged', preview: 'Contact F: thanks', sourceFile: '2026-12-06-contact-f-whatsapp.md' })
+    );
+    expect(store.getCommsById('comm_archived')).toMatchObject({ state: 'archived', waitReason: null });
+    store.upsertCommsItem(
+      storedRow({ id: 'comm_archived', contact: 'Contact F', preview: 'Contact F: One more thing, can you add the export?', sourceFile: '2026-12-06-contact-f-whatsapp.md' })
+    );
+    expect(store.getCommsById('comm_archived')!.state).toBe('needs_reply');
+    store.close();
   });
 });

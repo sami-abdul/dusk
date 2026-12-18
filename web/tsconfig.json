@@ -14,7 +14,8 @@
     "strict": true,
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "pdfjs-dist": ["./src/lib/pdfjs-stub.ts"]
     }
   },
   "include": ["src"]
