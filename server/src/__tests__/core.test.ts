@@ -1599,12 +1599,20 @@ rl.on('line', (line) => {
 });
 `
       );
-      // Mock ffmpeg simply copies input file to output wav path (last argument)
+      // Mock ffmpeg writes a minimal WAV header, or fails when given an 'ogg' input to test ffmpeg error recovery
       fs.writeFileSync(
         mockFfmpeg,
         `#!/bin/sh
 out=""
-for arg in "$@"; do out="$arg"; done
+for arg in "$@"; do
+  case "$arg" in
+    *.ogg)
+      sleep 0.3
+      exit 1
+      ;;
+  esac
+  out="$arg"
+done
 printf "RIFF0000WAVE" > "$out"
 `,
         { mode: 0o700 }
@@ -1630,7 +1638,11 @@ printf "RIFF0000WAVE" > "$out"
       const second = await voice.transcribeBuffer(Buffer.alloc(256, 1), 'wav');
       expect(second.text).toBe(first.text.replace('#1', '#2'));
 
-      // After idleShutdownMs elapses, worker shuts down automatically to reclaim RAM
+      // A failing ffmpeg job spanning beyond idleShutdownMs must re-arm idle shutdown instead of leaking the warm worker
+      await expect(voice.transcribeBuffer(Buffer.alloc(256, 2), 'ogg')).rejects.toThrow();
+      expect(voice.getStatus().warm).toBe(true);
+
+      // After idleShutdownMs elapses following the failed ffmpeg job, worker still shuts down cleanly
       await new Promise((r) => setTimeout(r, 400));
       expect(voice.getStatus().warm).toBe(false);
 

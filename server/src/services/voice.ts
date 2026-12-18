@@ -88,8 +88,11 @@ export class VoiceService {
     this.clearIdleTimer();
     if (this.idleShutdownMs <= 0 || !this.worker) return;
     this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
       if (this.activeJobs === 0 && !this.pendingJob) {
         this.terminateWorker(true);
+      } else if (this.worker && this.workerReady) {
+        this.scheduleIdleShutdown();
       }
     }, this.idleShutdownMs);
     this.idleTimer.unref?.();
@@ -344,6 +347,7 @@ export class VoiceService {
     }
 
     this.activeJobs++;
+    this.clearIdleTimer();
     let jobDir: string | null = null;
     try {
       fs.mkdirSync(this.tmpRoot, { recursive: true, mode: 0o700 });
@@ -387,6 +391,9 @@ export class VoiceService {
       return await this.runWorkerJob(wavPath);
     } finally {
       this.activeJobs = Math.max(0, this.activeJobs - 1);
+      if (this.activeJobs === 0 && !this.pendingJob && this.worker && this.workerReady) {
+        this.scheduleIdleShutdown();
+      }
       if (jobDir) {
         try {
           fs.rmSync(jobDir, { recursive: true, force: true });
