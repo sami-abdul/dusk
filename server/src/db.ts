@@ -217,12 +217,27 @@ export class Store {
         detail TEXT,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS dispatched_replies (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        card_id TEXT,
+        message_hash TEXT NOT NULL,
+        message_id TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
     `);
 
     // Backfill manual_priority_override column on existing SQLite files
     const cols = this.db.prepare('PRAGMA table_info(cards)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'manual_priority_override')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN manual_priority_override INTEGER NOT NULL DEFAULT 0');
+    }
+    const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
+    if (!drCols.some((c) => c.name === 'message_id')) {
+      this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN message_id TEXT');
     }
   }
 
@@ -286,7 +301,78 @@ export class Store {
     const res = this.db
       .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
       .run(cutoff);
+    const replyCutoff = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    this.db.prepare(`DELETE FROM dispatched_replies WHERE created_at < ?`).run(replyCutoff);
     return Number(res.changes);
+  }
+
+  recordDispatchedReply(
+    threadId: string,
+    cardId: string | null,
+    messageHash: string,
+    dispatchedAt: string = new Date().toISOString(),
+    messageId: string | null = null
+  ): void {
+    const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
+    this.db
+      .prepare(
+        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt);
+  }
+
+  getRecentDispatchedReplies(
+    days = 14
+  ): Map<string, { messageHash: string; messageId: string | null; createdAtMs: number }[]> {
+    const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT thread_id, message_hash, message_id, created_at FROM dispatched_replies WHERE created_at >= ? ORDER BY created_at ASC`
+      )
+      .all(cutoff) as {
+      thread_id: string;
+      message_hash: string;
+      message_id: string | null;
+      created_at: string;
+    }[];
+    const map = new Map<
+      string,
+      { messageHash: string; messageId: string | null; createdAtMs: number }[]
+    >();
+    for (const r of rows) {
+      const ts = Date.parse(r.created_at);
+      if (!Number.isFinite(ts)) continue;
+      const list = map.get(r.thread_id) ?? [];
+      list.push({
+        messageHash: r.message_hash,
+        messageId: r.message_id ? String(r.message_id) : null,
+        createdAtMs: ts,
+      });
+      map.set(r.thread_id, list);
+    }
+    return map;
+  }
+
+  resolveNoOpOpenT3Cards(isNoOp: (summary: string) => boolean): number {
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft') AND status = 'open'`
+      )
+      .all() as { id: string; summary: string }[];
+    let cleared = 0;
+    for (const row of rows) {
+      if (isNoOp(row.summary)) {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'no_operator_action_needed', updated_at = ? WHERE id = ?`
+          )
+          .run(now, now, row.id);
+        cleared++;
+      }
+    }
+    return cleared;
   }
 
   listCards(status?: CardStatus): InboxCard[] {
@@ -306,7 +392,26 @@ export class Store {
   ): { card: InboxCard; isNew: boolean } {
     const now = new Date().toISOString();
     const nowMs = Date.now();
-    const existing = this.getCardRowByFingerprint(input.fingerprint);
+    let existing = this.getCardRowByFingerprint(input.fingerprint);
+    if (!existing && input.threadId) {
+      // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
+      // under an older kind fingerprint, update it in place instead of creating a duplicate card.
+      const migratedRow = this.db
+        .prepare(
+          `SELECT * FROM cards WHERE thread_id = ? AND ask_created_at = ? AND summary = ? LIMIT 1`
+        )
+        .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
+      if (migratedRow) {
+        this.db
+          .prepare(`UPDATE cards SET fingerprint = ? WHERE id = ?`)
+          .run(input.fingerprint, String(migratedRow.id));
+        existing = {
+          ...this.rowToCard(migratedRow),
+          fingerprint: input.fingerprint,
+          manualPriorityOverride: Boolean(migratedRow.manual_priority_override),
+        };
+      }
+    }
     if (existing) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
@@ -604,7 +709,9 @@ export class Store {
     latestHumanReplyByThread: Map<string, string>,
     latestDoneAtByThread: Map<string, string> = new Map()
   ): void {
-    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) return;
+    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) {
+      return;
+    }
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
@@ -636,8 +743,8 @@ export class Store {
         continue;
       }
 
-      // Only auto-resolve directly on a human reply when a single open card exists on the thread;
-      // on multi-card threads, wait for explicit per-card resolution or an agent DONE block so sibling asks are never wiped.
+      // On single-card threads, a direct human reply in T3 resolves the open card immediately
+      // (multi-card threads keep sibling asks open until individually answered or DONE)
       const replyMs = replyAt ? Date.parse(replyAt) : NaN;
       if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
         // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens

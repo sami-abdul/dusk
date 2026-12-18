@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { extractLastMessages } from '../collectors/comms.js';
 import {
   extractDraftBlocks,
+  findDispatchedMessageIndices,
+  hashReplyText,
   inferCardKindAndPriority,
+  isNoOpAsk,
   parseClosingBlock,
 } from '../collectors/t3.js';
 import { Store } from '../db.js';
@@ -802,5 +805,182 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(snapCard.body.length).toBeLessThan(4100);
 
     await app.close();
+  });
+
+  it('filters no-op asks safely, enforces outbound_draft gates, matches dispatched replies by time window, and preserves sibling asks', () => {
+    // 1. No-op Needs operator lines require a clause boundary; real asks starting with None/Nothing/No action stay intact
+    expect(isNoOpAsk('None; the growth thread stays fully autonomous.')).toBe(true);
+    expect(isNoOpAsk('None right now; wait roughly 10 minutes for transcript.')).toBe(true);
+    expect(isNoOpAsk('No action needed right now.')).toBe(true);
+    expect(isNoOpAsk('nothing unless you want #234 at 09:00; press Retry before 08:15.')).toBe(false);
+    expect(isNoOpAsk('None, but run `aws sso login` before 10:00 so the deploy can continue')).toBe(false);
+    expect(isNoOpAsk('None of the three PRs pass CI, choose which to revert.')).toBe(false);
+    expect(isNoOpAsk('None of the migrations applied; pick rollback or retry.')).toBe(false);
+    expect(isNoOpAsk('Nothing could build because the lockfile is corrupt.')).toBe(false);
+    expect(isNoOpAsk('No action was taken because deployment timed out.')).toBe(false);
+
+    const noOpBlock = parseClosingBlock(
+      'Status update.\n\nNEEDS YOU\nNeeds operator: None; rollout is on track.\nDefault: continue monitoring.'
+    );
+    expect(noOpBlock).not.toBeNull();
+    expect(noOpBlock!.hadExplicitAskLine).toBe(true);
+    expect(noOpBlock!.items).toHaveLength(0);
+
+    // 2. Outbound asks without **Draft for** still classify as outbound_draft and never become reversible defaults,
+    // while passive channel mentions and internal engineering asks stay decision / pr_review
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Pull the EIN from your 3 November WhatsApp chat', false)
+    ).toEqual({ kind: 'decision', priority: 'normal' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Reply to the review comments on PR #12?', false)
+    ).toEqual({ kind: 'pr_review', priority: 'high' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Message the team about the freeze', false)
+    ).toEqual({ kind: 'decision', priority: 'normal' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Post the status update on Plane', false)
+    ).toEqual({ kind: 'decision', priority: 'normal' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Send the message to Alex on WhatsApp', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Ask Sara on WhatsApp whether Thursday works', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Reply to Ahmed on the invoice thread', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
+      inferCardKindAndPriority(
+        'NEEDS YOU',
+        'Send a WhatsApp to the client confirming the Thursday call',
+        false
+      )
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Reply to the client with the updated schedule', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+    const outboundDefaultBlock = parseClosingBlock(
+      'NEEDS YOU\nNeeds operator: Ask Sara on WhatsApp whether Thursday works\nDefault: Ask her at 10:00 PKT'
+    );
+    expect(outboundDefaultBlock!.items[0].reversible).toBe(false);
+
+    const store = new Store(':memory:');
+
+    // 3. Dispatched reply matching handles exact messageId, delayed turns (e.g. 5 min),
+    // chronological 1-to-1 binding, scrolled-off 30-msg window, and later direct T3 replies
+    const h = hashReplyText('  Proceed.  ');
+    store.recordDispatchedReply('thread-hq', 'card_1', h, '2026-12-16T10:00:00.000Z');
+    store.recordDispatchedReply('thread-hq', 'card_2', hashReplyText('Queued'), '2026-12-16T11:00:00.000Z', 'msg_exact_99');
+    const threadDispatched = store.getRecentDispatchedReplies(14).get('thread-hq');
+    expect(threadDispatched).toBeDefined();
+
+    const matched = findDispatchedMessageIndices(
+      [
+        // Index 0: delayed 5-minute inbox echo of "Proceed." -> matched & consumed
+        { message_id: 'm1', role: 'user', created_by: 'user', created_at: '2026-12-16T10:05:00.000Z', text: 'Proceed.' },
+        // Index 1: operator types "Proceed." directly in T3 2 minutes later -> NOT matched (already consumed!)
+        { message_id: 'm2', role: 'user', created_by: 'user', created_at: '2026-12-16T10:07:00.000Z', text: 'Proceed.' },
+        // Index 2: exact message_id match even hours later -> matched unconditionally
+        { message_id: 'msg_exact_99', role: 'user', created_by: 'user', created_at: '2026-12-16T15:00:00.000Z', text: 'Queued' },
+        // Index 3: direct T3 "Proceed." 40 minutes later -> NOT matched (outside +10m window)
+        { message_id: 'm4', role: 'user', created_by: 'user', created_at: '2026-12-16T10:40:00.000Z', text: 'Proceed.' },
+      ],
+      threadDispatched
+    );
+    expect(matched.has(0)).toBe(true);
+    expect(matched.has(1)).toBe(false);
+    expect(matched.has(2)).toBe(true);
+    expect(matched.has(3)).toBe(false);
+
+    // Full 30-message window whose earliest message is after the 10:00 dispatch does not swallow a 10:06 direct T3 reply
+    const busyWindow = Array.from({ length: 30 }, (_, idx) => ({
+      message_id: `busy_${idx}`,
+      role: idx === 29 ? 'user' : 'assistant',
+      created_by: idx === 29 ? 'user' : 'assistant',
+      created_at: new Date(Date.parse('2026-12-16T10:03:00.000Z') + idx * 6000).toISOString(),
+      text: idx === 29 ? 'Proceed.' : `Turn ${idx}`,
+    }));
+    const busyMatched = findDispatchedMessageIndices(busyWindow, [
+      { messageHash: h, messageId: null, createdAtMs: Date.parse('2026-12-16T10:00:00.000Z') },
+    ]);
+    expect(busyMatched.size).toBe(0);
+
+    // 4. Multi-card sibling asks survive direct human check-ins without DONE, and resolve cleanly once DONE arrives
+    const oldAsk1 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_hq_old_1',
+      threadId: 'thread-hq-cycle',
+      askCreatedAt: '2026-12-18T01:00:00Z',
+    }).card;
+    const oldAsk2 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_hq_old_2',
+      threadId: 'thread-hq-cycle',
+      askCreatedAt: '2026-12-18T01:05:00Z',
+    }).card;
+    const currentAsk = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_hq_cur_1',
+      threadId: 'thread-hq-cycle',
+      askCreatedAt: '2026-12-18T02:05:00Z',
+    }).card;
+    // Human types "update?" at 01:30 without agent emitting DONE -> all open asks remain open
+    store.resolveAnsweredT3Cards(
+      new Map([['thread-hq-cycle', '2026-12-18T01:30:00Z']]),
+      new Map()
+    );
+    expect(store.getCardById(oldAsk1.id)!.status).toBe('open');
+    expect(store.getCardById(oldAsk2.id)!.status).toBe('open');
+    expect(store.getCardById(currentAsk.id)!.status).toBe('open');
+    // Explicit DONE at 02:00 resolves earlier cycle asks (01:00, 01:05) while preserving 02:05 ask
+    store.resolveAnsweredT3Cards(
+      new Map([['thread-hq-cycle', '2026-12-18T02:02:00Z']]),
+      new Map([['thread-hq-cycle', '2026-12-18T02:00:00Z']])
+    );
+    expect(store.getCardById(oldAsk1.id)!.status).toBe('done');
+    expect(store.getCardById(oldAsk2.id)!.status).toBe('done');
+    expect(store.getCardById(currentAsk.id)!.status).toBe('open');
+
+    // 5. Legacy no-op open T3 cards auto-clean without touching real asks or failed_run cards
+    const legacyNoOp = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_legacy_noop',
+      threadId: 'thread-noop',
+      summary: 'None; waiting for CI to finish.',
+    }).card;
+    const failedRunCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_failed_nothing',
+      kind: 'failed_run',
+      threadId: 'thread-failed',
+      summary: 'Nothing: lockfile parse error.',
+    }).card;
+    expect(store.resolveNoOpOpenT3Cards(isNoOpAsk)).toBe(1);
+    expect(store.getCardById(legacyNoOp.id)!.status).toBe('done');
+    expect(store.getCardById(failedRunCard.id)!.status).toBe('open');
+    expect(store.getCardById(currentAsk.id)!.status).toBe('open');
+
+    // 6. Seamless classifier migration updates fingerprint/kind in place without duplicating cards
+    const migratedBefore = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_old_kind_draft',
+      kind: 'outbound_draft',
+      threadId: 'thread-migrate',
+      askCreatedAt: '2026-12-18T03:00:00Z',
+      summary: 'Pull EIN from old WhatsApp chat',
+    }).card;
+    const migratedAfter = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_new_kind_decision',
+      kind: 'decision',
+      threadId: 'thread-migrate',
+      askCreatedAt: '2026-12-18T03:00:00Z',
+      summary: 'Pull EIN from old WhatsApp chat',
+    });
+    expect(migratedAfter.card.id).toBe(migratedBefore.id);
+    expect(migratedAfter.card.kind).toBe('decision');
+    expect(store.listCards('open').filter((c) => c.threadId === 'thread-migrate')).toHaveLength(1);
+
+    store.close();
   });
 });

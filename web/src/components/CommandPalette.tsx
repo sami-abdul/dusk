@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
+  History,
   Inbox,
   MessageSquare,
   RefreshCw,
@@ -65,6 +66,7 @@ export function CommandPalette({
   onSelectCard,
   onSelectComms,
   onSyncNow,
+  onOpenActivity,
 }: {
   open: boolean;
   onClose: () => void;
@@ -73,6 +75,7 @@ export function CommandPalette({
   onSelectCard: (id: string) => void;
   onSelectComms: (id: string) => void;
   onSyncNow: () => void;
+  onOpenActivity?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -102,6 +105,20 @@ export function CommandPalette({
         icon: RefreshCw,
         onSelect: () => {
           onSyncNow();
+          onClose();
+        },
+      });
+    }
+
+    if (onOpenActivity && (!q || 'activity history audit log'.includes(q))) {
+      out.push({
+        id: 'act_history',
+        group: 'Action',
+        label: 'Open recent activity log',
+        sublabel: `${snapshot.recentAudit.length} recent dispatches, switches, and triage actions`,
+        icon: History,
+        onSelect: () => {
+          onOpenActivity();
           onClose();
         },
       });
@@ -173,7 +190,7 @@ export function CommandPalette({
     }
 
     return out.slice(0, 14);
-  }, [query, snapshot, onNavigate, onSelectCard, onSelectComms, onSyncNow, onClose]);
+  }, [query, snapshot, onNavigate, onSelectCard, onSelectComms, onSyncNow, onOpenActivity, onClose]);
 
   useEffect(() => {
     if (!open) return;

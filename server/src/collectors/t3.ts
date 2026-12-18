@@ -11,6 +11,7 @@ import type {
   OpenPullRequest,
   Priority,
   RuntimeConfig,
+  ThreadMessageItem,
   Workstream,
 } from '../types.js';
 
@@ -19,6 +20,37 @@ const execFileAsync = promisify(execFile);
 export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
+  hadExplicitAskLine: boolean;
+}
+
+export function isNoOpAsk(ask: string): boolean {
+  const trimmed = ask.trim();
+  if (!trimmed) return true;
+  // Require a clause boundary (end of string or punctuation) right after the no-op phrase
+  // so real asks like "None of the migrations applied; pick rollback" or "Nothing builds..." are never dropped.
+  const noOpLeadRe =
+    /^(?:none(?:\s+(?:right\s+now|for\s+now|yet|pending|needed|required|on\s+your\s+side|from\s+you))?|nothing(?:\s+(?:right\s+now|now|for\s+now|yet|pending|needed|required|to\s+do|on\s+your\s+side|from\s+you))?|no\s+(?:operator\s+)?action(?:\s+(?:needed|required))?(?:\s+(?:right\s+now|for\s+now|yet))?|n\/a)(?:$|\s*[.,;:—–\-(/])/i;
+  const leadMatch = trimmed.match(noOpLeadRe);
+  if (!leadMatch) return false;
+
+  const remainder = trimmed.slice(leadMatch[0].length).trim();
+  if (!remainder) return true;
+
+  // Never treat a trailing contrast, command, URL, or concrete operator action as a no-op
+  if (/`[^`]+`|https?:\/\//i.test(remainder)) return false;
+  if (/\b(?:but|except|however|unless|if|until|only)\b/i.test(remainder)) return false;
+  if (
+    /\b(?:confirm|approve|override|reply|decide|choose|pick|select|press\s+\w+|run|login|log\s+in|sign\s+in|grant|auth(?:orize|enticate)?|reauth|oauth|sso|token|credential|send|review|merge|deploy|restart|fix|share|provide|upload|click|accept|enable|disable|rotate|revoke)\b/i.test(
+      remainder
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function hashReplyText(text: string): string {
+  return crypto.createHash('sha1').update(text.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
 function stripFencedCodeBlocks(text: string): string {
@@ -45,13 +77,14 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
 
   const items: NeedsOperatorItem[] = [];
   let currentAsk: string | null = null;
+  let hadExplicitAskLine = false;
 
   const classifyReversible = (defText: string): boolean => {
     const lowerDef = defText.toLowerCase().trim();
     if (!lowerDef || lowerDef === 'none') return false;
-    // Non-reversible or explicit waiting phrases always require explicit operator input
+    // Non-reversible, external outbound send/contact, or explicit waiting phrases always require explicit operator input
     const nonReversibleRe =
-      /^(wait\b|hold\b|pause\b|stop\b|do nothing\b|none\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)/i;
+      /^(wait\b|hold\b|pause\b|stop\b|do nothing\b|none\b|send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
     if (nonReversibleRe.test(lowerDef)) return false;
     return true;
   };
@@ -61,7 +94,8 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     if (!line) continue;
     const askMatch = line.match(/^Needs operator:\s*(.+)$/i);
     if (askMatch) {
-      if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+      hadExplicitAskLine = true;
+      if (currentAsk && !isNoOpAsk(currentAsk)) {
         items.push({
           ask: currentAsk,
           defaultAction: 'wait',
@@ -75,7 +109,7 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     const defMatch = line.match(/^Default:\s*(.+)$/i);
     if (defMatch) {
       const defText = defMatch[1].trim();
-      if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+      if (currentAsk && !isNoOpAsk(currentAsk)) {
         const pktMatch = defText.match(
           /\b(\d{1,2}:\d{2}\s*PKT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^.,;]*PKT)\b/i
         );
@@ -86,10 +120,12 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
           deadlinePkt: pktMatch ? pktMatch[1] : null,
         });
         currentAsk = null;
+      } else if (currentAsk) {
+        currentAsk = null;
       }
     }
   }
-  if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+  if (currentAsk && !isNoOpAsk(currentAsk)) {
     items.push({
       ask: currentAsk,
       defaultAction: 'wait',
@@ -98,7 +134,7 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     });
   }
 
-  return { state, items };
+  return { state, items, hadExplicitAskLine };
 }
 
 export function extractDraftBlocks(text: string): {
@@ -132,7 +168,26 @@ export function inferCardKindAndPriority(
   if (state === 'FAILED') {
     return { kind: 'failed_run', priority: 'high' };
   }
-  if (hasDraft || /\b(send the draft|send draft|reply to|whatsapp|missive|message to client|approve draft)\b/.test(low)) {
+  const isInternalCodeReply =
+    /\breply\s+to\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:pr\b|pull\s+request|review|comment|ci\b|issue|ticket|linear|plane|github)\b/.test(
+      low
+    );
+  if (
+    hasDraft ||
+    /\b(?:send|forward|deliver|reply\s+via|shoot)\s+(?:a\s+|an\s+|the\s+|this\s+|out\s+)?(?:[\w-]+\s+){0,2}(?:draft|whatsapp|email|missive|sms|text\s+message)\b/.test(
+      low
+    ) ||
+    /\b(?:send|forward|email|whatsapp|missive|text|message|reply\s+to)\s+(?:a\s+|an\s+|the\s+|this\s+|to\s+)?(?:[\w-]+\s+){0,2}(?:to\s+)?(?:the\s+|this\s+|a\s+)?(?:client|customer|contact|partner|vendor|prospect|lead)\b/.test(
+      low
+    ) ||
+    /\b(?:send|reply|message|ask|ping|text|contact|notify|tell|update|confirm|check\s+with|reach\s+out|follow\s+up)\b[^.\n]{0,60}\bon\s+(?:whatsapp|missive|email|gmail|zoho)\b/.test(
+      low
+    ) ||
+    (!isInternalCodeReply && /\breply\s+to\s+[a-z0-9@._-]{2,}\b/.test(low)) ||
+    /\b(?:approve\s+(?:a\s+|the\s+|this\s+)?draft|review\s+and\s+send|confirm\s+sending|ready\s+to\s+send|ok\s+to\s+send)\b/.test(
+      low
+    )
+  ) {
     return { kind: 'outbound_draft', priority: 'high' };
   }
   if (
@@ -252,6 +307,46 @@ interface RawWorkerRow {
   updated_at: string;
 }
 
+export async function getThreadTimelineMessages(
+  config: RuntimeConfig,
+  threadId: string,
+  limit = 16
+): Promise<ThreadMessageItem[] | null> {
+  if (!isValidThreadId(threadId)) return null;
+  const safeLimit = Math.max(1, Math.min(30, Math.floor(limit)));
+  const escaped = threadId.replace(/'/g, "''");
+  const res = await runT3Sql<RawMsgRow>(
+    config,
+    `SELECT
+      message_id,
+      thread_id,
+      role,
+      json_extract(payload_json, '$.createdBy') AS created_by,
+      created_at,
+      CASE
+        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 4500
+        THEN substr(json_extract(payload_json, '$.text'), 1, 1400) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -3000)
+        ELSE COALESCE(json_extract(payload_json, '$.text'), '')
+      END AS text
+    FROM orchestration_v2_projection_messages
+    WHERE thread_id = '${escaped}'
+      AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+    ORDER BY created_at DESC
+    LIMIT ${safeLimit}`
+  );
+  if (res.error) return null;
+  return res.rows
+    .slice()
+    .reverse()
+    .map((m) => ({
+      id: m.message_id,
+      role: m.role === 'user' || m.role === 'assistant' ? m.role : 'system',
+      createdBy: m.created_by,
+      createdAt: m.created_at,
+      text: (m.text ?? '').trim(),
+    }));
+}
+
 export interface T3CollectionResult {
   cards: Omit<InboxCard, 'id' | 'updatedAt'>[];
   workstreams: Workstream[];
@@ -260,6 +355,73 @@ export interface T3CollectionResult {
   latestHumanReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
   t3Error: string | null;
+}
+
+export interface DispatchedReplyRecord {
+  messageHash: string;
+  messageId: string | null;
+  createdAtMs: number;
+}
+
+export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
+
+const DISPATCH_MATCH_BACKWARD_MS = 15_000;
+const DISPATCH_MATCH_FORWARD_MS = 10 * 60_000;
+const THREAD_MSG_WINDOW_SIZE = 30;
+
+export function findDispatchedMessageIndices(
+  messages: { message_id: string; role: string; created_by: string | null; created_at: string; text: string | null }[],
+  dispatched: DispatchedReplyRecord[] | undefined
+): Set<number> {
+  const matched = new Set<number>();
+  if (!dispatched || dispatched.length === 0) return matched;
+
+  const remaining = dispatched
+    .slice()
+    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+
+  // Pass 1: exact message_id matching (unconditional, handles arbitrarily delayed turns)
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== 'user' || m.created_by !== 'user') continue;
+    const idIdx = remaining.findIndex((r) => r.messageId !== null && r.messageId === m.message_id);
+    if (idIdx !== -1) {
+      matched.add(i);
+      remaining.splice(idIdx, 1);
+    }
+  }
+
+  // If the fetched window is full (>=30 rows), any dispatch older than the earliest message in the window
+  // already scrolled off; skip it in Pass 2 so a later direct T3 message with identical text is never swallowed.
+  const earliestWindowMs =
+    messages.length >= THREAD_MSG_WINDOW_SIZE ? Date.parse(messages[0]?.created_at ?? '') : NaN;
+
+  // Pass 2: chronological 1-to-1 hash + time-window matching [-15s, +10m]
+  // Chronological order ensures an inbox echo consumes its dispatch before any later direct human reply with the same text.
+  for (let i = 0; i < messages.length; i++) {
+    if (matched.has(i)) continue;
+    const m = messages[i];
+    if (m.role !== 'user' || m.created_by !== 'user') continue;
+    const msgMs = Date.parse(m.created_at);
+    if (!Number.isFinite(msgMs)) continue;
+    const hash = hashReplyText(m.text ?? '');
+    const idx = remaining.findIndex((r) => {
+      if (r.messageHash !== hash) return false;
+      if (Number.isFinite(earliestWindowMs) && earliestWindowMs > r.createdAtMs + 2 * 60_000) {
+        return false;
+      }
+      return (
+        msgMs >= r.createdAtMs - DISPATCH_MATCH_BACKWARD_MS &&
+        msgMs <= r.createdAtMs + DISPATCH_MATCH_FORWARD_MS
+      );
+    });
+    if (idx !== -1) {
+      matched.add(i);
+      remaining.splice(idx, 1);
+    }
+  }
+
+  return matched;
 }
 
 function resolvePrReviewer(config: RuntimeConfig, repository: string): string | null {
@@ -277,7 +439,10 @@ function resolvePrReviewer(config: RuntimeConfig, repository: string): string | 
   return null;
 }
 
-export async function collectFromT3(config: RuntimeConfig): Promise<T3CollectionResult> {
+export async function collectFromT3(
+  config: RuntimeConfig,
+  dispatchedRepliesByThread: DispatchedRepliesByThread = new Map()
+): Promise<T3CollectionResult> {
   const since14d = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
   const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const titleExclSql = buildSqlExclusionClauses(config, 't.title');
@@ -494,8 +659,12 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       }
     }
 
-    // Find newest substantive human reply timestamp (ignore control-plane housekeeping & single-card inbox replies)
-    const isHousekeepingOrSingleCardDispatch = (txt: string): boolean => {
+    // Find newest substantive human reply directly in T3 (ignoring housekeeping and matched single-card inbox dispatches)
+    const dispatchedIndices = findDispatchedMessageIndices(
+      threadMsgs,
+      dispatchedRepliesByThread.get(th.thread_id)
+    );
+    const isHousekeepingText = (txt: string): boolean => {
       const trimmed = txt.trim();
       return (
         /^(?:min|max)\s+lane$/i.test(trimmed) ||
@@ -511,13 +680,28 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       if (
         threadMsgs[i].role === 'user' &&
         threadMsgs[i].created_by === 'user' &&
-        !isHousekeepingOrSingleCardDispatch(threadMsgs[i].text ?? '')
+        !dispatchedIndices.has(i) &&
+        !isHousekeepingText(threadMsgs[i].text ?? '')
       ) {
         lastHumanIdx = i;
         latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
         break;
       }
     }
+
+    // Track the latest explicit DONE closing block across the entire fetched message window
+    // so completed earlier cycles in long-running threads resolve cleanly even after a new turn starts.
+    for (let i = 0; i < threadMsgs.length; i++) {
+      const msg = threadMsgs[i];
+      if (msg.role !== 'assistant' || !msg.text) continue;
+      const parsed = parseClosingBlock(msg.text);
+      if (parsed?.state === 'DONE') {
+        latestDoneAtByThread.set(th.thread_id, msg.created_at);
+      }
+    }
+    const latestDoneMs = latestDoneAtByThread.has(th.thread_id)
+      ? Date.parse(latestDoneAtByThread.get(th.thread_id)!)
+      : NaN;
 
     // Scan assistant messages after the last human reply (anti-burial, retaining all distinct asks)
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
@@ -527,37 +711,47 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
     for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
       if (msg.role !== 'assistant' || !msg.text) continue;
+      const msgMs = Date.parse(msg.created_at);
+      const completedByDone =
+        Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
+
       const parsed = parseClosingBlock(msg.text);
       if (parsed) {
         latestAsstBlock = parsed;
-        if (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED') {
+        if (
+          !completedByDone &&
+          (parsed.state === 'FAILED' ||
+            (parsed.state === 'NEEDS YOU' &&
+              !(parsed.hadExplicitAskLine && parsed.items.length === 0)))
+        ) {
           unresolvedAsks.push({ idx: i, block: parsed });
-        } else if (parsed.state === 'DONE') {
-          latestDoneAtByThread.set(th.thread_id, msg.created_at);
         }
       }
 
-      // Extract explicit **Draft for X, channel** blocks, keeping only the latest revision per contact
-      const drafts = extractDraftBlocks(msg.text);
-      for (const dr of drafts) {
-        const contactKey = dr.contact.toLowerCase();
-        const commId = `draft_${fingerprintAsk(th.thread_id, 'draft', `${dr.contact}|${dr.body.slice(0, 80)}`)}`;
-        latestDraftByContact.set(contactKey, {
-          id: commId,
-          workspace,
-          channel: dr.channel,
-          direction: 'outbound_draft',
-          state: 'pending_review',
-          contact: dr.contact,
-          subject: `Draft reply for ${dr.contact}`,
-          preview: dr.body.slice(0, 220),
-          fullText: dr.body,
-          sourceFile: null,
-          threadId: th.thread_id,
-          threadLink,
-          createdAt: msg.created_at,
-          updatedAt: msg.created_at,
-        });
+      // Always extract explicit **Draft for X, channel** blocks (never skipped by no-op NEEDS YOU lines),
+      // keeping only the latest revision per contact
+      if (!completedByDone) {
+        const drafts = extractDraftBlocks(msg.text);
+        for (const dr of drafts) {
+          const contactKey = dr.contact.toLowerCase();
+          const commId = `draft_${fingerprintAsk(th.thread_id, 'draft', `${dr.contact}|${dr.body.slice(0, 80)}`)}`;
+          latestDraftByContact.set(contactKey, {
+            id: commId,
+            workspace,
+            channel: dr.channel,
+            direction: 'outbound_draft',
+            state: 'pending_review',
+            contact: dr.contact,
+            subject: `Draft reply for ${dr.contact}`,
+            preview: dr.body.slice(0, 220),
+            fullText: dr.body,
+            sourceFile: null,
+            threadId: th.thread_id,
+            threadLink,
+            createdAt: msg.created_at,
+            updatedAt: msg.created_at,
+          });
+        }
       }
     }
     for (const draftItem of latestDraftByContact.values()) {

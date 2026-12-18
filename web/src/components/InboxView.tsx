@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlertTriangle,
@@ -12,14 +12,19 @@ import {
   GitPullRequest,
   KeyRound,
   Layers,
+  Loader2,
   Mail,
+  MessageSquareText,
   Mic,
   MicOff,
+  RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd, PriorityPill } from '@/components/FluidLabel';
@@ -31,6 +36,7 @@ import {
 } from '@/components/liquid-glass/glass-button-group';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { InlineMarkdown, MarkdownText } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { api, formatPktTime, formatRelativeTime, tomorrowPktDate } from '@/lib/api';
@@ -40,8 +46,11 @@ import type {
   DashboardSnapshot,
   InboxCard,
   Priority,
+  ThreadMessageItem,
   TrackerItem,
 } from '@/lib/types';
+
+type QueueFilter = 'all' | 'urgent' | 'buried' | 'drafts' | 'alerts';
 
 interface InboxViewProps {
   snapshot: DashboardSnapshot;
@@ -154,6 +163,8 @@ export function InboxView({
   onOpenHealth,
 }: InboxViewProps) {
   const [statusTab, setStatusTab] = useState<CardStatus>('open');
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
+  const [queueQuery, setQueueQuery] = useState('');
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [replyOpen, setReplyOpen] = useState(false);
   const [replyText, setReplyText] = useState('');
@@ -165,6 +176,14 @@ export function InboxView({
   const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
   const [showFullBody, setShowFullBody] = useState(false);
   const [copiedDraft, setCopiedDraft] = useState(false);
+  const [editableDraft, setEditableDraft] = useState('');
+  const [contextTab, setContextTab] = useState<'message' | 'timeline'>('message');
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [timelineMessages, setTimelineMessages] = useState<ThreadMessageItem[]>([]);
+  const timelineCacheRef = useRef<Map<string, ThreadMessageItem[]>>(new Map());
+  const timelineRequestIdRef = useRef(0);
+  const activeThreadIdRef = useRef<string | null>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
   const spaceHeldRef = useRef(false);
 
@@ -174,13 +193,47 @@ export function InboxView({
     return m;
   }, [snapshot.workspaces]);
 
-  const filteredCards = useMemo(() => {
+  const statusScopedCards = useMemo(() => {
     return snapshot.cards.filter((c) => {
       if (c.status !== statusTab) return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
       return true;
     });
   }, [snapshot.cards, statusTab, workspaceFilter]);
+
+  const quickFilterCounts = useMemo(() => {
+    return {
+      all: statusScopedCards.length,
+      urgent: statusScopedCards.filter((c) => c.priority === 'urgent').length,
+      buried: statusScopedCards.filter((c) => c.buriedTurns > 0).length,
+      drafts: statusScopedCards.filter((c) => c.kind === 'outbound_draft').length,
+      alerts: statusScopedCards.filter(
+        (c) => c.kind === 'connector_alert' || c.kind === 'auth_grant' || c.kind === 'failed_run'
+      ).length,
+    };
+  }, [statusScopedCards]);
+
+  const filteredCards = useMemo(() => {
+    const q = queueQuery.trim().toLowerCase();
+    return statusScopedCards.filter((c) => {
+      if (queueFilter === 'urgent' && c.priority !== 'urgent') return false;
+      if (queueFilter === 'buried' && c.buriedTurns <= 0) return false;
+      if (queueFilter === 'drafts' && c.kind !== 'outbound_draft') return false;
+      if (
+        queueFilter === 'alerts' &&
+        c.kind !== 'connector_alert' &&
+        c.kind !== 'auth_grant' &&
+        c.kind !== 'failed_run'
+      ) {
+        return false;
+      }
+      if (q) {
+        const hay = `${c.title} ${c.summary} ${c.sender ?? ''} ${c.threadTitle ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [statusScopedCards, queueFilter, queueQuery]);
 
   const statusCounts = useMemo(() => {
     const counts = { open: 0, snoozed: 0, done: 0, hidden: 0 };
@@ -199,6 +252,8 @@ export function InboxView({
     if (!match) return;
     handledJumpNonceRef.current = jumpRequest.nonce;
     setStatusTab(match.status);
+    setQueueFilter('all');
+    setQueueQuery('');
     onSelectCard(match.id);
   }, [jumpRequest, snapshot.cards, onSelectCard]);
 
@@ -215,8 +270,19 @@ export function InboxView({
     }
   }, [activeCard, selectedCardId, onSelectCard]);
 
+  const originalDraftBody = useMemo(() => {
+    if (!activeCard) return '';
+    return typeof activeCard.metadata.draftBody === 'string'
+      ? activeCard.metadata.draftBody.trim()
+      : '';
+  }, [activeCard]);
+
+  // Keep ref in sync so async timeline responses never overwrite another thread's view
+  activeThreadIdRef.current = activeCard?.threadId ?? null;
+
   // Reset inline UI when switching card
   useEffect(() => {
+    timelineRequestIdRef.current += 1;
     setReplyOpen(false);
     setReplyText('');
     setHideModalOpen(false);
@@ -224,7 +290,85 @@ export function InboxView({
     setSnoozeMenuOpen(false);
     setShowFullBody(false);
     setCopiedDraft(false);
-  }, [activeCard?.id]);
+    setEditableDraft(originalDraftBody);
+    setContextTab('message');
+    setTimelineLoading(false);
+    setTimelineError(null);
+    setTimelineMessages([]);
+  }, [activeCard?.id, originalDraftBody]);
+
+  const loadTimeline = useCallback(async (threadId: string, force = false) => {
+    const reqId = ++timelineRequestIdRef.current;
+    if (!force && timelineCacheRef.current.has(threadId)) {
+      if (activeThreadIdRef.current === threadId) {
+        setTimelineMessages(timelineCacheRef.current.get(threadId)!);
+        setTimelineLoading(false);
+        setTimelineError(null);
+      }
+      return;
+    }
+    setTimelineMessages([]);
+    setTimelineLoading(true);
+    setTimelineError(null);
+    try {
+      const res = await api.getThreadMessages(threadId, 16);
+      timelineCacheRef.current.set(threadId, res.messages);
+      if (timelineRequestIdRef.current === reqId && activeThreadIdRef.current === threadId) {
+        setTimelineMessages(res.messages);
+      }
+    } catch (err) {
+      if (timelineRequestIdRef.current === reqId && activeThreadIdRef.current === threadId) {
+        setTimelineError((err as Error).message);
+      }
+    } finally {
+      if (timelineRequestIdRef.current === reqId && activeThreadIdRef.current === threadId) {
+        setTimelineLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (contextTab === 'timeline' && activeCard?.threadId) {
+      void loadTimeline(activeCard.threadId, false);
+    }
+  }, [contextTab, activeCard?.threadId, loadTimeline]);
+
+  const quickReplyChips = useMemo(() => {
+    if (!activeCard) return [];
+    // Never offer "Proceed." / "Done" / "Go with defaults" on outbound_draft cards;
+    // sending requires explicit human confirmation via GlassSlideToConfirm.
+    if (activeCard.kind === 'outbound_draft') {
+      return [
+        { label: 'Hold for now', text: 'Hold on sending this for now.' },
+        { label: 'Shorten draft', text: 'Please shorten this draft and keep it direct.' },
+        { label: 'Rewrite warmer', text: 'Please rewrite this draft in a warmer tone.' },
+      ];
+    }
+    const chips: { label: string; text: string }[] = [];
+    const allItemsReversible =
+      activeCard.kind !== 'auth_grant' &&
+      activeCard.reversibleDefault &&
+      Boolean(activeCard.recommendedDefault) &&
+      activeCard.items.length > 0 &&
+      activeCard.items.every((it) => it.reversible);
+    if (allItemsReversible) {
+      chips.push(
+        activeCard.items.length === 1
+          ? { label: 'Go with default', text: 'Go with your default.' }
+          : { label: 'Go with all defaults', text: 'Go with the defaults.' }
+      );
+    }
+    chips.push({ label: 'Proceed', text: 'Proceed.' });
+    chips.push({ label: 'Hold for now', text: 'Hold on this for now.' });
+    chips.push({ label: 'Done', text: 'Done on my side.' });
+    if (activeCard.items.length > 1) {
+      chips.push({
+        label: `Numbered (${activeCard.items.length})`,
+        text: activeCard.items.map((_, idx) => `${idx + 1}. `).join('\n'),
+      });
+    }
+    return chips;
+  }, [activeCard]);
 
   const voice = useVoiceRecorder((transcript) => {
     setReplyOpen(true);
@@ -451,6 +595,7 @@ export function InboxView({
                 type="button"
                 onClick={() => {
                   setStatusTab(st);
+                  setQueueFilter('all');
                   onSelectCard(null);
                 }}
                 className={`rounded-md px-2 py-1 capitalize transition-colors ${
@@ -465,6 +610,64 @@ export function InboxView({
                 </span>
               </button>
             ))}
+          </div>
+
+          {/* Queue Search + Quick Filters */}
+          <div className="mt-2.5 space-y-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                type="text"
+                value={queueQuery}
+                onChange={(e) => setQueueQuery(e.target.value)}
+                placeholder="Filter queue..."
+                aria-label="Filter queue"
+                className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface)] pr-7 pl-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+              {queueQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear queue filter"
+                  onClick={() => setQueueQuery('')}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1 text-[11px]">
+              {(
+                [
+                  ['all', 'All'],
+                  ['urgent', 'Urgent'],
+                  ['buried', 'Buried'],
+                  ['drafts', 'Drafts'],
+                  ['alerts', 'Alerts'],
+                ] as [QueueFilter, string][]
+              ).map(([fk, label]) => {
+                const cnt = quickFilterCounts[fk];
+                if (fk !== 'all' && cnt === 0 && queueFilter !== fk) return null;
+                return (
+                  <button
+                    key={fk}
+                    type="button"
+                    onClick={() => setQueueFilter(fk)}
+                    className={`rounded-full px-2 py-0.5 transition-colors ${
+                      queueFilter === fk
+                        ? 'bg-[var(--ink)] font-medium text-[var(--surface)]'
+                        : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {label}
+                    {fk !== 'all' && (
+                      <span className="ml-1 font-mono text-[10px] tabular-nums opacity-80">
+                        {cnt}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -590,14 +793,60 @@ export function InboxView({
 
                 {/* Main Card Heading */}
                 <h2 className="font-editorial mt-3 text-[25px] leading-snug text-[var(--ink)]">
-                  {activeCard.kind === 'connector_alert' || activeCard.kind === 'tracker_triage'
-                    ? activeCard.title
-                    : activeCard.summary}
+                  <InlineMarkdown
+                    text={
+                      activeCard.kind === 'connector_alert' || activeCard.kind === 'tracker_triage'
+                        ? activeCard.title
+                        : activeCard.summary
+                    }
+                  />
                 </h2>
                 {activeCard.kind === 'connector_alert' && (
                   <p className="mt-2 max-w-[68ch] text-sm leading-relaxed text-[var(--ink-secondary)]">
                     {activeCard.summary}
                   </p>
+                )}
+
+                {/* Editable Draft Preview for Outbound Draft Cards */}
+                {activeCard.kind === 'outbound_draft' && originalDraftBody && (
+                  <div className="mt-5 rounded-xl border border-[var(--accent)]/35 bg-[var(--surface)] p-4 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs">
+                        <Mail className="size-3.5 text-[var(--accent)]" />
+                        <span className="font-semibold text-[var(--ink)]">
+                          Draft for{' '}
+                          {typeof activeCard.metadata.draftContact === 'string'
+                            ? activeCard.metadata.draftContact
+                            : 'recipient'}
+                        </span>
+                        {typeof activeCard.metadata.draftChannel === 'string' && (
+                          <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                            {activeCard.metadata.draftChannel}
+                          </span>
+                        )}
+                      </div>
+                      {editableDraft !== originalDraftBody && (
+                        <button
+                          type="button"
+                          onClick={() => setEditableDraft(originalDraftBody)}
+                          className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                        >
+                          Reset draft
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      aria-label="Editable outbound draft"
+                      rows={Math.min(10, Math.max(3, editableDraft.split('\n').length + 1))}
+                      value={editableDraft}
+                      onChange={(e) => setEditableDraft(e.target.value)}
+                      className="mt-2.5 w-full resize-y rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                    <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
+                      Edit locally before copying. Command Inbox never sends messages directly to
+                      external contacts.
+                    </p>
+                  </div>
                 )}
 
                 {/* Structured Needs Operator Items */}
@@ -612,7 +861,7 @@ export function InboxView({
                           <div className="flex items-start justify-between gap-3">
                             <p className="text-sm font-medium leading-snug text-[var(--ink)]">
                               {activeCard.items.length > 1 ? `${idx + 1}. ` : ''}
-                              {it.ask}
+                              <InlineMarkdown text={it.ask} />
                             </p>
                             {it.deadlinePkt && (
                               <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
@@ -622,7 +871,7 @@ export function InboxView({
                           </div>
                           <p className="text-xs text-[var(--ink-secondary)]">
                             <span className="font-medium text-[var(--ink-muted)]">Default: </span>
-                            {it.defaultAction}
+                            <InlineMarkdown text={it.defaultAction} />
                           </p>
                         </div>
                       ))}
@@ -663,10 +912,9 @@ export function InboxView({
                               onClick={async () => {
                                 try {
                                   const draftBody =
-                                    typeof activeCard.metadata.draftBody === 'string' &&
-                                    activeCard.metadata.draftBody.trim().length > 0
-                                      ? activeCard.metadata.draftBody.trim()
-                                      : activeCard.summary;
+                                    editableDraft.trim().length > 0
+                                      ? editableDraft.trim()
+                                      : originalDraftBody || activeCard.summary;
                                   await navigator.clipboard.writeText(draftBody);
                                   setCopiedDraft(true);
                                   toast.success('Draft copied to clipboard');
@@ -815,6 +1063,26 @@ export function InboxView({
                               : `Local voice: ${snapshot.voiceStatus.available ? snapshot.voiceStatus.model : 'unavailable'}`}
                         </span>
                       </div>
+                      {/* Contextual Quick-Reply Chips */}
+                      {quickReplyChips.length > 0 && (
+                        <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                          {quickReplyChips.map((chip) => (
+                            <button
+                              key={chip.label}
+                              type="button"
+                              onClick={() => {
+                                setReplyText((prev) =>
+                                  prev.trim() ? `${prev.trim()}\n${chip.text}` : chip.text
+                                );
+                                setTimeout(() => replyInputRef.current?.focus(), 20);
+                              }}
+                              className="rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+                            >
+                              {chip.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <textarea
                         ref={replyInputRef}
                         rows={3}
@@ -901,27 +1169,170 @@ export function InboxView({
                   )}
                 </AnimatePresence>
 
-                {/* Full Agent Message Context */}
+                {/* Full Agent Message Context & Inline Thread Timeline */}
                 <div className="mt-5 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-4">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-[var(--ink-secondary)]">
-                      Context from {activeCard.channel ?? 'source'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowFullBody((v) => !v)}
-                      className="text-xs text-[var(--accent)] hover:underline"
-                    >
-                      {showFullBody ? 'Collapse' : 'Expand full message'}
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {activeCard.threadId ? (
+                        <div className="inline-flex rounded-lg bg-[var(--surface-subtle)] p-0.5 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => setContextTab('message')}
+                            className={`rounded-md px-2.5 py-1 transition-colors ${
+                              contextTab === 'message'
+                                ? 'bg-[var(--surface)] font-medium text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--hairline)]'
+                                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            Ask message
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setContextTab('timeline')}
+                            className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 transition-colors ${
+                              contextTab === 'timeline'
+                                ? 'bg-[var(--surface)] font-medium text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--hairline)]'
+                                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            <MessageSquareText className="size-3" />
+                            Thread timeline
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs font-medium text-[var(--ink-secondary)]">
+                          Context from {activeCard.channel ?? 'source'}
+                        </span>
+                      )}
+                    </div>
+                    {contextTab === 'message' ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowFullBody((v) => !v)}
+                        className="text-xs text-[var(--accent)] hover:underline"
+                      >
+                        {showFullBody ? 'Collapse' : 'Expand full message'}
+                      </button>
+                    ) : (
+                      activeCard.threadId && (
+                        <button
+                          type="button"
+                          disabled={timelineLoading}
+                          onClick={() => void loadTimeline(activeCard.threadId!, true)}
+                          className="inline-flex items-center gap-1 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)] disabled:opacity-50"
+                        >
+                          <RefreshCw className={`size-3 ${timelineLoading ? 'animate-spin' : ''}`} />
+                          Refresh
+                        </button>
+                      )
+                    )}
                   </div>
-                  <pre
-                    className={`mt-2.5 max-w-[68ch] whitespace-pre-wrap font-sans text-[13.5px] leading-relaxed text-[var(--ink-secondary)] ${
-                      showFullBody ? '' : 'line-clamp-8'
-                    }`}
-                  >
-                    {activeCard.body}
-                  </pre>
+
+                  {contextTab === 'message' ? (
+                    <div
+                      className={`mt-3 max-w-[68ch] text-[var(--ink-secondary)] ${
+                        showFullBody ? '' : 'max-h-[260px] overflow-hidden relative'
+                      }`}
+                    >
+                      <MarkdownText content={activeCard.body} />
+                      {!showFullBody && activeCard.body.length > 420 && (
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-[var(--surface)] to-transparent" />
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-3">
+                      {timelineLoading && timelineMessages.length === 0 ? (
+                        <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--ink-muted)]">
+                          <Loader2 className="size-3.5 animate-spin" />
+                          Loading thread turns...
+                        </div>
+                      ) : timelineError ? (
+                        <div className="rounded-lg border border-[var(--danger)]/25 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+                          Could not load thread timeline: {timelineError}
+                        </div>
+                      ) : timelineMessages.length === 0 ? (
+                        <div className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                          No recent messages found for this thread.
+                        </div>
+                      ) : (
+                        <div className="max-h-[460px] space-y-3 overflow-y-auto pr-1">
+                          {(() => {
+                            const askMs = Date.parse(activeCard.askCreatedAt);
+                            let dividerShown = false;
+                            return timelineMessages.map((msg) => {
+                              const isOperator = msg.role === 'user' && msg.createdBy === 'user';
+                              const msgMs = Date.parse(msg.createdAt);
+                              const isAskTurn =
+                                Number.isFinite(askMs) &&
+                                Number.isFinite(msgMs) &&
+                                Math.abs(msgMs - askMs) < 1500 &&
+                                msg.role === 'assistant';
+                              const isAfterAsk =
+                                activeCard.buriedTurns > 0 &&
+                                Number.isFinite(askMs) &&
+                                Number.isFinite(msgMs) &&
+                                msgMs > askMs + 1500;
+                              const showDividerBefore = isAfterAsk && !dividerShown;
+                              if (showDividerBefore) dividerShown = true;
+
+                              return (
+                                <div key={msg.id}>
+                                  {showDividerBefore && (
+                                    <div className="my-2 flex items-center gap-2 text-[11px] font-medium text-[var(--warn)]">
+                                      <div className="h-px flex-1 bg-[var(--warn)]/35" />
+                                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 font-mono">
+                                        <Flame className="size-3" />
+                                        {activeCard.buriedTurns} later turn
+                                        {activeCard.buriedTurns === 1 ? '' : 's'} landed after this
+                                        ask
+                                      </span>
+                                      <div className="h-px flex-1 bg-[var(--warn)]/35" />
+                                    </div>
+                                  )}
+                                  <div
+                                    className={`rounded-xl border p-3 ${
+                                      isAskTurn
+                                        ? 'border-[var(--warn)]/50 bg-[var(--warn-soft)]/35'
+                                        : isOperator
+                                          ? 'border-[var(--accent)]/30 bg-[var(--accent-soft)]/35'
+                                          : 'border-[var(--hairline)] bg-[var(--surface-subtle)]/70'
+                                    }`}
+                                  >
+                                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                      <div className="flex items-center gap-2">
+                                        <span className="font-semibold text-[var(--ink)]">
+                                          {isOperator
+                                            ? 'You'
+                                            : msg.role === 'assistant'
+                                              ? 'Agent'
+                                              : 'System'}
+                                        </span>
+                                        {isAskTurn && (
+                                          <span className="rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--warn)]">
+                                            This ask
+                                          </span>
+                                        )}
+                                      </div>
+                                      {msg.createdAt && (
+                                        <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                                          {formatPktTime(msg.createdAt)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <MarkdownText
+                                      compact
+                                      content={msg.text}
+                                      className="text-[var(--ink-secondary)]"
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            });
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Reopen button for resolved/hidden/snoozed cards */}

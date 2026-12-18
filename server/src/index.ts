@@ -15,7 +15,11 @@ import {
   isValidProviderOrModel,
   isValidThreadId,
 } from './actions/t3-dispatch.js';
-import { isThreadExcludedById } from './collectors/t3.js';
+import {
+  getThreadTimelineMessages,
+  hashReplyText,
+  isThreadExcludedById,
+} from './collectors/t3.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
 import { loadConfig } from './config.js';
 import { Store } from './db.js';
@@ -97,6 +101,20 @@ function parseCookieHeader(cookieHeader: string | undefined): Record<string, str
 
 function computeSessionCookieValue(apiToken: string): string {
   return crypto.createHmac('sha256', apiToken).update('command-inbox-session-v1').digest('hex');
+}
+
+function extractDispatchedMessageId(stdout: string): string | null {
+  if (!stdout) return null;
+  try {
+    const parsed = JSON.parse(stdout) as Record<string, unknown>;
+    const direct = parsed.messageId ?? parsed.message_id;
+    if (typeof direct === 'string' && direct.trim()) return direct.trim();
+    const msg = parsed.message as Record<string, unknown> | undefined;
+    if (msg && typeof msg.id === 'string' && msg.id.trim()) return msg.id.trim();
+  } catch {
+    // non-JSON output
+  }
+  return null;
 }
 
 export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean }) {
@@ -308,12 +326,20 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
       if (await isThreadExcludedById(config, card.threadId)) {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
+      const dispatchedAt = new Date().toISOString();
       const res = await dispatchToT3Thread(config, card.threadId, body.message);
       if (!res.ok) {
         return reply
           .code(res.timedOut ? 504 : 502)
           .send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
       }
+      store.recordDispatchedReply(
+        card.threadId,
+        card.id,
+        hashReplyText(body.message),
+        dispatchedAt,
+        extractDispatchedMessageId(res.stdout)
+      );
       store.recordAudit({
         action: 't3_reply',
         targetType: 'card',
@@ -362,12 +388,20 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       const dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
+      const dispatchedAt = new Date().toISOString();
       const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
       if (!res.ok) {
         return reply
           .code(res.timedOut ? 504 : 502)
           .send({ error: res.stderr || 'Failed to dispatch default to T3' });
       }
+      store.recordDispatchedReply(
+        card.threadId,
+        card.id,
+        hashReplyText(dispatchMsg),
+        dispatchedAt,
+        extractDispatchedMessageId(res.stdout)
+      );
     }
     store.updateCardStatus(card.id, 'done', {
       resolutionNote: `default: ${card.recommendedDefault}`,
@@ -502,7 +536,33 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
     if (await isThreadExcludedById(config, threadId)) {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
-    return getT3ThreadMessages(config, threadId, 10);
+    const query = req.query as { limit?: string } | undefined;
+    const rawLimit = Number(query?.limit ?? 16);
+    const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(30, Math.floor(rawLimit))) : 16;
+
+    const timeline = await getThreadTimelineMessages(config, threadId, limit);
+    if (timeline !== null) {
+      return { ok: true, threadId, messages: timeline };
+    }
+
+    // Fallback to t3 thread show CLI when t3-history sql is unavailable
+    const cliRes = await getT3ThreadMessages(config, threadId, limit);
+    if (!cliRes.ok) {
+      return reply.code(502).send({ error: cliRes.error || 'Failed to load thread messages' });
+    }
+    const rawData = cliRes.data as {
+      messages?: { id?: string; role?: string; text?: string; createdAt?: string }[];
+    } | null;
+    const normalized = (rawData?.messages ?? [])
+      .filter((m) => typeof m.text === 'string' && m.text.trim().length > 0)
+      .map((m, idx) => ({
+        id: m.id ?? `msg_${idx}`,
+        role: m.role === 'user' || m.role === 'assistant' ? m.role : ('system' as const),
+        createdBy: m.role === 'user' ? 'user' : null,
+        createdAt: m.createdAt ?? '',
+        text: (m.text ?? '').trim(),
+      }));
+    return { ok: true, threadId, messages: normalized };
   });
 
   app.post('/api/threads/:threadId/configure', async (req, reply) => {
