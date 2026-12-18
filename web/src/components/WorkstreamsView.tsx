@@ -6,6 +6,7 @@ import {
   ExternalLink,
   GitPullRequest,
   Layers,
+  Plus,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ interface WorkstreamsViewProps {
   workspaceFilter: string;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onJumpToCard: (threadId: string) => void;
+  onNewWorkstream?: () => void;
 }
 
 const DEFAULT_MODEL_BY_PROVIDER: Record<string, string> = {
@@ -55,6 +57,7 @@ export function WorkstreamsView({
   workspaceFilter,
   onSnapshot,
   onJumpToCard,
+  onNewWorkstream,
 }: WorkstreamsViewProps) {
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedSub, setSelectedSub] = useState<string>('');
@@ -112,19 +115,31 @@ export function WorkstreamsView({
               Every active agent stream grouped by who owns the next move.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-5 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
-            <span>
-              <strong className="text-[var(--ink)]">{totals.total}</strong> active
-            </span>
-            <span className={totals.blockedOnMe > 0 ? 'text-[var(--danger)]' : ''}>
-              <strong>{totals.blockedOnMe}</strong> blocked on me
-            </span>
-            <span>
-              <strong className="text-[var(--ink)]">{totals.waitingOthers}</strong> waiting on others
-            </span>
-            <span>
-              <strong className="text-[var(--ink)]">{totals.running}</strong> running workers
-            </span>
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+              <span>
+                <strong className="text-[var(--ink)]">{totals.total}</strong> active
+              </span>
+              <span className={totals.blockedOnMe > 0 ? 'text-[var(--danger)]' : ''}>
+                <strong>{totals.blockedOnMe}</strong> blocked on me
+              </span>
+              <span>
+                <strong className="text-[var(--ink)]">{totals.waitingOthers}</strong> waiting on others
+              </span>
+              <span>
+                <strong className="text-[var(--ink)]">{totals.running}</strong> running workers
+              </span>
+            </div>
+            {onNewWorkstream && (
+              <button
+                type="button"
+                onClick={onNewWorkstream}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3 text-xs font-medium text-[var(--surface)] hover:opacity-90"
+              >
+                <Plus className="size-3.5" />
+                New workstream
+              </button>
+            )}
           </div>
         </div>
 

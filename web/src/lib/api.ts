@@ -80,6 +80,25 @@ export const api = {
       body: JSON.stringify({ priority, remember }),
     }),
 
+  startThread: (payload: {
+    projectId: string;
+    message: string;
+    title?: string;
+    provider?: string;
+    model?: string;
+    worktree?: string;
+    branch?: string;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      threadId: string | null;
+      threadLink: string | null;
+      snapshot: DashboardSnapshot;
+    }>('/api/threads/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   getThreadMessages: (threadId: string, limit = 16) =>
     apiFetch<{ ok: boolean; threadId: string; messages: ThreadMessageItem[] }>(
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}`

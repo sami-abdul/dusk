@@ -5,6 +5,7 @@ import {
   History,
   Inbox,
   MessageSquare,
+  Plus,
   RefreshCw,
   Search,
   Server,
@@ -67,6 +68,7 @@ export function CommandPalette({
   onSelectComms,
   onSyncNow,
   onOpenActivity,
+  onNewWorkstream,
 }: {
   open: boolean;
   onClose: () => void;
@@ -76,6 +78,7 @@ export function CommandPalette({
   onSelectComms: (id: string) => void;
   onSyncNow: () => void;
   onOpenActivity?: () => void;
+  onNewWorkstream?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -105,6 +108,20 @@ export function CommandPalette({
         icon: RefreshCw,
         onSelect: () => {
           onSyncNow();
+          onClose();
+        },
+      });
+    }
+
+    if (onNewWorkstream && (!q || 'new start launch thread workstream'.includes(q))) {
+      out.push({
+        id: 'act_new_workstream',
+        group: 'Action',
+        label: 'Start a new workstream',
+        sublabel: `Launch a new T3 thread across ${snapshot.projects?.length ?? 0} active projects`,
+        icon: Plus,
+        onSelect: () => {
+          onNewWorkstream();
           onClose();
         },
       });
@@ -190,7 +207,7 @@ export function CommandPalette({
     }
 
     return out.slice(0, 14);
-  }, [query, snapshot, onNavigate, onSelectCard, onSelectComms, onSyncNow, onOpenActivity, onClose]);
+  }, [query, snapshot, onNavigate, onSelectCard, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   useEffect(() => {
     if (!open) return;

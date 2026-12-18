@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { dedupeKeyForVaultFilename } from './collectors/comms.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -11,6 +12,7 @@ import type {
   PreferenceRule,
   Priority,
   SubscriptionStatus,
+  T3Project,
   TrackerItem,
   Workstream,
 } from './types.js';
@@ -216,6 +218,14 @@ export class Store {
         summary TEXT NOT NULL,
         detail TEXT,
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS t3_projects (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        default_provider TEXT,
+        default_model TEXT
       );
 
       CREATE TABLE IF NOT EXISTS dispatched_replies (
@@ -857,6 +867,34 @@ export class Store {
     }));
   }
 
+  // ---- T3 Projects ----
+
+  replaceProjects(items: T3Project[]): void {
+    this.runInTransaction(() => {
+      this.db.exec('DELETE FROM t3_projects');
+      const stmt = this.db.prepare(
+        `INSERT INTO t3_projects (id, title, workspace, default_provider, default_model)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      for (const p of items) {
+        stmt.run(p.id, p.title, p.workspace, p.defaultProvider, p.defaultModel);
+      }
+    });
+  }
+
+  listProjects(): T3Project[] {
+    const rows = this.db
+      .prepare('SELECT * FROM t3_projects ORDER BY title COLLATE NOCASE ASC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      title: String(r.title),
+      workspace: String(r.workspace),
+      defaultProvider: r.default_provider ? String(r.default_provider) : null,
+      defaultModel: r.default_model ? String(r.default_model) : null,
+    }));
+  }
+
   // ---- Comms ----
 
   getCommsById(id: string): CommsItem | null {
@@ -867,16 +905,61 @@ export class Store {
   }
 
   upsertCommsItem(item: CommsItem): void {
-    const existing = this.db
-      .prepare('SELECT state, updated_at, preview FROM comms_items WHERE id = ?')
-      .get(item.id) as { state: string; updated_at: string; preview: string } | undefined;
+    let existing = this.db
+      .prepare('SELECT state, updated_at, preview, full_text FROM comms_items WHERE id = ?')
+      .get(item.id) as
+      | { state: string; updated_at: string; preview: string; full_text: string }
+      | undefined;
 
-    // Reopen an archived vault conversation when fresh inbound messages arrive later in the same file
+    // Seamless upgrade migration: when a vault item's ID changed (e.g. hourly snapshot dedup),
+    // inherit archived/approved state ONLY from a prior row matching the exact file or exact logical dedupe key.
+    if (!existing && item.sourceFile && !item.threadId) {
+      const byFile = this.db
+        .prepare(
+          `SELECT state, updated_at, preview, full_text FROM comms_items
+           WHERE source_file = ? AND thread_id IS NULL LIMIT 1`
+        )
+        .get(item.sourceFile) as
+        | { state: string; updated_at: string; preview: string; full_text: string }
+        | undefined;
+      if (byFile) {
+        existing = byFile;
+      } else {
+        const targetKey = dedupeKeyForVaultFilename(item.sourceFile);
+        if (targetKey !== item.sourceFile.toLowerCase()) {
+          const escapedPrefix = `${targetKey}-`.replace(/[\\%_]/g, (m) => `\\${m}`);
+          const candidates = this.db
+            .prepare(
+              `SELECT source_file, state, updated_at, preview, full_text FROM comms_items
+               WHERE thread_id IS NULL AND LOWER(source_file) LIKE ? ESCAPE '\\'
+               ORDER BY updated_at DESC`
+            )
+            .all(`${escapedPrefix}%`) as {
+            source_file: string;
+            state: string;
+            updated_at: string;
+            preview: string;
+            full_text: string;
+          }[];
+          const exactMatch = candidates.find(
+            (c) => dedupeKeyForVaultFilename(c.source_file) === targetKey
+          );
+          if (exactMatch) {
+            existing = exactMatch;
+          }
+        }
+      }
+    }
+
+    // Reopen an archived vault conversation ONLY when the latest message preview changes
+    // (never on full_text truncation changes, identical hourly snapshots, mtime touches, or static Call summaries).
+    const latestMessageChanged = Boolean(existing && item.preview !== existing.preview);
     const hasNewInboundActivity =
       existing &&
       existing.state === 'archived' &&
       item.direction === 'inbound' &&
-      (item.preview !== existing.preview || item.updatedAt > existing.updated_at);
+      item.channel !== 'Calls' &&
+      latestMessageChanged;
 
     const state =
       existing &&
@@ -926,6 +1009,31 @@ export class Store {
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
     this.db.prepare('UPDATE comms_items SET state = ? WHERE id = ?').run(state, id);
     return this.getCommsById(id);
+  }
+
+  pruneSupersededVaultSnapshots(activeItems: { id: string; sourceFile: string | null }[]): number {
+    const activeIds = new Set(activeItems.map((i) => i.id));
+    const activeKeys = new Set(
+      activeItems
+        .filter((i) => i.sourceFile)
+        .map((i) => dedupeKeyForVaultFilename(i.sourceFile!))
+    );
+    if (activeKeys.size === 0) return 0;
+
+    // Delete ONLY superseded hourly snapshot rows sharing the exact same logical dedupe key as an active item.
+    // Never delete unanswered or archived conversations outside the current 7-day / 40-item scan window.
+    const rows = this.db
+      .prepare(`SELECT id, source_file FROM comms_items WHERE source_file IS NOT NULL AND thread_id IS NULL`)
+      .all() as { id: string; source_file: string }[];
+    let removed = 0;
+    for (const row of rows) {
+      if (activeIds.has(row.id)) continue;
+      if (activeKeys.has(dedupeKeyForVaultFilename(row.source_file))) {
+        this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+        removed++;
+      }
+    }
+    return removed;
   }
 
   listComms(): CommsItem[] {

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { isValidThreadId } from '../actions/t3-dispatch.js';
+import { isValidProjectId, isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import type {
   CardKind,
@@ -11,6 +11,7 @@ import type {
   OpenPullRequest,
   Priority,
   RuntimeConfig,
+  T3Project,
   ThreadMessageItem,
   Workstream,
 } from '../types.js';
@@ -307,6 +308,29 @@ interface RawWorkerRow {
   updated_at: string;
 }
 
+export async function lookupActiveT3Project(
+  config: RuntimeConfig,
+  projectId: string
+): Promise<{ exists: boolean; excluded: boolean; title: string | null }> {
+  if (!isValidProjectId(projectId)) {
+    return { exists: false, excluded: true, title: null };
+  }
+  const escaped = projectId.replace(/'/g, "''");
+  const res = await runT3Sql<{ project_id: string; title: string }>(
+    config,
+    `SELECT project_id, title FROM projection_projects WHERE project_id = '${escaped}' AND deleted_at IS NULL AND archived_at IS NULL LIMIT 1`
+  );
+  // Fail closed if T3 SQL cannot be read
+  if (res.error) return { exists: false, excluded: true, title: null };
+  if (res.rows.length === 0) return { exists: false, excluded: false, title: null };
+  const title = res.rows[0].title ?? '';
+  return {
+    exists: true,
+    excluded: isExcludedThreadTitle(config, title),
+    title,
+  };
+}
+
 export async function getThreadTimelineMessages(
   config: RuntimeConfig,
   threadId: string,
@@ -350,6 +374,8 @@ export async function getThreadTimelineMessages(
 export interface T3CollectionResult {
   cards: Omit<InboxCard, 'id' | 'updatedAt'>[];
   workstreams: Workstream[];
+  projects: T3Project[];
+  projectsOk: boolean;
   draftComms: CommsItem[];
   providerRuns24h: Map<string, { runs: number; failed: number }>;
   latestHumanReplyByThread: Map<string, string>;
@@ -476,6 +502,8 @@ export async function collectFromT3(
     return {
       cards: [],
       workstreams: [],
+      projects: [],
+      projectsOk: false,
       draftComms: [],
       providerRuns24h: new Map(),
       latestHumanReplyByThread: new Map(),
@@ -483,6 +511,49 @@ export async function collectFromT3(
       t3Error: threadsRes.error,
     };
   }
+
+  // 1b. Active non-excluded T3 projects for direct New Workstream launch
+  const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');
+  const projectsRes = await runT3Sql<{
+    project_id: string;
+    title: string;
+    default_model_selection_json: string | null;
+  }>(
+    config,
+    `SELECT
+      p.project_id,
+      p.title,
+      p.default_model_selection_json
+    FROM projection_projects p
+    WHERE p.deleted_at IS NULL
+      AND p.archived_at IS NULL
+      ${projectTitleExclSql}
+    ORDER BY p.title COLLATE NOCASE ASC
+    LIMIT 100`
+  );
+  const projects: T3Project[] = projectsRes.rows
+    .filter((p) => isValidProjectId(p.project_id) && !isExcludedThreadTitle(config, p.title))
+    .map((p) => {
+      let defaultProvider: string | null = null;
+      let defaultModel: string | null = null;
+      if (p.default_model_selection_json) {
+        try {
+          const sel = JSON.parse(p.default_model_selection_json) as Record<string, unknown>;
+          if (typeof sel.instanceId === 'string') defaultProvider = sel.instanceId;
+          else if (typeof sel.provider === 'string') defaultProvider = sel.provider;
+          if (typeof sel.model === 'string') defaultModel = sel.model;
+        } catch {
+          // ignore malformed JSON
+        }
+      }
+      return {
+        id: p.project_id,
+        title: p.title,
+        workspace: classifyWorkspace(config, p.title, 'thread'),
+        defaultProvider,
+        defaultModel,
+      };
+    });
 
   const activeThreads = threadsRes.rows.filter((t) => {
     if (isExcludedThreadTitle(config, t.title)) return false;
@@ -548,6 +619,8 @@ export async function collectFromT3(
     return {
       cards,
       workstreams,
+      projects,
+      projectsOk: !projectsRes.error,
       draftComms,
       providerRuns24h,
       latestHumanReplyByThread,
@@ -585,6 +658,8 @@ export async function collectFromT3(
     return {
       cards: [],
       workstreams: [],
+      projects,
+      projectsOk: !projectsRes.error,
       draftComms: [],
       providerRuns24h,
       latestHumanReplyByThread,
@@ -911,6 +986,8 @@ export async function collectFromT3(
   return {
     cards,
     workstreams,
+    projects,
+    projectsOk: !projectsRes.error,
     draftComms,
     providerRuns24h,
     latestHumanReplyByThread,

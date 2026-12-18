@@ -12,21 +12,26 @@ import {
   configureT3Thread,
   dispatchToT3Thread,
   getT3ThreadMessages,
+  isValidGitRef,
+  isValidProjectId,
   isValidProviderOrModel,
   isValidThreadId,
+  startT3Thread,
 } from './actions/t3-dispatch.js';
 import {
   getThreadTimelineMessages,
   hashReplyText,
   isThreadExcludedById,
+  lookupActiveT3Project,
 } from './collectors/t3.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { loadConfig } from './config.js';
+import { isExcludedThreadTitle, loadConfig } from './config.js';
 import { Store } from './db.js';
 import { ruleMatchesCard } from './services/preferences.js';
 import { isValidPushEndpoint, PushService } from './services/push.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { SyncEngine } from './sync.js';
+import type { RuntimeConfig } from './types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -117,8 +122,12 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
-export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean }) {
-  const config = loadConfig();
+export async function createApp(opts?: {
+  dbPath?: string;
+  disableTimer?: boolean;
+  configOverride?: Partial<RuntimeConfig>;
+}) {
+  const config: RuntimeConfig = { ...loadConfig(), ...(opts?.configOverride ?? {}) };
   const dataDir = path.join(REPO_ROOT, 'data');
   const dbPath = opts?.dbPath ?? path.join(dataDir, 'command-inbox.sqlite');
   const store = new Store(dbPath);
@@ -526,7 +535,98 @@ export async function createApp(opts?: { dbPath?: string; disableTimer?: boolean
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
 
-  // ---- Thread Inspect, Configure (Subscription/Model switch) & Lane ----
+  // ---- Thread Start, Inspect, Configure (Subscription/Model switch) & Lane ----
+
+  app.post('/api/threads/start', async (req, reply) => {
+    const emptyToUndefined = (v: unknown) =>
+      typeof v === 'string' && v.trim() === '' ? undefined : v;
+    const body = z
+      .object({
+        projectId: z.string().refine(isValidProjectId, 'Invalid project identifier'),
+        message: z.string().trim().min(1).max(12000),
+        title: z.preprocess(emptyToUndefined, z.string().trim().max(160).optional()),
+        provider: z.preprocess(
+          emptyToUndefined,
+          z.string().trim().refine(isValidProviderOrModel, 'Invalid provider identifier').optional()
+        ),
+        model: z.preprocess(
+          emptyToUndefined,
+          z.string().trim().refine(isValidProviderOrModel, 'Invalid model identifier').optional()
+        ),
+        worktree: z.preprocess(
+          emptyToUndefined,
+          z.string().trim().refine(isValidGitRef, 'Invalid worktree base ref').optional()
+        ),
+        branch: z.preprocess(
+          emptyToUndefined,
+          z.string().trim().refine(isValidGitRef, 'Invalid branch name').optional()
+        ),
+      })
+      .superRefine((val, ctx) => {
+        if (Boolean(val.provider) !== Boolean(val.model)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['provider'],
+            message: 'Provider and model must be specified together',
+          });
+        }
+        if (val.branch && !val.worktree) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['branch'],
+            message: 'Branch requires a worktree base ref',
+          });
+        }
+      })
+      .parse(req.body);
+
+    const project = await lookupActiveT3Project(config, body.projectId);
+    if (project.excluded) {
+      return reply.code(403).send({ error: 'Project is excluded by policy' });
+    }
+    if (!project.exists) {
+      return reply.code(404).send({ error: 'Active T3 project not found' });
+    }
+    if (body.title && isExcludedThreadTitle(config, body.title)) {
+      return reply.code(403).send({ error: 'Thread title is excluded by policy' });
+    }
+
+    const res = await startT3Thread(config, {
+      projectId: body.projectId,
+      message: body.message,
+      title: body.title || undefined,
+      providerInstanceId: body.provider || undefined,
+      model: body.model || undefined,
+      worktree: body.worktree || undefined,
+      branch: body.branch || undefined,
+    });
+    if (!res.ok) {
+      return reply
+        .code(res.timedOut ? 504 : 502)
+        .send({ error: res.stderr || 'Failed to start T3 thread' });
+    }
+
+    const threadLink = res.threadId
+      ? `t3-thread://v2/${config.t3EnvironmentId}/${res.threadId}`
+      : null;
+
+    store.recordAudit({
+      action: 'start_workstream',
+      targetType: 'thread',
+      targetId: res.threadId ?? body.projectId,
+      summary: `Started workstream in ${project.title ?? body.projectId}${body.title ? `: ${body.title}` : ''}`,
+      detail: body.message.slice(0, 240),
+    });
+
+    let snapshot;
+    try {
+      snapshot = await sync.syncNow(false);
+    } catch {
+      snapshot = sync.emitSnapshot();
+    }
+
+    return { ok: true, threadId: res.threadId, threadLink, snapshot };
+  });
 
   app.get('/api/threads/:threadId/messages', async (req, reply) => {
     const { threadId } = req.params as { threadId: string };

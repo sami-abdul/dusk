@@ -21,6 +21,7 @@ import { HealthView } from '@/components/HealthView';
 import { InboxView } from '@/components/InboxView';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
 import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, formatRelativeTime } from '@/lib/api';
@@ -106,10 +107,14 @@ export function App() {
     return id ? { cardId: id, nonce: 1 } : null;
   });
   const [selectedCommsId, setSelectedCommsId] = useState<string | null>(null);
+  const [commsJumpRequest, setCommsJumpRequest] = useState<{ commsId: string; nonce: number } | null>(
+    null
+  );
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
   const [dark, setDark] = useState(() => {
     const param = new URLSearchParams(window.location.search).get('theme');
     if (param === 'dark') return true;
@@ -244,6 +249,21 @@ export function App() {
       }
     },
     [snapshot, handleJumpToCard]
+  );
+
+  const handleJumpToComms = useCallback(
+    (commsId: string) => {
+      if (snapshot) {
+        const item = snapshot.comms.find((c) => c.id === commsId);
+        if (item && workspaceFilter !== 'all' && item.workspace !== workspaceFilter) {
+          setWorkspaceFilter('all');
+        }
+      }
+      setSelectedCommsId(commsId);
+      setCommsJumpRequest({ commsId, nonce: Date.now() });
+      setView('comms');
+    },
+    [snapshot, workspaceFilter]
   );
 
   const navRef = useRef<HTMLDivElement>(null);
@@ -523,7 +543,7 @@ export function App() {
                 workspaceFilter={workspaceFilter}
                 selectedCardId={selectedCardId}
                 jumpRequest={jumpRequest}
-                paletteOpen={paletteOpen || activityOpen}
+                paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen}
                 onSelectCard={setSelectedCardId}
                 onSnapshot={setSnapshot}
                 onOpenHealth={() => setView('health')}
@@ -534,12 +554,15 @@ export function App() {
                 workspaceFilter={workspaceFilter}
                 onSnapshot={setSnapshot}
                 onJumpToCard={handleJumpToThreadCard}
+                onNewWorkstream={() => setNewWorkstreamOpen(true)}
               />
             ) : view === 'comms' ? (
               <CommsView
                 snapshot={snapshot}
                 workspaceFilter={workspaceFilter}
                 selectedId={selectedCommsId}
+                jumpRequest={commsJumpRequest}
+                onJumpHandled={() => setCommsJumpRequest(null)}
                 onSelectId={setSelectedCommsId}
                 onSnapshot={setSnapshot}
               />
@@ -561,17 +584,23 @@ export function App() {
               snapshot={snapshot}
               onNavigate={setView}
               onSelectCard={handleJumpToCard}
-              onSelectComms={(id) => {
-                setSelectedCommsId(id);
-                setView('comms');
-              }}
+              onSelectComms={handleJumpToComms}
               onSyncNow={() => void handleSync()}
               onOpenActivity={() => setActivityOpen(true)}
+              onNewWorkstream={() => setNewWorkstreamOpen(true)}
             />
             <ActivityDrawer
               open={activityOpen}
               onClose={() => setActivityOpen(false)}
               entries={snapshot.recentAudit}
+            />
+            <NewWorkstreamModal
+              open={newWorkstreamOpen}
+              onClose={() => setNewWorkstreamOpen(false)}
+              snapshot={snapshot}
+              workspaceFilter={workspaceFilter}
+              onSnapshot={setSnapshot}
+              onStarted={() => setView('workstreams')}
             />
           </>
         )}

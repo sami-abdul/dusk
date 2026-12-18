@@ -1,5 +1,14 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { extractLastMessages } from '../collectors/comms.js';
+import { extractStartedThreadId, isValidGitRef, isValidProjectId } from '../actions/t3-dispatch.js';
+import {
+  collectVaultComms,
+  dedupeKeyForVaultFilename,
+  extractLastMessages,
+  stripHtmlToText,
+} from '../collectors/comms.js';
 import {
   extractDraftBlocks,
   findDispatchedMessageIndices,
@@ -982,5 +991,475 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(store.listCards('open').filter((c) => c.threadId === 'thread-migrate')).toHaveLength(1);
 
     store.close();
+  });
+
+  it('deduplicates hourly vault snapshots, strips email HTML/quotes, summarizes calls, and validates thread launch inputs', async () => {
+    // 1. Scheduled snapshot dedupe keys collapse -HH00 / -HHMMSS on snapshot feeds without colliding unrelated numbered files
+    expect(dedupeKeyForVaultFilename('2026-12-18-client-missive-tech-0500.md')).toBe(
+      '2026-12-18-client-missive-tech'
+    );
+    expect(dedupeKeyForVaultFilename('2026-12-18-client-missive-tech-1200.md')).toBe(
+      '2026-12-18-client-missive-tech'
+    );
+    expect(dedupeKeyForVaultFilename('2026-12-18-acme-zoho-inbox-080026.md')).toBe(
+      '2026-12-18-acme-zoho-inbox'
+    );
+    // Unrelated numbered notes and WhatsApp logs keep their exact filename
+    expect(dedupeKeyForVaultFilename('2026-12-18-acme-invoice-2031.md')).not.toBe(
+      dedupeKeyForVaultFilename('2026-12-18-acme-invoice-2045.md')
+    );
+    expect(dedupeKeyForVaultFilename('2026-12-18-client-whatsapp.md')).toBe(
+      '2026-12-18-client-whatsapp.md'
+    );
+
+    // 2. Email HTML stripping drops style/script/quoted blockquotes, ignores Outlook quoted From:, and keeps forwarded fallback
+    const cleanedEmail = stripHtmlToText(
+      '<style>.x{color:red}</style><p>Hi team &amp; partners,</p><p>Please review the Q4 budget.</p><blockquote><p>On Mon wrote: old quoted thread</p></blockquote>'
+    );
+    expect(cleanedEmail).toContain('Hi team & partners,');
+    expect(cleanedEmail).toContain('Please review the Q4 budget.');
+    expect(cleanedEmail).not.toContain('old quoted thread');
+    expect(cleanedEmail).not.toContain('color:red');
+
+    const forwardedOnly = stripHtmlToText('<blockquote><p>Forwarded contract attached.</p></blockquote>');
+    expect(forwardedOnly).toContain('Forwarded contract attached.');
+
+    const quotedReplyEmail = `---
+source: gmail
+title: Client Reply
+---
+- Sender: Casey <casey@acme.example>
+- Subject: Launch timeline
+
+From the call notes we agreed on Thursday.
+
+On Tue, 17 Dec 2026 Alex wrote:
+From: Alex <alex@team.example>
+Subject: Old thread
+Sounds good!
+`;
+    const parsedQuotedEmail = extractLastMessages(
+      quotedReplyEmail,
+      'Email',
+      ['Alex'],
+      'alex@team.example'
+    );
+    expect(parsedQuotedEmail).not.toBeNull();
+    expect(parsedQuotedEmail!.lastSender).toContain('Casey');
+    expect(parsedQuotedEmail!.isOperatorLast).toBe(false);
+    // Plain-text quoted reply chain must be stripped from tailBlock too
+    expect(parsedQuotedEmail!.tailBlock).toContain('From the call notes we agreed on Thursday.');
+    expect(parsedQuotedEmail!.tailBlock).not.toContain('On Tue, 17 Dec 2026 Alex wrote:');
+    expect(parsedQuotedEmail!.tailBlock).not.toContain('Sounds good!');
+
+    // External contact sharing operator first name (alex@client.example) must stay inbound (isOperatorLast = false)
+    const externalSameFirstName = `---
+source: gmail
+title: External Inquiry
+---
+- Sender: Alex <alex@client.example>
+- Subject: Project scope
+
+Can we review the milestone schedule?
+`;
+    const parsedExt = extractLastMessages(
+      externalSameFirstName,
+      'Email',
+      ['Alex'],
+      'alex@team.example'
+    );
+    expect(parsedExt).not.toBeNull();
+    expect(parsedExt!.isOperatorLast).toBe(false);
+
+    // Operator display name with email still matches when operatorEmail is unset (never drops to needs_reply)
+    const operatorNoEmailConfig = extractLastMessages(
+      `---\nsource: zoho-mail\ntitle: Update\n---\n- Sender: Alex Rivera <alex@company.example>\n\nSent the deck.`,
+      'Email',
+      ['Alex'],
+      ''
+    );
+    expect(operatorNoEmailConfig).not.toBeNull();
+    expect(operatorNoEmailConfig!.isOperatorLast).toBe(true);
+
+    // Missive plain text with literal '<' and '>' is NEVER mangled as HTML
+    const missiveMath = `---\ntitle: Budget Missive\n---\n~~~json\n{"external_messages":[{"delivered_at":1766041200,"from_field":{"name":"Taylor"},"preview":"Budget < 5k, delivery > Friday"}]}\n~~~`;
+    const parsedMath = extractLastMessages(missiveMath, 'Missive', ['Alex']);
+    expect(parsedMath).not.toBeNull();
+    expect(parsedMath!.lastLine).toBe('Budget < 5k, delivery > Friday');
+
+    const zohoNote = `---
+source: zoho-mail
+title: Acme Partner Update
+---
+- Sender: Casey <casey@acme.example>
+- Subject: Launch timeline
+
+~~~json
+{"htmlContent":"<div><p>Can we move the launch to Thursday?</p><blockquote><p>Previous quote</p></blockquote></div>"}
+~~~`;
+    const parsedEmail = extractLastMessages(zohoNote, 'Email', ['Alex'], 'alex@team.example');
+    expect(parsedEmail).not.toBeNull();
+    expect(parsedEmail!.lastSender).toContain('Casey');
+    expect(parsedEmail!.tailBlock).toContain('Can we move the launch to Thursday?');
+    expect(parsedEmail!.tailBlock).not.toContain('Previous quote');
+    expect(parsedEmail!.isOperatorLast).toBe(false);
+
+    // 3. Call recording parser extracts summary bullets and omits raw transcript wall
+    const callNote = `---
+channel: call-recording
+title: Weekly Sync
+---
+# Weekly Sync, 18 December 2026
+
+Summary intro paragraph for the weekly call.
+
+## What was said
+
+1. **Shipping plan locked.** Move staging release to Friday morning.
+2. **Billing audit.** Reconcile invoices next week.
+
+## Full transcript
+
+00:00 Speaker A: This raw transcript wall should not appear in the preview card.
+`;
+    const parsedCall = extractLastMessages(callNote, 'Calls', ['Alex']);
+    expect(parsedCall).not.toBeNull();
+    expect(parsedCall!.lastLine).toContain('Shipping plan locked.');
+    expect(parsedCall!.tailBlock).toContain('Billing audit.');
+    expect(parsedCall!.tailBlock).not.toContain('raw transcript wall');
+
+    // 4. Temp vault scan deduplicates hourly snapshots, parses Email + Calls, and skips rollups/metadata/drafts
+    const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-vault-'));
+    try {
+      const meetingsDir = path.join(tmpVault, 'meetings');
+      fs.mkdirSync(meetingsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-missive-team-1200.md'),
+        '---\ntitle: Client Missive\n---\nNewer 12:00 snapshot.'
+      );
+      // Rewrite older -0500 snapshot with a newer mtime than -1200; -1200 must still win!
+      const olderSnapPath = path.join(meetingsDir, '2026-12-18-client-missive-team-0500.md');
+      fs.writeFileSync(
+        olderSnapPath,
+        '---\ntitle: Client Missive\n---\nOlder 05:00 snapshot.'
+      );
+      const futureTime = new Date(Date.now() + 5000);
+      fs.utimesSync(olderSnapPath, futureTime, futureTime);
+
+      // Empty newest snapshot (-1300) falls back cleanly to valid -1200 snapshot
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-missive-team-1300.md'),
+        '---\ntitle: Client Missive\n---\n'
+      );
+
+      // Long frontmatter (>2 KiB) must NOT skip call recordings
+      const longFrontmatterCall = `---\ntype: meeting\nnotes: "${'x'.repeat(2200)}"\nchannel: call-recording\ntitle: Long Frontmatter Call\n---\n# Long Frontmatter Call\n\n## What was said\n\n1. **Action locked.** Ship release Friday.\n`;
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-acme-sync.md'),
+        longFrontmatterCall
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-zoho-0600.md'),
+        zohoNote
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-call-1-transcript.md'),
+        callNote
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-business-github-current-1200.md'),
+        '---\ntitle: GitHub Rollup\n---\nRollup body.'
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-drive-audio-metadata-1200.md'),
+        '---\ntitle: Audio Metadata\n---\nMetadata.'
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-internal-drafts-whatsapp.md'),
+        '---\ninternal: true\n---\nInternal note.'
+      );
+
+      // Non-comms generic notes (>65 of them) must NEVER crowd out real conversations
+      for (let i = 0; i < 65; i++) {
+        fs.writeFileSync(
+          path.join(meetingsDir, `2026-12-18-generic-note-${String(i).padStart(2, '0')}.md`),
+          `---\ntitle: Generic Note ${i}\n---\nInternal meeting note without comms channel.`
+        );
+      }
+
+      const res = collectVaultComms({
+        port: 8470,
+        host: '127.0.0.1',
+        tailscaleUrl: '',
+        apiToken: null,
+        t3EnvironmentId: 'env-test',
+        t3HistoryBin: '/bin/false',
+        t3CliBin: '/bin/false',
+        t3WatchEntry: '',
+        wattsonDir: '',
+        vaultDir: tmpVault,
+        linearEnvFile: '',
+        linearEnvVar: '',
+        planeEnvFile: '',
+        planeBaseUrl: '',
+        planeWorkspaceSlug: '',
+        operatorNames: ['Alex'],
+        operatorEmail: 'alex@team.example',
+        excludeThreadTitlePatterns: [],
+        metaThreadTitlePatterns: [],
+        prReviewerRules: [],
+        quietHoursPkt: { start: 23, end: 8 },
+        workspaces: [
+          {
+            id: 'general',
+            label: 'General',
+            threadTitlePatterns: [],
+            commsFilePatterns: [],
+            trackerSources: [],
+          },
+        ],
+      });
+
+      expect(res.scannedOk).toBe(true);
+      expect(res.items).toHaveLength(4);
+      const channels = res.items.map((i) => i.channel).sort();
+      expect(channels).toEqual(['Calls', 'Calls', 'Email', 'Missive']);
+      const missive = res.items.find((i) => i.channel === 'Missive')!;
+      expect(missive.fullText).toContain('Newer 12:00 snapshot.');
+    } finally {
+      fs.rmSync(tmpVault, { recursive: true, force: true });
+    }
+
+    // 5. Store preserves archived state across identical hourly refreshes, call mtime touches, and snapshot ID migrations
+    const store = new Store(':memory:');
+    store.upsertCommsItem({
+      id: 'comm_old_hourly',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client',
+      subject: 'Old snapshot',
+      preview: 'Client: Same message',
+      fullText: 'Client: Same message',
+      sourceFile: '2026-12-18-client-missive-0500.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T05:00:00Z',
+      updatedAt: '2026-12-18T05:00:00Z',
+    });
+    store.updateCommsState('comm_old_hourly', 'archived');
+    // Migrating to new deduplicated ID with identical content preserves 'archived'
+    store.upsertCommsItem({
+      id: 'comm_new_dedup',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client',
+      subject: 'Newer snapshot',
+      preview: 'Client: Same message',
+      fullText: 'Client: Same message',
+      sourceFile: '2026-12-18-client-missive-1200.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T12:00:00Z',
+      updatedAt: '2026-12-18T12:00:00Z',
+    });
+    expect(store.getCommsById('comm_new_dedup')!.state).toBe('archived');
+
+    // Archived Call summary stays archived even if git pull updates mtime/updatedAt
+    store.upsertCommsItem({
+      id: 'comm_call_1',
+      workspace: 'general',
+      channel: 'Calls',
+      direction: 'inbound',
+      state: 'waiting',
+      contact: 'Client Call',
+      subject: 'Client Call · 2026-12-18',
+      preview: 'Summary bullet',
+      fullText: 'Summary bullet',
+      sourceFile: '2026-12-18-client-call-1-transcript.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T10:00:00Z',
+      updatedAt: '2026-12-18T10:00:00Z',
+    });
+    store.updateCommsState('comm_call_1', 'archived');
+    store.upsertCommsItem({
+      id: 'comm_call_1',
+      workspace: 'general',
+      channel: 'Calls',
+      direction: 'inbound',
+      state: 'waiting',
+      contact: 'Client Call',
+      subject: 'Client Call · 2026-12-18',
+      preview: 'Summary bullet updated',
+      fullText: 'Summary bullet updated',
+      sourceFile: '2026-12-18-client-call-1-transcript.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T12:00:00Z',
+      updatedAt: '2026-12-18T12:00:00Z',
+    });
+    expect(store.getCommsById('comm_call_1')!.state).toBe('archived');
+
+    store.upsertCommsItem({
+      id: 'draft_keep_me',
+      workspace: 'general',
+      channel: 'WhatsApp',
+      direction: 'outbound_draft',
+      state: 'pending_review',
+      contact: 'Client',
+      subject: 'Draft',
+      preview: 'hello',
+      fullText: 'hello',
+      sourceFile: null,
+      threadId: 'thread-1',
+      threadLink: null,
+      createdAt: '2026-12-18T06:00:00Z',
+      updatedAt: '2026-12-18T06:00:00Z',
+    });
+    // Longer-prefix sibling topic (-missive-ops-0900) must NOT leak archived state into -missive-1200
+    store.upsertCommsItem({
+      id: 'comm_sibling_topic',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client Ops',
+      subject: 'Ops snapshot',
+      preview: 'Client: Ops update',
+      fullText: 'Client: Ops update',
+      sourceFile: '2026-12-18-acme-missive-tech-ops-0900.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T09:00:00Z',
+      updatedAt: '2026-12-18T09:00:00Z',
+    });
+    store.updateCommsState('comm_sibling_topic', 'archived');
+    store.upsertCommsItem({
+      id: 'comm_shorter_topic',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client Tech',
+      subject: 'Tech snapshot',
+      preview: 'Client: Tech update',
+      fullText: 'Client: Tech update',
+      sourceFile: '2026-12-18-acme-missive-tech-1200.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T12:00:00Z',
+      updatedAt: '2026-12-18T12:00:00Z',
+    });
+    expect(store.getCommsById('comm_shorter_topic')!.state).toBe('needs_reply');
+
+    // Older unanswered / archived conversations outside the current scan must NEVER be deleted by snapshot pruning
+    store.upsertCommsItem({
+      id: 'comm_older_needs_reply',
+      workspace: 'general',
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Older Client',
+      subject: 'Older Client · 2026-12-01',
+      preview: 'Still waiting',
+      fullText: 'Still waiting',
+      sourceFile: '2026-12-01-older-whatsapp.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    });
+
+    // Only the superseded -0500 snapshot for the exact active dedupeKey is pruned
+    expect(
+      store.pruneSupersededVaultSnapshots([
+        { id: 'comm_new_dedup', sourceFile: '2026-12-18-client-missive-1200.md' },
+        { id: 'comm_call_1', sourceFile: '2026-12-18-client-call-1-transcript.md' },
+      ])
+    ).toBe(1);
+    expect(store.getCommsById('comm_old_hourly')).toBeNull();
+    expect(store.getCommsById('comm_older_needs_reply')).not.toBeNull();
+    expect(store.getCommsById('comm_sibling_topic')).not.toBeNull();
+    expect(store.getCommsById('draft_keep_me')).not.toBeNull();
+
+    // extractStartedThreadId handles progress text, prefers thread.id over command id, and rejects "OK"
+    expect(extractStartedThreadId('Creating thread...\n{"threadId":"thread:abc123"}\n')).toBe(
+      'thread:abc123'
+    );
+    expect(
+      extractStartedThreadId('{"id":"cmd_8f2a","thread":{"id":"thread:real-99"}}')
+    ).toBe('thread:real-99');
+    expect(extractStartedThreadId('Started\nOK\n')).toBeNull();
+
+    store.replaceProjects([
+      {
+        id: 'proj_1',
+        title: 'Alpha App',
+        workspace: 'workspace-a',
+        defaultProvider: 'claude-primary',
+        defaultModel: 'claude-opus-5-5',
+      },
+    ]);
+    expect(store.listProjects()).toHaveLength(1);
+    expect(store.listProjects()[0].title).toBe('Alpha App');
+    store.close();
+
+    // 6. Git ref & project id validation + POST /api/threads/start security guards
+    expect(isValidProjectId('mcp:a080c0da-7b39-451c-964e-482be650f461')).toBe(true);
+    expect(isValidProjectId('.')).toBe(false);
+    expect(isValidProjectId('../etc')).toBe(false);
+    expect(isValidProjectId('--help')).toBe(false);
+    expect(isValidGitRef('origin/main')).toBe(true);
+    expect(isValidGitRef('feat/my-branch')).toBe(true);
+    expect(isValidGitRef('-flag')).toBe(false);
+    expect(isValidGitRef('main..evil')).toBe(false);
+    expect(isValidGitRef('refs/heads/foo.lock')).toBe(false);
+
+    const { app } = await createApp({
+      dbPath: ':memory:',
+      disableTimer: true,
+      configOverride: {
+        apiToken: null,
+        t3HistoryBin: '/nonexistent/t3-history',
+        t3CliBin: '/bin/false',
+      },
+    });
+    // Reject path-like projectId (400)
+    const badProj = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: '.', message: 'hello' },
+    });
+    expect(badProj.statusCode).toBe(400);
+
+    // Reject provider without model (400)
+    const unpairedProvider = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: 'proj_123', message: 'hello', provider: 'claude-primary' },
+    });
+    expect(unpairedProvider.statusCode).toBe(400);
+
+    // Reject branch without worktree (400)
+    const branchWithoutWorktree = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: 'proj_123', message: 'hello', branch: 'feat/test' },
+    });
+    expect(branchWithoutWorktree.statusCode).toBe(400);
+
+    // Fail closed with 403 when T3 SQL cannot verify project exclusion
+    const failClosedProj = await app.inject({
+      method: 'POST',
+      url: '/api/threads/start',
+      payload: { projectId: 'proj_123', message: 'hello' },
+    });
+    expect(failClosedProj.statusCode).toBe(403);
+
+    await app.close();
   });
 });
