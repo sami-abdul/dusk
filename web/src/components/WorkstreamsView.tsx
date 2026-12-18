@@ -52,6 +52,7 @@ export function WorkstreamsView({
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedSub, setSelectedSub] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('');
+  const [laneBusyThreadId, setLaneBusyThreadId] = useState<string | null>(null);
   const [peekThreadId, setPeekThreadId] = useState<string | null>(null);
   const [peekMessages, setPeekMessages] = useState<ThreadMessageItem[]>([]);
   const [peekLoading, setPeekLoading] = useState(false);
@@ -104,6 +105,26 @@ export function WorkstreamsView({
     [snapshot.subscriptions]
   );
 
+  const availableSubIds = useMemo(
+    () => new Set(snapshot.subscriptions.map((s) => s.providerId)),
+    [snapshot.subscriptions]
+  );
+
+  const pickInitialSub = useCallback(
+    (activeProvider: string) => {
+      const current = snapshot.subscriptions.find(
+        (s) => s.providerId === activeProvider && s.state !== 'signed_out'
+      );
+      if (current) return current.providerId;
+      const firstHealthy = healthySubs[0];
+      if (firstHealthy) return firstHealthy.providerId;
+      const firstSignedIn = snapshot.subscriptions.find((s) => s.state !== 'signed_out');
+      if (firstSignedIn) return firstSignedIn.providerId;
+      return snapshot.subscriptions[0]?.providerId ?? '';
+    },
+    [snapshot.subscriptions, healthySubs]
+  );
+
   const selectedConfigPresets = useMemo(() => {
     const sub = snapshot.subscriptions.find((s) => s.providerId === selectedSub);
     const family = inferProviderFamily(sub?.provider || selectedSub);
@@ -126,8 +147,8 @@ export function WorkstreamsView({
       setPeekError(null);
       try {
         const res = await api.getThreadMessages(threadId, 8);
-        peekCacheRef.current.set(threadId, { versionKey, messages: res.messages });
         if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
+          peekCacheRef.current.set(threadId, { versionKey, messages: res.messages });
           setPeekMessages(res.messages);
         }
       } catch (err) {
@@ -253,7 +274,7 @@ export function WorkstreamsView({
                   setConfiguringId(null);
                 } else {
                   setConfiguringId(ws.id);
-                  setSelectedSub(ws.activeProvider || healthySubs[0]?.providerId || '');
+                  setSelectedSub(pickInitialSub(ws.activeProvider));
                   setSelectedModel(ws.activeModel !== 'unknown' ? ws.activeModel : '');
                 }
               }}
@@ -387,7 +408,7 @@ export function WorkstreamsView({
               <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3">
                 <select
                   aria-label="Provider subscription"
-                  value={selectedSub}
+                  value={availableSubIds.has(selectedSub) ? selectedSub : ''}
                   onChange={(e) => {
                     const nextId = e.target.value;
                     setSelectedSub(nextId);
@@ -398,9 +419,13 @@ export function WorkstreamsView({
                   }}
                   className="h-8 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 text-xs text-[var(--ink)]"
                 >
+                  {snapshot.subscriptions.length === 0 && (
+                    <option value="">No provider configured</option>
+                  )}
                   {snapshot.subscriptions.map((s) => (
                     <option key={s.id} value={s.providerId}>
                       {s.name} ({s.provider})
+                      {s.state === 'signed_out' ? ' · needs sign-in' : ''}
                     </option>
                   ))}
                 </select>
@@ -422,9 +447,11 @@ export function WorkstreamsView({
                   pendingLabel="Applying..."
                   successLabel="Updated"
                   resetAfter={1200}
-                  disabled={!selectedSub || !selectedModel.trim()}
+                  disabled={!availableSubIds.has(selectedSub) || !selectedModel.trim()}
                   onAction={async () => {
-                    if (!selectedSub || !selectedModel.trim()) return;
+                    if (!availableSubIds.has(selectedSub) || !selectedModel.trim()) {
+                      throw new Error('Choose a valid provider and model');
+                    }
                     const res = await api.configureThread(
                       ws.threadId,
                       selectedSub,
@@ -443,30 +470,39 @@ export function WorkstreamsView({
                   Apply model
                 </GlassActionButton>
                 <div className="ml-auto flex items-center gap-1">
-                  {(['min', 'max'] as const).map((laneVal) => (
-                    <button
-                      key={laneVal}
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const res = await api.setThreadLane(ws.threadId, laneVal);
-                          onSnapshot(res.snapshot);
-                          toast.success(`Switched ${ws.title} to ${laneVal} lane`);
-                        } catch (err) {
-                          toast.error('Lane switch failed', {
-                            description: (err as Error).message,
-                          });
-                        }
-                      }}
-                      className={`h-7 rounded-lg border px-2 font-mono text-[11px] uppercase transition-colors ${
-                        ws.lane === laneVal
-                          ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent-ink)]'
-                          : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      {laneVal} lane
-                    </button>
-                  ))}
+                  {(['min', 'max'] as const).map((laneVal) => {
+                    const isCurrentLane = ws.lane === laneVal;
+                    const isLaneBusy = laneBusyThreadId === ws.threadId;
+                    return (
+                      <button
+                        key={laneVal}
+                        type="button"
+                        disabled={isCurrentLane || isLaneBusy}
+                        onClick={async () => {
+                          if (isCurrentLane || isLaneBusy) return;
+                          setLaneBusyThreadId(ws.threadId);
+                          try {
+                            const res = await api.setThreadLane(ws.threadId, laneVal);
+                            onSnapshot(res.snapshot);
+                            toast.success(`Switched ${ws.title} to ${laneVal} lane`);
+                          } catch (err) {
+                            toast.error('Lane switch failed', {
+                              description: (err as Error).message,
+                            });
+                          } finally {
+                            setLaneBusyThreadId((cur) => (cur === ws.threadId ? null : cur));
+                          }
+                        }}
+                        className={`h-7 rounded-lg border px-2 font-mono text-[11px] uppercase transition-colors disabled:cursor-default ${
+                          isCurrentLane
+                            ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                            : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-50'
+                        }`}
+                      >
+                        {laneVal} lane
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </motion.div>
@@ -488,6 +524,7 @@ export function WorkstreamsView({
                   <span>Recent messages</span>
                   <button
                     type="button"
+                    disabled={peekLoading}
                     onClick={() =>
                       void loadPeekMessages(
                         ws.threadId,
@@ -495,7 +532,7 @@ export function WorkstreamsView({
                         true
                       )
                     }
-                    className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
+                    className="inline-flex items-center gap-1 hover:text-[var(--ink)] disabled:opacity-50"
                   >
                     <RefreshCw className={`size-3 ${peekLoading ? 'animate-spin' : ''}`} />
                     Refresh
@@ -655,11 +692,15 @@ export function WorkstreamsView({
                   onClick={() => setIdleOpen((v) => !v)}
                   className="inline-flex items-center gap-1.5 px-1 font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
                 >
-                  {idleOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+                  {idleOpen || query.trim().length > 0 ? (
+                    <ChevronDown className="size-3.5" />
+                  ) : (
+                    <ChevronRight className="size-3.5" />
+                  )}
                   Idle · {groups.idle.length}
                 </button>
                 <AnimatePresence>
-                  {idleOpen && (
+                  {(idleOpen || query.trim().length > 0) && (
                     <motion.div
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: 'auto', opacity: 1 }}

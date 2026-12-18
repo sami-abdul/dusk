@@ -159,16 +159,35 @@ describe('urgency sorting and grouping', () => {
     ]);
   });
 
-  it('promotes overdue and connector_alert cards to urgent styling and formats due chips cleanly', () => {
+  it('keeps urgency level aligned with grouping and formats overdue and due chips cleanly', () => {
     const overdue = makeCard({
+      id: 'c-overdue',
       priority: 'normal',
       dueAt: '2026-12-18T11:15:00.000Z',
     });
-    expect(getUrgencyLevel(overdue, nowMs)).toBe('urgent');
+    expect(getUrgencyLevel(overdue, nowMs)).toBe('high');
     expect(formatDueChip(overdue, nowMs)).toMatchObject({
       label: 'Overdue 45m',
       tone: 'overdue',
     });
+    expect(groupOpenCards(sortOpenCards([overdue])).map((s) => s.id)).toEqual(['due']);
+
+    const explicitUrgent = makeCard({
+      id: 'c-urgent',
+      priority: 'urgent',
+      dueAt: null,
+    });
+    expect(getUrgencyLevel(explicitUrgent, nowMs)).toBe('urgent');
+    expect(groupOpenCards(sortOpenCards([explicitUrgent])).map((s) => s.id)).toEqual(['urgent']);
+
+    const failedHigh = makeCard({
+      id: 'c-failed-high',
+      kind: 'failed_run',
+      priority: 'high',
+      dueAt: null,
+    });
+    expect(getUrgencyLevel(failedHigh, nowMs)).toBe('high');
+    expect(groupOpenCards(sortOpenCards([failedHigh])).map((s) => s.id)).toEqual(['waiting']);
 
     const dueSoon = makeCard({
       priority: 'normal',
@@ -259,12 +278,30 @@ describe('rail badges and actionable health logic', () => {
     });
     expect(getActionableHealthSummary(calmSnap).count).toBe(0);
 
-    // Broken connector + sub-auth check + matching signed_out subscription -> 2 (not 3)
+    // Broken connector + sub-auth check + aggregate wattson:logins + signed_out subscription -> 2 (folds wattson:logins)
+    const wattsonLoginsCheck: HealthCheck = {
+      id: 'wattson:logins',
+      category: 'watch',
+      name: 'Account logins',
+      state: 'broken',
+      summary: '1 account signed out',
+      detail: null,
+      repairHint: null,
+      lastCheckedAt: '2026-12-18T11:59:00.000Z',
+      lastSuccessAt: null,
+    };
     const coveredSnap = makeSnapshot({
       subscriptions: [quotaLimitedSub, signedOutSub],
-      health: [hostDegraded, brokenConnector, subAuthCheck],
+      health: [hostDegraded, brokenConnector, subAuthCheck, wattsonLoginsCheck],
     });
     expect(getActionableHealthSummary(coveredSnap).count).toBe(2);
+
+    // Aggregate wattson:logins alone with signed_out subscription -> 1 (not 2)
+    const aggregateOnlySnap = makeSnapshot({
+      subscriptions: [signedOutSub],
+      health: [wattsonLoginsCheck],
+    });
+    expect(getActionableHealthSummary(aggregateOnlySnap).count).toBe(1);
 
     // Signed-out subscription with NO matching health check -> still counted once
     const uncoveredSnap = makeSnapshot({

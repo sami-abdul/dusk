@@ -377,7 +377,7 @@ export function NewWorkstreamModal({
                           disabled={voice.transcribing}
                           className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                             voice.recording
-                              ? 'bg-[var(--danger)] text-white'
+                              ? 'bg-[var(--u-urgent)] text-[var(--on-urgent)]'
                               : 'border border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
                           }`}
                         >

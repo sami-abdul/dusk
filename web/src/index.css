@@ -208,7 +208,6 @@ body::before {
     radial-gradient(60rem 40rem at 12% -10%, var(--aura-1), transparent 60%),
     radial-gradient(50rem 36rem at 92% 0%, var(--aura-2), transparent 62%),
     radial-gradient(56rem 40rem at 50% 115%, var(--aura-3), transparent 60%);
-  transition: background 600ms ease;
 }
 
 #root {
@@ -288,13 +287,13 @@ textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body::before {
-    transition: none;
-  }
   .ci-urgent-ring,
   .ci-breathe,
   .ci-view-reveal {
     animation: none !important;
+  }
+  .ci-urgent-ring {
+    opacity: 0 !important;
   }
 }
 

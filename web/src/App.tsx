@@ -251,6 +251,7 @@ export function App() {
   const [authRequired, setAuthRequired] = useState(false);
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const authLockRef = useRef(false);
   const [authNonce, setAuthNonce] = useState(0);
   const [view, setView] = useState<ViewId>(() => {
     const v = new URLSearchParams(window.location.search).get('view');
@@ -299,23 +300,66 @@ export function App() {
   useEffect(() => {
     if (shortcutsOpen && !shortcutsEverOpened) setShortcutsEverOpened(true);
   }, [shortcutsOpen, shortcutsEverOpened]);
-  const [dark, setDark] = useState(() => {
+  const themeQueryOverride = useMemo(() => {
     const param = new URLSearchParams(window.location.search).get('theme');
-    if (param === 'dark') return true;
-    if (param === 'light') return false;
-    const saved = localStorage.getItem('command-inbox-theme');
-    // Nocturne dark is the default unless the operator explicitly chose light
-    return saved !== 'light';
+    return param === 'dark' || param === 'light' ? param : null;
+  }, []);
+  const themeUserToggledRef = useRef(false);
+  const [dark, setDark] = useState(() => {
+    if (themeQueryOverride === 'dark') return true;
+    if (themeQueryOverride === 'light') return false;
+    try {
+      const saved = localStorage.getItem('command-inbox-theme');
+      // Nocturne dark is the default unless the operator explicitly chose light
+      return saved !== 'light';
+    } catch {
+      return true;
+    }
   });
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('command-inbox-theme', dark ? 'dark' : 'light');
+    if (!themeQueryOverride || themeUserToggledRef.current) {
+      try {
+        localStorage.setItem('command-inbox-theme', dark ? 'dark' : 'light');
+      } catch {
+        // Ignore storage errors in restricted browsing modes
+      }
+    }
     const themeMeta = document.querySelector('meta[name="theme-color"]');
     if (themeMeta) {
       themeMeta.setAttribute('content', dark ? '#070A13' : '#F2F5FC');
     }
-  }, [dark]);
+  }, [dark, themeQueryOverride]);
+
+  const authenticateUnlock = useCallback(async () => {
+    const token = authTokenInput.trim();
+    if (!token) {
+      throw new Error('Enter an access token');
+    }
+    if (authLockRef.current) {
+      throw new Error('Authentication already in progress');
+    }
+    authLockRef.current = true;
+    setAuthSubmitting(true);
+    setError(null);
+    try {
+      await api.authenticateSession(token);
+    } catch (err) {
+      setError((err as Error).message);
+      authLockRef.current = false;
+      setAuthSubmitting(false);
+      throw err;
+    }
+  }, [authTokenInput]);
+
+  const completeUnlock = useCallback(() => {
+    authLockRef.current = false;
+    setAuthSubmitting(false);
+    setAuthTokenInput('');
+    setAuthRequired(false);
+    setAuthNonce((n) => n + 1);
+  }, []);
 
   // Initial load + live SSE subscription with reconnect indicator
   useEffect(() => {
@@ -640,7 +684,10 @@ export function App() {
               type="button"
               aria-label="Toggle theme"
               title={dark ? 'Switch to Ice light theme' : 'Switch to Nocturne dark theme'}
-              onClick={() => setDark((d) => !d)}
+              onClick={() => {
+                themeUserToggledRef.current = true;
+                setDark((d) => !d);
+              }}
               className="inline-flex size-8 items-center justify-center rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
             >
               {dark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
@@ -731,18 +778,12 @@ export function App() {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    if (!authTokenInput.trim() || authSubmitting) return;
-                    setAuthSubmitting(true);
-                    setError(null);
+                    if (!authTokenInput.trim() || authLockRef.current) return;
                     try {
-                      await api.authenticateSession(authTokenInput.trim());
-                      setAuthTokenInput('');
-                      setAuthRequired(false);
-                      setAuthNonce((n) => n + 1);
-                    } catch (err) {
-                      setError((err as Error).message);
-                    } finally {
-                      setAuthSubmitting(false);
+                      await authenticateUnlock();
+                      completeUnlock();
+                    } catch {
+                      // error already captured in authenticateUnlock
                     }
                   }}
                   className="w-full max-w-sm rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)]/95 p-6 shadow-xl backdrop-blur-md"
@@ -755,40 +796,27 @@ export function App() {
                   <input
                     type="password"
                     value={authTokenInput}
+                    disabled={authSubmitting}
                     onChange={(e) => setAuthTokenInput(e.target.value)}
                     placeholder="Access token"
                     aria-label="Access token"
-                    className="mt-4 w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none"
+                    className="mt-4 w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
                   />
                   {error && <p className="mt-2 text-xs text-[var(--u-urgent-ink)]">{error}</p>}
                   <div className="mt-4">
                     <GlassActionButton
                       type="button"
-                      onAction={async () => {
-                        if (!authTokenInput.trim()) return;
-                        setAuthSubmitting(true);
-                        setError(null);
-                        try {
-                          await api.authenticateSession(authTokenInput.trim());
-                        } catch (err) {
-                          setError((err as Error).message);
-                          setAuthSubmitting(false);
-                          throw err;
-                        }
-                        setAuthSubmitting(false);
-                      }}
+                      onAction={authenticateUnlock}
                       sweep={{
                         from: 'center',
-                        colors: ['#070A13', '#1E3A8A', '#4F8BFF', '#22D3EE'],
-                        change: () => {
-                          setAuthTokenInput('');
-                          setAuthRequired(false);
-                          setAuthNonce((n) => n + 1);
-                        },
+                        colors: dark
+                          ? ['#070A13', '#1E3A8A', '#4F8BFF', '#22D3EE']
+                          : ['#F2F5FC', '#DBEAFE', '#4F8BFF', '#22D3EE'],
+                        change: completeUnlock,
                       }}
                       pendingLabel="Unlocking..."
                       successLabel="Unlocked"
-                      disabled={authSubmitting || !authTokenInput.trim()}
+                      disabled={!authTokenInput.trim()}
                       className="w-full justify-center"
                     >
                       Unlock session
@@ -812,6 +840,7 @@ export function App() {
                 workspaceFilter={workspaceFilter}
                 selectedCardId={selectedCardId}
                 jumpRequest={jumpRequest}
+                onJumpHandled={() => setJumpRequest(null)}
                 paletteOpen={paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen}
                 onSelectCard={setSelectedCardId}
                 onSnapshot={setSnapshot}

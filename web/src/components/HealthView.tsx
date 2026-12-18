@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   Bell,
   BellRing,
   CheckCircle2,
@@ -36,18 +37,21 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
     faultyConnectors,
     reauthAlerts,
     uncoveredSignedOutSubs,
-    passingConnectors,
+    okConnectors,
+    nonOkConnectors,
     fleetNotes,
     signedOutSubs,
   } = useMemo(() => {
     const summary = getActionableHealthSummary(snapshot);
-    const passing: HealthCheck[] = [];
+    const okList: HealthCheck[] = [];
+    const nonOkList: HealthCheck[] = [];
     const notes: HealthCheck[] = [];
 
     for (const h of snapshot.health) {
       if (isActionableHealthCheck(h)) continue;
       if (h.category === 'connector') {
-        passing.push(h);
+        if (h.state === 'ok') okList.push(h);
+        else nonOkList.push(h);
       } else {
         notes.push(h);
       }
@@ -58,16 +62,28 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
       faultyConnectors: summary.faultyConnectors,
       reauthAlerts: summary.reauthChecks,
       uncoveredSignedOutSubs: summary.signedOutSubscriptions,
-      passingConnectors: passing,
+      okConnectors: okList,
+      nonOkConnectors: nonOkList,
       fleetNotes: notes,
       signedOutSubs: signedOut,
     };
   }, [snapshot]);
 
+  const prevSignedOutCount = signedOutSubs.length;
+  useEffect(() => {
+    if (prevSignedOutCount > 0) {
+      setAccountsOpen(true);
+    }
+  }, [prevSignedOutCount]);
+
+  const checkedConnectors = [...nonOkConnectors, ...okConnectors];
   const totalActionable =
     faultyConnectors.length + reauthAlerts.length + uncoveredSignedOutSubs.length;
-  const authenticatedCount = snapshot.subscriptions.filter((s) => s.state !== 'signed_out').length;
-  const showAccountsExpanded = accountsOpen || signedOutSubs.length > 0;
+  const authenticatedCount = snapshot.subscriptions.filter(
+    (s) => s.state !== 'signed_out' && s.state !== 'unknown'
+  ).length;
+  const unknownAccountCount = snapshot.subscriptions.filter((s) => s.state === 'unknown').length;
+  const showAccountsExpanded = accountsOpen;
 
   return (
     <div className="ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8">
@@ -76,8 +92,8 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
           <h1 className="font-display text-[22px] text-[var(--ink)]">Health</h1>
         </div>
 
-        {/* Calm Hero when zero connectors are faulty and zero accounts need re-authentication */}
-        {totalActionable === 0 ? (
+        {/* Calm Hero when zero connectors are faulty/degraded and zero accounts need re-authentication */}
+        {totalActionable === 0 && nonOkConnectors.length === 0 ? (
           <div className="flex items-center gap-3.5 rounded-2xl border border-[var(--ok)]/25 bg-[var(--ok-soft)] px-5 py-4">
             <CheckCircle2 className="size-5 shrink-0 text-[var(--ok-ink)]" />
             <div>
@@ -85,8 +101,21 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                 All connectors healthy
               </p>
               <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
-                {authenticatedCount} subscription account{authenticatedCount === 1 ? '' : 's'} authenticated.
+                {authenticatedCount} subscription account{authenticatedCount === 1 ? '' : 's'} authenticated
+                {unknownAccountCount > 0 ? ` (${unknownAccountCount} unchecked)` : ''}.
                 Usage limits and failover are managed by your agents.
+              </p>
+            </div>
+          </div>
+        ) : totalActionable === 0 ? (
+          <div className="flex items-center gap-3.5 rounded-2xl border border-[var(--u-high)]/30 bg-[var(--u-high-soft)] px-5 py-4">
+            <AlertTriangle className="size-5 shrink-0 text-[var(--u-high-ink)]" />
+            <div>
+              <p className="text-sm font-semibold text-[var(--ink)]">
+                {nonOkConnectors.length} connector{nonOkConnectors.length === 1 ? '' : 's'} degraded or unchecked
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                No connector outages or sign-in prompts right now. Expand checked connectors below for status details.
               </p>
             </div>
           </div>
@@ -227,8 +256,8 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
           </section>
         )}
 
-        {/* Passing connectors (collapsed by default) */}
-        {passingConnectors.length > 0 && (
+        {/* Non-broken connectors (collapsed by default) */}
+        {checkedConnectors.length > 0 && (
           <section className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]">
             <button
               type="button"
@@ -236,9 +265,14 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
               className="flex w-full items-center justify-between px-4 py-3.5 text-left"
             >
               <div className="flex items-center gap-2.5">
-                <PlugZap className="size-4 text-[var(--ok-ink)]" />
+                <PlugZap
+                  className={`size-4 ${
+                    nonOkConnectors.length > 0 ? 'text-[var(--u-high-ink)]' : 'text-[var(--ok-ink)]'
+                  }`}
+                />
                 <span className="text-sm font-medium text-[var(--ink)]">
-                  {passingConnectors.length} connector{passingConnectors.length === 1 ? '' : 's'} checked
+                  {checkedConnectors.length} connector{checkedConnectors.length === 1 ? '' : 's'} checked
+                  {nonOkConnectors.length > 0 ? ` · ${nonOkConnectors.length} degraded` : ''}
                 </span>
               </div>
               {passingOpen ? (
@@ -257,13 +291,20 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                   className="overflow-hidden border-t border-[var(--hairline)]"
                 >
                   <div className="divide-y divide-[var(--hairline)]">
-                    {passingConnectors.map((h) => (
+                    {checkedConnectors.map((h) => (
                       <div
                         key={h.id}
                         className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="font-medium text-[var(--ink)]">{h.name}</div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-[var(--ink)]">{h.name}</span>
+                            {h.state !== 'ok' && (
+                              <span className="rounded-full bg-[var(--u-high-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-[var(--u-high-ink)]">
+                                {h.state}
+                              </span>
+                            )}
+                          </div>
                           <div className="truncate text-[var(--ink-muted)]">{h.summary}</div>
                         </div>
                         <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">

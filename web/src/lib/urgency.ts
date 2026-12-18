@@ -46,17 +46,20 @@ export function getNearestDueMs(card: Pick<InboxCard, 'dueAt' | 'items'>): numbe
   return Math.min(...candidates);
 }
 
-export function getUrgencyLevel(card: Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>, nowMs = Date.now()): UrgencyLevel {
-  const dueMs = getNearestDueMs(card);
-  if (
-    card.priority === 'urgent' ||
-    card.kind === 'connector_alert' ||
-    card.kind === 'failed_run' ||
-    (dueMs !== null && dueMs - nowMs <= 0)
-  ) {
+export function getUrgencyLevel(
+  card: Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>,
+  nowMs = Date.now()
+): UrgencyLevel {
+  if (card.priority === 'urgent') {
     return 'urgent';
   }
-  if (card.priority === 'high' || (dueMs !== null && dueMs - nowMs <= 6 * 3600 * 1000)) {
+  const dueMs = getNearestDueMs(card);
+  if (
+    card.priority === 'high' ||
+    card.kind === 'connector_alert' ||
+    card.kind === 'failed_run' ||
+    (dueMs !== null && dueMs - nowMs <= 6 * 3600 * 1000)
+  ) {
     return 'high';
   }
   return card.priority === 'low' ? 'low' : 'normal';

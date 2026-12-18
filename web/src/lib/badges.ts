@@ -1,5 +1,5 @@
 import type { DashboardSnapshot, HealthCheck, SubscriptionStatus } from './types';
-import { getNearestDueMs, getUrgencyLevel } from './urgency';
+import { getNearestDueMs } from './urgency';
 
 export type BadgeTone = 'crimson' | 'amber' | 'cobalt';
 
@@ -45,19 +45,23 @@ export function getActionableHealthSummary(
     };
   }
   const faultyConnectors: HealthCheck[] = [];
-  const reauthChecks: HealthCheck[] = [];
+  const rawReauthChecks: HealthCheck[] = [];
   for (const h of snapshot.health) {
     if (!isActionableHealthCheck(h)) continue;
     if (h.id.startsWith('sub-auth:') || h.id === 'wattson:logins') {
-      reauthChecks.push(h);
+      rawReauthChecks.push(h);
     } else {
       faultyConnectors.push(h);
     }
   }
+  const hasSpecificSubAuth = rawReauthChecks.some((h) => h.id.startsWith('sub-auth:'));
+  const reauthChecks = hasSpecificSubAuth
+    ? rawReauthChecks.filter((h) => h.id !== 'wattson:logins')
+    : rawReauthChecks;
   const signedOutSubscriptions = snapshot.subscriptions.filter(
     (s) =>
       s.state === 'signed_out' &&
-      !reauthChecks.some((h) => h.id === `sub-auth:${s.name}` || h.id === 'wattson:logins')
+      !rawReauthChecks.some((h) => h.id === `sub-auth:${s.name}` || h.id === 'wattson:logins')
   );
   const labels = [
     ...reauthChecks.map((h) => h.name),
@@ -110,7 +114,7 @@ export function computeRailBadges(
 
   // 1. Needs you
   const openCards = snapshot.cards.filter((c) => c.status === 'open' && inWs(c.workspace));
-  const hasUrgent = openCards.some((c) => getUrgencyLevel(c, nowMs) === 'urgent');
+  const hasUrgent = openCards.some((c) => c.priority === 'urgent');
   const hasDueSoon = openCards.some((c) => {
     const dueMs = getNearestDueMs(c);
     return dueMs !== null && dueMs - nowMs <= 24 * 3600 * 1000;

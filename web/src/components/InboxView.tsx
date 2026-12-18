@@ -70,6 +70,7 @@ interface InboxViewProps {
   workspaceFilter: string;
   selectedCardId: string | null;
   jumpRequest: { cardId: string; nonce: number } | null;
+  onJumpHandled?: () => void;
   paletteOpen: boolean;
   onSelectCard: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
@@ -258,6 +259,7 @@ export function InboxView({
   workspaceFilter,
   selectedCardId,
   jumpRequest,
+  onJumpHandled,
   paletteOpen,
   onSelectCard,
   onSnapshot,
@@ -474,11 +476,16 @@ export function InboxView({
 
   // Switch status tab ONLY on explicit external card jumps (URL deep-link, push click, CommandPalette, Workstreams)
   const handledJumpNonceRef = useRef<number | null>(null);
+  const pendingJumpCardIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
-    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
-    if (!match) return;
     handledJumpNonceRef.current = jumpRequest.nonce;
+    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
+    if (!match) {
+      onJumpHandled?.();
+      return;
+    }
+    pendingJumpCardIdRef.current = match.id;
     setStatusTab(
       match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed'
     );
@@ -486,21 +493,42 @@ export function InboxView({
     setThreadFilter(null);
     setSelectMode(false);
     setSelectedIds(new Set());
+    setMobileDetailOpen(true);
     onSelectCard(match.id);
-  }, [jumpRequest, snapshot.cards, onSelectCard]);
+    onJumpHandled?.();
+  }, [jumpRequest, snapshot.cards, onSelectCard, onJumpHandled]);
 
   const activeCard = useMemo(() => {
     if (filteredCards.length === 0) return null;
+    if (pendingJumpCardIdRef.current) {
+      const pendingMatch = filteredCards.find((c) => c.id === pendingJumpCardIdRef.current);
+      if (pendingMatch) return pendingMatch;
+    }
     return filteredCards.find((c) => c.id === selectedCardId) ?? filteredCards[0];
   }, [filteredCards, selectedCardId]);
 
   useEffect(() => {
+    const pendingId = pendingJumpCardIdRef.current;
+    if (pendingId) {
+      if (filteredCards.some((c) => c.id === pendingId)) {
+        pendingJumpCardIdRef.current = null;
+        if (selectedCardId !== pendingId) {
+          onSelectCard(pendingId);
+        }
+        return;
+      }
+      // Wait for the tab switch commit before falling back, unless the card was removed
+      if (snapshot.cards.some((c) => c.id === pendingId)) {
+        return;
+      }
+      pendingJumpCardIdRef.current = null;
+    }
     if (activeCard && activeCard.id !== selectedCardId) {
       onSelectCard(activeCard.id);
     } else if (!activeCard && selectedCardId !== null) {
       onSelectCard(null);
     }
-  }, [activeCard, selectedCardId, onSelectCard]);
+  }, [activeCard, filteredCards, selectedCardId, snapshot.cards, onSelectCard]);
 
   const originalDraftBody = useMemo(() => {
     if (!activeCard) return '';
@@ -1134,9 +1162,23 @@ export function InboxView({
               <div className="mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl bg-[var(--ok-soft)] text-[var(--ok-ink)]">
                 <CheckCheck className="size-5" />
               </div>
-              <h2 className="font-display text-2xl text-[var(--ink)]">You&apos;re caught up</h2>
+              <h2 className="font-display text-2xl text-[var(--ink)]">
+                {queueQuery.trim()
+                  ? 'No matching cards'
+                  : statusTab === 'later'
+                    ? 'Nothing snoozed'
+                    : statusTab === 'closed'
+                      ? 'Nothing closed'
+                      : "You're caught up"}
+              </h2>
               <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
-                Nothing waits on your decision right now.
+                {queueQuery.trim()
+                  ? 'Try clearing or widening your queue filter.'
+                  : statusTab === 'later'
+                    ? 'Snoozed items return here until their reminder arrives.'
+                    : statusTab === 'closed'
+                      ? 'Completed and hidden cards appear here.'
+                      : 'Nothing waits on your decision right now.'}
               </p>
             </div>
           </div>
@@ -1291,7 +1333,7 @@ export function InboxView({
                                 size="md"
                                 pendingLabel="Confirming"
                                 successLabel="Marked sent"
-                                fillClassName="bg-[var(--accent)] text-white"
+                                fillClassName="bg-[var(--accent)] text-[var(--on-accent)]"
                                 onConfirm={async () => {
                                   const res = await api.replyCard(
                                     activeCard.id,
@@ -1360,7 +1402,7 @@ export function InboxView({
                           <button
                             type="button"
                             onClick={onOpenHealth}
-                            className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--danger)] px-4 text-sm font-medium text-white hover:opacity-90"
+                            className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--u-urgent)] px-4 text-sm font-medium text-[var(--on-urgent)] hover:opacity-90"
                           >
                             <ShieldAlert className="size-3.5" />
                             Inspect health &amp; subscriptions
@@ -1545,7 +1587,7 @@ export function InboxView({
                           <GlassActionButton
                             size="sm"
                             material="tinted"
-                            className="bg-[var(--accent)] text-white"
+                            className="bg-[var(--accent)] text-[var(--on-accent)]"
                             disabled={!replyText.trim() || replySending}
                             pendingLabel="Sending"
                             successLabel="Sent"
