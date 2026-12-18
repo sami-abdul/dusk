@@ -50,7 +50,7 @@ export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'categor
 
 export function isTrackerAuthError(errorMsg: string | null | undefined): boolean {
   if (!errorMsg) return false;
-  return /\b(?:401|403|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
+  return /\b(?:http\s*(?:401|403)|status\s*(?:401|403)|unauthorized|forbidden|invalid\s+(?:api\s+)?(?:key|token)|(?:token|key|session)\s+expired|revoked|authentication\s+failed|bad\s+credentials)\b/i.test(
     errorMsg
   );
 }
@@ -60,7 +60,13 @@ const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear'])
 function readLastLineTail(filePath: string, maxBytes = 65536): string | null {
   let fd: number | null = null;
   try {
-    const stat = fs.statSync(filePath);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(filePath);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw err;
+    }
     if (!stat.isFile() || stat.size === 0) return null;
     const readSize = Math.min(stat.size, maxBytes);
     const buf = Buffer.alloc(readSize);
@@ -72,8 +78,6 @@ function readLastLineTail(filePath: string, maxBytes = 65536): string | null {
       .split(/\r?\n/)
       .filter((l) => l.trim().length > 0);
     return lines.length > 0 ? lines[lines.length - 1] : null;
-  } catch {
-    return null;
   } finally {
     if (fd !== null) {
       try {
@@ -336,6 +340,21 @@ export async function collectHealthAndUsage(
         });
 
         if (mappedState === 'broken') {
+          if (isLoginAuthCheck && Array.isArray(chk.items) && chk.items.length > 0) {
+            const brokenHints = chk.items.map((x) => x.toLowerCase());
+            for (const sub of subscriptions) {
+              if (
+                brokenHints.some(
+                  (h) =>
+                    h.includes(sub.name.toLowerCase()) ||
+                    h.includes(sub.providerId.toLowerCase())
+                )
+              ) {
+                sub.state = 'signed_out';
+                sub.canServe = false;
+              }
+            }
+          }
           const title = isLoginAuthCheck
             ? 'Subscription login needs re-authentication'
             : 'Vault updater connector failed';

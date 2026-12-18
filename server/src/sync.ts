@@ -5,7 +5,14 @@ import {
   isActionableHealthIssue,
   isTrackerAuthError,
 } from './collectors/health.js';
-import { collectFromT3, fingerprintAsk, isNoOpAsk, parseDeadlineToIso } from './collectors/t3.js';
+import {
+  collectFromT3,
+  findDispatchedMessageIndices,
+  findNonUserThreadIds,
+  fingerprintAsk,
+  isNoOpAsk,
+  parseDeadlineToIso,
+} from './collectors/t3.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import type { Store } from './db.js';
 import { evaluateCardWithRules } from './services/preferences.js';
@@ -212,10 +219,12 @@ export class SyncEngine {
         });
         return;
       }
+      const isPartialWarning = /\bpartial\b/i.test(error);
       const firstFail = this.trackerFailureSince.get(id) ?? nowTickMs;
       this.trackerFailureSince.set(id, firstFail);
       const isBroken =
-        isTrackerAuthError(error) || nowTickMs - firstFail >= TRACKER_PERSISTENT_FAILURE_MS;
+        isTrackerAuthError(error) ||
+        (!isPartialWarning && nowTickMs - firstFail >= TRACKER_PERSISTENT_FAILURE_MS);
       extraHealth.push({
         id,
         category: 'connector',
@@ -269,14 +278,40 @@ export class SyncEngine {
       if (t3Res.projectsOk) {
         this.store.replaceProjects(t3Res.projects);
       }
-      if (t3Res.userThreadFilterOk) {
-        this.store.pruneCardsFromNonUserThreads(t3Res.activeUserThreadIds);
+      // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as non-user origin
+      const openThreadIds = this.store.listOpenT3ThreadIds();
+      if (openThreadIds.length > 0) {
+        const nonUserIds = await findNonUserThreadIds(this.config, openThreadIds);
+        if (nonUserIds.size > 0) {
+          this.store.pruneCardsForThreadIds(nonUserIds);
+        }
       }
       this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
-      this.store.resolveAnsweredT3Cards(
-        t3Res.latestHumanReplyByThread,
-        t3Res.latestDoneAtByThread
-      );
+
+      // Re-check fresh dispatched_replies AFTER async collection so any reply reserved mid-sync
+      // is never mistaken for a direct T3 human reply that would close an unrelated sibling card.
+      const freshDispatched = this.store.getRecentDispatchedReplies(14);
+      const verifiedHumanReplies = new Map<string, string>();
+      for (const [tid, createdAt] of t3Res.latestHumanReplyByThread.entries()) {
+        const msgInfo = t3Res.latestHumanMessageByThread.get(tid);
+        if (msgInfo) {
+          const matched = findDispatchedMessageIndices(
+            [
+              {
+                message_id: msgInfo.messageId,
+                role: 'user',
+                created_by: 'user',
+                created_at: msgInfo.createdAt,
+                text: msgInfo.text,
+              },
+            ],
+            freshDispatched.get(tid)
+          );
+          if (matched.size > 0) continue;
+        }
+        verifiedHumanReplies.set(tid, createdAt);
+      }
+      this.store.resolveAnsweredT3Cards(verifiedHumanReplies, t3Res.latestDoneAtByThread);
     }
 
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts

@@ -51,6 +51,7 @@ export interface RuntimeConfig {
 }
 
 export interface NeedsOperatorItem {
+  itemNumber?: number;
   ask: string;
   context?: string | null;
   defaultAction: string;

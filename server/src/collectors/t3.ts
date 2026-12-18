@@ -75,18 +75,51 @@ const WEEKDAY_INDEX: Record<string, number> = {
 const PKT_OFFSET_MS = 5 * 3600 * 1000;
 
 function pktWallToUtcIso(year: number, month0: number, day: number, hour: number, minute: number): string | null {
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || day < 1 || day > 31) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
   const utcMs = Date.UTC(year, month0, day, hour, minute, 0, 0) - PKT_OFFSET_MS;
   if (!Number.isFinite(utcMs)) return null;
   return new Date(utcMs).toISOString();
 }
 
+function isValidExplicitCalendarDate(year: number, month0: number, day: number): boolean {
+  if (day < 1 || day > 31 || month0 < 0 || month0 > 11) return false;
+  const dt = new Date(Date.UTC(year, month0, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month0 && dt.getUTCDate() === day;
+}
+
 export function extractDeadlineLabel(text: string): string | null {
   if (!text) return null;
-  const m = text.match(
-    /\b((?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day)?(?:'s)?\s+)?(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+)?\d{1,2}:\d{2}\s*PKT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)(?:day)?(?:'s)?\s+\d{1,2}:\d{2}|(?:due|by|before)\s+(?:today|tomorrow|\d{4}-\d{2}-\d{2})|\d{4}-\d{2}-\d{2})\b/i
+  // 1. Explicit ISO date + optional time
+  const isoM = text.match(
+    /\b(?:(?:due|by|before|until)\s+)?(\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2}\s*PKT)?)\b/i
   );
-  return m ? m[1].trim() : null;
+  if (isoM && (isoM[0].toLowerCase() !== isoM[1].toLowerCase() || isoM[1].includes(':') || /^\d{4}-\d{2}-\d{2}$/.test(text.trim()))) {
+    return isoM[1].trim();
+  }
+  // 2. Relative day + time or cue
+  const relM = text.match(
+    /\b((?:today|tomorrow)\s+(?:at\s+)?\d{1,2}:\d{2}\s*PKT|(?:due|by|before|until)\s+(?:today|tomorrow)(?:\s+(?:at\s+)?\d{1,2}:\d{2}(?:\s*PKT)?)?)\b/i
+  );
+  if (relM) return relM[1].trim();
+  // 3. Weekday + time (case-sensitive on 3-letter abbreviations to avoid matching "sat on staging")
+  const dowTimeM = text.match(
+    /\b((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:'s)?\s+(?:at\s+)?\d{1,2}:\d{2}\s*PKT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:'s)?\s+(?:at\s+)?\d{1,2}:\d{2})\b/
+  );
+  if (dowTimeM) return dowTimeM[1].trim();
+  // 4. Day + capitalized Month (+ optional time)
+  const dmM = text.match(
+    /\b(\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?(?:[,\s]+(?:at\s+)?\d{1,2}:\d{2}\s*PKT)?)\b/
+  );
+  if (dmM) return dmM[1].trim();
+  // 5. Bare HH:MM PKT
+  const pktM = text.match(/\b(\d{1,2}:\d{2}\s*PKT)\b/i);
+  if (pktM) return pktM[1].trim();
+  // 6. Cue + full weekday name
+  const cueDowM = text.match(
+    /\b((?:due|by|before|until)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday))\b/i
+  );
+  if (cueDowM) return cueDowM[1].trim();
+  return null;
 }
 
 export function parseDeadlineToIso(
@@ -94,6 +127,7 @@ export function parseDeadlineToIso(
   anchorIso?: string
 ): string | null {
   if (!text || !text.trim()) return null;
+  const trimmed = text.trim();
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
   const anchorPkt = new Date(anchorMs + PKT_OFFSET_MS);
   const aYear = anchorPkt.getUTCFullYear();
@@ -101,28 +135,37 @@ export function parseDeadlineToIso(
   const aDay = anchorPkt.getUTCDate();
   const aDow = anchorPkt.getUTCDay();
 
-  // 1. Explicit ISO date YYYY-MM-DD with optional HH:MM
-  const isoMatch = text.match(/\b(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i);
+  // 1. Explicit ISO date YYYY-MM-DD (+ optional HH:MM PKT), requiring a deadline cue, time, or bare date string
+  const isoMatch = trimmed.match(
+    /(?:^|\b(?:due|by|before|until|deadline(?:\s*:)?|at)\s+)(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
+  ) ?? trimmed.match(/\b(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{1,2}):(\d{2})\s*PKT\b/i);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
     const mo = Number(isoMatch[2]) - 1;
     const d = Number(isoMatch[3]);
-    const h = isoMatch[4] !== undefined ? Number(isoMatch[4]) : 23;
-    const mi = isoMatch[5] !== undefined ? Number(isoMatch[5]) : 59;
-    return pktWallToUtcIso(y, mo, d, h, mi);
+    if (isValidExplicitCalendarDate(y, mo, d)) {
+      const h = isoMatch[4] !== undefined ? Number(isoMatch[4]) : 23;
+      const mi = isoMatch[5] !== undefined ? Number(isoMatch[5]) : 59;
+      return pktWallToUtcIso(y, mo, d, h, mi);
+    }
   }
 
-  // 2. Explicit Day + Month (+ optional Year + optional HH:MM PKT)
-  const dmMatch = text.match(
-    /\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
+  // 2. Explicit Day + Capitalized Month (+ optional Year + optional HH:MM PKT)
+  //    Case-sensitive month avoids matching ordinary English like "3 may be 4".
+  const dmMatch = trimmed.match(
+    /\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/
   );
   if (dmMatch) {
     const day = Number(dmMatch[1]);
     const month0 = MONTH_INDEX[dmMatch[2].toLowerCase()];
     let year = dmMatch[3] ? Number(dmMatch[3]) : aYear;
-    const hour = dmMatch[4] !== undefined ? Number(dmMatch[4]) : 23;
-    const minute = dmMatch[5] !== undefined ? Number(dmMatch[5]) : 59;
-    if (month0 !== undefined) {
+    const hasTimeOrCue =
+      dmMatch[4] !== undefined ||
+      dmMatch[3] !== undefined ||
+      /\b(?:due|by|before|until|deadline|PKT)\b/i.test(trimmed);
+    if (month0 !== undefined && hasTimeOrCue && isValidExplicitCalendarDate(year, month0, day)) {
+      const hour = dmMatch[4] !== undefined ? Number(dmMatch[4]) : 23;
+      const minute = dmMatch[5] !== undefined ? Number(dmMatch[5]) : 59;
       let candidate = pktWallToUtcIso(year, month0, day, hour, minute);
       if (candidate && !dmMatch[3] && Date.parse(candidate) < anchorMs - 180 * 24 * 3600 * 1000) {
         year += 1;
@@ -132,36 +175,48 @@ export function parseDeadlineToIso(
     }
   }
 
-  // 3. Weekday + optional HH:MM (e.g. "Saturday's 11:00 PKT", "Mon 09:30 PKT", "by Friday")
-  const dowMatch = text.match(
-    /\b(Sun(?:day)?|Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:r(?:s(?:day)?)?)?|Fri(?:day)?|Sat(?:urday)?)(?:'s)?(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
+  // 3. Relative day (today / tomorrow) + optional HH:MM PKT (checked BEFORE bare HH:MM PKT)
+  const relDayMatch = trimmed.match(
+    /\b(today|tomorrow)(?:\s+(?:at|by|before)?\s*(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
   );
-  if (dowMatch && (dowMatch[2] !== undefined || /\b(?:by|before|on|until|due)\s+/i.test(text))) {
-    const targetDow = WEEKDAY_INDEX[dowMatch[1].toLowerCase()];
-    if (targetDow !== undefined) {
-      const hour = dowMatch[2] !== undefined ? Number(dowMatch[2]) : 18;
-      const minute = dowMatch[3] !== undefined ? Number(dowMatch[3]) : 0;
-      let deltaDays = (targetDow - aDow + 7) % 7;
-      let iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
-      if (iso && deltaDays === 0 && Date.parse(iso) < anchorMs - 30 * 60_000) {
-        deltaDays = 7;
-        iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
-      }
-      return iso;
-    }
-  }
-
-  // 4. Tomorrow / Today with optional HH:MM
-  const relDayMatch = text.match(/\b(today|tomorrow)(?:\s+(?:at|by|before)?\s*(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i);
-  if (relDayMatch && (relDayMatch[2] !== undefined || /\b(?:due|by|before|until)\s+(?:today|tomorrow)\b/i.test(text))) {
+  if (
+    relDayMatch &&
+    (relDayMatch[2] !== undefined ||
+      /\b(?:due|by|before|until)\s+(?:today|tomorrow)\b/i.test(trimmed))
+  ) {
     const offsetDays = relDayMatch[1].toLowerCase() === 'tomorrow' ? 1 : 0;
     const hour = relDayMatch[2] !== undefined ? Number(relDayMatch[2]) : 23;
     const minute = relDayMatch[3] !== undefined ? Number(relDayMatch[3]) : 59;
     return pktWallToUtcIso(aYear, aMonth, aDay + offsetDays, hour, minute);
   }
 
-  // 5. Bare HH:MM PKT
-  const timeMatch = text.match(/\b(\d{1,2}):(\d{2})\s*PKT\b/i);
+  // 4. Weekday + optional HH:MM PKT (case-sensitive for 3-letter forms so "sat on staging" never matches)
+  const dowMatch = trimmed.match(
+    /\b(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?:'s)?(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/
+  );
+  if (dowMatch) {
+    const matchedWord = dowMatch[1];
+    const hasTime = dowMatch[2] !== undefined;
+    const isFullName = matchedWord.length > 4;
+    const hasCue = new RegExp(`\\b(?:due|by|before|until)\\s+${matchedWord}\\b`, 'i').test(trimmed);
+    if (hasTime || (isFullName && hasCue)) {
+      const targetDow = WEEKDAY_INDEX[matchedWord.toLowerCase()];
+      if (targetDow !== undefined) {
+        const hour = hasTime ? Number(dowMatch[2]) : 18;
+        const minute = hasTime ? Number(dowMatch[3]) : 0;
+        let deltaDays = (targetDow - aDow + 7) % 7;
+        let iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
+        if (iso && deltaDays === 0 && Date.parse(iso) < anchorMs - 30 * 60_000) {
+          deltaDays = 7;
+          iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
+        }
+        return iso;
+      }
+    }
+  }
+
+  // 5. Bare HH:MM PKT (rolls over calendar day cleanly across month/year boundaries)
+  const timeMatch = trimmed.match(/\b(\d{1,2}):(\d{2})\s*PKT\b/i);
   if (timeMatch) {
     const hour = Number(timeMatch[1]);
     const minute = Number(timeMatch[2]);
@@ -175,7 +230,7 @@ export function parseDeadlineToIso(
   return null;
 }
 
-function classifyDefaultAction(rawDef: string | null | undefined): {
+export function classifyDefaultAction(rawDef: string | null | undefined): {
   hasDefault: boolean;
   defaultAction: string;
   reversible: boolean;
@@ -196,7 +251,7 @@ function classifyDefaultAction(rawDef: string | null | undefined): {
     return { hasDefault: false, defaultAction: defText, reversible: false };
   }
   const nonReversibleRe =
-    /^(send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
+    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|delete\b|drop\b|wipe\b|purge\b|pay\b|charge\b|purchase\b|revoke\b|rotate\b|grant\b|publish\b|release\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|reset\s+--hard|delete\s+(?:the\s+)?(?:db|database|table|branch|repo|production|prod|records?)|drop\s+table|deploy\s+(?:to\s+)?prod(?:uction)?|merge\s+(?:into|to)\s+(?:main|master|prod(?:uction)?))\b|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
   return {
     hasDefault: true,
     defaultAction: defText,
@@ -206,6 +261,15 @@ function classifyDefaultAction(rawDef: string | null | undefined): {
 
 function splitInlineNumbered(text: string): string[] | null {
   const trimmed = text.trim();
+  // Never split a single-choice question like "Pick (1) rollback or (2) forward fix"
+  if (
+    /\b(?:pick|choose|select|prefer|either|between|decide\s+between)\b[^.\n]{0,40}(?:\(1\)|1\))/i.test(
+      trimmed
+    ) &&
+    /\bor\b/i.test(trimmed)
+  ) {
+    return null;
+  }
   const matches = [...trimmed.matchAll(/(?:^|[;\s])(?:\((\d{1,2})\)|(\d{1,2})\))\s+/g)];
   if (matches.length < 2) return null;
   // Require sequential 1, 2, ...
@@ -220,6 +284,10 @@ function splitInlineNumbered(text: string): string[] | null {
     const seg = trimmed.slice(start, end).replace(/[;\s]+$/, '').trim();
     if (seg) parts.push(seg);
   }
+  // If any intermediate segment ends with "or" / "vs", this is a single-question choice list, not N decisions
+  if (parts.slice(0, -1).some((p) => /\b(?:or|vs\.?)$/i.test(p))) {
+    return null;
+  }
   return parts.length >= 2 ? parts : null;
 }
 
@@ -230,7 +298,7 @@ function extractBodyNumberedDecisions(
   closingDeadlineAt: string | null,
   anchorIso?: string
 ): NeedsOperatorItem[] | null {
-  // Scan the last ~6000 chars before NEEDS YOU for numbered decision sections (1. ..., 2. ...)
+  // Scan the last ~6000 chars before NEEDS YOU for top-level numbered decision sections (1. ..., 2. ...)
   const windowText = bodyBeforeClosing.slice(-6000);
   const lines = windowText.split(/\r?\n/);
 
@@ -245,7 +313,8 @@ function extractBodyNumberedDecisions(
   let currentBlock: RawBlock | null = null;
 
   for (const rawLine of lines) {
-    const numMatch = rawLine.match(/^\s*(\d{1,2})\.\s+(.+)$/);
+    // Only match top-level numbered items (0-2 leading spaces) so nested sub-lists stay inside parent items
+    const numMatch = rawLine.match(/^ {0,2}(\d{1,2})\.\s+(.+)$/);
     if (numMatch) {
       const num = Number(numMatch[1]);
       if (num === 1) {
@@ -283,15 +352,16 @@ function extractBodyNumberedDecisions(
   if (currentBlock) currentRun.push(currentBlock);
   if (currentRun.length > 0) runs.push(currentRun);
 
+  // Require an explicit reference to numbered items/decisions (never bare "above" or PR ranges like "5-7")
   const referencesNumberedItems = Boolean(
     closingSummaryAsk &&
-      /\b(?:items?\s+\d|#\d|\d\s*(?:and|&|[-–])\s*\d|above|numbered|each\s+(?:item|decision|option))\b/i.test(
+      /\b(?:items?\s+\d|decisions?\s+\d|numbered\s+(?:items|decisions|options)|each\s+(?:item|decision|option)|(?:items|decisions|options)\s+above)\b/i.test(
         closingSummaryAsk
       )
   );
 
-  // Pick the last contiguous numbered run with >= 2 items that either has explicit Default lines
-  // OR is explicitly referenced by the closing summary ask
+  // Pick the last contiguous numbered run with >= 2 items that either has explicit "Default:" lines
+  // OR is explicitly referenced by numbered-item phrasing in the closing summary ask
   for (let r = runs.length - 1; r >= 0; r--) {
     const run = runs[r];
     if (run.length < 2 || run.length > 12) continue;
@@ -313,10 +383,15 @@ function extractBodyNumberedDecisions(
       for (const subLine of blk.bodyLines) {
         const trimmedSub = subLine.trim();
         if (!trimmedSub) continue;
+        // Require an explicit colon after Default (or Default action) so ordinary prose like
+        // "Default settings are unchanged." is NEVER misparsed as a proposed default.
         const defLineMatch = trimmedSub.match(
-          /^(?:[-*]\s+)?(?:\*\*)?(?:Proposed\s+)?Default(?:\s+action)?(?:\*\*)?\s*:?\s*(?:\*\*)?\s*(.+)$/i
-        );
-        if (defLineMatch && rawDefault === null) {
+          /^(?:[-*]\s+)?(?:\*\*)?(?:Proposed\s+)?Default(?:\s+action)?(?:\*\*)?:\s*(?:\*\*)?\s*(.+)$/i
+        ) ??
+          trimmedSub.match(
+            /^(?:[-*]\s+)?\*\*(?:Proposed\s+)?Default(?:\s+action)?:\*\*\s*(.+)$/i
+          );
+        if (defLineMatch && rawDefault === null && defLineMatch[1].trim().length > 0) {
           rawDefault = defLineMatch[1].replace(/^\*+|\*+$/g, '').trim();
           explicitDefaultCount++;
           continue;
@@ -326,16 +401,14 @@ function extractBodyNumberedDecisions(
 
       if (!askRaw || isNoOpAsk(askRaw)) continue;
       const defInfo = classifyDefaultAction(rawDefault);
-      const itemDeadlinePkt =
-        extractDeadlineLabel(`${askRaw} ${defInfo.defaultAction} ${ctxParts.join(' ')}`) ??
-        (defInfo.hasDefault ? closingDeadlinePkt : null);
-      const itemDeadlineAt =
-        parseDeadlineToIso(
-          itemDeadlinePkt ?? `${askRaw} ${defInfo.defaultAction}`,
-          anchorIso
-        ) ?? (defInfo.hasDefault ? closingDeadlineAt : null);
+      const itemFullText = `${defInfo.defaultAction} ${askRaw} ${ctxParts.join(' ')}`;
+      const ownDeadlineAt = parseDeadlineToIso(itemFullText, anchorIso);
+      const ownDeadlinePkt = extractDeadlineLabel(itemFullText);
+      const itemDeadlineAt = ownDeadlineAt ?? (defInfo.hasDefault ? closingDeadlineAt : null);
+      const itemDeadlinePkt = ownDeadlinePkt ?? (defInfo.hasDefault ? closingDeadlinePkt : null);
 
       parsed.push({
+        itemNumber: blk.num,
         ask: askRaw.slice(0, 260),
         context: ctxParts.length > 0 ? ctxParts.join('\n').slice(0, 500) : null,
         defaultAction: defInfo.defaultAction,
@@ -413,9 +486,11 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
 
   const pushAskWithDefault = (ask: string, rawDef: string | null) => {
     const defInfo = classifyDefaultAction(rawDef);
-    const deadlinePkt = extractDeadlineLabel(`${defInfo.defaultAction} ${ask}`);
-    const deadlineAt = parseDeadlineToIso(deadlinePkt ?? `${defInfo.defaultAction} ${ask}`, anchorIso);
+    const combined = `${defInfo.defaultAction} ${ask}`;
+    const deadlineAt = parseDeadlineToIso(combined, anchorIso);
+    const deadlinePkt = extractDeadlineLabel(combined);
     items.push({
+      itemNumber: items.length + 1,
       ask,
       defaultAction: defInfo.defaultAction,
       hasDefault: defInfo.hasDefault,
@@ -470,15 +545,17 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
           if (isNoOpAsk(subAsk)) continue;
           const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
           const defInfo = classifyDefaultAction(subRawDef);
-          const dlPkt = extractDeadlineLabel(`${defInfo.defaultAction} ${subAsk}`) ?? closingDeadlinePkt;
-          const dlIso = parseDeadlineToIso(dlPkt ?? `${defInfo.defaultAction} ${subAsk}`, anchorIso) ?? closingDeadlineAt;
+          const subCombined = `${defInfo.defaultAction} ${subAsk}`;
+          const ownIso = parseDeadlineToIso(subCombined, anchorIso);
+          const ownPkt = extractDeadlineLabel(subCombined);
           expanded.push({
+            itemNumber: i + 1,
             ask: subAsk,
             defaultAction: defInfo.defaultAction,
             hasDefault: defInfo.hasDefault,
             reversible: defInfo.reversible,
-            deadlinePkt: dlPkt,
-            deadlineAt: dlIso,
+            deadlinePkt: ownPkt ?? (defInfo.hasDefault ? closingDeadlinePkt : null),
+            deadlineAt: ownIso ?? (defInfo.hasDefault ? closingDeadlineAt : null),
           });
         }
         if (expanded.length >= 2) {
@@ -765,7 +842,7 @@ export async function getThreadSingleMessage(
   if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) return null;
   const escThread = threadId.replace(/'/g, "''");
   const escMsg = messageId.replace(/'/g, "''");
-  const res = await runT3Sql<RawMsgRow>(
+  const res = await runT3Sql<RawTimelineMsgRow>(
     config,
     `SELECT
       message_id,
@@ -773,6 +850,10 @@ export async function getThreadSingleMessage(
       role,
       json_extract(payload_json, '$.createdBy') AS created_by,
       created_at,
+      CASE
+        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 500000 THEN 1
+        ELSE 0
+      END AS is_truncated,
       substr(COALESCE(json_extract(payload_json, '$.text'), ''), 1, 500000) AS text
     FROM orchestration_v2_projection_messages
     WHERE thread_id = '${escThread}'
@@ -787,8 +868,67 @@ export async function getThreadSingleMessage(
     createdBy: m.created_by,
     createdAt: m.created_at,
     text: (m.text ?? '').trim(),
-    truncated: false,
+    truncated: Boolean(m.is_truncated),
   };
+}
+
+/**
+ * Positive-evidence check for open/snoozed T3 thread IDs: returns ONLY thread IDs that T3
+ * explicitly reports as non-user-opened (agent/scheduled/subagent/excluded/meta).
+ * Never closes threads due to pagination caps or archived/unseen status alone.
+ */
+export async function findNonUserThreadIds(
+  config: RuntimeConfig,
+  threadIds: string[]
+): Promise<Set<string>> {
+  const nonUser = new Set<string>();
+  const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id));
+  if (validIds.length === 0) return nonUser;
+
+  for (let i = 0; i < validIds.length; i += 50) {
+    const chunk = validIds.slice(i, i + 50);
+    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3Sql<{
+      thread_id: string;
+      title: string | null;
+      created_by: string | null;
+      parent_id: string | null;
+      lineage_parent_id: string | null;
+    }>(
+      config,
+      `SELECT
+        thread_id,
+        title,
+        json_extract(payload_json, '$.createdBy') AS created_by,
+        json_extract(payload_json, '$.parentThreadId') AS parent_id,
+        json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id
+      FROM orchestration_v2_projection_threads
+      WHERE thread_id IN (${idList})`
+    );
+    if (res.error) continue;
+    for (const r of res.rows) {
+      const title = r.title ?? '';
+      const isNonUserOrigin =
+        r.created_by !== 'user' ||
+        Boolean(r.parent_id) ||
+        Boolean(r.lineage_parent_id) ||
+        r.thread_id.startsWith('thread:project:') ||
+        r.thread_id.startsWith('thread:delegated-task:') ||
+        r.thread_id.startsWith('thread:subagent:') ||
+        isExcludedThreadTitle(config, title) ||
+        isMetaThreadTitle(config, title);
+      if (isNonUserOrigin) {
+        nonUser.add(r.thread_id);
+      }
+    }
+  }
+  return nonUser;
+}
+
+export interface LatestHumanMessageInfo {
+  messageId: string;
+  createdAt: string;
+  text: string;
 }
 
 export interface T3CollectionResult {
@@ -799,9 +939,8 @@ export interface T3CollectionResult {
   draftComms: CommsItem[];
   providerRuns24h: Map<string, { runs: number; failed: number }>;
   latestHumanReplyByThread: Map<string, string>;
+  latestHumanMessageByThread: Map<string, LatestHumanMessageInfo>;
   latestDoneAtByThread: Map<string, string>;
-  activeUserThreadIds: Set<string>;
-  userThreadFilterOk: boolean;
   t3Error: string | null;
 }
 
@@ -1010,37 +1149,10 @@ export async function collectFromT3(
       draftComms: [],
       providerRuns24h: new Map(),
       latestHumanReplyByThread: new Map(),
+      latestHumanMessageByThread: new Map(),
       latestDoneAtByThread: new Map(),
-      activeUserThreadIds: new Set(),
-      userThreadFilterOk: false,
       t3Error: threadsRes.error,
     };
-  }
-
-  // 1a. Complete set of non-archived operator-opened root thread IDs (for safely pruning legacy non-user cards)
-  const allUserIdsRes = await runT3Sql<{ thread_id: string; title: string }>(
-    config,
-    `SELECT t.thread_id, t.title
-    FROM orchestration_v2_projection_threads t
-    WHERE t.deleted_at IS NULL
-      AND t.archived_at IS NULL
-      AND json_extract(t.payload_json, '$.createdBy') = 'user'
-      AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
-      AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
-      AND t.thread_id NOT LIKE 'thread:project:%'
-      AND t.thread_id NOT LIKE 'thread:delegated-task:%'
-      AND t.thread_id NOT LIKE 'thread:subagent:%'
-      ${titleExclSql}
-    LIMIT 400`
-  );
-  const activeUserThreadIds = new Set<string>();
-  const userThreadFilterOk = !allUserIdsRes.error && allUserIdsRes.rows.length < 400;
-  if (!allUserIdsRes.error) {
-    for (const r of allUserIdsRes.rows) {
-      if (!isExcludedThreadTitle(config, r.title) && !isMetaThreadTitle(config, r.title)) {
-        activeUserThreadIds.add(r.thread_id);
-      }
-    }
   }
 
   // 1b. Active non-excluded T3 projects for direct New Workstream launch
@@ -1141,12 +1253,14 @@ export async function collectFromT3(
     providerRuns24h.set(r.acct, { runs: Number(r.runs), failed: Number(r.failed) });
   }
 
-  // 4. For the top 40 most active user-opened threads, inspect recent messages (head+tail preserved so closing blocks are never truncated)
+  // 4. For the top 40 most active user-opened threads, inspect recent messages in batches of 10
+  //    (at most 300 rows per batch, safely under t3-history --max-rows 400 so zero threads are ever dropped).
   const topThreads = activeThreads.slice(0, 40).filter((t) => isValidThreadId(t.thread_id));
   const cards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const workstreams: Workstream[] = [];
   const draftComms: CommsItem[] = [];
   const latestHumanReplyByThread = new Map<string, string>();
+  const latestHumanMessageByThread = new Map<string, LatestHumanMessageInfo>();
   const latestDoneAtByThread = new Map<string, string>();
 
   if (topThreads.length === 0) {
@@ -1158,59 +1272,61 @@ export async function collectFromT3(
       draftComms,
       providerRuns24h,
       latestHumanReplyByThread,
+      latestHumanMessageByThread,
       latestDoneAtByThread,
-      activeUserThreadIds,
-      userThreadFilterOk,
       t3Error: null,
     };
   }
 
-  const idList = topThreads.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
-  const msgsRes = await runT3Sql<RawMsgRow>(
-    config,
-    `WITH ranked AS (
-      SELECT
-        m.message_id,
-        m.thread_id,
-        m.role,
-        json_extract(m.payload_json, '$.createdBy') AS created_by,
-        m.created_at,
-        CASE
-          WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
-          THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
-          ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
-        END AS text,
-        ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC) AS rn
-      FROM orchestration_v2_projection_messages m
-      WHERE m.thread_id IN (${idList})
-    )
-    SELECT message_id, thread_id, role, created_by, created_at, text
-    FROM ranked
-    WHERE rn <= 30
-    ORDER BY thread_id, created_at ASC`
-  );
-
-  if (msgsRes.error) {
-    return {
-      cards: [],
-      workstreams: [],
-      projects,
-      projectsOk: !projectsRes.error,
-      draftComms: [],
-      providerRuns24h,
-      latestHumanReplyByThread,
-      latestDoneAtByThread,
-      activeUserThreadIds,
-      userThreadFilterOk: false,
-      t3Error: msgsRes.error,
-    };
-  }
-
   const msgsByThread = new Map<string, RawMsgRow[]>();
-  for (const m of msgsRes.rows) {
-    const arr = msgsByThread.get(m.thread_id) ?? [];
-    arr.push(m);
-    msgsByThread.set(m.thread_id, arr);
+  const THREAD_BATCH_SIZE = 10;
+  for (let b = 0; b < topThreads.length; b += THREAD_BATCH_SIZE) {
+    const batch = topThreads.slice(b, b + THREAD_BATCH_SIZE);
+    const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
+    const batchRes = await runT3Sql<RawMsgRow>(
+      config,
+      `WITH ranked AS (
+        SELECT
+          m.message_id,
+          m.thread_id,
+          m.role,
+          json_extract(m.payload_json, '$.createdBy') AS created_by,
+          m.created_at,
+          CASE
+            WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
+            THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
+            ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
+          END AS text,
+          ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC) AS rn
+        FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id IN (${idList})
+      )
+      SELECT message_id, thread_id, role, created_by, created_at, text
+      FROM ranked
+      WHERE rn <= 30
+      ORDER BY thread_id, created_at ASC`
+    );
+
+    if (batchRes.error) {
+      return {
+        cards: [],
+        workstreams: [],
+        projects,
+        projectsOk: !projectsRes.error,
+        draftComms: [],
+        providerRuns24h,
+        latestHumanReplyByThread,
+        latestHumanMessageByThread,
+        latestDoneAtByThread,
+        t3Error: batchRes.error,
+      };
+    }
+
+    for (const m of batchRes.rows) {
+      const arr = msgsByThread.get(m.thread_id) ?? [];
+      arr.push(m);
+      msgsByThread.set(m.thread_id, arr);
+    }
   }
 
   for (const th of topThreads) {
@@ -1277,6 +1393,11 @@ export async function collectFromT3(
       ) {
         lastHumanIdx = i;
         latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
+        latestHumanMessageByThread.set(th.thread_id, {
+          messageId: threadMsgs[i].message_id,
+          createdAt: threadMsgs[i].created_at,
+          text: threadMsgs[i].text ?? '',
+        });
         break;
       }
     }
@@ -1363,17 +1484,70 @@ export async function collectFromT3(
         if (threadMsgs[j].role === 'assistant') buriedTurns++;
       }
 
-      const items = entry.block.items;
+      const rawItems = entry.block.items;
       const primaryAsk =
-        items[0]?.ask ??
+        rawItems[0]?.ask ??
         askMsg.text?.split(/\r?\n/).find((l) => l.trim().length > 12)?.trim().slice(0, 160) ??
         `${th.title} needs your input`;
-      const defaultItems = items.filter((it) => it.hasDefault && it.defaultAction.trim().length > 0);
+      const extractedDrafts = extractDraftBlocks(askMsg.text ?? '');
+      const hasDraft = extractedDrafts.length > 0;
+      const primaryDraft = extractedDrafts[0] ?? null;
+
+      // Classify EVERY item (not just items[0]) so a sensitive secondary item (auth_grant / outbound_draft)
+      // can NEVER pass as reversible or be authorized by one-tap Take Default.
+      const KIND_SEVERITY: Record<CardKind, number> = {
+        auth_grant: 6,
+        outbound_draft: 5,
+        failed_run: 4,
+        connector_alert: 4,
+        pr_review: 3,
+        decision: 2,
+        tracker_triage: 1,
+      };
+      const PRIO_SEVERITY: Record<Priority, number> = {
+        urgent: 4,
+        high: 3,
+        normal: 2,
+        low: 1,
+      };
+
+      const baseClassified = inferCardKindAndPriority(
+        entry.block.state as 'NEEDS YOU' | 'FAILED',
+        primaryAsk,
+        hasDraft
+      );
+      let kind: CardKind = baseClassified.kind;
+      let priority: Priority = baseClassified.priority;
+
+      const items: NeedsOperatorItem[] = rawItems.map((it, idx) => {
+        const itemClass = inferCardKindAndPriority(
+          entry.block.state as 'NEEDS YOU' | 'FAILED',
+          `${it.ask} ${it.defaultAction}`,
+          false
+        );
+        if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) {
+          kind = itemClass.kind;
+        }
+        if (PRIO_SEVERITY[itemClass.priority] > PRIO_SEVERITY[priority]) {
+          priority = itemClass.priority;
+        }
+        const sensitiveItem =
+          itemClass.kind === 'auth_grant' || itemClass.kind === 'outbound_draft';
+        return {
+          ...it,
+          itemNumber: it.itemNumber ?? idx + 1,
+          reversible: sensitiveItem ? false : it.reversible,
+        };
+      });
+
+      const defaultEntries = items
+        .map((it, idx) => ({ num: it.itemNumber ?? idx + 1, it }))
+        .filter(({ it }) => it.hasDefault && it.defaultAction.trim().length > 0);
       const primaryDefault =
         items.length === 1
-          ? (defaultItems[0]?.defaultAction ?? null)
-          : defaultItems.length > 0
-            ? defaultItems.map((it, idx) => `${idx + 1}. ${it.defaultAction}`).join(' | ')
+          ? (defaultEntries[0]?.it.defaultAction ?? null)
+          : defaultEntries.length > 0
+            ? defaultEntries.map(({ num, it }) => `${num}. ${it.defaultAction}`).join(' | ')
             : null;
       const deadlinePkt = items.find((it) => it.deadlinePkt)?.deadlinePkt ?? null;
       const dueAt =
@@ -1381,15 +1555,6 @@ export async function collectFromT3(
           .map((it) => it.deadlineAt)
           .filter((d): d is string => Boolean(d) && Number.isFinite(Date.parse(d!)))
           .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
-      const extractedDrafts = extractDraftBlocks(askMsg.text ?? '');
-      const hasDraft = extractedDrafts.length > 0;
-      const primaryDraft = extractedDrafts[0] ?? null;
-
-      const { kind, priority } = inferCardKindAndPriority(
-        entry.block.state as 'NEEDS YOU' | 'FAILED',
-        primaryAsk,
-        hasDraft
-      );
 
       // Outbound drafts & auth grants are never eligible for one-tap Take Default;
       // multi-item cards are only one-tap reversible when EVERY item has a real reversible default.
@@ -1523,9 +1688,8 @@ export async function collectFromT3(
     draftComms,
     providerRuns24h,
     latestHumanReplyByThread,
+    latestHumanMessageByThread,
     latestDoneAtByThread,
-    activeUserThreadIds,
-    userThreadFilterOk,
     t3Error: null,
   };
 }

@@ -17,6 +17,7 @@ export interface WorkspaceDefinition {
 }
 
 export interface NeedsOperatorItem {
+  itemNumber?: number;
   ask: string;
   context?: string | null;
   defaultAction: string;

@@ -172,6 +172,16 @@ function parseWaTimestampToIso(rawTs: string): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
+const MAX_COMMS_MSG_CHARS = 2000;
+
+function makeStableCommsMsgId(prefix: string, sender: string, sentAt: string | null, text: string): string {
+  return `${prefix}_${crypto
+    .createHash('sha1')
+    .update(`${sender}|${sentAt ?? ''}|${text.slice(0, 96)}`)
+    .digest('hex')
+    .slice(0, 12)}`;
+}
+
 function formatEpochPkt(epochSec: number | undefined): string {
   if (!epochSec || !Number.isFinite(epochSec)) return '';
   try {
@@ -336,13 +346,17 @@ function parseMissiveBody(
           })
           .join('\n');
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
-        const structuredMessages: CommsMessage[] = entries.slice(-40).map((e, idx) => ({
-          id: `missive_${idx}_${e.ts}`,
-          sender: e.sender,
-          isOperator: isOperatorSender(e.sender, operatorNames, operatorEmail),
-          sentAt: e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null,
-          text: e.text,
-        }));
+        const structuredMessages: CommsMessage[] = entries.slice(-40).map((e) => {
+          const sentAt = e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null;
+          const boundedText = e.text.slice(0, MAX_COMMS_MSG_CHARS);
+          return {
+            id: makeStableCommsMsgId('missive', e.sender, sentAt, boundedText),
+            sender: e.sender,
+            isOperator: isOperatorSender(e.sender, operatorNames, operatorEmail),
+            sentAt,
+            text: boundedText,
+          };
+        });
         return {
           lastSender: last.sender,
           lastLine: last.text.slice(0, 260),
@@ -489,11 +503,11 @@ function parseEmailBody(
     subjectOverride: subject || undefined,
     messages: [
       {
-        id: 'email_0',
+        id: makeStableCommsMsgId('email', resolvedSender, parsedReceived, combined),
         sender: resolvedSender,
         isOperator: isOp,
         sentAt: parsedReceived,
-        text: combined.slice(0, 8000),
+        text: combined.slice(0, MAX_COMMS_MSG_CHARS),
       },
     ],
   };
@@ -527,11 +541,11 @@ function parseCallBody(body: string): ParsedMessageBlock | null {
     isOperatorLast: false,
     messages: [
       {
-        id: 'call_0',
+        id: makeStableCommsMsgId('call', 'Call summary', null, cleaned),
         sender: 'Call summary',
         isOperator: false,
         sentAt: null,
-        text: cleaned.slice(0, 8000),
+        text: cleaned.slice(0, MAX_COMMS_MSG_CHARS),
       },
     ],
   };
@@ -625,13 +639,16 @@ export function extractLastMessages(
     .join('\n')
     .slice(0, 2400);
 
-  const structured: CommsMessage[] = messages.slice(-40).map((m) => ({
-    id: m.id,
-    sender: m.sender,
-    isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
-    sentAt: m.sentAt,
-    text: m.text,
-  }));
+  const structured: CommsMessage[] = messages.slice(-40).map((m) => {
+    const boundedText = m.text.slice(0, MAX_COMMS_MSG_CHARS);
+    return {
+      id: m.id.startsWith('wa_') ? makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText) : m.id,
+      sender: m.sender,
+      isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
+      sentAt: m.sentAt,
+      text: boundedText,
+    };
+  });
 
   return {
     lastSender: last.sender,

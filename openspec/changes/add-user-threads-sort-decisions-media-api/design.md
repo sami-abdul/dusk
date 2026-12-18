@@ -14,7 +14,7 @@ In `orchestration_v2_projection_threads`, operator-started threads satisfy:
 - `t.thread_id NOT LIKE 'thread:delegated-task:%'` and `t.thread_id NOT LIKE 'thread:subagent:%'`
 - Non-excluded and non-meta titles.
 
-When `collectFromT3` succeeds without error, it returns `activeUserThreadIds` so `Store.pruneCardsFromNonUserThreads` marks legacy open T3 cards from agent-spawned or scheduled threads `done` (`non_user_thread_filtered`), keeping inbox counts clean immediately on first sync.
+When `collectFromT3` succeeds without error, `SyncEngine` queries open/snoozed T3 card thread IDs in batches via `findNonUserThreadIds` and closes ONLY thread IDs where T3 positively reports non-user origin (`createdBy != 'user'`, parent lineage, scheduled `thread:project:*`, or excluded/meta title), avoiding pagination caps and never closing archived user threads wrongly.
 
 ### 2. Multi-Decision Extraction & Exact Defaults
 Real agent responses frequently present numbered items in the body (`1. **Heading:** context` with nested `- **Default:** ...`) followed by a `NEEDS YOU` summary referencing those items, OR inline numbered asks `(1) ...; (2) ...` inside `Needs operator:`.
@@ -70,7 +70,8 @@ Accepts:
 ### 7. Safe Media, Text Artifacts, Uploads, and Untruncated Messages
 - `POST /api/uploads`: accepts single multipart file up to 15 MB with allowlisted extensions (`png`, `jpg`, `jpeg`, `webp`, `gif`, `pdf`, `csv`, `tsv`, `txt`, `md`, `html`), writes to `data/uploads/` (`0700` dir, `0600` file) with safe randomized filename, prunes files older than 14 days, returns `{ path, name, mime, size, isImage }`.
 - `GET /api/media?path=<abs>` and `GET /api/media/text?path=<abs>`:
-  - Resolves realpath (`fs.realpathSync`) and requires it to reside inside an allowlisted `mediaRoots` directory (`vaultDir`, `data/uploads`, `~/.t3/userdata/attachments`, `~/.t3/worktrees`, `~/Projects`, `/tmp/command-inbox-test` only if configured).
-  - Hard-denies any path segment matching `.git`, `.ssh`, `.secrets`, `.env`, `.env.*`, `secrets`, `credentials`, `node_modules`, or any `excludeThreadTitlePatterns` match (enforcing strict project exclusion at the filesystem layer too).
+  - Opens files TOCTOU-safely (`O_NOFOLLOW`, `fstat` on fd, `/proc/self/fd` verification on Linux) and streams/reads directly from the verified file descriptor.
+  - Requires realpath containment inside narrowed default `mediaRoots` (`vaultDir/meetings`, `vaultDir/assets`, `~/.t3/userdata/attachments`, and `data/uploads`).
+  - Hard-denies any hidden dot-segment inside roots (`.git`, `.ssh`, `.claude`, `.secrets`, `.env*`), sensitive basenames (`credential`, `secret`, `token`, `service-account`, `settings.local`, `id_rsa`, `workspaces.json`, `vapid.json`, `*.sqlite*`, `*.db`, `*.pem`, `*.key`), drops `.json` from text artifacts, and evaluates `excludeThreadTitlePatterns` against full path, every path segment, and attachment thread UUIDs.
   - Extension-only MIME allowlist (never sniffed), `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=300`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox` on `.svg`, 25 MB cap on binary media, 2 MB cap on `/api/media/text`.
 - `getThreadTimelineMessages`: raises inline limit to 24,000 chars, returns `truncated: boolean`, supports `?before=<iso>` pagination, and adds `GET /api/threads/:threadId/messages/:messageId` for full untruncated message text.

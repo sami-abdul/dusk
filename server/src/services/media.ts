@@ -15,6 +15,7 @@ export const BINARY_MEDIA_MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
 };
 
+// Strictly visual/tabular/doc artifacts only (never .json or config files)
 export const TEXT_ARTIFACT_MIME: Record<string, string> = {
   '.csv': 'text/csv; charset=utf-8',
   '.tsv': 'text/tab-separated-values; charset=utf-8',
@@ -22,7 +23,6 @@ export const TEXT_ARTIFACT_MIME: Record<string, string> = {
   '.htm': 'text/html; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
 };
 
 export const UPLOAD_ALLOWED_EXTS = new Set<string>([
@@ -46,20 +46,23 @@ const DENIED_SEGMENTS = new Set([
   '.gnupg',
   '.aws',
   '.kube',
+  '.claude',
   'secrets',
   'credentials',
+  'private',
   'node_modules',
 ]);
 
 const DENIED_BASENAME_RE =
-  /^(?:\.env(?:\..+)?|workspaces\.json|vapid\.json|.*\.(?:sqlite|sqlite-wal|sqlite-shm|db|pem|key|p12|pfx))$/i;
+  /(?:^\.env(?:\..+)?$|credential|secret|token|service[-_]?account|settings\.local|id_rsa|id_ed25519|workspaces\.json|vapid\.json|keychain|\.(?:sqlite|sqlite-wal|sqlite-shm|db|pem|key|p12|pfx|env)$)/i;
 
 export const MAX_BINARY_MEDIA_BYTES = 25 * 1024 * 1024;
 export const MAX_TEXT_ARTIFACT_BYTES = 2 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 
-export interface SafeMediaResult {
+export interface OpenedSafeMedia {
   ok: true;
+  fd: number;
   realPath: string;
   ext: string;
   mime: string;
@@ -88,15 +91,90 @@ function normalizeCandidatePath(rawInput: string): string | null {
   return raw;
 }
 
-export function resolveSafeMediaPath(
+function checkResolvedPathPolicy(
+  realPath: string,
+  config: RuntimeConfig,
+  allowedRealRoots: string[]
+): { ok: true; matchedRoot: string } | SafeMediaError {
+  // Verify containment inside an allowlisted real root FIRST so relative segments can be inspected
+  let matchedRoot: string | null = null;
+  for (const realRoot of allowedRealRoots) {
+    if (realPath === realRoot || realPath.startsWith(realRoot + path.sep)) {
+      matchedRoot = realRoot;
+      break;
+    }
+  }
+  if (!matchedRoot) {
+    return { ok: false, status: 403, error: 'Path is outside allowed media roots' };
+  }
+
+  // Block any hidden dot-segment or sensitive directory inside the allowed root
+  const relPath = path.relative(matchedRoot, realPath);
+  const relSegments = relPath.split(path.sep).filter(Boolean);
+  for (const seg of relSegments) {
+    const lowSeg = seg.toLowerCase();
+    if (seg.startsWith('.') || DENIED_SEGMENTS.has(lowSeg)) {
+      return { ok: false, status: 403, error: 'Path is blocked by security policy' };
+    }
+  }
+
+  const base = path.basename(realPath);
+  if (DENIED_BASENAME_RE.test(base)) {
+    return { ok: false, status: 403, error: 'File is blocked by security policy' };
+  }
+
+  // Enforce exclusion patterns against both the full path AND every individual path segment
+  // so anchored patterns like ^ProjectName$ match directory or file segments accurately.
+  if (isExcludedThreadTitle(config, realPath)) {
+    return { ok: false, status: 403, error: 'Path is excluded by policy' };
+  }
+  const allSegments = realPath.split(path.sep).filter(Boolean);
+  for (const seg of allSegments) {
+    const stem = path.basename(seg, path.extname(seg));
+    if (isExcludedThreadTitle(config, seg) || (stem && isExcludedThreadTitle(config, stem))) {
+      return { ok: false, status: 403, error: 'Path is excluded by policy' };
+    }
+  }
+
+  return { ok: true, matchedRoot };
+}
+
+/**
+ * Extract a possible T3 thread UUID from flat attachment filenames (e.g. `<uuid>-<imgId>.png`)
+ * so callers can verify thread-level exclusion policies against T3.
+ */
+export function extractAttachmentThreadIdCandidate(realPath: string): string | null {
+  const base = path.basename(realPath);
+  const uuidPrefix = base.match(
+    /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[-_.]|$)/i
+  );
+  return uuidPrefix ? uuidPrefix[1] : null;
+}
+
+/**
+ * TOCTOU-safe open: resolves realpath, validates root containment and security rules, opens the
+ * descriptor with O_NOFOLLOW, fstats the descriptor, and re-verifies the opened fd path on Linux.
+ * Caller is responsible for closing `fd` (or passing it to a stream with `autoClose: true`).
+ */
+export function openSafeMediaFile(
   rawPath: string,
   config: RuntimeConfig,
   extraAllowedRoots: string[],
   mode: 'binary' | 'text'
-): SafeMediaResult | SafeMediaError {
+): OpenedSafeMedia | SafeMediaError {
   const candidate = normalizeCandidatePath(rawPath);
   if (!candidate) {
     return { ok: false, status: 400, error: 'Absolute file path is required' };
+  }
+
+  const allowedRealRoots: string[] = [];
+  for (const r of [...(config.mediaRoots ?? []), ...extraAllowedRoots]) {
+    if (!r) continue;
+    try {
+      allowedRealRoots.push(fs.realpathSync(r));
+    } catch {
+      // root does not exist on this host; skip
+    }
   }
 
   let realPath: string;
@@ -106,41 +184,8 @@ export function resolveSafeMediaPath(
     return { ok: false, status: 404, error: 'File not found' };
   }
 
-  // Block sensitive path segments and filenames anywhere in the resolved path
-  const segments = realPath.split(path.sep).filter(Boolean);
-  for (const seg of segments) {
-    const lowSeg = seg.toLowerCase();
-    if (DENIED_SEGMENTS.has(lowSeg) || lowSeg === '.env' || lowSeg.startsWith('.env.')) {
-      return { ok: false, status: 403, error: 'Path is blocked by security policy' };
-    }
-  }
-  const base = path.basename(realPath);
-  if (DENIED_BASENAME_RE.test(base)) {
-    return { ok: false, status: 403, error: 'File is blocked by security policy' };
-  }
-
-  // Enforce thread/project exclusion patterns at the filesystem layer too
-  if (isExcludedThreadTitle(config, realPath)) {
-    return { ok: false, status: 403, error: 'Path is excluded by policy' };
-  }
-
-  // Verify realPath lives inside one of the allowlisted roots
-  const rawRoots = [...(config.mediaRoots ?? []), ...extraAllowedRoots].filter(Boolean);
-  let insideAllowedRoot = false;
-  for (const r of rawRoots) {
-    try {
-      const realRoot = fs.realpathSync(r);
-      if (realPath === realRoot || realPath.startsWith(realRoot + path.sep)) {
-        insideAllowedRoot = true;
-        break;
-      }
-    } catch {
-      // root does not exist on this host; skip
-    }
-  }
-  if (!insideAllowedRoot) {
-    return { ok: false, status: 403, error: 'Path is outside allowed media roots' };
-  }
+  const preCheck = checkResolvedPathPolicy(realPath, config, allowedRealRoots);
+  if (!preCheck.ok) return preCheck;
 
   const ext = path.extname(realPath).toLowerCase();
   const mimeMap = mode === 'binary' ? BINARY_MEDIA_MIME : TEXT_ARTIFACT_MIME;
@@ -149,42 +194,92 @@ export function resolveSafeMediaPath(
     return { ok: false, status: 403, error: `Unsupported file type: ${ext || '(none)'}` };
   }
 
-  let stat: fs.Stats;
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd: number;
   try {
-    stat = fs.statSync(realPath);
-  } catch {
+    fd = fs.openSync(realPath, openFlags);
+  } catch (err: unknown) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ELOOP') {
+      return { ok: false, status: 403, error: 'Symlink swap rejected' };
+    }
     return { ok: false, status: 404, error: 'File not found' };
   }
-  if (!stat.isFile()) {
-    return { ok: false, status: 400, error: 'Target is not a regular file' };
-  }
 
-  const maxBytes = mode === 'binary' ? MAX_BINARY_MEDIA_BYTES : MAX_TEXT_ARTIFACT_BYTES;
-  if (stat.size > maxBytes) {
-    return { ok: false, status: 413, error: 'File exceeds maximum allowed size' };
-  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) {
+      fs.closeSync(fd);
+      return { ok: false, status: 400, error: 'Target is not a regular file' };
+    }
+    const maxBytes = mode === 'binary' ? MAX_BINARY_MEDIA_BYTES : MAX_TEXT_ARTIFACT_BYTES;
+    if (stat.size > maxBytes) {
+      fs.closeSync(fd);
+      return { ok: false, status: 413, error: 'File exceeds maximum allowed size' };
+    }
 
-  return {
-    ok: true,
-    realPath,
-    ext,
-    mime,
-    size: stat.size,
-    isSvg: ext === '.svg',
-  };
+    // Re-verify opened descriptor path via /proc/self/fd on Linux to close TOCTOU rename races
+    let verifiedPath = realPath;
+    if (process.platform === 'linux') {
+      try {
+        verifiedPath = fs.readlinkSync(`/proc/self/fd/${fd}`);
+      } catch {
+        // fallback to realPath if /proc is unavailable
+      }
+      if (verifiedPath.endsWith(' (deleted)')) {
+        fs.closeSync(fd);
+        return { ok: false, status: 404, error: 'File was removed' };
+      }
+      const postCheck = checkResolvedPathPolicy(verifiedPath, config, allowedRealRoots);
+      if (!postCheck.ok) {
+        fs.closeSync(fd);
+        return postCheck;
+      }
+    }
+
+    return {
+      ok: true,
+      fd,
+      realPath: verifiedPath,
+      ext,
+      mime,
+      size: stat.size,
+      isSvg: ext === '.svg',
+    };
+  } catch {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore
+    }
+    return { ok: false, status: 404, error: 'Unable to read file' };
+  }
 }
 
-export function isPathInsideUploadsDir(candidatePath: string, uploadsDir: string): boolean {
+/**
+ * Validate and return the canonical path of an uploaded file inside `uploadsDir`.
+ * Rejects any path outside `uploadsDir`, symlink escapes, or non-regular files.
+ */
+export function resolveUploadedAttachmentPath(
+  candidatePath: string,
+  uploadsDir: string
+): string | null {
   if (!candidatePath || !path.isAbsolute(candidatePath) || candidatePath.includes('\0')) {
-    return false;
+    return null;
   }
   try {
     const realUploads = fs.realpathSync(uploadsDir);
     const realFile = fs.realpathSync(candidatePath);
-    if (!realFile.startsWith(realUploads + path.sep)) return false;
-    return fs.statSync(realFile).isFile();
+    if (!realFile.startsWith(realUploads + path.sep)) return null;
+    // Must be a direct file inside uploadsDir (no nested subdirectories or dotfiles)
+    const rel = path.relative(realUploads, realFile);
+    if (!rel || rel.includes(path.sep) || rel.startsWith('.')) return null;
+    const ext = path.extname(realFile).toLowerCase();
+    if (!UPLOAD_ALLOWED_EXTS.has(ext)) return null;
+    if (!fs.statSync(realFile).isFile()) return null;
+    return realFile;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -216,7 +311,7 @@ export function saveUploadedFile(
   originalName: string,
   buffer: Buffer
 ):
-  | { ok: true; path: string; name: string; mime: string; size: number; isImage: boolean }
+  | { ok: true; path: string; name: string; ext: string; mime: string; size: number; isImage: boolean; isBinary: boolean }
   | { ok: false; status: 400 | 413; error: string } {
   if (buffer.length === 0) {
     return { ok: false, status: 400, error: 'Uploaded file is empty' };
@@ -231,11 +326,12 @@ export function saveUploadedFile(
     return { ok: false, status: 400, error: `File extension ${ext || '(none)'} is not allowed` };
   }
 
-  const stem = rawBase
-    .slice(0, rawBase.length - ext.length)
-    .replace(/[^A-Za-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48) || 'file';
+  const stem =
+    rawBase
+      .slice(0, rawBase.length - ext.length)
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'file';
 
   const now = new Date();
   const stamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
@@ -253,14 +349,17 @@ export function saveUploadedFile(
 
   pruneExpiredUploads(uploadsDir, 14);
 
+  const isBinary = Boolean(BINARY_MEDIA_MIME[ext]);
   const mime = BINARY_MEDIA_MIME[ext] ?? TEXT_ARTIFACT_MIME[ext] ?? 'application/octet-stream';
   const isImage = mime.startsWith('image/');
   return {
     ok: true,
-    path: fullPath,
+    path: fs.realpathSync(fullPath),
     name: `${stem}${ext}`,
+    ext,
     mime,
     size: buffer.length,
     isImage,
+    isBinary,
   };
 }

@@ -111,10 +111,9 @@ export function loadConfig(): RuntimeConfig {
       userOverrides.mediaRoots && userOverrides.mediaRoots.length > 0
         ? userOverrides.mediaRoots
         : [
-            userOverrides.vaultDir ?? path.join(HOME, 'vault'),
+            path.join(userOverrides.vaultDir ?? path.join(HOME, 'vault'), 'meetings'),
+            path.join(userOverrides.vaultDir ?? path.join(HOME, 'vault'), 'assets'),
             path.join(HOME, '.t3', 'userdata', 'attachments'),
-            path.join(HOME, '.t3', 'worktrees'),
-            path.join(HOME, 'Projects'),
           ],
     workspaces:
       userOverrides.workspaces && userOverrides.workspaces.length > 0

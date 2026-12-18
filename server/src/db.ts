@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { dedupeKeyForVaultFilename } from './collectors/comms.js';
+import { classifyDefaultAction } from './collectors/t3.js';
+import { extractValidAnsweredDecisions } from './services/decisions.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -401,7 +403,7 @@ export class Store {
     messageHash: string,
     dispatchedAt: string = new Date().toISOString(),
     messageId: string | null = null
-  ): void {
+  ): string {
     const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
     this.db
       .prepare(
@@ -409,6 +411,16 @@ export class Store {
          VALUES (?, ?, ?, ?, ?, ?)`
       )
       .run(id, threadId, cardId, messageHash, messageId, dispatchedAt);
+    return id;
+  }
+
+  finalizeDispatchedReply(id: string, messageId: string | null): void {
+    if (!messageId) return;
+    this.db.prepare(`UPDATE dispatched_replies SET message_id = ? WHERE id = ?`).run(messageId, id);
+  }
+
+  deleteDispatchedReply(id: string): void {
+    this.db.prepare(`DELETE FROM dispatched_replies WHERE id = ?`).run(id);
   }
 
   getRecentDispatchedReplies(
@@ -489,7 +501,17 @@ export class Store {
     return rows.map((r) => this.rowToCard(r));
   }
 
-  pruneCardsFromNonUserThreads(activeUserThreadIds: Set<string>): number {
+  listOpenT3ThreadIds(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT thread_id FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
+      )
+      .all() as { thread_id: string }[];
+    return rows.map((r) => String(r.thread_id));
+  }
+
+  pruneCardsForThreadIds(nonUserThreadIds: Set<string>): number {
+    if (nonUserThreadIds.size === 0) return 0;
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
@@ -498,7 +520,7 @@ export class Store {
       .all() as { id: string; thread_id: string }[];
     let pruned = 0;
     for (const row of rows) {
-      if (!activeUserThreadIds.has(row.thread_id)) {
+      if (nonUserThreadIds.has(row.thread_id)) {
         this.db
           .prepare(
             `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'non_user_thread_filtered', snoozed_until = NULL, updated_at = ? WHERE id = ?`
@@ -594,10 +616,24 @@ export class Store {
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? existing.snoozedUntil : null;
 
+      const sameAskMessage = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
+      const preservedAnswered =
+        !isReopenedEpisode && sameAskMessage
+          ? extractValidAnsweredDecisions({
+              askMessageId: input.askMessageId ?? null,
+              items: input.items,
+              metadata: existing.metadata,
+            })
+          : {};
       const mergedMetadata: Record<string, unknown> = {
         ...input.metadata,
-        ...(!isReopenedEpisode && existing.metadata?.answeredDecisions
-          ? { answeredDecisions: existing.metadata.answeredDecisions }
+        ...(Object.keys(preservedAnswered).length > 0
+          ? {
+              answeredDecisions: {
+                askMessageId: input.askMessageId ?? null,
+                items: preservedAnswered,
+              },
+            }
           : {}),
       };
 
@@ -630,8 +666,8 @@ export class Store {
           input.body,
           input.recommendedDefault,
           input.defaultDeadlinePkt,
-          input.dueAt ?? existing.dueAt ?? null,
-          input.askMessageId ?? existing.askMessageId ?? null,
+          input.dueAt ?? null,
+          input.askMessageId ?? null,
           input.reversibleDefault ? 1 : 0,
           JSON.stringify(input.items),
           input.threadId,
@@ -1046,17 +1082,23 @@ export class Store {
   private rowToCard(r: Record<string, unknown>): InboxCard {
     const rawItems = JSON.parse(String(r.items_json || '[]')) as InboxCard['items'];
     const normalizedItems = Array.isArray(rawItems)
-      ? rawItems.map((it) => {
-          const def = String(it.defaultAction ?? '').trim();
-          const legacyFakeWait = def.toLowerCase() === 'wait' && !it.reversible;
-          const hasDefault =
-            typeof it.hasDefault === 'boolean'
-              ? it.hasDefault
-              : Boolean(def && !legacyFakeWait && !/^(?:none|n\/a)\.?$/i.test(def));
+      ? rawItems.map((it, idx) => {
+          if (typeof it.hasDefault === 'boolean') {
+            return {
+              ...it,
+              itemNumber: it.itemNumber ?? idx + 1,
+              defaultAction: String(it.defaultAction ?? '').trim(),
+              deadlineAt: it.deadlineAt ?? null,
+            };
+          }
+          // Share the exact current default classifier for legacy SQLite rows lacking hasDefault
+          const classified = classifyDefaultAction(String(it.defaultAction ?? ''));
           return {
             ...it,
-            defaultAction: legacyFakeWait && it.hasDefault === undefined ? '' : def,
-            hasDefault,
+            itemNumber: it.itemNumber ?? idx + 1,
+            defaultAction: classified.defaultAction,
+            hasDefault: classified.hasDefault,
+            reversible: Boolean(it.reversible) && classified.hasDefault && classified.reversible,
             deadlineAt: it.deadlineAt ?? null,
           };
         })

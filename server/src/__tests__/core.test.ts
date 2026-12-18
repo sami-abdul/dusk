@@ -1893,6 +1893,54 @@ Default: (1) Merge PR #42 at 20:00 PKT; (2) Keep dark default
     // PKT time rollover: 09:00 PKT asked at 16:00 PKT rolls to next morning (2026-12-19T04:00:00Z)
     expect(parseDeadlineToIso('09:00 PKT', anchor)).toBe('2026-12-19T04:00:00.000Z');
     expect(parseDeadlineToIso('2026-12-22', anchor)).toBe('2026-12-22T18:59:00.000Z');
+    // Month-end & year-end rollovers (Dec 28 -> Jan 1, Dec 31 tomorrow -> Jan 1, Jan 31 rollover -> Feb 1)
+    expect(parseDeadlineToIso('Friday 18:00 PKT', '2026-12-28T10:00:00.000Z')).toBe(
+      '2027-01-01T13:00:00.000Z'
+    );
+    expect(parseDeadlineToIso('by tomorrow 09:00 PKT', '2026-12-31T10:00:00.000Z')).toBe(
+      '2027-01-01T04:00:00.000Z'
+    );
+    expect(parseDeadlineToIso('09:00 PKT', '2026-01-31T11:00:00.000Z')).toBe(
+      '2026-02-01T04:00:00.000Z'
+    );
+    expect(parseDeadlineToIso('by 2026-12-20 18:00 PKT', anchor)).toBe('2026-12-20T13:00:00.000Z');
+
+    // Ordinary prose must NEVER fabricate deadlines or defaults
+    expect(parseDeadlineToIso('The PR sat on staging', anchor)).toBeNull();
+    expect(parseDeadlineToIso('3 may be 4', anchor)).toBeNull();
+    const proseDefault = parseClosingBlock(
+      `1. **Item one**\n   Default branch protection stays on.\n2. **Item two**\n   Default settings are unchanged.\n\nNEEDS YOU\nNeeds operator: Review the PR above.\nDefault: Merge staging at 18:00 PKT`,
+      anchor
+    );
+    expect(proseDefault!.items).toHaveLength(1);
+    expect(proseDefault!.items[0].ask).toBe('Review the PR above.');
+
+    // Single-question choice list is NOT split into two decisions
+    const choiceAsk = parseClosingBlock(
+      'NEEDS YOU\nNeeds operator: Pick (1) rollback or (2) forward fix\nDefault: none',
+      anchor
+    );
+    expect(choiceAsk!.items).toHaveLength(1);
+    expect(choiceAsk!.items[0].ask).toContain('rollback or (2) forward fix');
+
+    // Indented sub-steps stay inside parent item, and skipped no-op item preserves original itemNumber
+    const nestedDoc = `
+1. **First decision:** Keep sub-steps inside parent:
+   1. Sub-step A
+   2. Sub-step B
+   - **Default:** Apply step A
+2. **None right now.**
+3. **Third decision:** Confirm banner tint
+   - **Default:** Keep cobalt
+
+NEEDS YOU
+Needs operator: Confirm items 1 and 3.
+Default: Apply defaults.
+    `;
+    const nestedParsed = parseClosingBlock(nestedDoc, anchor);
+    expect(nestedParsed!.items).toHaveLength(2);
+    expect(nestedParsed!.items[0].itemNumber).toBe(1);
+    expect(nestedParsed!.items[1].itemNumber).toBe(3);
   });
 
   it('preserves first-seen askCreatedAt, sorts open cards by Urgent -> Due -> Elapsed, and prunes non-user thread cards', () => {
@@ -1954,14 +2002,34 @@ Default: (1) Merge PR #42 at 20:00 PKT; (2) Keep dark default
     const ordered = store.listCards('open').map((c) => c.id);
     expect(ordered).toEqual([urgentLater.id, dueSoon.id, olderUndated.id, newerUndated.id]);
 
-    // Pruning against active user-opened thread IDs closes agent-opened cards only
-    const pruned = store.pruneCardsFromNonUserThreads(
-      new Set(['user-thread-1', 'user-thread-2', 'user-thread-3'])
-    );
+    // Positive-evidence pruning closes only explicitly non-user threads
+    const pruned = store.pruneCardsForThreadIds(new Set(['agent-thread-99']));
     expect(pruned).toBe(1);
     expect(store.getCardById(urgentLater.id)?.status).toBe('done');
     expect(store.getCardById(urgentLater.id)?.resolutionNote).toBe('non_user_thread_filtered');
     expect(store.getCardById(dueSoon.id)?.status).toBe('open');
+
+    // Clearing dueAt on re-sync removes stale deadline
+    const clearedDue = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_sort_due',
+      dueAt: null,
+      threadId: 'user-thread-3',
+    }).card;
+    expect(clearedDue.dueAt).toBeNull();
+
+    // Legacy row with "no default" and reversible=1 normalizes safely to hasDefault: false
+    store.db
+      .prepare(
+        `UPDATE cards SET items_json = ? WHERE id = ?`
+      )
+      .run(
+        JSON.stringify([{ ask: 'Legacy ask', defaultAction: 'no default', reversible: true, deadlinePkt: null }]),
+        dueSoon.id
+      );
+    const reloadedLegacy = store.getCardById(dueSoon.id)!;
+    expect(reloadedLegacy.items[0].hasDefault).toBe(false);
+    expect(reloadedLegacy.items[0].reversible).toBe(false);
     store.close();
   });
 
@@ -2097,15 +2165,15 @@ Default: (1) Merge PR #42 at 20:00 PKT; (2) Keep dark default
       const meetingsDir = path.join(tmpDir, 'meetings');
       fs.mkdirSync(meetingsDir, { recursive: true });
       fs.writeFileSync(
-        path.join(meetingsDir, '2026-12-18-alex-whatsapp.md'),
+        path.join(meetingsDir, '2026-12-18-contact-a-whatsapp.md'),
         `---
-title: "Alex Morgan on WhatsApp, 18 December 2026"
+title: "Contact A on WhatsApp, 18 December 2026"
 ---
-# Alex Morgan on WhatsApp
+# Contact A on WhatsApp
 
 \`\`\`text
 [2026-12-18 14:10:00 +05:00] [id M1] Operator: Checking in on the proposal.
-[2026-12-18 14:12:30 +05:00] [id M2] Alex Morgan: Looks good, can we launch Monday?
+[2026-12-18 14:12:30 +05:00] [id M2] Contact A: Looks good, can we launch Monday?
 \`\`\`
 `
       );
@@ -2131,7 +2199,7 @@ title: "Alex Morgan on WhatsApp, 18 December 2026"
         channel: 'WhatsApp',
         direction: 'outbound_draft',
         state: 'pending_review',
-        contact: 'Alex Morgan',
+        contact: 'Contact A',
         subject: 'Draft',
         preview: 'Sure, Monday works.',
         fullText: 'Sure, Monday works.',
@@ -2156,7 +2224,7 @@ title: "Alex Morgan on WhatsApp, 18 December 2026"
         channel: 'Missive',
         direction: 'outbound_draft',
         state: 'pending_review',
-        contact: 'Jordan Lee',
+        contact: 'Contact B',
         subject: 'Draft',
         preview: 'Updated timeline attached.',
         fullText: 'Updated timeline attached.',
@@ -2184,18 +2252,25 @@ title: "Alex Morgan on WhatsApp, 18 December 2026"
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-decide-media-'));
     try {
       const allowedRoot = path.join(tmpDir, 'allowed');
+      const uploadsDir = path.join(tmpDir, 'uploads');
       const outsideRoot = path.join(tmpDir, 'outside');
       const excludedDir = path.join(allowedRoot, 'SecretProject');
       const gitDir = path.join(allowedRoot, '.git');
+      const dotDir = path.join(allowedRoot, '.claude');
       fs.mkdirSync(allowedRoot, { recursive: true });
+      fs.mkdirSync(uploadsDir, { recursive: true });
       fs.mkdirSync(outsideRoot, { recursive: true });
       fs.mkdirSync(excludedDir, { recursive: true });
       fs.mkdirSync(gitDir, { recursive: true });
+      fs.mkdirSync(dotDir, { recursive: true });
 
       const samplePng = path.join(allowedRoot, 'mockup.png');
       const sampleSvg = path.join(allowedRoot, 'diagram.svg');
       const sampleCsv = path.join(allowedRoot, 'metrics.csv');
       const secretEnv = path.join(allowedRoot, '.env.local');
+      const credsJson = path.join(allowedRoot, 'credentials.json');
+      const dotConfig = path.join(dotDir, 'notes.md');
+      const keyTxt = path.join(allowedRoot, 'id_rsa.txt');
       const gitConfig = path.join(gitDir, 'config.png');
       const excludedPng = path.join(excludedDir, 'screen.png');
       const outsidePng = path.join(outsideRoot, 'leak.png');
@@ -2205,6 +2280,9 @@ title: "Alex Morgan on WhatsApp, 18 December 2026"
       fs.writeFileSync(sampleSvg, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
       fs.writeFileSync(sampleCsv, 'name,score\nalpha,98\nbeta,92\n');
       fs.writeFileSync(secretEnv, 'SECRET=123');
+      fs.writeFileSync(credsJson, '{"apiKey":"x"}');
+      fs.writeFileSync(dotConfig, 'private');
+      fs.writeFileSync(keyTxt, 'private key');
       fs.writeFileSync(gitConfig, 'fake');
       fs.writeFileSync(excludedPng, 'excluded');
       fs.writeFileSync(outsidePng, 'outside');
@@ -2212,10 +2290,12 @@ title: "Alex Morgan on WhatsApp, 18 December 2026"
 
       const { app, store } = await createApp({
         dbPath: ':memory:',
+        uploadsDir,
         disableTimer: true,
         configOverride: {
           mediaRoots: [allowedRoot],
-          excludeThreadTitlePatterns: ['SecretProject'],
+          // Anchored pattern must STILL block directory segment SecretProject
+          excludeThreadTitlePatterns: ['^SecretProject$'],
         },
       });
 
@@ -2244,11 +2324,18 @@ title: "Alex Morgan on WhatsApp, 18 December 2026"
         expect(csvRes.statusCode).toBe(200);
         expect(csvRes.json().content).toContain('alpha,98');
 
-        // 2. Security blocks: outside root, symlink escape, .env, .git, and excluded project
+        // 2. Security blocks: outside root, symlink escape, .env, .git, dot-dir, credentials.json, id_rsa.txt, anchored exclusion
         for (const blockedPath of [outsidePng, symlinkEscape, secretEnv, gitConfig, excludedPng]) {
           const blocked = await app.inject({
             method: 'GET',
             url: `/api/media?path=${encodeURIComponent(blockedPath)}`,
+          });
+          expect(blocked.statusCode).toBe(403);
+        }
+        for (const blockedText of [credsJson, dotConfig, keyTxt, secretEnv]) {
+          const blocked = await app.inject({
+            method: 'GET',
+            url: `/api/media/text?path=${encodeURIComponent(blockedText)}`,
           });
           expect(blocked.statusCode).toBe(403);
         }
@@ -2388,6 +2475,144 @@ title: "Alex Morgan on WhatsApp, 18 December 2026"
         expect(tdRes.json().dispatchedMessage).toContain('1. Default: Run migration A');
         expect(tdRes.json().dispatchedMessage).toContain('2. Default: Backfill index B');
         expect(store.getCardById(allRevCard.id)?.status).toBe('done');
+
+        // 6. Sensitive secondary item (auth_grant) blocked from default AND approve on a decision card
+        const sensitiveSecond = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_sensitive_secondary',
+          threadId: null,
+          kind: 'decision',
+          items: [
+            {
+              ask: 'Enable cache warmup',
+              defaultAction: 'Enable cache warmup',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+            {
+              ask: 'Grant admin AWS SSO access',
+              defaultAction: 'Grant admin access',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        }).card;
+        const blockedSecondary = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${sensitiveSecond.id}/decide`,
+          payload: { decisions: [{ index: 1, choice: 'default' }] },
+        });
+        expect(blockedSecondary.statusCode).toBe(400);
+
+        // 7. Take Default after a partial override submits ONLY pending items and preserves the override
+        const partialThenDefault = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_partial_then_default',
+          threadId: null,
+          askMessageId: 'msg_100',
+          items: [
+            {
+              ask: 'Pick branch name',
+              defaultAction: 'feat/a',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+            {
+              ask: 'Run linter',
+              defaultAction: 'Run eslint',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        }).card;
+        const step1 = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${partialThenDefault.id}/decide`,
+          payload: { decisions: [{ index: 0, choice: 'override', overrideText: 'feat/custom' }] },
+        });
+        expect(step1.statusCode).toBe(200);
+        expect(step1.json().allResolved).toBe(false);
+        const step2 = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${partialThenDefault.id}/take-default`,
+          payload: {},
+        });
+        expect(step2.statusCode).toBe(200);
+        expect(step2.json().dispatchedMessage).not.toContain('feat/a');
+        expect(step2.json().dispatchedMessage).toContain('2. Default: Run eslint');
+        expect(store.getCardById(partialThenDefault.id)?.status).toBe('done');
+
+        // 8. Changed decision item invalidates stale answeredDecisions on re-sync
+        const changingCard = store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_changing_item',
+          threadId: null,
+          askMessageId: 'msg_200',
+          items: [
+            {
+              ask: 'Item 1 unchanged',
+              defaultAction: 'Keep A',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+            {
+              ask: 'Item 2 original question',
+              defaultAction: 'Keep B',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        }).card;
+        await app.inject({
+          method: 'POST',
+          url: `/api/cards/${changingCard.id}/decide`,
+          payload: { decisions: [{ index: 1, choice: 'default' }] },
+        });
+        // Re-sync changes item 2 text -> item 2's stored answer MUST be invalidated!
+        store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_changing_item',
+          threadId: null,
+          askMessageId: 'msg_200',
+          items: [
+            {
+              ask: 'Item 1 unchanged',
+              defaultAction: 'Keep A',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+            {
+              ask: 'Item 2 brand new question',
+              defaultAction: 'Keep C',
+              hasDefault: true,
+              reversible: true,
+              deadlinePkt: null,
+              deadlineAt: null,
+            },
+          ],
+        });
+        const answerOnlyFirst = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${changingCard.id}/decide`,
+          payload: { decisions: [{ index: 0, choice: 'default' }] },
+        });
+        expect(answerOnlyFirst.statusCode).toBe(200);
+        expect(answerOnlyFirst.json().allResolved).toBe(false);
+        expect(store.getCardById(changingCard.id)?.status).toBe('open');
       } finally {
         await app.close();
       }

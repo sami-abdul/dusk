@@ -1,5 +1,7 @@
-import type { InboxCard } from '../types.js';
-import { isPathInsideUploadsDir } from './media.js';
+import crypto from 'node:crypto';
+import { inferCardKindAndPriority } from '../collectors/t3.js';
+import type { InboxCard, NeedsOperatorItem } from '../types.js';
+import { resolveUploadedAttachmentPath } from './media.js';
 
 export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
 
@@ -21,13 +23,20 @@ export interface StoredAnsweredDecision {
   choice: DecisionChoice;
   text: string;
   answeredAt: string;
+  itemHash: string;
+  itemNumber: number;
+}
+
+export interface StoredAnsweredDecisionsState {
+  askMessageId: string | null;
+  items: Record<string, StoredAnsweredDecision>;
 }
 
 export interface DecisionCompositionResult {
   ok: true;
   message: string;
   allResolved: boolean;
-  nextAnsweredDecisions: Record<string, StoredAnsweredDecision>;
+  nextAnsweredDecisions: StoredAnsweredDecisionsState;
   summaryLines: string[];
 }
 
@@ -37,23 +46,78 @@ export interface DecisionCompositionError {
   error: string;
 }
 
+export function hashDecisionItem(item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>): string {
+  return crypto
+    .createHash('sha1')
+    .update(`${item.ask.trim().toLowerCase()}|${(item.defaultAction ?? '').trim().toLowerCase()}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+export function extractValidAnsweredDecisions(
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+): Record<string, StoredAnsweredDecision> {
+  const raw = card.metadata?.answeredDecisions;
+  if (!raw || typeof raw !== 'object') return {};
+
+  const obj = raw as Record<string, unknown>;
+  let entries: Record<string, StoredAnsweredDecision> = {};
+  if ('items' in obj && obj.items && typeof obj.items === 'object') {
+    const storedAskId = typeof obj.askMessageId === 'string' ? obj.askMessageId : null;
+    const currentAskId = card.askMessageId ?? null;
+    if (storedAskId !== currentAskId) return {};
+    entries = obj.items as Record<string, StoredAnsweredDecision>;
+  } else {
+    // Backward-compatible fallback for older flat shape without askMessageId binding
+    if (card.askMessageId) return {};
+    entries = obj as Record<string, StoredAnsweredDecision>;
+  }
+
+  const valid: Record<string, StoredAnsweredDecision> = {};
+  for (let i = 0; i < card.items.length; i++) {
+    const stored = entries[String(i)];
+    if (!stored || typeof stored !== 'object') continue;
+    const expectedHash = hashDecisionItem(card.items[i]);
+    if (stored.itemHash && stored.itemHash !== expectedHash) continue;
+    valid[String(i)] = {
+      ...stored,
+      itemHash: expectedHash,
+      itemNumber: card.items[i].itemNumber ?? i + 1,
+    };
+  }
+  return valid;
+}
+
+export function isDecisionItemSensitive(item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>): boolean {
+  const classified = inferCardKindAndPriority(
+    'NEEDS YOU',
+    `${item.ask} ${item.defaultAction ?? ''}`,
+    false
+  );
+  return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
+}
+
 export function validateAndComposeDecisions(
   card: InboxCard,
   payload: DecisionRequestPayload,
   uploadsDir: string
 ): DecisionCompositionResult | DecisionCompositionError {
   const note = (payload.note ?? '').trim();
-  const attachments = payload.attachments ?? [];
+  const rawAttachments = payload.attachments ?? [];
   const lane = payload.lane ?? null;
 
-  for (const att of attachments) {
-    if (!isPathInsideUploadsDir(att.path, uploadsDir)) {
+  // Validate and resolve canonical paths inside uploadsDir (never dispatch caller-supplied raw strings)
+  const canonicalAttachmentPaths: string[] = [];
+  for (const att of rawAttachments) {
+    const canonical = resolveUploadedAttachmentPath(att.path, uploadsDir);
+    if (!canonical) {
       return {
         ok: false,
         status: 400,
         error: 'Attachment path must be a valid uploaded file',
       };
     }
+    canonicalAttachmentPaths.push(canonical);
   }
 
   const seenIndices = new Set<number>();
@@ -76,28 +140,30 @@ export function validateAndComposeDecisions(
     seenIndices.add(d.index);
 
     const item = card.items[d.index];
+    const itemNum = item.itemNumber ?? d.index + 1;
     const hasRealDefault = Boolean(item.hasDefault && item.defaultAction.trim().length > 0);
+    const sensitiveItem = isDecisionItemSensitive(item);
 
     if (d.choice === 'default' || d.choice === 'approve') {
-      if (card.kind === 'outbound_draft' || card.kind === 'auth_grant') {
+      if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || sensitiveItem) {
         return {
           ok: false,
           status: 400,
-          error: 'Outbound drafts and auth grants require explicit operator action.',
+          error: `Item ${itemNum} requires explicit operator action (outbound message or auth grant).`,
         };
       }
       if (!hasRealDefault) {
         return {
           ok: false,
           status: 400,
-          error: `Item ${d.index + 1} has no proposed default; send an explicit override instead.`,
+          error: `Item ${itemNum} has no proposed default; send an explicit override instead.`,
         };
       }
       if (d.choice === 'default' && !item.reversible) {
         return {
           ok: false,
           status: 400,
-          error: `Item ${d.index + 1} is irreversible and requires explicit approval or override.`,
+          error: `Item ${itemNum} is irreversible and requires explicit approval or override.`,
         };
       }
     }
@@ -106,12 +172,12 @@ export function validateAndComposeDecisions(
       return {
         ok: false,
         status: 400,
-        error: `Item ${d.index + 1} override requires a non-empty response.`,
+        error: `Item ${itemNum} override requires a non-empty response.`,
       };
     }
   }
 
-  if (decisions.length === 0 && !note && attachments.length === 0) {
+  if (decisions.length === 0 && !note && canonicalAttachmentPaths.length === 0) {
     return {
       ok: false,
       status: 400,
@@ -121,19 +187,15 @@ export function validateAndComposeDecisions(
 
   const sortedDecisions = decisions.slice().sort((a, b) => a.index - b.index);
   const nowIso = new Date().toISOString();
-  const prevAnswered =
-    card.metadata &&
-    typeof card.metadata.answeredDecisions === 'object' &&
-    card.metadata.answeredDecisions !== null
-      ? { ...(card.metadata.answeredDecisions as Record<string, StoredAnsweredDecision>) }
-      : {};
+  const prevAnswered = extractValidAnsweredDecisions(card);
 
   const summaryLines: string[] = [];
   const multi = card.items.length > 1;
 
   for (const d of sortedDecisions) {
     const item = card.items[d.index];
-    const numPrefix = multi ? `${d.index + 1}. ` : '';
+    const itemNum = item.itemNumber ?? d.index + 1;
+    const numPrefix = multi ? `${itemNum}. ` : '';
     let line = '';
     let storedText = '';
 
@@ -167,6 +229,8 @@ export function validateAndComposeDecisions(
         choice: d.choice,
         text: storedText,
         answeredAt: nowIso,
+        itemHash: hashDecisionItem(item),
+        itemNumber: itemNum,
       };
     }
   }
@@ -181,15 +245,15 @@ export function validateAndComposeDecisions(
   if (note) {
     sections.push(note);
   }
-  if (attachments.length > 0) {
-    sections.push(`Attached files:\n${attachments.map((a) => `- ${a.path}`).join('\n')}`);
+  if (canonicalAttachmentPaths.length > 0) {
+    sections.push(`Attached files:\n${canonicalAttachmentPaths.map((p) => `- ${p}`).join('\n')}`);
   }
 
   const message = sections.join('\n\n').trim();
   const hasHold = sortedDecisions.some((d) => d.choice === 'hold');
   const everyItemAnswered =
     card.items.length === 0
-      ? Boolean(note || attachments.length > 0)
+      ? Boolean(note || canonicalAttachmentPaths.length > 0)
       : card.items.every((_it, idx) => Boolean(prevAnswered[String(idx)]));
   const allResolved = !hasHold && everyItemAnswered && payload.markDone !== false;
 
@@ -197,7 +261,10 @@ export function validateAndComposeDecisions(
     ok: true,
     message,
     allResolved,
-    nextAnsweredDecisions: prevAnswered,
+    nextAnsweredDecisions: {
+      askMessageId: card.askMessageId ?? null,
+      items: prevAnswered,
+    },
     summaryLines,
   };
 }
