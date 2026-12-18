@@ -23,18 +23,20 @@ function isOperatorSender(
   const trimmed = sender.trim();
   if (!trimmed) return false;
 
-  // If the sender contains an email address, verify the address directly so an external contact
-  // who shares a first name (e.g. alex@client.example) is never misclassified as the operator.
+  // If the sender contains an email address and operatorEmail is configured, verify the email
+  // address directly so an external contact who shares a first name (e.g. alex@client.example)
+  // is never misclassified as the operator. If operatorEmail is unset, check only an explicit
+  // display name outside the email address (never the email local part).
   const emailMatch = trimmed.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
-  if (emailMatch) {
-    const senderEmail = emailMatch[0].toLowerCase();
-    if (operatorEmail && operatorEmail.trim()) {
-      return senderEmail === operatorEmail.trim().toLowerCase();
-    }
-    return false;
+  if (emailMatch && operatorEmail && operatorEmail.trim()) {
+    return emailMatch[0].toLowerCase() === operatorEmail.trim().toLowerCase();
   }
 
-  const displayName = trimmed.replace(/<[^>]*>/g, '').trim().toLowerCase();
+  const displayName = trimmed
+    .replace(/<[^>]*>/g, '')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '')
+    .trim()
+    .toLowerCase();
   if (!displayName) return false;
   const tokens = displayName.split(/\s+/).filter(Boolean);
   return operatorNames.some((name) => {
@@ -210,6 +212,12 @@ export function decodeHtmlEntities(input: string): string {
     });
 }
 
+export function looksLikeHtml(text: string): boolean {
+  return /<\/?(?:html|head|body|div|p|br|span|a|ul|ol|li|table|tr|td|th|h[1-6]|blockquote|style|script|strong|em|b|i|img|hr|section|article|font|meta|pre)\b[^>]*>/i.test(
+    text
+  );
+}
+
 export function stripHtmlToText(html: string, dropBlockquotes = true): string {
   let text = html;
   // Drop style and script blocks
@@ -297,7 +305,7 @@ function parseMissiveBody(
       }
       for (const m of payload.external_messages ?? []) {
         const rawText = String(m.preview ?? m.body ?? '');
-        const text = (rawText.includes('<') ? stripHtmlToText(rawText) : rawText)
+        const text = (looksLikeHtml(rawText) ? stripHtmlToText(rawText) : rawText)
           .replace(/\s+/g, ' ')
           .trim();
         if (!text) continue;
@@ -322,7 +330,7 @@ function parseMissiveBody(
         return {
           lastSender: last.sender,
           lastLine: last.text.slice(0, 260),
-          tailBlock: fullBlock.slice(0, 2600),
+          tailBlock: fullBlock.slice(0, 2400),
           isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
         };
       }
@@ -335,7 +343,7 @@ function parseMissiveBody(
   return {
     lastSender: 'Missive',
     lastLine: proseIntro.slice(0, 260),
-    tailBlock: proseIntro.slice(0, 2600),
+    tailBlock: proseIntro.slice(0, 2400),
     isOperatorLast: false,
   };
 }
@@ -415,7 +423,7 @@ function parseEmailBody(
     );
     if (rawBlockMatch) {
       const raw = rawBlockMatch[1];
-      decodedBody = raw.includes('<') ? stripHtmlToText(raw) : raw.trim();
+      decodedBody = looksLikeHtml(raw) ? stripHtmlToText(raw) : raw.trim();
     }
   }
 
@@ -555,7 +563,7 @@ export function extractLastMessages(
   const tailBlock = recent
     .map((m) => `${m.time ? `[${m.time}] ` : ''}${m.sender}: ${m.text}`)
     .join('\n')
-    .slice(0, 2600);
+    .slice(0, 2400);
 
   return {
     lastSender: last.sender,
@@ -609,23 +617,25 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         } => e !== null
       );
 
-    // Deduplicate scheduled snapshots by logical key, preferring the highest filename snapshot clock
-    // over mtime so a vault rewrite of an older snapshot (-0500) never beats a newer snapshot (-1200).
-    const bestByKey = new Map<string, (typeof candidates)[number]>();
+    // Group candidates by logical dedupe key, ordering each group newest-snapshot-first
+    // (highest filename clock first, then mtime) so if the newest snapshot is empty or mid-write,
+    // we fall back cleanly to the previous valid snapshot for the same conversation.
+    const groupsByKey = new Map<string, (typeof candidates)[number][]>();
     for (const c of candidates) {
-      const prev = bestByKey.get(c.dedupeKey);
-      if (
-        !prev ||
-        c.snapshotClock > prev.snapshotClock ||
-        (c.snapshotClock === prev.snapshotClock &&
-          (c.mtimeMs > prev.mtimeMs || (c.mtimeMs === prev.mtimeMs && c.f.localeCompare(prev.f) > 0)))
-      ) {
-        bestByKey.set(c.dedupeKey, c);
-      }
+      const arr = groupsByKey.get(c.dedupeKey) ?? [];
+      arr.push(c);
+      groupsByKey.set(c.dedupeKey, arr);
     }
-    const deduped = Array.from(bestByKey.values()).sort(
-      (a, b) => b.mtimeMs - a.mtimeMs || b.f.localeCompare(a.f)
-    );
+    const orderedGroups = Array.from(groupsByKey.values())
+      .map((group) =>
+        group.sort(
+          (a, b) =>
+            b.snapshotClock - a.snapshotClock ||
+            b.mtimeMs - a.mtimeMs ||
+            b.f.localeCompare(a.f)
+        )
+      )
+      .sort((a, b) => b[0].mtimeMs - a[0].mtimeMs || b[0].f.localeCompare(a[0].f));
 
     const readFrontmatterPrefix = (filePath: string): string => {
       const fd = fs.openSync(filePath, 'r');
@@ -643,66 +653,79 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       }
     };
 
-    for (const entry of deduped) {
+    for (const group of orderedGroups) {
       if (items.length >= 40) break;
-      // Fast frontmatter peek to skip non-comms or internal notes without reading large transcript bodies
-      const head = readFrontmatterPrefix(entry.full);
-      const fmPeek = parseFrontmatter(head, entry.f);
-      if (fmPeek.internal || !fmPeek.channel) continue;
+      for (const entry of group) {
+        let head: string;
+        try {
+          head = readFrontmatterPrefix(entry.full);
+        } catch {
+          // File may have been renamed/deleted by a concurrent vault sync; skip cleanly
+          continue;
+        }
+        const fmPeek = parseFrontmatter(head, entry.f);
+        if (fmPeek.internal || !fmPeek.channel) continue;
 
-      const content = fs.readFileSync(entry.full, 'utf8');
-      const fm = parseFrontmatter(content, entry.f);
-      if (fm.internal || !fm.channel) continue;
+        let content: string;
+        try {
+          content = fs.readFileSync(entry.full, 'utf8');
+        } catch {
+          continue;
+        }
+        const fm = parseFrontmatter(content, entry.f);
+        if (fm.internal || !fm.channel) continue;
 
-      const parsed = extractLastMessages(
-        content,
-        fm.channel,
-        config.operatorNames,
-        config.operatorEmail
-      );
-      if (!parsed) continue;
+        const parsed = extractLastMessages(
+          content,
+          fm.channel,
+          config.operatorNames,
+          config.operatorEmail
+        );
+        if (!parsed) continue;
 
-      const workspace = classifyWorkspace(config, `${entry.f} ${fm.contact} ${fm.title}`, 'comms');
-      const id = `comm_${crypto.createHash('sha1').update(entry.dedupeKey).digest('hex').slice(0, 14)}`;
-      const updatedIso = new Date(entry.mtimeMs).toISOString();
-      const direction: CommsItem['direction'] =
-        fm.channel === 'Calls'
-          ? 'inbound'
-          : parsed.isOperatorLast
-            ? 'waiting_external'
-            : 'inbound';
-      const state: CommsItem['state'] =
-        fm.channel === 'Calls'
-          ? 'waiting'
-          : parsed.isOperatorLast
-            ? 'waiting'
-            : 'needs_reply';
-
-      items.push({
-        id,
-        workspace,
-        channel: fm.channel,
-        direction,
-        state,
-        contact: fm.contact,
-        subject: parsed.subjectOverride
-          ? `${parsed.subjectOverride} · ${fm.date}`
-          : `${fm.title} · ${fm.date}`,
-        preview:
+        const workspace = classifyWorkspace(config, `${entry.f} ${fm.contact} ${fm.title}`, 'comms');
+        const id = `comm_${crypto.createHash('sha1').update(entry.dedupeKey).digest('hex').slice(0, 14)}`;
+        const updatedIso = new Date(entry.mtimeMs).toISOString();
+        const direction: CommsItem['direction'] =
           fm.channel === 'Calls'
-            ? parsed.lastLine
-            : `${parsed.lastSender}: ${parsed.lastLine}`,
-        fullText: parsed.tailBlock,
-        sourceFile: entry.f,
-        threadId: null,
-        threadLink: null,
-        createdAt: updatedIso,
-        updatedAt: updatedIso,
-      });
+            ? 'inbound'
+            : parsed.isOperatorLast
+              ? 'waiting_external'
+              : 'inbound';
+        const state: CommsItem['state'] =
+          fm.channel === 'Calls'
+            ? 'waiting'
+            : parsed.isOperatorLast
+              ? 'waiting'
+              : 'needs_reply';
+
+        items.push({
+          id,
+          workspace,
+          channel: fm.channel,
+          direction,
+          state,
+          contact: fm.contact,
+          subject: parsed.subjectOverride
+            ? `${parsed.subjectOverride} · ${fm.date}`
+            : `${fm.title} · ${fm.date}`,
+          preview:
+            fm.channel === 'Calls'
+              ? parsed.lastLine
+              : `${parsed.lastSender}: ${parsed.lastLine}`,
+          fullText: parsed.tailBlock,
+          sourceFile: entry.f,
+          threadId: null,
+          threadLink: null,
+          createdAt: updatedIso,
+          updatedAt: updatedIso,
+        });
+        break;
+      }
     }
     return { items, scannedOk: true };
   } catch (err) {
     console.warn('[comms-collector] failed:', (err as Error).message);
-    return { items: [], scannedOk: false };
+    return { items, scannedOk: false };
   }
 }

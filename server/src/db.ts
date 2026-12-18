@@ -951,17 +951,15 @@ export class Store {
       }
     }
 
-    // Reopen an archived vault conversation ONLY when actual message content changes
-    // (never on identical hourly snapshots or mtime-only git touches, and never for static Call summaries).
-    const contentChanged = Boolean(
-      existing && (item.preview !== existing.preview || item.fullText !== existing.full_text)
-    );
+    // Reopen an archived vault conversation ONLY when the latest message preview changes
+    // (never on full_text truncation changes, identical hourly snapshots, mtime touches, or static Call summaries).
+    const latestMessageChanged = Boolean(existing && item.preview !== existing.preview);
     const hasNewInboundActivity =
       existing &&
       existing.state === 'archived' &&
       item.direction === 'inbound' &&
       item.channel !== 'Calls' &&
-      contentChanged;
+      latestMessageChanged;
 
     const state =
       existing &&

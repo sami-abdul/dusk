@@ -1071,6 +1071,22 @@ Can we review the milestone schedule?
     expect(parsedExt).not.toBeNull();
     expect(parsedExt!.isOperatorLast).toBe(false);
 
+    // Operator display name with email still matches when operatorEmail is unset (never drops to needs_reply)
+    const operatorNoEmailConfig = extractLastMessages(
+      `---\nsource: zoho-mail\ntitle: Update\n---\n- Sender: Alex Rivera <alex@company.example>\n\nSent the deck.`,
+      'Email',
+      ['Alex'],
+      ''
+    );
+    expect(operatorNoEmailConfig).not.toBeNull();
+    expect(operatorNoEmailConfig!.isOperatorLast).toBe(true);
+
+    // Missive plain text with literal '<' and '>' is NEVER mangled as HTML
+    const missiveMath = `---\ntitle: Budget Missive\n---\n~~~json\n{"external_messages":[{"delivered_at":1766041200,"from_field":{"name":"Taylor"},"preview":"Budget < 5k, delivery > Friday"}]}\n~~~`;
+    const parsedMath = extractLastMessages(missiveMath, 'Missive', ['Alex']);
+    expect(parsedMath).not.toBeNull();
+    expect(parsedMath!.lastLine).toBe('Budget < 5k, delivery > Friday');
+
     const zohoNote = `---
 source: zoho-mail
 title: Acme Partner Update
@@ -1129,6 +1145,12 @@ Summary intro paragraph for the weekly call.
       );
       const futureTime = new Date(Date.now() + 5000);
       fs.utimesSync(olderSnapPath, futureTime, futureTime);
+
+      // Empty newest snapshot (-1300) falls back cleanly to valid -1200 snapshot
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-client-missive-team-1300.md'),
+        '---\ntitle: Client Missive\n---\n'
+      );
 
       // Long frontmatter (>2 KiB) must NOT skip call recordings
       const longFrontmatterCall = `---\ntype: meeting\nnotes: "${'x'.repeat(2200)}"\nchannel: call-recording\ntitle: Long Frontmatter Call\n---\n# Long Frontmatter Call\n\n## What was said\n\n1. **Action locked.** Ship release Friday.\n`;
@@ -1364,10 +1386,14 @@ Summary intro paragraph for the weekly call.
     expect(store.getCommsById('comm_sibling_topic')).not.toBeNull();
     expect(store.getCommsById('draft_keep_me')).not.toBeNull();
 
-    // extractStartedThreadId handles progress text followed by JSON line
+    // extractStartedThreadId handles progress text, prefers thread.id over command id, and rejects "OK"
     expect(extractStartedThreadId('Creating thread...\n{"threadId":"thread:abc123"}\n')).toBe(
       'thread:abc123'
     );
+    expect(
+      extractStartedThreadId('{"id":"cmd_8f2a","thread":{"id":"thread:real-99"}}')
+    ).toBe('thread:real-99');
+    expect(extractStartedThreadId('Started\nOK\n')).toBeNull();
 
     store.replaceProjects([
       {

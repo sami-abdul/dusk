@@ -161,13 +161,19 @@ export function extractStartedThreadId(rawOut: string): string | null {
   const pickFromObj = (parsed: unknown): string | null => {
     if (!parsed || typeof parsed !== 'object') return null;
     const obj = parsed as Record<string, unknown>;
-    const direct = obj.threadId ?? obj.thread_id ?? obj.id;
-    if (typeof direct === 'string' && isValidThreadId(direct.trim())) {
-      return direct.trim();
+    const explicit = obj.threadId ?? obj.thread_id;
+    if (typeof explicit === 'string' && isValidThreadId(explicit.trim())) {
+      return explicit.trim();
     }
     const th = obj.thread as Record<string, unknown> | undefined;
-    if (th && typeof th.id === 'string' && isValidThreadId(th.id.trim())) {
-      return th.id.trim();
+    if (th && typeof th === 'object') {
+      const nested = th.threadId ?? th.thread_id ?? th.id;
+      if (typeof nested === 'string' && isValidThreadId(nested.trim())) {
+        return nested.trim();
+      }
+    }
+    if (!th && typeof obj.id === 'string' && isValidThreadId(obj.id.trim())) {
+      return obj.id.trim();
     }
     return null;
   };
@@ -197,9 +203,14 @@ export function extractStartedThreadId(rawOut: string): string | null {
     }
   }
 
-  // 3. Fallback: plain thread ID on final non-empty line
-  const lastLine = lines[lines.length - 1] ?? '';
-  return isValidThreadId(lastLine) ? lastLine : null;
+  // 3. Fallback: strictly single-line thread-shaped ID (UUID or prefixed id, never "OK" / "Done")
+  if (lines.length === 1) {
+    const sole = lines[0];
+    if (isValidThreadId(sole) && (sole.includes(':') || sole.includes('-')) && sole.length >= 8) {
+      return sole;
+    }
+  }
+  return null;
 }
 
 export async function startT3Thread(
