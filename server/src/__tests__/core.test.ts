@@ -1500,6 +1500,16 @@ Summary intro paragraph for the weekly call.
           },
         },
         {
+          repository: 'org/timeout-repo',
+          number: 55,
+          url: 'https://github.com/org/timeout-repo/pull/55',
+          snapshot: {
+            state: 'OPEN',
+            title: 'chore: flaky integration test',
+            checksState: 'TIMED_OUT',
+          },
+        },
+        {
           repository: 'org/closed-repo',
           number: 7,
           url: 'https://github.com/org/closed-repo/pull/7',
@@ -1535,7 +1545,7 @@ Summary intro paragraph for the weekly call.
       }
     );
 
-    expect(prs).toHaveLength(2);
+    expect(prs).toHaveLength(3);
     expect(prs[0]).toMatchObject({
       repository: 'org/service-api',
       number: 42,
@@ -1557,6 +1567,11 @@ Summary intro paragraph for the weekly call.
       waitingOn: 'Approved',
       additions: 18,
       deletions: 2,
+    });
+    expect(prs[2]).toMatchObject({
+      repository: 'org/timeout-repo',
+      number: 55,
+      checksState: 'failing',
     });
   });
 });

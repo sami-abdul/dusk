@@ -104,12 +104,12 @@ export const api = {
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}`
     ),
 
-  configureThread: (threadId: string, provider: string, model: string) =>
+  configureThread: (threadId: string, provider: string, model: string, skipSync = false) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
       `/api/threads/${encodeURIComponent(threadId)}/configure`,
       {
         method: 'POST',
-        body: JSON.stringify({ provider, model }),
+        body: JSON.stringify({ provider, model, skipSync }),
       }
     ),
 

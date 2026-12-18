@@ -66,7 +66,9 @@ export function WorkstreamsView({
   const [peekMessages, setPeekMessages] = useState<ThreadMessageItem[]>([]);
   const [peekLoading, setPeekLoading] = useState(false);
   const [peekError, setPeekError] = useState<string | null>(null);
-  const peekCacheRef = useRef<Map<string, ThreadMessageItem[]>>(new Map());
+  const peekCacheRef = useRef<Map<string, { versionKey: string; messages: ThreadMessageItem[] }>>(
+    new Map()
+  );
   const peekReqIdRef = useRef(0);
   const activePeekThreadRef = useRef<string | null>(null);
 
@@ -132,37 +134,41 @@ export function WorkstreamsView({
     };
   }, [workspaceScoped]);
 
-  const loadPeekMessages = useCallback(async (threadId: string, force = false) => {
-    const reqId = ++peekReqIdRef.current;
-    activePeekThreadRef.current = threadId;
-    if (!force && peekCacheRef.current.has(threadId)) {
-      setPeekMessages(peekCacheRef.current.get(threadId)!);
-      setPeekLoading(false);
-      setPeekError(null);
-      return;
-    }
-    setPeekMessages([]);
-    setPeekLoading(true);
-    setPeekError(null);
-    try {
-      const res = await api.getThreadMessages(threadId, 8);
-      peekCacheRef.current.set(threadId, res.messages);
-      if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
-        setPeekMessages(res.messages);
-      }
-    } catch (err) {
-      if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
-        setPeekError((err as Error).message);
-      }
-    } finally {
-      if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
+  const loadPeekMessages = useCallback(
+    async (threadId: string, versionKey: string, force = false) => {
+      const reqId = ++peekReqIdRef.current;
+      activePeekThreadRef.current = threadId;
+      const cached = peekCacheRef.current.get(threadId);
+      if (!force && cached && cached.versionKey === versionKey) {
+        setPeekMessages(cached.messages);
         setPeekLoading(false);
+        setPeekError(null);
+        return;
       }
-    }
-  }, []);
+      setPeekMessages([]);
+      setPeekLoading(true);
+      setPeekError(null);
+      try {
+        const res = await api.getThreadMessages(threadId, 8);
+        peekCacheRef.current.set(threadId, { versionKey, messages: res.messages });
+        if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
+          setPeekMessages(res.messages);
+        }
+      } catch (err) {
+        if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
+          setPeekError((err as Error).message);
+        }
+      } finally {
+        if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
+          setPeekLoading(false);
+        }
+      }
+    },
+    []
+  );
 
-  const togglePeek = (threadId: string) => {
-    if (peekThreadId === threadId) {
+  const togglePeek = (ws: Workstream) => {
+    if (peekThreadId === ws.threadId) {
       peekReqIdRef.current += 1;
       activePeekThreadRef.current = null;
       setPeekThreadId(null);
@@ -171,8 +177,9 @@ export function WorkstreamsView({
       setPeekLoading(false);
       return;
     }
-    setPeekThreadId(threadId);
-    void loadPeekMessages(threadId, false);
+    const versionKey = `${ws.itemCount}:${ws.lastActivityAt}`;
+    setPeekThreadId(ws.threadId);
+    void loadPeekMessages(ws.threadId, versionKey, false);
   };
 
   const statusTone = (status: Workstream['status']) => {
@@ -390,7 +397,7 @@ export function WorkstreamsView({
                       )}
                       <button
                         type="button"
-                        onClick={() => togglePeek(ws.threadId)}
+                        onClick={() => togglePeek(ws)}
                         className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors ${
                           isPeekOpen
                             ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
@@ -543,7 +550,13 @@ export function WorkstreamsView({
                         </span>
                         <button
                           type="button"
-                          onClick={() => void loadPeekMessages(ws.threadId, true)}
+                          onClick={() =>
+                            void loadPeekMessages(
+                              ws.threadId,
+                              `${ws.itemCount}:${ws.lastActivityAt}`,
+                              true
+                            )
+                          }
                           disabled={peekLoading}
                           className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink)] disabled:opacity-50"
                         >

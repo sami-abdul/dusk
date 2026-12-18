@@ -106,12 +106,13 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
   const boundStreamsByProvider = useMemo(() => {
     const m = new Map<string, Workstream[]>();
     for (const w of snapshot.workstreams) {
+      if (workspaceFilter !== 'all' && w.workspace !== workspaceFilter) continue;
       const arr = m.get(w.activeProvider) ?? [];
       arr.push(w);
       m.set(w.activeProvider, arr);
     }
     return m;
-  }, [snapshot.workstreams]);
+  }, [snapshot.workstreams, workspaceFilter]);
 
   const ownerScopedTrackers = useMemo(() => {
     return snapshot.trackers.filter((t) => {
@@ -186,21 +187,27 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
       for (const ws of streams) {
         try {
           const nextModel = chooseTargetModel(ws, targetSub.provider);
-          const res = await api.configureThread(ws.threadId, targetSub.providerId, nextModel);
+          // Skip per-stream full sync so batch failover completes quickly, then run one final sync
+          const res = await api.configureThread(
+            ws.threadId,
+            targetSub.providerId,
+            nextModel,
+            true
+          );
           latestSnap = res.snapshot;
           moved++;
         } catch {
           failed++;
         }
       }
-      if (latestSnap) {
-        onSnapshot(latestSnap);
-      } else {
+      if (moved > 0) {
         try {
-          onSnapshot(await api.getSnapshot());
+          onSnapshot(await api.syncNow());
         } catch {
-          // ignore secondary refresh failure
+          if (latestSnap) onSnapshot(latestSnap);
         }
+      } else if (latestSnap) {
+        onSnapshot(latestSnap);
       }
       if (moved > 0 && failed === 0) {
         toast.success(`Reassigned ${moved} stream${moved === 1 ? '' : 's'} to ${targetSub.name}`);

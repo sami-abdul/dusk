@@ -677,6 +677,7 @@ export async function createApp(opts?: {
       .object({
         provider: z.string().refine(isValidProviderOrModel, 'Invalid provider identifier'),
         model: z.string().refine(isValidProviderOrModel, 'Invalid model identifier'),
+        skipSync: z.boolean().optional().default(false),
       })
       .parse(req.body);
 
@@ -691,7 +692,7 @@ export async function createApp(opts?: {
       summary: `Switched thread to ${body.provider} (${body.model})`,
       detail: null,
     });
-    const snapshot = await sync.syncNow(false);
+    const snapshot = body.skipSync ? sync.emitSnapshot() : await sync.syncNow(false);
     return { ok: true, snapshot };
   });
 

@@ -470,12 +470,33 @@ export function normalizeOpenPullRequests(
   config: RuntimeConfig
 ): OpenPullRequest[] {
   const mapChecksState = (raw: unknown): OpenPullRequest['checksState'] => {
-    const low = String(raw ?? '').toLowerCase().trim();
-    if (low === 'passing' || low === 'success' || low === 'passed') return 'passing';
-    if (low === 'failing' || low === 'failure' || low === 'failed' || low === 'error') {
+    const low = String(raw ?? '').toLowerCase().trim().replace(/-/g, '_');
+    if (low === 'passing' || low === 'success' || low === 'passed' || low === 'neutral' || low === 'skipped') {
+      return 'passing';
+    }
+    if (
+      low === 'failing' ||
+      low === 'failure' ||
+      low === 'failed' ||
+      low === 'error' ||
+      low === 'timed_out' ||
+      low === 'cancelled' ||
+      low === 'canceled' ||
+      low === 'action_required' ||
+      low === 'startup_failure' ||
+      low === 'stale'
+    ) {
       return 'failing';
     }
-    if (low === 'pending' || low === 'running' || low === 'queued' || low === 'in_progress') {
+    if (
+      low === 'pending' ||
+      low === 'running' ||
+      low === 'queued' ||
+      low === 'in_progress' ||
+      low === 'waiting' ||
+      low === 'requested' ||
+      low === 'expected'
+    ) {
       return 'pending';
     }
     return 'unknown';
