@@ -12,7 +12,7 @@ const MAX_CONCURRENT_JOBS = 1;
 const MAX_WAV_BYTES = 10 * 1024 * 1024;
 const MAX_DURATION_SEC = 120;
 const DEFAULT_IDLE_SHUTDOWN_MS = 15 * 60_000;
-const WORKER_READY_TIMEOUT_MS = 45_000;
+const WORKER_READY_TIMEOUT_MS = 120_000;
 const WORKER_JOB_TIMEOUT_MS = 60_000;
 
 export class VoiceBusyError extends Error {
