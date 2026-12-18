@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { dedupeKeyForVaultFilename } from './collectors/comms.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -911,7 +912,7 @@ export class Store {
       | undefined;
 
     // Seamless upgrade migration: when a vault item's ID changed (e.g. hourly snapshot dedup),
-    // inherit archived/approved state from the prior row for the same file or same-day snapshot feed.
+    // inherit archived/approved state ONLY from a prior row matching the exact file or exact logical dedupe key.
     if (!existing && item.sourceFile && !item.threadId) {
       const byFile = this.db
         .prepare(
@@ -924,21 +925,28 @@ export class Store {
       if (byFile) {
         existing = byFile;
       } else {
-        const snapshotPrefix = item.sourceFile.replace(
-          /-(?:[01]\d|2[0-3])(?:00|[0-5]\d[0-5]\d)\.md$/i,
-          '-'
-        );
-        if (snapshotPrefix !== item.sourceFile) {
-          const escapedPrefix = snapshotPrefix.replace(/[\\%_]/g, (m) => `\\${m}`);
-          existing = this.db
+        const targetKey = dedupeKeyForVaultFilename(item.sourceFile);
+        if (targetKey !== item.sourceFile.toLowerCase()) {
+          const escapedPrefix = `${targetKey}-`.replace(/[\\%_]/g, (m) => `\\${m}`);
+          const candidates = this.db
             .prepare(
-              `SELECT state, updated_at, preview, full_text FROM comms_items
-               WHERE thread_id IS NULL AND source_file LIKE ? ESCAPE '\\'
-               ORDER BY updated_at DESC LIMIT 1`
+              `SELECT source_file, state, updated_at, preview, full_text FROM comms_items
+               WHERE thread_id IS NULL AND LOWER(source_file) LIKE ? ESCAPE '\\'
+               ORDER BY updated_at DESC`
             )
-            .get(`${escapedPrefix}%`) as
-            | { state: string; updated_at: string; preview: string; full_text: string }
-            | undefined;
+            .all(`${escapedPrefix}%`) as {
+            source_file: string;
+            state: string;
+            updated_at: string;
+            preview: string;
+            full_text: string;
+          }[];
+          const exactMatch = candidates.find(
+            (c) => dedupeKeyForVaultFilename(c.source_file) === targetKey
+          );
+          if (exactMatch) {
+            existing = exactMatch;
+          }
         }
       }
     }
@@ -1005,13 +1013,24 @@ export class Store {
     return this.getCommsById(id);
   }
 
-  pruneStaleVaultComms(activeIds: Set<string>): number {
+  pruneSupersededVaultSnapshots(activeItems: { id: string; sourceFile: string | null }[]): number {
+    const activeIds = new Set(activeItems.map((i) => i.id));
+    const activeKeys = new Set(
+      activeItems
+        .filter((i) => i.sourceFile)
+        .map((i) => dedupeKeyForVaultFilename(i.sourceFile!))
+    );
+    if (activeKeys.size === 0) return 0;
+
+    // Delete ONLY superseded hourly snapshot rows sharing the exact same logical dedupe key as an active item.
+    // Never delete unanswered or archived conversations outside the current 7-day / 40-item scan window.
     const rows = this.db
-      .prepare(`SELECT id FROM comms_items WHERE source_file IS NOT NULL AND thread_id IS NULL`)
-      .all() as { id: string }[];
+      .prepare(`SELECT id, source_file FROM comms_items WHERE source_file IS NOT NULL AND thread_id IS NULL`)
+      .all() as { id: string; source_file: string }[];
     let removed = 0;
     for (const row of rows) {
-      if (!activeIds.has(row.id)) {
+      if (activeIds.has(row.id)) continue;
+      if (activeKeys.has(dedupeKeyForVaultFilename(row.source_file))) {
         this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
         removed++;
       }

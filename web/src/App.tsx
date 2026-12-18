@@ -251,6 +251,21 @@ export function App() {
     [snapshot, handleJumpToCard]
   );
 
+  const handleJumpToComms = useCallback(
+    (commsId: string) => {
+      if (snapshot) {
+        const item = snapshot.comms.find((c) => c.id === commsId);
+        if (item && workspaceFilter !== 'all' && item.workspace !== workspaceFilter) {
+          setWorkspaceFilter('all');
+        }
+      }
+      setSelectedCommsId(commsId);
+      setCommsJumpRequest({ commsId, nonce: Date.now() });
+      setView('comms');
+    },
+    [snapshot, workspaceFilter]
+  );
+
   const navRef = useRef<HTMLDivElement>(null);
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
@@ -547,6 +562,7 @@ export function App() {
                 workspaceFilter={workspaceFilter}
                 selectedId={selectedCommsId}
                 jumpRequest={commsJumpRequest}
+                onJumpHandled={() => setCommsJumpRequest(null)}
                 onSelectId={setSelectedCommsId}
                 onSnapshot={setSnapshot}
               />
@@ -568,11 +584,7 @@ export function App() {
               snapshot={snapshot}
               onNavigate={setView}
               onSelectCard={handleJumpToCard}
-              onSelectComms={(id) => {
-                setSelectedCommsId(id);
-                setCommsJumpRequest({ commsId: id, nonce: Date.now() });
-                setView('comms');
-              }}
+              onSelectComms={handleJumpToComms}
               onSyncNow={() => void handleSync()}
               onOpenActivity={() => setActivityOpen(true)}
               onNewWorkstream={() => setNewWorkstreamOpen(true)}

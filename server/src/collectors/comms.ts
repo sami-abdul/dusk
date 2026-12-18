@@ -20,15 +20,37 @@ function isOperatorSender(
   operatorNames: string[],
   operatorEmail?: string
 ): boolean {
-  const low = sender.trim().toLowerCase();
-  if (!low) return false;
-  if (operatorEmail && low.includes(operatorEmail.trim().toLowerCase())) {
-    return true;
+  const trimmed = sender.trim();
+  if (!trimmed) return false;
+
+  // If the sender contains an email address, verify the address directly so an external contact
+  // who shares a first name (e.g. alex@client.example) is never misclassified as the operator.
+  const emailMatch = trimmed.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
+  if (emailMatch) {
+    const senderEmail = emailMatch[0].toLowerCase();
+    if (operatorEmail && operatorEmail.trim()) {
+      return senderEmail === operatorEmail.trim().toLowerCase();
+    }
+    return false;
   }
+
+  const displayName = trimmed.replace(/<[^>]*>/g, '').trim().toLowerCase();
+  if (!displayName) return false;
+  const tokens = displayName.split(/\s+/).filter(Boolean);
   return operatorNames.some((name) => {
     const n = name.trim().toLowerCase();
-    return n.length > 0 && (low === n || low.split(/[\s<>,@]+/).includes(n));
+    return n.length > 0 && (displayName === n || tokens.includes(n));
   });
+}
+
+export function extractSnapshotClock(filename: string): number {
+  const isSnapshotFeed = /(?:missive|zoho|gmail|backlog|inbox)/i.test(filename);
+  if (!isSnapshotFeed) return -1;
+  const m = filename.match(/-([01]\d|2[0-3])(00|[0-5]\d[0-5]\d)\.md$/i);
+  if (!m) return -1;
+  const hh = m[1];
+  const rest = m[2].length === 2 ? `${m[2]}00` : m[2];
+  return Number(`${hh}${rest}`);
 }
 
 export function dedupeKeyForVaultFilename(filename: string): string {
@@ -323,16 +345,14 @@ function parseEmailBody(
   operatorNames: string[],
   operatorEmail?: string
 ): ParsedMessageBlock | null {
-  // Strip fenced blocks first so metadata extraction only inspects top-of-note headers,
-  // never quoted email chains or ordinary prose inside the message body.
+  // Strip fenced blocks first so metadata extraction and plain-text prose only inspect
+  // the unquoted top message, never quoted email chains or ordinary prose inside the body.
   const unfenced = body.replace(/(?:~~~|```)[\s\S]*?(?:~~~|```)/g, '');
   const quoteBoundary = unfenced.search(
     /^(?:On\s+.{8,140}\bwrote:\s*|-{3,}\s*Original Message\s*-{3,}|>)/im
   );
-  const topSection = (quoteBoundary > 0 ? unfenced.slice(0, quoteBoundary) : unfenced)
-    .split(/\r?\n/)
-    .slice(0, 25)
-    .join('\n');
+  const unquotedUnfenced = quoteBoundary > 0 ? unfenced.slice(0, quoteBoundary) : unfenced;
+  const topSection = unquotedUnfenced.split(/\r?\n/).slice(0, 25).join('\n');
 
   let sender = '';
   let subject = '';
@@ -346,8 +366,8 @@ function parseEmailBody(
     subject = subjectMatch[1].replace(/[`*]/g, '').trim();
   }
 
-  // Extract prose outside fenced blocks (skipping boilerplate metadata lines)
-  const proseLines = unfenced
+  // Extract prose strictly from the unquoted section outside fenced blocks (skipping boilerplate metadata lines)
+  const proseLines = unquotedUnfenced
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(
@@ -566,33 +586,58 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         try {
           const st = fs.statSync(full);
           if (!st.isFile() || st.mtimeMs < cutoffMs) return null;
-          return { f, full, mtimeMs: st.mtimeMs, dedupeKey: dedupeKeyForVaultFilename(f) };
+          return {
+            f,
+            full,
+            mtimeMs: st.mtimeMs,
+            dedupeKey: dedupeKeyForVaultFilename(f),
+            snapshotClock: extractSnapshotClock(f),
+          };
         } catch {
           return null;
         }
       })
       .filter(
-        (e): e is { f: string; full: string; mtimeMs: number; dedupeKey: string } => e !== null
-      )
-      // Newest modified first; tiebreak lexicographically descending so -1200 beats -1000
-      .sort((a, b) => b.mtimeMs - a.mtimeMs || b.f.localeCompare(a.f));
+        (
+          e
+        ): e is {
+          f: string;
+          full: string;
+          mtimeMs: number;
+          dedupeKey: string;
+          snapshotClock: number;
+        } => e !== null
+      );
 
-    // Deduplicate scheduled snapshots by logical key WITHOUT capping before channel filtering,
-    // so generic non-comms meeting notes can never crowd out real conversations.
-    const seenKeys = new Set<string>();
-    const deduped: typeof candidates = [];
+    // Deduplicate scheduled snapshots by logical key, preferring the highest filename snapshot clock
+    // over mtime so a vault rewrite of an older snapshot (-0500) never beats a newer snapshot (-1200).
+    const bestByKey = new Map<string, (typeof candidates)[number]>();
     for (const c of candidates) {
-      if (seenKeys.has(c.dedupeKey)) continue;
-      seenKeys.add(c.dedupeKey);
-      deduped.push(c);
+      const prev = bestByKey.get(c.dedupeKey);
+      if (
+        !prev ||
+        c.snapshotClock > prev.snapshotClock ||
+        (c.snapshotClock === prev.snapshotClock &&
+          (c.mtimeMs > prev.mtimeMs || (c.mtimeMs === prev.mtimeMs && c.f.localeCompare(prev.f) > 0)))
+      ) {
+        bestByKey.set(c.dedupeKey, c);
+      }
     }
+    const deduped = Array.from(bestByKey.values()).sort(
+      (a, b) => b.mtimeMs - a.mtimeMs || b.f.localeCompare(a.f)
+    );
 
-    const readHead = (filePath: string, maxBytes = 1536): string => {
+    const readFrontmatterPrefix = (filePath: string): string => {
       const fd = fs.openSync(filePath, 'r');
       try {
-        const buf = Buffer.alloc(maxBytes);
-        const bytesRead = fs.readSync(fd, buf, 0, maxBytes, 0);
-        return buf.subarray(0, bytesRead).toString('utf8');
+        const buf = Buffer.alloc(8192);
+        const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+        const head = buf.subarray(0, bytesRead).toString('utf8');
+        // If frontmatter is longer than 8 KiB without closing delimiter, fall back to full file read
+        if (head.startsWith('---') && !/^---\r?\n[\s\S]*?\r?\n---/.test(head)) {
+          return fs.readFileSync(filePath, 'utf8');
+        }
+        return head;
       } finally {
         fs.closeSync(fd);
       }
@@ -600,8 +645,8 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
     for (const entry of deduped) {
       if (items.length >= 40) break;
-      // Fast frontmatter peek to skip non-comms or internal notes without reading large files
-      const head = readHead(entry.full);
+      // Fast frontmatter peek to skip non-comms or internal notes without reading large transcript bodies
+      const head = readFrontmatterPrefix(entry.full);
       const fmPeek = parseFrontmatter(head, entry.f);
       if (fmPeek.internal || !fmPeek.channel) continue;
 

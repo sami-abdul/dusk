@@ -179,7 +179,7 @@ export class SyncEngine {
       this.store.upsertCommsItem(c);
     }
     if (vaultCommsRes.scannedOk) {
-      this.store.pruneStaleVaultComms(new Set(vaultComms.map((c) => c.id)));
+      this.store.pruneSupersededVaultSnapshots(vaultComms);
     }
     if (!t3Res.t3Error) {
       this.store.retireSupersededThreadDrafts(

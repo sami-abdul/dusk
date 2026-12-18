@@ -26,6 +26,7 @@ interface CommsViewProps {
   workspaceFilter: string;
   selectedId?: string | null;
   jumpRequest?: { commsId: string; nonce: number } | null;
+  onJumpHandled?: () => void;
   onSelectId?: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
 }
@@ -102,6 +103,7 @@ export function CommsView({
   workspaceFilter,
   selectedId: controlledSelectedId,
   jumpRequest,
+  onJumpHandled,
   onSelectId,
   onSnapshot,
 }: CommsViewProps) {
@@ -120,18 +122,23 @@ export function CommsView({
   const [copied, setCopied] = useState(false);
   const handledJumpNonceRef = useRef<number | null>(null);
 
-  // Reset filters ONLY once per explicit external jump (e.g. CommandPalette), never on SSE ticks
+  // Reset filters ONLY once per explicit external jump (e.g. CommandPalette) and clear jumpRequest in App
+  // so remounting CommsView never replays an old jump.
   useEffect(() => {
     if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
     const match = snapshot.comms.find((c) => c.id === jumpRequest.commsId);
-    if (!match || match.state === 'archived') return;
     handledJumpNonceRef.current = jumpRequest.nonce;
+    if (!match || match.state === 'archived') {
+      onJumpHandled?.();
+      return;
+    }
     setTab('all');
     setChannelFilter('all');
     setQuery('');
     setLocalSelectedId(match.id);
     setMobileDetailOpen(true);
-  }, [jumpRequest, snapshot.comms]);
+    onJumpHandled?.();
+  }, [jumpRequest, snapshot.comms, onJumpHandled]);
 
   const tabScopedItems = useMemo(() => {
     return snapshot.comms.filter((c) => {

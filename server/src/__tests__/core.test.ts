@@ -1047,6 +1047,29 @@ Sounds good!
     expect(parsedQuotedEmail).not.toBeNull();
     expect(parsedQuotedEmail!.lastSender).toContain('Casey');
     expect(parsedQuotedEmail!.isOperatorLast).toBe(false);
+    // Plain-text quoted reply chain must be stripped from tailBlock too
+    expect(parsedQuotedEmail!.tailBlock).toContain('From the call notes we agreed on Thursday.');
+    expect(parsedQuotedEmail!.tailBlock).not.toContain('On Tue, 17 Dec 2026 Alex wrote:');
+    expect(parsedQuotedEmail!.tailBlock).not.toContain('Sounds good!');
+
+    // External contact sharing operator first name (alex@client.example) must stay inbound (isOperatorLast = false)
+    const externalSameFirstName = `---
+source: gmail
+title: External Inquiry
+---
+- Sender: Alex <alex@client.example>
+- Subject: Project scope
+
+Can we review the milestone schedule?
+`;
+    const parsedExt = extractLastMessages(
+      externalSameFirstName,
+      'Email',
+      ['Alex'],
+      'alex@team.example'
+    );
+    expect(parsedExt).not.toBeNull();
+    expect(parsedExt!.isOperatorLast).toBe(false);
 
     const zohoNote = `---
 source: zoho-mail
@@ -1095,12 +1118,23 @@ Summary intro paragraph for the weekly call.
       const meetingsDir = path.join(tmpVault, 'meetings');
       fs.mkdirSync(meetingsDir, { recursive: true });
       fs.writeFileSync(
-        path.join(meetingsDir, '2026-12-18-client-missive-team-0500.md'),
-        '---\ntitle: Client Missive\n---\nOlder 05:00 snapshot.'
-      );
-      fs.writeFileSync(
         path.join(meetingsDir, '2026-12-18-client-missive-team-1200.md'),
         '---\ntitle: Client Missive\n---\nNewer 12:00 snapshot.'
+      );
+      // Rewrite older -0500 snapshot with a newer mtime than -1200; -1200 must still win!
+      const olderSnapPath = path.join(meetingsDir, '2026-12-18-client-missive-team-0500.md');
+      fs.writeFileSync(
+        olderSnapPath,
+        '---\ntitle: Client Missive\n---\nOlder 05:00 snapshot.'
+      );
+      const futureTime = new Date(Date.now() + 5000);
+      fs.utimesSync(olderSnapPath, futureTime, futureTime);
+
+      // Long frontmatter (>2 KiB) must NOT skip call recordings
+      const longFrontmatterCall = `---\ntype: meeting\nnotes: "${'x'.repeat(2200)}"\nchannel: call-recording\ntitle: Long Frontmatter Call\n---\n# Long Frontmatter Call\n\n## What was said\n\n1. **Action locked.** Ship release Friday.\n`;
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-acme-sync.md'),
+        longFrontmatterCall
       );
       fs.writeFileSync(
         path.join(meetingsDir, '2026-12-18-client-zoho-0600.md'),
@@ -1165,9 +1199,9 @@ Summary intro paragraph for the weekly call.
       });
 
       expect(res.scannedOk).toBe(true);
-      expect(res.items).toHaveLength(3);
+      expect(res.items).toHaveLength(4);
       const channels = res.items.map((i) => i.channel).sort();
-      expect(channels).toEqual(['Calls', 'Email', 'Missive']);
+      expect(channels).toEqual(['Calls', 'Calls', 'Email', 'Missive']);
       const missive = res.items.find((i) => i.channel === 'Missive')!;
       expect(missive.fullText).toContain('Newer 12:00 snapshot.');
     } finally {
@@ -1264,8 +1298,70 @@ Summary intro paragraph for the weekly call.
       createdAt: '2026-12-18T06:00:00Z',
       updatedAt: '2026-12-18T06:00:00Z',
     });
-    expect(store.pruneStaleVaultComms(new Set(['comm_new_dedup', 'comm_call_1']))).toBe(1);
+    // Longer-prefix sibling topic (-missive-ops-0900) must NOT leak archived state into -missive-1200
+    store.upsertCommsItem({
+      id: 'comm_sibling_topic',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client Ops',
+      subject: 'Ops snapshot',
+      preview: 'Client: Ops update',
+      fullText: 'Client: Ops update',
+      sourceFile: '2026-12-18-acme-missive-tech-ops-0900.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T09:00:00Z',
+      updatedAt: '2026-12-18T09:00:00Z',
+    });
+    store.updateCommsState('comm_sibling_topic', 'archived');
+    store.upsertCommsItem({
+      id: 'comm_shorter_topic',
+      workspace: 'general',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Client Tech',
+      subject: 'Tech snapshot',
+      preview: 'Client: Tech update',
+      fullText: 'Client: Tech update',
+      sourceFile: '2026-12-18-acme-missive-tech-1200.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T12:00:00Z',
+      updatedAt: '2026-12-18T12:00:00Z',
+    });
+    expect(store.getCommsById('comm_shorter_topic')!.state).toBe('needs_reply');
+
+    // Older unanswered / archived conversations outside the current scan must NEVER be deleted by snapshot pruning
+    store.upsertCommsItem({
+      id: 'comm_older_needs_reply',
+      workspace: 'general',
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Older Client',
+      subject: 'Older Client · 2026-12-01',
+      preview: 'Still waiting',
+      fullText: 'Still waiting',
+      sourceFile: '2026-12-01-older-whatsapp.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-01T10:00:00Z',
+      updatedAt: '2026-12-01T10:00:00Z',
+    });
+
+    // Only the superseded -0500 snapshot for the exact active dedupeKey is pruned
+    expect(
+      store.pruneSupersededVaultSnapshots([
+        { id: 'comm_new_dedup', sourceFile: '2026-12-18-client-missive-1200.md' },
+        { id: 'comm_call_1', sourceFile: '2026-12-18-client-call-1-transcript.md' },
+      ])
+    ).toBe(1);
     expect(store.getCommsById('comm_old_hourly')).toBeNull();
+    expect(store.getCommsById('comm_older_needs_reply')).not.toBeNull();
+    expect(store.getCommsById('comm_sibling_topic')).not.toBeNull();
     expect(store.getCommsById('draft_keep_me')).not.toBeNull();
 
     // extractStartedThreadId handles progress text followed by JSON line
