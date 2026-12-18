@@ -778,7 +778,11 @@ export function HealthView({ snapshot, workspaceFilter, onSnapshot }: HealthView
                   snapshot.voiceStatus.available ? 'text-[var(--ok)]' : 'text-[var(--warn)]'
                 }`}
               >
-                {snapshot.voiceStatus.available ? 'Ready on host' : 'Not installed'}
+                {snapshot.voiceStatus.available
+                  ? snapshot.voiceStatus.warm
+                    ? 'Warm in memory'
+                    : 'Ready on host'
+                  : 'Not installed'}
               </span>
             </div>
           </div>

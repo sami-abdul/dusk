@@ -922,7 +922,8 @@ export async function createApp(opts?: {
   if (fs.existsSync(webDist)) {
     await app.register(fastifyStatic, { root: webDist, prefix: '/' });
     app.setNotFoundHandler((req, reply) => {
-      if (req.url.startsWith('/api/')) {
+      const urlPath = req.url.split('?')[0] ?? '';
+      if (urlPath.startsWith('/api/') || urlPath.startsWith('/assets/')) {
         return reply.code(404).send({ error: 'Not found' });
       }
       return reply.sendFile('index.html');
@@ -942,6 +943,7 @@ export async function createApp(opts?: {
     for (const client of Array.from(sseClients)) {
       client.cleanup();
     }
+    voice.close();
     store.close();
   });
 

@@ -7,6 +7,7 @@
     "dev": "pnpm --parallel --filter command-inbox-server --filter command-inbox-web dev",
     "build": "pnpm --filter command-inbox-web build && pnpm --filter command-inbox-server build",
     "test": "pnpm --filter command-inbox-server test",
+    "test:ui": "node scripts/e2e-smoke.mjs",
     "typecheck": "pnpm --filter command-inbox-server typecheck && pnpm --filter command-inbox-web typecheck",
     "start": "node server/dist/index.js"
   }

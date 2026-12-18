@@ -22,6 +22,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
+import { VoiceService } from '../services/voice.js';
 import type { InboxCard, PreferenceRule } from '../types.js';
 
 describe('T3 closing block, draft extraction, and comms parsing', () => {
@@ -1573,5 +1574,87 @@ Summary intro paragraph for the weekly call.
       number: 55,
       checksState: 'failing',
     });
+  });
+
+  it('reuses a warm VoiceService worker across dictations, recovers after crash, and shuts down on idle', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-voice-test-'));
+    const mockWorker = path.join(tmpRoot, 'mock-worker.mjs');
+    const mockFfmpeg = path.join(tmpRoot, 'mock-ffmpeg.sh');
+    try {
+      // Mock worker implementing the exact --worker JSON-lines protocol using Node (fast, zero Whisper download)
+      fs.writeFileSync(
+        mockWorker,
+        `import readline from 'node:readline';
+console.log(JSON.stringify({ ready: true, model: 'mock-base' }));
+const rl = readline.createInterface({ input: process.stdin });
+let count = 0;
+rl.on('line', (line) => {
+  const req = JSON.parse(line);
+  if (req.cmd === 'shutdown') {
+    console.log(JSON.stringify({ shutdown: true }));
+    process.exit(0);
+  }
+  count++;
+  console.log(JSON.stringify({ id: req.id, text: 'hello #' + count + ' pid=' + process.pid, duration_seconds: 1.2, model: 'mock-base' }));
+});
+`
+      );
+      // Mock ffmpeg writes a minimal WAV header, or fails when given an 'ogg' input to test ffmpeg error recovery
+      fs.writeFileSync(
+        mockFfmpeg,
+        `#!/bin/sh
+out=""
+for arg in "$@"; do
+  case "$arg" in
+    *.ogg)
+      sleep 0.3
+      exit 1
+      ;;
+  esac
+  out="$arg"
+done
+printf "RIFF0000WAVE" > "$out"
+`,
+        { mode: 0o700 }
+      );
+
+      const voice = new VoiceService(tmpRoot, {
+        pythonBin: process.execPath,
+        scriptPath: mockWorker,
+        ffmpegBin: mockFfmpeg,
+        idleShutdownMs: 250,
+        readyTimeoutMs: 5000,
+        jobTimeoutMs: 5000,
+      });
+
+      expect(voice.getStatus().available).toBe(true);
+      expect(voice.getStatus().warm).toBe(false);
+
+      const first = await voice.transcribeBuffer(Buffer.alloc(256, 1), 'wav');
+      expect(first.text).toMatch(/^hello #1 pid=\d+$/);
+      expect(voice.getStatus().warm).toBe(true);
+
+      // Second dictation reuses the SAME warm worker process (count increments to #2, same PID!)
+      const second = await voice.transcribeBuffer(Buffer.alloc(256, 1), 'wav');
+      expect(second.text).toBe(first.text.replace('#1', '#2'));
+
+      // A failing ffmpeg job spanning beyond idleShutdownMs must re-arm idle shutdown instead of leaking the warm worker
+      await expect(voice.transcribeBuffer(Buffer.alloc(256, 2), 'ogg')).rejects.toThrow();
+      expect(voice.getStatus().warm).toBe(true);
+
+      // After idleShutdownMs elapses following the failed ffmpeg job, worker still shuts down cleanly
+      await new Promise((r) => setTimeout(r, 400));
+      expect(voice.getStatus().warm).toBe(false);
+
+      // Next dictation transparently respawns a fresh worker (#1 again)
+      const third = await voice.transcribeBuffer(Buffer.alloc(256, 1), 'wav');
+      expect(third.text).toMatch(/^hello #1 pid=\d+$/);
+      expect(voice.getStatus().warm).toBe(true);
+
+      voice.close();
+      expect(voice.getStatus().warm).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

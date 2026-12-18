@@ -1,4 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Component,
+  type ErrorInfo,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { MotionConfig } from 'motion/react';
 import {
   Activity,
@@ -12,20 +23,133 @@ import {
   Server,
   Sun,
 } from 'lucide-react';
-import { ActivityDrawer } from '@/components/ActivityDrawer';
-import { CommsView } from '@/components/CommsView';
-import { CommandPalette } from '@/components/CommandPalette';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel, Kbd } from '@/components/FluidLabel';
-import { HealthView } from '@/components/HealthView';
 import { InboxView } from '@/components/InboxView';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
-import { NewWorkstreamModal } from '@/components/NewWorkstreamModal';
-import { WorkstreamsView } from '@/components/WorkstreamsView';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, formatRelativeTime } from '@/lib/api';
 import type { DashboardSnapshot } from '@/lib/types';
+
+class ChunkErrorBoundary extends Component<
+  {
+    label: string;
+    resetKey?: string;
+    inline?: boolean;
+    onDismiss?: () => void;
+    children: ReactNode;
+  },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: '' };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || 'Failed to load view' };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error(`[ChunkErrorBoundary:${this.props.label}]`, error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: { resetKey?: string }) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, message: '' });
+      this.props.onDismiss?.();
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      if (this.props.inline) {
+        return (
+          <div
+            role="alert"
+            className="fixed right-4 bottom-4 z-50 max-w-xs rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-4 shadow-xl"
+          >
+            <div className="text-xs font-semibold text-[var(--ink)]">
+              Could not load {this.props.label}
+            </div>
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+              Finish any draft first, then reload to load this dialog on the latest build.
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3 py-1.5 text-xs font-medium text-[var(--surface)] hover:opacity-90"
+              >
+                <RefreshCw className="size-3" />
+                Reload
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  this.setState({ hasError: false, message: '' });
+                  this.props.onDismiss?.();
+                }}
+                className="rounded-lg px-2 py-1.5 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <div className="flex h-full items-center justify-center p-8 text-center">
+          <div className="max-w-sm rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-6 shadow-sm">
+            <h2 className="font-editorial text-xl text-[var(--ink)]">
+              Could not load {this.props.label}
+            </h2>
+            <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              {this.state.message}. Reload once connected to pick up the latest build.
+            </p>
+            <div className="mt-4 flex items-center justify-center">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3.5 py-2 text-xs font-medium text-[var(--surface)] hover:opacity-90"
+              >
+                <RefreshCw className="size-3.5" />
+                Reload Command Inbox
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+// Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
+const WorkstreamsView = lazy(() =>
+  import('@/components/WorkstreamsView').then((m) => ({ default: m.WorkstreamsView }))
+);
+const CommsView = lazy(() =>
+  import('@/components/CommsView').then((m) => ({ default: m.CommsView }))
+);
+const HealthView = lazy(() =>
+  import('@/components/HealthView').then((m) => ({ default: m.HealthView }))
+);
+const CommandPalette = lazy(() =>
+  import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ActivityDrawer = lazy(() =>
+  import('@/components/ActivityDrawer').then((m) => ({ default: m.ActivityDrawer }))
+);
+const NewWorkstreamModal = lazy(() =>
+  import('@/components/NewWorkstreamModal').then((m) => ({ default: m.NewWorkstreamModal }))
+);
+
+function ViewFallback() {
+  return (
+    <div className="flex h-full items-center justify-center p-8 text-xs text-[var(--ink-muted)]">
+      Loading view...
+    </div>
+  );
+}
 
 type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health';
 
@@ -115,6 +239,22 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
+  // Keep overlays unmounted until first open (lazy chunk), then mounted so AnimatePresence exit springs play
+  const [paletteEverOpened, setPaletteEverOpened] = useState(false);
+  const [activityEverOpened, setActivityEverOpened] = useState(false);
+  const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
+
+  useEffect(() => {
+    if (paletteOpen && !paletteEverOpened) setPaletteEverOpened(true);
+  }, [paletteOpen, paletteEverOpened]);
+
+  useEffect(() => {
+    if (activityOpen && !activityEverOpened) setActivityEverOpened(true);
+  }, [activityOpen, activityEverOpened]);
+
+  useEffect(() => {
+    if (newWorkstreamOpen && !newWorkstreamEverOpened) setNewWorkstreamEverOpened(true);
+  }, [newWorkstreamOpen, newWorkstreamEverOpened]);
   const [dark, setDark] = useState(() => {
     const param = new URLSearchParams(window.location.search).get('theme');
     if (param === 'dark') return true;
@@ -549,59 +689,113 @@ export function App() {
                 onOpenHealth={() => setView('health')}
               />
             ) : view === 'workstreams' ? (
-              <WorkstreamsView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                onSnapshot={setSnapshot}
-                onJumpToCard={handleJumpToThreadCard}
-                onNewWorkstream={() => setNewWorkstreamOpen(true)}
-              />
+              <ChunkErrorBoundary key="workstreams" label="Workstreams">
+                <Suspense fallback={<ViewFallback />}>
+                  <WorkstreamsView
+                    snapshot={snapshot}
+                    workspaceFilter={workspaceFilter}
+                    onSnapshot={setSnapshot}
+                    onJumpToCard={handleJumpToThreadCard}
+                    onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
             ) : view === 'comms' ? (
-              <CommsView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                selectedId={selectedCommsId}
-                jumpRequest={commsJumpRequest}
-                onJumpHandled={() => setCommsJumpRequest(null)}
-                onSelectId={setSelectedCommsId}
-                onSnapshot={setSnapshot}
-              />
+              <ChunkErrorBoundary key="comms" label="Comms">
+                <Suspense fallback={<ViewFallback />}>
+                  <CommsView
+                    snapshot={snapshot}
+                    workspaceFilter={workspaceFilter}
+                    selectedId={selectedCommsId}
+                    jumpRequest={commsJumpRequest}
+                    onJumpHandled={() => setCommsJumpRequest(null)}
+                    onSelectId={setSelectedCommsId}
+                    onSnapshot={setSnapshot}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
             ) : (
-              <HealthView
-                snapshot={snapshot}
-                workspaceFilter={workspaceFilter}
-                onSnapshot={setSnapshot}
-              />
+              <ChunkErrorBoundary key="health" label="Health">
+                <Suspense fallback={<ViewFallback />}>
+                  <HealthView
+                    snapshot={snapshot}
+                    workspaceFilter={workspaceFilter}
+                    onSnapshot={setSnapshot}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
             )}
           </main>
         </div>
 
         {snapshot && (
           <>
-            <CommandPalette
-              open={paletteOpen}
-              onClose={() => setPaletteOpen(false)}
-              snapshot={snapshot}
-              onNavigate={setView}
-              onSelectCard={handleJumpToCard}
-              onSelectComms={handleJumpToComms}
-              onSyncNow={() => void handleSync()}
-              onOpenActivity={() => setActivityOpen(true)}
-              onNewWorkstream={() => setNewWorkstreamOpen(true)}
-            />
-            <ActivityDrawer
-              open={activityOpen}
-              onClose={() => setActivityOpen(false)}
-              entries={snapshot.recentAudit}
-            />
-            <NewWorkstreamModal
-              open={newWorkstreamOpen}
-              onClose={() => setNewWorkstreamOpen(false)}
-              snapshot={snapshot}
-              workspaceFilter={workspaceFilter}
-              onSnapshot={setSnapshot}
-              onStarted={() => setView('workstreams')}
-            />
+            {(paletteEverOpened || paletteOpen) && (
+              <ChunkErrorBoundary
+                label="Command Palette"
+                inline
+                resetKey={String(paletteOpen)}
+                onDismiss={() => {
+                  setPaletteOpen(false);
+                  setPaletteEverOpened(false);
+                }}
+              >
+                <Suspense fallback={null}>
+                  <CommandPalette
+                    open={paletteOpen}
+                    onClose={() => setPaletteOpen(false)}
+                    snapshot={snapshot}
+                    onNavigate={setView}
+                    onSelectCard={handleJumpToCard}
+                    onSelectComms={handleJumpToComms}
+                    onSyncNow={() => void handleSync()}
+                    onOpenActivity={() => setActivityOpen(true)}
+                    onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+            {(activityEverOpened || activityOpen) && (
+              <ChunkErrorBoundary
+                label="Activity Drawer"
+                inline
+                resetKey={String(activityOpen)}
+                onDismiss={() => {
+                  setActivityOpen(false);
+                  setActivityEverOpened(false);
+                }}
+              >
+                <Suspense fallback={null}>
+                  <ActivityDrawer
+                    open={activityOpen}
+                    onClose={() => setActivityOpen(false)}
+                    entries={snapshot.recentAudit}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+            {(newWorkstreamEverOpened || newWorkstreamOpen) && (
+              <ChunkErrorBoundary
+                label="New Workstream dialog"
+                inline
+                resetKey={String(newWorkstreamOpen)}
+                onDismiss={() => {
+                  setNewWorkstreamOpen(false);
+                  setNewWorkstreamEverOpened(false);
+                }}
+              >
+                <Suspense fallback={null}>
+                  <NewWorkstreamModal
+                    open={newWorkstreamOpen}
+                    onClose={() => setNewWorkstreamOpen(false)}
+                    snapshot={snapshot}
+                    workspaceFilter={workspaceFilter}
+                    onSnapshot={setSnapshot}
+                    onStarted={() => setView('workstreams')}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
           </>
         )}
       </div>
