@@ -217,6 +217,16 @@ export class Store {
         detail TEXT,
         created_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS dispatched_replies (
+        id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        card_id TEXT,
+        message_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
     `);
 
     // Backfill manual_priority_override column on existing SQLite files
@@ -286,7 +296,55 @@ export class Store {
     const res = this.db
       .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
       .run(cutoff);
+    const replyCutoff = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+    this.db.prepare(`DELETE FROM dispatched_replies WHERE created_at < ?`).run(replyCutoff);
     return Number(res.changes);
+  }
+
+  recordDispatchedReply(threadId: string, cardId: string | null, messageHash: string): void {
+    const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
+    this.db
+      .prepare(
+        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(id, threadId, cardId, messageHash, new Date().toISOString());
+  }
+
+  getRecentDispatchedReplyHashes(days = 14): Map<string, Set<string>> {
+    const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    const rows = this.db
+      .prepare(`SELECT thread_id, message_hash FROM dispatched_replies WHERE created_at >= ?`)
+      .all(cutoff) as { thread_id: string; message_hash: string }[];
+    const map = new Map<string, Set<string>>();
+    for (const r of rows) {
+      let set = map.get(r.thread_id);
+      if (!set) {
+        set = new Set<string>();
+        map.set(r.thread_id, set);
+      }
+      set.add(r.message_hash);
+    }
+    return map;
+  }
+
+  resolveNoOpOpenT3Cards(isNoOp: (summary: string) => boolean): number {
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(`SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND status = 'open'`)
+      .all() as { id: string; summary: string }[];
+    let cleared = 0;
+    for (const row of rows) {
+      if (isNoOp(row.summary)) {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'no_operator_action_needed', updated_at = ? WHERE id = ?`
+          )
+          .run(now, now, row.id);
+        cleared++;
+      }
+    }
+    return cleared;
   }
 
   listCards(status?: CardStatus): InboxCard[] {
@@ -306,7 +364,26 @@ export class Store {
   ): { card: InboxCard; isNew: boolean } {
     const now = new Date().toISOString();
     const nowMs = Date.now();
-    const existing = this.getCardRowByFingerprint(input.fingerprint);
+    let existing = this.getCardRowByFingerprint(input.fingerprint);
+    if (!existing && input.threadId) {
+      // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
+      // under an older kind fingerprint, update it in place instead of creating a duplicate card.
+      const migratedRow = this.db
+        .prepare(
+          `SELECT * FROM cards WHERE thread_id = ? AND ask_created_at = ? AND summary = ? LIMIT 1`
+        )
+        .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
+      if (migratedRow) {
+        this.db
+          .prepare(`UPDATE cards SET fingerprint = ? WHERE id = ?`)
+          .run(input.fingerprint, String(migratedRow.id));
+        existing = {
+          ...this.rowToCard(migratedRow),
+          fingerprint: input.fingerprint,
+          manualPriorityOverride: Boolean(migratedRow.manual_priority_override),
+        };
+      }
+    }
     if (existing) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
@@ -602,9 +679,16 @@ export class Store {
 
   resolveAnsweredT3Cards(
     latestHumanReplyByThread: Map<string, string>,
-    latestDoneAtByThread: Map<string, string> = new Map()
+    latestDoneAtByThread: Map<string, string> = new Map(),
+    supersededBeforeByThread: Map<string, string> = new Map()
   ): void {
-    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) return;
+    if (
+      latestHumanReplyByThread.size === 0 &&
+      latestDoneAtByThread.size === 0 &&
+      supersededBeforeByThread.size === 0
+    ) {
+      return;
+    }
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
@@ -623,6 +707,7 @@ export class Store {
 
       const replyAt = latestHumanReplyByThread.get(row.thread_id);
       const doneAt = latestDoneAtByThread.get(row.thread_id);
+      const supersededBefore = supersededBeforeByThread.get(row.thread_id);
       const openCount = openCountByThread.get(row.thread_id) ?? 1;
 
       const doneMs = doneAt ? Date.parse(doneAt) : NaN;
@@ -636,8 +721,18 @@ export class Store {
         continue;
       }
 
-      // Only auto-resolve directly on a human reply when a single open card exists on the thread;
-      // on multi-card threads, wait for explicit per-card resolution or an agent DONE block so sibling asks are never wiped.
+      // Direct human reply in T3 followed by a completed agent turn supersedes prior-cycle asks
+      const supersededMs = supersededBefore ? Date.parse(supersededBefore) : NaN;
+      if (Number.isFinite(supersededMs) && supersededMs > askMs) {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+          )
+          .run(supersededBefore!, now, row.id);
+        continue;
+      }
+
+      // On single-card threads, a direct human reply in T3 resolves the open card immediately
       const replyMs = replyAt ? Date.parse(replyAt) : NaN;
       if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
         // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens

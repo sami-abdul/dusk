@@ -1,4 +1,4 @@
-import type { CardStatus, DashboardSnapshot, Priority } from './types';
+import type { CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -79,6 +79,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ priority, remember }),
     }),
+
+  getThreadMessages: (threadId: string, limit = 16) =>
+    apiFetch<{ ok: boolean; threadId: string; messages: ThreadMessageItem[] }>(
+      `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}`
+    ),
 
   configureThread: (threadId: string, provider: string, model: string) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(

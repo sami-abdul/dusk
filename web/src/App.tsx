@@ -3,6 +3,7 @@ import { MotionConfig } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
+  History,
   Inbox,
   MessageSquare,
   Moon,
@@ -11,6 +12,7 @@ import {
   Server,
   Sun,
 } from 'lucide-react';
+import { ActivityDrawer } from '@/components/ActivityDrawer';
 import { CommsView } from '@/components/CommsView';
 import { CommandPalette } from '@/components/CommandPalette';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
@@ -107,6 +109,7 @@ export function App() {
   const [syncing, setSyncing] = useState(false);
   const [sseDisconnected, setSseDisconnected] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [dark, setDark] = useState(() => {
     const param = new URLSearchParams(window.location.search).get('theme');
     if (param === 'dark') return true;
@@ -337,6 +340,19 @@ export function App() {
             </button>
             <button
               type="button"
+              aria-label="Recent activity"
+              onClick={() => setActivityOpen(true)}
+              className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+            >
+              <History className="size-3.5" />
+              {snapshot && snapshot.recentAudit.length > 0 && (
+                <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                  {snapshot.recentAudit.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               aria-label="Sync now"
               disabled={syncing}
               onClick={() => void handleSync()}
@@ -507,7 +523,7 @@ export function App() {
                 workspaceFilter={workspaceFilter}
                 selectedCardId={selectedCardId}
                 jumpRequest={jumpRequest}
-                paletteOpen={paletteOpen}
+                paletteOpen={paletteOpen || activityOpen}
                 onSelectCard={setSelectedCardId}
                 onSnapshot={setSnapshot}
                 onOpenHealth={() => setView('health')}
@@ -538,18 +554,26 @@ export function App() {
         </div>
 
         {snapshot && (
-          <CommandPalette
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            snapshot={snapshot}
-            onNavigate={setView}
-            onSelectCard={handleJumpToCard}
-            onSelectComms={(id) => {
-              setSelectedCommsId(id);
-              setView('comms');
-            }}
-            onSyncNow={() => void handleSync()}
-          />
+          <>
+            <CommandPalette
+              open={paletteOpen}
+              onClose={() => setPaletteOpen(false)}
+              snapshot={snapshot}
+              onNavigate={setView}
+              onSelectCard={handleJumpToCard}
+              onSelectComms={(id) => {
+                setSelectedCommsId(id);
+                setView('comms');
+              }}
+              onSyncNow={() => void handleSync()}
+              onOpenActivity={() => setActivityOpen(true)}
+            />
+            <ActivityDrawer
+              open={activityOpen}
+              onClose={() => setActivityOpen(false)}
+              entries={snapshot.recentAudit}
+            />
+          </>
         )}
       </div>
     </MotionConfig>

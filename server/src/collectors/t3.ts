@@ -11,6 +11,7 @@ import type {
   OpenPullRequest,
   Priority,
   RuntimeConfig,
+  ThreadMessageItem,
   Workstream,
 } from '../types.js';
 
@@ -19,6 +20,29 @@ const execFileAsync = promisify(execFile);
 export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
   items: NeedsOperatorItem[];
+  hadExplicitAskLine: boolean;
+}
+
+export function isNoOpAsk(ask: string): boolean {
+  const trimmed = ask.trim();
+  if (!trimmed) return true;
+  if (/^(?:none|nothing|n\/a)\.?$/i.test(trimmed)) return true;
+  if (
+    /^(?:none(?:\s+right\s+now|\s+for\s+now)?|nothing(?:\s+right\s+now|\s+now|\s+for\s+now)?|no\s+(?:operator\s+)?action(?:\s+(?:needed|required))?(?:\s+(?:right\s+)?now)?)\b/i.test(
+      trimmed
+    )
+  ) {
+    // Preserve explicit conditional asks ("nothing unless you want X; confirm/override/press Retry")
+    if (/\b(unless|if you want|confirm|approve|override|reply|decide|press\s+\w+)\b/i.test(trimmed)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function hashReplyText(text: string): string {
+  return crypto.createHash('sha1').update(text.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
 
 function stripFencedCodeBlocks(text: string): string {
@@ -45,6 +69,7 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
 
   const items: NeedsOperatorItem[] = [];
   let currentAsk: string | null = null;
+  let hadExplicitAskLine = false;
 
   const classifyReversible = (defText: string): boolean => {
     const lowerDef = defText.toLowerCase().trim();
@@ -61,7 +86,8 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     if (!line) continue;
     const askMatch = line.match(/^Needs operator:\s*(.+)$/i);
     if (askMatch) {
-      if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+      hadExplicitAskLine = true;
+      if (currentAsk && !isNoOpAsk(currentAsk)) {
         items.push({
           ask: currentAsk,
           defaultAction: 'wait',
@@ -75,7 +101,7 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     const defMatch = line.match(/^Default:\s*(.+)$/i);
     if (defMatch) {
       const defText = defMatch[1].trim();
-      if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+      if (currentAsk && !isNoOpAsk(currentAsk)) {
         const pktMatch = defText.match(
           /\b(\d{1,2}:\d{2}\s*PKT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^.,;]*PKT)\b/i
         );
@@ -86,10 +112,12 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
           deadlinePkt: pktMatch ? pktMatch[1] : null,
         });
         currentAsk = null;
+      } else if (currentAsk) {
+        currentAsk = null;
       }
     }
   }
-  if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+  if (currentAsk && !isNoOpAsk(currentAsk)) {
     items.push({
       ask: currentAsk,
       defaultAction: 'wait',
@@ -98,7 +126,7 @@ export function parseClosingBlock(text: string): ParsedClosingBlock | null {
     });
   }
 
-  return { state, items };
+  return { state, items, hadExplicitAskLine };
 }
 
 export function extractDraftBlocks(text: string): {
@@ -132,7 +160,12 @@ export function inferCardKindAndPriority(
   if (state === 'FAILED') {
     return { kind: 'failed_run', priority: 'high' };
   }
-  if (hasDraft || /\b(send the draft|send draft|reply to|whatsapp|missive|message to client|approve draft)\b/.test(low)) {
+  if (
+    hasDraft ||
+    /\b(send (?:the |this )?(?:draft|message|note|reply|whatsapp|email|missive)|approve (?:the |this )?draft|review and send|confirm sending|send to client)\b/.test(
+      low
+    )
+  ) {
     return { kind: 'outbound_draft', priority: 'high' };
   }
   if (
@@ -252,6 +285,46 @@ interface RawWorkerRow {
   updated_at: string;
 }
 
+export async function getThreadTimelineMessages(
+  config: RuntimeConfig,
+  threadId: string,
+  limit = 16
+): Promise<ThreadMessageItem[] | null> {
+  if (!isValidThreadId(threadId)) return null;
+  const safeLimit = Math.max(1, Math.min(30, Math.floor(limit)));
+  const escaped = threadId.replace(/'/g, "''");
+  const res = await runT3Sql<RawMsgRow>(
+    config,
+    `SELECT
+      message_id,
+      thread_id,
+      role,
+      json_extract(payload_json, '$.createdBy') AS created_by,
+      created_at,
+      CASE
+        WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 4500
+        THEN substr(json_extract(payload_json, '$.text'), 1, 1400) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(payload_json, '$.text'), -3000)
+        ELSE COALESCE(json_extract(payload_json, '$.text'), '')
+      END AS text
+    FROM orchestration_v2_projection_messages
+    WHERE thread_id = '${escaped}'
+      AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
+    ORDER BY created_at DESC
+    LIMIT ${safeLimit}`
+  );
+  if (res.error) return null;
+  return res.rows
+    .slice()
+    .reverse()
+    .map((m) => ({
+      id: m.message_id,
+      role: m.role === 'user' || m.role === 'assistant' ? m.role : 'system',
+      createdBy: m.created_by,
+      createdAt: m.created_at,
+      text: (m.text ?? '').trim(),
+    }));
+}
+
 export interface T3CollectionResult {
   cards: Omit<InboxCard, 'id' | 'updatedAt'>[];
   workstreams: Workstream[];
@@ -259,6 +332,7 @@ export interface T3CollectionResult {
   providerRuns24h: Map<string, { runs: number; failed: number }>;
   latestHumanReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
+  supersededBeforeByThread: Map<string, string>;
   t3Error: string | null;
 }
 
@@ -277,7 +351,10 @@ function resolvePrReviewer(config: RuntimeConfig, repository: string): string | 
   return null;
 }
 
-export async function collectFromT3(config: RuntimeConfig): Promise<T3CollectionResult> {
+export async function collectFromT3(
+  config: RuntimeConfig,
+  dispatchedReplyHashesByThread: Map<string, Set<string>> = new Map()
+): Promise<T3CollectionResult> {
   const since14d = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
   const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const titleExclSql = buildSqlExclusionClauses(config, 't.title');
@@ -315,6 +392,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       providerRuns24h: new Map(),
       latestHumanReplyByThread: new Map(),
       latestDoneAtByThread: new Map(),
+      supersededBeforeByThread: new Map(),
       t3Error: threadsRes.error,
     };
   }
@@ -378,6 +456,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
   const draftComms: CommsItem[] = [];
   const latestHumanReplyByThread = new Map<string, string>();
   const latestDoneAtByThread = new Map<string, string>();
+  const supersededBeforeByThread = new Map<string, string>();
 
   if (topThreads.length === 0) {
     return {
@@ -387,6 +466,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       providerRuns24h,
       latestHumanReplyByThread,
       latestDoneAtByThread,
+      supersededBeforeByThread,
       t3Error: null,
     };
   }
@@ -424,6 +504,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       providerRuns24h,
       latestHumanReplyByThread,
       latestDoneAtByThread,
+      supersededBeforeByThread,
       t3Error: msgsRes.error,
     };
   }
@@ -494,28 +575,40 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       }
     }
 
-    // Find newest substantive human reply timestamp (ignore control-plane housekeeping & single-card inbox replies)
+    // Find newest substantive human replies directly in T3 (ignoring housekeeping and single-card inbox dispatches)
+    const threadDispatchedHashes = dispatchedReplyHashesByThread.get(th.thread_id);
     const isHousekeepingOrSingleCardDispatch = (txt: string): boolean => {
       const trimmed = txt.trim();
-      return (
+      if (
         /^(?:min|max)\s+lane$/i.test(trimmed) ||
         /^Sent message to .+\.$/i.test(trimmed) ||
         /^Revise the draft for /i.test(trimmed) ||
         /^Go with your default:/i.test(trimmed) ||
         /^Confirmed sent\.$/i.test(trimmed)
-      );
+      ) {
+        return true;
+      }
+      if (threadDispatchedHashes && threadDispatchedHashes.has(hashReplyText(trimmed))) {
+        return true;
+      }
+      return false;
     };
 
     let lastHumanIdx = -1;
+    let prevHumanIdx = -1;
     for (let i = threadMsgs.length - 1; i >= 0; i--) {
       if (
         threadMsgs[i].role === 'user' &&
         threadMsgs[i].created_by === 'user' &&
         !isHousekeepingOrSingleCardDispatch(threadMsgs[i].text ?? '')
       ) {
-        lastHumanIdx = i;
-        latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
-        break;
+        if (lastHumanIdx === -1) {
+          lastHumanIdx = i;
+          latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
+        } else {
+          prevHumanIdx = i;
+          break;
+        }
       }
     }
 
@@ -531,6 +624,10 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
       if (parsed) {
         latestAsstBlock = parsed;
         if (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED') {
+          // Skip status-only updates where Needs operator explicitly said None/Nothing
+          if (parsed.state === 'NEEDS YOU' && parsed.hadExplicitAskLine && parsed.items.length === 0) {
+            continue;
+          }
           unresolvedAsks.push({ idx: i, block: parsed });
         } else if (parsed.state === 'DONE') {
           latestDoneAtByThread.set(th.thread_id, msg.created_at);
@@ -562,6 +659,14 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
     }
     for (const draftItem of latestDraftByContact.values()) {
       draftComms.push(draftItem);
+    }
+
+    // When a direct human turn in T3 is followed by a completed agent turn (new closing block),
+    // earlier asks from prior conversational cycles are superseded so long HQ threads never pile up.
+    if (lastHumanIdx >= 0 && latestAsstBlock !== null) {
+      supersededBeforeByThread.set(th.thread_id, threadMsgs[lastHumanIdx].created_at);
+    } else if (prevHumanIdx >= 0) {
+      supersededBeforeByThread.set(th.thread_id, threadMsgs[prevHumanIdx].created_at);
     }
 
     const blockedOnMeSummary: string[] = [];
@@ -721,6 +826,7 @@ export async function collectFromT3(config: RuntimeConfig): Promise<T3Collection
     providerRuns24h,
     latestHumanReplyByThread,
     latestDoneAtByThread,
+    supersededBeforeByThread,
     t3Error: null,
   };
 }

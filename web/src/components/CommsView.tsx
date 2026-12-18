@@ -13,6 +13,7 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { MarkdownText } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { api, formatPktTime, formatRelativeTime } from '@/lib/api';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
@@ -228,9 +229,10 @@ export function CommsView({
             <h2 className="font-editorial mt-2 text-2xl text-[var(--ink)]">{active.subject}</h2>
 
             <div className="mt-4 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-5">
-              <pre className="max-w-[68ch] whitespace-pre-wrap font-sans text-sm leading-relaxed text-[var(--ink)]">
-                {active.fullText}
-              </pre>
+              <MarkdownText
+                content={active.fullText}
+                className="max-w-[68ch] text-[var(--ink)]"
+              />
             </div>
 
             {/* Human-confirm gate for pending outbound drafts */}

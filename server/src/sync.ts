@@ -1,7 +1,7 @@
 import os from 'node:os';
 import { collectVaultComms } from './collectors/comms.js';
 import { collectHealthAndUsage } from './collectors/health.js';
-import { collectFromT3, fingerprintAsk } from './collectors/t3.js';
+import { collectFromT3, fingerprintAsk, isNoOpAsk } from './collectors/t3.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import type { Store } from './db.js';
 import { evaluateCardWithRules } from './services/preferences.js';
@@ -79,7 +79,8 @@ export class SyncEngine {
   }
 
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
-    const t3Res = await collectFromT3(this.config);
+    const dispatchedReplyHashes = this.store.getRecentDispatchedReplyHashes(14);
+    const t3Res = await collectFromT3(this.config, dispatchedReplyHashes);
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultComms = collectVaultComms(this.config);
     const [linearRes, planeRes] = await Promise.all([
@@ -163,9 +164,11 @@ export class SyncEngine {
     this.store.replaceSubscriptions(healthRes.subscriptions);
     if (!t3Res.t3Error) {
       this.store.replaceWorkstreams(t3Res.workstreams);
+      this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
       this.store.resolveAnsweredT3Cards(
         t3Res.latestHumanReplyByThread,
-        t3Res.latestDoneAtByThread
+        t3Res.latestDoneAtByThread,
+        t3Res.supersededBeforeByThread
       );
     }
 

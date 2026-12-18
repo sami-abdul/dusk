@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { extractLastMessages } from '../collectors/comms.js';
 import {
   extractDraftBlocks,
+  hashReplyText,
   inferCardKindAndPriority,
+  isNoOpAsk,
   parseClosingBlock,
 } from '../collectors/t3.js';
 import { Store } from '../db.js';
@@ -802,5 +804,98 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     expect(snapCard.body.length).toBeLessThan(4100);
 
     await app.close();
+  });
+
+  it('filters no-op asks, tightens outbound_draft classification, migrates fingerprints, and resolves superseded HQ cycles', () => {
+    // 1. No-op Needs operator lines do not emit asks, while explicit conditional asks stay intact
+    expect(isNoOpAsk('None; the growth thread stays fully autonomous.')).toBe(true);
+    expect(isNoOpAsk('None right now; wait roughly 10 minutes for transcript.')).toBe(true);
+    expect(isNoOpAsk('No action needed right now.')).toBe(true);
+    expect(isNoOpAsk('nothing unless you want #234 at 09:00; press Retry before 08:15.')).toBe(false);
+
+    const noOpBlock = parseClosingBlock(
+      'Status update.\n\nNEEDS YOU\nNeeds operator: None; rollout is on track.\nDefault: continue monitoring.'
+    );
+    expect(noOpBlock).not.toBeNull();
+    expect(noOpBlock!.hadExplicitAskLine).toBe(true);
+    expect(noOpBlock!.items).toHaveLength(0);
+
+    // 2. Mentioning WhatsApp in a lookup ask is a decision, not an outbound_draft
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Pull the EIN from your 3 November WhatsApp chat', false)
+    ).toEqual({ kind: 'decision', priority: 'normal' });
+    expect(
+      inferCardKindAndPriority('NEEDS YOU', 'Send the message to Alex on WhatsApp', false)
+    ).toEqual({ kind: 'outbound_draft', priority: 'high' });
+
+    const store = new Store(':memory:');
+
+    // 3. Dispatched reply hashes round-trip cleanly for single-card Command Inbox sibling protection
+    const h = hashReplyText('  Approve item 1  ');
+    store.recordDispatchedReply('thread-hq', 'card_1', h);
+    const map = store.getRecentDispatchedReplyHashes(14);
+    expect(map.get('thread-hq')?.has(hashReplyText('Approve item 1'))).toBe(true);
+
+    // 4. Superseded HQ cycles resolve prior-cycle multi-cards while preserving asks in the current cycle
+    const oldAsk1 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_hq_old_1',
+      threadId: 'thread-hq-cycle',
+      askCreatedAt: '2026-12-18T01:00:00Z',
+    }).card;
+    const oldAsk2 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_hq_old_2',
+      threadId: 'thread-hq-cycle',
+      askCreatedAt: '2026-12-18T01:05:00Z',
+    }).card;
+    const currentAsk = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_hq_cur_1',
+      threadId: 'thread-hq-cycle',
+      askCreatedAt: '2026-12-18T02:05:00Z',
+    }).card;
+    store.resolveAnsweredT3Cards(
+      new Map([['thread-hq-cycle', '2026-12-18T02:00:00Z']]),
+      new Map(),
+      new Map([['thread-hq-cycle', '2026-12-18T02:00:00Z']])
+    );
+    expect(store.getCardById(oldAsk1.id)!.status).toBe('done');
+    expect(store.getCardById(oldAsk2.id)!.status).toBe('done');
+    expect(store.getCardById(currentAsk.id)!.status).toBe('open');
+
+    // 5. Legacy no-op open T3 cards auto-clean without touching real asks
+    const legacyNoOp = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_legacy_noop',
+      threadId: 'thread-noop',
+      summary: 'None; waiting for CI to finish.',
+    }).card;
+    expect(store.resolveNoOpOpenT3Cards(isNoOpAsk)).toBe(1);
+    expect(store.getCardById(legacyNoOp.id)!.status).toBe('done');
+    expect(store.getCardById(currentAsk.id)!.status).toBe('open');
+
+    // 6. Seamless classifier migration updates fingerprint/kind in place without duplicating cards
+    const migratedBefore = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_old_kind_draft',
+      kind: 'outbound_draft',
+      threadId: 'thread-migrate',
+      askCreatedAt: '2026-12-18T03:00:00Z',
+      summary: 'Pull EIN from old WhatsApp chat',
+    }).card;
+    const migratedAfter = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_new_kind_decision',
+      kind: 'decision',
+      threadId: 'thread-migrate',
+      askCreatedAt: '2026-12-18T03:00:00Z',
+      summary: 'Pull EIN from old WhatsApp chat',
+    });
+    expect(migratedAfter.card.id).toBe(migratedBefore.id);
+    expect(migratedAfter.card.kind).toBe('decision');
+    expect(store.listCards('open').filter((c) => c.threadId === 'thread-migrate')).toHaveLength(1);
+
+    store.close();
   });
 });

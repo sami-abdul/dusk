@@ -172,6 +172,14 @@ export interface AuditEntry {
   createdAt: string;
 }
 
+export interface ThreadMessageItem {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  createdBy: string | null;
+  createdAt: string;
+  text: string;
+}
+
 export interface DashboardSnapshot {
   syncedAt: string;
   hostName: string;
