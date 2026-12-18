@@ -244,6 +244,7 @@ export function App() {
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [inboxBusy, setInboxBusy] = useState(false);
+  const [commsBusy, setCommsBusy] = useState(false);
   // Keep overlays unmounted until first open (lazy chunk), then mounted so AnimatePresence exit springs play
   const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   const [activityEverOpened, setActivityEverOpened] = useState(false);
@@ -375,7 +376,7 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) return;
-      if (view === 'inbox' && inboxBusy) return;
+      if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
       if (target?.closest('[role="dialog"], [role="slider"]')) return;
       if (e.key === '1') {
         e.preventDefault();
@@ -398,6 +399,7 @@ export function App() {
     snapshot,
     view,
     inboxBusy,
+    commsBusy,
     paletteOpen,
     activityOpen,
     newWorkstreamOpen,
@@ -767,6 +769,7 @@ export function App() {
                     onJumpHandled={() => setCommsJumpRequest(null)}
                     onSelectId={setSelectedCommsId}
                     onSnapshot={setSnapshot}
+                    onBusyChange={setCommsBusy}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

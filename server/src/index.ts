@@ -536,12 +536,12 @@ export async function createApp(opts?: {
             z.object({
               id: z.string().min(1).max(120),
               status: z.enum(['open', 'snoozed', 'done', 'hidden']),
-              snoozedUntil: z.string().datetime().nullable().optional(),
-              resolvedAt: z.string().datetime().nullable().optional(),
-              resolutionNote: z.string().max(1000).nullable().optional(),
+              snoozedUntil: z.string().max(128).nullable().optional(),
+              resolvedAt: z.string().max(128).nullable().optional(),
+              resolutionNote: z.string().max(16000).nullable().optional(),
               expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
-              expectedSnoozedUntil: z.string().datetime().nullable().optional(),
-              expectedResolutionNote: z.string().max(1000).nullable().optional(),
+              expectedSnoozedUntil: z.string().max(128).nullable().optional(),
+              expectedResolutionNote: z.string().max(16000).nullable().optional(),
             })
           )
           .min(1)
