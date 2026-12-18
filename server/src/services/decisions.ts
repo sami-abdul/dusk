@@ -88,10 +88,12 @@ export function extractValidAnsweredDecisions(
   return valid;
 }
 
-export function isDecisionItemSensitive(item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>): boolean {
+export function isDecisionItemSensitive(
+  item: Pick<NeedsOperatorItem, 'ask' | 'context' | 'defaultAction'>
+): boolean {
   const classified = inferCardKindAndPriority(
     'NEEDS YOU',
-    `${item.ask} ${item.defaultAction ?? ''}`,
+    `${item.ask} ${item.context ?? ''} ${item.defaultAction ?? ''}`,
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';

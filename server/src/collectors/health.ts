@@ -173,7 +173,10 @@ export async function collectHealthAndUsage(
 
   try {
     const lastLine = readLastLineTail(readingsPath);
-    if (lastLine) {
+    if (!lastLine) {
+      // Without a readable usage reading, preserve existing re-auth alerts until recovery is confirmed
+      failedSourcePrefixes.push('health:sub-auth:');
+    } else {
       const parsed = JSON.parse(lastLine) as WattsonUsageLine;
       const updatedAt = parsed.at ?? now;
       for (const acc of parsed.accounts ?? []) {

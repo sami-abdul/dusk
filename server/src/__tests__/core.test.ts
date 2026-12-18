@@ -1908,6 +1908,7 @@ Default: (1) Merge PR #42 at 20:00 PKT; (2) Keep dark default
     // Ordinary prose must NEVER fabricate deadlines or defaults
     expect(parseDeadlineToIso('The PR sat on staging', anchor)).toBeNull();
     expect(parseDeadlineToIso('3 may be 4', anchor)).toBeNull();
+    expect(parseDeadlineToIso('Reviewed by Contact A, merged 12 Dec', anchor)).toBeNull();
     const proseDefault = parseClosingBlock(
       `1. **Item one**\n   Default branch protection stays on.\n2. **Item two**\n   Default settings are unchanged.\n\nNEEDS YOU\nNeeds operator: Review the PR above.\nDefault: Merge staging at 18:00 PKT`,
       anchor
@@ -2135,6 +2136,11 @@ Default: Apply defaults.
         'sub-auth:acct-b',
         'vault-connector:email-primary',
       ]);
+
+      // Missing readings.jsonl marks health:sub-auth: as failed so existing re-auth alerts stay open
+      fs.unlinkSync(path.join(wattsonDir, 'usage', 'readings.jsonl'));
+      const resMissingReadings = await collectHealthAndUsage(cfg, new Map());
+      expect(resMissingReadings.failedSourcePrefixes).toContain('health:sub-auth:');
 
       // Helper checks for tracker auth errors vs unconfigured
       expect(isTrackerAuthError('Linear HTTP 401 Unauthorized')).toBe(true);
@@ -2476,7 +2482,7 @@ title: "Contact A on WhatsApp, 18 December 2026"
         expect(tdRes.json().dispatchedMessage).toContain('2. Default: Backfill index B');
         expect(store.getCardById(allRevCard.id)?.status).toBe('done');
 
-        // 6. Sensitive secondary item (auth_grant) blocked from default AND approve on a decision card
+        // 6. Sensitive secondary item (auth_grant) AND sensitive context (outbound email) blocked from default AND approve
         const sensitiveSecond = store.upsertCard({
           ...baseCardInput(),
           fingerprint: 'fp_sensitive_secondary',
@@ -2484,8 +2490,9 @@ title: "Contact A on WhatsApp, 18 December 2026"
           kind: 'decision',
           items: [
             {
-              ask: 'Enable cache warmup',
-              defaultAction: 'Enable cache warmup',
+              ask: 'Follow-up',
+              context: 'Send the email to the client with updated terms',
+              defaultAction: 'Proceed as proposed',
               hasDefault: true,
               reversible: true,
               deadlinePkt: null,
@@ -2501,12 +2508,36 @@ title: "Contact A on WhatsApp, 18 December 2026"
             },
           ],
         }).card;
+        const blockedContextDefault = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${sensitiveSecond.id}/decide`,
+          payload: { decisions: [{ index: 0, choice: 'default' }] },
+        });
+        expect(blockedContextDefault.statusCode).toBe(400);
+        const blockedContextApprove = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${sensitiveSecond.id}/decide`,
+          payload: { decisions: [{ index: 0, choice: 'approve' }] },
+        });
+        expect(blockedContextApprove.statusCode).toBe(400);
         const blockedSecondary = await app.inject({
           method: 'POST',
           url: `/api/cards/${sensitiveSecond.id}/decide`,
           payload: { decisions: [{ index: 1, choice: 'default' }] },
         });
         expect(blockedSecondary.statusCode).toBe(400);
+
+        // 6b. Expired upload (>14 days old) is rejected with 404 on access even without another upload
+        const expiredUpload = path.join(uploadsDir, '20260101-deadbeef-old.png');
+        fs.writeFileSync(expiredUpload, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        const twentyDaysAgo = new Date(Date.now() - 20 * 24 * 3600 * 1000);
+        fs.utimesSync(expiredUpload, twentyDaysAgo, twentyDaysAgo);
+        const expiredRes = await app.inject({
+          method: 'GET',
+          url: `/api/media?path=${encodeURIComponent(expiredUpload)}`,
+        });
+        expect(expiredRes.statusCode).toBe(404);
+        expect(fs.existsSync(expiredUpload)).toBe(false);
 
         // 7. Take Default after a partial override submits ONLY pending items and preserves the override
         const partialThenDefault = store.upsertCard({

@@ -31,13 +31,16 @@ import { isExcludedThreadTitle, loadConfig } from './config.js';
 import { Store } from './db.js';
 import {
   extractValidAnsweredDecisions,
+  hashDecisionItem,
   validateAndComposeDecisions,
 } from './services/decisions.js';
 import {
   extractAttachmentThreadIdCandidate,
   openSafeMediaFile,
+  pruneExpiredUploads,
   resolveUploadedAttachmentPath,
   saveUploadedFile,
+  UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
 import { ruleMatchesCard } from './services/preferences.js';
 import { isValidPushEndpoint, PushService } from './services/push.js';
@@ -231,8 +234,20 @@ export async function createApp(opts?: {
     return reply.code(500).send({ error: 'Internal server error' });
   });
 
-  // Track active SSE connections for clean teardown on shutdown
+  // Track active SSE connections and per-card in-flight decision locks for clean concurrency
   const sseClients = new Set<{ raw: ServerResponse; cleanup: () => void }>();
+  const inFlightCardMutations = new Set<string>();
+
+  const cardAskStillMatches = (
+    fresh: ReturnType<typeof store.getCardById>,
+    expectedAskMessageId: string | null,
+    expectedItemHashes: string[]
+  ): boolean => {
+    if (!fresh || fresh.status !== 'open') return false;
+    if ((fresh.askMessageId ?? null) !== expectedAskMessageId) return false;
+    if (fresh.items.length !== expectedItemHashes.length) return false;
+    return fresh.items.every((it, idx) => hashDecisionItem(it) === expectedItemHashes[idx]);
+  };
 
   // Health probe
   app.get('/api/health', async () => ({
@@ -446,159 +461,195 @@ export async function createApp(opts?: {
       })
       .parse(req.body);
 
-    const card = store.getCardById(id);
-    if (!card) return reply.code(404).send({ error: 'Card not found' });
-    if (card.status !== 'open') {
-      return reply.code(409).send({ error: `Card is already ${card.status}` });
+    if (inFlightCardMutations.has(id)) {
+      return reply.code(409).send({ error: 'Another decision is already in flight for this card' });
     }
-
-    const composed = validateAndComposeDecisions(card, body, uploadsDir);
-    if (!composed.ok) {
-      return reply.code(composed.status).send({ error: composed.error });
-    }
-
-    if (card.threadId) {
-      if (await isThreadExcludedById(config, card.threadId)) {
-        return reply.code(403).send({ error: 'Thread is excluded by policy' });
+    inFlightCardMutations.add(id);
+    try {
+      const card = store.getCardById(id);
+      if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (card.status !== 'open') {
+        return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
-      const dispatchedAt = new Date().toISOString();
-      const dispatchId = store.recordDispatchedReply(
-        card.threadId,
-        card.id,
-        hashReplyText(composed.message),
-        dispatchedAt,
-        null
-      );
-      const res = await dispatchToT3Thread(config, card.threadId, composed.message);
-      if (!res.ok) {
-        if (!res.timedOut) {
-          store.deleteDispatchedReply(dispatchId);
+
+      const expectedAskMsgId = card.askMessageId ?? null;
+      const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+
+      const composed = validateAndComposeDecisions(card, body, uploadsDir);
+      if (!composed.ok) {
+        return reply.code(composed.status).send({ error: composed.error });
+      }
+
+      if (card.threadId) {
+        if (await isThreadExcludedById(config, card.threadId)) {
+          return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
-        return reply
-          .code(res.timedOut ? 504 : 502)
-          .send({ error: res.stderr || 'Failed to dispatch decisions to T3 thread' });
+        const dispatchedAt = new Date().toISOString();
+        const dispatchId = store.recordDispatchedReply(
+          card.threadId,
+          card.id,
+          hashReplyText(composed.message),
+          dispatchedAt,
+          null
+        );
+        const res = await dispatchToT3Thread(config, card.threadId, composed.message);
+        if (!res.ok) {
+          if (!res.timedOut) {
+            store.deleteDispatchedReply(dispatchId);
+          }
+          return reply
+            .code(res.timedOut ? 504 : 502)
+            .send({ error: res.stderr || 'Failed to dispatch decisions to T3 thread' });
+        }
+        store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
       }
-      store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
-    }
 
-    // Re-read fresh card metadata after async CLI dispatch so concurrent updates are preserved
-    const freshCard = store.getCardById(card.id) ?? card;
-    store.updateCardMetadata(card.id, {
-      ...freshCard.metadata,
-      answeredDecisions: composed.nextAnsweredDecisions,
-    });
+      // Guard post-dispatch state update: only record progress or close if the same ask is still active
+      const freshCard = store.getCardById(card.id);
+      const stillSameAsk = cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes);
+      let resolvedNow = false;
+      if (freshCard && stillSameAsk) {
+        store.updateCardMetadata(card.id, {
+          ...freshCard.metadata,
+          answeredDecisions: composed.nextAnsweredDecisions,
+        });
+        if (composed.allResolved) {
+          store.updateCardStatus(card.id, 'done', {
+            resolutionNote: composed.message.slice(0, 140),
+          });
+          store.reconcileWorkstreamsFromOpenCards();
+          resolvedNow = true;
+        }
+      }
 
-    if (composed.allResolved) {
-      store.updateCardStatus(card.id, 'done', {
-        resolutionNote: composed.message.slice(0, 140),
+      store.recordAudit({
+        action: 'card_decide',
+        targetType: 'card',
+        targetId: card.id,
+        summary: `${resolvedNow ? 'Decided' : stillSameAsk ? 'Partially answered' : 'Dispatched reply (ask superseded)'} ${card.title.slice(0, 60)}`,
+        detail: composed.message.slice(0, 280),
       });
-      store.reconcileWorkstreamsFromOpenCards();
+
+      return {
+        ok: true,
+        allResolved: resolvedNow,
+        askSuperseded: !stillSameAsk,
+        dispatchedMessage: composed.message,
+        snapshot: sync.emitSnapshot(),
+      };
+    } finally {
+      inFlightCardMutations.delete(id);
     }
-
-    store.recordAudit({
-      action: 'card_decide',
-      targetType: 'card',
-      targetId: card.id,
-      summary: `${composed.allResolved ? 'Decided' : 'Partially answered'} ${card.title.slice(0, 60)}`,
-      detail: composed.message.slice(0, 280),
-    });
-
-    return {
-      ok: true,
-      allResolved: composed.allResolved,
-      dispatchedMessage: composed.message,
-      snapshot: sync.emitSnapshot(),
-    };
   });
 
   app.post('/api/cards/:id/take-default', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const card = store.getCardById(id);
-    if (!card) return reply.code(404).send({ error: 'Card not found' });
-    if (card.status !== 'open') {
-      return reply.code(409).send({ error: `Card is already ${card.status}` });
+    if (inFlightCardMutations.has(id)) {
+      return reply.code(409).send({ error: 'Another decision is already in flight for this card' });
     }
-    if (card.kind === 'outbound_draft' || card.kind === 'auth_grant') {
-      return reply
-        .code(400)
-        .send({ error: 'Outbound drafts and auth grants require explicit operator action.' });
-    }
-
-    let dispatchMsg: string;
-    let nextAnswered: unknown = null;
-    if (card.items.length > 0) {
-      // Preserve previously answered items and dispatch defaults ONLY for remaining pending items
-      const alreadyAnswered = extractValidAnsweredDecisions(card);
-      const pendingIndices = card.items
-        .map((_it, idx) => idx)
-        .filter((idx) => !alreadyAnswered[String(idx)]);
-      if (pendingIndices.length === 0) {
-        return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
+    inFlightCardMutations.add(id);
+    try {
+      const card = store.getCardById(id);
+      if (!card) return reply.code(404).send({ error: 'Card not found' });
+      if (card.status !== 'open') {
+        return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
-      const composed = validateAndComposeDecisions(
-        card,
-        {
-          decisions: pendingIndices.map((idx) => ({ index: idx, choice: 'default' as const })),
-          markDone: true,
-        },
-        uploadsDir
-      );
-      if (!composed.ok) {
-        return reply.code(400).send({ error: composed.error });
-      }
-      dispatchMsg = composed.message;
-      nextAnswered = composed.nextAnsweredDecisions;
-    } else {
-      if (!card.recommendedDefault || !card.reversibleDefault) {
+      if (card.kind === 'outbound_draft' || card.kind === 'auth_grant') {
         return reply
           .code(400)
-          .send({ error: 'This card has no reversible default; send an explicit reply instead.' });
+          .send({ error: 'Outbound drafts and auth grants require explicit operator action.' });
       }
-      dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
-    }
 
-    if (card.threadId) {
-      if (await isThreadExcludedById(config, card.threadId)) {
-        return reply.code(403).send({ error: 'Thread is excluded by policy' });
-      }
-      const dispatchedAt = new Date().toISOString();
-      const dispatchId = store.recordDispatchedReply(
-        card.threadId,
-        card.id,
-        hashReplyText(dispatchMsg),
-        dispatchedAt,
-        null
-      );
-      const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
-      if (!res.ok) {
-        if (!res.timedOut) {
-          store.deleteDispatchedReply(dispatchId);
+      const expectedAskMsgId = card.askMessageId ?? null;
+      const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+
+      let dispatchMsg: string;
+      let nextAnswered: unknown = null;
+      if (card.items.length > 0) {
+        // Preserve previously answered items and dispatch defaults ONLY for remaining pending items
+        const alreadyAnswered = extractValidAnsweredDecisions(card);
+        const pendingIndices = card.items
+          .map((_it, idx) => idx)
+          .filter((idx) => !alreadyAnswered[String(idx)]);
+        if (pendingIndices.length === 0) {
+          return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
         }
-        return reply
-          .code(res.timedOut ? 504 : 502)
-          .send({ error: res.stderr || 'Failed to dispatch default to T3' });
+        const composed = validateAndComposeDecisions(
+          card,
+          {
+            decisions: pendingIndices.map((idx) => ({ index: idx, choice: 'default' as const })),
+            markDone: true,
+          },
+          uploadsDir
+        );
+        if (!composed.ok) {
+          return reply.code(400).send({ error: composed.error });
+        }
+        dispatchMsg = composed.message;
+        nextAnswered = composed.nextAnsweredDecisions;
+      } else {
+        if (!card.recommendedDefault || !card.reversibleDefault) {
+          return reply
+            .code(400)
+            .send({ error: 'This card has no reversible default; send an explicit reply instead.' });
+        }
+        dispatchMsg = `Go with your default: ${card.recommendedDefault}`;
       }
-      store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
-    }
-    if (nextAnswered) {
-      const freshCard = store.getCardById(card.id) ?? card;
-      store.updateCardMetadata(card.id, {
-        ...freshCard.metadata,
-        answeredDecisions: nextAnswered,
+
+      if (card.threadId) {
+        if (await isThreadExcludedById(config, card.threadId)) {
+          return reply.code(403).send({ error: 'Thread is excluded by policy' });
+        }
+        const dispatchedAt = new Date().toISOString();
+        const dispatchId = store.recordDispatchedReply(
+          card.threadId,
+          card.id,
+          hashReplyText(dispatchMsg),
+          dispatchedAt,
+          null
+        );
+        const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
+        if (!res.ok) {
+          if (!res.timedOut) {
+            store.deleteDispatchedReply(dispatchId);
+          }
+          return reply
+            .code(res.timedOut ? 504 : 502)
+            .send({ error: res.stderr || 'Failed to dispatch default to T3' });
+        }
+        store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+      }
+
+      const freshCard = store.getCardById(card.id);
+      const stillSameAsk = cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes);
+      if (freshCard && stillSameAsk) {
+        if (nextAnswered) {
+          store.updateCardMetadata(card.id, {
+            ...freshCard.metadata,
+            answeredDecisions: nextAnswered,
+          });
+        }
+        store.updateCardStatus(card.id, 'done', {
+          resolutionNote: `default: ${(card.recommendedDefault ?? dispatchMsg).slice(0, 140)}`,
+        });
+        store.reconcileWorkstreamsFromOpenCards();
+      }
+      store.recordAudit({
+        action: 'take_default',
+        targetType: 'card',
+        targetId: card.id,
+        summary: `${stillSameAsk ? 'Accepted default on' : 'Dispatched default (ask superseded) on'} ${card.title}`,
+        detail: dispatchMsg.slice(0, 280),
       });
+      return {
+        ok: true,
+        askSuperseded: !stillSameAsk,
+        dispatchedMessage: dispatchMsg,
+        snapshot: sync.emitSnapshot(),
+      };
+    } finally {
+      inFlightCardMutations.delete(id);
     }
-    store.updateCardStatus(card.id, 'done', {
-      resolutionNote: `default: ${(card.recommendedDefault ?? dispatchMsg).slice(0, 140)}`,
-    });
-    store.reconcileWorkstreamsFromOpenCards();
-    store.recordAudit({
-      action: 'take_default',
-      targetType: 'card',
-      targetId: card.id,
-      summary: `Accepted default on ${card.title}`,
-      detail: dispatchMsg.slice(0, 280),
-    });
-    return { ok: true, dispatchedMessage: dispatchMsg, snapshot: sync.emitSnapshot() };
   });
 
   app.post('/api/cards/:id/status', async (req, reply) => {
@@ -1307,9 +1358,16 @@ export async function createApp(opts?: {
   }
 
   let syncInterval: NodeJS.Timeout | null = null;
+  let lastUploadPruneMs = 0;
   if (!opts?.disableTimer) {
+    pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
+    lastUploadPruneMs = Date.now();
     void sync.syncNow(false).catch((err) => console.warn('[sync] initial sync failed:', err));
     syncInterval = setInterval(() => {
+      if (Date.now() - lastUploadPruneMs >= 3600_000) {
+        pruneExpiredUploads(uploadsDir, UPLOAD_RETENTION_DAYS);
+        lastUploadPruneMs = Date.now();
+      }
       void sync.syncNow(true).catch((err) => console.warn('[sync] periodic sync failed:', err));
     }, 30000);
   }

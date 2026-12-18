@@ -96,6 +96,10 @@ export class SyncEngine {
 
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
     const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
+    const initialDispatchIds = new Set<string>();
+    for (const list of dispatchedReplies.values()) {
+      for (const r of list) initialDispatchIds.add(r.id);
+    }
     const t3Res = await collectFromT3(this.config, dispatchedReplies);
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultCommsRes = collectVaultComms(this.config);
@@ -288,13 +292,17 @@ export class SyncEngine {
       }
       this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
 
-      // Re-check fresh dispatched_replies AFTER async collection so any reply reserved mid-sync
-      // is never mistaken for a direct T3 human reply that would close an unrelated sibling card.
+      // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
+      // preserving collectFromT3's chronological 1-to-1 matching for earlier echoes so a direct
+      // T3 human reply repeating earlier text is never swallowed.
       const freshDispatched = this.store.getRecentDispatchedReplies(14);
       const verifiedHumanReplies = new Map<string, string>();
       for (const [tid, createdAt] of t3Res.latestHumanReplyByThread.entries()) {
         const msgInfo = t3Res.latestHumanMessageByThread.get(tid);
-        if (msgInfo) {
+        const newlyReserved = (freshDispatched.get(tid) ?? []).filter(
+          (r) => !initialDispatchIds.has(r.id)
+        );
+        if (msgInfo && newlyReserved.length > 0) {
           const matched = findDispatchedMessageIndices(
             [
               {
@@ -305,7 +313,7 @@ export class SyncEngine {
                 text: msgInfo.text,
               },
             ],
-            freshDispatched.get(tid)
+            newlyReserved
           );
           if (matched.size > 0) continue;
         }

@@ -425,13 +425,14 @@ export class Store {
 
   getRecentDispatchedReplies(
     days = 14
-  ): Map<string, { messageHash: string; messageId: string | null; createdAtMs: number }[]> {
+  ): Map<string, { id: string; messageHash: string; messageId: string | null; createdAtMs: number }[]> {
     const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT thread_id, message_hash, message_id, created_at FROM dispatched_replies WHERE created_at >= ? ORDER BY created_at ASC`
+        `SELECT id, thread_id, message_hash, message_id, created_at FROM dispatched_replies WHERE created_at >= ? ORDER BY created_at ASC`
       )
       .all(cutoff) as {
+      id: string;
       thread_id: string;
       message_hash: string;
       message_id: string | null;
@@ -439,13 +440,14 @@ export class Store {
     }[];
     const map = new Map<
       string,
-      { messageHash: string; messageId: string | null; createdAtMs: number }[]
+      { id: string; messageHash: string; messageId: string | null; createdAtMs: number }[]
     >();
     for (const r of rows) {
       const ts = Date.parse(r.created_at);
       if (!Number.isFinite(ts)) continue;
       const list = map.get(r.thread_id) ?? [];
       list.push({
+        id: String(r.id),
         messageHash: r.message_hash,
         messageId: r.message_id ? String(r.message_id) : null,
         createdAtMs: ts,

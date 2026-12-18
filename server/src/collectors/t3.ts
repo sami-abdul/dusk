@@ -151,23 +151,22 @@ export function parseDeadlineToIso(
   }
 
   // 2. Explicit Day + Capitalized Month (+ optional Year + optional HH:MM PKT)
-  //    Case-sensitive month avoids matching ordinary English like "3 may be 4".
+  //    Require explicit time, year+cue, or an adjacent deadline cue ("by 19 Dec", "due 19 Dec")
+  //    so phrases like "Reviewed by Alex, merged 12 Dec" or "3 may be 4" never become due dates.
   const dmMatch = trimmed.match(
-    /\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/
+    /(?:(\b(?:due|by|before|until|deadline(?:\s*:)?)\s+(?:on\s+)?))?\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/
   );
   if (dmMatch) {
-    const day = Number(dmMatch[1]);
-    const month0 = MONTH_INDEX[dmMatch[2].toLowerCase()];
-    let year = dmMatch[3] ? Number(dmMatch[3]) : aYear;
-    const hasTimeOrCue =
-      dmMatch[4] !== undefined ||
-      dmMatch[3] !== undefined ||
-      /\b(?:due|by|before|until|deadline|PKT)\b/i.test(trimmed);
-    if (month0 !== undefined && hasTimeOrCue && isValidExplicitCalendarDate(year, month0, day)) {
-      const hour = dmMatch[4] !== undefined ? Number(dmMatch[4]) : 23;
-      const minute = dmMatch[5] !== undefined ? Number(dmMatch[5]) : 59;
+    const adjacentCue = Boolean(dmMatch[1]);
+    const day = Number(dmMatch[2]);
+    const month0 = MONTH_INDEX[dmMatch[3].toLowerCase()];
+    let year = dmMatch[4] ? Number(dmMatch[4]) : aYear;
+    const hasTime = dmMatch[5] !== undefined;
+    if (month0 !== undefined && (adjacentCue || hasTime) && isValidExplicitCalendarDate(year, month0, day)) {
+      const hour = hasTime ? Number(dmMatch[5]) : 23;
+      const minute = hasTime ? Number(dmMatch[6]) : 59;
       let candidate = pktWallToUtcIso(year, month0, day, hour, minute);
-      if (candidate && !dmMatch[3] && Date.parse(candidate) < anchorMs - 180 * 24 * 3600 * 1000) {
+      if (candidate && !dmMatch[4] && Date.parse(candidate) < anchorMs - 180 * 24 * 3600 * 1000) {
         year += 1;
         candidate = pktWallToUtcIso(year, month0, day, hour, minute);
       }
@@ -945,6 +944,7 @@ export interface T3CollectionResult {
 }
 
 export interface DispatchedReplyRecord {
+  id?: string;
   messageHash: string;
   messageId: string | null;
   createdAtMs: number;
@@ -1522,7 +1522,7 @@ export async function collectFromT3(
       const items: NeedsOperatorItem[] = rawItems.map((it, idx) => {
         const itemClass = inferCardKindAndPriority(
           entry.block.state as 'NEEDS YOU' | 'FAILED',
-          `${it.ask} ${it.defaultAction}`,
+          `${it.ask} ${it.context ?? ''} ${it.defaultAction}`,
           false
         );
         if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) {

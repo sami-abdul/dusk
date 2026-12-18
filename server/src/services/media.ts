@@ -59,6 +59,8 @@ const DENIED_BASENAME_RE =
 export const MAX_BINARY_MEDIA_BYTES = 25 * 1024 * 1024;
 export const MAX_TEXT_ARTIFACT_BYTES = 2 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+export const UPLOAD_RETENTION_DAYS = 14;
+export const UPLOAD_RETENTION_MS = UPLOAD_RETENTION_DAYS * 24 * 3600 * 1000;
 
 export interface OpenedSafeMedia {
   ok: true;
@@ -237,6 +239,29 @@ export function openSafeMediaFile(
       }
     }
 
+    // Reject expired uploads on access even if no newer upload has triggered cleanup yet
+    let realUploadsRoot: string | null = null;
+    if (extraAllowedRoots.length > 0) {
+      try {
+        realUploadsRoot = fs.realpathSync(extraAllowedRoots[0]);
+      } catch {
+        realUploadsRoot = null;
+      }
+    }
+    if (
+      realUploadsRoot &&
+      verifiedPath.startsWith(realUploadsRoot + path.sep) &&
+      stat.mtimeMs < Date.now() - UPLOAD_RETENTION_MS
+    ) {
+      fs.closeSync(fd);
+      try {
+        fs.unlinkSync(verifiedPath);
+      } catch {
+        // ignore
+      }
+      return { ok: false, status: 404, error: 'Uploaded file has expired' };
+    }
+
     return {
       ok: true,
       fd,
@@ -276,7 +301,16 @@ export function resolveUploadedAttachmentPath(
     if (!rel || rel.includes(path.sep) || rel.startsWith('.')) return null;
     const ext = path.extname(realFile).toLowerCase();
     if (!UPLOAD_ALLOWED_EXTS.has(ext)) return null;
-    if (!fs.statSync(realFile).isFile()) return null;
+    const st = fs.statSync(realFile);
+    if (!st.isFile()) return null;
+    if (st.mtimeMs < Date.now() - UPLOAD_RETENTION_MS) {
+      try {
+        fs.unlinkSync(realFile);
+      } catch {
+        // ignore
+      }
+      return null;
+    }
     return realFile;
   } catch {
     return null;
