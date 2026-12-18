@@ -1,0 +1,241 @@
+export type Priority = 'urgent' | 'high' | 'normal' | 'low';
+export type CardStatus = 'open' | 'snoozed' | 'done' | 'hidden';
+export type CardKind =
+  | 'decision'
+  | 'outbound_draft'
+  | 'auth_grant'
+  | 'pr_review'
+  | 'connector_alert'
+  | 'tracker_triage'
+  | 'failed_run';
+
+export interface WorkspaceDefinition {
+  id: string;
+  label: string;
+  description?: string;
+  threadTitlePatterns: string[];
+  commsFilePatterns: string[];
+  trackerSources: ('linear' | 'plane')[];
+  isolated?: boolean;
+}
+
+export interface PrReviewerRule {
+  repoPattern: string;
+  label: string;
+}
+
+export interface RuntimeConfig {
+  port: number;
+  host: string;
+  tailscaleUrl: string;
+  apiToken: string | null;
+  t3EnvironmentId: string;
+  t3HistoryBin: string;
+  t3CliBin: string;
+  t3WatchEntry: string;
+  wattsonDir: string;
+  vaultDir: string;
+  linearEnvFile: string;
+  linearEnvVar: string;
+  planeEnvFile: string;
+  planeBaseUrl: string;
+  planeWorkspaceSlug: string;
+  operatorNames: string[];
+  operatorEmail: string;
+  excludeThreadTitlePatterns: string[];
+  metaThreadTitlePatterns: string[];
+  prReviewerRules: PrReviewerRule[];
+  quietHoursPkt: { start: number; end: number };
+  workspaces: WorkspaceDefinition[];
+}
+
+export interface NeedsOperatorItem {
+  ask: string;
+  defaultAction: string;
+  reversible: boolean;
+  deadlinePkt: string | null;
+}
+
+export interface InboxCard {
+  id: string;
+  fingerprint: string;
+  kind: CardKind;
+  workspace: string;
+  priority: Priority;
+  basePriority: Priority;
+  manualPriorityOverride?: boolean;
+  score: number;
+  status: CardStatus;
+  title: string;
+  summary: string;
+  body: string;
+  recommendedDefault: string | null;
+  defaultDeadlinePkt: string | null;
+  reversibleDefault: boolean;
+  items: NeedsOperatorItem[];
+  threadId: string | null;
+  threadTitle: string | null;
+  threadLink: string | null;
+  sourceRef: string | null;
+  sender: string | null;
+  channel: string | null;
+  buriedTurns: number;
+  askCreatedAt: string;
+  snoozedUntil: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+  appliedRuleIds: string[];
+  metadata: Record<string, unknown>;
+  updatedAt: string;
+}
+
+export interface OpenPullRequest {
+  repository: string;
+  number: number;
+  url: string;
+  state: string;
+  waitingOn: string | null;
+}
+
+export interface Workstream {
+  id: string;
+  workspace: string;
+  title: string;
+  threadId: string;
+  threadLink: string;
+  status: 'needs_you' | 'running' | 'waiting_others' | 'idle' | 'failed';
+  activeProvider: string;
+  activeModel: string;
+  lane: 'min' | 'max' | 'unknown';
+  blockedOnMeCount: number;
+  waitingOnOthersCount: number;
+  runningWorkersCount: number;
+  itemCount: number;
+  compactionRisk: boolean;
+  openPrs: OpenPullRequest[];
+  blockedOnMeSummary: string[];
+  waitingOnOthersSummary: string[];
+  runningSummary: string[];
+  lastActivityAt: string;
+}
+
+export interface CommsItem {
+  id: string;
+  workspace: string;
+  channel: string;
+  direction: 'inbound' | 'outbound_draft' | 'waiting_external';
+  state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
+  contact: string;
+  subject: string;
+  preview: string;
+  fullText: string;
+  sourceFile: string | null;
+  threadId: string | null;
+  threadLink: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HealthCheck {
+  id: string;
+  category: 'connector' | 'host' | 'watch' | 't3';
+  name: string;
+  state: 'ok' | 'degraded' | 'broken' | 'unknown';
+  summary: string;
+  detail: string | null;
+  repairHint: string | null;
+  lastCheckedAt: string;
+  lastSuccessAt: string | null;
+}
+
+export interface SubscriptionStatus {
+  id: string;
+  name: string;
+  provider: string;
+  providerId: string;
+  state: 'can_serve' | 'limited' | 'signed_out' | 'unknown';
+  canServe: boolean;
+  fiveHourPct: number | null;
+  sevenDayPct: number | null;
+  fiveHourResetsAt: string | null;
+  sevenDayResetsAt: string | null;
+  runs24h: number;
+  failedRuns24h: number;
+  routingOrder: number | null;
+  isLastResort: boolean;
+  updatedAt: string;
+}
+
+export interface TrackerItem {
+  id: string;
+  source: 'linear' | 'plane';
+  workspace: string;
+  issueKey: string;
+  title: string;
+  stateName: string;
+  stateGroup: string;
+  priority: Priority;
+  assigneeName: string | null;
+  ownerBucket: 'me' | 'others' | 'unassigned';
+  dueDate: string | null;
+  isOverdue: boolean;
+  isDueToday: boolean;
+  url: string | null;
+  projectName: string | null;
+  updatedAt: string;
+}
+
+export interface PreferenceRule {
+  id: string;
+  ruleType: 'boost' | 'demote' | 'suppress';
+  matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
+  matchValue: string;
+  priorityOverride: Priority | null;
+  reason: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  detail: string | null;
+  createdAt: string;
+}
+
+export interface DashboardSnapshot {
+  syncedAt: string;
+  hostName: string;
+  tailscaleUrl: string;
+  workspaces: WorkspaceDefinition[];
+  counts: {
+    needsYou: number;
+    urgent: number;
+    buried: number;
+    brokenHealth: number;
+    pendingDrafts: number;
+    dueTrackerMe: number;
+    waitingOnOthers: number;
+  };
+  cards: InboxCard[];
+  workstreams: Workstream[];
+  comms: CommsItem[];
+  health: HealthCheck[];
+  subscriptions: SubscriptionStatus[];
+  trackers: TrackerItem[];
+  rules: PreferenceRule[];
+  recentAudit: AuditEntry[];
+  pushStatus: {
+    enabled: boolean;
+    subscriptionCount: number;
+    vapidPublicKey: string | null;
+    quietHoursPkt: { start: number; end: number };
+  };
+  voiceStatus: {
+    available: boolean;
+    model: string;
+  };
+}

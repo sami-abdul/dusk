@@ -1,0 +1,1139 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCheck,
+  Clock,
+  Copy,
+  ExternalLink,
+  EyeOff,
+  Flame,
+  GitPullRequest,
+  KeyRound,
+  Layers,
+  Mail,
+  Mic,
+  MicOff,
+  RotateCcw,
+  Send,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-react';
+import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { Kbd, PriorityPill } from '@/components/FluidLabel';
+import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
+import {
+  GlassButtonGroup,
+  GlassButtonGroupItem,
+  GlassButtonGroupSeparator,
+} from '@/components/liquid-glass/glass-button-group';
+import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { api, formatPktTime, formatRelativeTime, tomorrowPktDate } from '@/lib/api';
+import { spring } from '@/lib/springs';
+import type {
+  CardStatus,
+  DashboardSnapshot,
+  InboxCard,
+  Priority,
+  TrackerItem,
+} from '@/lib/types';
+
+interface InboxViewProps {
+  snapshot: DashboardSnapshot;
+  workspaceFilter: string;
+  selectedCardId: string | null;
+  jumpRequest: { cardId: string; nonce: number } | null;
+  paletteOpen: boolean;
+  onSelectCard: (id: string | null) => void;
+  onSnapshot: (snap: DashboardSnapshot) => void;
+  onOpenHealth: () => void;
+}
+
+const KIND_META: Record<
+  InboxCard['kind'],
+  { label: string; icon: typeof Sparkles }
+> = {
+  decision: { label: 'Decision', icon: Sparkles },
+  outbound_draft: { label: 'Client Draft', icon: Mail },
+  auth_grant: { label: 'Auth / Grant', icon: KeyRound },
+  pr_review: { label: 'PR Review', icon: GitPullRequest },
+  connector_alert: { label: 'Connector Alert', icon: ShieldAlert },
+  tracker_triage: { label: 'Tracker Triage', icon: Layers },
+  failed_run: { label: 'Failed Run', icon: AlertTriangle },
+};
+
+function CardRow({
+  card,
+  index,
+  selected,
+  registerItem,
+  onSelect,
+  workspaceLabel,
+}: {
+  card: InboxCard;
+  index: number;
+  selected: boolean;
+  registerItem: (index: number, el: HTMLElement | null) => void;
+  onSelect: () => void;
+  workspaceLabel: string;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useRegisterFluidHoverItem(registerItem, index, ref);
+  const Icon = KIND_META[card.kind].icon;
+  const isDanger = card.priority === 'urgent' || card.kind === 'connector_alert';
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      onClick={onSelect}
+      className={`relative flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors ${
+        selected ? 'bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--hairline-strong)] rounded-xl z-10' : 'rounded-xl'
+      }`}
+    >
+      <div className="relative z-10 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Icon
+            className={`size-3.5 shrink-0 ${
+              isDanger ? 'text-[var(--danger)]' : 'text-[var(--ink-muted)]'
+            }`}
+          />
+          <span className="truncate text-xs text-[var(--ink-secondary)]">
+            {card.sender ?? card.threadTitle ?? KIND_META[card.kind].label}
+          </span>
+        </div>
+        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+          {formatRelativeTime(card.askCreatedAt)}
+        </span>
+      </div>
+
+      <div
+        className="relative z-10 line-clamp-2 text-[13.5px] leading-snug text-[var(--ink)] transition-[color,font-variation-settings] duration-100"
+        style={{
+          fontVariationSettings: selected ? "'wght' 550, 'opsz' 18" : "'wght' 400, 'opsz' 14",
+        }}
+      >
+        {card.kind === 'connector_alert' || card.kind === 'tracker_triage' ? card.title : card.summary}
+      </div>
+
+      <div className="relative z-10 mt-0.5 flex flex-wrap items-center gap-1.5">
+        <PriorityPill priority={card.priority} />
+        <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)]">
+          {workspaceLabel}
+        </span>
+        {card.buriedTurns > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--warn)]">
+            <Flame className="size-3" />
+            Buried ×{card.buriedTurns}
+          </span>
+        )}
+        {card.defaultDeadlinePkt && (
+          <span className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--ink-muted)]">
+            <Clock className="size-3" />
+            {card.defaultDeadlinePkt}
+          </span>
+        )}
+      </div>
+    </button>
+  );
+}
+
+export function InboxView({
+  snapshot,
+  workspaceFilter,
+  selectedCardId,
+  jumpRequest,
+  paletteOpen,
+  onSelectCard,
+  onSnapshot,
+  onOpenHealth,
+}: InboxViewProps) {
+  const [statusTab, setStatusTab] = useState<CardStatus>('open');
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [replyOpen, setReplyOpen] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [replySending, setReplySending] = useState(false);
+  const [hideModalOpen, setHideModalOpen] = useState(false);
+  const [hideReason, setHideReason] = useState('');
+  const [hideKeyword, setHideKeyword] = useState('');
+  const [priorityMenuOpen, setPriorityMenuOpen] = useState(false);
+  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
+  const [showFullBody, setShowFullBody] = useState(false);
+  const [copiedDraft, setCopiedDraft] = useState(false);
+  const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const spaceHeldRef = useRef(false);
+
+  const wsLabelMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const w of snapshot.workspaces) m.set(w.id, w.label);
+    return m;
+  }, [snapshot.workspaces]);
+
+  const filteredCards = useMemo(() => {
+    return snapshot.cards.filter((c) => {
+      if (c.status !== statusTab) return false;
+      if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
+      return true;
+    });
+  }, [snapshot.cards, statusTab, workspaceFilter]);
+
+  const statusCounts = useMemo(() => {
+    const counts = { open: 0, snoozed: 0, done: 0, hidden: 0 };
+    for (const c of snapshot.cards) {
+      if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) continue;
+      counts[c.status]++;
+    }
+    return counts;
+  }, [snapshot.cards, workspaceFilter]);
+
+  // Switch status tab ONLY on explicit external card jumps (URL deep-link, push click, CommandPalette, Workstreams)
+  const handledJumpNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
+    const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
+    if (!match) return;
+    handledJumpNonceRef.current = jumpRequest.nonce;
+    setStatusTab(match.status);
+    onSelectCard(match.id);
+  }, [jumpRequest, snapshot.cards, onSelectCard]);
+
+  const activeCard = useMemo(() => {
+    if (filteredCards.length === 0) return null;
+    return filteredCards.find((c) => c.id === selectedCardId) ?? filteredCards[0];
+  }, [filteredCards, selectedCardId]);
+
+  useEffect(() => {
+    if (activeCard && activeCard.id !== selectedCardId) {
+      onSelectCard(activeCard.id);
+    } else if (!activeCard && selectedCardId !== null) {
+      onSelectCard(null);
+    }
+  }, [activeCard, selectedCardId, onSelectCard]);
+
+  // Reset inline UI when switching card
+  useEffect(() => {
+    setReplyOpen(false);
+    setReplyText('');
+    setHideModalOpen(false);
+    setPriorityMenuOpen(false);
+    setSnoozeMenuOpen(false);
+    setShowFullBody(false);
+    setCopiedDraft(false);
+  }, [activeCard?.id]);
+
+  const voice = useVoiceRecorder((transcript) => {
+    setReplyOpen(true);
+    setReplyText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+    toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
+    setTimeout(() => replyInputRef.current?.focus(), 40);
+  });
+
+  // Keyboard shortcuts (rapid triage: J/K, R, E, P, X, Hold Space for voice)
+  useEffect(() => {
+    if (paletteOpen) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInteractive = Boolean(
+        target?.closest(
+          'button, a, select, input, textarea, [contenteditable="true"], [role="slider"], [role="tab"], [role="button"], [role="dialog"]'
+        )
+      );
+
+      if (e.key === 'Escape') {
+        setReplyOpen(false);
+        setHideModalOpen(false);
+        setPriorityMenuOpen(false);
+        setSnoozeMenuOpen(false);
+        return;
+      }
+
+      if (inInteractive) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'j' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!filteredCards.length) return;
+        const idx = filteredCards.findIndex((c) => c.id === activeCard?.id);
+        const next = filteredCards[(idx + 1) % filteredCards.length];
+        onSelectCard(next.id);
+      } else if (e.key === 'k' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!filteredCards.length) return;
+        const idx = filteredCards.findIndex((c) => c.id === activeCard?.id);
+        const prev = filteredCards[(idx - 1 + filteredCards.length) % filteredCards.length];
+        onSelectCard(prev.id);
+      } else if (e.key.toLowerCase() === 'r' && activeCard) {
+        e.preventDefault();
+        setReplyOpen(true);
+        setTimeout(() => replyInputRef.current?.focus(), 30);
+      } else if (e.key.toLowerCase() === 'e' && activeCard && activeCard.status === 'open') {
+        e.preventDefault();
+        void handleMarkDone(activeCard);
+      } else if (e.key.toLowerCase() === 'p' && activeCard) {
+        e.preventDefault();
+        setPriorityMenuOpen((v) => !v);
+      } else if (e.key.toLowerCase() === 'x' && activeCard) {
+        e.preventDefault();
+        setHideKeyword(activeCard.sender ?? activeCard.threadTitle ?? '');
+        setHideReason('');
+        setHideModalOpen(true);
+      } else if (e.code === 'Space' && !e.repeat && activeCard) {
+        e.preventDefault();
+        spaceHeldRef.current = true;
+        void voice.start();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && (spaceHeldRef.current || voice.recording)) {
+        e.preventDefault();
+        spaceHeldRef.current = false;
+        voice.stop();
+      }
+    };
+
+    const onBlur = () => {
+      if (spaceHeldRef.current) {
+        spaceHeldRef.current = false;
+        voice.stop();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [paletteOpen, filteredCards, activeCard, voice, onSelectCard]);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const hover = useFluidHover(listRef, { axis: 'y' });
+
+  const handleMarkDone = async (card: InboxCard) => {
+    try {
+      const res = await api.setCardStatus(card.id, 'done', { note: 'marked_done_in_inbox' });
+      onSnapshot(res.snapshot);
+      toast('Marked done', {
+        description: card.summary.slice(0, 80),
+        action: {
+          label: 'Undo',
+          onAction: async () => {
+            try {
+              const r = await api.setCardStatus(card.id, 'open');
+              onSnapshot(r.snapshot);
+            } catch (err) {
+              toast.error('Undo failed', { description: (err as Error).message });
+            }
+          },
+        },
+      });
+    } catch (err) {
+      toast.error('Could not mark done', { description: (err as Error).message });
+    }
+  };
+
+  const handlePriority = async (card: InboxCard, priority: Priority) => {
+    setPriorityMenuOpen(false);
+    try {
+      const res = await api.setCardPriority(card.id, priority, true);
+      onSnapshot(res.snapshot);
+      toast.success(`Priority set to ${priority}`, {
+        description: 'Preference learned for future items from this source.',
+      });
+    } catch (err) {
+      toast.error('Priority update failed', { description: (err as Error).message });
+    }
+  };
+
+  const handleSnooze = async (card: InboxCard, hours: number) => {
+    setSnoozeMenuOpen(false);
+    const until = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+    try {
+      const res = await api.setCardStatus(card.id, 'snoozed', { snoozedUntil: until });
+      onSnapshot(res.snapshot);
+      toast('Card snoozed', { description: `Returns ${formatPktTime(until)}` });
+    } catch (err) {
+      toast.error('Snooze failed', { description: (err as Error).message });
+    }
+  };
+
+  const handleHideConfirm = async (remember: boolean) => {
+    if (!activeCard) return;
+    setHideModalOpen(false);
+    try {
+      const res = await api.setCardStatus(activeCard.id, 'hidden', {
+        note: hideReason || 'hidden_by_operator',
+        rememberRule:
+          remember && hideKeyword.trim()
+            ? {
+                matchField: activeCard.threadId ? 'keyword' : 'sender',
+                matchValue: hideKeyword.trim(),
+                reason: hideReason.trim() || `Skip items matching "${hideKeyword.trim()}"`,
+              }
+            : undefined,
+      });
+      onSnapshot(res.snapshot);
+      const cardId = activeCard.id;
+      const createdRuleId = res.createdRuleId;
+      toast(remember ? 'Hidden and rule remembered' : 'Card hidden', {
+        action: {
+          label: 'Undo',
+          onAction: async () => {
+            try {
+              if (createdRuleId) {
+                await api.deleteRule(createdRuleId);
+              }
+              const r = await api.setCardStatus(cardId, 'open');
+              onSnapshot(r.snapshot);
+            } catch (err) {
+              toast.error('Undo failed', { description: (err as Error).message });
+            }
+          },
+        },
+      });
+    } catch (err) {
+      toast.error('Hide failed', { description: (err as Error).message });
+    }
+  };
+
+  const linkedTrackers: TrackerItem[] = useMemo(() => {
+    if (!activeCard || activeCard.kind !== 'tracker_triage') return [];
+    const ids = (activeCard.metadata.trackerItemIds as string[] | undefined) ?? [];
+    const set = new Set(ids);
+    return snapshot.trackers.filter((t) => set.has(t.id));
+  }, [activeCard, snapshot.trackers]);
+
+  const handleTrackerAction = async (item: TrackerItem, action: 'close' | 'tomorrow') => {
+    try {
+      const res = await api.mutateTracker(
+        item.id,
+        action === 'close' ? { close: true } : { dueDate: tomorrowPktDate() }
+      );
+      onSnapshot(res.snapshot);
+      toast.success(
+        action === 'close' ? `${item.issueKey} closed` : `${item.issueKey} moved to tomorrow`
+      );
+    } catch (err) {
+      toast.error('Tracker update failed', { description: (err as Error).message });
+    }
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col lg:flex-row">
+      {/* Left Queue Pane */}
+      <aside
+        className={`${
+          mobileDetailOpen ? 'hidden lg:flex' : 'flex'
+        } min-h-0 w-full flex-1 flex-col border-b border-[var(--hairline)] bg-[var(--rail)]/65 lg:w-[372px] lg:flex-none lg:border-r lg:border-b-0`}
+      >
+        <div className="border-b border-[var(--hairline)] px-4 pt-3.5 pb-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h1 className="font-editorial text-[24px] leading-none font-normal text-[var(--ink)]">
+              Needs you
+            </h1>
+            <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+              {statusCounts.open} open
+            </span>
+          </div>
+          <div className="mt-2.5 flex items-center gap-1 text-xs">
+            {(['open', 'snoozed', 'done', 'hidden'] as CardStatus[]).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => {
+                  setStatusTab(st);
+                  onSelectCard(null);
+                }}
+                className={`rounded-md px-2 py-1 capitalize transition-colors ${
+                  statusTab === st
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-[inset_0_0_0_1px_var(--hairline-strong)] font-medium'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {st}
+                <span className="ml-1 font-mono text-[10.5px] tabular-nums opacity-75">
+                  {statusCounts[st]}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          {filteredCards.length === 0 ? (
+            <div className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
+              No {statusTab} cards in this view.
+            </div>
+          ) : (
+            <div ref={listRef} {...hover.handlers} className="relative flex flex-col">
+              <FluidHoverHighlight hover={hover} className="rounded-xl" />
+              {filteredCards.map((card, i) => (
+                <CardRow
+                  key={card.id}
+                  card={card}
+                  index={i}
+                  selected={card.id === activeCard?.id}
+                  registerItem={hover.registerItem}
+                  onSelect={() => {
+                    onSelectCard(card.id);
+                    setMobileDetailOpen(true);
+                  }}
+                  workspaceLabel={wsLabelMap.get(card.workspace) ?? card.workspace}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="hidden items-center justify-between border-t border-[var(--hairline)] px-4 py-2 text-[11px] text-[var(--ink-muted)] lg:flex">
+          <span className="flex items-center gap-1.5">
+            <Kbd>J</Kbd>
+            <Kbd>K</Kbd> move
+            <Kbd>R</Kbd> reply
+            <Kbd>E</Kbd> done
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Kbd>Space</Kbd> hold to talk
+          </span>
+        </div>
+      </aside>
+
+      {/* Right Decision Workspace */}
+      <section
+        className={`${
+          mobileDetailOpen ? 'flex' : 'hidden lg:flex'
+        } relative min-h-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)]`}
+      >
+        {mobileDetailOpen && (
+          <div className="flex items-center justify-between border-b border-[var(--hairline)] bg-[var(--rail)] px-4 py-2 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileDetailOpen(false)}
+              className="text-xs font-medium text-[var(--accent)]"
+            >
+              ← Back to Needs you
+            </button>
+          </div>
+        )}
+        {!activeCard ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+            <div className="max-w-md rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-8 shadow-sm">
+              <div className="mx-auto mb-4 flex size-10 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok)]">
+                <CheckCheck className="size-5" />
+              </div>
+              <h2 className="font-editorial text-2xl text-[var(--ink)]">You&apos;re caught up</h2>
+              <p className="mt-2 text-sm leading-relaxed text-[var(--ink-secondary)]">
+                Nothing waits on your decision right now.{' '}
+                {snapshot.workstreams.filter((w) => w.status === 'running').length} workstreams are
+                running in the background and health checks stay monitored out of band.
+              </p>
+              {snapshot.recentAudit.length > 0 && (
+                <div className="mt-5 border-t border-[var(--hairline)] pt-4 text-left">
+                  <div className="mb-2 text-xs font-medium text-[var(--ink-muted)]">
+                    Recent actions finished
+                  </div>
+                  <ul className="space-y-1.5 text-xs text-[var(--ink-secondary)]">
+                    {snapshot.recentAudit.slice(0, 4).map((a) => (
+                      <li key={a.id} className="flex items-center gap-2">
+                        <Check className="size-3.5 shrink-0 text-[var(--ok)]" />
+                        <span className="truncate">{a.summary}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-6 pb-28 sm:px-8">
+              <div className="mx-auto max-w-[740px]">
+                {/* Meta row */}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-[var(--ink)]">
+                      {activeCard.sender ?? activeCard.threadTitle ?? KIND_META[activeCard.kind].label}
+                    </span>
+                    <span className="text-[var(--ink-muted)]">/</span>
+                    <span>{wsLabelMap.get(activeCard.workspace) ?? activeCard.workspace}</span>
+                    <PriorityPill priority={activeCard.priority} />
+                    {activeCard.buriedTurns > 0 && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--warn-soft)] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[var(--warn)]">
+                        <Flame className="size-3" />
+                        Buried under {activeCard.buriedTurns} later agent turn
+                        {activeCard.buriedTurns === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-3 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                    <span>{formatPktTime(activeCard.askCreatedAt)}</span>
+                    {activeCard.threadLink && (
+                      <a
+                        href={activeCard.threadLink}
+                        className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                      >
+                        Open in T3
+                        <ExternalLink className="size-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {/* Main Card Heading */}
+                <h2 className="font-editorial mt-3 text-[25px] leading-snug text-[var(--ink)]">
+                  {activeCard.kind === 'connector_alert' || activeCard.kind === 'tracker_triage'
+                    ? activeCard.title
+                    : activeCard.summary}
+                </h2>
+                {activeCard.kind === 'connector_alert' && (
+                  <p className="mt-2 max-w-[68ch] text-sm leading-relaxed text-[var(--ink-secondary)]">
+                    {activeCard.summary}
+                  </p>
+                )}
+
+                {/* Structured Needs Operator Items */}
+                {activeCard.items.length > 0 && (
+                  <div className="mt-5 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-4">
+                    <div className="space-y-3">
+                      {activeCard.items.map((it, idx) => (
+                        <div
+                          key={idx}
+                          className="flex flex-col gap-1 border-b border-[var(--hairline)] pb-3 last:border-b-0 last:pb-0"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <p className="text-sm font-medium leading-snug text-[var(--ink)]">
+                              {activeCard.items.length > 1 ? `${idx + 1}. ` : ''}
+                              {it.ask}
+                            </p>
+                            {it.deadlinePkt && (
+                              <span className="shrink-0 rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)]">
+                                {it.deadlinePkt}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[var(--ink-secondary)]">
+                            <span className="font-medium text-[var(--ink-muted)]">Default: </span>
+                            {it.defaultAction}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Primary Action Row: Liquid Glass Promise Action or Slide-to-Confirm */}
+                    {activeCard.status === 'open' && (
+                      <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-4">
+                        {activeCard.kind === 'outbound_draft' ? (
+                          <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
+                            <div className="flex-1">
+                              <GlassSlideToConfirm
+                                size="md"
+                                pendingLabel="Confirming"
+                                successLabel="Marked sent"
+                                fillClassName="bg-[var(--accent)] text-white"
+                                onConfirm={async () => {
+                                  const res = await api.replyCard(
+                                    activeCard.id,
+                                    'Confirmed sent.',
+                                    true,
+                                    true
+                                  );
+                                  onSnapshot(res.snapshot);
+                                  toast.success('Marked sent and notified thread');
+                                }}
+                                onConfirmError={(err) => {
+                                  toast.error('Confirmation failed', {
+                                    description: (err as Error)?.message ?? 'Dispatch error',
+                                  });
+                                }}
+                              >
+                                Slide after sending to confirm
+                              </GlassSlideToConfirm>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const draftBody =
+                                    typeof activeCard.metadata.draftBody === 'string' &&
+                                    activeCard.metadata.draftBody.trim().length > 0
+                                      ? activeCard.metadata.draftBody.trim()
+                                      : activeCard.summary;
+                                  await navigator.clipboard.writeText(draftBody);
+                                  setCopiedDraft(true);
+                                  toast.success('Draft copied to clipboard');
+                                  setTimeout(() => setCopiedDraft(false), 2000);
+                                } catch (err) {
+                                  toast.error('Copy failed', {
+                                    description: (err as Error).message,
+                                  });
+                                }
+                              }}
+                              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-4 text-xs font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                            >
+                              {copiedDraft ? <Check className="size-3.5 text-[var(--ok)]" /> : <Copy className="size-3.5" />}
+                              {copiedDraft ? 'Copied' : 'Copy draft'}
+                            </button>
+                          </div>
+                        ) : activeCard.reversibleDefault && activeCard.recommendedDefault ? (
+                          <GlassActionButton
+                            material="tinted"
+                            className="bg-[var(--ink)] text-[var(--surface)]"
+                            pendingLabel="Dispatching"
+                            successLabel="Default sent"
+                            onAction={async () => {
+                              const res = await api.takeDefault(activeCard.id);
+                              onSnapshot(res.snapshot);
+                              toast.success('Default dispatched to T3 thread');
+                            }}
+                            onActionError={(err) => {
+                              toast.error('Could not dispatch default', {
+                                description: (err as Error)?.message ?? 'Dispatch error',
+                              });
+                            }}
+                          >
+                            Take default
+                          </GlassActionButton>
+                        ) : null}
+
+                        {activeCard.status === 'open' && activeCard.kind === 'connector_alert' && (
+                          <button
+                            type="button"
+                            onClick={onOpenHealth}
+                            className="inline-flex h-10 items-center gap-2 rounded-full bg-[var(--danger)] px-4 text-sm font-medium text-white hover:opacity-90"
+                          >
+                            <ShieldAlert className="size-3.5" />
+                            Inspect health &amp; subscriptions
+                          </button>
+                        )}
+
+                        {activeCard.status === 'open' && activeCard.threadId && !replyOpen && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyOpen(true);
+                              setTimeout(() => replyInputRef.current?.focus(), 30);
+                            }}
+                            className="inline-flex h-10 items-center gap-2 rounded-full border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-4 text-sm font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <Send className="size-3.5" />
+                            Write reply
+                            <Kbd>R</Kbd>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Inline Tracker Triage Controls */}
+                {linkedTrackers.length > 0 && (
+                  <div className="mt-5 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] overflow-hidden">
+                    <div className="border-b border-[var(--hairline)] bg-[var(--surface-subtle)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)]">
+                      Due items ready for one-tap triage
+                    </div>
+                    <div className="divide-y divide-[var(--hairline)]">
+                      {linkedTrackers.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-sm"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-xs font-medium text-[var(--accent)]">
+                                {item.issueKey}
+                              </span>
+                              <span className="truncate text-[var(--ink)]">{item.title}</span>
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 text-xs text-[var(--ink-muted)]">
+                              <span>{item.stateName}</span>
+                              {item.dueDate && (
+                                <span
+                                  className={
+                                    item.isOverdue
+                                      ? 'font-mono text-[var(--danger)]'
+                                      : 'font-mono'
+                                  }
+                                >
+                                  due {item.dueDate}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleTrackerAction(item, 'tomorrow')}
+                              className="rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                            >
+                              Tomorrow
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleTrackerAction(item, 'close')}
+                              className="rounded-lg bg-[var(--ink)] px-2.5 py-1 text-xs font-medium text-[var(--surface)] hover:opacity-90"
+                            >
+                              Close
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Inline Reply + Local Voice Composer */}
+                <AnimatePresence>
+                  {replyOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 4, transition: spring.fast.exit }}
+                      transition={spring.moderate}
+                      className="mt-5 rounded-xl border border-[var(--accent)]/40 bg-[var(--surface)] p-4 shadow-sm"
+                    >
+                      <div className="mb-2 flex items-center justify-between text-xs text-[var(--ink-secondary)]">
+                        <span>
+                          Dispatching directly to{' '}
+                          <strong className="font-medium text-[var(--ink)]">
+                            {activeCard.threadTitle ?? 'card log'}
+                          </strong>
+                        </span>
+                        <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                          {voice.recording
+                            ? 'Listening... release Space or click Mic'
+                            : voice.transcribing
+                              ? 'Transcribing via local faster-whisper...'
+                              : `Local voice: ${snapshot.voiceStatus.available ? snapshot.voiceStatus.model : 'unavailable'}`}
+                        </span>
+                      </div>
+                      <textarea
+                        ref={replyInputRef}
+                        rows={3}
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && replyText.trim() && !replySending) {
+                            e.preventDefault();
+                            setReplySending(true);
+                            void (async () => {
+                              try {
+                                const res = await api.replyCard(activeCard.id, replyText.trim(), true);
+                                onSnapshot(res.snapshot);
+                                setReplyText('');
+                                setReplyOpen(false);
+                                toast.success('Reply sent to T3 thread');
+                              } catch (err) {
+                                toast.error('Reply failed', {
+                                  description: (err as Error).message,
+                                });
+                              } finally {
+                                setReplySending(false);
+                              }
+                            })();
+                          }
+                        }}
+                        placeholder="Type your decision, or hold Space / click Mic to dictate locally..."
+                        className="w-full resize-none rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] p-3 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                      {voice.error && (
+                        <p className="mt-1.5 text-xs text-[var(--danger)]">{voice.error}</p>
+                      )}
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => (voice.recording ? voice.stop() : void voice.start())}
+                          className={`inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors ${
+                            voice.recording
+                              ? 'border-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                              : 'border-[var(--hairline-strong)] bg-[var(--surface-subtle)] text-[var(--ink)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          {voice.recording ? <MicOff className="size-3.5" /> : <Mic className="size-3.5" />}
+                          {voice.recording ? 'Stop recording' : voice.transcribing ? 'Transcribing...' : 'Dictate locally'}
+                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setReplyOpen(false)}
+                            className="rounded-full px-3 py-1.5 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                          >
+                            Cancel
+                          </button>
+                          <GlassActionButton
+                            size="sm"
+                            material="tinted"
+                            className="bg-[var(--accent)] text-white"
+                            disabled={!replyText.trim() || replySending}
+                            pendingLabel="Sending"
+                            successLabel="Sent"
+                            onAction={async () => {
+                              setReplySending(true);
+                              try {
+                                const res = await api.replyCard(activeCard.id, replyText.trim(), true);
+                                onSnapshot(res.snapshot);
+                                setReplyText('');
+                                setReplyOpen(false);
+                                toast.success('Dispatched to T3 thread');
+                              } finally {
+                                setReplySending(false);
+                              }
+                            }}
+                            onActionError={(err) => {
+                              toast.error('Reply failed', {
+                                description: (err as Error)?.message ?? 'Dispatch error',
+                              });
+                            }}
+                          >
+                            Send reply
+                          </GlassActionButton>
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Full Agent Message Context */}
+                <div className="mt-5 rounded-xl border border-[var(--hairline)] bg-[var(--surface)] p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[var(--ink-secondary)]">
+                      Context from {activeCard.channel ?? 'source'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowFullBody((v) => !v)}
+                      className="text-xs text-[var(--accent)] hover:underline"
+                    >
+                      {showFullBody ? 'Collapse' : 'Expand full message'}
+                    </button>
+                  </div>
+                  <pre
+                    className={`mt-2.5 max-w-[68ch] whitespace-pre-wrap font-sans text-[13.5px] leading-relaxed text-[var(--ink-secondary)] ${
+                      showFullBody ? '' : 'line-clamp-8'
+                    }`}
+                  >
+                    {activeCard.body}
+                  </pre>
+                </div>
+
+                {/* Reopen button for resolved/hidden/snoozed cards */}
+                {activeCard.status !== 'open' && (
+                  <div className="mt-4 flex items-center justify-between rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-4 py-3 text-xs text-[var(--ink-secondary)]">
+                    <span>
+                      Status: <strong className="capitalize text-[var(--ink)]">{activeCard.status}</strong>
+                      {activeCard.resolutionNote ? ` · ${activeCard.resolutionNote}` : ''}
+                      {activeCard.snoozedUntil ? ` · until ${formatPktTime(activeCard.snoozedUntil)}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await api.setCardStatus(activeCard.id, 'open');
+                          onSnapshot(res.snapshot);
+                          toast.success('Card reopened');
+                        } catch (err) {
+                          toast.error('Reopen failed', { description: (err as Error).message });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 py-1 font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <RotateCcw className="size-3" />
+                      Reopen
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Dream-inspired Priority / Snooze Popovers + Hide-Why Learning Panel */}
+            <AnimatePresence>
+              {priorityMenuOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 6, transition: spring.fast.exit }}
+                  transition={spring.fast}
+                  className="absolute bottom-20 left-1/2 z-30 w-64 -translate-x-1/2 rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-2 shadow-lg"
+                >
+                  <div className="px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)]">
+                    Set priority (learns for future asks)
+                  </div>
+                  {(['urgent', 'high', 'normal', 'low'] as Priority[]).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => void handlePriority(activeCard, p)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm capitalize text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <span>{p}</span>
+                      <PriorityPill priority={p} />
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+
+              {snoozeMenuOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 6, transition: spring.fast.exit }}
+                  transition={spring.fast}
+                  className="absolute bottom-20 left-1/2 z-30 w-64 -translate-x-1/2 rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-2 shadow-lg"
+                >
+                  <div className="px-2.5 py-1.5 text-xs font-medium text-[var(--ink-muted)]">
+                    Snooze until
+                  </div>
+                  {[
+                    { label: 'In 1 hour', hours: 1 },
+                    { label: 'In 4 hours', hours: 4 },
+                    { label: 'Tomorrow morning (12h)', hours: 12 },
+                    { label: 'In 24 hours', hours: 24 },
+                  ].map((opt) => (
+                    <button
+                      key={opt.hours}
+                      type="button"
+                      onClick={() => void handleSnooze(activeCard, opt.hours)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-sm text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <span>{opt.label}</span>
+                      <Clock className="size-3.5 text-[var(--ink-muted)]" />
+                    </button>
+                  ))}
+                </motion.div>
+              )}
+
+              {hideModalOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 12 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: 8, transition: spring.fast.exit }}
+                  transition={spring.moderate}
+                  className="absolute bottom-20 left-1/2 z-30 w-[min(420px,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-4 shadow-xl"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-[var(--ink)]">
+                      Why didn&apos;t this need you?
+                    </h3>
+                    <span className="text-xs text-[var(--ink-muted)]">Optional</span>
+                  </div>
+                  <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                    Save a rule so similar low-signal items skip your Needs You queue next time.
+                  </p>
+                  <div className="mt-3 space-y-2">
+                    <input
+                      type="text"
+                      value={hideKeyword}
+                      onChange={(e) => setHideKeyword(e.target.value)}
+                      placeholder="Match keyword or sender"
+                      className="w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs text-[var(--ink)]"
+                    />
+                    <input
+                      type="text"
+                      value={hideReason}
+                      onChange={(e) => setHideReason(e.target.value)}
+                      placeholder="Example: Routine staging notice handled by CI"
+                      className="w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-1.5 text-sm text-[var(--ink)]"
+                    />
+                  </div>
+                  <div className="mt-3 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleHideConfirm(false)}
+                      className="rounded-lg px-3 py-1.5 text-xs text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      Hide once
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleHideConfirm(true)}
+                      className="rounded-lg bg-[var(--ink)] px-3.5 py-1.5 text-xs font-medium text-[var(--surface)] hover:opacity-90"
+                    >
+                      Remember &amp; Hide
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Floating Liquid Glass Action Bar */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-5 z-20 flex justify-center px-4">
+              <div className="pointer-events-auto">
+                <GlassButtonGroup
+                  aria-label="Card actions"
+                  size="md"
+                  className="dark:bg-[#23201e] dark:text-[#f2eee8]"
+                >
+                  <GlassButtonGroupItem
+                    onClick={() => {
+                      setReplyOpen((v) => !v);
+                      setTimeout(() => replyInputRef.current?.focus(), 30);
+                    }}
+                  >
+                    <Send className="mr-1.5 size-3.5" />
+                    {activeCard.threadId ? 'Reply' : 'Note'}
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupSeparator />
+                  <GlassButtonGroupItem
+                    reveal={voice.recording ? 'Stop' : 'Voice'}
+                    aria-label="Hold to talk"
+                    onClick={() => (voice.recording ? voice.stop() : void voice.start())}
+                    className={voice.recording ? 'text-[var(--danger)]' : ''}
+                  >
+                    {voice.recording ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem
+                    reveal="Priority"
+                    aria-label="Set priority"
+                    onClick={() => {
+                      setSnoozeMenuOpen(false);
+                      setPriorityMenuOpen((v) => !v);
+                    }}
+                  >
+                    <SlidersHorizontal className="size-4" />
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem
+                    reveal="Snooze"
+                    aria-label="Snooze card"
+                    onClick={() => {
+                      setPriorityMenuOpen(false);
+                      setSnoozeMenuOpen((v) => !v);
+                    }}
+                  >
+                    <Clock className="size-4" />
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupSeparator />
+                  <GlassButtonGroupItem
+                    reveal="Done"
+                    aria-label="Mark done"
+                    onClick={() => void handleMarkDone(activeCard)}
+                  >
+                    <CheckCheck className="size-4" />
+                  </GlassButtonGroupItem>
+                  <GlassButtonGroupItem
+                    reveal="Hide"
+                    aria-label="Hide and teach"
+                    onClick={() => {
+                      setHideKeyword(activeCard.sender ?? activeCard.threadTitle ?? '');
+                      setHideReason('');
+                      setHideModalOpen((v) => !v);
+                    }}
+                  >
+                    <EyeOff className="size-4" />
+                  </GlassButtonGroupItem>
+                </GlassButtonGroup>
+              </div>
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

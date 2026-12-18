@@ -29,6 +29,6 @@ Build `command-inbox` v1 as a standalone local control plane and desktop-first r
 
 ## Impact
 
-- New private repository `sami-abdul/command-inbox` at `/home/agent/Projects/command-inbox`.
-- Local systemd user service `command-inbox.service` listening on `127.0.0.1:8470`, proxied over Tailscale Serve at `https://leviathan.tail5ed0f2.ts.net:8471`.
+- Standalone private repository managed locally and synced to remote origin.
+- Local systemd user service `command-inbox.service` listening on `127.0.0.1:8470`, proxied over Tailscale Serve HTTPS.
 - Zero modifications to T3 Code server binaries, T3 SQLite database schema, or existing vault pipelines.

@@ -1,0 +1,126 @@
+import type { CardStatus, InboxCard, PreferenceRule, Priority } from '../types.js';
+
+const PRIORITY_BASE_SCORE: Record<Priority, number> = {
+  urgent: 100,
+  high: 75,
+  normal: 50,
+  low: 25,
+};
+
+const PRIORITY_RANK: Record<Priority, number> = {
+  low: 0,
+  normal: 1,
+  high: 2,
+  urgent: 3,
+};
+
+const KIND_BONUS: Record<InboxCard['kind'], number> = {
+  connector_alert: 18,
+  auth_grant: 16,
+  failed_run: 14,
+  outbound_draft: 12,
+  decision: 10,
+  pr_review: 8,
+  tracker_triage: 5,
+};
+
+export function ruleMatchesCard(
+  rule: PreferenceRule,
+  card: Pick<
+    InboxCard,
+    'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
+  >
+): boolean {
+  if (!rule.active) return false;
+  const target = rule.matchValue.trim().toLowerCase();
+  if (!target) return false;
+
+  switch (rule.matchField) {
+    case 'thread_id':
+      return (card.threadId ?? '').toLowerCase() === target;
+    case 'sender':
+      return (card.sender ?? '').toLowerCase().includes(target);
+    case 'source':
+      return (
+        (card.sourceRef ?? '').toLowerCase().includes(target) ||
+        (card.channel ?? '').toLowerCase().includes(target)
+      );
+    case 'kind':
+      return card.kind.toLowerCase() === target;
+    case 'keyword': {
+      const hay = `${card.title} ${card.summary} ${card.threadTitle ?? ''}`.toLowerCase();
+      return hay.includes(target);
+    }
+    default:
+      return false;
+  }
+}
+
+export function evaluateCardWithRules(
+  card: Pick<
+    InboxCard,
+    | 'kind'
+    | 'basePriority'
+    | 'priority'
+    | 'status'
+    | 'buriedTurns'
+    | 'threadId'
+    | 'threadTitle'
+    | 'sourceRef'
+    | 'sender'
+    | 'channel'
+    | 'title'
+    | 'summary'
+  >,
+  rules: PreferenceRule[]
+): {
+  priority: Priority;
+  score: number;
+  status: CardStatus;
+  appliedRuleIds: string[];
+} {
+  let priority: Priority = card.priority ?? card.basePriority;
+  let scoreDelta = 0;
+  let suppressed = false;
+  const appliedRuleIds: string[] = [];
+
+  // Rules arrive newest-first from the store; apply oldest-to-newest so the latest choice wins
+  const chronological = [...rules].reverse();
+
+  for (const rule of chronological) {
+    if (!ruleMatchesCard(rule, card)) continue;
+    appliedRuleIds.push(rule.id);
+    if (rule.ruleType === 'suppress') {
+      suppressed = true;
+    } else if (rule.ruleType === 'boost') {
+      if (rule.priorityOverride) {
+        priority = rule.priorityOverride;
+        if (PRIORITY_RANK[priority] > PRIORITY_RANK[card.basePriority]) {
+          scoreDelta = Math.max(scoreDelta, 15);
+        }
+      } else {
+        scoreDelta += 25;
+      }
+    } else if (rule.ruleType === 'demote') {
+      if (rule.priorityOverride) {
+        priority = rule.priorityOverride;
+        if (PRIORITY_RANK[priority] < PRIORITY_RANK[card.basePriority]) {
+          scoreDelta = Math.min(scoreDelta, -15);
+        }
+      } else {
+        scoreDelta -= 20;
+      }
+    }
+  }
+
+  const buriedBonus = Math.min(card.buriedTurns * 4, 20);
+  const score = Math.max(
+    0,
+    PRIORITY_BASE_SCORE[priority] + KIND_BONUS[card.kind] + buriedBonus + scoreDelta
+  );
+
+  const status: CardStatus =
+    suppressed && card.status === 'open' ? 'hidden' : card.status;
+
+  return { priority, score, status, appliedRuleIds };
+}

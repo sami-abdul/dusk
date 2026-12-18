@@ -1,0 +1,806 @@
+import { describe, expect, it } from 'vitest';
+import { extractLastMessages } from '../collectors/comms.js';
+import {
+  extractDraftBlocks,
+  inferCardKindAndPriority,
+  parseClosingBlock,
+} from '../collectors/t3.js';
+import { Store } from '../db.js';
+import { createApp } from '../index.js';
+import { evaluateCardWithRules } from '../services/preferences.js';
+import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
+import type { InboxCard, PreferenceRule } from '../types.js';
+
+describe('T3 closing block, draft extraction, and comms parsing', () => {
+  it('parses multi-item NEEDS YOU block with PKT deadlines and reversibility', () => {
+    const sample = `
+Summary of progress.
+
+NEEDS YOU
+Needs operator: approve the roadmap PDF for Client A before sending
+Default: wait, because a sent message cannot be taken back
+Needs operator: confirm staging deploy window
+Default: deploy at 18:00 PKT if no objection
+    `;
+    const parsed = parseClosingBlock(sample);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.state).toBe('NEEDS YOU');
+    expect(parsed!.items).toHaveLength(2);
+    expect(parsed!.items[0].reversible).toBe(false);
+    expect(parsed!.items[1].reversible).toBe(true);
+    expect(parsed!.items[1].deadlinePkt).toBe('18:00 PKT');
+  });
+
+  it('ignores closing keywords inside fenced code blocks', () => {
+    const sample = `
+Here is an example template:
+\`\`\`text
+NEEDS YOU
+Needs operator: fake example ask
+Default: wait
+\`\`\`
+
+All checks passed.
+
+DONE
+Needs operator: none
+Default: none
+    `;
+    const parsed = parseClosingBlock(sample);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.state).toBe('DONE');
+    expect(parsed!.items).toHaveLength(0);
+  });
+
+  it('extracts Draft for contact blocks without swallowing closing blocks', () => {
+    const sample = `
+**Draft for Alex Morgan, WhatsApp**
+
+The fix is live on staging now. Ready for your quick check whenever you have 5 minutes.
+
+Used: clients/acme/overview.md (2026-12-17)
+
+NEEDS YOU
+Needs operator: review and send draft to Alex Morgan
+Default: wait
+    `;
+    const drafts = extractDraftBlocks(sample);
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].contact).toBe('Alex Morgan');
+    expect(drafts[0].channel).toBe('WhatsApp');
+    expect(drafts[0].body).toContain('fix is live on staging');
+    expect(drafts[0].body).not.toContain('NEEDS YOU');
+  });
+
+  it('classifies auth grants and outbound drafts with proper priority', () => {
+    expect(inferCardKindAndPriority('NEEDS YOU', 'File ProductionMaintenance AWS grant', false)).toEqual({
+      kind: 'auth_grant',
+      priority: 'urgent',
+    });
+    expect(inferCardKindAndPriority('NEEDS YOU', 'Review reply to client', true)).toEqual({
+      kind: 'outbound_draft',
+      priority: 'high',
+    });
+    expect(inferCardKindAndPriority('FAILED', 'Build crashed', false)).toEqual({
+      kind: 'failed_run',
+      priority: 'high',
+    });
+  });
+
+  it('parses WhatsApp bridge code-fenced transcripts and Missive JSON payloads cleanly', () => {
+    const waDoc = `---
+title: "Alex Morgan on WhatsApp, 17 December 2026"
+---
+# Alex Morgan on WhatsApp, 17 December 2026
+
+Filed by the WhatsApp bridge in .claude/scripts/whatsapp/.
+
+\`\`\`text
+[2026-12-17 22:47:55 +03:00] [id 3B0EA44C879D77BC5B35] Alex Morgan: Can we review the rollout plan?
+[2026-12-17 22:50:44 +03:00] [id AC2FA368D85EF8B4B50C] Operator: Sure, let us check in the morning.
+\`\`\`
+`;
+    const parsedWa = extractLastMessages(waDoc, 'WhatsApp', ['operator', 'me']);
+    expect(parsedWa).not.toBeNull();
+    expect(parsedWa!.lastSender).toBe('Operator');
+    expect(parsedWa!.isOperatorLast).toBe(true);
+    expect(parsedWa!.lastLine).toContain('check in the morning');
+    expect(parsedWa!.tailBlock).not.toContain('```');
+    expect(parsedWa!.tailBlock).not.toContain('3B0EA44C879D77BC5B35');
+
+    const missiveDoc = `---
+title: "Team Missive comments"
+---
+# Team Missive
+
+Summary paragraph for the thread.
+
+~~~json
+{
+  "internal_comments": [
+    {
+      "created_at": 1797480715,
+      "body": "Back on deck now, let me know what you need!",
+      "author": { "name": "Jordan Lee" }
+    }
+  ],
+  "external_messages": []
+}
+~~~
+`;
+    const parsedMissive = extractLastMessages(missiveDoc, 'Missive', ['operator']);
+    expect(parsedMissive).not.toBeNull();
+    expect(parsedMissive!.lastSender).toBe('Jordan Lee');
+    expect(parsedMissive!.isOperatorLast).toBe(false);
+    expect(parsedMissive!.lastLine).toContain('Back on deck');
+    expect(parsedMissive!.tailBlock).not.toContain('~~~');
+  });
+});
+
+describe('Anti-burial SQLite store, auto-resolution, and preference learning', () => {
+  const baseCardInput = (): Omit<InboxCard, 'id' | 'updatedAt'> => ({
+    fingerprint: 'fp_test_1',
+    kind: 'decision',
+    workspace: 'workspace-a',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 60,
+    status: 'open',
+    title: 'HQ Thread: confirm deploy target',
+    summary: 'Confirm staging or prod target',
+    body: 'Full details here.',
+    recommendedDefault: 'Deploy to staging at 18:00 PKT',
+    defaultDeadlinePkt: '18:00 PKT',
+    reversibleDefault: true,
+    items: [
+      {
+        ask: 'Confirm staging or prod target',
+        defaultAction: 'Deploy to staging at 18:00 PKT',
+        reversible: true,
+        deadlinePkt: '18:00 PKT',
+      },
+    ],
+    threadId: 'thread-123',
+    threadTitle: 'HQ Thread',
+    threadLink: 't3-thread://v2/env/thread-123',
+    sourceRef: 't3:thread-123',
+    sender: 'HQ Thread',
+    channel: 'T3 Thread',
+    buriedTurns: 0,
+    askCreatedAt: '2026-12-17T10:00:00Z',
+    snoozedUntil: null,
+    resolvedAt: null,
+    resolutionNote: null,
+    appliedRuleIds: [],
+    metadata: {},
+  });
+
+  it('preserves open card, increments buried turns, and auto-resolves when answered in T3', () => {
+    const store = new Store(':memory:');
+    const first = store.upsertCard(baseCardInput());
+    expect(first.isNew).toBe(true);
+    expect(first.card.buriedTurns).toBe(0);
+
+    const second = store.upsertCard({ ...baseCardInput(), buriedTurns: 3 });
+    expect(second.isNew).toBe(false);
+    expect(second.card.status).toBe('open');
+    expect(second.card.buriedTurns).toBe(3);
+
+    // Operator replies directly in T3 after askCreatedAt -> auto-resolved
+    store.resolveAnsweredT3Cards(new Map([['thread-123', '2026-12-17T10:05:00Z']]));
+    const resolved = store.getCardById(second.card.id)!;
+    expect(resolved.status).toBe('done');
+    expect(resolved.resolutionNote).toBe('answered_in_t3');
+    store.close();
+  });
+
+  it('reopens recurring connector alerts after automatic recovery and returns isNew=true', () => {
+    const store = new Store(':memory:');
+    const alertInput: Omit<InboxCard, 'id' | 'updatedAt'> = {
+      ...baseCardInput(),
+      fingerprint: 'fp_conn_1',
+      kind: 'connector_alert',
+      priority: 'urgent',
+      basePriority: 'urgent',
+      threadId: null,
+      threadTitle: null,
+      threadLink: null,
+    };
+
+    const first = store.upsertCard(alertInput);
+    expect(first.isNew).toBe(true);
+
+    // Connector recovers
+    store.resolveStaleConnectorAlerts(new Set());
+    const recovered = store.getCardById(first.card.id)!;
+    expect(recovered.status).toBe('done');
+    expect(recovered.resolutionNote).toBe('recovered_automatically');
+
+    // Same connector breaks again later -> must reopen & flag isNew=true for Tier-1 push
+    const secondOutage = store.upsertCard(alertInput);
+    expect(secondOutage.isNew).toBe(true);
+    expect(secondOutage.card.status).toBe('open');
+    store.close();
+  });
+
+  it('auto-resolves tracker_triage cards when all due items clear', () => {
+    const store = new Store(':memory:');
+    const trackerCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_tracker_ws1',
+      kind: 'tracker_triage',
+      threadId: null,
+    });
+    expect(trackerCard.card.status).toBe('open');
+
+    store.resolveStaleTrackerCards(new Set());
+    expect(store.getCardById(trackerCard.card.id)!.status).toBe('done');
+    store.close();
+  });
+
+  it('preserves suppressed_by_rule across syncs so deleting a rule reopens hidden cards', () => {
+    const store = new Store(':memory:');
+    const { card } = store.upsertCard({
+      ...baseCardInput(),
+      status: 'hidden',
+      resolutionNote: 'suppressed_by_rule',
+    });
+
+    // Subsequent sync upserts same card -> resolution_note must remain intact
+    const afterSync = store.upsertCard({ ...baseCardInput(), status: 'open', resolutionNote: null });
+    expect(afterSync.card.status).toBe('hidden');
+    expect(afterSync.card.resolutionNote).toBe('suppressed_by_rule');
+    expect(store.getCardById(card.id)!.resolutionNote).toBe('suppressed_by_rule');
+    store.close();
+  });
+
+  it('applies boost and suppress preference rules accurately', () => {
+    const card = baseCardInput();
+    const boostRule: PreferenceRule = {
+      id: 'rule_1',
+      ruleType: 'boost',
+      matchField: 'thread_id',
+      matchValue: 'thread-123',
+      priorityOverride: 'urgent',
+      reason: 'Always urgent',
+      active: true,
+      createdAt: '2026-12-17T10:00:00Z',
+    };
+    const boosted = evaluateCardWithRules({ ...card, buriedTurns: 2 }, [boostRule]);
+    expect(boosted.priority).toBe('urgent');
+    expect(boosted.score).toBeGreaterThan(130);
+    expect(boosted.status).toBe('open');
+
+    const suppressRule: PreferenceRule = {
+      id: 'rule_2',
+      ruleType: 'suppress',
+      matchField: 'keyword',
+      matchValue: 'deploy target',
+      priorityOverride: null,
+      reason: 'Ignore staging deploy noise',
+      active: true,
+      createdAt: '2026-12-17T10:00:00Z',
+    };
+    const hidden = evaluateCardWithRules(card, [suppressRule]);
+    expect(hidden.status).toBe('hidden');
+    expect(hidden.appliedRuleIds).toContain('rule_2');
+  });
+
+  it('filters Tier-1 push notifications strictly, validates push endpoints, and respects PKT quiet hours', () => {
+    const store = new Store(':memory:');
+    const { card } = store.upsertCard(baseCardInput());
+
+    const daytime = new Date('2026-12-17T10:00:00Z');
+    expect(isTier1PushWorthy(card, daytime, { start: 22, end: 7 }).shouldSend).toBe(true);
+
+    const night = new Date('2026-12-17T19:00:00Z');
+    expect(isTier1PushWorthy(card, night, { start: 22, end: 7 }).shouldSend).toBe(false);
+    expect(
+      isTier1PushWorthy({ ...card, priority: 'urgent' }, night, { start: 22, end: 7 }).shouldSend
+    ).toBe(true);
+
+    expect(
+      isTier1PushWorthy({ ...card, kind: 'tracker_triage' }, daytime, { start: 22, end: 7 })
+        .shouldSend
+    ).toBe(false);
+
+    // SSRF guard on push endpoints
+    expect(isValidPushEndpoint('https://fcm.googleapis.com/fcm/send/abc123')).toBe(true);
+    expect(isValidPushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/xyz')).toBe(true);
+    expect(isValidPushEndpoint('http://127.0.0.1:8470/api/health')).toBe(false);
+    expect(isValidPushEndpoint('https://169.254.169.254/latest/meta-data')).toBe(false);
+    expect(isValidPushEndpoint('https://evil.example.com/hook')).toBe(false);
+    store.close();
+  });
+
+  it('enforces origin/CSRF security, input validation, outbound safety, and rule deletion reopen via API', async () => {
+    const { app, store } = await createApp({ dbPath: ':memory:', disableTimer: true });
+    const { card } = store.upsertCard(baseCardInput());
+
+    // 1. Cross-site and untrusted Origin requests are blocked
+    const crossSiteRes = await app.inject({
+      method: 'GET',
+      url: '/api/snapshot',
+      headers: { 'sec-fetch-site': 'cross-site' },
+    });
+    expect(crossSiteRes.statusCode).toBe(403);
+
+    const evilOriginRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/status`,
+      headers: { origin: 'https://evil.example' },
+      payload: { status: 'done' },
+    });
+    expect(evilOriginRes.statusCode).toBe(403);
+
+    // 2. Zod validation returns 400 instead of 500
+    const badStatusRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/status`,
+      payload: { status: 'not_a_status' },
+    });
+    expect(badStatusRes.statusCode).toBe(400);
+
+    // 3. CLI flag injection rejected on thread configure
+    const badFlagRes = await app.inject({
+      method: 'POST',
+      url: '/api/threads/--help/configure',
+      payload: { provider: 'claude', model: 'opus' },
+    });
+    expect(badFlagRes.statusCode).toBe(400);
+
+    // 4. Outbound draft card rejected by take-default
+    const draftCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_draft_card',
+      kind: 'outbound_draft',
+      reversibleDefault: true,
+    }).card;
+    const takeDefaultDraft = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${draftCard.id}/take-default`,
+      payload: {},
+    });
+    expect(takeDefaultDraft.statusCode).toBe(400);
+
+    // 5. Push SSRF rejected with 400
+    const ssrfPush = await app.inject({
+      method: 'POST',
+      url: '/api/push/subscribe',
+      payload: {
+        endpoint: 'http://127.0.0.1:9999/steal',
+        keys: { p256dh: 'abc', auth: 'def' },
+      },
+    });
+    expect(ssrfPush.statusCode).toBe(400);
+
+    // 6. Hide-with-rule persists, and deleting the rule cleanly reopens the card
+    const hideRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/status`,
+      payload: {
+        status: 'hidden',
+        rememberRule: {
+          matchField: 'keyword',
+          matchValue: 'deploy target',
+          reason: 'Handled automatically by CI',
+        },
+      },
+    });
+    expect(hideRes.statusCode).toBe(200);
+    const hiddenSnap = hideRes.json().snapshot;
+    expect(hiddenSnap.rules).toHaveLength(1);
+    const ruleId = hiddenSnap.rules[0].id as string;
+    expect(hiddenSnap.cards.find((c: InboxCard) => c.id === card.id).status).toBe('hidden');
+
+    const delRuleRes = await app.inject({ method: 'DELETE', url: `/api/rules/${ruleId}` });
+    expect(delRuleRes.statusCode).toBe(200);
+    expect(delRuleRes.json().snapshot.cards.find((c: InboxCard) => c.id === card.id).status).toBe(
+      'open'
+    );
+
+    // 7. Comms request_revision without note returns 400 (never archives!)
+    store.upsertCommsItem({
+      id: 'comm_test_1',
+      workspace: 'workspace-a',
+      channel: 'WhatsApp',
+      direction: 'outbound_draft',
+      state: 'pending_review',
+      contact: 'Alex Morgan',
+      subject: 'Draft',
+      preview: 'Hello',
+      fullText: 'Hello there',
+      sourceFile: null,
+      threadId: 'thread-123',
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    const revBad = await app.inject({
+      method: 'POST',
+      url: '/api/comms/comm_test_1/confirm',
+      payload: { action: 'request_revision', revisionNote: '   ' },
+    });
+    expect(revBad.statusCode).toBe(400);
+    expect(store.getCommsById('comm_test_1')!.state).toBe('pending_review');
+
+    // 8. Percent-encoded /%61pi/snapshot cannot bypass cross-site / origin guards
+    const encodedBypass = await app.inject({
+      method: 'GET',
+      url: '/%61pi/snapshot',
+      headers: { 'sec-fetch-site': 'cross-site' },
+    });
+    expect(encodedBypass.statusCode).toBe(403);
+
+    // 9. Archived vault comms reopens when a newer inbound message arrives in the same file
+    store.upsertCommsItem({
+      id: 'comm_vault_1',
+      workspace: 'workspace-b',
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Alex Morgan',
+      subject: 'Alex · 2026-12-17',
+      preview: 'Alex: Morning update',
+      fullText: 'Alex: Morning update',
+      sourceFile: '2026-12-17-alex-whatsapp.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    store.updateCommsState('comm_vault_1', 'archived');
+    store.upsertCommsItem({
+      id: 'comm_vault_1',
+      workspace: 'workspace-b',
+      channel: 'WhatsApp',
+      direction: 'inbound',
+      state: 'needs_reply',
+      contact: 'Alex Morgan',
+      subject: 'Alex · 2026-12-17',
+      preview: 'Alex: Follow-up question at 14:00',
+      fullText: 'Alex: Follow-up question at 14:00',
+      sourceFile: '2026-12-17-alex-whatsapp.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T14:00:00Z',
+    });
+    expect(store.getCommsById('comm_vault_1')!.state).toBe('needs_reply');
+
+    // 10. Manually dismissed connector alert recovers cleanly and reopens on next outage
+    const manualAlert = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_conn_manual',
+      kind: 'connector_alert',
+      priority: 'urgent',
+      basePriority: 'urgent',
+      threadId: null,
+      threadTitle: null,
+      threadLink: null,
+    }).card;
+    store.updateCardStatus(manualAlert.id, 'done', { resolutionNote: 'marked_done_in_inbox' });
+    // Connector recovers
+    store.resolveStaleConnectorAlerts(new Set());
+    // Connector breaks again next week -> must reopen
+    const nextOutage = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_conn_manual',
+      kind: 'connector_alert',
+      priority: 'urgent',
+      basePriority: 'urgent',
+      threadId: null,
+      threadTitle: null,
+      threadLink: null,
+    });
+    expect(nextOutage.isNew).toBe(true);
+    expect(nextOutage.card.status).toBe('open');
+
+    // 11. One-off manual priority override survives reapplyRules
+    const prioRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/priority`,
+      payload: { priority: 'urgent', remember: false },
+    });
+    expect(prioRes.statusCode).toBe(200);
+    expect(prioRes.json().snapshot.cards.find((c: InboxCard) => c.id === card.id).priority).toBe(
+      'urgent'
+    );
+    const afterReapply = await app.inject({ method: 'GET', url: '/api/snapshot' });
+    expect(afterReapply.json().cards.find((c: InboxCard) => c.id === card.id).priority).toBe(
+      'urgent'
+    );
+
+    // 12. Duplicate health check IDs do not crash replaceHealthChecks
+    expect(() =>
+      store.replaceHealthChecks([
+        {
+          id: 'dup:check',
+          category: 'connector',
+          name: 'Check A',
+          state: 'ok',
+          summary: 'ok',
+          detail: null,
+          repairHint: null,
+          lastCheckedAt: '2026-12-17T10:00:00Z',
+          lastSuccessAt: '2026-12-17T10:00:00Z',
+        },
+        {
+          id: 'dup:check',
+          category: 'connector',
+          name: 'Check A',
+          state: 'broken',
+          summary: 'broken',
+          detail: null,
+          repairHint: null,
+          lastCheckedAt: '2026-12-17T10:01:00Z',
+          lastSuccessAt: null,
+        },
+      ])
+    ).not.toThrow();
+
+    await app.close();
+  });
+
+  it('enforces apiToken via Bearer header or HttpOnly session cookie (including percent-encoded URLs)', async () => {
+    const prev = process.env.COMMAND_INBOX_API_TOKEN;
+    process.env.COMMAND_INBOX_API_TOKEN = 'test-secret-token-123';
+    try {
+      const { app } = await createApp({ dbPath: ':memory:', disableTimer: true });
+
+      const unauth = await app.inject({ method: 'GET', url: '/api/snapshot' });
+      expect(unauth.statusCode).toBe(401);
+
+      const encodedUnauth = await app.inject({ method: 'GET', url: '/%61pi/snapshot' });
+      expect(encodedUnauth.statusCode).toBe(401);
+
+      const login = await app.inject({
+        method: 'POST',
+        url: '/api/auth/session',
+        payload: { token: 'test-secret-token-123' },
+      });
+      expect(login.statusCode).toBe(200);
+      const setCookie = String(login.headers['set-cookie'] ?? '');
+      expect(setCookie).toContain('command_inbox_session=');
+      expect(setCookie).toContain('HttpOnly');
+
+      const cookiePair = setCookie.split(';')[0];
+      const authed = await app.inject({
+        method: 'GET',
+        url: '/api/snapshot',
+        headers: { cookie: cookiePair },
+      });
+      expect(authed.statusCode).toBe(200);
+
+      await app.close();
+    } finally {
+      if (prev === undefined) delete process.env.COMMAND_INBOX_API_TOKEN;
+      else process.env.COMMAND_INBOX_API_TOKEN = prev;
+    }
+  });
+
+  it('guards against DNS rebinding, enforces latest priority rule, keeps non-matching hides hidden, and reopens quick repeat asks', async () => {
+    const { app, store } = await createApp({ dbPath: ':memory:', disableTimer: true });
+
+    // 1. DNS rebinding Host header rejected with 403
+    const rebindRes = await app.inject({
+      method: 'GET',
+      url: '/api/snapshot',
+      headers: { host: 'evil.example:8470' },
+    });
+    expect(rebindRes.statusCode).toBe(403);
+
+    // 2. Changing priority twice with remember=true: latest choice wins
+    const { card } = store.upsertCard(baseCardInput());
+    const p1 = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/priority`,
+      payload: { priority: 'urgent', remember: true },
+    });
+    expect(p1.statusCode).toBe(200);
+    expect(p1.json().snapshot.cards.find((c: InboxCard) => c.id === card.id).priority).toBe('urgent');
+
+    const p2 = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${card.id}/priority`,
+      payload: { priority: 'low', remember: true },
+    });
+    expect(p2.statusCode).toBe(200);
+    const updatedCard = p2.json().snapshot.cards.find((c: InboxCard) => c.id === card.id) as InboxCard;
+    expect(updatedCard.priority).toBe('low');
+    expect(p2.json().snapshot.rules.filter((r: PreferenceRule) => r.matchField === 'thread_id')).toHaveLength(1);
+
+    // 3. Raising a low card to normal does not apply a demote penalty
+    const lowCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_low_to_normal',
+      priority: 'low',
+      basePriority: 'low',
+      threadId: 'thread-low-1',
+    }).card;
+    const raiseRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${lowCard.id}/priority`,
+      payload: { priority: 'normal', remember: true },
+    });
+    expect(raiseRes.statusCode).toBe(200);
+    const raisedCard = raiseRes
+      .json()
+      .snapshot.cards.find((c: InboxCard) => c.id === lowCard.id) as InboxCard;
+    expect(raisedCard.priority).toBe('normal');
+    expect(raisedCard.score).toBeGreaterThanOrEqual(60);
+
+    // 4. Hiding with remember + edited non-matching keyword keeps the card hidden
+    const hideCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_nonmatch_hide',
+      threadId: 'thread-hide-1',
+    }).card;
+    const hideRes = await app.inject({
+      method: 'POST',
+      url: `/api/cards/${hideCard.id}/status`,
+      payload: {
+        status: 'hidden',
+        rememberRule: {
+          matchField: 'keyword',
+          matchValue: 'totally_unrelated_phrase_xyz',
+          reason: 'Skip unrelated alerts',
+        },
+      },
+    });
+    expect(hideRes.statusCode).toBe(200);
+    expect(hideRes.json().snapshot.cards.find((c: InboxCard) => c.id === hideCard.id).status).toBe(
+      'hidden'
+    );
+
+    // 5. One-off manual priority preserves BOTH priority AND score across upsertCard
+    const manualCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_manual_score',
+      priority: 'low',
+      basePriority: 'low',
+      score: 35,
+      threadId: 'thread-manual-1',
+    }).card;
+    await app.inject({
+      method: 'POST',
+      url: `/api/cards/${manualCard.id}/priority`,
+      payload: { priority: 'urgent', remember: false },
+    });
+    const afterSyncUpsert = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_manual_score',
+      priority: 'low',
+      basePriority: 'low',
+      score: 35,
+      threadId: 'thread-manual-1',
+    }).card;
+    expect(afterSyncUpsert.priority).toBe('urgent');
+    expect(afterSyncUpsert.score).toBe(110);
+
+    // 6. Agent repeating the same question 10 seconds after resolution reopens cleanly
+    const repeatCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_quick_repeat',
+      threadId: 'thread-repeat-1',
+      askCreatedAt: '2026-12-17T10:00:00Z',
+    }).card;
+    store.updateCardStatus(repeatCard.id, 'done', { resolutionNote: 'answered' });
+    const resolvedAtMs = Date.parse(store.getCardById(repeatCard.id)!.resolvedAt!);
+    const tenSecLaterIso = new Date(resolvedAtMs + 10_000).toISOString();
+    const reopened = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_quick_repeat',
+      threadId: 'thread-repeat-1',
+      askCreatedAt: tenSecLaterIso,
+    });
+    expect(reopened.isNew).toBe(true);
+    expect(reopened.card.status).toBe('open');
+
+    // 7. Failed health source prefix protects open connector alerts from false recovery
+    const connAlert = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_wattson_fail',
+      kind: 'connector_alert',
+      sourceRef: 'health:wattson:units',
+      threadId: null,
+    }).card;
+    store.resolveStaleConnectorAlerts(new Set(), ['health:wattson:']);
+    expect(store.getCardById(connAlert.id)!.status).toBe('open');
+
+    // 8. Retiring superseded T3 drafts archives old revisions for same contact, preserves unrelated drafts
+    store.upsertCommsItem({
+      id: 'draft_old_1',
+      workspace: 'workspace-a',
+      channel: 'WhatsApp',
+      direction: 'outbound_draft',
+      state: 'pending_review',
+      contact: 'Alex Morgan',
+      subject: 'Draft v1',
+      preview: 'v1',
+      fullText: 'v1',
+      sourceFile: null,
+      threadId: 'thread-123',
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    store.upsertCommsItem({
+      id: 'draft_other_contact',
+      workspace: 'workspace-a',
+      channel: 'WhatsApp',
+      direction: 'outbound_draft',
+      state: 'pending_review',
+      contact: 'Jordan Lee',
+      subject: 'Draft for Jordan',
+      preview: 'hello',
+      fullText: 'hello',
+      sourceFile: null,
+      threadId: 'thread-123',
+      threadLink: null,
+      createdAt: '2026-12-17T10:00:00Z',
+      updatedAt: '2026-12-17T10:00:00Z',
+    });
+    store.retireSupersededThreadDrafts(
+      [{ id: 'draft_new_2', threadId: 'thread-123', contact: 'Alex Morgan' }],
+      new Map()
+    );
+    expect(store.getCommsById('draft_old_1')!.state).toBe('archived');
+    expect(store.getCommsById('draft_other_contact')!.state).toBe('pending_review');
+
+    // 9. Multi-card thread does not wipe sibling asks on a single human reply until DONE
+    const multi1 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_multi_1',
+      threadId: 'thread-multi',
+      askCreatedAt: '2026-12-17T10:00:00Z',
+    }).card;
+    const multi2 = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_multi_2',
+      threadId: 'thread-multi',
+      askCreatedAt: '2026-12-17T10:01:00Z',
+    }).card;
+    store.resolveAnsweredT3Cards(new Map([['thread-multi', '2026-12-17T10:05:00Z']]));
+    expect(store.getCardById(multi1.id)!.status).toBe('open');
+    expect(store.getCardById(multi2.id)!.status).toBe('open');
+    // Once agent emits DONE after both asks, both resolve cleanly
+    store.resolveAnsweredT3Cards(
+      new Map(),
+      new Map([['thread-multi', '2026-12-17T10:06:00Z']])
+    );
+    expect(store.getCardById(multi1.id)!.status).toBe('done');
+    expect(store.getCardById(multi2.id)!.status).toBe('done');
+
+    // 10. Single-card thread stamps resolved_at with replyAt (not wall-clock sync time) so quick re-ask reopens
+    const quickCard = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_reply_at_ts',
+      threadId: 'thread-single-ts',
+      askCreatedAt: '2026-12-17T10:00:00Z',
+    }).card;
+    store.resolveAnsweredT3Cards(new Map([['thread-single-ts', '2026-12-17T10:00:10Z']]));
+    expect(store.getCardById(quickCard.id)!.resolvedAt).toBe('2026-12-17T10:00:10Z');
+    const reAsked = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_reply_at_ts',
+      threadId: 'thread-single-ts',
+      askCreatedAt: '2026-12-17T10:00:20Z',
+    });
+    expect(reAsked.isNew).toBe(true);
+    expect(reAsked.card.status).toBe('open');
+
+    // 11. listSnapshotCards bounds resolved cards and truncates oversized archive bodies
+    const longDone = store.upsertCard({
+      ...baseCardInput(),
+      fingerprint: 'fp_long_done',
+      body: 'x'.repeat(8000),
+      status: 'done',
+      threadId: null,
+    }).card;
+    const snapCard = store.listSnapshotCards(60).find((c) => c.id === longDone.id)!;
+    expect(snapCard.body.length).toBeLessThan(4100);
+
+    await app.close();
+  });
+});

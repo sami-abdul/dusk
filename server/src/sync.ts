@@ -1,0 +1,418 @@
+import os from 'node:os';
+import { collectVaultComms } from './collectors/comms.js';
+import { collectHealthAndUsage } from './collectors/health.js';
+import { collectFromT3, fingerprintAsk } from './collectors/t3.js';
+import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
+import type { Store } from './db.js';
+import { evaluateCardWithRules } from './services/preferences.js';
+import type { PushService } from './services/push.js';
+import type { VoiceService } from './services/voice.js';
+import type { DashboardSnapshot, HealthCheck, RuntimeConfig } from './types.js';
+
+export class SyncEngine {
+  private lastSyncedAt = new Date(0).toISOString();
+  private inFlight: Promise<DashboardSnapshot> | null = null;
+  private queuedResync = false;
+  private queuedNotifyPush = false;
+  private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
+
+  constructor(
+    private readonly store: Store,
+    private readonly config: RuntimeConfig,
+    private readonly push: PushService,
+    private readonly voice: VoiceService
+  ) {}
+
+  subscribe(fn: (snapshot: DashboardSnapshot) => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  emitSnapshot(): DashboardSnapshot {
+    const snap = this.buildSnapshot();
+    for (const fn of this.listeners) {
+      try {
+        fn(snap);
+      } catch {
+        // ignore listener errors
+      }
+    }
+    return snap;
+  }
+
+  async syncNow(notifyPush = true): Promise<DashboardSnapshot> {
+    if (this.inFlight) {
+      this.queuedResync = true;
+      this.queuedNotifyPush = this.queuedNotifyPush || notifyPush;
+      try {
+        await this.inFlight;
+      } catch {
+        // First pass failed; fall through to await the queued pass or return snapshot
+      }
+      if (this.inFlight) {
+        return this.inFlight;
+      }
+      return this.buildSnapshot();
+    }
+
+    const startPass = (allowPush: boolean): Promise<DashboardSnapshot> => {
+      const passPromise = this.runSyncPass(allowPush).finally(() => {
+        if (this.inFlight === passPromise) {
+          this.inFlight = null;
+        }
+        if (this.queuedResync) {
+          const nextPush = this.queuedNotifyPush;
+          this.queuedResync = false;
+          this.queuedNotifyPush = false;
+          const next = startPass(nextPush);
+          // Attach error listener so a background queued pass can never crash Node via unhandledRejection
+          next.catch((err) => console.warn('[sync] queued sync failed:', err));
+        }
+      });
+      this.inFlight = passPromise;
+      return passPromise;
+    };
+
+    return startPass(notifyPush);
+  }
+
+  private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
+    const t3Res = await collectFromT3(this.config);
+    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
+    const vaultComms = collectVaultComms(this.config);
+    const [linearRes, planeRes] = await Promise.all([
+      collectLinearTrackers(this.config),
+      collectPlaneTrackers(this.config),
+    ]);
+
+    const extraHealth: HealthCheck[] = [];
+    const nowIso = new Date().toISOString();
+
+    if (t3Res.t3Error) {
+      extraHealth.push({
+        id: 't3:history-reader',
+        category: 't3',
+        name: 'T3 History Collector',
+        state: 'broken',
+        summary: `T3 read failed: ${t3Res.t3Error.slice(0, 140)}`,
+        detail: null,
+        repairHint: 'Check t3-history CLI and local T3 database availability.',
+        lastCheckedAt: nowIso,
+        lastSuccessAt: null,
+      });
+    }
+
+    if (!linearRes.error) {
+      this.store.replaceTrackerItems('linear', linearRes.items);
+      extraHealth.push({
+        id: 'connector:linear',
+        category: 'connector',
+        name: 'Linear Tracker',
+        state: 'ok',
+        summary: `${linearRes.items.length} open issues synced`,
+        detail: null,
+        repairHint: null,
+        lastCheckedAt: nowIso,
+        lastSuccessAt: nowIso,
+      });
+    } else {
+      extraHealth.push({
+        id: 'connector:linear',
+        category: 'connector',
+        name: 'Linear Tracker',
+        state: 'degraded',
+        summary: linearRes.error,
+        detail: null,
+        repairHint: 'Verify Linear API key configuration in local runtime settings.',
+        lastCheckedAt: nowIso,
+        lastSuccessAt: null,
+      });
+    }
+
+    if (!planeRes.error) {
+      this.store.replaceTrackerItems('plane', planeRes.items);
+      extraHealth.push({
+        id: 'connector:plane',
+        category: 'connector',
+        name: 'Plane Tracker',
+        state: 'ok',
+        summary: `${planeRes.items.length} open work items synced`,
+        detail: null,
+        repairHint: null,
+        lastCheckedAt: nowIso,
+        lastSuccessAt: nowIso,
+      });
+    } else {
+      extraHealth.push({
+        id: 'connector:plane',
+        category: 'connector',
+        name: 'Plane Tracker',
+        state: 'degraded',
+        summary: planeRes.error,
+        detail: null,
+        repairHint: 'Verify Plane API key and workspace slug in local runtime settings.',
+        lastCheckedAt: nowIso,
+        lastSuccessAt: null,
+      });
+    }
+
+    // Replace health and subscriptions; only replace workstreams when T3 read succeeded
+    this.store.replaceHealthChecks([...healthRes.health, ...extraHealth]);
+    this.store.replaceSubscriptions(healthRes.subscriptions);
+    if (!t3Res.t3Error) {
+      this.store.replaceWorkstreams(t3Res.workstreams);
+      this.store.resolveAnsweredT3Cards(
+        t3Res.latestHumanReplyByThread,
+        t3Res.latestDoneAtByThread
+      );
+    }
+
+    // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded/completed T3 drafts
+    for (const c of [...vaultComms, ...t3Res.draftComms]) {
+      this.store.upsertCommsItem(c);
+    }
+    if (!t3Res.t3Error) {
+      this.store.retireSupersededThreadDrafts(
+        t3Res.draftComms,
+        t3Res.latestDoneAtByThread
+      );
+    }
+
+    // Create consolidated Tracker Triage card if overdue / due-today items assigned to operator exist
+    const allTrackers = this.store.listTrackerItems();
+    const dueMine = allTrackers.filter(
+      (t) => t.ownerBucket === 'me' && (t.isOverdue || t.isDueToday)
+    );
+    const todayPkt = getTodayPkt();
+    const trackerCards = [];
+    if (dueMine.length > 0) {
+      const byWorkspace = new Map<string, typeof dueMine>();
+      for (const t of dueMine) {
+        const arr = byWorkspace.get(t.workspace) ?? [];
+        arr.push(t);
+        byWorkspace.set(t.workspace, arr);
+      }
+      for (const [ws, list] of byWorkspace.entries()) {
+        const overdueCount = list.filter((x) => x.isOverdue).length;
+        const summary = list
+          .slice(0, 3)
+          .map((x) => `${x.issueKey}: ${x.title}`)
+          .join(' · ');
+        trackerCards.push({
+          fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
+          kind: 'tracker_triage' as const,
+          workspace: ws,
+          priority: overdueCount > 0 ? ('high' as const) : ('normal' as const),
+          basePriority: overdueCount > 0 ? ('high' as const) : ('normal' as const),
+          score: 55,
+          status: 'open' as const,
+          title: `${list.length} tracker item${list.length === 1 ? '' : 's'} due (${overdueCount} overdue)`,
+          summary,
+          body: list
+            .map(
+              (x) =>
+                `- [${x.issueKey}] ${x.title} (${x.stateName}, due ${x.dueDate ?? 'none'})`
+            )
+            .join('\n'),
+          recommendedDefault: 'Triage due items directly below (Close or Move to tomorrow)',
+          defaultDeadlinePkt: null,
+          reversibleDefault: false,
+          items: list.slice(0, 6).map((x) => ({
+            ask: `${x.issueKey}: ${x.title} (${x.stateName})`,
+            defaultAction: x.isOverdue ? 'Move to tomorrow or close if done' : 'Review today',
+            reversible: true,
+            deadlinePkt: x.dueDate,
+          })),
+          threadId: null,
+          threadTitle: null,
+          threadLink: null,
+          sourceRef: `tracker:${ws}`,
+          sender: list[0].source === 'plane' ? 'Plane' : 'Linear',
+          channel: list[0].source === 'plane' ? 'Plane' : 'Linear',
+          buriedTurns: 0,
+          askCreatedAt: nowIso,
+          snoozedUntil: null,
+          resolvedAt: null,
+          resolutionNote: null,
+          appliedRuleIds: [],
+          metadata: { trackerItemIds: list.map((x) => x.id) },
+        });
+      }
+    }
+
+    // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
+    const activeConnectorFingerprints = new Set(healthRes.alertCards.map((c) => c.fingerprint));
+    this.store.resolveStaleConnectorAlerts(
+      activeConnectorFingerprints,
+      healthRes.failedSourcePrefixes
+    );
+
+    if (!linearRes.error && !planeRes.error) {
+      const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
+      this.store.resolveStaleTrackerCards(activeTrackerFingerprints);
+    }
+
+    // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
+    const nowMs = Date.now();
+    for (const snoozed of this.store.listCards('snoozed')) {
+      if (
+        snoozed.snoozedUntil &&
+        Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
+        Date.parse(snoozed.snoozedUntil) <= nowMs
+      ) {
+        this.store.updateCardStatus(snoozed.id, 'open');
+      }
+    }
+
+    // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
+    const rules = this.store.listRules();
+    const candidateCards = [...t3Res.cards, ...healthRes.alertCards, ...trackerCards];
+    const newOpenCards = [];
+
+    for (const rawCard of candidateCards) {
+      const evaluated = evaluateCardWithRules(rawCard, rules);
+      const { card, isNew } = this.store.upsertCard({
+        ...rawCard,
+        priority: evaluated.priority,
+        score: evaluated.score,
+        status: evaluated.status,
+        resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
+        appliedRuleIds: evaluated.appliedRuleIds,
+      });
+      if (isNew && card.status === 'open') {
+        newOpenCards.push(card);
+      }
+    }
+
+    // Re-evaluate all existing open cards against rules (preserving explicit one-off manual priority overrides)
+    for (const existing of this.store.listCards('open')) {
+      const evaluated = evaluateCardWithRules({ ...existing, priority: existing.basePriority }, rules);
+      const nextPriority = existing.manualPriorityOverride ? existing.priority : evaluated.priority;
+      const nextScore = existing.manualPriorityOverride ? existing.score : evaluated.score;
+      if (
+        nextPriority !== existing.priority ||
+        nextScore !== existing.score ||
+        evaluated.status !== existing.status
+      ) {
+        this.store.updateCardPriorityAndScore(
+          existing.id,
+          nextPriority,
+          nextScore,
+          evaluated.appliedRuleIds
+        );
+        if (evaluated.status === 'hidden') {
+          this.store.updateCardStatus(existing.id, 'hidden', {
+            resolutionNote: 'suppressed_by_rule',
+          });
+        }
+      }
+    }
+
+    if (notifyPush) {
+      // Evaluate ALL open cards (push_sent_log deduplicates already-delivered cards, while
+      // cards previously suppressed during PKT quiet hours automatically fire once quiet hours end).
+      const openPushCandidates = this.store.listCards('open');
+      if (openPushCandidates.length > 0) {
+        const pushBatch = Promise.allSettled(
+          openPushCandidates.map((card) =>
+            Promise.race([
+              this.push.notifyForCard(card),
+              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
+            ])
+          )
+        );
+        pushBatch.catch((err) => console.warn('[push] batch notify error:', err));
+      }
+    }
+
+    this.store.pruneOldResolvedCards(30);
+    this.lastSyncedAt = nowIso;
+    return this.emitSnapshot();
+  }
+
+  reapplyRules(): DashboardSnapshot {
+    const rules = this.store.listRules();
+    for (const card of this.store.listCards()) {
+      if (card.status === 'done') continue;
+      const evaluated = evaluateCardWithRules(
+        {
+          ...card,
+          priority: card.basePriority,
+          status:
+            card.status === 'hidden' && card.resolutionNote === 'suppressed_by_rule'
+              ? 'open'
+              : card.status,
+        },
+        rules
+      );
+      const keepManual = Boolean(card.manualPriorityOverride) && evaluated.appliedRuleIds.length === 0;
+      this.store.updateCardPriorityAndScore(
+        card.id,
+        keepManual ? card.priority : evaluated.priority,
+        keepManual ? card.score : evaluated.score,
+        evaluated.appliedRuleIds,
+        keepManual
+      );
+      if (evaluated.status !== card.status) {
+        this.store.updateCardStatus(card.id, evaluated.status, {
+          resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : null,
+        });
+      }
+    }
+    return this.emitSnapshot();
+  }
+
+  buildSnapshot(): DashboardSnapshot {
+    const cards = this.store.listSnapshotCards(60);
+    const workstreams = this.store.listWorkstreams();
+    const comms = this.store.listComms();
+    const health = this.store.listHealthChecks();
+    const subscriptions = this.store.listSubscriptions();
+    const trackers = this.store.listTrackerItems();
+    const rules = this.store.listRules();
+    const recentAudit = this.store.listRecentAudit(30);
+
+    const openCards = cards.filter((c) => c.status === 'open');
+    const dueTrackerMe = trackers.filter(
+      (t) => t.ownerBucket === 'me' && (t.isOverdue || t.isDueToday)
+    ).length;
+    const waitingOnOthers =
+      workstreams.reduce((sum, w) => sum + w.waitingOnOthersCount, 0) +
+      trackers.filter((t) => t.ownerBucket === 'others').length;
+
+    return {
+      syncedAt: this.lastSyncedAt,
+      hostName: os.hostname(),
+      tailscaleUrl: this.config.tailscaleUrl,
+      workspaces: this.config.workspaces,
+      counts: {
+        needsYou: openCards.length,
+        urgent: openCards.filter((c) => c.priority === 'urgent').length,
+        buried: openCards.filter((c) => c.buriedTurns > 0).length,
+        brokenHealth: health.filter((h) => h.state === 'broken').length,
+        pendingDrafts: comms.filter(
+          (c) => c.direction === 'outbound_draft' && c.state === 'pending_review'
+        ).length,
+        dueTrackerMe,
+        waitingOnOthers,
+      },
+      cards,
+      workstreams,
+      comms,
+      health,
+      subscriptions,
+      trackers,
+      rules,
+      recentAudit,
+      pushStatus: {
+        enabled: Boolean(this.push.getPublicKey()),
+        subscriptionCount: this.store.listPushSubscriptions().length,
+        vapidPublicKey: this.push.getPublicKey(),
+        quietHoursPkt: this.config.quietHoursPkt,
+      },
+      voiceStatus: this.voice.getStatus(),
+    };
+  }
+}

@@ -1,0 +1,1155 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  AuditEntry,
+  CardStatus,
+  CommsItem,
+  HealthCheck,
+  InboxCard,
+  PreferenceRule,
+  Priority,
+  SubscriptionStatus,
+  TrackerItem,
+  Workstream,
+} from './types.js';
+
+export class Store {
+  readonly db: DatabaseSync;
+
+  constructor(dbPath: string) {
+    if (dbPath !== ':memory:') {
+      const dir = path.dirname(dbPath);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try {
+        fs.chmodSync(dir, 0o700);
+      } catch {
+        // ignore
+      }
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL;');
+    this.db.exec('PRAGMA synchronous = NORMAL;');
+    this.migrate();
+    if (dbPath !== ':memory:') {
+      for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+        try {
+          if (fs.existsSync(f)) fs.chmodSync(f, 0o600);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private runInTransaction(fn: () => void): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      fn();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS cards (
+        id TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        base_priority TEXT NOT NULL,
+        manual_priority_override INTEGER NOT NULL DEFAULT 0,
+        score INTEGER NOT NULL DEFAULT 50,
+        status TEXT NOT NULL DEFAULT 'open',
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        body TEXT NOT NULL,
+        recommended_default TEXT,
+        default_deadline_pkt TEXT,
+        reversible_default INTEGER NOT NULL DEFAULT 0,
+        items_json TEXT NOT NULL DEFAULT '[]',
+        thread_id TEXT,
+        thread_title TEXT,
+        thread_link TEXT,
+        source_ref TEXT,
+        sender TEXT,
+        channel TEXT,
+        buried_turns INTEGER NOT NULL DEFAULT 0,
+        ask_created_at TEXT NOT NULL,
+        snoozed_until TEXT,
+        resolved_at TEXT,
+        resolution_note TEXT,
+        applied_rule_ids_json TEXT NOT NULL DEFAULT '[]',
+        metadata_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cards_status_score ON cards(status, score DESC, ask_created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS workstreams (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        title TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        thread_link TEXT NOT NULL,
+        status TEXT NOT NULL,
+        active_provider TEXT NOT NULL,
+        active_model TEXT NOT NULL,
+        lane TEXT NOT NULL,
+        blocked_on_me_count INTEGER NOT NULL DEFAULT 0,
+        waiting_on_others_count INTEGER NOT NULL DEFAULT 0,
+        running_workers_count INTEGER NOT NULL DEFAULT 0,
+        item_count INTEGER NOT NULL DEFAULT 0,
+        compaction_risk INTEGER NOT NULL DEFAULT 0,
+        open_prs_json TEXT NOT NULL DEFAULT '[]',
+        blocked_on_me_summary_json TEXT NOT NULL DEFAULT '[]',
+        waiting_on_others_summary_json TEXT NOT NULL DEFAULT '[]',
+        running_summary_json TEXT NOT NULL DEFAULT '[]',
+        last_activity_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS comms_items (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        state TEXT NOT NULL,
+        contact TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        preview TEXT NOT NULL,
+        full_text TEXT NOT NULL,
+        source_file TEXT,
+        thread_id TEXT,
+        thread_link TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS health_checks (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL,
+        name TEXT NOT NULL,
+        state TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        detail TEXT,
+        repair_hint TEXT,
+        last_checked_at TEXT NOT NULL,
+        last_success_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS subscriptions (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        can_serve INTEGER NOT NULL DEFAULT 0,
+        five_hour_pct REAL,
+        seven_day_pct REAL,
+        five_hour_resets_at TEXT,
+        seven_day_resets_at TEXT,
+        runs_24h INTEGER NOT NULL DEFAULT 0,
+        failed_runs_24h INTEGER NOT NULL DEFAULT 0,
+        routing_order INTEGER,
+        is_last_resort INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS tracker_items (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        issue_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        state_name TEXT NOT NULL,
+        state_group TEXT NOT NULL,
+        priority TEXT NOT NULL,
+        assignee_name TEXT,
+        owner_bucket TEXT NOT NULL,
+        due_date TEXT,
+        is_overdue INTEGER NOT NULL DEFAULT 0,
+        is_due_today INTEGER NOT NULL DEFAULT 0,
+        url TEXT,
+        project_name TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS preference_rules (
+        id TEXT PRIMARY KEY,
+        rule_type TEXT NOT NULL,
+        match_field TEXT NOT NULL,
+        match_value TEXT NOT NULL,
+        priority_override TEXT,
+        reason TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        endpoint TEXT PRIMARY KEY,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS push_sent_log (
+        dedupe_key TEXT PRIMARY KEY,
+        card_id TEXT NOT NULL,
+        sent_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id TEXT PRIMARY KEY,
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        detail TEXT,
+        created_at TEXT NOT NULL
+      );
+    `);
+
+    // Backfill manual_priority_override column on existing SQLite files
+    const cols = this.db.prepare('PRAGMA table_info(cards)').all() as { name: string }[];
+    if (!cols.some((c) => c.name === 'manual_priority_override')) {
+      this.db.exec('ALTER TABLE cards ADD COLUMN manual_priority_override INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // ---- Cards ----
+
+  getCardByFingerprint(fingerprint: string): InboxCard | null {
+    const row = this.db
+      .prepare('SELECT * FROM cards WHERE fingerprint = ?')
+      .get(fingerprint) as Record<string, unknown> | undefined;
+    return row ? this.rowToCard(row) : null;
+  }
+
+  private getCardRowByFingerprint(
+    fingerprint: string
+  ): (InboxCard & { manualPriorityOverride: boolean }) | null {
+    const row = this.db
+      .prepare('SELECT * FROM cards WHERE fingerprint = ?')
+      .get(fingerprint) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      ...this.rowToCard(row),
+      manualPriorityOverride: Boolean(row.manual_priority_override),
+    };
+  }
+
+  getCardById(id: string): InboxCard | null {
+    const row = this.db
+      .prepare('SELECT * FROM cards WHERE id = ?')
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? this.rowToCard(row) : null;
+  }
+
+  listSnapshotCards(resolvedLimit = 60): InboxCard[] {
+    const activeRows = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE status IN ('open', 'snoozed') ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, score DESC, ask_created_at DESC`
+      )
+      .all() as Record<string, unknown>[];
+    const resolvedRows = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE status IN ('done', 'hidden') ORDER BY updated_at DESC LIMIT ?`
+      )
+      .all(resolvedLimit) as Record<string, unknown>[];
+    return [
+      ...activeRows.map((r) => this.rowToCard(r)),
+      ...resolvedRows.map((r) => {
+        const card = this.rowToCard(r);
+        return card.body.length > 4000
+          ? { ...card, body: `${card.body.slice(0, 4000)}\n...[truncated in archive view]` }
+          : card;
+      }),
+    ];
+  }
+
+  pruneOldResolvedCards(retentionDays = 30): number {
+    const cutoff = new Date(Date.now() - retentionDays * 24 * 3600 * 1000).toISOString();
+    const res = this.db
+      .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
+      .run(cutoff);
+    return Number(res.changes);
+  }
+
+  listCards(status?: CardStatus): InboxCard[] {
+    const stmt = status
+      ? this.db.prepare(
+          'SELECT * FROM cards WHERE status = ? ORDER BY score DESC, ask_created_at DESC'
+        )
+      : this.db.prepare(
+          `SELECT * FROM cards ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 WHEN 'done' THEN 2 ELSE 3 END, score DESC, ask_created_at DESC`
+        );
+    const rows = (status ? stmt.all(status) : stmt.all()) as Record<string, unknown>[];
+    return rows.map((r) => this.rowToCard(r));
+  }
+
+  upsertCard(
+    input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string }
+  ): { card: InboxCard; isNew: boolean } {
+    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const existing = this.getCardRowByFingerprint(input.fingerprint);
+    if (existing) {
+      // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
+      const isRecurringConnectorAlert =
+        input.kind === 'connector_alert' &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        existing.resolutionNote === 'recovered_automatically';
+
+      const inputAskMs = Date.parse(input.askCreatedAt);
+      const existingAskMs = Date.parse(existing.askCreatedAt);
+      const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
+      const isFreshT3AskEpisode =
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        Boolean(input.threadId) &&
+        Number.isFinite(inputAskMs) &&
+        Number.isFinite(resolvedMs) &&
+        inputAskMs > resolvedMs &&
+        (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs);
+
+      const isReopenedEpisode = isRecurringConnectorAlert || isFreshT3AskEpisode;
+
+      const snoozeExpired =
+        existing.status === 'snoozed' &&
+        existing.snoozedUntil !== null &&
+        Number.isFinite(Date.parse(existing.snoozedUntil)) &&
+        Date.parse(existing.snoozedUntil) <= nowMs;
+
+      const keepStatus =
+        !isReopenedEpisode &&
+        !snoozeExpired &&
+        (existing.status === 'done' || existing.status === 'hidden' || existing.status === 'snoozed');
+
+      const nextStatus: CardStatus = keepStatus ? existing.status : input.status;
+
+      // Preserve both priority AND ranking score when one-off manual_priority_override is set
+      const nextPriority: Priority = existing.manualPriorityOverride
+        ? existing.priority
+        : input.priority;
+      const nextScore = existing.manualPriorityOverride ? existing.score : input.score;
+
+      // Preserve resolution_note for BOTH done and hidden cards (e.g. 'suppressed_by_rule')
+      const nextResolutionNote =
+        nextStatus === 'done' || nextStatus === 'hidden'
+          ? existing.resolutionNote ?? input.resolutionNote
+          : null;
+      const nextResolvedAt =
+        nextStatus === 'done' ? existing.resolvedAt ?? now : null;
+      const nextSnoozedUntil =
+        nextStatus === 'snoozed' ? existing.snoozedUntil : null;
+
+      this.db
+        .prepare(
+          `UPDATE cards SET
+            kind = ?, workspace = ?, priority = ?, base_priority = ?, score = ?, status = ?,
+            title = ?, summary = ?, body = ?, recommended_default = ?, default_deadline_pkt = ?,
+            reversible_default = ?, items_json = ?, thread_id = ?, thread_title = ?, thread_link = ?,
+            source_ref = ?, sender = ?, channel = ?, buried_turns = ?, ask_created_at = ?,
+            snoozed_until = ?, resolved_at = ?, resolution_note = ?, applied_rule_ids_json = ?,
+            metadata_json = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          input.kind,
+          input.workspace,
+          nextPriority,
+          input.basePriority,
+          nextScore,
+          nextStatus,
+          input.title,
+          input.summary,
+          input.body,
+          input.recommendedDefault,
+          input.defaultDeadlinePkt,
+          input.reversibleDefault ? 1 : 0,
+          JSON.stringify(input.items),
+          input.threadId,
+          input.threadTitle,
+          input.threadLink,
+          input.sourceRef,
+          input.sender,
+          input.channel,
+          input.buriedTurns,
+          isReopenedEpisode ? now : input.askCreatedAt,
+          nextSnoozedUntil,
+          nextResolvedAt,
+          nextResolutionNote,
+          JSON.stringify(input.appliedRuleIds),
+          JSON.stringify(input.metadata),
+          now,
+          existing.id
+        );
+      return { card: this.getCardById(existing.id)!, isNew: isReopenedEpisode };
+    }
+
+    const id = input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
+    this.db
+      .prepare(
+        `INSERT INTO cards (
+          id, fingerprint, kind, workspace, priority, base_priority, manual_priority_override, score, status,
+          title, summary, body, recommended_default, default_deadline_pkt, reversible_default,
+          items_json, thread_id, thread_title, thread_link, source_ref, sender, channel,
+          buried_turns, ask_created_at, snoozed_until, resolved_at, resolution_note,
+          applied_rule_ids_json, metadata_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.fingerprint,
+        input.kind,
+        input.workspace,
+        input.priority,
+        input.basePriority,
+        input.score,
+        input.status,
+        input.title,
+        input.summary,
+        input.body,
+        input.recommendedDefault,
+        input.defaultDeadlinePkt,
+        input.reversibleDefault ? 1 : 0,
+        JSON.stringify(input.items),
+        input.threadId,
+        input.threadTitle,
+        input.threadLink,
+        input.sourceRef,
+        input.sender,
+        input.channel,
+        input.buriedTurns,
+        input.askCreatedAt,
+        input.snoozedUntil,
+        input.resolvedAt,
+        input.resolutionNote,
+        JSON.stringify(input.appliedRuleIds),
+        JSON.stringify(input.metadata),
+        now
+      );
+    return { card: this.getCardById(id)!, isNew: true };
+  }
+
+  updateCardStatus(
+    id: string,
+    status: CardStatus,
+    opts?: { resolutionNote?: string | null; snoozedUntil?: string | null }
+  ): InboxCard | null {
+    const now = new Date().toISOString();
+    const resolvedAt = status === 'done' ? now : null;
+    this.db
+      .prepare(
+        `UPDATE cards SET status = ?, resolved_at = ?, resolution_note = ?, snoozed_until = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(
+        status,
+        resolvedAt,
+        opts?.resolutionNote ?? null,
+        opts?.snoozedUntil ?? null,
+        now,
+        id
+      );
+    return this.getCardById(id);
+  }
+
+  updateCardPriorityAndScore(
+    id: string,
+    priority: Priority,
+    score: number,
+    appliedRuleIds: string[],
+    manualOverride?: boolean
+  ): InboxCard | null {
+    const now = new Date().toISOString();
+    if (manualOverride !== undefined) {
+      this.db
+        .prepare(
+          `UPDATE cards SET priority = ?, score = ?, applied_rule_ids_json = ?, manual_priority_override = ?, updated_at = ? WHERE id = ?`
+        )
+        .run(priority, score, JSON.stringify(appliedRuleIds), manualOverride ? 1 : 0, now, id);
+    } else {
+      this.db
+        .prepare(
+          `UPDATE cards SET priority = ?, score = ?, applied_rule_ids_json = ?, updated_at = ? WHERE id = ?`
+        )
+        .run(priority, score, JSON.stringify(appliedRuleIds), now, id);
+    }
+    return this.getCardById(id);
+  }
+
+  resolveStaleConnectorAlerts(
+    activeFingerprints: Set<string>,
+    failedSourcePrefixes: string[] = []
+  ): void {
+    const now = new Date().toISOString();
+    // Transition both open alerts AND manually dismissed done alerts to recovered_automatically
+    // once the outage clears, skipping alerts whose collector source failed to read this tick.
+    const rows = this.db
+      .prepare(
+        `SELECT id, fingerprint, status, resolution_note, source_ref FROM cards WHERE kind = 'connector_alert' AND status IN ('open', 'done')`
+      )
+      .all() as {
+      id: string;
+      fingerprint: string;
+      status: string;
+      resolution_note: string | null;
+      source_ref: string | null;
+    }[];
+    for (const row of rows) {
+      if (activeFingerprints.has(row.fingerprint)) continue;
+      const src = row.source_ref ?? '';
+      if (failedSourcePrefixes.some((p) => src.startsWith(p))) continue;
+      if (row.status === 'open' || row.resolution_note !== 'recovered_automatically') {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = COALESCE(resolved_at, ?), resolution_note = 'recovered_automatically', updated_at = ? WHERE id = ?`
+          )
+          .run(now, now, row.id);
+      }
+    }
+  }
+
+  resolveOutboundDraftCardsForThread(threadId: string, resolutionNote: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?, updated_at = ?
+         WHERE thread_id = ? AND kind = 'outbound_draft' AND status IN ('open', 'snoozed')`
+      )
+      .run(now, resolutionNote, now, threadId);
+  }
+
+  approvePendingDraftCommsForThread(threadId: string, contact?: string | null): void {
+    if (contact && contact.trim()) {
+      this.db
+        .prepare(
+          `UPDATE comms_items SET state = 'approved'
+           WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review' AND LOWER(contact) = LOWER(?)`
+        )
+        .run(threadId, contact.trim());
+      return;
+    }
+    this.db
+      .prepare(
+        `UPDATE comms_items SET state = 'approved'
+         WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review'`
+      )
+      .run(threadId);
+  }
+
+  retireSupersededThreadDrafts(
+    activeDrafts: { id: string; threadId: string | null; contact: string }[],
+    latestDoneAtByThread: Map<string, string>
+  ): void {
+    const activeIds = new Set(activeDrafts.map((d) => d.id));
+    const activeKeys = new Set(
+      activeDrafts
+        .filter((d) => d.threadId)
+        .map((d) => `${d.threadId}::${d.contact.toLowerCase()}`)
+    );
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, contact, created_at FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+      )
+      .all() as { id: string; thread_id: string; contact: string; created_at: string }[];
+    for (const row of rows) {
+      if (activeIds.has(row.id)) continue;
+      const key = `${row.thread_id}::${row.contact.toLowerCase()}`;
+      const supersededByNewRevision = activeKeys.has(key);
+      const doneAt = latestDoneAtByThread.get(row.thread_id);
+      const threadFinishedAfterDraft =
+        Boolean(doneAt) &&
+        Number.isFinite(Date.parse(doneAt!)) &&
+        Number.isFinite(Date.parse(row.created_at)) &&
+        Date.parse(doneAt!) > Date.parse(row.created_at);
+      if (supersededByNewRevision || threadFinishedAfterDraft) {
+        this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
+      }
+    }
+  }
+
+  resolveStaleTrackerCards(activeFingerprints: Set<string>): void {
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(`SELECT id, fingerprint FROM cards WHERE kind = 'tracker_triage' AND status = 'open'`)
+      .all() as { id: string; fingerprint: string }[];
+    for (const row of rows) {
+      if (!activeFingerprints.has(row.fingerprint)) {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
+          )
+          .run(now, now, row.id);
+      }
+    }
+  }
+
+  resolveAnsweredT3Cards(
+    latestHumanReplyByThread: Map<string, string>,
+    latestDoneAtByThread: Map<string, string> = new Map()
+  ): void {
+    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) return;
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, ask_created_at FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
+      )
+      .all() as { id: string; thread_id: string; ask_created_at: string }[];
+
+    const openCountByThread = new Map<string, number>();
+    for (const r of rows) {
+      openCountByThread.set(r.thread_id, (openCountByThread.get(r.thread_id) ?? 0) + 1);
+    }
+
+    for (const row of rows) {
+      const askMs = Date.parse(row.ask_created_at);
+      if (!Number.isFinite(askMs)) continue;
+
+      const replyAt = latestHumanReplyByThread.get(row.thread_id);
+      const doneAt = latestDoneAtByThread.get(row.thread_id);
+      const openCount = openCountByThread.get(row.thread_id) ?? 1;
+
+      const doneMs = doneAt ? Date.parse(doneAt) : NaN;
+      if (Number.isFinite(doneMs) && doneMs > askMs) {
+        // Agent explicitly signaled DONE after this ask
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+          )
+          .run(doneAt!, now, row.id);
+        continue;
+      }
+
+      // Only auto-resolve directly on a human reply when a single open card exists on the thread;
+      // on multi-card threads, wait for explicit per-card resolution or an agent DONE block so sibling asks are never wiped.
+      const replyMs = replyAt ? Date.parse(replyAt) : NaN;
+      if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
+        // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+          )
+          .run(replyAt!, now, row.id);
+      }
+    }
+  }
+
+  private rowToCard(r: Record<string, unknown>): InboxCard {
+    return {
+      id: String(r.id),
+      fingerprint: String(r.fingerprint),
+      kind: r.kind as InboxCard['kind'],
+      workspace: String(r.workspace),
+      priority: r.priority as Priority,
+      basePriority: r.base_priority as Priority,
+      manualPriorityOverride: Boolean(r.manual_priority_override),
+      score: Number(r.score),
+      status: r.status as CardStatus,
+      title: String(r.title),
+      summary: String(r.summary),
+      body: String(r.body),
+      recommendedDefault: r.recommended_default ? String(r.recommended_default) : null,
+      defaultDeadlinePkt: r.default_deadline_pkt ? String(r.default_deadline_pkt) : null,
+      reversibleDefault: Boolean(r.reversible_default),
+      items: JSON.parse(String(r.items_json || '[]')),
+      threadId: r.thread_id ? String(r.thread_id) : null,
+      threadTitle: r.thread_title ? String(r.thread_title) : null,
+      threadLink: r.thread_link ? String(r.thread_link) : null,
+      sourceRef: r.source_ref ? String(r.source_ref) : null,
+      sender: r.sender ? String(r.sender) : null,
+      channel: r.channel ? String(r.channel) : null,
+      buriedTurns: Number(r.buried_turns || 0),
+      askCreatedAt: String(r.ask_created_at),
+      snoozedUntil: r.snoozed_until ? String(r.snoozed_until) : null,
+      resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
+      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      appliedRuleIds: JSON.parse(String(r.applied_rule_ids_json || '[]')),
+      metadata: JSON.parse(String(r.metadata_json || '{}')),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ---- Workstreams ----
+
+  replaceWorkstreams(items: Workstream[]): void {
+    this.runInTransaction(() => {
+      this.db.exec('DELETE FROM workstreams');
+      const stmt = this.db.prepare(
+        `INSERT INTO workstreams (
+          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, lane,
+          blocked_on_me_count, waiting_on_others_count, running_workers_count, item_count, compaction_risk,
+          open_prs_json, blocked_on_me_summary_json, waiting_on_others_summary_json, running_summary_json, last_activity_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const w of items) {
+        stmt.run(
+          w.id,
+          w.workspace,
+          w.title,
+          w.threadId,
+          w.threadLink,
+          w.status,
+          w.activeProvider,
+          w.activeModel,
+          w.lane,
+          w.blockedOnMeCount,
+          w.waitingOnOthersCount,
+          w.runningWorkersCount,
+          w.itemCount,
+          w.compactionRisk ? 1 : 0,
+          JSON.stringify(w.openPrs),
+          JSON.stringify(w.blockedOnMeSummary),
+          JSON.stringify(w.waitingOnOthersSummary),
+          JSON.stringify(w.runningSummary),
+          w.lastActivityAt
+        );
+      }
+    });
+  }
+
+  listWorkstreams(): Workstream[] {
+    const rows = this.db
+      .prepare('SELECT * FROM workstreams ORDER BY blocked_on_me_count DESC, last_activity_at DESC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      workspace: String(r.workspace),
+      title: String(r.title),
+      threadId: String(r.thread_id),
+      threadLink: String(r.thread_link),
+      status: r.status as Workstream['status'],
+      activeProvider: String(r.active_provider),
+      activeModel: String(r.active_model),
+      lane: r.lane as Workstream['lane'],
+      blockedOnMeCount: Number(r.blocked_on_me_count),
+      waitingOnOthersCount: Number(r.waiting_on_others_count),
+      runningWorkersCount: Number(r.running_workers_count),
+      itemCount: Number(r.item_count),
+      compactionRisk: Boolean(r.compaction_risk),
+      openPrs: JSON.parse(String(r.open_prs_json || '[]')),
+      blockedOnMeSummary: JSON.parse(String(r.blocked_on_me_summary_json || '[]')),
+      waitingOnOthersSummary: JSON.parse(String(r.waiting_on_others_summary_json || '[]')),
+      runningSummary: JSON.parse(String(r.running_summary_json || '[]')),
+      lastActivityAt: String(r.last_activity_at),
+    }));
+  }
+
+  // ---- Comms ----
+
+  getCommsById(id: string): CommsItem | null {
+    const r = this.db.prepare('SELECT * FROM comms_items WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return r ? this.rowToComms(r) : null;
+  }
+
+  upsertCommsItem(item: CommsItem): void {
+    const existing = this.db
+      .prepare('SELECT state, updated_at, preview FROM comms_items WHERE id = ?')
+      .get(item.id) as { state: string; updated_at: string; preview: string } | undefined;
+
+    // Reopen an archived vault conversation when fresh inbound messages arrive later in the same file
+    const hasNewInboundActivity =
+      existing &&
+      existing.state === 'archived' &&
+      item.direction === 'inbound' &&
+      (item.preview !== existing.preview || item.updatedAt > existing.updated_at);
+
+    const state =
+      existing &&
+      !hasNewInboundActivity &&
+      (existing.state === 'approved' || existing.state === 'archived')
+        ? existing.state
+        : item.state;
+    this.db
+      .prepare(
+        `INSERT INTO comms_items (
+          id, workspace, channel, direction, state, contact, subject, preview, full_text,
+          source_file, thread_id, thread_link, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          workspace = excluded.workspace,
+          channel = excluded.channel,
+          direction = excluded.direction,
+          state = ?,
+          contact = excluded.contact,
+          subject = excluded.subject,
+          preview = excluded.preview,
+          full_text = excluded.full_text,
+          source_file = excluded.source_file,
+          thread_id = excluded.thread_id,
+          thread_link = excluded.thread_link,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        item.id,
+        item.workspace,
+        item.channel,
+        item.direction,
+        state,
+        item.contact,
+        item.subject,
+        item.preview,
+        item.fullText,
+        item.sourceFile,
+        item.threadId,
+        item.threadLink,
+        item.createdAt,
+        item.updatedAt,
+        state
+      );
+  }
+
+  updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
+    this.db.prepare('UPDATE comms_items SET state = ? WHERE id = ?').run(state, id);
+    return this.getCommsById(id);
+  }
+
+  listComms(): CommsItem[] {
+    const rows = this.db
+      .prepare('SELECT * FROM comms_items ORDER BY updated_at DESC LIMIT 80')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToComms(r));
+  }
+
+  private rowToComms(r: Record<string, unknown>): CommsItem {
+    return {
+      id: String(r.id),
+      workspace: String(r.workspace),
+      channel: String(r.channel),
+      direction: r.direction as CommsItem['direction'],
+      state: r.state as CommsItem['state'],
+      contact: String(r.contact),
+      subject: String(r.subject),
+      preview: String(r.preview),
+      fullText: String(r.full_text),
+      sourceFile: r.source_file ? String(r.source_file) : null,
+      threadId: r.thread_id ? String(r.thread_id) : null,
+      threadLink: r.thread_link ? String(r.thread_link) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ---- Health & Subscriptions ----
+
+  replaceHealthChecks(items: HealthCheck[]): void {
+    this.runInTransaction(() => {
+      this.db.exec('DELETE FROM health_checks');
+      const stmt = this.db.prepare(
+        `INSERT OR REPLACE INTO health_checks (id, category, name, state, summary, detail, repair_hint, last_checked_at, last_success_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const h of items) {
+        stmt.run(
+          h.id,
+          h.category,
+          h.name,
+          h.state,
+          h.summary,
+          h.detail,
+          h.repairHint,
+          h.lastCheckedAt,
+          h.lastSuccessAt
+        );
+      }
+    });
+  }
+
+  listHealthChecks(): HealthCheck[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM health_checks ORDER BY CASE state WHEN 'broken' THEN 0 WHEN 'degraded' THEN 1 WHEN 'unknown' THEN 2 ELSE 3 END, category, name`
+      )
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      category: r.category as HealthCheck['category'],
+      name: String(r.name),
+      state: r.state as HealthCheck['state'],
+      summary: String(r.summary),
+      detail: r.detail ? String(r.detail) : null,
+      repairHint: r.repair_hint ? String(r.repair_hint) : null,
+      lastCheckedAt: String(r.last_checked_at),
+      lastSuccessAt: r.last_success_at ? String(r.last_success_at) : null,
+    }));
+  }
+
+  replaceSubscriptions(items: SubscriptionStatus[]): void {
+    this.runInTransaction(() => {
+      this.db.exec('DELETE FROM subscriptions');
+      const stmt = this.db.prepare(
+        `INSERT INTO subscriptions (
+          id, name, provider, provider_id, state, can_serve, five_hour_pct, seven_day_pct,
+          five_hour_resets_at, seven_day_resets_at, runs_24h, failed_runs_24h, routing_order, is_last_resort, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const s of items) {
+        stmt.run(
+          s.id,
+          s.name,
+          s.provider,
+          s.providerId,
+          s.state,
+          s.canServe ? 1 : 0,
+          s.fiveHourPct,
+          s.sevenDayPct,
+          s.fiveHourResetsAt,
+          s.sevenDayResetsAt,
+          s.runs24h,
+          s.failedRuns24h,
+          s.routingOrder,
+          s.isLastResort ? 1 : 0,
+          s.updatedAt
+        );
+      }
+    });
+  }
+
+  listSubscriptions(): SubscriptionStatus[] {
+    const rows = this.db
+      .prepare('SELECT * FROM subscriptions ORDER BY COALESCE(routing_order, 99), name')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      provider: String(r.provider),
+      providerId: String(r.provider_id),
+      state: r.state as SubscriptionStatus['state'],
+      canServe: Boolean(r.can_serve),
+      fiveHourPct: r.five_hour_pct === null ? null : Number(r.five_hour_pct),
+      sevenDayPct: r.seven_day_pct === null ? null : Number(r.seven_day_pct),
+      fiveHourResetsAt: r.five_hour_resets_at ? String(r.five_hour_resets_at) : null,
+      sevenDayResetsAt: r.seven_day_resets_at ? String(r.seven_day_resets_at) : null,
+      runs24h: Number(r.runs_24h),
+      failedRuns24h: Number(r.failed_runs_24h),
+      routingOrder: r.routing_order === null ? null : Number(r.routing_order),
+      isLastResort: Boolean(r.is_last_resort),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  // ---- Trackers ----
+
+  getTrackerItemById(id: string): TrackerItem | null {
+    const r = this.db.prepare('SELECT * FROM tracker_items WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return r ? this.rowToTracker(r) : null;
+  }
+
+  replaceTrackerItems(source: 'linear' | 'plane', items: TrackerItem[]): void {
+    this.runInTransaction(() => {
+      this.db.prepare('DELETE FROM tracker_items WHERE source = ?').run(source);
+      const stmt = this.db.prepare(
+        `INSERT INTO tracker_items (
+          id, source, workspace, issue_key, title, state_name, state_group, priority,
+          assignee_name, owner_bucket, due_date, is_overdue, is_due_today, url, project_name, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const t of items) {
+        stmt.run(
+          t.id,
+          t.source,
+          t.workspace,
+          t.issueKey,
+          t.title,
+          t.stateName,
+          t.stateGroup,
+          t.priority,
+          t.assigneeName,
+          t.ownerBucket,
+          t.dueDate,
+          t.isOverdue ? 1 : 0,
+          t.isDueToday ? 1 : 0,
+          t.url,
+          t.projectName,
+          t.updatedAt
+        );
+      }
+    });
+  }
+
+  listTrackerItems(): TrackerItem[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM tracker_items ORDER BY is_overdue DESC, is_due_today DESC, COALESCE(due_date, '9999-12-31') ASC, updated_at DESC`
+      )
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => this.rowToTracker(r));
+  }
+
+  private rowToTracker(r: Record<string, unknown>): TrackerItem {
+    return {
+      id: String(r.id),
+      source: r.source as 'linear' | 'plane',
+      workspace: String(r.workspace),
+      issueKey: String(r.issue_key),
+      title: String(r.title),
+      stateName: String(r.state_name),
+      stateGroup: String(r.state_group),
+      priority: r.priority as Priority,
+      assigneeName: r.assignee_name ? String(r.assignee_name) : null,
+      ownerBucket: r.owner_bucket as TrackerItem['ownerBucket'],
+      dueDate: r.due_date ? String(r.due_date) : null,
+      isOverdue: Boolean(r.is_overdue),
+      isDueToday: Boolean(r.is_due_today),
+      url: r.url ? String(r.url) : null,
+      projectName: r.project_name ? String(r.project_name) : null,
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  // ---- Preference rules ----
+
+  addRule(input: Omit<PreferenceRule, 'id' | 'createdAt'>): PreferenceRule {
+    const id = `rule_${crypto.randomUUID().slice(0, 10)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.ruleType,
+        input.matchField,
+        input.matchValue,
+        input.priorityOverride,
+        input.reason,
+        input.active ? 1 : 0,
+        now
+      );
+    return { ...input, id, createdAt: now };
+  }
+
+  listRules(): PreferenceRule[] {
+    const rows = this.db
+      .prepare('SELECT * FROM preference_rules ORDER BY created_at DESC')
+      .all() as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      ruleType: r.rule_type as PreferenceRule['ruleType'],
+      matchField: r.match_field as PreferenceRule['matchField'],
+      matchValue: String(r.match_value),
+      priorityOverride: r.priority_override ? (r.priority_override as Priority) : null,
+      reason: String(r.reason),
+      active: Boolean(r.active),
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  toggleRule(id: string, active: boolean): PreferenceRule | null {
+    this.db
+      .prepare('UPDATE preference_rules SET active = ? WHERE id = ?')
+      .run(active ? 1 : 0, id);
+    return this.listRules().find((r) => r.id === id) ?? null;
+  }
+
+  deletePriorityRulesForTarget(
+    matchField: PreferenceRule['matchField'],
+    matchValue: string
+  ): void {
+    this.db
+      .prepare(
+        `DELETE FROM preference_rules WHERE rule_type IN ('boost', 'demote') AND match_field = ? AND LOWER(match_value) = LOWER(?)`
+      )
+      .run(matchField, matchValue);
+  }
+
+  deleteRule(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM preference_rules WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  // ---- Push ----
+
+  savePushSubscription(sub: {
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent?: string | null;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent`
+      )
+      .run(sub.endpoint, sub.p256dh, sub.auth, sub.userAgent ?? null, new Date().toISOString());
+  }
+
+  deletePushSubscription(endpoint: string): void {
+    this.db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
+  }
+
+  listPushSubscriptions(): { endpoint: string; keys: { p256dh: string; auth: string } }[] {
+    const rows = this.db
+      .prepare('SELECT endpoint, p256dh, auth FROM push_subscriptions')
+      .all() as { endpoint: string; p256dh: string; auth: string }[];
+    return rows.map((r) => ({
+      endpoint: r.endpoint,
+      keys: { p256dh: r.p256dh, auth: r.auth },
+    }));
+  }
+
+  hasPushBeenSent(dedupeKey: string): boolean {
+    const r = this.db
+      .prepare('SELECT 1 FROM push_sent_log WHERE dedupe_key = ?')
+      .get(dedupeKey);
+    return Boolean(r);
+  }
+
+  markPushSent(dedupeKey: string, cardId: string): void {
+    this.db
+      .prepare(
+        'INSERT OR IGNORE INTO push_sent_log (dedupe_key, card_id, sent_at) VALUES (?, ?, ?)'
+      )
+      .run(dedupeKey, cardId, new Date().toISOString());
+  }
+
+  // ---- Audit ----
+
+  recordAudit(entry: Omit<AuditEntry, 'id' | 'createdAt'>): AuditEntry {
+    const id = `aud_${crypto.randomUUID().slice(0, 10)}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO audit_log (id, action, target_type, target_id, summary, detail, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(id, entry.action, entry.targetType, entry.targetId, entry.summary, entry.detail, now);
+    return { ...entry, id, createdAt: now };
+  }
+
+  listRecentAudit(limit = 30): AuditEntry[] {
+    const rows = this.db
+      .prepare('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?')
+      .all(limit) as Record<string, unknown>[];
+    return rows.map((r) => ({
+      id: String(r.id),
+      action: String(r.action),
+      targetType: String(r.target_type),
+      targetId: String(r.target_id),
+      summary: String(r.summary),
+      detail: r.detail ? String(r.detail) : null,
+      createdAt: String(r.created_at),
+    }));
+  }
+}

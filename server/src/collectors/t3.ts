@@ -1,0 +1,726 @@
+import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import { promisify } from 'node:util';
+import { isValidThreadId } from '../actions/t3-dispatch.js';
+import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
+import type {
+  CardKind,
+  CommsItem,
+  InboxCard,
+  NeedsOperatorItem,
+  OpenPullRequest,
+  Priority,
+  RuntimeConfig,
+  Workstream,
+} from '../types.js';
+
+const execFileAsync = promisify(execFile);
+
+export interface ParsedClosingBlock {
+  state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
+  items: NeedsOperatorItem[];
+}
+
+function stripFencedCodeBlocks(text: string): string {
+  return text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
+}
+
+export function parseClosingBlock(text: string): ParsedClosingBlock | null {
+  if (!text) return null;
+  const cleaned = stripFencedCodeBlocks(text);
+  const tail = cleaned.slice(-3500);
+  const lines = tail.split(/\r?\n/).map((l) => l.trim());
+  let stateIdx = -1;
+  let state: ParsedClosingBlock['state'] | null = null;
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line === 'NEEDS YOU' || line === 'DONE' || line === 'RUNNING' || line === 'FAILED') {
+      stateIdx = i;
+      state = line;
+      break;
+    }
+  }
+  if (!state || stateIdx === -1) return null;
+
+  const items: NeedsOperatorItem[] = [];
+  let currentAsk: string | null = null;
+
+  const classifyReversible = (defText: string): boolean => {
+    const lowerDef = defText.toLowerCase().trim();
+    if (!lowerDef || lowerDef === 'none') return false;
+    // Non-reversible or explicit waiting phrases always require explicit operator input
+    const nonReversibleRe =
+      /^(wait\b|hold\b|pause\b|stop\b|do nothing\b|none\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (your )?(approval|confirm|sign-?in|login)/i;
+    if (nonReversibleRe.test(lowerDef)) return false;
+    return true;
+  };
+
+  for (let i = stateIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const askMatch = line.match(/^Needs operator:\s*(.+)$/i);
+    if (askMatch) {
+      if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+        items.push({
+          ask: currentAsk,
+          defaultAction: 'wait',
+          reversible: false,
+          deadlinePkt: null,
+        });
+      }
+      currentAsk = askMatch[1].trim();
+      continue;
+    }
+    const defMatch = line.match(/^Default:\s*(.+)$/i);
+    if (defMatch) {
+      const defText = defMatch[1].trim();
+      if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+        const pktMatch = defText.match(
+          /\b(\d{1,2}:\d{2}\s*PKT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[^.,;]*PKT)\b/i
+        );
+        items.push({
+          ask: currentAsk,
+          defaultAction: defText,
+          reversible: classifyReversible(defText),
+          deadlinePkt: pktMatch ? pktMatch[1] : null,
+        });
+        currentAsk = null;
+      }
+    }
+  }
+  if (currentAsk && currentAsk.toLowerCase() !== 'none') {
+    items.push({
+      ask: currentAsk,
+      defaultAction: 'wait',
+      reversible: false,
+      deadlinePkt: null,
+    });
+  }
+
+  return { state, items };
+}
+
+export function extractDraftBlocks(text: string): {
+  contact: string;
+  channel: string;
+  body: string;
+}[] {
+  const results: { contact: string; channel: string; body: string }[] = [];
+  const regex =
+    /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|NEEDS YOU|DONE|\*\*Draft for)|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(text)) !== null) {
+    const body = m[3].trim();
+    if (body.length > 5) {
+      results.push({
+        contact: m[1].trim(),
+        channel: m[2].trim(),
+        body,
+      });
+    }
+  }
+  return results;
+}
+
+export function inferCardKindAndPriority(
+  state: 'NEEDS YOU' | 'FAILED',
+  askText: string,
+  hasDraft: boolean
+): { kind: CardKind; priority: Priority } {
+  const low = askText.toLowerCase();
+  if (state === 'FAILED') {
+    return { kind: 'failed_run', priority: 'high' };
+  }
+  if (hasDraft || /\b(send the draft|send draft|reply to|whatsapp|missive|message to client|approve draft)\b/.test(low)) {
+    return { kind: 'outbound_draft', priority: 'high' };
+  }
+  if (
+    /\b(sign ?in|login|grant|sso|aws|oauth|token|credential|api key|revoke|reauth|search console|2fa|otp)\b/.test(
+      low
+    )
+  ) {
+    return { kind: 'auth_grant', priority: 'urgent' };
+  }
+  if (/\b(pr\b|pull request|merge|in review|manual check|staging|deploy)\b/.test(low)) {
+    return { kind: 'pr_review', priority: 'high' };
+  }
+  if (/\b(urgent|asap|overdue|blocked|outage|incident|revoke|expir(?:es|ing|ed))\b/.test(low)) {
+    return { kind: 'decision', priority: 'urgent' };
+  }
+  return { kind: 'decision', priority: 'normal' };
+}
+
+export function fingerprintAsk(threadId: string, kind: string, keyText: string): string {
+  const norm = keyText.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 140);
+  return crypto.createHash('sha1').update(`${threadId}|${kind}|${norm}`).digest('hex').slice(0, 20);
+}
+
+function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: string): string {
+  const clauses: string[] = [];
+  for (const rawPat of config.excludeThreadTitlePatterns) {
+    const trimmed = rawPat.trim();
+    // Exact anchored literal: ^literal$ -> exact lowercase equality
+    const exactMatch = trimmed.match(/^\^([A-Za-z0-9 _-]+)\$$/);
+    if (exactMatch && exactMatch[1].length >= 2) {
+      const escaped = exactMatch[1].toLowerCase().replace(/'/g, "''");
+      clauses.push(`AND LOWER(COALESCE(${columnExpr}, '')) != '${escaped}'`);
+      continue;
+    }
+    // Unanchored plain literal (no regex metacharacters) -> safe escaped substring exclusion
+    if (/^[A-Za-z0-9 _-]{3,}$/.test(trimmed)) {
+      const escaped = trimmed
+        .toLowerCase()
+        .replace(/\\/g, '\\\\')
+        .replace(/%/g, '\\%')
+        .replace(/_/g, '\\_')
+        .replace(/'/g, "''");
+      clauses.push(`AND LOWER(COALESCE(${columnExpr}, '')) NOT LIKE '%${escaped}%' ESCAPE '\\'`);
+    }
+    // Regex patterns with anchors/metacharacters are evaluated accurately in JS via isExcludedThreadTitle
+  }
+  return clauses.join('\n      ');
+}
+
+async function runT3Sql<T>(
+  config: RuntimeConfig,
+  query: string
+): Promise<{ rows: T[]; error: string | null }> {
+  try {
+    const { stdout } = await execFileAsync(
+      config.t3HistoryBin,
+      ['sql', '--json', '--max-rows', '400', '--timeout', '15', query],
+      { maxBuffer: 12 * 1024 * 1024 }
+    );
+    const parsed = JSON.parse(stdout);
+    return { rows: Array.isArray(parsed) ? (parsed as T[]) : [], error: null };
+  } catch (err: unknown) {
+    const e = err as { code?: number; stderr?: string; stdout?: string; message?: string };
+    const stderr = (e.stderr ?? '').trim();
+    const stdout = (e.stdout ?? '').trim();
+    // t3-history sql exits with code 1 and empty stderr when a valid SELECT returns 0 rows
+    if (e.code === 1 && !stderr && (!stdout || stdout === '[]')) {
+      return { rows: [], error: null };
+    }
+    const msg = stderr || e.message || 't3-history sql failed';
+    console.warn('[t3-collector] t3-history sql failed:', msg);
+    return { rows: [], error: msg };
+  }
+}
+
+export async function isThreadExcludedById(
+  config: RuntimeConfig,
+  threadId: string
+): Promise<boolean> {
+  if (!isValidThreadId(threadId)) return true;
+  if (config.excludeThreadTitlePatterns.length === 0) return false;
+  const escaped = threadId.replace(/'/g, "''");
+  const res = await runT3Sql<{ title: string }>(
+    config,
+    `SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = '${escaped}' LIMIT 1`
+  );
+  // Fail closed when exclusion policy cannot be verified
+  if (res.error) return true;
+  if (res.rows.length === 0) return false;
+  return isExcludedThreadTitle(config, res.rows[0].title ?? '');
+}
+
+interface RawThreadRow {
+  thread_id: string;
+  project_id: string;
+  title: string;
+  provider_instance_id: string | null;
+  default_provider: string;
+  updated_at: string;
+  payload_json: string;
+  msg_count: number;
+}
+
+interface RawMsgRow {
+  message_id: string;
+  thread_id: string;
+  role: string;
+  created_by: string | null;
+  created_at: string;
+  text: string | null;
+}
+
+interface RawWorkerRow {
+  parent_id: string;
+  title: string;
+  status: string;
+  updated_at: string;
+}
+
+export interface T3CollectionResult {
+  cards: Omit<InboxCard, 'id' | 'updatedAt'>[];
+  workstreams: Workstream[];
+  draftComms: CommsItem[];
+  providerRuns24h: Map<string, { runs: number; failed: number }>;
+  latestHumanReplyByThread: Map<string, string>;
+  latestDoneAtByThread: Map<string, string>;
+  t3Error: string | null;
+}
+
+function resolvePrReviewer(config: RuntimeConfig, repository: string): string | null {
+  for (const rule of config.prReviewerRules) {
+    try {
+      if (new RegExp(rule.repoPattern, 'i').test(repository)) {
+        return rule.label;
+      }
+    } catch {
+      if (repository.toLowerCase().includes(rule.repoPattern.toLowerCase())) {
+        return rule.label;
+      }
+    }
+  }
+  return null;
+}
+
+export async function collectFromT3(config: RuntimeConfig): Promise<T3CollectionResult> {
+  const since14d = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
+  const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const titleExclSql = buildSqlExclusionClauses(config, 't.title');
+  const parentTitleExclSql = buildSqlExclusionClauses(config, 'pt.title');
+
+  // 1. Active non-subagent threads from last 14 days
+  const threadsRes = await runT3Sql<RawThreadRow>(
+    config,
+    `SELECT
+      t.thread_id,
+      t.project_id,
+      t.title,
+      t.provider_instance_id,
+      t.default_provider,
+      t.updated_at,
+      t.payload_json,
+      (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count
+    FROM orchestration_v2_projection_threads t
+    WHERE t.deleted_at IS NULL
+      AND t.archived_at IS NULL
+      AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
+      AND t.thread_id NOT LIKE 'thread:delegated-task:%'
+      AND t.thread_id NOT LIKE 'thread:subagent:%'
+      AND t.updated_at >= '${since14d}'
+      ${titleExclSql}
+    ORDER BY t.updated_at DESC
+    LIMIT 60`
+  );
+
+  if (threadsRes.error) {
+    return {
+      cards: [],
+      workstreams: [],
+      draftComms: [],
+      providerRuns24h: new Map(),
+      latestHumanReplyByThread: new Map(),
+      latestDoneAtByThread: new Map(),
+      t3Error: threadsRes.error,
+    };
+  }
+
+  const activeThreads = threadsRes.rows.filter((t) => {
+    if (isExcludedThreadTitle(config, t.title)) return false;
+    if (isMetaThreadTitle(config, t.title)) return false;
+    try {
+      const payload = JSON.parse(t.payload_json) as Record<string, unknown>;
+      if (payload.settled === true && payload.createdBy !== 'user') return false;
+    } catch {
+      // keep
+    }
+    return true;
+  });
+
+  // 2. Fetch recent subagent workers (last 24h) from subagents projection
+  const workersRes = await runT3Sql<RawWorkerRow>(
+    config,
+    `SELECT
+      s.thread_id AS parent_id,
+      COALESCE(json_extract(s.payload_json, '$.title'), s.subagent_id) AS title,
+      COALESCE(s.status, 'idle') AS status,
+      s.updated_at
+    FROM orchestration_v2_projection_subagents s
+    JOIN orchestration_v2_projection_threads pt ON pt.thread_id = s.thread_id
+    WHERE s.updated_at >= '${since24h}'
+      ${parentTitleExclSql}
+    ORDER BY s.updated_at DESC
+    LIMIT 200`
+  );
+
+  const workersByParent = new Map<string, RawWorkerRow[]>();
+  for (const w of workersRes.rows) {
+    if (!w.parent_id) continue;
+    const arr = workersByParent.get(w.parent_id) ?? [];
+    arr.push(w);
+    workersByParent.set(w.parent_id, arr);
+  }
+
+  // 3. Provider run counts in last 24h
+  const runsRes = await runT3Sql<{ acct: string; runs: number; failed: number }>(
+    config,
+    `SELECT
+      COALESCE(provider_instance_id, provider) AS acct,
+      COUNT(*) AS runs,
+      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+    FROM orchestration_v2_projection_runs
+    WHERE requested_at >= '${since24h}'
+    GROUP BY 1`
+  );
+  const providerRuns24h = new Map<string, { runs: number; failed: number }>();
+  for (const r of runsRes.rows) {
+    providerRuns24h.set(r.acct, { runs: Number(r.runs), failed: Number(r.failed) });
+  }
+
+  // 4. For the top 25 most active threads, inspect recent messages (head+tail preserved so closing blocks are never truncated)
+  const topThreads = activeThreads.slice(0, 25).filter((t) => isValidThreadId(t.thread_id));
+  const cards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
+  const workstreams: Workstream[] = [];
+  const draftComms: CommsItem[] = [];
+  const latestHumanReplyByThread = new Map<string, string>();
+  const latestDoneAtByThread = new Map<string, string>();
+
+  if (topThreads.length === 0) {
+    return {
+      cards,
+      workstreams,
+      draftComms,
+      providerRuns24h,
+      latestHumanReplyByThread,
+      latestDoneAtByThread,
+      t3Error: null,
+    };
+  }
+
+  const idList = topThreads.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
+  const msgsRes = await runT3Sql<RawMsgRow>(
+    config,
+    `WITH ranked AS (
+      SELECT
+        m.message_id,
+        m.thread_id,
+        m.role,
+        json_extract(m.payload_json, '$.createdBy') AS created_by,
+        m.created_at,
+        CASE
+          WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 12000
+          THEN substr(json_extract(m.payload_json, '$.text'), 1, 2000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -10000)
+          ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
+        END AS text,
+        ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC) AS rn
+      FROM orchestration_v2_projection_messages m
+      WHERE m.thread_id IN (${idList})
+    )
+    SELECT message_id, thread_id, role, created_by, created_at, text
+    FROM ranked
+    WHERE rn <= 30
+    ORDER BY thread_id, created_at ASC`
+  );
+
+  if (msgsRes.error) {
+    return {
+      cards: [],
+      workstreams: [],
+      draftComms: [],
+      providerRuns24h,
+      latestHumanReplyByThread,
+      latestDoneAtByThread,
+      t3Error: msgsRes.error,
+    };
+  }
+
+  const msgsByThread = new Map<string, RawMsgRow[]>();
+  for (const m of msgsRes.rows) {
+    const arr = msgsByThread.get(m.thread_id) ?? [];
+    arr.push(m);
+    msgsByThread.set(m.thread_id, arr);
+  }
+
+  for (const th of topThreads) {
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(th.payload_json) as Record<string, unknown>;
+    } catch {
+      // ignore
+    }
+    const workspace = classifyWorkspace(config, th.title, 'thread');
+    const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${th.thread_id}`;
+    const threadMsgs = msgsByThread.get(th.thread_id) ?? [];
+
+    const modelSelection = (payload.modelSelection ?? {}) as Record<string, unknown>;
+    const activeProvider = String(
+      th.provider_instance_id ?? modelSelection.instanceId ?? th.default_provider ?? 'unknown'
+    );
+    const activeModel = String(modelSelection.model ?? 'unknown');
+
+    // Open PRs from thread payload (T3 stores state under pr.snapshot.state)
+    const rawPrs = Array.isArray(payload.pullRequests)
+      ? (payload.pullRequests as Record<string, unknown>[])
+      : [];
+    const openPrs: OpenPullRequest[] = rawPrs
+      .filter((pr) => {
+        const snap = (pr.snapshot ?? {}) as Record<string, unknown>;
+        const st = String(snap.state ?? pr.state ?? '').toLowerCase();
+        return st === 'open';
+      })
+      .map((pr) => {
+        const snap = (pr.snapshot ?? {}) as Record<string, unknown>;
+        const repo = String(pr.repository ?? '');
+        const reviewDecision = snap.reviewDecision ? String(snap.reviewDecision).toLowerCase() : '';
+        const waitingOn =
+          reviewDecision === 'changes_requested'
+            ? 'Changes requested'
+            : resolvePrReviewer(config, repo);
+        return {
+          repository: repo,
+          number: Number(pr.number ?? 0),
+          url: String(pr.url ?? ''),
+          state: String(snap.state ?? pr.state ?? 'open'),
+          waitingOn,
+        };
+      });
+
+    // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
+    let lane: Workstream['lane'] = 'unknown';
+    for (let i = threadMsgs.length - 1; i >= 0; i--) {
+      if (threadMsgs[i].role !== 'user' || threadMsgs[i].created_by !== 'user') continue;
+      const txt = (threadMsgs[i].text ?? '').trim();
+      if (/^(?:use\s+|switch(?:\s+to)?\s+)?max\s+lane\b/i.test(txt)) {
+        lane = 'max';
+        break;
+      }
+      if (/^(?:use\s+|switch(?:\s+to)?\s+)?min\s+lane\b/i.test(txt)) {
+        lane = 'min';
+        break;
+      }
+    }
+
+    // Find newest substantive human reply timestamp (ignore control-plane housekeeping & single-card inbox replies)
+    const isHousekeepingOrSingleCardDispatch = (txt: string): boolean => {
+      const trimmed = txt.trim();
+      return (
+        /^(?:min|max)\s+lane$/i.test(trimmed) ||
+        /^Sent message to .+\.$/i.test(trimmed) ||
+        /^Revise the draft for /i.test(trimmed) ||
+        /^Go with your default:/i.test(trimmed) ||
+        /^Confirmed sent\.$/i.test(trimmed)
+      );
+    };
+
+    let lastHumanIdx = -1;
+    for (let i = threadMsgs.length - 1; i >= 0; i--) {
+      if (
+        threadMsgs[i].role === 'user' &&
+        threadMsgs[i].created_by === 'user' &&
+        !isHousekeepingOrSingleCardDispatch(threadMsgs[i].text ?? '')
+      ) {
+        lastHumanIdx = i;
+        latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
+        break;
+      }
+    }
+
+    // Scan assistant messages after the last human reply (anti-burial, retaining all distinct asks)
+    const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
+    let latestAsstBlock: ParsedClosingBlock | null = null;
+    const latestDraftByContact = new Map<string, CommsItem>();
+
+    for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
+      const msg = threadMsgs[i];
+      if (msg.role !== 'assistant' || !msg.text) continue;
+      const parsed = parseClosingBlock(msg.text);
+      if (parsed) {
+        latestAsstBlock = parsed;
+        if (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED') {
+          unresolvedAsks.push({ idx: i, block: parsed });
+        } else if (parsed.state === 'DONE') {
+          latestDoneAtByThread.set(th.thread_id, msg.created_at);
+        }
+      }
+
+      // Extract explicit **Draft for X, channel** blocks, keeping only the latest revision per contact
+      const drafts = extractDraftBlocks(msg.text);
+      for (const dr of drafts) {
+        const contactKey = dr.contact.toLowerCase();
+        const commId = `draft_${fingerprintAsk(th.thread_id, 'draft', `${dr.contact}|${dr.body.slice(0, 80)}`)}`;
+        latestDraftByContact.set(contactKey, {
+          id: commId,
+          workspace,
+          channel: dr.channel,
+          direction: 'outbound_draft',
+          state: 'pending_review',
+          contact: dr.contact,
+          subject: `Draft reply for ${dr.contact}`,
+          preview: dr.body.slice(0, 220),
+          fullText: dr.body,
+          sourceFile: null,
+          threadId: th.thread_id,
+          threadLink,
+          createdAt: msg.created_at,
+          updatedAt: msg.created_at,
+        });
+      }
+    }
+    for (const draftItem of latestDraftByContact.values()) {
+      draftComms.push(draftItem);
+    }
+
+    const blockedOnMeSummary: string[] = [];
+    const waitingOnOthersSummary: string[] = [];
+    const runningSummary: string[] = [];
+    const seenFingerprints = new Set<string>();
+
+    // Emit cards for distinct unresolved asks (newest first, up to 3 per thread)
+    for (const entry of unresolvedAsks.slice(-3).reverse()) {
+      const askMsg = threadMsgs[entry.idx];
+      let buriedTurns = 0;
+      for (let j = entry.idx + 1; j < threadMsgs.length; j++) {
+        if (threadMsgs[j].role === 'assistant') buriedTurns++;
+      }
+
+      const items = entry.block.items;
+      const primaryAsk =
+        items[0]?.ask ??
+        askMsg.text?.split(/\r?\n/).find((l) => l.trim().length > 12)?.trim().slice(0, 160) ??
+        `${th.title} needs your input`;
+      const primaryDefault = items[0]?.defaultAction ?? null;
+      const deadlinePkt = items.find((it) => it.deadlinePkt)?.deadlinePkt ?? null;
+      const extractedDrafts = extractDraftBlocks(askMsg.text ?? '');
+      const hasDraft = extractedDrafts.length > 0;
+      const primaryDraft = extractedDrafts[0] ?? null;
+
+      const { kind, priority } = inferCardKindAndPriority(
+        entry.block.state as 'NEEDS YOU' | 'FAILED',
+        primaryAsk,
+        hasDraft
+      );
+
+      // Outbound drafts & auth grants are never eligible for one-tap Take Default
+      const reversibleDefault =
+        kind !== 'outbound_draft' &&
+        kind !== 'auth_grant' &&
+        Boolean(items[0]?.reversible);
+
+      const fp = fingerprintAsk(th.thread_id, kind, primaryAsk);
+      if (seenFingerprints.has(fp)) continue;
+      seenFingerprints.add(fp);
+
+      for (const it of items) {
+        if (!blockedOnMeSummary.includes(it.ask)) blockedOnMeSummary.push(it.ask);
+      }
+      if (items.length === 0 && !blockedOnMeSummary.includes(primaryAsk)) {
+        blockedOnMeSummary.push(primaryAsk);
+      }
+
+      cards.push({
+        fingerprint: fp,
+        kind,
+        workspace,
+        priority,
+        basePriority: priority,
+        score: 50,
+        status: 'open',
+        title: `${th.title}: ${primaryAsk.slice(0, 90)}`,
+        summary: primaryAsk,
+        body: (askMsg.text ?? '').trim(),
+        recommendedDefault: primaryDefault,
+        defaultDeadlinePkt: deadlinePkt,
+        reversibleDefault,
+        items,
+        threadId: th.thread_id,
+        threadTitle: th.title,
+        threadLink,
+        sourceRef: `t3:${th.thread_id}`,
+        sender: th.title,
+        channel: 'T3 Thread',
+        buriedTurns,
+        askCreatedAt: askMsg.created_at,
+        snoozedUntil: null,
+        resolvedAt: null,
+        resolutionNote: null,
+        appliedRuleIds: [],
+        metadata: {
+          activeProvider,
+          activeModel,
+          lane,
+          closingState: entry.block.state,
+          openPrCount: openPrs.length,
+          ...(primaryDraft
+            ? {
+                draftBody: primaryDraft.body,
+                draftContact: primaryDraft.contact,
+                draftChannel: primaryDraft.channel,
+              }
+            : {}),
+        },
+      });
+    }
+
+    const childWorkers = workersByParent.get(th.thread_id) ?? [];
+    const activeWorkers = childWorkers.filter(
+      (w) => w.status === 'running' || w.status === 'starting' || w.status === 'queued'
+    );
+    for (const w of activeWorkers) {
+      runningSummary.push(w.title);
+    }
+    if (latestAsstBlock?.state === 'RUNNING' && runningSummary.length === 0) {
+      runningSummary.push('Background turn running');
+    }
+    for (const pr of openPrs) {
+      waitingOnOthersSummary.push(
+        `${pr.repository}#${pr.number}${pr.waitingOn ? ` (${pr.waitingOn})` : ''}`
+      );
+    }
+
+    const hasFailedAsk = unresolvedAsks.some((u) => u.block.state === 'FAILED');
+    const wsStatus: Workstream['status'] = hasFailedAsk
+      ? 'failed'
+      : blockedOnMeSummary.length > 0
+        ? 'needs_you'
+        : activeWorkers.length > 0 || latestAsstBlock?.state === 'RUNNING'
+          ? 'running'
+          : waitingOnOthersSummary.length > 0
+            ? 'waiting_others'
+            : 'idle';
+
+    const isImportant =
+      payload.pinned === true ||
+      blockedOnMeSummary.length > 0 ||
+      openPrs.length > 0 ||
+      activeWorkers.length > 0 ||
+      Number(th.msg_count) >= 10;
+
+    if (isImportant) {
+      workstreams.push({
+        id: `ws_${th.thread_id}`,
+        workspace,
+        title: th.title,
+        threadId: th.thread_id,
+        threadLink,
+        status: wsStatus,
+        activeProvider,
+        activeModel,
+        lane,
+        blockedOnMeCount: blockedOnMeSummary.length,
+        waitingOnOthersCount: waitingOnOthersSummary.length,
+        runningWorkersCount: activeWorkers.length,
+        itemCount: Number(th.msg_count),
+        compactionRisk: Number(th.msg_count) >= 2000,
+        openPrs,
+        blockedOnMeSummary,
+        waitingOnOthersSummary,
+        runningSummary,
+        lastActivityAt: th.updated_at,
+      });
+    }
+  }
+
+  return {
+    cards,
+    workstreams,
+    draftComms,
+    providerRuns24h,
+    latestHumanReplyByThread,
+    latestDoneAtByThread,
+    t3Error: null,
+  };
+}

@@ -5,12 +5,15 @@ server/dist/
 data/
 .venv/
 voice/.venv/
+voice/__pycache__/
 .env
 .env.*
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.tsbuildinfo
 .DS_Store
 coverage/
 *.log
 .impeccable-shots/
+.wattson/
