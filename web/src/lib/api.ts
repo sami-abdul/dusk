@@ -39,7 +39,8 @@ export interface CardStateSnapshot {
   resolvedAt: string | null;
   resolutionNote: string | null;
   expectedStatus?: CardStatus;
-  expectedUpdatedAt?: string;
+  expectedSnoozedUntil?: string | null;
+  expectedResolutionNote?: string | null;
 }
 
 export const api = {

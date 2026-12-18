@@ -540,7 +540,8 @@ export async function createApp(opts?: {
               resolvedAt: z.string().datetime().nullable().optional(),
               resolutionNote: z.string().max(1000).nullable().optional(),
               expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
-              expectedUpdatedAt: z.string().datetime().optional(),
+              expectedSnoozedUntil: z.string().datetime().nullable().optional(),
+              expectedResolutionNote: z.string().max(1000).nullable().optional(),
             })
           )
           .min(1)
@@ -556,7 +557,8 @@ export async function createApp(opts?: {
         resolvedAt: e.resolvedAt ?? null,
         resolutionNote: e.resolutionNote ?? null,
         expectedStatus: e.expectedStatus,
-        expectedUpdatedAt: e.expectedUpdatedAt,
+        expectedSnoozedUntil: e.expectedSnoozedUntil,
+        expectedResolutionNote: e.expectedResolutionNote,
       }))
     );
 

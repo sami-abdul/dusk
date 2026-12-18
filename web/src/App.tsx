@@ -243,6 +243,7 @@ export function App() {
   const [activityOpen, setActivityOpen] = useState(false);
   const [newWorkstreamOpen, setNewWorkstreamOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [inboxBusy, setInboxBusy] = useState(false);
   // Keep overlays unmounted until first open (lazy chunk), then mounted so AnimatePresence exit springs play
   const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   const [activityEverOpened, setActivityEverOpened] = useState(false);
@@ -374,6 +375,7 @@ export function App() {
         return;
       }
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) return;
+      if (view === 'inbox' && inboxBusy) return;
       if (target?.closest('[role="dialog"], [role="slider"]')) return;
       if (e.key === '1') {
         e.preventDefault();
@@ -391,7 +393,16 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [authRequired, snapshot, paletteOpen, activityOpen, newWorkstreamOpen, shortcutsOpen]);
+  }, [
+    authRequired,
+    snapshot,
+    view,
+    inboxBusy,
+    paletteOpen,
+    activityOpen,
+    newWorkstreamOpen,
+    shortcutsOpen,
+  ]);
 
   const handleSync = useCallback(async () => {
     setSyncing(true);
@@ -731,6 +742,7 @@ export function App() {
                 onSnapshot={setSnapshot}
                 onOpenHealth={() => setView('health')}
                 onOpenShortcuts={() => setShortcutsOpen(true)}
+                onBusyChange={setInboxBusy}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">

@@ -46,7 +46,8 @@ export interface CardStateSnapshot {
   resolvedAt: string | null;
   resolutionNote: string | null;
   expectedStatus?: CardStatus;
-  expectedUpdatedAt?: string;
+  expectedSnoozedUntil?: string | null;
+  expectedResolutionNote?: string | null;
 }
 
 export class Store {
@@ -654,7 +655,9 @@ export class Store {
     const now = new Date().toISOString();
     const resolvedAt = status === 'done' || status === 'hidden' ? now : null;
     const snoozedUntil = status === 'snoozed' ? (opts?.snoozedUntil ?? null) : null;
-    const resolutionNote = opts?.resolutionNote ?? null;
+    // Match upsertCard invariant: only done/hidden retain resolution_note across 30s sync passes
+    const resolutionNote =
+      status === 'done' || status === 'hidden' ? (opts?.resolutionNote ?? null) : null;
     const updatedIds: string[] = [];
     const previousStates: CardStateSnapshot[] = [];
 
@@ -683,7 +686,8 @@ export class Store {
           resolvedAt: existing.resolved_at ? String(existing.resolved_at) : null,
           resolutionNote: existing.resolution_note ? String(existing.resolution_note) : null,
           expectedStatus: status,
-          expectedUpdatedAt: now,
+          expectedSnoozedUntil: snoozedUntil,
+          expectedResolutionNote: resolutionNote,
         });
         upd.run(status, resolvedAt, resolutionNote, snoozedUntil, now, id);
         updatedIds.push(id);
@@ -705,16 +709,22 @@ export class Store {
     let restoredCount = 0;
     let skippedCount = 0;
     this.runInTransaction(() => {
+      // Lock against state-bearing columns (status, snoozed_until, resolution_note) rather than updated_at
+      // so routine 30s background sync re-upserts do not break Undo while real status/decision changes are preserved.
       const updGuarded = this.db.prepare(
         `UPDATE cards
          SET status = ?, snoozed_until = ?, resolved_at = ?, resolution_note = ?, updated_at = ?
          WHERE id = ?
            AND (? IS NULL OR status = ?)
-           AND (? IS NULL OR updated_at = ?)`
+           AND (? = 0 OR COALESCE(snoozed_until, '') = COALESCE(?, ''))
+           AND (? = 0 OR COALESCE(resolution_note, '') = COALESCE(?, ''))`
       );
       for (const entry of deduped.values()) {
         const expStatus = entry.expectedStatus ?? null;
-        const expUpdatedAt = entry.expectedUpdatedAt ?? null;
+        const checkSnooze = entry.expectedSnoozedUntil !== undefined ? 1 : 0;
+        const expSnooze = entry.expectedSnoozedUntil ?? null;
+        const checkNote = entry.expectedResolutionNote !== undefined ? 1 : 0;
+        const expNote = entry.expectedResolutionNote ?? null;
         const res = updGuarded.run(
           entry.status,
           entry.snoozedUntil ?? null,
@@ -724,8 +734,10 @@ export class Store {
           entry.id,
           expStatus,
           expStatus,
-          expUpdatedAt,
-          expUpdatedAt
+          checkSnooze,
+          expSnooze,
+          checkNote,
+          expNote
         );
         if (Number(res.changes) > 0) {
           restoredCount++;

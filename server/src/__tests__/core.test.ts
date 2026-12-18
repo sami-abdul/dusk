@@ -1782,7 +1782,8 @@ printf "RIFF0000WAVE" > "$out"
         expect(undoBody.snapshot.workstreams[0].status).toBe('needs_you');
         expect(undoBody.snapshot.workstreams[0].blockedOnMeCount).toBe(2);
 
-        // Optimistic lock guard: batch-snooze both, then manually resolve c1; Undo must NOT overwrite c1!
+        // Optimistic lock guard: batch-snooze both, simulate a 30s background sync re-upsert on c2 (bumps updated_at),
+        // and manually resolve c1; Undo must STILL restore c2 while NOT overwriting c1!
         const batchSnooze = await app.inject({
           method: 'POST',
           url: '/api/cards/batch-status',
@@ -1795,6 +1796,13 @@ printf "RIFF0000WAVE" > "$out"
         });
         expect(batchSnooze.statusCode).toBe(200);
         const snoozeBody = batchSnooze.json();
+        // Simulate a 30s periodic sync re-upserting c2 (bumps updated_at without changing snoozed state)
+        store.upsertCard({
+          ...baseCardInput(),
+          fingerprint: 'fp_batch_2',
+          threadId: 'thread-batch-ws',
+          summary: 'Batch ask two',
+        });
         // Later decision on c1 before Undo is clicked
         store.updateCardStatus(c1.id, 'done', { resolutionNote: 'answered_in_t3' });
 

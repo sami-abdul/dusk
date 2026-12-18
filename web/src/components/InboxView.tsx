@@ -69,6 +69,7 @@ interface InboxViewProps {
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
   onOpenShortcuts?: () => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 const KIND_META: Record<
@@ -199,6 +200,7 @@ export function InboxView({
   onSnapshot,
   onOpenHealth,
   onOpenShortcuts,
+  onBusyChange,
 }: InboxViewProps) {
   const [statusTab, setStatusTab] = useState<CardStatus>('open');
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('all');
@@ -570,6 +572,21 @@ export function InboxView({
     toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
     setTimeout(() => replyInputRef.current?.focus(), 40);
   });
+
+  // Signal App when an unsaved reply, edited draft, inline modal, or batch selection is active so 1-4 shortcuts do not unmount drafts
+  const hasUnsavedInteraction =
+    replyOpen ||
+    hideModalOpen ||
+    selectMode ||
+    replyText.trim().length > 0 ||
+    editableDraft !== originalDraftBody ||
+    voice.recording;
+  useEffect(() => {
+    onBusyChange?.(hasUnsavedInteraction);
+  }, [hasUnsavedInteraction, onBusyChange]);
+  useEffect(() => {
+    return () => onBusyChange?.(false);
+  }, [onBusyChange]);
 
   // Keyboard shortcuts (rapid triage: J/K, R, E, P, X, Hold Space for voice)
   useEffect(() => {
