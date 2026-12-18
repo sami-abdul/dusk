@@ -16,3 +16,7 @@ Control plane and decision inbox sitting over stock T3 Code servers, host health
 3. Never auto-send outbound messages to external people. Outbound message actions require explicit human confirmation (`GlassSlideToConfirm` or explicit copy/approve flow).
 4. Keep T3 Code read-only at the database layer (`t3-history sql`); mutate T3 state only through the official `t3 thread` CLI subcommands.
 5. Run `pnpm test` and `pnpm build` before opening a pull request.
+
+## Merge Policy
+
+Agents may merge their own pull requests into `main` in this repository once `pnpm typecheck`, `pnpm test`, `pnpm build`, and the PR review loop complete with zero unfixed critical or high findings. After merging, fast-forward local `main`, rebuild if needed, and restart `command-inbox.service`.
