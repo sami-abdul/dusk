@@ -29,6 +29,7 @@ interface CommsViewProps {
   onJumpHandled?: () => void;
   onSelectId?: (id: string | null) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 type CommsTab = 'pending_drafts' | 'inbound' | 'waiting' | 'all';
@@ -106,6 +107,7 @@ export function CommsView({
   onJumpHandled,
   onSelectId,
   onSnapshot,
+  onBusyChange,
 }: CommsViewProps) {
   const [tab, setTab] = useState<CommsTab>('all');
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all');
@@ -184,6 +186,14 @@ export function CommsView({
     setEditableDraft(activeFullText);
     setCopied(false);
   }, [activeId, activeFullText]);
+
+  const hasUnsavedEdits = editableDraft !== activeFullText || revisionNote.trim().length > 0;
+  useEffect(() => {
+    onBusyChange?.(hasUnsavedEdits);
+  }, [hasUnsavedEdits, onBusyChange]);
+  useEffect(() => {
+    return () => onBusyChange?.(false);
+  }, [onBusyChange]);
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
 

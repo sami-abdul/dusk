@@ -666,14 +666,45 @@ async function main() {
       'Tracker Overdue filter'
     );
 
-    // 9. Theme toggle switches html.dark class cleanly
+    // 9. Theme toggle switches html.dark class AND meta[name="theme-color"] cleanly
     const darkBefore = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
     await cdp.clickAriaLabel('Toggle theme');
     const darkAfter = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
     assert.notEqual(darkBefore, darkAfter, 'Theme toggle should flip html.dark class');
+    const themeColor = await cdp.evalJs(`document.querySelector('meta[name="theme-color"]')?.getAttribute('content')`);
+    assert.equal(themeColor, darkAfter ? '#141311' : '#FAF8F4', 'theme-color meta should match active theme');
 
-    // 10. Mobile viewport (390x844) drill-in and back navigation with zero horizontal overflow
+    // 10. Keyboard shortcuts modal opens via click and closes on Escape
     await cdp.clickButtonByText('Needs you');
+    await cdp.waitFor(`document.body.innerText.includes('Approve')`, 'Return to Needs You for shortcuts & batch test');
+    await cdp.clickAriaLabel('Keyboard shortcuts');
+    await cdp.waitFor(
+      `Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')) && document.body.innerText.includes('Hold Space')`,
+      'ShortcutsModal render'
+    );
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+    await cdp.waitFor(
+      `!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`,
+      'ShortcutsModal close on Escape'
+    );
+
+    // 11. Batch select mode marks all visible cards done and Undo restores them cleanly
+    await cdp.clickButtonByText('Select');
+    await cdp.waitFor(`document.body.innerText.includes('Select all (2)')`, 'Batch select toolbar');
+    await cdp.clickButtonByText('Select all (2)');
+    await cdp.waitFor(`document.body.innerText.includes('2 selected')`, 'All 2 open cards selected');
+    await cdp.clickButtonByText('Mark done');
+    await cdp.waitFor(
+      `document.body.innerText.includes('No open cards in this view') && document.body.innerText.includes('Undo')`,
+      'Batch mark done clears open queue and shows Undo toast'
+    );
+    await cdp.clickButtonByText('Undo');
+    await cdp.waitFor(
+      `document.body.innerText.includes('prod-db-cutover') && document.body.innerText.includes('Partner One')`,
+      'Batch undo restores open cards'
+    );
+
+    // 12. Mobile viewport (390x844) drill-in and back navigation with zero horizontal overflow
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,
@@ -693,7 +724,7 @@ async function main() {
     assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join('; ')}`);
 
-    console.log('E2E_UI_SMOKE_PASSED (10/10 flows verified, 0 console/page errors)');
+    console.log('E2E_UI_SMOKE_PASSED (12/12 flows verified, 0 console/page errors)');
   } catch (err) {
     if (pageErrors.length > 0) console.error('Captured pageErrors:', pageErrors);
     if (consoleErrors.length > 0) console.error('Captured consoleErrors:', consoleErrors);

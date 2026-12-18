@@ -21,7 +21,9 @@ export class SyncEngine {
     private readonly config: RuntimeConfig,
     private readonly push: PushService,
     private readonly voice: VoiceService
-  ) {}
+  ) {
+    this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
+  }
 
   subscribe(fn: (snapshot: DashboardSnapshot) => void): () => void {
     this.listeners.add(fn);
@@ -370,6 +372,7 @@ export class SyncEngine {
 
     this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;
+    this.store.setMeta('last_synced_at', nowIso);
     return this.emitSnapshot();
   }
 
@@ -402,6 +405,7 @@ export class SyncEngine {
         });
       }
     }
+    this.store.reconcileWorkstreamsFromOpenCards();
     return this.emitSnapshot();
   }
 

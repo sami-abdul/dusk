@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { safeHttpUrl } from '@/lib/api';
 
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+function renderInline(text: string, keyPrefix: string, plainLinks = false): ReactNode[] {
   const nodes: ReactNode[] = [];
   // Matches: `code`, **bold**, *italic*, [label](url), or bare https?://url
   const tokenRe =
@@ -40,7 +40,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       );
     } else if (match[2] && match[3]) {
       const href = safeHttpUrl(match[3]);
-      if (href) {
+      if (href && !plainLinks) {
         nodes.push(
           <a
             key={key}
@@ -64,7 +64,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         rawUrl = rawUrl.slice(0, -1);
       }
       const href = safeHttpUrl(rawUrl);
-      if (href) {
+      if (href && !plainLinks) {
         nodes.push(
           <a
             key={key}
@@ -92,8 +92,8 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
-export function InlineMarkdown({ text }: { text: string }) {
-  return <>{renderInline(text, 'inline')}</>;
+export function InlineMarkdown({ text, plainLinks = false }: { text: string; plainLinks?: boolean }) {
+  return <>{renderInline(text, 'inline', plainLinks)}</>;
 }
 
 function parseFenceOpen(line: string): { fence: string; len: number; info: string } | null {

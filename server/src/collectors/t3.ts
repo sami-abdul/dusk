@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { isValidProjectId, isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
+import { normalizeCommsChannel } from '../db.js';
 import type {
   CardKind,
   CommsItem,
@@ -870,7 +871,7 @@ export async function collectFromT3(
           latestDraftByContact.set(contactKey, {
             id: commId,
             workspace,
-            channel: dr.channel,
+            channel: normalizeCommsChannel(dr.channel),
             direction: 'outbound_draft',
             state: 'pending_review',
             contact: dr.contact,

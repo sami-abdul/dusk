@@ -374,6 +374,7 @@ export async function createApp(opts?: {
           typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : null;
         store.approvePendingDraftCommsForThread(card.threadId, draftContact);
       }
+      store.reconcileWorkstreamsFromOpenCards();
     }
     return { ok: true, snapshot: sync.emitSnapshot() };
   });
@@ -415,6 +416,7 @@ export async function createApp(opts?: {
     store.updateCardStatus(card.id, 'done', {
       resolutionNote: `default: ${card.recommendedDefault}`,
     });
+    store.reconcileWorkstreamsFromOpenCards();
     store.recordAudit({
       action: 'take_default',
       targetType: 'card',
@@ -469,6 +471,7 @@ export async function createApp(opts?: {
       snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
       resolutionNote,
     });
+    store.reconcileWorkstreamsFromOpenCards();
 
     if (createdRuleId) {
       sync.reapplyRules();
@@ -483,6 +486,97 @@ export async function createApp(opts?: {
     });
 
     return { ok: true, createdRuleId, snapshot: sync.emitSnapshot() };
+  });
+
+  app.post('/api/cards/batch-status', async (req, reply) => {
+    const body = z
+      .object({
+        ids: z.array(z.string().min(1).max(120)).min(1).max(200),
+        status: z.enum(['open', 'snoozed', 'done', 'hidden']),
+        snoozedUntil: z.string().datetime().nullable().optional(),
+        note: z.string().max(500).nullable().optional(),
+      })
+      .parse(req.body);
+
+    if (body.status === 'snoozed' && !body.snoozedUntil) {
+      return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
+    }
+
+    const res = store.batchUpdateCardStatus(body.ids, body.status, {
+      snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
+      resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
+    });
+
+    if (res.updatedIds.length === 0) {
+      return reply.code(404).send({ error: 'No matching cards found' });
+    }
+
+    store.recordAudit({
+      action: `batch_card_${body.status}`,
+      targetType: 'card',
+      targetId: res.updatedIds[0],
+      summary: `Updated ${res.updatedIds.length} card${res.updatedIds.length === 1 ? '' : 's'} to ${body.status}`,
+      detail: body.note ?? body.snoozedUntil ?? null,
+    });
+
+    return {
+      ok: true,
+      updatedCount: res.updatedIds.length,
+      updatedIds: res.updatedIds,
+      previousStates: res.previousStates,
+      snapshot: sync.emitSnapshot(),
+    };
+  });
+
+  app.post('/api/cards/batch-restore', async (req, reply) => {
+    const body = z
+      .object({
+        entries: z
+          .array(
+            z.object({
+              id: z.string().min(1).max(120),
+              status: z.enum(['open', 'snoozed', 'done', 'hidden']),
+              snoozedUntil: z.string().max(128).nullable().optional(),
+              resolvedAt: z.string().max(128).nullable().optional(),
+              resolutionNote: z.string().max(16000).nullable().optional(),
+              expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
+              expectedSnoozedUntil: z.string().max(128).nullable().optional(),
+              expectedResolutionNote: z.string().max(16000).nullable().optional(),
+            })
+          )
+          .min(1)
+          .max(200),
+      })
+      .parse(req.body);
+
+    const { restoredCount, skippedCount } = store.restoreCardStates(
+      body.entries.map((e) => ({
+        id: e.id,
+        status: e.status,
+        snoozedUntil: e.snoozedUntil ?? null,
+        resolvedAt: e.resolvedAt ?? null,
+        resolutionNote: e.resolutionNote ?? null,
+        expectedStatus: e.expectedStatus,
+        expectedSnoozedUntil: e.expectedSnoozedUntil,
+        expectedResolutionNote: e.expectedResolutionNote,
+      }))
+    );
+
+    if (restoredCount === 0 && skippedCount === 0) {
+      return reply.code(404).send({ error: 'No matching cards found to restore' });
+    }
+
+    if (restoredCount > 0) {
+      store.recordAudit({
+        action: 'batch_card_undo',
+        targetType: 'card',
+        targetId: body.entries[0].id,
+        summary: `Restored ${restoredCount} card${restoredCount === 1 ? '' : 's'} from batch action`,
+        detail: skippedCount > 0 ? `${skippedCount} skipped because card changed since batch` : null,
+      });
+    }
+
+    return { ok: true, restoredCount, skippedCount, snapshot: sync.emitSnapshot() };
   });
 
   app.post('/api/cards/:id/priority', async (req, reply) => {
