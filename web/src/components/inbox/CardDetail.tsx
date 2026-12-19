@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
+import { needsReplyContext } from '../../../../server/src/services/reply-context';
+import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
@@ -15,6 +17,7 @@ import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
@@ -34,6 +37,7 @@ import {
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
@@ -50,7 +54,9 @@ const STATUS_LABELS: Record<InboxCard['status'], string> = {
 };
 
 function toChatMessage(item: ThreadMessageItem): ChatMessage {
-  const operator = item.role === 'user' && item.createdBy === 'user';
+  const operator =
+    isOperatorTurn(item) ||
+    (item.role === 'user' && item.createdBy === null && item.deliveryState === 'queued');
   return {
     id: item.id,
     side: operator ? 'out' : 'in',
@@ -58,7 +64,7 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
     sentAt: item.createdAt,
     text: item.text,
     truncated: item.truncated,
-    delivery: operator ? 'read' : undefined,
+    delivery: operator ? (item.deliveryState === 'queued' ? 'queued' : 'read') : undefined,
   };
 }
 
@@ -157,6 +163,7 @@ export interface CardDetailProps {
   onBack?: () => void;
   sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onRetryConnection?: () => void;
 }
 
@@ -180,6 +187,7 @@ export function CardDetail({
   onBack,
   sseDisconnected = false,
   providerCatalog = [],
+  onRefreshCatalog,
   onRetryConnection,
 }: CardDetailProps) {
   const open = card.status === 'open';
@@ -188,7 +196,19 @@ export function CardDetail({
   const online = useOnlineStatus();
   const toastLink = useMemo(() => cardToastRef(card), [card]);
   const runtimeRequest = useMemo(() => parseT3RuntimeRequest(card.metadata), [card.metadata]);
-  const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null);
+  const snapshotActiveRun = useMemo(() => {
+    if (!card.threadId) return null;
+    return (
+      snapshot.activeRunsByThread?.[card.threadId] ??
+      snapshot.workstreams.find((w) => w.threadId === card.threadId)?.activeRun ??
+      null
+    );
+  }, [card.threadId, snapshot.activeRunsByThread, snapshot.workstreams]);
+  const [awaitingReplySince, setAwaitingReplySince] = useState<number | null>(null);
+  const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null, {
+    snapshotActiveRun,
+    awaitingReply: awaitingReplySince !== null,
+  });
   const decision = useDecisionDraft(card);
   const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
   const composerRef = useRef<PromptComposerHandle | null>(null);
@@ -201,6 +221,9 @@ export function CardDetail({
   const messageQueue = useMessageQueue({
     card,
     timelineMessages: timeline.messages,
+    activeRun: timeline.activeRun,
+    hasQueuedMessages: timeline.hasQueuedMessages,
+    disableInternalPolling: true,
     online,
     onClearComposer: () => {
       decision.clear();
@@ -247,6 +270,10 @@ export function CardDetail({
     onRefreshTimeline: timeline.refresh,
   });
 
+  useEffect(() => {
+    setAwaitingReplySince(messageQueue.agentWorking ? messageQueue.agentWorkingSince : null);
+  }, [messageQueue.agentWorking, messageQueue.agentWorkingSince]);
+
   const reply = useCardReply({
     card,
     decision,
@@ -254,6 +281,12 @@ export function CardDetail({
     onSent: timeline.refresh,
     knownMessageIds,
     timelineReady: timeline.state === 'ready',
+    includeAskContext: Boolean(card.threadId) && needsReplyContext(
+      card,
+      decision.pending.length > 1 ||
+        snapshot.cards.some((other) => other.id !== card.id && other.threadId === card.threadId && other.status === 'open'),
+      timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
+    ),
     queue: messageQueue,
   });
   clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
@@ -699,7 +732,46 @@ export function CardDetail({
 
   const threadUrl = safeT3Link(card.threadLink);
   const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
-  const showDecisions = open && !isDraftCard && !isRedundantTrackerDecisions && decision.rows.length > 0;
+  const showDecisions = open && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && decision.rows.length > 0;
+
+  const submitNativeUserInput = useCallback(
+    async (answers: Record<string, string>, expectedQuestionsHash: string) => {
+      if (!card.threadId || !runtimeRequest || runtimeRequest.kind !== 'user_input_request') {
+        throw new Error('Missing pending T3 request details');
+      }
+      const requestId = runtimeRequest.requestId ?? runtimeRequest.id;
+      if (!requestId) {
+        throw new Error('Missing pending T3 request identifier');
+      }
+      const clientRequestId = `pending-${simpleTextHash(
+        `${card.threadId}:${requestId}:${expectedQuestionsHash}:${JSON.stringify(answers)}`
+      )}`;
+      const res = await pr11Api.respondPendingRequest(card.threadId, requestId, {
+        answers,
+        expectedQuestionsHash,
+        clientRequestId,
+      });
+      onSnapshot(res.snapshot);
+      timeline.refresh();
+      if (res.resolved) {
+        cardToast.success('Answer submitted to T3', toastLink);
+      } else {
+        cardToast('Answer sent to T3', {
+          ...toastLink,
+          description: 'Card stays open until T3 marks the pending question resolved.',
+        });
+      }
+      return { resolved: res.resolved, stillPending: res.stillPending };
+    },
+    [card.threadId, runtimeRequest, onSnapshot, timeline, toastLink]
+  );
+
+  const canSubmitNativeUserInput = Boolean(
+    card.threadId &&
+      runtimeRequest?.kind === 'user_input_request' &&
+      (runtimeRequest.requestId || runtimeRequest.id) &&
+      runtimeRequest.questionsHash
+  );
   const meta = [KIND_META[card.kind].label, workspaceLabel, formatPktTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
@@ -758,14 +830,14 @@ export function CardDetail({
               disabled={anyHeaderBusy}
               onClick={() => void markDone()}
             >
-              {headerDoneBusy ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCheck className="size-3.5" />}
+              {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
               <span className="ml-1.5 hidden text-[12.5px] md:inline">Done</span>
             </GlassButtonGroupItem>
             <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
               <DropdownTrigger
                 render={
                   <GlassButtonGroupItem aria-label="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
-                    {headerSnoozeBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Clock className="size-3.5" />}
+                    {headerSnoozeBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <Clock className="size-3.5" />}
                     <span className="ml-1.5 hidden text-[12.5px] md:inline">Snooze</span>
                   </GlassButtonGroupItem>
                 }
@@ -782,7 +854,7 @@ export function CardDetail({
               <DropdownTrigger
                 render={
                   <GlassButtonGroupItem aria-label="Set priority" data-action="priority" disabled={anyHeaderBusy}>
-                    {headerPriorityBusy ? <Loader2 className="size-3.5 animate-spin" /> : <SlidersHorizontal className="size-3.5" />}
+                    {headerPriorityBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <SlidersHorizontal className="size-3.5" />}
                     <span className="ml-1.5 hidden text-[12.5px] md:inline">Priority</span>
                   </GlassButtonGroupItem>
                 }
@@ -807,7 +879,7 @@ export function CardDetail({
               disabled={anyHeaderBusy}
               onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
             >
-              {headerHideBusy ? <Loader2 className="size-3.5 animate-spin" /> : <EyeOff className="size-3.5" />}
+              {headerHideBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <EyeOff className="size-3.5" />}
               <span className="ml-1.5 hidden text-[12.5px] md:inline">Hide</span>
             </GlassButtonGroupItem>
           </GlassButtonGroup>
@@ -880,6 +952,30 @@ export function CardDetail({
         )}
       </AnimatePresence>
 
+      {timeline.error && (
+        <div
+          role="alert"
+          data-thread-state="error"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
+        >
+          <span>
+            {timeline.error === 'earlier'
+              ? 'Could not load earlier messages.'
+              : timeline.error === 'refresh'
+                ? 'Could not refresh this thread. Showing saved messages.'
+                : 'Could not load thread history. The current ask is still here.'}
+          </span>
+          <Button
+            type="button"
+            size="compact"
+            variant="secondary"
+            onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.refresh()}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Row 2: the conversation */}
       {/* The view is placed on the ask, not pinned to the end, so the scroller does not follow. */}
       <MessageScroller autoScroll={false} label="Conversation" className="min-h-0 flex-1" viewportClassName="px-3 pt-3 pb-4 sm:px-5">
@@ -942,6 +1038,7 @@ export function CardDetail({
                       scopeKey={`${card.workspace}::${card.id}`}
                       threadLink={card.threadLink}
                       disabled={!open || !online || reply.destinationUnavailable}
+                      onSubmitAnswers={canSubmitNativeUserInput ? submitNativeUserInput : undefined}
                       onInsertIntoComposer={(answer) => {
                         const existing = decision.draft.note.trim();
                         const next = existing ? `${existing}\n${answer}` : answer;
@@ -1023,20 +1120,22 @@ export function CardDetail({
           <OptimisticChatRows
             items={messageQueue.items}
             paused={messageQueue.paused}
-            agentWorking={messageQueue.agentWorking}
+            agentWorking={messageQueue.agentWorking || Boolean(timeline.activeRun)}
+            activeRun={timeline.activeRun}
+            workingStartedAt={
+              timeline.activeRun?.startedAt ??
+              (messageQueue.agentWorkingSince
+                ? new Date(messageQueue.agentWorkingSince).toISOString()
+                : null)
+            }
             onRetry={messageQueue.retryItem}
             onEdit={messageQueue.editItem}
             onCancelQueued={messageQueue.cancelQueued}
           />
           {timeline.state === 'loading' && (
-            <p data-thread-state="loading" className="px-1 pt-3 text-[12px] text-[var(--ink-tertiary)]">
-              Loading the rest of the thread
-            </p>
-          )}
-          {timeline.state === 'error' && (
-            <p data-thread-state="error" className="px-1 pt-3 text-[12px] text-[var(--ink-tertiary)]">
-              The thread history could not be read just now. This is the ask as the card holds it.
-            </p>
+            <div data-thread-state="loading" className="pt-3">
+              <TimelineSkeleton count={3} label="Loading the rest of the thread" />
+            </div>
           )}
         </MessageScrollerContent>
         <JumpToLatest />
@@ -1144,7 +1243,7 @@ export function CardDetail({
           {showDecisions && (
             <DecisionPanel
               state={decision}
-              disabled={reply.sending || Boolean(reply.unconfirmed)}
+              disabled={reply.sending || Boolean(reply.unconfirmed) || reply.missingFiles.length > 0}
               sending={reply.sending}
               hasNote={reply.hasNote}
               fileCount={reply.files.length}
@@ -1166,6 +1265,7 @@ export function CardDetail({
             keysEnabled={keysEnabled}
             sseDisconnected={sseDisconnected}
             providerCatalog={providerCatalog}
+            onRefreshCatalog={onRefreshCatalog}
             onOpenHealth={onOpenHealth}
             onRetryConnection={onRetryConnection}
             placeholder={

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, type DecisionSelection, type ReplyAttachment } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import type { DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
+import type { ActiveRunInfo, DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
 import {
   FILES_ONLY_MESSAGE,
-  matchesOutgoingMessage,
+  matchesDelivery,
   replyNeedle,
-} from './useCardReply';
+} from './reply-matching';
 
 export type OptimisticDeliveryState = 'queued' | 'sending' | 'sent' | 'failed';
 
@@ -29,6 +29,8 @@ export interface QueueDispatchPayload {
   hasPreSendBaseline?: boolean;
   /** Stable idempotency token reused if this queued item enters Verify -> Retry. */
   clientRequestId?: string;
+  messageId?: string | null;
+  startedAt?: number;
   /** Original File objects retained so clicking Edit on a failed bubble restores attachments too. */
   files?: File[];
 }
@@ -53,6 +55,8 @@ export const AGENT_POLL_MAX_MS = 90_000;
 
 let seqCounter = 0;
 function nextOptimisticId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return `opt-${uuid}`;
   seqCounter += 1;
   return `opt-${Date.now().toString(36)}-${seqCounter.toString(36)}`;
 }
@@ -75,6 +79,9 @@ export function formatQueueErrorMessage(
   const isApiErr = err instanceof ApiError;
   const status = isApiErr ? err.status : null;
   const raw = err instanceof Error && err.message ? err.message : 'Request failed';
+  if (status === 409 && /already dispatched/i.test(raw)) {
+    return { message: 'This request may have reached the thread. Verify delivery before retrying.', status, timedOut: true };
+  }
   if (status === 504) {
     return {
       message: 'Timed out waiting for T3 (504) — check the thread before retrying.',
@@ -148,7 +155,7 @@ export function createQueuedMessageItem(
     errorMessage: null,
     errorStatus: null,
     timedOut: false,
-    payload,
+    payload: { ...payload, clientRequestId: payload.clientRequestId ?? id },
   };
 }
 
@@ -168,12 +175,15 @@ export function nextDispatchableItem(items: QueuedMessageItem[]): QueuedMessageI
 
 export function markQueueItemSending(
   items: QueuedMessageItem[],
-  id: string
+  id: string,
+  startedAt = Date.now(),
+  baseline?: string[]
 ): QueuedMessageItem[] {
   return items.map((item) =>
     item.id === id
       ? {
           ...item,
+          payload: { ...item.payload, startedAt, preSendMessageIds: baseline ?? item.payload.preSendMessageIds },
           delivery: 'sending',
           errorMessage: null,
           errorStatus: null,
@@ -186,23 +196,31 @@ export function markQueueItemSending(
 export function markQueueItemSent(
   items: QueuedMessageItem[],
   id: string,
-  sentAtMs = Date.now()
+  sentAtMs = Date.now(),
+  result?: { messageId?: string | null; dispatchedMessage: string }
 ): QueuedMessageItem[] {
-  return items.map((item) =>
-    item.id === id ? { ...item, delivery: 'sent', sentAtMs } : item
-  );
+  return items.map((item) => {
+    if (item.id !== id) return item;
+    const outgoingText = result?.dispatchedMessage ?? item.outgoingText;
+    return {
+      ...item, delivery: 'sent', sentAtMs, outgoingText, needle: replyNeedle(outgoingText),
+      payload: { ...item.payload, outgoingText, messageId: result?.messageId },
+    };
+  });
 }
 
 export function markQueueItemFailed(
   items: QueuedMessageItem[],
   id: string,
-  error: { message: string; status: number | null; timedOut: boolean }
+  error: { message: string; status: number | null; timedOut: boolean },
+  messageId?: string
 ): QueuedMessageItem[] {
   return items.map((item) =>
     item.id === id
       ? {
           ...item,
           delivery: 'failed',
+          payload: { ...item.payload, messageId: messageId ?? item.payload.messageId },
           errorMessage: error.message,
           errorStatus: error.status,
           timedOut: error.timedOut,
@@ -237,30 +255,41 @@ export function removeRemovableQueueItem(
   );
 }
 
-/**
- * Drops `'sent'` optimistic bubbles once their matching real user turn appears
- * in `/api/threads/:id/messages`, preventing duplicate bubbles.
- */
+export function matchesQueueItem(item: QueuedMessageItem, turn: ThreadMessageItem): boolean {
+  const { payload } = item;
+  return matchesDelivery(turn, item.cardId, {
+    ...payload,
+    clientRequestId: payload.clientRequestId ?? item.id,
+    startedAt: payload.startedAt ?? Date.parse(item.createdAt),
+    outgoing: item.outgoingText,
+    needle: item.needle,
+    attachments: payload.attachments.map((file) => file.path),
+  }, item.delivery === 'sent');
+}
+
+/** Consume each echo once. A negative response can still be followed by a verified T3 turn. */
 export function reconcileOptimisticWithTimeline(
   items: QueuedMessageItem[],
   timelineMessages: ThreadMessageItem[]
 ): QueuedMessageItem[] {
   if (items.length === 0 || timelineMessages.length === 0) return items;
-  const userTurns = timelineMessages.filter((m) => m.role === 'user');
-  if (userTurns.length === 0) return items;
-
+  const used = new Set<string>();
   return items.filter((item) => {
-    if (item.delivery !== 'sent') return true;
-    const floorMs = (item.sentAtMs ?? Date.parse(item.createdAt)) - 25_000;
-    const arrived = userTurns.some((turn) => {
-      const turnMs = Date.parse(turn.createdAt);
-      if (Number.isFinite(turnMs) && Number.isFinite(floorMs) && turnMs < floorMs) {
-        return false;
-      }
-      return matchesOutgoingMessage(turn.text, item.outgoingText, item.needle);
-    });
-    return !arrived;
+    if (item.delivery !== 'sent' && item.delivery !== 'failed') return true;
+    // Older outboxes stored a rejected idempotent retry as an ordinary 409.
+    if (item.delivery === 'failed' && !item.timedOut && item.errorStatus !== 409) return true;
+    const echo = timelineMessages.find((turn) => !used.has(turn.id) && matchesQueueItem(item, turn));
+    if (!echo) return true;
+    used.add(echo.id);
+    return false;
   });
+}
+
+/** A queue can drain without ever starting a run when T3 deletes the last turn. */
+export function hasAgentWorkEnded(
+  activeRun: ActiveRunInfo | null, hasQueuedMessages: boolean, sawActiveRun: boolean, sawQueuedMessage: boolean
+): boolean {
+  return activeRun === null && !hasQueuedMessages && (sawActiveRun || sawQueuedMessage);
 }
 
 /**
@@ -420,10 +449,11 @@ export function clearAllCardOutboxes(): void {
 }
 
 /** Clears timed-out unconfirmed bubbles for a card once Verify, Retry, or Dismiss resolves them. */
-export function resolveUnconfirmedOutboxItems(cardId: string): void {
+export function resolveUnconfirmedOutboxItems(cardId: string, requestId?: string): void {
   ensureOutboxHydrated();
   const next = setCardOutboxItems(cardId, (prev) =>
-    prev.filter((item) => !(item.delivery === 'failed' && item.timedOut))
+    prev.filter((item) => !(item.delivery === 'failed' && item.timedOut &&
+      (!requestId || (item.payload.clientRequestId ?? item.id) === requestId)))
   );
   // Whenever trailing queued messages remain after an uncertain timeout is resolved, explicitly
   // pause the card so they never auto-dispatch unexpectedly AND immediately show Send/Edit/Cancel.
@@ -518,6 +548,12 @@ export interface UseMessageQueueArgs {
   onDelivered?: (payload: QueueDispatchPayload) => void;
   /** Optional connectivity flag; defaults to `navigator.onLine`. */
   online?: boolean;
+  /** Optional active T3 run for this thread so working state never stops prematurely on progress updates. */
+  activeRun?: ActiveRunInfo | null;
+  /** True when the thread still has queued user messages awaiting execution. */
+  hasQueuedMessages?: boolean;
+  /** When true, delegate timeline refresh polling to `useThreadTimeline` to avoid duplicate intervals. */
+  disableInternalPolling?: boolean;
   /** Override poll interval / timeout in tests. */
   pollIntervalMs?: number;
   maxPollMs?: number;
@@ -545,6 +581,9 @@ export function useMessageQueue({
   onUnconfirmedTimeout,
   onDelivered,
   online = typeof navigator !== 'undefined' ? navigator.onLine : true,
+  activeRun = null,
+  hasQueuedMessages = false,
+  disableInternalPolling = false,
   pollIntervalMs = AGENT_POLL_INTERVAL_MS,
   maxPollMs = AGENT_POLL_MAX_MS,
 }: UseMessageQueueArgs) {
@@ -557,6 +596,12 @@ export function useMessageQueue({
   timelineRef.current = timelineMessages;
   const onlineRef = useRef(online);
   onlineRef.current = online;
+  const activeRunRef = useRef<ActiveRunInfo | null>(activeRun);
+  activeRunRef.current = activeRun;
+  const hasQueuedMessagesRef = useRef<boolean>(hasQueuedMessages);
+  hasQueuedMessagesRef.current = hasQueuedMessages;
+  const sawActiveRunRef = useRef(false);
+  const sawQueuedMessageRef = useRef(false);
   const mountedRef = useRef(true);
   const cardRef = useRef(card);
   cardRef.current = card;
@@ -582,6 +627,8 @@ export function useMessageQueue({
   );
 
   const stopAgentPolling = useCallback(() => {
+    sawActiveRunRef.current = false;
+    sawQueuedMessageRef.current = false;
     if (pollTimerRef.current !== null) {
       clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
@@ -616,7 +663,7 @@ export function useMessageQueue({
           ...restoredTimedOut.payload,
           clientRequestId: restoredTimedOut.payload.clientRequestId ?? restoredTimedOut.id,
         },
-        Date.parse(restoredTimedOut.createdAt) || Date.now()
+        restoredTimedOut.payload.startedAt ?? Date.parse(restoredTimedOut.createdAt)
       );
     }
     stopAgentPolling();
@@ -633,26 +680,55 @@ export function useMessageQueue({
     };
   }, [stopAgentPolling]);
 
-  // Reconcile sent optimistic messages and detect live assistant replies whenever timeline updates.
+  // Reconcile sent optimistic messages and detect live run completion whenever timeline or run state updates.
+  // Never stop working on an intermediate progress update while a T3 run is still active or queued turns remain.
   useEffect(() => {
     const currentList = getCardOutboxItems(card.id);
     const reconciled = reconcileOptimisticWithTimeline(currentList, timelineMessages);
     if (reconciled.length !== currentList.length) {
+      const recovered = currentList.find((item) => item.delivery === 'failed' && !reconciled.includes(item));
+      if (recovered) {
+        // Recovery must not release trailing replies without a deliberate resume.
+        if (reconciled.some((item) => item.delivery === 'queued')) outboxPausedCards.add(card.id);
+        onDeliveredRef.current?.({
+          ...recovered.payload, clientRequestId: recovered.payload.clientRequestId ?? recovered.id,
+        });
+        void api.syncNow().then(onSnapshotRef.current).catch(() => undefined);
+      }
       setCardOutboxItems(card.id, () => reconciled);
     }
+    if (!agentWorking) return;
+    if (activeRun !== null) sawActiveRunRef.current = true;
+    if (hasQueuedMessages) sawQueuedMessageRef.current = true;
+    if (activeRun !== null || hasQueuedMessages) return;
     if (
-      agentWorking &&
+      hasAgentWorkEnded(activeRun, hasQueuedMessages, sawActiveRunRef.current, sawQueuedMessageRef.current) ||
+      Date.now() - pollStartedAtRef.current >= maxPollMs ||
       hasNewerAssistantReply(timelineMessages, pollStartedAtRef.current, pollBaselineIdsRef.current)
     ) {
       stopAgentPolling();
     }
-  }, [card.id, timelineMessages, agentWorking, stopAgentPolling]);
+  }, [card.id, timelineMessages, items, agentWorking, activeRun, hasQueuedMessages, maxPollMs, stopAgentPolling]);
+
+  // A lost POST response may precede the projection by several seconds. Only read
+  // history here, never retry a write on a timer.
+  const uncertainId = items.find((item) => item.delivery === 'failed' && item.timedOut)?.id;
+  useEffect(() => {
+    if (!uncertainId || !online || !card.threadId) return;
+    const refresh = () => void Promise.resolve(onRefreshTimelineRef.current?.()).catch(() => undefined);
+    refresh();
+    const timer = setInterval(refresh, pollIntervalMs);
+    const stop = setTimeout(() => clearInterval(timer), maxPollMs);
+    return () => { clearInterval(timer); clearTimeout(stop); };
+  }, [card.threadId, uncertainId, online, pollIntervalMs, maxPollMs]);
 
   const startAgentPolling = useCallback(() => {
     if (!cardRef.current.threadId || !mountedRef.current) return;
     stopAgentPolling();
     const now = Date.now();
     pollStartedAtRef.current = now;
+    sawActiveRunRef.current = activeRunRef.current !== null;
+    sawQueuedMessageRef.current = hasQueuedMessagesRef.current;
     pollBaselineIdsRef.current = new Set(
       timelineRef.current.filter((m) => m.role === 'assistant').map((m) => m.id)
     );
@@ -660,22 +736,30 @@ export function useMessageQueue({
       setAgentWorking(true);
       setAgentWorkingSince(now);
     }
-    pollTimerRef.current = setInterval(() => {
-      if (!mountedRef.current) {
-        stopAgentPolling();
-        return;
-      }
-      if (Date.now() - pollStartedAtRef.current >= maxPollMs) {
-        stopAgentPolling();
-        return;
-      }
-      void Promise.resolve(onRefreshTimelineRef.current?.()).catch(() => undefined);
-    }, pollIntervalMs);
+    if (!disableInternalPolling) {
+      pollTimerRef.current = setInterval(() => {
+        if (!mountedRef.current) {
+          stopAgentPolling();
+          return;
+        }
+        if (
+          activeRunRef.current === null &&
+          !hasQueuedMessagesRef.current &&
+          Date.now() - pollStartedAtRef.current >= maxPollMs
+        ) {
+          stopAgentPolling();
+          return;
+        }
+        void Promise.resolve(onRefreshTimelineRef.current?.()).catch(() => undefined);
+      }, pollIntervalMs);
+    }
 
     pollStopTimerRef.current = setTimeout(() => {
-      stopAgentPolling();
+      if (activeRunRef.current === null && !hasQueuedMessagesRef.current) {
+        stopAgentPolling();
+      }
     }, maxPollMs);
-  }, [stopAgentPolling, pollIntervalMs, maxPollMs]);
+  }, [stopAgentPolling, disableInternalPolling, pollIntervalMs, maxPollMs]);
 
   const pumpQueue = useCallback(async (targetCard: Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadId' | 'askMessageId'> = cardRef.current) => {
     const dispatchCardId = targetCard.id;
@@ -687,7 +771,11 @@ export function useMessageQueue({
     const toastLink = cardToastRef(targetCard);
     const dispatchStartedAt = Date.now();
 
-    setCardOutboxItems(dispatchCardId, (prev) => markQueueItemSending(prev, candidate.id));
+    const baseline = cardRef.current.id === dispatchCardId ? timelineRef.current.map((turn) => turn.id) : undefined;
+    const sending = setCardOutboxItems(dispatchCardId, (prev) =>
+      markQueueItemSending(prev, candidate.id, dispatchStartedAt, baseline)
+    );
+    const payload = sending.find((item) => item.id === candidate.id)!.payload;
     let dispatched = false;
 
     try {
@@ -696,7 +784,7 @@ export function useMessageQueue({
       }
       dispatched = true;
 
-      const { payload } = candidate;
+      let receipt: { messageId?: string | null; dispatchedMessage: string };
       if (payload.kind === 'decide' && payload.decisions && payload.decisions.length > 0) {
         const result = await api.decideCard(dispatchCardId, {
           decisions: payload.decisions,
@@ -705,8 +793,9 @@ export function useMessageQueue({
           lane: payload.lane,
           attachments: payload.attachments,
           markDone: payload.markDone,
-          clientRequestId: candidate.id,
+          clientRequestId: payload.clientRequestId ?? candidate.id,
         });
+        receipt = result;
         onSnapshotRef.current(result.snapshot);
         const count = payload.decisions.length;
         if (result.allResolved) {
@@ -739,9 +828,10 @@ export function useMessageQueue({
             markDone: payload.markDone,
             lane: payload.lane,
             attachments: payload.attachments,
-            clientRequestId: candidate.id,
+            clientRequestId: payload.clientRequestId ?? candidate.id,
           }
         );
+        receipt = result;
         onSnapshotRef.current(result.snapshot);
         cardToast.success(
           targetCard.threadId
@@ -762,7 +852,7 @@ export function useMessageQueue({
       const sentAtMs = Date.now();
       onDeliveredRef.current?.(payload);
       setCardOutboxItems(dispatchCardId, (prev) => {
-        const updated = markQueueItemSent(prev, candidate.id, sentAtMs);
+        const updated = markQueueItemSent(prev, candidate.id, sentAtMs, receipt);
         if (cardRef.current.id === dispatchCardId && targetCard.threadId) {
           return reconcileOptimisticWithTimeline(updated, timelineRef.current);
         }
@@ -790,10 +880,11 @@ export function useMessageQueue({
       } else {
         // Keep the failed/timed-out item at the head of the queue so any subsequent queued messages
         // stay blocked in strict FIFO order and never send ahead of an unconfirmed or failed turn.
-        setCardOutboxItems(dispatchCardId, (prev) => markQueueItemFailed(prev, candidate.id, formatted));
+        const messageId = err instanceof ApiError ? err.messageId : undefined;
+        setCardOutboxItems(dispatchCardId, (prev) => markQueueItemFailed(prev, candidate.id, formatted, messageId));
         if (formatted.timedOut && targetCard.threadId && onUnconfirmedTimeoutRef.current) {
           onUnconfirmedTimeoutRef.current(
-            { ...candidate.payload, clientRequestId: candidate.payload.clientRequestId ?? candidate.id },
+            { ...payload, messageId, clientRequestId: payload.clientRequestId ?? candidate.id },
             dispatchStartedAt
           );
           cardToast.warning('Delivery could not be confirmed', {
@@ -914,7 +1005,10 @@ export function useMessageQueue({
   const failedCount = items.filter((item) => item.delivery === 'failed').length;
 
   return {
-    items,
+    // Hide a projected turn even when its POST is still completing. Keep the
+    // in-flight entry in the FIFO until its original request settles.
+    items: items.filter((item) => item.delivery !== 'sending' ||
+      !timelineMessages.some((turn) => matchesQueueItem(item, turn))),
     paused,
     sending,
     queuedCount,

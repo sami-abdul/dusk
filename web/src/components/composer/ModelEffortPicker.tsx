@@ -241,6 +241,95 @@ export function resolveValidEffort(
   };
 }
 
+/**
+ * Reconciles an in-memory picker selection against a refreshed live catalog so retired
+ * providers, retired models, or dropped effort values are evicted immediately without reload.
+ */
+export function reconcileSelectionWithCatalog(
+  entries: ProviderCatalogEntry[],
+  selection: {
+    providerId: string;
+    model: string;
+    effort: string | null;
+    effortOptionId?: string | null;
+  }
+): {
+  changed: boolean;
+  providerRemoved: boolean;
+  modelRemoved: boolean;
+  providerId: string;
+  model: string;
+  effort: string | null;
+  effortOptionId: string | null;
+} {
+  const curEffort = selection.effort ?? null;
+  const curOptId = selection.effortOptionId ?? null;
+  if (entries.length === 0 || !selection.providerId) {
+    return {
+      changed: false,
+      providerRemoved: false,
+      modelRemoved: false,
+      providerId: selection.providerId,
+      model: selection.model,
+      effort: curEffort,
+      effortOptionId: curOptId,
+    };
+  }
+  const entry = entries.find((e) => e.providerId === selection.providerId);
+  if (!entry) {
+    return {
+      changed: true,
+      providerRemoved: true,
+      modelRemoved: Boolean(selection.model),
+      providerId: '',
+      model: '',
+      effort: null,
+      effortOptionId: null,
+    };
+  }
+  const exactModel = selection.model ? entry.models.find((m) => m.id === selection.model) : undefined;
+  if (!exactModel) {
+    const replacement =
+      (entry.defaultModel ? entry.models.find((m) => m.id === entry.defaultModel) : undefined) ??
+      entry.models[0] ??
+      null;
+    if (!replacement) {
+      return {
+        changed: Boolean(selection.model || curEffort || curOptId),
+        providerRemoved: false,
+        modelRemoved: Boolean(selection.model),
+        providerId: entry.providerId,
+        model: '',
+        effort: null,
+        effortOptionId: null,
+      };
+    }
+    const nextEff = resolveValidEffort(replacement, curEffort);
+    return {
+      changed: true,
+      providerRemoved: false,
+      modelRemoved: Boolean(selection.model),
+      providerId: entry.providerId,
+      model: replacement.id,
+      effort: nextEff.effort,
+      effortOptionId: nextEff.optionId,
+    };
+  }
+  const nextEff = resolveValidEffort(exactModel, curEffort);
+  const effortChanged =
+    nextEff.effort !== curEffort ||
+    (nextEff.optionId ?? null) !== curOptId;
+  return {
+    changed: effortChanged,
+    providerRemoved: false,
+    modelRemoved: false,
+    providerId: entry.providerId,
+    model: exactModel.id,
+    effort: nextEff.effort,
+    effortOptionId: nextEff.optionId,
+  };
+}
+
 /** Filters models in the middle pane by id, label, or description. */
 export function filterCatalogModels(
   models: ProviderCatalogModel[],
@@ -386,6 +475,8 @@ export interface ModelEffortPickerProps {
   /** Controlled popover open state (e.g. opened from ComposerEdgeBanners 1-click switch). */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Optional hook to trigger a fresh `/api/providers/catalog` check when the picker opens. */
+  onRefreshCatalog?: () => void;
   /** Optional "Project default" option for NewWorkstreamModal. */
   allowProjectDefault?: boolean;
   projectDefaultSelected?: boolean;
@@ -422,6 +513,7 @@ export function ModelEffortPicker({
   align = 'start',
   open: openProp,
   onOpenChange,
+  onRefreshCatalog,
   allowProjectDefault = false,
   projectDefaultSelected = false,
   onSelectProjectDefault,
@@ -464,8 +556,13 @@ export function ModelEffortPicker({
   // Keep left rail aligned with external provider changes when opened (do not reset on snapshot ticks while browsing).
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
+  const onRefreshCatalogRef = useRef(onRefreshCatalog);
+  onRefreshCatalogRef.current = onRefreshCatalog;
   useEffect(() => {
     if (!open) return;
+    if (mode === 'popover') {
+      onRefreshCatalogRef.current?.();
+    }
     const currentEntries = entriesRef.current;
     if (providerId && currentEntries.some((e) => e.providerId === providerId)) {
       setBrowsingProviderId(providerId);
@@ -477,7 +574,17 @@ export function ModelEffortPicker({
       );
     }
     setSearchQuery('');
-  }, [open, providerId]);
+  }, [open, mode, providerId]);
+
+  // Immediately drop stale in-memory browsingProviderId if a catalog refresh removes that provider.
+  useEffect(() => {
+    if (entries.length === 0) return;
+    setBrowsingProviderId((prev) => {
+      if (prev && entries.some((e) => e.providerId === prev)) return prev;
+      if (providerId && entries.some((e) => e.providerId === providerId)) return providerId;
+      return entries.find((e) => e.status === 'ok')?.providerId ?? entries[0]?.providerId ?? '';
+    });
+  }, [entries, providerId]);
 
   // Trap Tab / Shift+Tab inside the portaled popover dialog (yields above any parent modal focus trap)
   // so pressing Enter on the trigger then Tab moves directly into the provider rail instead of behind it.
@@ -945,7 +1052,7 @@ export function ModelEffortPicker({
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {saving ? (
-            <Loader2 size={12} className="shrink-0 animate-spin text-[var(--brand-ink)]" aria-hidden />
+            <Loader2 size={12} className="shrink-0 motion-safe:animate-spin text-[var(--brand-ink)]" aria-hidden />
           ) : committedShort && !projectDefaultSelected ? (
             <span
               aria-hidden="true"

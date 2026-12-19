@@ -231,7 +231,7 @@ export async function collectHealthAndUsage(
             ? 'can_serve'
             : needsReauth
               ? 'signed_out'
-              : 'limited';
+              : isExplicitLimited ? 'limited' : 'unknown';
           if (isExplicitLimited) {
             verifiedLimitedSubIds.add(`sub_${accName}`);
           }
@@ -243,6 +243,8 @@ export async function collectHealthAndUsage(
             providerId: accProviderId,
             state,
             canServe,
+            quotaExhausted: isExplicitLimited &&
+              /^(?:(?:usage|quota)[_ -]?(?:exceeded|exhausted)|exhausted|over[_ -]?limit|at[_ -]?limit)$/.test(lowAccState),
             fiveHourPct: typeof acc.five_hour === 'number' ? acc.five_hour : null,
             sevenDayPct: typeof acc.seven_day === 'number' ? acc.seven_day : null,
             fiveHourResetsAt: typeof acc.five_hour_resets === 'string' ? acc.five_hour_resets : null,
@@ -309,7 +311,7 @@ export async function collectHealthAndUsage(
       providerId,
       // Providers observed only in runs.jsonl (omitted from readings.jsonl) must NEVER synthesize
       // can_serve, otherwise a partial reading clears an open signed-out alert.
-      state: 'limited',
+      state: 'unknown',
       canServe: false,
       fiveHourPct: null,
       sevenDayPct: null,

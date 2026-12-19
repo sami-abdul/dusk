@@ -56,8 +56,8 @@ function QueueRow({
   useRegisterFluidHoverItem(registerItem, index, ref);
   const level = getUrgencyLevel(card, nowMs);
   const urgency = getUrgencyStyle(level);
-  const due = formatDueChip(card, nowMs);
   const open = card.status === 'open';
+  const due = open || card.dueAt ? formatDueChip(card, nowMs) : null;
   const trackerCount =
     card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
       ? card.metadata.trackerItemIds.length
@@ -144,13 +144,13 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {((open && urgency.showPill) || due || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
+        {(due || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge?.status === 'sending' && (
               <ToneBadge
                 tone="brand"
                 data-queue-outbox="sending"
-                icon={<Loader2 className="size-2.5 animate-spin" strokeWidth={2.2} aria-hidden />}
+                icon={<Loader2 className="size-2.5 motion-safe:animate-spin" strokeWidth={2.2} aria-hidden />}
               >
                 Sending
               </ToneBadge>
@@ -172,6 +172,7 @@ function QueueRow({
             {open && urgency.showPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
             {due && (
               <ToneBadge
+                data-queue-deadline
                 tone={due.tone === 'overdue' ? 'urgent' : due.tone === 'soon' ? 'high' : 'neutral'}
                 numeric
                 icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}
@@ -202,7 +203,7 @@ export interface InboxQueueProps {
   threadFilter: { threadId: string; title: string } | null;
   onClearThreadFilter: () => void;
   cards: InboxCard[];
-  /** The open queue in its Urgent, Due and Waiting groups. Null on the other tabs. */
+  /** The open queue in its Due, Urgent and Waiting groups. Null on the other tabs. */
   sections: OpenCardSection[] | null;
   activeCardId: string | null;
   nowMs: number;

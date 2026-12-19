@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ToneBadge } from '@/components/ToneBadge';
-import { formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import { ApiError, formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import {
   clearScopedDraft,
   readScopedDraft,
@@ -93,6 +93,7 @@ function normalizeQuestions(raw: Record<string, unknown>): T3UserInputQuestion[]
         : [];
       out.push({
         id: typeof q.id === 'string' && q.id.trim() ? q.id.trim() : `q-${idx + 1}`,
+        header: typeof q.header === 'string' && q.header.trim() ? q.header.trim() : null,
         question,
         multiSelect: Boolean(q.multiSelect ?? q.is_multi_select),
         allowCustom: q.allowCustom !== false,
@@ -151,6 +152,7 @@ export function parseT3RuntimeRequest(
     return {
       kind: 'secret_request',
       id: typeof obj.id === 'string' ? obj.id : typeof obj.turnItemId === 'string' ? obj.turnItemId : undefined,
+      requestId: typeof obj.requestId === 'string' && obj.requestId.trim() ? obj.requestId.trim() : undefined,
       title,
       reason: typeof obj.reason === 'string' ? obj.reason : typeof obj.message === 'string' ? obj.message : null,
       url:
@@ -177,9 +179,16 @@ export function parseT3RuntimeRequest(
   if (rawKind === 'user_input_request' || rawKind === 'user_input') {
     const questions = normalizeQuestions(obj);
     if (questions.length === 0) return null;
+    const fallbackId =
+      typeof obj.id === 'string' ? obj.id : typeof obj.turnItemId === 'string' ? obj.turnItemId : undefined;
+    const requestId =
+      typeof obj.requestId === 'string' && obj.requestId.trim() ? obj.requestId.trim() : fallbackId;
     return {
       kind: 'user_input_request',
-      id: typeof obj.id === 'string' ? obj.id : typeof obj.turnItemId === 'string' ? obj.turnItemId : undefined,
+      id: fallbackId,
+      requestId,
+      questionsHash:
+        typeof obj.questionsHash === 'string' && obj.questionsHash.trim() ? obj.questionsHash.trim() : null,
       title: typeof obj.title === 'string' ? obj.title : typeof obj.label === 'string' ? obj.label : null,
       reason: typeof obj.reason === 'string' ? obj.reason : null,
       questions,
@@ -202,9 +211,13 @@ export function parseT3RuntimeRequest(
         : typeof obj.prompt === 'string' && obj.prompt.trim()
           ? obj.prompt.trim()
           : null;
+    const fallbackId =
+      typeof obj.id === 'string' ? obj.id : typeof obj.turnItemId === 'string' ? obj.turnItemId : undefined;
     return {
       kind: 'approval_request',
-      id: typeof obj.id === 'string' ? obj.id : typeof obj.turnItemId === 'string' ? obj.turnItemId : undefined,
+      id: fallbackId,
+      requestId:
+        typeof obj.requestId === 'string' && obj.requestId.trim() ? obj.requestId.trim() : fallbackId,
       title,
       reason: typeof obj.reason === 'string' ? obj.reason : null,
       command: typeof obj.command === 'string' ? obj.command : null,
@@ -214,6 +227,24 @@ export function parseT3RuntimeRequest(
   }
 
   return null;
+}
+
+/** Builds a `questionId -> answer` map suitable for T3's `t3_pending_request` respond call. */
+export function buildUserInputAnswers(
+  questions: T3UserInputQuestion[],
+  selectedByQuestion: Record<string, string[]>,
+  customByQuestion: Record<string, string>
+): Record<string, string> {
+  const answers: Record<string, string> = {};
+  for (const q of questions) {
+    const picks = (selectedByQuestion[q.id] ?? []).map((v) => v.trim()).filter(Boolean);
+    const custom = (customByQuestion[q.id] ?? '').trim();
+    const parts = custom ? [...picks, custom] : picks;
+    if (parts.length > 0) {
+      answers[q.id] = parts.join(', ');
+    }
+  }
+  return answers;
 }
 
 /** Formats selected answers for a `user_input_request` into a clean reply string for T3. */
@@ -243,7 +274,12 @@ export interface SecretRequestBannerProps {
   scopeKey?: string;
   /** Fallback link to the thread in T3 (`card.threadLink`). */
   threadLink?: string | null;
-  /** Inserts the formatted user-input answer into the single reply composer so there are no duplicate send controls. */
+  /** Directly submits structured answers to T3's `t3_pending_request` endpoint with stale-question protection. */
+  onSubmitAnswers?: (
+    answers: Record<string, string>,
+    expectedQuestionsHash: string
+  ) => Promise<{ resolved: boolean; stillPending: boolean } | void>;
+  /** Inserts the formatted user-input answer into the single reply composer (fallback when direct submit is unavailable). */
   onInsertIntoComposer?: (message: string) => void;
   /** Legacy callback for standalone callers/tests. */
   onSendReply?: (message: string) => Promise<void> | void;
@@ -333,6 +369,10 @@ function SecretRequestCard({
             </div>
           )}
 
+          <p className="mt-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+            Secret and sign-in requests require direct action in T3 and cannot be submitted through pending-question tools.
+          </p>
+
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {signInUrl && (
               <Button asChild size="compact" variant="primary" trailingIcon={ExternalLink}>
@@ -375,6 +415,7 @@ function UserInputRequestCard({
   request,
   scopeKey,
   threadLink,
+  onSubmitAnswers,
   onInsertIntoComposer,
   onSendReply,
   disabled = false,
@@ -382,17 +423,37 @@ function UserInputRequestCard({
   request: T3UserInputRequest;
   scopeKey?: string;
   threadLink?: string | null;
+  onSubmitAnswers?: (
+    answers: Record<string, string>,
+    expectedQuestionsHash: string
+  ) => Promise<{ resolved: boolean; stillPending: boolean } | void>;
   onInsertIntoComposer?: (message: string) => void;
   onSendReply?: (message: string) => Promise<void> | void;
   disabled?: boolean;
 }) {
   const storageKey = useMemo(
-    () => scopedDraftKey(scopeKey ?? 'global', 't3-user-input', request.id ?? request.title ?? 'prompt'),
-    [scopeKey, request.id, request.title]
+    () =>
+      scopedDraftKey(
+        scopeKey ?? 'global',
+        't3-user-input',
+        request.requestId ?? request.id ?? request.title ?? 'prompt'
+      ),
+    [scopeKey, request.requestId, request.id, request.title]
   );
   const sourceHash = useMemo(
-    () => simpleTextHash(request.questions.map((q) => `${q.id}:${q.question}`).join('|')),
-    [request.questions]
+    () =>
+      request.questionsHash ||
+      simpleTextHash(
+        request.questions
+          .map(
+            (q) =>
+              `${q.id}:${q.header ?? ''}:${q.question}:${q.multiSelect ? '1' : '0'}:${q.options
+                .map((o) => `${o.label}:${o.description ?? ''}`)
+                .join(',')}`
+          )
+          .join('|')
+      ),
+    [request.questionsHash, request.questions]
   );
 
   const loadPersisted = useCallback((): {
@@ -420,12 +481,16 @@ function UserInputRequestCard({
   const [selected, setSelected] = useState<Record<string, string[]>>(() => loadPersisted().selected);
   const [custom, setCustom] = useState<Record<string, string>>(() => loadPersisted().custom);
   const [sending, setSending] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submittedPendingNotice, setSubmittedPendingNotice] = useState(false);
   const t3OpenUrl = safeT3Link(request.t3Url ?? threadLink);
 
   useEffect(() => {
     const restored = loadPersisted();
     setSelected(restored.selected);
     setCustom(restored.custom);
+    setSubmitError(null);
+    setSubmittedPendingNotice(false);
   }, [loadPersisted]);
 
   const persistState = useCallback(
@@ -443,6 +508,8 @@ function UserInputRequestCard({
   );
 
   const toggleOption = (q: T3UserInputQuestion, value: string) => {
+    setSubmitError(null);
+    setSubmittedPendingNotice(false);
     setSelected((prev) => {
       const current = prev[q.id] ?? [];
       const next = q.multiSelect
@@ -459,6 +526,8 @@ function UserInputRequestCard({
   };
 
   const updateCustom = (qId: string, val: string) => {
+    setSubmitError(null);
+    setSubmittedPendingNotice(false);
     setCustom((prev) => {
       const updated = { ...prev, [qId]: val };
       persistState(selected, updated);
@@ -466,12 +535,48 @@ function UserInputRequestCard({
     });
   };
 
+  const answersMap = useMemo(
+    () => buildUserInputAnswers(request.questions, selected, custom),
+    [request.questions, selected, custom]
+  );
+  const answeredCount = Object.keys(answersMap).length;
+  const totalQuestions = request.questions.length;
+  const allQuestionsAnswered = totalQuestions > 0 && answeredCount === totalQuestions;
+  const canDirectSubmit = Boolean(onSubmitAnswers && request.questionsHash);
+
   const formattedReply = useMemo(
     () => formatUserInputReply(request.questions, selected, custom),
     [request.questions, selected, custom]
   );
 
-  const handleAction = async () => {
+  const handleDirectSubmit = async () => {
+    if (!onSubmitAnswers || !request.questionsHash || !allQuestionsAnswered || sending || disabled) {
+      return;
+    }
+    setSending(true);
+    setSubmitError(null);
+    setSubmittedPendingNotice(false);
+    try {
+      const res = await onSubmitAnswers(answersMap, request.questionsHash);
+      if (res && res.stillPending) {
+        setSubmittedPendingNotice(true);
+      } else {
+        setSelected({});
+        setCustom({});
+        clearScopedDraft(storageKey);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to submit answer to T3';
+      setSubmitError(msg);
+      if (err instanceof ApiError && err.status === 409) {
+        clearScopedDraft(storageKey);
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleFallbackAction = async () => {
     if (!formattedReply || sending || disabled) return;
     if (onInsertIntoComposer) {
       onInsertIntoComposer(formattedReply);
@@ -495,6 +600,7 @@ function UserInputRequestCard({
   return (
     <section
       data-runtime-request="user_input_request"
+      data-questions-hash={request.questionsHash ?? undefined}
       aria-label={request.title || 'Agent question'}
       className="rounded-2xl border border-[var(--brand)]/30 bg-[var(--surface-raised)] p-3.5 shadow-[0_1px_2px_rgb(17_25_48/0.04)] dark:shadow-none"
     >
@@ -509,9 +615,11 @@ function UserInputRequestCard({
                 className="text-[13.5px] leading-[19px] text-[var(--ink)]"
                 style={{ fontVariationSettings: '"wght" 600' }}
               >
-                {request.title || 'Quick answer needed'}
+                {request.title || 'Pending T3 question'}
               </h3>
-              <ToneBadge tone="brand">Input requested</ToneBadge>
+              <ToneBadge tone="brand">
+                {totalQuestions === 1 ? 'Question' : `${answeredCount}/${totalQuestions} answered`}
+              </ToneBadge>
             </div>
             {request.reason && (
               <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
@@ -523,10 +631,17 @@ function UserInputRequestCard({
           {request.questions.map((q) => {
             const picked = selected[q.id] ?? [];
             return (
-              <div key={q.id} className="space-y-2">
-                <p className="text-[13px] leading-[19px] font-medium text-[var(--ink)]">
-                  {q.question}
-                </p>
+              <div key={q.id} data-user-input-question={q.id} className="space-y-2">
+                <div>
+                  {q.header && (
+                    <span className="mb-0.5 inline-block rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-tertiary)]">
+                      {q.header}
+                    </span>
+                  )}
+                  <p className="text-[13px] leading-[19px] font-medium text-[var(--ink)]">
+                    {q.question}
+                  </p>
+                </div>
                 {q.options.length > 0 && (
                   <div
                     role={q.multiSelect ? 'group' : 'radiogroup'}
@@ -545,14 +660,21 @@ function UserInputRequestCard({
                           data-input-option={opt.value}
                           onClick={() => toggleOption(q, opt.value)}
                           className={cn(
-                            'inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-left text-[12.5px] leading-[17px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50',
+                            'inline-flex cursor-pointer flex-col items-start gap-0.5 rounded-xl border px-3 py-1.5 text-left text-[12.5px] leading-[17px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50',
                             active
                               ? 'border-[var(--brand)] bg-[var(--brand-soft)] font-medium text-[var(--brand-ink)]'
                               : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--brand)]/45 hover:text-[var(--ink)]'
                           )}
                         >
-                          {active && <Check className="size-3 shrink-0" strokeWidth={2.5} aria-hidden />}
-                          <span>{opt.label}</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            {active && <Check className="size-3 shrink-0" strokeWidth={2.5} aria-hidden />}
+                            <span>{opt.label}</span>
+                          </span>
+                          {opt.description && (
+                            <span className="text-[11px] leading-[15px] font-normal text-[var(--ink-tertiary)]">
+                              {opt.description}
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -573,31 +695,81 @@ function UserInputRequestCard({
             );
           })}
 
+          {submitError && (
+            <div
+              role="alert"
+              data-user-input-error
+              className="rounded-xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] px-3 py-2 text-[12px] leading-[17px] text-[var(--u-urgent-ink)]"
+            >
+              {submitError}
+            </div>
+          )}
+
+          {submittedPendingNotice && (
+            <div
+              role="status"
+              data-user-input-still-pending
+              className="rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] leading-[17px] text-[var(--u-high-ink)]"
+            >
+              Answer submitted to T3. This card will stay open until T3 marks the request resolved.
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <span className="text-[11.5px] text-[var(--ink-tertiary)]">
-              Native T3 prompts resolve inside T3; you can also stage your selection into the reply box below.
+              {canDirectSubmit
+                ? allQuestionsAnswered
+                  ? 'Submits directly to T3 without leaving Command Inbox.'
+                  : `Answer ${totalQuestions - answeredCount} more ${totalQuestions - answeredCount === 1 ? 'question' : 'questions'} to submit.`
+                : 'Answer directly in T3, or stage your selection into the reply box below.'}
             </span>
             <div className="flex flex-wrap items-center gap-2">
-              {t3OpenUrl && (
-                <Button asChild size="compact" variant="primary" trailingIcon={ExternalLink}>
-                  <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-input>
-                    Open in T3 to respond
-                  </a>
-                </Button>
-              )}
-              {(onInsertIntoComposer || onSendReply) && (
-                <Button
-                  type="button"
-                  size="compact"
-                  variant={t3OpenUrl ? 'secondary' : 'primary'}
-                  leadingIcon={Send}
-                  loading={sending}
-                  disabled={disabled || !formattedReply}
-                  data-send-user-input
-                  onClick={() => void handleAction()}
-                >
-                  {onInsertIntoComposer ? 'Use in reply' : 'Send thread note'}
-                </Button>
+              {canDirectSubmit ? (
+                <>
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="primary"
+                    leadingIcon={Send}
+                    loading={sending}
+                    disabled={disabled || !allQuestionsAnswered}
+                    data-submit-user-input
+                    onClick={() => void handleDirectSubmit()}
+                  >
+                    {totalQuestions === 1 ? 'Submit answer' : 'Submit answers'}
+                  </Button>
+                  {t3OpenUrl && (
+                    <Button asChild size="compact" variant="secondary" trailingIcon={ExternalLink}>
+                      <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-input>
+                        Open in T3
+                      </a>
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {t3OpenUrl && (
+                    <Button asChild size="compact" variant="primary" trailingIcon={ExternalLink}>
+                      <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-input>
+                        Open in T3 to respond
+                      </a>
+                    </Button>
+                  )}
+                  {(onInsertIntoComposer || onSendReply) && (
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant={t3OpenUrl ? 'secondary' : 'primary'}
+                      leadingIcon={Send}
+                      loading={sending}
+                      disabled={disabled || !formattedReply}
+                      data-send-user-input
+                      onClick={() => void handleFallbackAction()}
+                    >
+                      {onInsertIntoComposer ? 'Use in reply' : 'Send thread note'}
+                    </Button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -652,7 +824,7 @@ function ApprovalRequestCard({
             </p>
           )}
           <p className="mt-2 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-            Native T3 tool approvals cannot be resolved by sending a chat message. Approve or deny this prompt directly in T3.
+            Native T3 permission approvals cannot be submitted through pending-question tools or chat messages. Approve or deny this prompt directly in T3.
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
             {t3OpenUrl && (
@@ -677,6 +849,7 @@ export function SecretRequestBanner({
   request,
   scopeKey,
   threadLink,
+  onSubmitAnswers,
   onInsertIntoComposer,
   onSendReply,
   disabled = false,
@@ -690,6 +863,7 @@ export function SecretRequestBanner({
         request={request}
         scopeKey={scopeKey}
         threadLink={threadLink}
+        onSubmitAnswers={onSubmitAnswers}
         onInsertIntoComposer={onInsertIntoComposer}
         onSendReply={onSendReply}
         disabled={disabled}

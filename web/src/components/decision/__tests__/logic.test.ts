@@ -5,6 +5,7 @@ import {
   buildSelections,
   canTakeAllDefaults,
   choicesFor,
+  CHOICE_LABELS,
   draftStorageKey,
   emptyDraft,
   isDraftEmpty,
@@ -56,24 +57,33 @@ describe('row models', () => {
     expect(choicesFor(irreversible)).toEqual(['approve', 'override', 'hold']);
     expect(proposalLead(irreversible)).toBe('Agent will, once you approve:');
 
-    expect(open.accept).toBeNull();
+    expect(open.accept).toBe('approve');
     expect(open.hasDefault).toBe(false);
-    expect(choicesFor(open)).toEqual(['override', 'hold']);
+    expect(choicesFor(open)).toEqual(['approve', 'override', 'hold']);
+    expect(choicesFor(open).map((choice) => CHOICE_LABELS[choice])).toEqual(['Approve', 'Override', 'Defer']);
+    expect(CHOICE_LABELS.default).toBe('Approve default');
     expect(proposalLead(open)).toBe('No default. Agent waits.');
   });
 
   it('never offers a one-click accept on a sensitive item, a draft card or a sign-in card', () => {
     const [sensitive] = buildRowModels(card([item('Send the draft to the client', { sensitive: true })]));
     expect(sensitive.accept).toBeNull();
-    expect(choicesFor(sensitive)).toEqual(['override', 'hold', 'done']);
+    expect(choicesFor(sensitive)).toEqual(['approve', 'override', 'hold']);
 
     const [grant] = buildRowModels(card([item('Sign in to the registrar')], { kind: 'auth_grant' }));
     expect(grant.accept).toBeNull();
-    expect(choicesFor(grant)).toEqual(['override', 'hold', 'done']);
+    expect(choicesFor(grant)).toEqual(['approve', 'override', 'hold', 'done']);
+    const staged = buildSelections([grant], {
+      ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } },
+    }).selections;
+    expect(staged).toEqual([{ index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '' }]);
+    expect(previewReply([grant], staged)).toBe('I approve the plan. Wait for me to complete this step.');
+    expect(willResolve([grant], staged)).toBe(false);
+    expect(remainingAfter([grant], staged)).toBe(1);
 
     const [draft] = buildRowModels(card([item('Approve the reply')], { kind: 'outbound_draft' }));
     expect(draft.accept).toBeNull();
-    expect(choicesFor(draft)).toEqual(['override', 'hold']);
+    expect(choicesFor(draft)).toEqual(['approve', 'override', 'hold']);
   });
 
   it('keeps the number the agent gave an item', () => {
@@ -159,9 +169,21 @@ describe('selections sent to the server', () => {
   it('drops a stored choice the row does not offer', () => {
     const built = buildSelections(rows, {
       ...emptyDraft('msg_1'),
-      rows: { '1': { choice: 'default', text: '' }, '2': { choice: 'approve', text: '' } },
+      rows: { '1': { choice: 'default', text: '' }, '2': { choice: 'done', text: '' } },
     });
     expect(built.selections).toEqual([]);
+  });
+
+  it('stages approval without a default and keeps it out of one-click actions', () => {
+    const only = buildRowModels(card([item('Proceed?', { hasDefault: false, defaultAction: '' })]));
+    const draft = emptyDraft('msg_1');
+    expect(canTakeAllDefaults(only, draft)).toBe(false);
+    expect(buildSelections(only, selectSafeDefaults(only, draft)).selections).toEqual([]);
+    draft.rows['0'] = { choice: 'approve', text: '' };
+    const { selections } = buildSelections(only, draft);
+    expect(selections).toEqual([{ index: 0, choice: 'approve', expectedDefaultAction: '' }]);
+    expect(previewReply(only, selections)).toBe('Approved. Please proceed.');
+    expect(willResolve(only, selections)).toBe(true);
   });
 
   it('keeps the card open while an item is on hold or still unanswered', () => {
@@ -192,7 +214,7 @@ describe('reply preview', () => {
     expect(text).toBe(
       [
         'max lane',
-        '1. Default: Use three retries\n2. Hold. Do not act on this yet.\n3. Override: eu-west',
+        '1. Default: Use three retries\n2. Defer for now. Do not act on this yet.\n3. Override: eu-west',
         'Ship it after lunch.',
         'Attached files:\n- plan.png',
       ].join('\n\n')
@@ -203,9 +225,9 @@ describe('reply preview', () => {
     const [one] = [buildRowModels(card([item('Pick the retry count')]))];
     expect(previewReply(one, [{ index: 0, choice: 'default' }])).toBe('Go with your default: Use three retries');
     expect(previewReply(one, [{ index: 0, choice: 'override', overrideText: 'Five' }])).toBe('Five');
-    expect(previewReply(one, [{ index: 0, choice: 'hold' }])).toBe('Hold on this for now.');
+    expect(previewReply(one, [{ index: 0, choice: 'hold' }])).toBe('Defer for now. Do not act on this yet.');
     const grant = buildRowModels(card([item('Sign in')], { kind: 'auth_grant' }));
-    expect(previewReply(grant, [{ index: 0, choice: 'done' }])).toBe('Done on my side.');
+    expect(previewReply(grant, [{ index: 0, choice: 'done' }])).toBe('Completed.');
     const approve = buildRowModels(card([item('Drop it', { reversible: false, defaultAction: 'Drop it tonight' })]));
     expect(previewReply(approve, [{ index: 0, choice: 'approve' }])).toBe('Approved: Drop it tonight');
   });

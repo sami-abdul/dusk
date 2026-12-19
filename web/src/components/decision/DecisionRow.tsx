@@ -16,9 +16,9 @@ function answerSummary(answer: StoredAnswer): string {
     case 'override':
       return answer.text ? `You said: ${answer.text}` : 'Your own answer';
     case 'done':
-      return 'Done on your side';
+      return 'Completed';
     case 'hold':
-      return 'On hold';
+      return 'Deferred';
   }
 }
 
@@ -123,7 +123,6 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   }
 
   const choices = choicesFor(row);
-  const ownWordsOnly = row.sensitive && row.hasDefault && row.accept === null;
 
   return (
     <div
@@ -204,11 +203,12 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   variant={selected ? 'primary' : 'tertiary'}
                   aria-pressed={selected}
                   data-choice-button={choice}
+                  title={choice === 'hold' ? 'Defer for now, keep ask open' : undefined}
                   loading={sending && selected}
                   disabled={disabled || sending}
                   onClick={() => onChoice(choice)}
                 >
-                  {CHOICE_LABELS[choice]}
+                  {choice === 'approve' && row.hasDefault && !row.sensitive ? 'Approve default' : CHOICE_LABELS[choice]}
                 </Button>
               );
             })}
@@ -230,9 +230,9 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               placeholder="What should the agent do instead?"
             />
           )}
-          {ownWordsOnly && (
+          {row.sensitive && (
             <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-              This step reaches a person, an account or money, so it takes your own answer, not a one-click default.
+              Approve stages a reply. This ask stays open until you complete the step.
             </p>
           )}
         </div>

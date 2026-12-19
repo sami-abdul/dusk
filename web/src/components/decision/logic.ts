@@ -21,9 +21,8 @@ export interface RowModel {
   hasDefault: boolean;
   proposal: ProposalKind;
   /**
-   * The one-click way to accept the agent's proposal, when the server allows one: `default`
-   * for a reversible step, `approve` for an irreversible one. Null when the item has no
-   * proposal, or is an outbound message or a sign-in, which always take the operator's own words.
+   * A staged choice. Only `default` rows can also participate in Take all defaults.
+   * Sign-ins and outbound messages require a separate human action.
    */
   accept: 'default' | 'approve' | null;
   /** The operator can report the step as done by hand (sign-ins and grants). */
@@ -81,15 +80,17 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
 }
 
 function describeItem(
-  card: Pick<InboxCard, 'kind'>,
+  card: Pick<InboxCard, 'kind' | 'items' | 'metadata'>,
   item: NeedsOperatorItem,
   index: number,
   answered: StoredAnswer | null
 ): RowModel {
   const defaultAction = (item.defaultAction ?? '').trim();
   const hasDefault = Boolean(item.hasDefault && defaultAction.length > 0);
-  const sensitive = Boolean(item.sensitive) || card.kind === 'outbound_draft' || card.kind === 'auth_grant';
-  const accept = !hasDefault || sensitive ? null : item.reversible ? 'default' : 'approve';
+  const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
+  const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
+  const safe = hasDefault && item.reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
+  const accept = sensitive ? null : safe ? 'default' : 'approve';
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -99,7 +100,7 @@ function describeItem(
     hasDefault,
     proposal: !hasDefault ? 'none' : accept === 'default' ? 'will' : 'needs_approval',
     accept,
-    canDone: card.kind === 'auth_grant' || Boolean(item.sensitive),
+    canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
     sensitive,
     deadline: item.deadlinePkt ?? null,
     answered,
@@ -114,24 +115,23 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
 
 /** The choices a row offers, in display order. Only what the server will accept. */
 export function choicesFor(row: RowModel): DecisionChoice[] {
-  const choices: DecisionChoice[] = [];
-  if (row.accept) choices.push(row.accept);
-  choices.push('override', 'hold');
+  const choices: DecisionChoice[] = [row.accept ?? 'approve', 'override', 'hold'];
   if (row.canDone) choices.push('done');
   return choices;
 }
 
 export const CHOICE_LABELS: Record<DecisionChoice, string> = {
-  default: 'Use default',
+  default: 'Approve default',
   approve: 'Approve',
   override: 'Override',
-  hold: 'Hold',
-  done: 'Done on my side',
+  hold: 'Defer',
+  done: 'Completed',
 };
 
 /** The line under an ask that says what the agent does next. */
 export function proposalLead(row: RowModel): string {
   if (row.proposal === 'none') return 'No default. Agent waits.';
+  if (row.sensitive) return 'Proposed step:';
   return row.proposal === 'will' ? 'Agent will:' : 'Agent will, once you approve:';
 }
 
@@ -192,8 +192,10 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
         continue;
       }
       selections.push({ index: row.index, choice: 'override', overrideText: text });
+    } else if (entry.choice === 'approve' && row.sensitive) {
+      selections.push({ index: row.index, choice: 'approve', awaitOperator: true, expectedDefaultAction: '' });
     } else if (entry.choice === 'default' || entry.choice === 'approve') {
-      selections.push({ index: row.index, choice: entry.choice, expectedDefaultAction: row.defaultAction });
+      selections.push({ index: row.index, choice: entry.choice, expectedDefaultAction: row.hasDefault ? row.defaultAction : '' });
     } else {
       selections.push({ index: row.index, choice: entry.choice });
     }
@@ -204,31 +206,32 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
 /** Whether sending these selections answers every item and so closes the card. */
 export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
   if (rows.length === 0) return false;
-  if (selections.some((s) => s.choice === 'hold')) return false;
+  if (selections.some((s) => s.choice === 'hold' || s.awaitOperator)) return false;
   const sent = new Set(selections.map((s) => s.index));
   return rows.every((row) => sent.has(row.index) || row.answered !== null);
 }
 
 /** How many items stay open after sending these selections. */
 export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]): number {
-  const closing = new Set(selections.filter((s) => s.choice !== 'hold').map((s) => s.index));
-  const holding = new Set(selections.filter((s) => s.choice === 'hold').map((s) => s.index));
+  const closing = new Set(selections.filter((s) => s.choice !== 'hold' && !s.awaitOperator).map((s) => s.index));
+  const holding = new Set(selections.filter((s) => s.choice === 'hold' || s.awaitOperator).map((s) => s.index));
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
 }
 
 function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolean): string {
   const prefix = multi ? `${row.number}. ` : '';
+  if (selection.awaitOperator) return `${prefix}I approve the plan. Wait for me to complete this step.`;
   switch (selection.choice) {
     case 'default':
       return multi ? `${prefix}Default: ${row.defaultAction}` : `Go with your default: ${row.defaultAction}`;
     case 'approve':
-      return `${prefix}Approved: ${row.defaultAction}`;
+      return row.hasDefault ? `${prefix}Approved: ${row.defaultAction}` : `${prefix}Approved. Please proceed.`;
     case 'override':
       return multi ? `${prefix}Override: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
-      return `${prefix}Done on my side.`;
+      return `${prefix}Completed.`;
     case 'hold':
-      return multi ? `${prefix}Hold. Do not act on this yet.` : 'Hold on this for now.';
+      return `${prefix}Defer for now. Do not act on this yet.`;
   }
 }
 

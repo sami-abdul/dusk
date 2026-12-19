@@ -9,6 +9,8 @@ export interface DecisionSelectionInput {
   index: number;
   choice: DecisionChoice;
   overrideText?: string;
+  /** Approve the plan only. The operator still has to complete the external step. */
+  awaitOperator?: boolean;
   expectedDefaultAction?: string;
   expectedItemHash?: string;
 }
@@ -96,7 +98,7 @@ export function isDecisionItemSensitive(
 ): boolean {
   const classified = inferCardKindAndPriority(
     'NEEDS YOU',
-    `${item.ask} ${item.context ?? ''} ${item.defaultAction ?? ''}`,
+    [item.ask, item.context, item.defaultAction].filter(Boolean).join('\n'),
     false
   );
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
@@ -191,21 +193,24 @@ export function validateAndComposeDecisions(
     const sensitiveItem = isDecisionItemSensitive(item);
     const effectiveReversible = Boolean(item.reversible) && defaultInfo.reversible;
 
-    if (d.choice === 'default' || d.choice === 'approve') {
-      const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
-      if (sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive))) {
+    const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
+    const requiresOperator = sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive));
+    if (d.awaitOperator) {
+      // This sends a fixed wait instruction, never a grant or an outbound default.
+      if (!requiresOperator || d.choice !== 'approve' || d.expectedDefaultAction !== '' ||
+          payload.expectedAskMessageId === undefined) {
+        return { ok: false, status: 409, error: `Review the operator action for item ${itemNum}.` };
+      }
+    } else if (d.choice === 'default' || d.choice === 'approve') {
+      if (requiresOperator) {
         return {
           ok: false,
           status: 400,
           error: `Item ${itemNum} requires explicit operator action (outbound message or auth grant).`,
         };
       }
-      if (!hasRealDefault) {
-        return {
-          ok: false,
-          status: 400,
-          error: `Item ${itemNum} has no proposed default; send an explicit override instead.`,
-        };
+      if (!hasRealDefault && d.choice === 'default') {
+        return { ok: false, status: 400, error: `Item ${itemNum} has no proposed default.` };
       }
       if (d.choice === 'default' && !effectiveReversible) {
         return {
@@ -214,7 +219,13 @@ export function validateAndComposeDecisions(
           error: `Item ${itemNum} is irreversible and requires explicit approval or override.`,
         };
       }
-      if (d.choice === 'approve') {
+      if (d.choice === 'approve' && !hasRealDefault) {
+        // An explicit empty proposal distinguishes a staged approval of the ask
+        // from accepting a concrete default that disappeared before Send.
+        if (d.expectedDefaultAction !== '' || payload.expectedAskMessageId === undefined) {
+          return { ok: false, status: 409, error: `Review item ${itemNum} before approving this ask.` };
+        }
+      } else if (d.choice === 'approve') {
         const expectedDef = (d.expectedDefaultAction ?? '').trim();
         if (!expectedDef) {
           return {
@@ -281,30 +292,30 @@ export function validateAndComposeDecisions(
     let line = '';
     let storedText = '';
 
-    if (d.choice === 'default') {
+    if (d.awaitOperator) {
+      line = `${numPrefix}I approve the plan. Wait for me to complete this step.`;
+    } else if (d.choice === 'default') {
       storedText = item.defaultAction.trim();
       line = multi
         ? `${numPrefix}Default: ${storedText}`
         : `Go with your default: ${storedText}`;
     } else if (d.choice === 'approve') {
-      storedText = item.defaultAction.trim();
-      line = multi
-        ? `${numPrefix}Approved: ${storedText}`
-        : `Approved: ${storedText}`;
+      storedText = d.expectedDefaultAction?.trim() || 'Approved. Please proceed.';
+      line = d.expectedDefaultAction ? `${numPrefix}Approved: ${storedText}` : `${numPrefix}${storedText}`;
     } else if (d.choice === 'override') {
       storedText = (d.overrideText ?? '').trim();
       line = multi ? `${numPrefix}Override: ${storedText}` : storedText;
     } else if (d.choice === 'done') {
-      storedText = 'Done on my side.';
-      line = multi ? `${numPrefix}Done on my side.` : 'Done on my side.';
+      storedText = 'Completed.';
+      line = `${numPrefix}${storedText}`;
     } else if (d.choice === 'hold') {
-      storedText = 'Hold on this for now.';
-      line = multi ? `${numPrefix}Hold. Do not act on this yet.` : 'Hold on this for now.';
+      storedText = 'Defer for now. Do not act on this yet.';
+      line = `${numPrefix}${storedText}`;
     }
 
     if (line) summaryLines.push(line);
 
-    if (d.choice === 'hold') {
+    if (d.choice === 'hold' || d.awaitOperator) {
       delete prevAnswered[String(d.index)];
     } else {
       prevAnswered[String(d.index)] = {
@@ -332,7 +343,7 @@ export function validateAndComposeDecisions(
   }
 
   const message = sections.join('\n\n').trim();
-  const hasHold = sortedDecisions.some((d) => d.choice === 'hold');
+  const hasHold = sortedDecisions.some((d) => d.choice === 'hold' || d.awaitOperator);
   const everyItemAnswered =
     card.items.length === 0
       ? Boolean(note || canonicalAttachmentPaths.length > 0)

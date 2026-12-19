@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { classifyWorkspace } from '../config.js';
 import type { Priority, RuntimeConfig, TrackerItem } from '../types.js';
 
 function readEnvValue(filePath: string, keyNames: string[]): string | null {
@@ -79,10 +80,7 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
   }
 
   const todayPkt = getTodayPkt();
-  const wsId =
-    config.workspaces.find((w) => w.trackerSources.includes('linear'))?.id ??
-    config.workspaces[1]?.id ??
-    'workspace-b';
+  const wsId = classifyWorkspace(config, 'linear', 'tracker');
 
   const issueFields = `
     id
@@ -311,10 +309,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
   }
 
   const todayPkt = getTodayPkt();
-  const wsId =
-    config.workspaces.find((w) => w.trackerSources.includes('plane'))?.id ??
-    config.workspaces[0]?.id ??
-    'workspace-a';
+  const wsId = classifyWorkspace(config, 'plane', 'tracker');
 
   const headers = { 'X-API-Key': apiKey, Accept: 'application/json' };
   const base = `${config.planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${config.planeWorkspaceSlug}`;

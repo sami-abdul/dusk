@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
 
 const execFileAsync = promisify(execFile);
@@ -229,34 +230,71 @@ export async function configureT3Thread(
   }
 }
 
-export function extractStartedThreadId(rawOut: string): string | null {
-  const trimmed = rawOut.trim();
-  if (!trimmed) return null;
+function extractJsonError(obj: Record<string, unknown>): string | null {
+  if (typeof obj.error === 'string' && obj.error.trim()) return obj.error.trim();
+  if (obj.error && typeof obj.error === 'object') {
+    const nested = (obj.error as Record<string, unknown>).message;
+    if (typeof nested === 'string' && nested.trim()) return nested.trim();
+    return 'T3 rejected thread start';
+  }
+  if (obj.ok === false || obj.success === false) {
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
+    return 'T3 rejected thread start';
+  }
+  return null;
+}
 
-  const pickFromObj = (parsed: unknown): string | null => {
-    if (!parsed || typeof parsed !== 'object') return null;
+function pickThreadIdFromObj(parsed: unknown): string | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const obj = parsed as Record<string, unknown>;
+  if (obj.ok === false || obj.success === false || extractJsonError(obj)) return null;
+  const explicit = obj.threadId ?? obj.thread_id;
+  if (typeof explicit === 'string' && isValidThreadId(explicit.trim())) {
+    return explicit.trim();
+  }
+  const th = obj.thread as Record<string, unknown> | undefined;
+  if (th && typeof th === 'object') {
+    const nested = th.threadId ?? th.thread_id ?? th.id;
+    if (typeof nested === 'string' && isValidThreadId(nested.trim())) {
+      return nested.trim();
+    }
+  }
+  if (!th && typeof obj.id === 'string' && isValidThreadId(obj.id.trim())) {
+    return obj.id.trim();
+  }
+  return null;
+}
+
+export function parseStartedThreadOutput(rawOut: string): {
+  ok: boolean;
+  threadId: string | null;
+  error: string | null;
+} {
+  const trimmed = rawOut.trim();
+  if (!trimmed) {
+    return { ok: false, threadId: null, error: 'T3 did not confirm a new thread ID' };
+  }
+
+  const evaluateJsonObj = (
+    parsed: unknown
+  ): { ok: boolean; threadId: string | null; error: string | null } | null => {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const obj = parsed as Record<string, unknown>;
-    const explicit = obj.threadId ?? obj.thread_id;
-    if (typeof explicit === 'string' && isValidThreadId(explicit.trim())) {
-      return explicit.trim();
+    const jsonErr = extractJsonError(obj);
+    if (jsonErr) {
+      return { ok: false, threadId: null, error: jsonErr };
     }
-    const th = obj.thread as Record<string, unknown> | undefined;
-    if (th && typeof th === 'object') {
-      const nested = th.threadId ?? th.thread_id ?? th.id;
-      if (typeof nested === 'string' && isValidThreadId(nested.trim())) {
-        return nested.trim();
-      }
+    const id = pickThreadIdFromObj(obj);
+    if (id) {
+      return { ok: true, threadId: id, error: null };
     }
-    if (!th && typeof obj.id === 'string' && isValidThreadId(obj.id.trim())) {
-      return obj.id.trim();
-    }
-    return null;
+    return { ok: false, threadId: null, error: 'T3 did not confirm a new thread ID' };
   };
 
   // 1. Whole stdout is a single JSON document
   try {
-    const id = pickFromObj(JSON.parse(trimmed));
-    if (id) return id;
+    const evaluated = evaluateJsonObj(JSON.parse(trimmed));
+    if (evaluated) return evaluated;
   } catch {
     // try line-by-line JSON extraction (handles progress lines printed before JSON output)
   }
@@ -270,8 +308,8 @@ export function extractStartedThreadId(rawOut: string): string | null {
     const line = lines[i];
     if (line.startsWith('{') && line.endsWith('}')) {
       try {
-        const id = pickFromObj(JSON.parse(line));
-        if (id) return id;
+        const evaluated = evaluateJsonObj(JSON.parse(line));
+        if (evaluated) return evaluated;
       } catch {
         // continue scanning
       }
@@ -282,10 +320,15 @@ export function extractStartedThreadId(rawOut: string): string | null {
   if (lines.length === 1) {
     const sole = lines[0];
     if (isValidThreadId(sole) && (sole.includes(':') || sole.includes('-')) && sole.length >= 8) {
-      return sole;
+      return { ok: true, threadId: sole, error: null };
     }
   }
-  return null;
+  return { ok: false, threadId: null, error: 'T3 did not confirm a new thread ID' };
+}
+
+export function extractStartedThreadId(rawOut: string): string | null {
+  const parsed = parseStartedThreadOutput(rawOut);
+  return parsed.ok ? parsed.threadId : null;
 }
 
 export async function startT3Thread(
@@ -300,15 +343,35 @@ export async function startT3Thread(
     worktree?: string;
     branch?: string;
   }
-): Promise<{ ok: boolean; threadId: string | null; stdout: string; stderr: string; timedOut?: boolean }> {
+): Promise<{
+  ok: boolean;
+  threadId: string | null;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  /** True ONLY when launch failed before the CLI process ever started (validation error or pre-spawn error). */
+  failedBeforeDelivery?: boolean;
+}> {
   if (!isValidProjectId(opts.projectId)) {
-    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid project identifier' };
+    return {
+      ok: false,
+      threadId: null,
+      stdout: '',
+      stderr: 'Invalid project identifier',
+      failedBeforeDelivery: true,
+    };
   }
   const hasProvider = Boolean(opts.providerInstanceId?.trim());
   const hasModel = Boolean(opts.model?.trim());
   if (opts.options !== undefined && (!isValidT3Options(opts.options) ||
       (Object.keys(opts.options).length > 0 && !(hasProvider && hasModel)))) {
-    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid model options or missing provider and model' };
+    return {
+      ok: false,
+      threadId: null,
+      stdout: '',
+      stderr: 'Invalid model options or missing provider and model',
+      failedBeforeDelivery: true,
+    };
   }
   if (hasProvider !== hasModel) {
     return {
@@ -316,6 +379,7 @@ export async function startT3Thread(
       threadId: null,
       stdout: '',
       stderr: 'Provider and model must be specified together',
+      failedBeforeDelivery: true,
     };
   }
   if (
@@ -324,17 +388,41 @@ export async function startT3Thread(
     (!isValidProviderOrModel(opts.providerInstanceId!.trim()) ||
       !isValidProviderOrModel(opts.model!.trim()))
   ) {
-    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid provider or model identifier' };
+    return {
+      ok: false,
+      threadId: null,
+      stdout: '',
+      stderr: 'Invalid provider or model identifier',
+      failedBeforeDelivery: true,
+    };
   }
   if (opts.worktree && !isValidGitRef(opts.worktree.trim())) {
-    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid worktree base ref' };
+    return {
+      ok: false,
+      threadId: null,
+      stdout: '',
+      stderr: 'Invalid worktree base ref',
+      failedBeforeDelivery: true,
+    };
   }
   if (opts.branch) {
     if (!opts.worktree) {
-      return { ok: false, threadId: null, stdout: '', stderr: 'Branch requires a worktree base ref' };
+      return {
+        ok: false,
+        threadId: null,
+        stdout: '',
+        stderr: 'Branch requires a worktree base ref',
+        failedBeforeDelivery: true,
+      };
     }
     if (!isValidGitRef(opts.branch.trim())) {
-      return { ok: false, threadId: null, stdout: '', stderr: 'Invalid branch name' };
+      return {
+        ok: false,
+        threadId: null,
+        stdout: '',
+        stderr: 'Invalid branch name',
+        failedBeforeDelivery: true,
+      };
     }
   }
 
@@ -363,6 +451,7 @@ export async function startT3Thread(
     });
 
     let settled = false;
+    let spawned = false;
     let stdout = '';
     let stderr = '';
     let killTimer: NodeJS.Timeout | null = null;
@@ -373,6 +462,7 @@ export async function startT3Thread(
       stdout: string;
       stderr: string;
       timedOut?: boolean;
+      failedBeforeDelivery?: boolean;
     }) => {
       if (settled) return;
       settled = true;
@@ -380,12 +470,30 @@ export async function startT3Thread(
       resolve(result);
     };
 
+    child.once('spawn', () => {
+      spawned = true;
+    });
     child.once('exit', () => {
       if (killTimer) clearTimeout(killTimer);
     });
 
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
+      // Settle as timedOut BEFORE killing so any post-spawn kill error can never
+      // report failedBeforeDelivery: true and release idempotency protection.
+      finish({
+        ok: false,
+        threadId: null,
+        timedOut: true,
+        failedBeforeDelivery: false,
+        stdout,
+        stderr:
+          'T3 thread start timed out after 60s; check T3 before retrying to avoid starting duplicate threads.',
+      });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
       killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
@@ -394,14 +502,6 @@ export async function startT3Thread(
         }
       }, 2000);
       killTimer.unref?.();
-      finish({
-        ok: false,
-        threadId: null,
-        timedOut: true,
-        stdout,
-        stderr:
-          'T3 thread start timed out after 60s; check T3 before retrying to avoid starting duplicate threads.',
-      });
     }, 60000);
 
     child.stdout.on('data', (chunk) => {
@@ -418,15 +518,44 @@ export async function startT3Thread(
       // Prevent uncaught EPIPE if child exits before stdin finishes writing
     });
     child.on('error', (err) => {
-      finish({ ok: false, threadId: null, stdout, stderr: err.message });
+      const preSpawn = !spawned && child.pid === undefined;
+      finish({
+        ok: false,
+        threadId: null,
+        stdout,
+        stderr: err.message,
+        failedBeforeDelivery: preSpawn,
+      });
     });
     child.on('close', (code) => {
-      const ok = code === 0;
+      const trimmedOut = stdout.trim();
+      const trimmedErr = stderr.trim();
+      const parsed = parseStartedThreadOutput(trimmedOut);
+      if (code !== 0) {
+        finish({
+          ok: false,
+          threadId: null,
+          stdout: trimmedOut,
+          stderr: trimmedErr || (!parsed.ok && parsed.error ? parsed.error : 'Failed to start T3 thread'),
+          failedBeforeDelivery: false,
+        });
+        return;
+      }
+      if (!parsed.ok || !parsed.threadId) {
+        finish({
+          ok: false,
+          threadId: null,
+          stdout: trimmedOut,
+          stderr: parsed.error || trimmedErr || 'T3 did not confirm a new thread ID',
+          failedBeforeDelivery: false,
+        });
+        return;
+      }
       finish({
-        ok,
-        threadId: ok ? extractStartedThreadId(stdout) : null,
-        stdout: stdout.trim(),
-        stderr: stderr.trim(),
+        ok: true,
+        threadId: parsed.threadId,
+        stdout: trimmedOut,
+        stderr: trimmedErr,
       });
     });
 
@@ -457,5 +586,106 @@ export async function getT3ThreadMessages(
     return { ok: true, data: JSON.parse(stdout) };
   } catch (err) {
     return { ok: false, data: null, error: (err as Error).message };
+  }
+}
+
+/** Streamable HTTP may return JSON or an event stream that stays open after our reply. */
+async function readMcpResult(response: Response, id: number): Promise<Record<string, unknown>> {
+  function resultOf(message: unknown): Record<string, unknown> | null {
+    if (!message || typeof message !== 'object' || !('id' in message) || message.id !== id) return null;
+    if (!('jsonrpc' in message) || message.jsonrpc !== '2.0' || 'error' in message ||
+        !('result' in message) || !message.result || typeof message.result !== 'object') {
+      throw new Error('Invalid MCP response');
+    }
+    return message.result as Record<string, unknown>;
+  }
+
+  if (response.headers.get('content-type')?.includes('text/event-stream') && response.body) {
+    let buffer = '';
+    const decoder = new TextDecoder();
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      if (buffer.length > MAX_OUTPUT_BYTES) throw new Error('Oversized MCP response');
+      const events = buffer.split(/\r?\n\r?\n/);
+      buffer = events.pop()!;
+      for (const event of events) {
+        const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart()).join('\n');
+        if (!data) continue;
+        const result = resultOf(JSON.parse(data));
+        if (result) return result;
+      }
+    }
+  } else {
+    const result = resultOf(await response.json());
+    if (result) return result;
+  }
+  throw new Error('Missing MCP response');
+}
+
+export async function settleT3Thread(
+  config: RuntimeConfig, threadId: string
+): Promise<{ ok: true } | { ok: false; error: string; timedOut?: boolean }> {
+  if (!isValidThreadId(threadId)) return { ok: false, error: 'Invalid thread identifier' };
+  const signal = AbortSignal.timeout(15_000);
+  let failure = 'T3 MCP is unavailable. Check that t3 mcp url returns an endpoint.';
+  try {
+    // The CLI prints a single URL. Never log the endpoint or pass it through to the client.
+    const { stdout } = await execFileAsync(config.t3CliBin, ['mcp', 'url'], {
+      signal, timeout: 5000, maxBuffer: 16_384,
+    });
+    const endpoint = new URL(stdout.trim());
+    if (!['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
+      return { ok: false, error: failure };
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+    };
+    const post = async (message: Record<string, unknown>) => {
+      const response = await fetch(endpoint, {
+        method: 'POST', headers: { ...headers }, signal, redirect: 'error',
+        body: JSON.stringify({ jsonrpc: '2.0', ...message }),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error('MCP request failed');
+      }
+      return response;
+    };
+    failure = 'Could not initialize T3 MCP. Check the local T3 connection.';
+    const init = await post({
+      id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'command-inbox', version: '0.1.0' } },
+    });
+    const session = init.headers.get('mcp-session-id');
+    if (session) headers['Mcp-Session-Id'] = session;
+    try {
+      const { protocolVersion } = await readMcpResult(init, 1);
+      if (typeof protocolVersion !== 'string' || !protocolVersion) return { ok: false, error: failure };
+      headers['MCP-Protocol-Version'] = protocolVersion;
+      const ready = await post({ method: 'notifications/initialized' });
+      await ready.body?.cancel();
+      failure = 'T3 did not confirm settlement. Check the thread in T3 and retry.';
+      const result = await readMcpResult(await post({
+        id: 2, method: 'tools/call',
+        params: { name: 't3_thread_organize', arguments: { threadId, action: 'settle' } },
+      }), 2);
+      if (t3MutationStatus(result, 'settled', threadId) !== 'confirmed') {
+        return { ok: false, error: failure };
+      }
+      return { ok: true };
+    } finally {
+      // End stateful sessions without turning a successful settle into a retry.
+      if (session) {
+        await fetch(endpoint, { method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(1500) })
+          .then((res) => res.body?.cancel()).catch(() => {});
+      }
+    }
+  } catch (err) {
+    if (signal.aborted || (err instanceof Error && (err.name === 'TimeoutError' || ('killed' in err && err.killed)))) {
+      return { ok: false, timedOut: true, error: 'T3 MCP timed out. Check the thread in T3 before retrying.' };
+    }
+    return { ok: false, error: failure };
   }
 }

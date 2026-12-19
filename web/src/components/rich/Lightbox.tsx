@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
-import { ChevronLeft, ChevronRight, ExternalLink, Maximize, Minus, Plus, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, Maximize, Minus, Plus, RotateCw, X } from 'lucide-react';
+import { InlineMediaSkeleton, LoadingSpinner } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
@@ -48,6 +49,8 @@ export default function Lightbox({
   const stageRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   const [stage, setStage] = useState({ w: 0, h: 0 });
   const [view, setView] = useState<View>(FIT);
   const [dragging, setDragging] = useState(false);
@@ -105,6 +108,8 @@ export default function Lightbox({
   // A different image starts fitted.
   useEffect(() => {
     setNatural(null);
+    setFailed(false);
+    setRetryCount(0);
     setView(FIT);
   }, [image?.src]);
 
@@ -190,6 +195,10 @@ export default function Lightbox({
 
   if (!image) return null;
 
+  const effectiveSrc =
+    retryCount > 0 && image.src.startsWith('/api/media')
+      ? `${image.src}${image.src.includes('?') ? '&' : '?'}retry=${retryCount}`
+      : image.src;
   const zoomed = view.scale > 1.001;
   const percent = natural ? Math.round(view.scale * fit * 100) : 100;
 
@@ -213,8 +222,14 @@ export default function Lightbox({
             {image.name}
           </div>
         </div>
-        <span data-lightbox-meta className="hidden font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)] sm:inline">
-          {natural ? `${natural.w} × ${natural.h}` : 'Loading'}
+        <span data-lightbox-meta className="hidden items-center gap-1.5 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)] sm:inline-flex">
+          {natural ? (
+            `${natural.w} × ${natural.h}`
+          ) : failed ? (
+            'Failed'
+          ) : (
+            <LoadingSpinner size="xs" srLabel={`Loading ${image.name}`} />
+          )}
           {many ? ` · ${safeIndex + 1} of ${images.length}` : ''}
         </span>
         <div className="flex items-center gap-0.5">
@@ -293,50 +308,84 @@ export default function Lightbox({
         }}
         onWheel={(e) => zoomBy(Math.exp(-e.deltaY * 0.0016))}
       >
-        <motion.img
-          key={image.src}
-          src={image.src}
-          alt={image.alt}
-          draggable={false}
-          decoding="async"
-          onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-          style={natural ? { width: shownW, height: shownH } : { maxWidth: '100%', maxHeight: '100%' }}
-          className={cn('ci-checker max-w-none rounded-[3px]', !zoomed && 'cursor-zoom-in')}
-          initial={{ opacity: 0, scale: 0.97 }}
-          animate={{ opacity: natural ? 1 : 0, scale: view.scale, x: view.x, y: view.y }}
-          transition={dragging ? { duration: 0 } : spring.moderate}
-          onClick={(e) => {
-            // One click zooms to actual size, the next goes back to the fitted view. A click that
-            // ended a drag is the end of a pan, not a zoom.
-            e.stopPropagation();
-            if (drag.current?.moved) return;
-            if (zoomed) setView(FIT);
-            else zoomTo(actualScale > 1.001 ? actualScale : 2);
-          }}
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            drag.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, x: view.x, y: view.y, moved: false };
-            if (!zoomed) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            setDragging(true);
-          }}
-          onPointerMove={(e) => {
-            const d = drag.current;
-            if (!d || d.id !== e.pointerId || !zoomed) return;
-            const dx = e.clientX - d.startX;
-            const dy = e.clientY - d.startY;
-            if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
-            setView((current) => clamp({ scale: current.scale, x: d.x + dx, y: d.y + dy }));
-          }}
-          onPointerUp={(e) => {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
-            setDragging(false);
-          }}
-          onPointerCancel={() => {
-            drag.current = null;
-            setDragging(false);
-          }}
-        />
+        {!natural && !failed && (
+          <InlineMediaSkeleton
+            variant="lightbox"
+            label={image.name}
+            className="pointer-events-none absolute inset-0"
+          />
+        )}
+        {failed ? (
+          <div
+            role="alert"
+            data-lightbox-error
+            onClick={(e) => e.stopPropagation()}
+            className="flex flex-col items-center gap-3 rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] px-6 py-5 text-center shadow-xl"
+          >
+            <ImageOff className="size-5 text-[var(--ink-tertiary)]" strokeWidth={1.5} aria-hidden />
+            <p className="text-[13px] text-[var(--ink-secondary)]">Could not load this image.</p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              leadingIcon={RotateCw}
+              data-lightbox-retry
+              onClick={() => {
+                setFailed(false);
+                setNatural(null);
+                setRetryCount((n) => n + 1);
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : (
+          <motion.img
+            key={`${image.src}-${retryCount}`}
+            src={effectiveSrc}
+            alt={image.alt}
+            draggable={false}
+            decoding="async"
+            onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+            onError={() => setFailed(true)}
+            style={natural ? { width: shownW, height: shownH } : { maxWidth: '100%', maxHeight: '100%' }}
+            className={cn('ci-checker max-w-none rounded-[3px]', !zoomed && 'cursor-zoom-in')}
+            initial={{ opacity: 0, scale: 0.97 }}
+            animate={{ opacity: natural ? 1 : 0, scale: view.scale, x: view.x, y: view.y }}
+            transition={dragging ? { duration: 0 } : spring.moderate}
+            onClick={(e) => {
+              // One click zooms to actual size, the next goes back to the fitted view. A click that
+              // ended a drag is the end of a pan, not a zoom.
+              e.stopPropagation();
+              if (drag.current?.moved) return;
+              if (zoomed) setView(FIT);
+              else zoomTo(actualScale > 1.001 ? actualScale : 2);
+            }}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              drag.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, x: view.x, y: view.y, moved: false };
+              if (!zoomed) return;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              setDragging(true);
+            }}
+            onPointerMove={(e) => {
+              const d = drag.current;
+              if (!d || d.id !== e.pointerId || !zoomed) return;
+              const dx = e.clientX - d.startX;
+              const dy = e.clientY - d.startY;
+              if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+              setView((current) => clamp({ scale: current.scale, x: d.x + dx, y: d.y + dy }));
+            }}
+            onPointerUp={(e) => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+              setDragging(false);
+            }}
+            onPointerCancel={() => {
+              drag.current = null;
+              setDragging(false);
+            }}
+          />
+        )}
 
         {many && (
           <>

@@ -324,8 +324,8 @@ async function main() {
       equal(await navBadge('inbox'), FIXTURE.openCardCount, 'Needs you badge');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-queue-section]')).map((s) => s.getAttribute('data-queue-section'))`),
-        ['urgent', 'due', 'waiting'],
-        'the queue is grouped by urgency'
+        ['due', 'waiting'],
+        'the queue groups dated cards first by fulfillment deadline'
       );
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-card-id')`), CARD.urgent, 'the urgent card leads');
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-urgency')`), 'urgent', 'its urgency is marked');
@@ -448,6 +448,8 @@ async function main() {
         ask: el.querySelector('[data-decision-ask]').innerText.replace(/^Item \\d+:\\s*/, '').trim(),
         proposal: el.querySelector('[data-decision-default]').innerText.trim(),
         choices: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.getAttribute('data-choice-button')),
+        labels: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.innerText.trim()),
+        deferTitle: el.querySelector('[data-choice-button="hold"]')?.title,
       }))`);
       equal(rows.map((r) => r.ask), [
         'Approve prod-db-cutover before 18:00 PKT',
@@ -463,8 +465,13 @@ async function main() {
         ['approve', 'override', 'hold'],
         ['default', 'override', 'hold'],
         ['default', 'override', 'hold'],
-        ['override', 'hold'],
+        ['approve', 'override', 'hold'],
       ], 'each row offers the choices that fit it');
+      for (const [index, r] of rows.entries()) {
+        equal(r.labels, [index === 3 ? 'Approve' : 'Approve default', 'Override', 'Defer'], 'staged choices');
+        equal(r.deferTitle, 'Defer for now, keep ask open', 'defer explains the open state');
+      }
+      equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'no decisions sent on open');
 
       check((await text('[data-safe-defaults]')).includes('Use 2 safe defaults'), 'safe defaults are offered together');
       await cdp.click('[data-safe-defaults]', 'Use 2 safe defaults');
@@ -482,6 +489,7 @@ async function main() {
       await cdp.click(`${row(0)} [data-choice-button="approve"]`, 'Approve');
       await until(`document.querySelector(${q(row(0))}).getAttribute('data-choice') === 'approve'`, 'approve chosen');
 
+      equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'staging approval never sends');
       check((await text('[data-send-summary]')).includes('Sends 4 answers'), 'the footer says what will be sent');
       await cdp.click('[data-preview-toggle]', 'preview toggle');
       await cdp.waitFor(`Boolean(document.querySelector('[data-reply-preview]'))`, 'reply preview');
@@ -531,12 +539,12 @@ async function main() {
       );
       await waitBadge('inbox', FIXTURE.openCardCount - 2);
 
-      // A sign-in card: nothing to accept, the operator says it is done.
+      // The operator can approve a plan or report a completed sign-in.
       await openCard(CARD.grant);
       equal(
         await js(`Array.from(document.querySelectorAll('[data-decision-row] [data-choice-button]')).map((b) => b.getAttribute('data-choice-button'))`),
-        ['override', 'hold', 'done'],
-        'a sign-in card offers Done on my side instead of a default'
+        ['approve', 'override', 'hold', 'done'],
+        'a sign-in card offers completion after the operator acts'
       );
     });
 
@@ -662,14 +670,20 @@ async function main() {
       await goTo('health');
       await waitText('All connectors healthy', 'health');
       check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
+      check(!(await bodyHas('Push & Local Voice')), 'Health no longer renders Push & Local Voice');
+      check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
+
+      await goTo('settings');
+      await waitText('Push & Local Voice', 'settings push & local voice');
+      check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
     });
 
     // ── 12. Phone layout ──
     await section('phone: 390 x 844, no sideways scroll', async () => {
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(400);
-      for (const view of ['health', 'workstreams', 'comms', 'inbox']) {
+      for (const view of ['settings', 'health', 'workstreams', 'comms', 'inbox']) {
         await goTo(view);
         await sleep(350);
         await noOverflow(`phone ${view}`);

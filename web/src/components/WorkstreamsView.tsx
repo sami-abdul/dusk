@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -17,11 +18,13 @@ import {
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
+  reconcileSelectionWithCatalog,
   resolveValidEffort,
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { InlineMediaSkeleton, TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { MarkdownText } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
@@ -42,9 +45,12 @@ const PR_CHIP =
   'inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs';
 
 interface WorkstreamsViewProps {
+  settlingThreadIds: Readonly<Record<string, string>>;
+  onSettle: (stream: Workstream) => void;
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   highlightWorkstreamId?: string | null;
   onHighlightHandled?: () => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
@@ -54,6 +60,12 @@ interface WorkstreamsViewProps {
 
 type StreamFilter = 'all' | 'blocked' | 'running';
 
+export function matchesStreamFilter(stream: Workstream, filter: StreamFilter): boolean {
+  if (filter === 'running') return stream.hasActiveRun === true;
+  if (filter === 'blocked') return stream.blockedOnMeCount > 0;
+  return true;
+}
+
 function ciDotClass(state: OpenPullRequest['checksState']): { cls: string; label: string } | null {
   if (state === 'passing') return { cls: 'bg-[var(--ok)]', label: 'CI passing' };
   if (state === 'failing') return { cls: 'bg-[var(--u-urgent)]', label: 'CI failing' };
@@ -62,9 +74,12 @@ function ciDotClass(state: OpenPullRequest['checksState']): { cls: string; label
 }
 
 export function WorkstreamsView({
+  settlingThreadIds,
+  onSettle,
   snapshot,
   workspaceFilter,
   providerCatalog = [],
+  onRefreshCatalog,
   highlightWorkstreamId,
   onHighlightHandled,
   onSnapshot,
@@ -73,7 +88,7 @@ export function WorkstreamsView({
 }: WorkstreamsViewProps) {
   const [statusFilter, setStatusFilter] = useState<StreamFilter>('all');
   const [query, setQuery] = useState('');
-  const [idleOpen, setIdleOpen] = useState(false);
+  const [idleOpen, setIdleOpen] = useState(true);
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedSub, setSelectedSub] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('');
@@ -121,10 +136,7 @@ export function WorkstreamsView({
     const q = query.trim().toLowerCase();
     return snapshot.workstreams.filter((w) => {
       if (workspaceFilter !== 'all' && w.workspace !== workspaceFilter) return false;
-      if (statusFilter === 'blocked' && w.status !== 'needs_you' && w.status !== 'failed') {
-        return false;
-      }
-      if (statusFilter === 'running' && w.status !== 'running') return false;
+      if (!matchesStreamFilter(w, statusFilter)) return false;
       if (!q) return true;
       const prText = w.openPrs.map((p) => `${p.repository}#${p.number} ${p.title ?? ''}`).join(' ');
       return `${w.title} ${w.activeModel} ${prText} ${w.blockedOnMeSummary.join(' ')}`
@@ -139,14 +151,15 @@ export function WorkstreamsView({
     const waiting: Workstream[] = [];
     const idle: Workstream[] = [];
     for (const w of filtered) {
-      if (w.status === 'failed' || w.status === 'needs_you') blocked.push(w);
-      else if (w.status === 'running') running.push(w);
+      if (statusFilter === 'running') running.push(w);
+      else if (w.status === 'failed' || w.status === 'needs_you') blocked.push(w);
+      else if (w.hasActiveRun) running.push(w);
       else if (w.status === 'waiting_others' || w.openPrs.length > 0) waiting.push(w);
       else idle.push(w);
     }
     blocked.sort((a, b) => (a.status === 'failed' ? -1 : 0) - (b.status === 'failed' ? -1 : 0));
     return { blocked, running, waiting, idle };
-  }, [filtered]);
+  }, [filtered, statusFilter]);
 
   const healthySubs = useMemo(
     () => snapshot.subscriptions.filter((s) => s.canServe),
@@ -171,12 +184,17 @@ export function WorkstreamsView({
       const catEntry = catalogEntries.find((e) => e.providerId === targetProviderId);
       const targetSub = snapshot.subscriptions.find((s) => s.providerId === targetProviderId);
       const targetFamily = inferProviderFamily(catEntry?.provider || targetSub?.provider || targetProviderId);
+      const hasLiveCatalog = Boolean(catEntry && catEntry.models.length > 0 && providerCatalog.length > 0);
       const presets =
         catEntry && catEntry.models.length > 0
           ? catEntry.models.map((m) => m.id)
           : (MODEL_PRESETS_BY_PROVIDER[targetFamily] ?? []);
       const currentSub = snapshot.subscriptions.find((s) => s.providerId === currentProvider);
       const currentFamily = inferProviderFamily(currentSub?.provider || currentProvider);
+      if (hasLiveCatalog) {
+        if (currentModel && presets.includes(currentModel)) return currentModel;
+        return catEntry?.defaultModel ?? presets[0] ?? '';
+      }
       if (
         currentModel &&
         currentModel !== 'unknown' &&
@@ -188,8 +206,34 @@ export function WorkstreamsView({
       }
       return catEntry?.defaultModel ?? presets[0] ?? '';
     },
-    [catalogEntries, snapshot.subscriptions]
+    [catalogEntries, providerCatalog.length, snapshot.subscriptions]
   );
+
+  // Immediately clear or replace retired models/providers from in-memory workstream config state on catalog refresh.
+  useEffect(() => {
+    if (!configuringId || providerCatalog.length === 0 || !selectedSub) return;
+    const reconciled = reconcileSelectionWithCatalog(providerCatalog, {
+      providerId: selectedSub,
+      model: selectedModel,
+      effort: selectedEffort,
+      effortOptionId: selectedEffortOptionId,
+    });
+    if (!reconciled.changed) return;
+    if (reconciled.providerRemoved) {
+      const fallbackEntry = providerCatalog.find((e) => e.status === 'ok') ?? providerCatalog[0];
+      const fallbackModel = fallbackEntry?.models[0] ?? null;
+      const fallbackEff = resolveValidEffort(fallbackModel, null);
+      setSelectedSub(fallbackEntry?.providerId ?? '');
+      setSelectedModel(fallbackModel?.id ?? '');
+      setSelectedEffort(fallbackEff.effort);
+      setSelectedEffortOptionId(fallbackEff.optionId);
+      return;
+    }
+    setSelectedSub(reconciled.providerId);
+    setSelectedModel(reconciled.model);
+    setSelectedEffort(reconciled.effort);
+    setSelectedEffortOptionId(reconciled.effortOptionId);
+  }, [configuringId, providerCatalog, selectedSub, selectedModel, selectedEffort, selectedEffortOptionId]);
 
   const loadPeekMessages = useCallback(
     async (threadId: string, versionKey: string, force = false) => {
@@ -242,6 +286,7 @@ export function WorkstreamsView({
 
   const renderStreamRow = (ws: Workstream) => {
     const isConfigOpen = configuringId === ws.id;
+    const settling = Object.hasOwn(settlingThreadIds, ws.threadId);
     const isPeekOpen = peekThreadId === ws.threadId;
     const topAsk = ws.blockedOnMeSummary[0] ?? null;
     const extraAsks = Math.max(0, ws.blockedOnMeSummary.length - 1);
@@ -260,7 +305,7 @@ export function WorkstreamsView({
           className="size-2 shrink-0 rounded-full bg-[var(--u-high)]"
           style={{ boxShadow: '0 0 8px var(--u-high-glow)' }}
         />
-      ) : ws.status === 'running' ? (
+      ) : ws.hasActiveRun ? (
         <span className="ci-breathe size-2 shrink-0 rounded-full bg-[var(--brand)]" />
       ) : (
         <span className="size-1.5 shrink-0 rounded-full bg-[var(--u-low)]" />
@@ -302,7 +347,7 @@ export function WorkstreamsView({
                   })()}
                 </span>
                 <span className={cn(META_FACT, 'tabular-nums')}>active {formatRelativeTime(ws.lastActivityAt)}</span>
-                {ws.runningWorkersCount > 0 && (
+                {ws.hasActiveRun && ws.runningWorkersCount > 0 && (
                   <span className={cn(META_FACT, 'text-[var(--brand-ink)]')}>
                     {ws.runningWorkersCount} worker{ws.runningWorkersCount === 1 ? '' : 's'} running
                   </span>
@@ -337,12 +382,25 @@ export function WorkstreamsView({
             </button>
             <button
               type="button"
+              aria-label={`Settle ${ws.title}`}
+              title="Settle in T3 and close outstanding asks"
+              disabled={settling}
+              aria-busy={settling}
+              onClick={() => onSettle(ws)}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink)] disabled:opacity-60"
+            >
+              {settling ? <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden /> : <CheckCircle2 className="size-3.5" />}
+              {settling ? 'Settling…' : 'Settle'}
+            </button>
+            <button
+              type="button"
               aria-label={`Configure ${ws.title}`}
               title="Model and lane"
               onClick={() => {
                 if (isConfigOpen) {
                   setConfiguringId(null);
                 } else {
+                  onRefreshCatalog?.(false);
                   setConfiguringId(ws.id);
                   const current = snapshot.subscriptions.find(
                     (s) => s.providerId === ws.activeProvider && s.state !== 'signed_out'
@@ -590,7 +648,7 @@ export function WorkstreamsView({
                               : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-50'
                           }`}
                         >
-                          {isLaneBusy && !isCurrentLane && <Loader2 className="size-3 animate-spin" />}
+                          {isLaneBusy && !isCurrentLane && <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />}
                           {laneVal} lane
                         </button>
                       );
@@ -627,17 +685,30 @@ export function WorkstreamsView({
                     }
                     className="inline-flex items-center gap-1 hover:text-[var(--ink)] disabled:opacity-50"
                   >
-                    <RefreshCw className={`size-3 ${peekLoading ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`size-3 ${peekLoading ? 'motion-safe:animate-spin' : ''}`} aria-hidden />
                     Refresh
                   </button>
                 </div>
                 {peekLoading ? (
-                  <div className="flex items-center gap-2 py-4 text-xs text-[var(--ink-tertiary)]">
-                    <Loader2 className="size-3.5 animate-spin" />
-                    Loading recent turns...
-                  </div>
+                  <TimelineSkeleton count={3} compact label="Loading recent turns" />
                 ) : peekError ? (
-                  <p className="py-2 text-xs text-[var(--u-urgent-ink)]">{peekError}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-[var(--u-urgent-ink)]">
+                    <span>{peekError}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void loadPeekMessages(
+                          ws.threadId,
+                          `${ws.itemCount}:${ws.lastActivityAt}`,
+                          true
+                        )
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                    >
+                      <RefreshCw className="size-3" aria-hidden />
+                      Retry
+                    </button>
+                  </div>
                 ) : peekMessages.length === 0 ? (
                   <p className="py-2 text-xs text-[var(--ink-tertiary)]">No messages available.</p>
                 ) : (
@@ -708,11 +779,18 @@ export function WorkstreamsView({
                             <span>{formatPktTime(m.createdAt)}</span>
                           </div>
                           <MarkdownText content={shownText} compact />
+                          {fullLoading && (
+                            <InlineMediaSkeleton
+                              variant="message"
+                              label="Loading full message"
+                              className="mt-1.5 border-t border-[var(--hairline)] pt-2"
+                            />
+                          )}
                           {isLong && (
                             <div className="mt-1.5 flex flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-1.5 text-[11px]">
                               <span className="text-[var(--ink-tertiary)]">
                                 {fullLoading
-                                  ? 'Loading full message…'
+                                  ? 'Fetching full message'
                                   : isExpanded && !stillServerTruncated
                                     ? 'Showing full message'
                                     : stillServerTruncated
@@ -726,17 +804,24 @@ export function WorkstreamsView({
                                 disabled={fullLoading}
                                 data-peek-expand={m.id}
                                 onClick={() => void toggleExpand()}
-                                className="font-medium text-[var(--brand-ink)] underline-offset-2 hover:underline disabled:opacity-50"
+                                className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] underline-offset-2 hover:underline disabled:opacity-60"
                               >
-                                {fullLoading
-                                  ? 'Loading…'
-                                  : isExpanded && !stillServerTruncated
-                                    ? 'Show less'
-                                    : stillServerTruncated
-                                      ? fullError
-                                        ? 'Retry full message'
-                                        : 'Load full message'
-                                      : 'Show full message'}
+                                {fullLoading ? (
+                                  <>
+                                    <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+                                    <span>Loading</span>
+                                  </>
+                                ) : isExpanded && !stillServerTruncated ? (
+                                  'Show less'
+                                ) : stillServerTruncated ? (
+                                  fullError ? (
+                                    'Retry full message'
+                                  ) : (
+                                    'Load full message'
+                                  )
+                                ) : (
+                                  'Show full message'
+                                )}
                               </button>
                               {ws.blockedOnMeCount > 0 && (
                                 <button

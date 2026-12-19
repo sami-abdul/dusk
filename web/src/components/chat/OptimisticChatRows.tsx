@@ -1,4 +1,5 @@
-import { AnimatePresence, motion } from 'motion/react';
+import { useEffect, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AlertCircle, Check, Clock, Loader2, Pencil, RotateCw, X } from 'lucide-react';
 import { ChatAvatar } from '@/components/chat/ChatBubble';
 import { pktClock } from '@/components/chat/grouping';
@@ -6,12 +7,36 @@ import type { QueuedMessageItem } from '@/components/composer/useMessageQueue';
 import { RichContent } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
 import { spring } from '@/lib/springs';
+import type { ActiveRunInfo } from '@/lib/types';
 import { cn } from '@/lib/utils';
+
+export function formatWorkingElapsed(
+  startedAtIso: string | null | undefined,
+  nowMs = Date.now()
+): string | null {
+  if (!startedAtIso) return null;
+  const startMs = Date.parse(startedAtIso);
+  if (!Number.isFinite(startMs)) return null;
+  const sec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) {
+    const mins = Math.floor(sec / 60);
+    const remSec = sec % 60;
+    return `${mins}m ${remSec}s`;
+  }
+  const hrs = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  return `${hrs}h ${mins}m`;
+}
 
 export interface OptimisticChatRowsProps {
   items: QueuedMessageItem[];
   paused?: boolean;
   agentWorking: boolean;
+  activeRun?: ActiveRunInfo | null;
+  workingStartedAt?: string | null;
+  /** Optional fixed clock for deterministic SSR/unit tests. */
+  nowMs?: number;
   onRetry: (id: string) => void;
   onEdit: (id: string) => void;
   onCancelQueued: (id: string) => void;
@@ -19,18 +44,46 @@ export interface OptimisticChatRowsProps {
 
 /**
  * Renders optimistic outgoing bubbles (`queued`, `sending`, `sent`, `failed`) and the live
- * `"Agent is working..."` indicator directly underneath `<ChatThread />` inside `CardDetail`.
+ * `"Agent is working"` indicator (with live elapsed timer when a run start timestamp is known)
+ * directly underneath `<ChatThread />` inside `CardDetail`.
  */
 export function OptimisticChatRows({
   items,
   paused = false,
   agentWorking,
+  activeRun = null,
+  workingStartedAt = null,
+  nowMs,
   onRetry,
   onEdit,
   onCancelQueued,
 }: OptimisticChatRowsProps) {
-  if (items.length === 0 && !agentWorking) return null;
+  const reducedMotion = useReducedMotion();
+  const showWorking = agentWorking || Boolean(activeRun);
+  const effectiveStartedAt = activeRun?.startedAt ?? workingStartedAt ?? null;
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => nowMs ?? Date.now());
+
+  useEffect(() => {
+    if (nowMs !== undefined || !showWorking || !effectiveStartedAt) return;
+    setLiveNowMs(Date.now());
+    const timer = setInterval(() => {
+      setLiveNowMs(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [nowMs, showWorking, effectiveStartedAt]);
+
+  if (items.length === 0 && !showWorking) return null;
   const hasBlocker = items.some((entry) => entry.delivery === 'failed' || entry.delivery === 'sending');
+  const elapsedLabel = formatWorkingElapsed(effectiveStartedAt, nowMs ?? liveNowMs);
+  const workingStatus = activeRun?.status ?? (agentWorking ? 'running' : null);
+  const workingCopy =
+    elapsedLabel !== null
+      ? workingStatus === 'starting'
+        ? 'Agent is starting'
+        : 'Agent is working'
+      : 'Agent is working...';
 
   return (
     <div data-optimistic-chat-rows className="flex flex-col">
@@ -76,7 +129,7 @@ export function OptimisticChatRows({
 
                   {sending && (
                     <span className="inline-flex items-center gap-1 text-[var(--brand-ink)]">
-                      <Loader2 className="size-3 animate-spin" aria-hidden />
+                      <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
                       <span>Sending</span>
                     </span>
                   )}
@@ -183,16 +236,17 @@ export function OptimisticChatRows({
           );
         })}
 
-        {agentWorking && (
+        {showWorking && (
           <motion.div
             key="agent-working-bubble"
             role="status"
             aria-live="polite"
             data-agent-working
-            initial={{ opacity: 0, y: 6, scale: 0.97 }}
+            data-run-status={workingStatus ?? undefined}
+            initial={reducedMotion ? false : { opacity: 0, y: 6, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 4, scale: 0.97, transition: spring.fast.exit }}
-            transition={spring.fast}
+            exit={reducedMotion ? undefined : { opacity: 0, y: 4, scale: 0.97, transition: spring.fast.exit }}
+            transition={reducedMotion ? { duration: 0 } : spring.fast}
             className="mt-2.5 flex items-end justify-start gap-2"
           >
             <ChatAvatar name="Agent" />
@@ -211,7 +265,22 @@ export function OptimisticChatRows({
                   style={{ animationDelay: '440ms' }}
                 />
               </span>
-              <span>Agent is working...</span>
+              <span className="inline-flex items-center gap-1.5">
+                <span>{workingCopy}</span>
+                {elapsedLabel !== null && (
+                  <>
+                    <span aria-hidden className="text-[var(--ink-tertiary)]">
+                      ·
+                    </span>
+                    <span
+                      data-working-elapsed
+                      className="font-mono text-[11.5px] tabular-nums text-[var(--ink-tertiary)]"
+                    >
+                      {elapsedLabel}
+                    </span>
+                  </>
+                )}
+              </span>
             </div>
           </motion.div>
         )}

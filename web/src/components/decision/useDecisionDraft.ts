@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
@@ -17,19 +18,14 @@ import {
 
 function readStored(cardId: string, askMessageId: string | null): DecisionDraft {
   try {
-    return parseStoredDraft(window.sessionStorage.getItem(draftStorageKey(cardId)), askMessageId);
+    return parseStoredDraft(readCardDraft(draftStorageKey(cardId)), askMessageId);
   } catch {
     return emptyDraft(askMessageId);
   }
 }
 
 function writeStored(cardId: string, draft: DecisionDraft): void {
-  try {
-    if (isDraftEmpty(draft)) window.sessionStorage.removeItem(draftStorageKey(cardId));
-    else window.sessionStorage.setItem(draftStorageKey(cardId), JSON.stringify(draft));
-  } catch {
-    // Storage full or blocked: the draft still lives in memory for this view.
-  }
+  writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : JSON.stringify(draft));
 }
 
 /**
@@ -51,7 +47,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     setDraft(cardId ? readStored(cardId, askMessageId) : emptyDraft(null));
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (cardId) writeStored(cardId, draft);
   }, [cardId, draft]);
 

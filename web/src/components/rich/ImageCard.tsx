@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
-import { Globe, ImageOff } from 'lucide-react';
+import { Globe, ImageOff, RotateCw } from 'lucide-react';
+import { InlineMediaSkeleton, LoadingSpinner } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { mediaUrl } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -63,30 +64,43 @@ interface Dimensions {
   h: number;
 }
 
+function imageSrcWithRetry(image: ResolvedImage, retryCount: number): string | undefined {
+  if (!image.src) return undefined;
+  if (retryCount <= 0 || image.remote) return image.src;
+  const sep = image.src.includes('?') ? '&' : '?';
+  return `${image.src}${sep}retry=${retryCount}`;
+}
+
 function Tile({
   image,
   single,
   blocked,
   failed,
+  retryCount,
   dimensions,
   onAllowRemote,
   remoteCount,
   onOpen,
   onLoad,
   onError,
+  onRetry,
 }: {
   image: ResolvedImage;
   single: boolean;
   blocked: boolean;
   failed: boolean;
+  retryCount: number;
   dimensions: Dimensions | undefined;
   onAllowRemote: () => void;
   remoteCount: number;
   onOpen: () => void;
   onLoad: (d: Dimensions) => void;
   onError: () => void;
+  onRetry: () => void;
 }) {
   const showImage = image.src !== null && !blocked && !failed;
+  const isLoading = showImage && !dimensions;
+  const effectiveSrc = imageSrcWithRetry(image, retryCount);
   return (
     <figure
       data-image-card
@@ -95,30 +109,34 @@ function Tile({
     >
       <div className={cn('ci-checker relative flex items-center justify-center', single ? 'min-h-[88px]' : 'aspect-[4/3]')}>
         {showImage ? (
-          <button
-            type="button"
-            onClick={onOpen}
-            aria-label={`Open image ${image.name}`}
-            className={cn(
-              'group block cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-inset',
-              single ? 'max-w-full' : 'absolute inset-0 flex items-center justify-center'
-            )}
-          >
-            <img
-              src={image.src ?? undefined}
-              alt={image.alt}
-              loading="lazy"
-              decoding="async"
-              draggable={false}
-              onLoad={(e) => onLoad({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-              onError={onError}
+          <>
+            {isLoading && <InlineMediaSkeleton variant="image" label={image.name} />}
+            <button
+              type="button"
+              onClick={onOpen}
+              aria-label={`Open image ${image.name}`}
               className={cn(
-                'block transition-opacity duration-150 group-hover:opacity-95',
-                single ? 'max-h-[420px] w-auto max-w-full' : 'max-h-full max-w-full object-contain',
-                !dimensions && 'opacity-0'
+                'group block cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-inset',
+                single ? 'max-w-full' : 'absolute inset-0 flex items-center justify-center'
               )}
-            />
-          </button>
+            >
+              <img
+                key={`${image.src}-${retryCount}`}
+                src={effectiveSrc}
+                alt={image.alt}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                onLoad={(e) => onLoad({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+                onError={onError}
+                className={cn(
+                  'block transition-opacity duration-150 group-hover:opacity-95',
+                  single ? 'max-h-[420px] w-auto max-w-full' : 'max-h-full max-w-full object-contain',
+                  !dimensions && 'opacity-0'
+                )}
+              />
+            </button>
+          </>
         ) : blocked ? (
           <div className="flex flex-col items-center gap-2 px-4 py-5 text-center">
             <Globe className="size-4 text-[var(--ink-tertiary)]" strokeWidth={1.5} aria-hidden />
@@ -128,9 +146,21 @@ function Tile({
             </Button>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-1.5 px-4 py-5 text-center">
+          <div className="flex flex-col items-center gap-2 px-4 py-5 text-center">
             <ImageOff className="size-4 text-[var(--ink-tertiary)]" strokeWidth={1.5} aria-hidden />
             <span className="text-[12px] text-[var(--ink-tertiary)]">Could not load this image</span>
+            {image.src !== null && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                leadingIcon={RotateCw}
+                data-retry-image
+                onClick={onRetry}
+              >
+                Retry
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -139,7 +169,15 @@ function Tile({
           {image.name}
         </span>
         <span data-image-dimensions className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
-          {dimensions ? `${dimensions.w} × ${dimensions.h}` : image.remote && blocked ? 'Remote' : ''}
+          {dimensions ? (
+            `${dimensions.w} × ${dimensions.h}`
+          ) : image.remote && blocked ? (
+            'Remote'
+          ) : isLoading ? (
+            <LoadingSpinner size="xs" srLabel={`Loading ${image.name}`} />
+          ) : (
+            ''
+          )}
         </span>
       </figcaption>
     </figure>
@@ -155,6 +193,7 @@ export function ImageGallery({ images, className }: { images: RichImage[]; class
   const [remoteAllowed, setRemoteAllowed] = useState(false);
   const [dimensions, setDimensions] = useState<Record<number, Dimensions>>({});
   const [failed, setFailed] = useState<Record<number, true>>({});
+  const [retryCounts, setRetryCounts] = useState<Record<number, number>>({});
   const [openAt, setOpenAt] = useState<number | null>(null);
 
   const remoteCount = resolved.filter((r) => r.remote && r.src !== null).length;
@@ -182,17 +221,32 @@ export function ImageGallery({ images, className }: { images: RichImage[]; class
           single={single}
           blocked={image.remote && !remoteAllowed}
           failed={Boolean(failed[index])}
+          retryCount={retryCounts[index] ?? 0}
           dimensions={dimensions[index]}
           remoteCount={remoteCount}
           onAllowRemote={() => setRemoteAllowed(true)}
           onOpen={() => setOpenAt(index)}
           onLoad={(d) => setDimensions((current) => ({ ...current, [index]: d }))}
           onError={() => setFailed((current) => ({ ...current, [index]: true }))}
+          onRetry={() => {
+            setFailed((current) => {
+              const next = { ...current };
+              delete next[index];
+              return next;
+            });
+            setRetryCounts((current) => ({ ...current, [index]: (current[index] ?? 0) + 1 }));
+          }}
         />
       ))}
       <AnimatePresence>
         {openPosition !== -1 && (
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div className="dark fixed inset-0 z-[75] flex items-center justify-center bg-[rgb(13_14_16/0.94)] backdrop-blur-sm">
+                <InlineMediaSkeleton variant="lightbox" label={viewable[openPosition]?.image.name} />
+              </div>
+            }
+          >
             <Lightbox
               images={viewable.map(({ image }) => ({ src: image.src as string, name: image.name, alt: image.alt }))}
               index={openPosition}

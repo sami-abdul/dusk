@@ -310,6 +310,62 @@ describe('Comms attention and event identity', () => {
   });
 });
 
+describe('workspace changes', () => {
+  it('reclassifies cached rows on a split even when history and trackers are offline', async () => {
+    const { config, store, sync } = server;
+    vi.spyOn(healthCollector, 'collectHealthAndUsage').mockResolvedValue({
+      health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [],
+    });
+    vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [], error: 'offline' });
+    vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: 'offline' });
+    seed('ask', 'Pick a plan', { threadTitle: 'Research design' });
+    seed('valid', 'Pick a date', { threadTitle: 'Research date', threadId: 'other-thread', workspace: 'delivery' });
+    seed('later', 'Choose a date', {
+      status: 'snoozed', threadTitle: 'Delivery calendar', threadId: 'later-thread', snoozedUntil: '2099-01-01',
+    });
+    store.replaceWorkstreams([{
+      id: 'ws', workspace: 'test', threadId: 'test-thread', threadLink: '', title: 'Research design',
+      status: 'needs_you', activeProvider: 'slot', activeModel: 'model', lane: 'min', blockedOnMeCount: 1,
+      waitingOnOthersCount: 0, runningWorkersCount: 0, itemCount: 1, compactionRisk: false, openPrs: [],
+      blockedOnMeSummary: ['Pick a plan'], waitingOnOthersSummary: [], runningSummary: [], lastActivityAt: first,
+    }]);
+    store.upsertCommsItem(comm({ sourceFile: 'research-mail.md', subject: 'Delivery plan' }));
+    store.upsertCommsItem(comm({ id: 'draft', threadId: 'test-thread', sourceFile: null,
+      direction: 'outbound_draft', state: 'pending_review', fullText: 'Draft to review' }));
+    for (const source of ['linear', 'plane'] as const) {
+      store.replaceTrackerItems(source, [{
+        id: source, source, workspace: 'test', issueKey: 'TEST-1', title: 'Track progress', stateName: 'Open',
+        stateGroup: 'active', priority: 'normal', assigneeName: null, ownerBucket: 'me', dueDate: '2026-12-17',
+        isOverdue: true, isDueToday: false, url: null, projectName: null, updatedAt: first,
+      }]);
+    }
+    seed('triage', 'Tracker items', { kind: 'tracker_triage', threadId: null, threadTitle: null,
+      sourceRef: 'tracker:test', channel: 'Plane', metadata: { trackerItemIds: ['plane', 'linear'] } });
+
+    config.workspaces = [
+      { id: 'research', label: 'Research', threadTitlePatterns: ['research'], commsFilePatterns: ['research-mail'], trackerSources: ['plane'] },
+      { id: 'delivery', label: 'Delivery', threadTitlePatterns: ['delivery'], commsFilePatterns: ['delivery'], trackerSources: ['linear'] },
+    ];
+    for (let pass = 0; pass < 2; pass++) {
+      const snapshot = await sync.syncNow(false);
+      expect(store.getCardById('ask')?.workspace).toBe('research');
+      expect(store.getCardById('valid')?.workspace).toBe('delivery');
+      expect(store.getCardById('later')).toMatchObject({ workspace: 'delivery', status: 'snoozed' });
+      expect(snapshot.workstreams).toMatchObject([{ workspace: 'research' }]);
+      expect(store.getCommsById('conversation')?.workspace).toBe('research');
+      expect(store.getCommsById('draft')).toMatchObject({ workspace: 'research', fullText: 'Draft to review' });
+      expect(store.getTrackerItemById('plane')?.workspace).toBe('research');
+      expect(store.getTrackerItemById('linear')?.workspace).toBe('delivery');
+      const triage = snapshot.cards.filter((c) => c.kind === 'tracker_triage' && c.status === 'open');
+      expect(triage).toHaveLength(2);
+      expect(triage.find((c) => c.id === 'triage')).toMatchObject({
+        workspace: 'research', sourceRef: 'tracker:research', metadata: { trackerItemIds: ['plane'] },
+      });
+      expect(triage.find((c) => c.workspace === 'delivery')?.metadata.trackerItemIds).toEqual(['linear']);
+    }
+  });
+});
+
 describe('Health triage', () => {
   it('retains a single alert across failed syncs, then resolves it on a successful history read', async () => {
     vi.spyOn(healthCollector, 'collectHealthAndUsage').mockResolvedValue({
@@ -511,7 +567,7 @@ describe('T3 parsing and coverage', () => {
       'CREATE TABLE orchestration_v2_projection_messages(message_id TEXT, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);' +
       'CREATE TABLE projection_projects(project_id TEXT,title TEXT, default_model_selection_json TEXT,deleted_at TEXT,archived_at TEXT);' +
       'CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,payload_json TEXT,subagent_id TEXT,status TEXT,updated_at TEXT);' +
-      'CREATE TABLE orchestration_v2_projection_runs(provider_instance_id TEXT,provider TEXT,status TEXT,requested_at TEXT);');
+      'CREATE TABLE orchestration_v2_projection_runs(provider_instance_id TEXT,provider TEXT,status TEXT,requested_at TEXT, thread_id TEXT, completed_at TEXT);');
     const thread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES(?, 'test', ?, 'slot', 'codex', ?, ?, NULL, NULL)");
     const message = db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)');
     const now = Date.now();
@@ -547,6 +603,7 @@ describe('T3 parsing and coverage', () => {
     ].join('\n'), { mode: 0o700 });
     const result = await collectFromT3(server.config);
     expect(result.t3Error).toBeNull();
+    expect(result.workstreams).toHaveLength(205);
     expect(result.coverage).toEqual({ incomplete: true, threadsScanned: 200, threadsOmitted: 5,
       messageWindowsTruncated: 1, asksOmitted: 1 });
     expect(result.cards.filter((c) => c.threadId === 'thread-201')).toHaveLength(10);
@@ -1341,9 +1398,14 @@ else console.log('[]');
     syncSpy.mockRestore();
     const realHealth = await healthCollector.collectHealthAndUsage(
       { ...server.config, wattsonDir: directory, vaultDir: directory },
-      new Map()
+      new Map([['runs-only', { runs: 1, failed: 0 }]])
     );
     expect(realHealth.verifiedLimitedSubIds?.has('sub_u-qex')).toBe(true);
+    const readings = new Map(realHealth.subscriptions.map((s) => [s.providerId, s]));
+    for (const id of ['u-unk', 'u-err', 'runs-only']) {
+      expect(readings.get(id), id).toMatchObject({ state: 'unknown', canServe: false });
+    }
+    expect(readings.get('u-qex')).toMatchObject({ state: 'limited', quotaExhausted: true });
     expect(realHealth.verifiedLimitedSubIds?.has('sub_u-unk')).toBe(false);
     expect(realHealth.verifiedLimitedSubIds?.has('sub_u-err')).toBe(false);
 

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -9,10 +11,12 @@ import {
   Clock,
   History,
   Loader2,
+  Mic,
   Play,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -20,11 +24,13 @@ import {
   ModelEffortPicker,
 } from '@/components/composer/ModelEffortPicker';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { formatPktTime, formatRelativeTime } from '@/lib/api';
+import { usePushNotifications } from '@/hooks/usePushNotifications';
+import { api, formatPktTime, formatRelativeTime } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type {
   AutomationIntervalMinutes,
@@ -40,6 +46,8 @@ import { cn } from '@/lib/utils';
 
 const INTERVAL_OPTIONS: { value: AutomationIntervalMinutes; label: string }[] = [
   { value: 0, label: 'Manual only' },
+  { value: 2, label: '2m' },
+  { value: 5, label: '5m' },
   { value: 10, label: '10m' },
   { value: 15, label: '15m' },
   { value: 30, label: '30m' },
@@ -98,22 +106,22 @@ export interface AutomationSettingsViewProps {
   snapshot: DashboardSnapshot;
   /** Dynamic provider catalog when pre-loaded by App; falls back to `GET /api/providers/catalog` + `snapshot.subscriptions`. */
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth?: () => void;
 }
 
 /**
- * Unified Automation & Cleanup Settings view:
- * - Master toggle ("Automated maintenance")
- * - Single unified Subscription + Model + Effort selector powered by `ModelEffortPicker`
- * - Schedule interval pills (Manual only, 10m, 15m, 30m, 60m)
- * - "Run all now" button with live spinner + summary toast
- * - Extensible task list (reconcile_cards, reconcile_comms, triage_degraded_health, + any future task)
- * - Collapsible recent runs history
+ * Unified Settings view:
+ * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
+ *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
+ * - Push & Local Voice notifications and faster-whisper status
+ * - Priority & Noise Rules management
  */
 export function AutomationSettingsView({
   snapshot,
   providerCatalog,
+  onRefreshCatalog,
   onSnapshot,
   onOpenHealth,
 }: AutomationSettingsViewProps) {
@@ -122,8 +130,10 @@ export function AutomationSettingsView({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fetchedCatalog, setFetchedCatalog] = useState<ProviderCatalogEntry[]>([]);
   const [runsOpen, setRunsOpen] = useState(false);
+  const [pushAction, setPushAction] = useState<'enable' | 'test' | null>(null);
 
   const actions = useActionFeedback();
+  const push = usePushNotifications(snapshot.pushStatus.vapidPublicKey);
 
   const loadSettings = useCallback(async (silent = false) => {
     if (!silent) {
@@ -146,29 +156,41 @@ export function AutomationSettingsView({
     void loadSettings(false);
   }, [loadSettings]);
 
-  // Load dynamic provider catalog if parent did not supply one.
+  // Load and refresh dynamic provider catalog if parent did not supply one.
   useEffect(() => {
     if (providerCatalog && providerCatalog.length > 0) return;
     let active = true;
     void pr11Api
       .getProviderCatalog()
       .then((entries) => {
-        if (active && entries.length > 0) setFetchedCatalog(entries);
+        if (active) setFetchedCatalog(entries);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [providerCatalog]);
+  }, [providerCatalog, snapshot.syncedAt]);
 
-  const catalogEntries = useMemo(() => {
+  const activeLiveCatalog = useMemo(() => {
     if (providerCatalog && providerCatalog.length > 0) return providerCatalog;
     if (fetchedCatalog.length > 0) return fetchedCatalog;
+    return [];
+  }, [providerCatalog, fetchedCatalog]);
+
+  const catalogEntries = useMemo(() => {
+    if (activeLiveCatalog.length > 0) return activeLiveCatalog;
     return buildFallbackProviderCatalog(snapshot.subscriptions, {
       activeProviderId: settings?.provider,
       activeModel: settings?.model,
     });
-  }, [providerCatalog, fetchedCatalog, snapshot.subscriptions, settings?.provider, settings?.model]);
+  }, [activeLiveCatalog, snapshot.subscriptions, settings?.provider, settings?.model]);
+
+  const savedModelRetired = useMemo(() => {
+    if (!settings?.provider || !settings?.model || activeLiveCatalog.length === 0) return false;
+    const entry = activeLiveCatalog.find((e) => e.providerId === settings.provider);
+    if (!entry) return true;
+    return entry.models.length > 0 && !entry.models.some((m) => m.id === settings.model);
+  }, [settings?.provider, settings?.model, activeLiveCatalog]);
 
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
@@ -310,10 +332,10 @@ export function AutomationSettingsView({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-4">
           <div className="min-w-0">
             <h1 className="font-display text-[22px] text-[var(--ink)]">
-              Automation &amp; Cleanup
+              Settings
             </h1>
             <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-              Background maintenance tasks share one model slot and interval schedule.
+              Automation &amp; cleanup, push notifications, local voice, and inbox priority rules.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -343,10 +365,7 @@ export function AutomationSettingsView({
         </div>
 
         {loading && !settings ? (
-          <div className="flex items-center gap-2.5 rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] px-5 py-8 text-[13px] text-[var(--ink-tertiary)]">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
-            Loading automation settings...
-          </div>
+          <SettingsSkeleton />
         ) : loadError && !settings ? (
           <div
             role="alert"
@@ -426,15 +445,24 @@ export function AutomationSettingsView({
                 <ModelEffortPicker
                   entries={catalogEntries}
                   providerId={settings.provider}
-                  model={settings.model}
-                  effort={settings.effort}
+                  model={savedModelRetired ? '' : settings.model}
+                  effort={savedModelRetired ? null : settings.effort}
                   mode="popover"
                   triggerVariant="field"
                   side="bottom"
                   align="start"
+                  onRefreshCatalog={() => onRefreshCatalog?.(false)}
                   saving={actions.isBusy('model-effort')}
                   onSelect={handleModelEffortSelect}
                 />
+                {savedModelRetired && (
+                  <p
+                    data-retired-model-notice
+                    className="mt-2 text-[11.5px] leading-[16px] text-[var(--u-high-ink)]"
+                  >
+                    Previously configured model is no longer available in T3. Pick a current model above.
+                  </p>
+                )}
               </div>
 
               {/* Row 3: Schedule interval pills */}
@@ -711,6 +739,180 @@ export function AutomationSettingsView({
             </section>
           </>
         ) : null}
+
+        {/* Push Notifications, Local Voice & Learned Priority/Noise Rules */}
+        <section
+          aria-label="Notifications, voice, and priority rules"
+          className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+        >
+          <div
+            data-settings-push-voice
+            className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
+          >
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
+              <Bell className="size-4 text-[var(--brand)]" aria-hidden />
+              Push &amp; Local Voice
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              Alerts fire only on unresolved human asks, faulty connectors, and subscriptions needing
+              sign-in. Quiet hours:{' '}
+              <span className="font-mono">
+                {String(snapshot.pushStatus.quietHoursPkt.start).padStart(2, '0')}:00-
+                {String(snapshot.pushStatus.quietHoursPkt.end).padStart(2, '0')}:00 PKT
+              </span>
+              .
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={push.busy}
+                data-enable-push
+                onClick={async () => {
+                  setPushAction('enable');
+                  try {
+                    const ok = await push.enable();
+                    if (ok) {
+                      const snap = await api.getSnapshot();
+                      onSnapshot(snap);
+                    }
+                  } catch (err) {
+                    toast.error('Push setup failed', { description: (err as Error).message });
+                  } finally {
+                    setPushAction(null);
+                  }
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-[var(--on-brand)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
+              >
+                {push.busy && pushAction === 'enable' ? (
+                  <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden />
+                ) : (
+                  <BellRing className="size-3.5" aria-hidden />
+                )}
+                Enable Push ({snapshot.pushStatus.subscriptionCount})
+              </button>
+              <button
+                type="button"
+                disabled={push.busy || snapshot.pushStatus.subscriptionCount === 0}
+                data-send-test-push
+                onClick={async () => {
+                  setPushAction('test');
+                  try {
+                    await push.sendTest();
+                  } finally {
+                    setPushAction(null);
+                  }
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-40"
+              >
+                {push.busy && pushAction === 'test' && (
+                  <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+                )}
+                Send Test
+              </button>
+            </div>
+            {push.status && (
+              <p className="mt-2 text-xs text-[var(--ink-secondary)]">{push.status}</p>
+            )}
+            <div className="mt-4 flex items-center justify-between border-t border-[var(--hairline)] pt-3 text-xs">
+              <span className="flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                <Mic className="size-3.5" aria-hidden />
+                faster-whisper ({snapshot.voiceStatus.model})
+              </span>
+              <span
+                className={`font-mono ${
+                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]'
+                }`}
+              >
+                {snapshot.voiceStatus.available
+                  ? snapshot.voiceStatus.warm
+                    ? 'Warm'
+                    : 'Ready'
+                  : 'Not installed'}
+              </span>
+            </div>
+          </div>
+
+          <div
+            data-settings-rules
+            className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
+          >
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
+              <SlidersHorizontal className="size-4 text-[var(--brand)]" aria-hidden />
+              Priority &amp; Noise Rules ({snapshot.rules.length})
+            </h2>
+            {snapshot.rules.length === 0 ? (
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
+                No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
+                inbox.
+              </p>
+            ) : (
+              <div className="mt-3 divide-y divide-[var(--hairline)]">
+                {snapshot.rules.map((r) => (
+                  <div
+                    key={r.id}
+                    data-rule-row={r.id}
+                    className="flex items-center justify-between gap-2 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
+                            r.ruleType === 'suppress'
+                              ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+                              : r.ruleType === 'boost'
+                                ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
+                                : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
+                          }`}
+                        >
+                          {r.ruleType}
+                        </span>
+                        <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
+                        {r.matchField} = &ldquo;{r.matchValue}&rdquo;
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={r.active}
+                        aria-label={`${r.active ? 'Disable' : 'Enable'} rule ${r.reason}`}
+                        data-rule-toggle={r.id}
+                        onClick={async () => {
+                          try {
+                            const res = await api.toggleRule(r.id, !r.active);
+                            onSnapshot(res.snapshot);
+                          } catch (err) {
+                            toast.error('Rule update failed', { description: (err as Error).message });
+                          }
+                        }}
+                        className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      >
+                        {r.active ? 'On' : 'Off'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete rule ${r.reason}`}
+                        data-rule-delete={r.id}
+                        onClick={async () => {
+                          try {
+                            const res = await api.deleteRule(r.id);
+                            onSnapshot(res.snapshot);
+                          } catch (err) {
+                            toast.error('Rule delete failed', { description: (err as Error).message });
+                          }
+                        }}
+                        className="cursor-pointer rounded p-1 text-[var(--ink-tertiary)] outline-none hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
       </div>
     </div>
   );

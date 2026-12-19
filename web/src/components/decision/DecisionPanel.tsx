@@ -118,7 +118,7 @@ export function DecisionPanel({
   );
 
   useEffect(() => {
-    if (!keysEnabled || disabled) return;
+    if (!keysEnabled || disabled || sending) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event)) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
@@ -154,9 +154,9 @@ export function DecisionPanel({
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
       if (event.shiftKey || !activeRow || folded) return;
-      if (letter === 'd' && activeRow.accept) {
+      if (letter === 'd') {
         event.preventDefault();
-        choose(activeRow, activeRow.accept);
+        choose(activeRow, activeRow.accept ?? 'approve');
       } else if (letter === 'o') {
         event.preventDefault();
         choose(activeRow, 'override');
@@ -167,7 +167,7 @@ export function DecisionPanel({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [keysEnabled, disabled, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
+  }, [keysEnabled, disabled, sending, pending, activeRow, safeUnset.length, selectSafe, choose, folded]);
 
   // The preview closes on Escape and on a click anywhere outside the footer.
   useEffect(() => {
@@ -234,7 +234,7 @@ export function DecisionPanel({
         {takeAll ? (
           <GlassActionButton
             size="sm"
-            disabled={disabled}
+            disabled={disabled || sending}
             resetKey={draft.askMessageId ?? 'none'}
             pendingLabel="Sending"
             successLabel="Sent"
@@ -249,7 +249,7 @@ export function DecisionPanel({
               type="button"
               size="compact"
               variant="tertiary"
-              disabled={disabled}
+              disabled={disabled || sending}
               shortcut={touch ? undefined : '⇧D'}
               data-safe-defaults
               onClick={selectSafe}

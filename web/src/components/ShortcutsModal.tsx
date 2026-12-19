@@ -41,9 +41,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     column: 1,
     items: [
       { keys: ['1', '…', '9'], label: 'Pick a decision, on a card with two or more' },
-      { keys: ['D'], label: 'Use the default, or approve' },
+      { keys: ['D'], label: 'Stage approval' },
       { keys: ['O'], label: 'Override with your own answer' },
-      { keys: ['H'], label: 'Hold' },
+      { keys: ['H'], label: 'Defer and keep the ask open' },
       { keys: ['⇧D'], label: 'Use every safe default' },
       { keys: ['⌘↵'], label: 'Send the answers' },
     ],

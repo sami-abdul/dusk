@@ -49,15 +49,21 @@ export function resolveActiveSubBannerState(
         ? activeSub.name
         : activeSub.providerId;
   const rawState = 'status' in activeSub ? activeSub.status : activeSub.state;
+  const fiveHourFull = (activeSub.fiveHourPct ?? 0) >= 100;
+  const sevenDayFull = (activeSub.sevenDayPct ?? 0) >= 100;
+  const exhausted = fiveHourFull || sevenDayFull || ('quotaExhausted' in activeSub && activeSub.quotaExhausted);
+  const canServe = 'canServe' in activeSub && activeSub.canServe;
   const status: ResolvedSubBannerState['status'] =
-    rawState === 'limited'
+    rawState === 'limited' && exhausted && !canServe
       ? 'limited'
       : rawState === 'signed_out'
         ? 'signed_out'
         : rawState === 'ok' || rawState === 'can_serve'
           ? 'ok'
           : 'unknown';
-  const resetsAt = activeSub.fiveHourResetsAt ?? activeSub.sevenDayResetsAt ?? null;
+  const resetsAt = sevenDayFull
+    ? activeSub.sevenDayResetsAt ?? null
+    : activeSub.fiveHourResetsAt ?? activeSub.sevenDayResetsAt ?? null;
   return { accountName, status, resetsAt };
 }
 
@@ -194,7 +200,7 @@ export function ComposerEdgeBanners({
           >
             <Banner status="warning" contrast="high" size="compact" icon={Gauge} data-edge-banner="limited">
               <BannerTitle>
-                Usage limit reached on {sub.accountName} — switch provider or model
+                Usage limit reached on {sub.accountName}. Switch provider or model.
               </BannerTitle>
               {sub.resetsAt && (
                 <BannerDescription>

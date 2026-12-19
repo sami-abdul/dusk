@@ -1,14 +1,71 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { GitBranch, Loader2, Mic, MicOff, Plus, Send, X } from 'lucide-react';
-import { buildFallbackProviderCatalog, ModelEffortPicker } from '@/components/composer/ModelEffortPicker';
+import { AlertTriangle, GitBranch, Loader2, Mic, MicOff, Plus, RefreshCw, Send, X } from 'lucide-react';
+import {
+  buildFallbackProviderCatalog,
+  ModelEffortPicker,
+  reconcileSelectionWithCatalog,
+} from '@/components/composer/ModelEffortPicker';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
+import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
+
+export function createWorkstreamClientRequestId(): string {
+  const uuid = globalThis.crypto?.randomUUID?.();
+  if (uuid) return `ws-${uuid}`;
+  return `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Classifies a `/api/threads/start` failure into a definitive pre-launch rejection vs an uncertain
+ * outcome (network drop, timeout, 409 duplicate reservation, non-JSON/malformed response, or 5xx
+ * without `dispatchFailedBeforeDelivery`).
+ */
+export function classifyWorkstreamLaunchError(err: unknown): {
+  uncertain: boolean;
+  duplicateConflict: boolean;
+  message: string;
+} {
+  const isApiErr = err instanceof ApiError;
+  const status = isApiErr ? err.status : 0;
+  const rawMessage = err instanceof Error && err.message.trim() ? err.message.trim() : 'Request failed';
+  if (status === 409) {
+    return {
+      uncertain: true,
+      duplicateConflict: true,
+      message: rawMessage,
+    };
+  }
+  const preLaunchRejection =
+    isApiErr &&
+    (err.dispatchFailedBeforeDelivery ||
+      (status >= 400 && status < 500) ||
+      (status === 200 && err.isServerJsonError));
+  return {
+    uncertain: !preLaunchRejection,
+    duplicateConflict: false,
+    message: rawMessage,
+  };
+}
+
+export function shouldApplyWorkstreamModalOutcome(args: {
+  mounted: boolean;
+  currentSession: number;
+  launchSession: number;
+  currentPrompt: string;
+  launchedPrompt: string;
+}): { updateModalState: boolean; closeModal: boolean } {
+  const sameSession = args.mounted && args.currentSession === args.launchSession;
+  return {
+    updateModalState: sameSession,
+    closeModal: sameSession && args.currentPrompt.trim() === args.launchedPrompt.trim(),
+  };
+}
 
 export function NewWorkstreamModal({
   open,
@@ -16,6 +73,7 @@ export function NewWorkstreamModal({
   snapshot,
   workspaceFilter,
   providerCatalog = [],
+  onRefreshCatalog,
   onSnapshot,
   onStarted,
 }: {
@@ -24,6 +82,7 @@ export function NewWorkstreamModal({
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onStarted?: () => void;
 }) {
@@ -66,9 +125,34 @@ export function NewWorkstreamModal({
   const [branchName, setBranchName] = useState('');
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
+  const [uncertainLaunch, setUncertainLaunch] = useState<{
+    clientRequestId: string;
+    detail: string;
+    duplicateConflict: boolean;
+  } | null>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
+  const mountedRef = useRef(true);
+  const openSessionRef = useRef(0);
+  const attemptClientRequestIdRef = useRef<string | null>(null);
+  const messageRef = useRef(message);
+  messageRef.current = message;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const clearUncertainAttempt = () => {
+    if (uncertainLaunch) setUncertainLaunch(null);
+    attemptClientRequestIdRef.current = null;
+  };
+
   const voice = useVoiceRecorder((transcript) => {
+    clearUncertainAttempt();
     setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
     toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
     setTimeout(() => promptRef.current?.focus(), 30);
@@ -78,9 +162,13 @@ export function NewWorkstreamModal({
   const voiceStopRef = useRef(voice.stop);
   voiceStopRef.current = voice.stop;
 
-  // Reset form ONLY when modal transitions closed -> open so SSE refreshes never wipe a draft prompt
+  // Reset form ONLY when modal transitions closed -> open so SSE refreshes never wipe a draft prompt.
+  // Increment openSessionRef on every open/close transition so late responses from an earlier modal
+  // session can never close a reopened modal or wipe a newly typed prompt.
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      openSessionRef.current += 1;
+      attemptClientRequestIdRef.current = null;
       setProjectId(defaultProjectId);
       setTitle('');
       setSelectedSub('default');
@@ -91,8 +179,16 @@ export function NewWorkstreamModal({
       setWorktreeRef('main');
       setBranchName('');
       setMessage('');
+      setSubmitting(false);
+      setRechecking(false);
+      setUncertainLaunch(null);
       setTimeout(() => promptRef.current?.focus(), 40);
     } else if (!open && wasOpenRef.current) {
+      openSessionRef.current += 1;
+      attemptClientRequestIdRef.current = null;
+      setSubmitting(false);
+      setRechecking(false);
+      setUncertainLaunch(null);
       voiceStopRef.current();
     }
     wasOpenRef.current = open;
@@ -104,6 +200,29 @@ export function NewWorkstreamModal({
       setProjectId(defaultProjectId);
     }
   }, [open, projectId, defaultProjectId]);
+
+  // Immediately clear or replace retired models/providers from in-memory launcher state on catalog update.
+  useEffect(() => {
+    if (providerCatalog.length === 0 || selectedSub === 'default') return;
+    const reconciled = reconcileSelectionWithCatalog(providerCatalog, {
+      providerId: selectedSub,
+      model,
+      effort,
+      effortOptionId,
+    });
+    if (!reconciled.changed) return;
+    if (reconciled.providerRemoved || !reconciled.model) {
+      setSelectedSub('default');
+      setModel('');
+      setEffort(null);
+      setEffortOptionId(null);
+      return;
+    }
+    setSelectedSub(reconciled.providerId);
+    setModel(reconciled.model);
+    setEffort(reconciled.effort);
+    setEffortOptionId(reconciled.effortOptionId);
+  }, [providerCatalog, selectedSub, model, effort, effortOptionId]);
 
   useEffect(() => {
     if (!open) return;
@@ -117,41 +236,117 @@ export function NewWorkstreamModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  const canSubmit =
-    !submitting &&
+  const hasValidFields =
     Boolean(projectId) &&
     message.trim().length > 0 &&
     (selectedSub === 'default' || model.trim().length > 0) &&
     (!useWorktree || worktreeRef.trim().length > 0);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmit) return;
+  const canSubmit = !submitting && !uncertainLaunch && hasValidFields;
+
+  const executeLaunch = async (reuseClientRequestId?: string) => {
+    if (submitting || !hasValidFields) return;
+    const launchSession = openSessionRef.current;
+    const trimmedMessage = message.trim();
+    const trimmedTitle = title.trim();
+    const clientRequestId =
+      reuseClientRequestId ??
+      attemptClientRequestIdRef.current ??
+      createWorkstreamClientRequestId();
+    attemptClientRequestIdRef.current = clientRequestId;
     setSubmitting(true);
     try {
       const res = await pr11Api.startThreadWithEffort({
         projectId,
-        message: message.trim(),
-        title: title.trim() || undefined,
+        message: trimmedMessage,
+        title: trimmedTitle || undefined,
         provider: selectedSub !== 'default' ? selectedSub : undefined,
         model: selectedSub !== 'default' ? model.trim() : undefined,
         effort: selectedSub !== 'default' ? effort : undefined,
         effortOptionId: selectedSub !== 'default' ? effortOptionId : undefined,
         worktree: useWorktree ? worktreeRef.trim() : undefined,
         branch: useWorktree && branchName.trim() ? branchName.trim() : undefined,
+        clientRequestId,
       });
-      onSnapshot(res.snapshot);
+      if (isValidDashboardSnapshot(res.snapshot)) {
+        onSnapshot(res.snapshot);
+      } else {
+        void api.getSnapshot().then(onSnapshot).catch(() => undefined);
+      }
       toast.success('Workstream launched in T3', {
-        description: title.trim() || message.trim().slice(0, 80),
+        description: trimmedTitle || trimmedMessage.slice(0, 80),
       });
-      onClose();
-      onStarted?.();
+      const outcome = shouldApplyWorkstreamModalOutcome({
+        mounted: mountedRef.current,
+        currentSession: openSessionRef.current,
+        launchSession,
+        currentPrompt: messageRef.current,
+        launchedPrompt: trimmedMessage,
+      });
+      if (outcome.updateModalState) {
+        attemptClientRequestIdRef.current = null;
+        setUncertainLaunch(null);
+        setSubmitting(false);
+        if (outcome.closeModal) {
+          onClose();
+          onStarted?.();
+        }
+      }
     } catch (err) {
-      toast.error('Could not start workstream', {
-        description: (err as Error).message,
+      const classified = classifyWorkstreamLaunchError(err);
+      if (classified.uncertain) {
+        toast.warning('Workstream launch could not be confirmed', {
+          description: classified.duplicateConflict
+            ? classified.message
+            : 'Your prompt was kept. Recheck Workstreams before retrying to avoid starting a duplicate.',
+        });
+      } else {
+        toast.error('Could not start workstream', {
+          description: classified.message,
+        });
+      }
+      if (mountedRef.current && openSessionRef.current === launchSession) {
+        setSubmitting(false);
+        if (classified.uncertain) {
+          setUncertainLaunch({
+            clientRequestId,
+            detail: classified.message,
+            duplicateConflict: classified.duplicateConflict,
+          });
+        } else {
+          attemptClientRequestIdRef.current = null;
+          setUncertainLaunch(null);
+        }
+      }
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit) return;
+    await executeLaunch();
+  };
+
+  const handleRecheckWorkstreams = async () => {
+    if (rechecking) return;
+    const launchSession = openSessionRef.current;
+    setRechecking(true);
+    try {
+      const next = await api.syncNow().catch(() => api.getSnapshot());
+      if (isValidDashboardSnapshot(next)) {
+        onSnapshot(next);
+      }
+      toast.info('Workstreams refreshed', {
+        description: 'Check the Workstreams list to verify whether the thread started before retrying.',
+      });
+    } catch (err) {
+      toast.error('Could not refresh workstreams', {
+        description: err instanceof Error ? err.message : 'Try again in a moment.',
       });
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current && openSessionRef.current === launchSession) {
+        setRechecking(false);
+      }
     }
   };
 
@@ -212,8 +407,12 @@ export function NewWorkstreamModal({
                       <select
                         id="nw-project"
                         value={projectId}
-                        onChange={(e) => setProjectId(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
+                        disabled={submitting}
+                        onChange={(e) => {
+                          clearUncertainAttempt();
+                          setProjectId(e.target.value);
+                        }}
+                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                       >
                         {!projectId && (
                           <option value="">
@@ -243,15 +442,19 @@ export function NewWorkstreamModal({
                         triggerVariant="field"
                         side="bottom"
                         align="end"
+                        disabled={submitting}
+                        onRefreshCatalog={() => onRefreshCatalog?.(false)}
                         allowProjectDefault
                         projectDefaultSelected={selectedSub === 'default'}
                         onSelectProjectDefault={() => {
+                          clearUncertainAttempt();
                           setSelectedSub('default');
                           setModel('');
                           setEffort(null);
                           setEffortOptionId(null);
                         }}
                         onSelect={(sel) => {
+                          clearUncertainAttempt();
                           setSelectedSub(sel.providerId);
                           setModel(sel.model);
                           setEffort(sel.effort);
@@ -274,9 +477,13 @@ export function NewWorkstreamModal({
                         type="text"
                         maxLength={160}
                         value={title}
-                        onChange={(e) => setTitle(e.target.value)}
+                        disabled={submitting}
+                        onChange={(e) => {
+                          clearUncertainAttempt();
+                          setTitle(e.target.value);
+                        }}
                         placeholder="Auto-generated if left blank"
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none"
+                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                       />
                     </div>
 
@@ -285,7 +492,11 @@ export function NewWorkstreamModal({
                         <input
                           type="checkbox"
                           checked={useWorktree}
-                          onChange={(e) => setUseWorktree(e.target.checked)}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            clearUncertainAttempt();
+                            setUseWorktree(e.target.checked);
+                          }}
                           className="rounded border-[var(--hairline-strong)]"
                         />
                         <GitBranch className="size-3.5 text-[var(--ink-tertiary)]" />
@@ -307,9 +518,13 @@ export function NewWorkstreamModal({
                           id="nw-worktree"
                           type="text"
                           value={worktreeRef}
-                          onChange={(e) => setWorktreeRef(e.target.value)}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            clearUncertainAttempt();
+                            setWorktreeRef(e.target.value);
+                          }}
                           placeholder="main"
-                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
+                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                         />
                       </div>
                       <div>
@@ -323,9 +538,13 @@ export function NewWorkstreamModal({
                           id="nw-branch"
                           type="text"
                           value={branchName}
-                          onChange={(e) => setBranchName(e.target.value)}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            clearUncertainAttempt();
+                            setBranchName(e.target.value);
+                          }}
                           placeholder="feat/my-task"
-                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
+                          className="h-8 w-full rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                         />
                       </div>
                     </div>
@@ -343,7 +562,7 @@ export function NewWorkstreamModal({
                         <button
                           type="button"
                           onClick={() => (voice.recording ? voice.stop() : void voice.start())}
-                          disabled={voice.transcribing}
+                          disabled={voice.transcribing || submitting}
                           className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                             voice.recording
                               ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
@@ -351,7 +570,7 @@ export function NewWorkstreamModal({
                           }`}
                         >
                           {voice.transcribing ? (
-                            <Loader2 className="size-3 animate-spin" />
+                            <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
                           ) : voice.recording ? (
                             <MicOff className="size-3" />
                           ) : (
@@ -370,14 +589,61 @@ export function NewWorkstreamModal({
                       ref={promptRef}
                       rows={5}
                       value={message}
-                      onChange={(e) => setMessage(e.target.value)}
+                      disabled={submitting}
+                      onChange={(e) => {
+                        clearUncertainAttempt();
+                        setMessage(e.target.value);
+                      }}
                       placeholder="Describe the goal, constraints, or first task for this agent..."
-                      className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none"
+                      className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                     />
                     {voice.error && (
                       <p className="mt-1 text-xs text-[var(--danger)]">{voice.error}</p>
                     )}
                   </div>
+
+                  {uncertainLaunch && (
+                    <div
+                      role="alert"
+                      data-uncertain-launch
+                      className="space-y-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3.5 py-3 text-xs text-[var(--u-high-ink)]"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="font-medium">
+                            Launch outcome is uncertain. Check Workstreams before launching again to
+                            avoid starting a duplicate.
+                          </p>
+                          <p className="opacity-85">{uncertainLaunch.detail}</p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pl-6">
+                        <button
+                          type="button"
+                          disabled={rechecking || submitting}
+                          onClick={() => void handleRecheckWorkstreams()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`size-3 ${rechecking ? 'motion-safe:animate-spin' : ''}`}
+                            aria-hidden
+                          />
+                          {rechecking ? 'Rechecking...' : 'Recheck workstreams'}
+                        </button>
+                        {!uncertainLaunch.duplicateConflict && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => void executeLaunch(uncertainLaunch.clientRequestId)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 px-2.5 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-50"
+                          >
+                            Retry launch
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -395,7 +661,7 @@ export function NewWorkstreamModal({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-4 py-2 text-xs font-medium text-[var(--surface)] hover:opacity-90 disabled:opacity-40"
                 >
                   {submitting ? (
-                    <Loader2 className="size-3.5 animate-spin" />
+                    <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden />
                   ) : (
                     <Send className="size-3.5" />
                   )}

@@ -8,20 +8,26 @@ import {
 } from './collectors/health.js';
 import {
   collectFromT3,
+  evaluateT3ThreadAsks,
   findDispatchedMessageIndices,
-  findNonUserThreadIds,
+  findInactiveThreadIds,
   fingerprintAsk,
+  getT3DbChangeSignature,
   isNoOpAsk,
+  matchDispatchedReplies,
   parseDeadlineToIso,
+  type T3CollectionResult,
 } from './collectors/t3.js';
 import {
   collectT3RuntimeRequests,
+  ensureRuntimeRequestMetadata,
   resolveFinishedRuntimeRequests,
   runtimeCardForStorage,
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
+import { classifyWorkspace } from './config.js';
 import type { Store } from './db.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
@@ -29,7 +35,23 @@ import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
-import type { DashboardSnapshot, HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from './types.js';
+import type {
+  ActiveRunInfo,
+  DashboardSnapshot,
+  HealthCheck,
+  InboxCard,
+  RuntimeConfig,
+  SubscriptionStatus,
+  TimelineUpdatedEvent,
+} from './types.js';
+
+export interface T3FastWatchResult {
+  ran: boolean;
+  changed: boolean;
+  dbChanged: boolean;
+  changedThreadIds: string[];
+  snapshot?: DashboardSnapshot;
+}
 
 const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
 
@@ -56,11 +78,18 @@ export class SyncEngine {
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
   private inFlight: Promise<DashboardSnapshot> | null = null;
+  private fastInFlight: Promise<T3FastWatchResult> | null = null;
   private queuedResync = false;
   private queuedNotifyPush = false;
   private trackerFailureSince = new Map<string, number>();
+  // A successful row action can land while collectors are reading an older snapshot.
+  private readonly settledDuringSync = new Set<string>();
   private liveRequests = new Map<string, RuntimeCard>();
+  private activeRunsByThread = new Map<string, ActiveRunInfo>();
+  private lastT3DbSignature: string | null = null;
+  private lastThreadVersions = new Map<string, string>();
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
+  private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
 
   constructor(
     private readonly store: Store,
@@ -78,6 +107,23 @@ export class SyncEngine {
     };
   }
 
+  subscribeTimeline(fn: (event: TimelineUpdatedEvent) => void): () => void {
+    this.timelineListeners.add(fn);
+    return () => {
+      this.timelineListeners.delete(fn);
+    };
+  }
+
+  emitTimelineUpdated(event: TimelineUpdatedEvent): void {
+    for (const fn of this.timelineListeners) {
+      try {
+        fn(event);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
   emitSnapshot(): DashboardSnapshot {
     const snap = this.buildSnapshot();
     for (const fn of this.listeners) {
@@ -88,6 +134,460 @@ export class SyncEngine {
       }
     }
     return snap;
+  }
+
+  private captureT3StateFingerprints(): {
+    cardById: Map<string, string>;
+    cardThreadById: Map<string, string>;
+    workstreamSig: string;
+    activeRunSig: string;
+    draftSig: string;
+  } {
+    const cardById = new Map<string, string>();
+    const cardThreadById = new Map<string, string>();
+    for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+      if (c.threadId) cardThreadById.set(c.id, c.threadId);
+      cardById.set(
+        c.id,
+        `${c.status}|${c.askMessageId ?? ''}|${c.priority}|${c.buriedTurns}|${c.summary}|${JSON.stringify(c.metadata.t3RuntimeRequest ?? null)}`
+      );
+    }
+    const workstreamSig = JSON.stringify(
+      this.store.listWorkstreams().map((w) => [
+        w.threadId,
+        w.status,
+        w.blockedOnMeCount,
+        w.runningWorkersCount,
+        w.itemCount,
+        w.lastActivityAt,
+        w.activeRun?.runId ?? null,
+        w.activeRun?.status ?? null,
+      ])
+    );
+    const activeRunSig = JSON.stringify(
+      Array.from(this.activeRunsByThread.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([tid, r]) => [tid, r.runId, r.status, r.startedAt])
+    );
+    const draftSig = JSON.stringify(
+      this.store
+        .listComms()
+        .filter((c) => c.direction === 'outbound_draft')
+        .map((c) => [c.id, c.state, c.updatedAt])
+    );
+    return { cardById, cardThreadById, workstreamSig, activeRunSig, draftSig };
+  }
+
+  private async reconcileT3AnsweredAndDrafts(
+    t3Res: T3CollectionResult,
+    initialDispatchIds: ReadonlySet<string>
+  ): Promise<void> {
+    if (t3Res.t3Error) return;
+    if (t3Res.projectsOk) {
+      this.store.replaceProjects(t3Res.projects);
+    }
+    // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as settled or non-user
+    const openThreadIds = this.store.listOpenT3ThreadIds();
+    if (openThreadIds.length > 0) {
+      const inactive = await findInactiveThreadIds(this.config, openThreadIds);
+      for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
+      this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
+      if (inactive.nonUser.size > 0) {
+        this.store.pruneCardsForThreadIds(inactive.nonUser);
+      }
+    }
+    this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
+
+    // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
+    // preserving collectFromT3's chronological 1-to-1 matching for earlier echoes so a direct
+    // T3 human reply repeating earlier text is never swallowed.
+    const freshDispatched = this.store.getRecentDispatchedReplies(14);
+    const verifiedHumanReplies = new Map<string, string>();
+    for (const [tid, createdAt] of t3Res.latestHumanReplyByThread.entries()) {
+      const msgInfo = t3Res.latestHumanMessageByThread.get(tid);
+      const newlyReserved = (freshDispatched.get(tid) ?? []).filter(
+        (r) => !initialDispatchIds.has(r.id)
+      );
+      if (msgInfo && newlyReserved.length > 0) {
+        const matched = findDispatchedMessageIndices(
+          [
+            {
+              message_id: msgInfo.messageId,
+              role: 'user',
+              created_by: 'user',
+              created_at: msgInfo.createdAt,
+              text: msgInfo.text,
+            },
+          ],
+          newlyReserved
+        );
+        if (matched.size > 0) continue;
+      }
+      verifiedHumanReplies.set(tid, createdAt);
+    }
+    const verifiedAuthConfirms = new Map<string, string>();
+    for (const [tid, createdAt] of t3Res.latestAuthConfirmByThread.entries()) {
+      verifiedAuthConfirms.set(tid, createdAt);
+    }
+    for (const id of t3Res.recoveredReplyIds ?? []) this.store.resolveDispatchedReply(id);
+
+    // Evaluate stored open/snoozed T3 cards through the exact same pure evaluator used by
+    // collectFromT3 so cold import and warm sync produce 100% identical per-ask resolutions.
+    const resolvedCardIds = new Map<string, string>();
+    const managedThreadIds = new Set<string>();
+    const threadEvalInputs = t3Res.threadEvalInputsByThread;
+    if (threadEvalInputs && threadEvalInputs.size > 0) {
+      const openOrSnoozedByThread = new Map<string, InboxCard[]>();
+      for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+        if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
+        const list = openOrSnoozedByThread.get(c.threadId) ?? [];
+        list.push(c);
+        openOrSnoozedByThread.set(c.threadId, list);
+      }
+      for (const [tid, cards] of openOrSnoozedByThread.entries()) {
+        const evalInput = threadEvalInputs.get(tid);
+        if (!evalInput) continue;
+        managedThreadIds.add(tid);
+        const newlyReserved = (freshDispatched.get(tid) ?? []).filter(
+          (r) => !initialDispatchIds.has(r.id)
+        );
+        let mergedDispatches = evalInput.dispatches;
+        if (newlyReserved.length > 0) {
+          mergedDispatches = new Map(evalInput.dispatches);
+          const extra = matchDispatchedReplies(
+            evalInput.messages,
+            newlyReserved,
+            evalInput.messages.length >= 60
+          );
+          for (const [idx, rec] of extra.entries()) {
+            if (!mergedDispatches.has(idx)) mergedDispatches.set(idx, rec);
+          }
+        }
+        const evalResult = evaluateT3ThreadAsks({
+          threadId: tid,
+          threadTitle: cards[0]?.threadTitle ?? tid,
+          messages: evalInput.messages,
+          dispatches: mergedDispatches,
+          storedCards: cards,
+        });
+        for (const [cardId, resolvedAt] of evalResult.resolvedCardIds.entries()) {
+          resolvedCardIds.set(cardId, resolvedAt);
+        }
+      }
+    }
+
+    this.store.resolveAnsweredT3Cards(
+      verifiedHumanReplies,
+      t3Res.latestDoneAtByThread,
+      verifiedAuthConfirms,
+      t3Res.latestProgressAfterReplyByThread,
+      { resolvedCardIds, managedThreadIds }
+    );
+  }
+
+  private reconcileT3Workstreams(t3Res: T3CollectionResult): void {
+    if (t3Res.t3Error) return;
+    this.activeRunsByThread = new Map(t3Res.activeRunsByThread);
+    const openByThread = new Map<string, InboxCard[]>();
+    for (const c of this.store.listCards('open')) {
+      if (!c.threadId) continue;
+      const arr = openByThread.get(c.threadId) ?? [];
+      arr.push(c);
+      openByThread.set(c.threadId, arr);
+    }
+    const activeStreams = t3Res.workstreams.filter((w) => !this.settledDuringSync.has(w.threadId));
+    const reconciledWorkstreams = activeStreams.map((w) => {
+      const openCards = openByThread.get(w.threadId) ?? [];
+      const blockedSummary = openCards.map((c) => c.summary);
+      const hasFailed = openCards.some((c) => c.kind === 'failed_run');
+      const activeRun = t3Res.activeRunsByThread.get(w.threadId) ?? w.activeRun ?? null;
+      const hasActiveRun = Boolean(w.hasActiveRun || activeRun);
+      const nextStatus: typeof w.status = hasFailed
+        ? 'failed'
+        : blockedSummary.length > 0
+          ? 'needs_you'
+          : hasActiveRun
+            ? 'running'
+            : w.waitingOnOthersCount > 0
+              ? 'waiting_others'
+              : 'idle';
+      return {
+        ...w,
+        activeRun,
+        hasActiveRun,
+        status: nextStatus,
+        blockedOnMeCount: blockedSummary.length,
+        blockedOnMeSummary: blockedSummary,
+      };
+    });
+    // Keep Workstreams consistent with Needs You even for older (>14d) threads with open runtime requests.
+    const seenWsThreads = new Set(reconciledWorkstreams.map((w) => w.threadId));
+    for (const [threadId, openCards] of openByThread.entries()) {
+      if (seenWsThreads.has(threadId) || openCards.length === 0) continue;
+      const primary = openCards[0];
+      const hasFailed = openCards.some((c) => c.kind === 'failed_run');
+      const activeProvider =
+        typeof primary.metadata.activeProvider === 'string'
+          ? primary.metadata.activeProvider
+          : 'unknown';
+      const activeModel =
+        typeof primary.metadata.activeModel === 'string'
+          ? primary.metadata.activeModel
+          : 'unknown';
+      reconciledWorkstreams.push({
+        id: threadId,
+        workspace: primary.workspace,
+        title: primary.threadTitle ?? primary.title,
+        threadId,
+        threadLink: primary.threadLink ?? `t3-thread://v2/thread/${threadId}`,
+        status: hasFailed ? 'failed' : 'needs_you',
+        activeProvider,
+        activeModel,
+        activeRun: t3Res.activeRunsByThread.get(threadId) ?? null,
+        hasActiveRun: t3Res.activeRunsByThread.has(threadId),
+        lane: 'unknown',
+        blockedOnMeCount: openCards.length,
+        blockedOnMeSummary: openCards.map((c) => c.summary),
+        waitingOnOthersCount: 0,
+        waitingOnOthersSummary: [],
+        runningWorkersCount: 0,
+        runningSummary: [],
+        openPrs: [],
+        compactionRisk: false,
+        lastActivityAt: primary.askCreatedAt,
+        itemCount: openCards.length,
+      });
+    }
+    this.store.replaceWorkstreams(reconciledWorkstreams);
+  }
+
+  private diffChangedThreads(
+    t3Res: T3CollectionResult,
+    prevActiveRuns: ReadonlyMap<string, ActiveRunInfo>,
+    prevCards: ReadonlyMap<string, string>,
+    prevCardThreads: ReadonlyMap<string, string>,
+    nextCards: ReadonlyMap<string, string>,
+    nextCardThreads: ReadonlyMap<string, string>
+  ): string[] {
+    const changed = new Set<string>();
+    const hadBaseline = this.lastThreadVersions.size > 0 || prevActiveRuns.size > 0;
+    if (hadBaseline) {
+      for (const [tid, ver] of t3Res.threadVersions.entries()) {
+        if (this.lastThreadVersions.get(tid) !== ver) changed.add(tid);
+      }
+      for (const tid of this.lastThreadVersions.keys()) {
+        if (!t3Res.threadVersions.has(tid)) changed.add(tid);
+      }
+      for (const [tid, run] of t3Res.activeRunsByThread.entries()) {
+        const prev = prevActiveRuns.get(tid);
+        if (!prev || prev.runId !== run.runId || prev.status !== run.status) changed.add(tid);
+      }
+      for (const tid of prevActiveRuns.keys()) {
+        if (!t3Res.activeRunsByThread.has(tid)) changed.add(tid);
+      }
+    }
+    for (const [id, sig] of nextCards.entries()) {
+      if (prevCards.get(id) !== sig) {
+        const tid = nextCardThreads.get(id);
+        if (tid) changed.add(tid);
+      }
+    }
+    for (const id of prevCards.keys()) {
+      if (!nextCards.has(id)) {
+        const tid = prevCardThreads.get(id);
+        if (tid) changed.add(tid);
+      }
+    }
+    this.lastThreadVersions = new Map(t3Res.threadVersions);
+    return Array.from(changed);
+  }
+
+  /**
+   * Lightweight T3-only watch pass for live SSE clients (~2.5s cadence).
+   * Skips external collectors (Linear, Plane, Wattson, Vault comms) and short-circuits
+   * with zero subprocesses when the T3 SQLite/WAL signature is unchanged and no run is active.
+   */
+  async syncT3Fast(opts?: { force?: boolean }): Promise<T3FastWatchResult> {
+    if (this.inFlight || this.fastInFlight) {
+      return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
+    }
+    const currentSig = getT3DbChangeSignature(this.config);
+    const dbChanged =
+      currentSig !== null &&
+      this.lastT3DbSignature !== null &&
+      currentSig !== this.lastT3DbSignature;
+    if (
+      !opts?.force &&
+      currentSig !== null &&
+      this.lastT3DbSignature !== null &&
+      currentSig === this.lastT3DbSignature &&
+      this.activeRunsByThread.size === 0
+    ) {
+      return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
+    }
+
+    const pass = (async (): Promise<T3FastWatchResult> => {
+      const nowIso = new Date().toISOString();
+      const prevActiveRuns = new Map(this.activeRunsByThread);
+      const before = this.captureT3StateFingerprints();
+
+      const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
+      const initialDispatchIds = new Set<string>();
+      for (const list of dispatchedReplies.values()) {
+        for (const r of list) initialDispatchIds.add(r.id);
+      }
+
+      const runtime = await collectT3RuntimeRequests(this.config);
+      const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+      const t3Res = await collectFromT3(
+        this.config,
+        dispatchedReplies,
+        new Set(runtime.cards.map((card) => card.threadId)),
+        this.store.listOpenT3ThreadIds(),
+        { reconcileCards: autoReconcileEnabled }
+      );
+      if (!t3Res.t3Error && currentSig !== null) {
+        this.lastT3DbSignature = currentSig;
+      }
+
+      if (!runtime.error) {
+        await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
+      }
+      if (!t3Res.t3Error) {
+        this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
+        await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
+        for (const c of t3Res.draftComms) {
+          this.store.upsertCommsItem(c);
+        }
+        this.store.retireSupersededThreadDrafts(t3Res.draftComms, t3Res.latestDoneAtByThread);
+      }
+
+      // Wake up snoozed cards whose snooze deadline passed before rule re-evaluation
+      const nowMs = Date.now();
+      for (const snoozed of this.store.listCards('snoozed')) {
+        if (
+          snoozed.snoozedUntil &&
+          Number.isFinite(Date.parse(snoozed.snoozedUntil)) &&
+          Date.parse(snoozed.snoozedUntil) <= nowMs
+        ) {
+          this.store.updateCardStatus(snoozed.id, 'open');
+        }
+      }
+
+      const rules = this.store.listRules();
+      if (!runtime.error) {
+        this.liveRequests = new Map(
+          runtime.cards
+            .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
+            .map((card) => [card.fingerprint, card])
+        );
+      }
+      const candidateCards = [
+        ...(t3Res.t3Error ? [] : t3Res.cards),
+        ...(runtime.error ? [] : runtime.cards.map(runtimeCardForStorage)),
+      ];
+      for (const rawCard of candidateCards) {
+        const evaluated = evaluateCardWithRules(rawCard, rules);
+        this.store.upsertCard({
+          ...rawCard,
+          priority: evaluated.priority,
+          score: evaluated.score,
+          status: evaluated.status,
+          resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
+          appliedRuleIds: evaluated.appliedRuleIds,
+        });
+      }
+
+      if (!t3Res.t3Error && autoReconcileEnabled) {
+        reconcileCards(this.store, t3Res.pullRequestsByThread);
+      }
+
+      for (const existing of this.store.listCards('open')) {
+        const evaluated = evaluateCardWithRules({ ...existing, priority: existing.basePriority }, rules);
+        const nextPriority = existing.manualPriorityOverride ? existing.priority : evaluated.priority;
+        const nextScore = existing.manualPriorityOverride ? existing.score : evaluated.score;
+        if (
+          nextPriority !== existing.priority ||
+          nextScore !== existing.score ||
+          evaluated.status !== existing.status
+        ) {
+          this.store.updateCardPriorityAndScore(
+            existing.id,
+            nextPriority,
+            nextScore,
+            evaluated.appliedRuleIds
+          );
+          if (evaluated.status === 'hidden') {
+            this.store.updateCardStatus(existing.id, 'hidden', {
+              resolutionNote: 'suppressed_by_rule',
+            });
+          }
+        }
+      }
+
+      if (!t3Res.t3Error) {
+        this.reconcileT3Workstreams(t3Res);
+        this.lastSyncedAt = nowIso;
+        this.store.setMeta('last_synced_at', nowIso);
+      }
+
+      const after = this.captureT3StateFingerprints();
+      const changedThreadIds = t3Res.t3Error
+        ? []
+        : this.diffChangedThreads(
+            t3Res,
+            prevActiveRuns,
+            before.cardById,
+            before.cardThreadById,
+            after.cardById,
+            after.cardThreadById
+          );
+
+      const cardsChanged =
+        before.cardById.size !== after.cardById.size ||
+        Array.from(after.cardById.entries()).some(([id, sig]) => before.cardById.get(id) !== sig);
+      const snapshotChanged =
+        cardsChanged ||
+        before.workstreamSig !== after.workstreamSig ||
+        before.activeRunSig !== after.activeRunSig ||
+        before.draftSig !== after.draftSig;
+
+      let snapshot: DashboardSnapshot | undefined;
+      if (snapshotChanged) {
+        snapshot = this.emitSnapshot();
+      }
+      if (changedThreadIds.length > 0 || dbChanged) {
+        this.emitTimelineUpdated({
+          threadIds: changedThreadIds,
+          dbChanged,
+          updatedAt: nowIso,
+        });
+      }
+      return {
+        ran: true,
+        changed: snapshotChanged || changedThreadIds.length > 0 || dbChanged,
+        dbChanged,
+        changedThreadIds,
+        snapshot,
+      };
+    })().finally(() => {
+      if (this.fastInFlight === pass) {
+        this.fastInFlight = null;
+      }
+    });
+
+    this.fastInFlight = pass;
+    return pass;
+  }
+
+  settleThread(threadId: string): DashboardSnapshot {
+    this.store.pruneCardsForThreadIds(new Set([threadId]), 'settled_in_t3');
+    this.activeRunsByThread.delete(threadId);
+    if (this.inFlight || this.fastInFlight) this.settledDuringSync.add(threadId);
+    for (const [key, request] of this.liveRequests) {
+      if (request.threadId === threadId) this.liveRequests.delete(key);
+    }
+    return this.emitSnapshot();
   }
 
   async syncNow(notifyPush = true): Promise<DashboardSnapshot> {
@@ -127,6 +627,20 @@ export class SyncEngine {
   }
 
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
+    if (this.fastInFlight) {
+      try {
+        await this.fastInFlight;
+      } catch {
+        // ignore fast pass error before running full sync
+      }
+    }
+    const todayPkt = getTodayPkt();
+    this.store.remapRetiredWorkspaces(this.config, todayPkt);
+    this.settledDuringSync.clear();
+    const prevActiveRuns = new Map(this.activeRunsByThread);
+    const beforeT3 = this.captureT3StateFingerprints();
+    const prevDbSig = this.lastT3DbSignature;
+    const preReadDbSig = getT3DbChangeSignature(this.config);
     const dispatchedReplies = this.store.getRecentDispatchedReplies(14);
     const initialDispatchIds = new Set<string>();
     for (const list of dispatchedReplies.values()) {
@@ -139,6 +653,10 @@ export class SyncEngine {
       this.store.listOpenT3ThreadIds(),
       { reconcileCards: autoReconcileEnabled }
     );
+    const dbChanged = prevDbSig !== null && preReadDbSig !== null && prevDbSig !== preReadDbSig;
+    if (!t3Res.t3Error && preReadDbSig !== null) {
+      this.lastT3DbSignature = preReadDbSig;
+    }
     this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultCommsRes = collectVaultComms(this.config);
@@ -210,6 +728,13 @@ export class SyncEngine {
         repairHint: null, lastCheckedAt: nowIso, lastSuccessAt: nowIso,
       });
     };
+    // Absence from a bounded message scan is never proof of settlement.
+    const inactive = await findInactiveThreadIds(this.config, [
+      ...this.store.listOpenT3ThreadIds(), ...runtime.cards.map((card) => card.threadId),
+    ]);
+    for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
+    this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
+    if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(inactive.nonUser);
     if (runtime.error) {
       extraHealth.push({
         id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
@@ -506,58 +1031,7 @@ export class SyncEngine {
     const preservedSubAuthSources = Array.from(retainedSignedOutNames).map((name) => `health:sub-auth:${name}`);
     this.store.replaceHealthChecks(mergedHealth);
     this.store.replaceSubscriptions(mergedSubs);
-    if (!t3Res.t3Error) {
-      if (t3Res.projectsOk) {
-        this.store.replaceProjects(t3Res.projects);
-      }
-      // Positive-evidence pruning: close ONLY open cards whose thread_id T3 explicitly reports as non-user origin
-      const openThreadIds = this.store.listOpenT3ThreadIds();
-      if (openThreadIds.length > 0) {
-        const nonUserIds = await findNonUserThreadIds(this.config, openThreadIds);
-        if (nonUserIds.size > 0) {
-          this.store.pruneCardsForThreadIds(nonUserIds);
-        }
-      }
-      this.store.resolveNoOpOpenT3Cards(isNoOpAsk);
-
-      // Re-check ONLY newly reserved dispatched_replies recorded while collectFromT3 was in flight,
-      // preserving collectFromT3's chronological 1-to-1 matching for earlier echoes so a direct
-      // T3 human reply repeating earlier text is never swallowed.
-      const freshDispatched = this.store.getRecentDispatchedReplies(14);
-      const verifiedHumanReplies = new Map<string, string>();
-      for (const [tid, createdAt] of t3Res.latestHumanReplyByThread.entries()) {
-        const msgInfo = t3Res.latestHumanMessageByThread.get(tid);
-        const newlyReserved = (freshDispatched.get(tid) ?? []).filter(
-          (r) => !initialDispatchIds.has(r.id)
-        );
-        if (msgInfo && newlyReserved.length > 0) {
-          const matched = findDispatchedMessageIndices(
-            [
-              {
-                message_id: msgInfo.messageId,
-                role: 'user',
-                created_by: 'user',
-                created_at: msgInfo.createdAt,
-                text: msgInfo.text,
-              },
-            ],
-            newlyReserved
-          );
-          if (matched.size > 0) continue;
-        }
-        verifiedHumanReplies.set(tid, createdAt);
-      }
-      const verifiedAuthConfirms = new Map<string, string>();
-      for (const [tid, createdAt] of t3Res.latestAuthConfirmByThread.entries()) {
-        verifiedAuthConfirms.set(tid, createdAt);
-      }
-      this.store.resolveAnsweredT3Cards(
-        verifiedHumanReplies,
-        t3Res.latestDoneAtByThread,
-        verifiedAuthConfirms,
-        t3Res.latestProgressAfterReplyByThread
-      );
-    }
+    await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
 
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     for (const c of [...vaultComms, ...t3Res.draftComms]) {
@@ -584,7 +1058,6 @@ export class SyncEngine {
     const dueMine = allTrackers.filter(
       (t) => t.ownerBucket === 'me' && (t.isOverdue || t.isDueToday)
     );
-    const todayPkt = getTodayPkt();
     const trackerCards = [];
     if (dueMine.length > 0) {
       const byWorkspace = new Map<string, typeof dueMine>();
@@ -690,7 +1163,7 @@ export class SyncEngine {
       const linearWs = this.config.workspaces
         .filter((w) => w.trackerSources.includes('linear'))
         .map((w) => w.id);
-      for (const ws of linearWs.length > 0 ? linearWs : [this.config.workspaces[1]?.id ?? 'workspace-b']) {
+      for (const ws of linearWs.length > 0 ? linearWs : [classifyWorkspace(this.config, 'linear', 'tracker')]) {
         skipTrackerWorkspaces.add(ws);
       }
     }
@@ -698,7 +1171,7 @@ export class SyncEngine {
       const planeWs = this.config.workspaces
         .filter((w) => w.trackerSources.includes('plane'))
         .map((w) => w.id);
-      for (const ws of planeWs.length > 0 ? planeWs : [this.config.workspaces[0]?.id ?? 'workspace-a']) {
+      for (const ws of planeWs.length > 0 ? planeWs : [classifyWorkspace(this.config, 'plane', 'tracker')]) {
         skipTrackerWorkspaces.add(ws);
       }
     }
@@ -719,11 +1192,13 @@ export class SyncEngine {
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
-    this.liveRequests = new Map(runtime.cards
+    const activeRequests = runtime.cards.filter((card) => !this.settledDuringSync.has(card.threadId));
+    this.liveRequests = new Map(activeRequests
       .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
       .map((card) => [card.fingerprint, card]));
     const candidateCards = [
-      ...t3Res.cards, ...runtime.cards.map(runtimeCardForStorage), ...allAlertCards, ...trackerCards,
+      ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
+      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards, ...trackerCards,
     ];
     const newOpenCards = [];
 
@@ -772,72 +1247,19 @@ export class SyncEngine {
 
     // Reconcile workstreams with actual persisted open cards so cards answered, snoozed,
     // or suppressed in Command Inbox never keep a workstream stuck in 'needs_you'.
-    if (!t3Res.t3Error) {
-      const openByThread = new Map<string, typeof newOpenCards>();
-      for (const c of this.store.listCards('open')) {
-        if (!c.threadId) continue;
-        const arr = openByThread.get(c.threadId) ?? [];
-        arr.push(c);
-        openByThread.set(c.threadId, arr);
-      }
-      const reconciledWorkstreams = t3Res.workstreams.map((w) => {
-        const openCards = openByThread.get(w.threadId) ?? [];
-        const blockedSummary = openCards.map((c) => c.summary);
-        const hasFailed = openCards.some((c) => c.kind === 'failed_run');
-        const nextStatus: typeof w.status = hasFailed
-          ? 'failed'
-          : blockedSummary.length > 0
-            ? 'needs_you'
-            : w.runningWorkersCount > 0 || w.runningSummary.length > 0
-              ? 'running'
-              : w.waitingOnOthersCount > 0
-                ? 'waiting_others'
-                : 'idle';
-        return {
-          ...w,
-          status: nextStatus,
-          blockedOnMeCount: blockedSummary.length,
-          blockedOnMeSummary: blockedSummary,
-        };
-      });
-      // Keep Workstreams consistent with Needs You even for older (>14d) threads with open runtime requests.
-      const seenWsThreads = new Set(reconciledWorkstreams.map((w) => w.threadId));
-      for (const [threadId, openCards] of openByThread.entries()) {
-        if (seenWsThreads.has(threadId) || openCards.length === 0) continue;
-        const primary = openCards[0];
-        const hasFailed = openCards.some((c) => c.kind === 'failed_run');
-        const activeProvider =
-          typeof primary.metadata.activeProvider === 'string'
-            ? primary.metadata.activeProvider
-            : 'unknown';
-        const activeModel =
-          typeof primary.metadata.activeModel === 'string'
-            ? primary.metadata.activeModel
-            : 'unknown';
-        reconciledWorkstreams.push({
-          id: threadId,
-          workspace: primary.workspace,
-          title: primary.threadTitle ?? primary.title,
-          threadId,
-          threadLink: primary.threadLink ?? `t3-thread://v2/thread/${threadId}`,
-          status: hasFailed ? 'failed' : 'needs_you',
-          activeProvider,
-          activeModel,
-          lane: 'unknown',
-          blockedOnMeCount: openCards.length,
-          blockedOnMeSummary: openCards.map((c) => c.summary),
-          waitingOnOthersCount: 0,
-          waitingOnOthersSummary: [],
-          runningWorkersCount: 0,
-          runningSummary: [],
-          openPrs: [],
-          compactionRisk: false,
-          lastActivityAt: primary.askCreatedAt,
-          itemCount: openCards.length,
-        });
-      }
-      this.store.replaceWorkstreams(reconciledWorkstreams);
-    }
+    this.reconcileT3Workstreams(t3Res);
+
+    const afterT3 = this.captureT3StateFingerprints();
+    const changedThreadIds = t3Res.t3Error
+      ? []
+      : this.diffChangedThreads(
+          t3Res,
+          prevActiveRuns,
+          beforeT3.cardById,
+          beforeT3.cardThreadById,
+          afterT3.cardById,
+          afterT3.cardThreadById
+        );
 
     if (notifyPush) {
       // Evaluate ALL open cards (push_sent_log deduplicates already-delivered cards, while
@@ -859,7 +1281,15 @@ export class SyncEngine {
     this.store.pruneOldResolvedCards(30);
     this.lastSyncedAt = nowIso;
     this.store.setMeta('last_synced_at', nowIso);
-    return this.emitSnapshot();
+    const snapshot = this.emitSnapshot();
+    if (changedThreadIds.length > 0 || dbChanged) {
+      this.emitTimelineUpdated({
+        threadIds: changedThreadIds,
+        dbChanged,
+        updatedAt: nowIso,
+      });
+    }
+    return snapshot;
   }
 
   reapplyRules(): DashboardSnapshot {
@@ -897,17 +1327,18 @@ export class SyncEngine {
 
   buildSnapshot(): DashboardSnapshot {
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
-    const cards = this.store.listSnapshotCards(60).map((card) =>
-      card.items.length === 0
-        ? withLiveRequest(card, this.liveRequests)
+    const cards = this.store.listSnapshotCards(60).map((card) => {
+      const hydrated = ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests));
+      return hydrated.items.length === 0
+        ? hydrated
         : {
-            ...card,
-            items: card.items.map((item) => ({
+            ...hydrated,
+            items: hydrated.items.map((item) => ({
               ...item,
               sensitive: isDecisionItemSensitive(item),
             })),
-          }
-    );
+          };
+    });
     const workstreams = this.store.listWorkstreams();
     const projects = this.store.listProjects();
     const comms = this.store.listComms();
@@ -931,6 +1362,7 @@ export class SyncEngine {
     const coverage = this.store.getMeta('t3_coverage');
     return {
       ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
+      activeRunsByThread: Object.fromEntries(this.activeRunsByThread),
       syncedAt: this.lastSyncedAt,
       snapshotSeq: ++this.snapshotSeq,
       serverBootId: this.serverBootId,

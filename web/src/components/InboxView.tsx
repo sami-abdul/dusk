@@ -24,6 +24,7 @@ interface InboxViewProps {
   onBusyChange?: (busy: boolean) => void;
   sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onRetryConnection?: () => void;
 }
 
@@ -52,6 +53,7 @@ export function InboxView({
   onBusyChange,
   sseDisconnected = false,
   providerCatalog = [],
+  onRefreshCatalog,
   onRetryConnection,
 }: InboxViewProps) {
   const [statusTab, setStatusTab] = useState<QueueStatusTab>('open');
@@ -95,8 +97,8 @@ export function InboxView({
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
-    return statusTab === 'open' ? sortOpenCards(matches) : matches;
-  }, [snapshot.cards, statusTab, workspaceFilter]);
+    return statusTab === 'open' ? sortOpenCards(matches, nowMs) : matches;
+  }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
 
   const threadCardCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -135,8 +137,8 @@ export function InboxView({
   }, [statusScopedCards, threadFilter, queueQuery, trackerById]);
 
   const openSections = useMemo(
-    () => (statusTab === 'open' ? groupOpenCards(filteredCards) : null),
-    [statusTab, filteredCards]
+    () => (statusTab === 'open' ? groupOpenCards(filteredCards, nowMs) : null),
+    [statusTab, filteredCards, nowMs]
   );
 
   // A batch selection and a thread filter belong to one workspace and one status tab.
@@ -462,6 +464,7 @@ export function InboxView({
             onBack={() => setMobileDetailOpen(false)}
             sseDisconnected={sseDisconnected}
             providerCatalog={providerCatalog}
+            onRefreshCatalog={onRefreshCatalog}
             onRetryConnection={onRetryConnection}
           />
         ) : (

@@ -2420,7 +2420,7 @@ title: "Contact A on WhatsApp, 18 December 2026"
         expect(partialJson.allResolved).toBe(false);
         expect(partialJson.dispatchedMessage).toContain('max lane');
         expect(partialJson.dispatchedMessage).toContain('1. Default: Rebase onto main before CI');
-        expect(partialJson.dispatchedMessage).toContain('2. Hold. Do not act on this yet.');
+        expect(partialJson.dispatchedMessage).toContain('2. Defer for now. Do not act on this yet.');
         expect(store.getCardById(multiCard.id)?.status).toBe('open');
 
         // Upload a PNG via POST /api/uploads and finish item 1 via override -> resolves card to done

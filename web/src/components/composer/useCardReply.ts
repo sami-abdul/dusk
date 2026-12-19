@@ -1,11 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { withReplyContext } from '../../../../server/src/services/reply-context';
+import { FILES_ONLY_MESSAGE, matchesDelivery, replyNeedle } from './reply-matching';
 import { previewReply, remainingAfter } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { api, ApiError, type DecisionSelection } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
+  fileKey,
   getStagedCardAttachments,
+  remainingReminders,
   setStagedCardAttachments,
+  subscribeStagedCards,
+  updateStagedUpload,
+  type UploadState,
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import {
@@ -14,6 +21,7 @@ import {
   type MessageQueueState,
   type QueueDispatchPayload,
 } from './useMessageQueue';
+export { FILES_ONLY_MESSAGE, matchesOutgoingMessage, replyNeedle } from './reply-matching';
 
 /** What the uploads endpoint takes, in the form the composer's file picker and drop zone read. */
 export const COMPOSER_ACCEPT =
@@ -22,34 +30,87 @@ export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const MAX_UPLOAD_FILES = 8;
 export const MAX_REPLY_CHARS = 8_000;
 const ACCEPTED_EXTENSIONS = /\.(png|jpe?g|webp|gif|pdf|csv|tsv|txt|md|html)$/i;
-/** A reply with files and no words still needs a line for the agent to read. */
-export const FILES_ONLY_MESSAGE = 'See the attached files.';
-
 const FOLLOWUP_QUESTION_RE =
   /\b(clarify|fresh link|new link|renew link|expired link|without approval|question|hold off|before approving|explain|can you|could you|please check|please send)\b/i;
 
 const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
   /\b(?:(?:not|never|nobody|no\s+one|don['’]?t|doesn['’]?t|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t)\b[^.!?;]{0,35}\b(?:signed|logged|done|approved|granted|renewed|completed|finished|did|re-?auth(?:ed|enticated)?|added|updated|rotated|set|saved|working|ready|able)|(?:will|shall|['’]ll)\s+(?:be\s+)?(?:all\s+)?(?:signed|logged|done|approved|granted|renewed|completed|finished|re-?auth(?:ed|enticated)?|ready|set|add|update|rotate|save|sign|log|approve|grant|renew|do|tell|let|ping|reply|confirm|look|check|handle|try|continue\s+(?:after|once|when)\b)|not\s+(?:yet|now|done)|never\s+(?:signed|logged|done|approved|granted|renewed|completed|finished|did)|nobody\b|no\s+one\b|don['’]?t\b|doesn['’]?t\b|isn['’]?t\b|wasn['’]?t\b|aren['’]?t\b|weren['’]?t\b|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|(?:logged|signed|kicked)\s+(?:me|us|you)\s+out\b|(?:got|been|was|am|were|are)\s+(?:logged|signed|kicked)\s+out\b|who\s+(?:approved|signed|logged|granted|renewed|did)\b|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user|role|project|env(?:ironment)?|subscription|region)|instead\s+of\b|except\b|done\s+for\s+(?:today|the\s+day|now)\b|(?:tell|ping|notify|let|get\s+back\s+to|back\s+to)\s+(?:me|you)\s+(?:know\s+)?(?:when|once)\b|(?:after|until|till|once|when)\s+(?:(?:i|we|you|it|they)(?:['’]?(?:m|re|s|ve)|\s+(?:am|are|is|have|has))?\s+)?(?:been\s+)?(?:done|signed(?:\s+in)?|logged(?:\s+in)?|ready|renewed|granted|approved|re-?auth(?:ed|enticated)?)\b|wait\s+(?:until|till)\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|tomorrow\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|wait(?:ing)?\s+for|hold(?:\s+on)?\s+(?:this|that|it|off)\b|before\s+(?:approving|signing|logging|granting|renewing))\b/i;
 
+const REPORTED_SPEECH_RE =
+  /\b(?:you|it|agent|assistant|they|he|she)\s+(?:(?:previously|earlier|already|just|originally)\s+)?(?:said|wrote|suggested|recommended|proposed|mentioned|asked|quoted)\s*[:,-]?\s*(?:“[^”]*”|"[^"]*"|‘[^’]*’|'[^']*')/gi;
+
+function stripReportedSpeech(text: string): string {
+  return text.replace(REPORTED_SPEECH_RE, ' ');
+}
+
 const CONCRETE_DECISION_ACTION_RE =
   /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
 const DEFERRED_CLAUSE_RE =
-  /\b(?:hold\s+off(?:\s+on)?|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|sure|ready(?:\s+to)?)|wait\s+(?:until|till)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+  /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|sure|ready(?:\s+to)?)|wait\s+(?:until|till)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
-const DECISION_DEFERRAL_RE =
-  /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b(?:not\s+(?:yet|sure\s+yet|decided\s+yet|ready\b)|hold\s+off|wait\s+(?:until|till)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should))\s+(?:decide(?=[.!,\s]*$|\s+(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)))|think\s+about\s+(?:it|this)\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you)|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|defer\s+(?:this|that|it|the\s+\w+))\b/i;
+const DEFERRAL_CORE_PATTERN =
+  String.raw`(?:not\s+(?:yet|sure\s+yet|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision))\b|hold\s+off|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+now|until\b|till\b))|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|defer\s+(?:this|that|it|the\s+\w+))`;
 
-const DEFERRAL_PHRASE_CLAUSE_RE =
-  /\b(?:not\s+(?:yet|sure\s+yet|decided\s+yet|ready\b)|hold\s+off|wait\s+(?:until|till)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should))\s+(?:decide(?=[.!,\s]*$|\s+(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)))|think\s+about\s+(?:it|this)\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you)|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|defer\s+(?:this|that|it|the\s+\w+))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+const DECISION_DEFERRAL_RE = new RegExp(
+  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
+  'i'
+);
+
+const DEFERRAL_PHRASE_CLAUSE_RE = new RegExp(
+  String.raw`\b${DEFERRAL_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
+  'gi'
+);
+
+const LEADING_QUESTION_RE =
+  /^(?:how|when|where|which|what|why|who|is|are|does|did|(?:can|could|would|will|should)\s+(?:you|we|i|they|it)|do\s+(?:you|we|i|they))\b/i;
 
 function isDecisionDeferral(text: string): boolean {
+  const unquoted = stripReportedSpeech(text);
   return (
-    DECISION_DEFERRAL_RE.test(text) &&
+    DECISION_DEFERRAL_RE.test(unquoted) &&
     !CONCRETE_DECISION_ACTION_RE.test(
-      text.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
+      unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
     )
   );
+}
+
+function hasDeclarativeConcreteDecision(text: string): boolean {
+  const unquoted = stripReportedSpeech(text);
+  const sentences = unquoted
+    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return sentences.some((sentence) => {
+    if (/[?？]/.test(sentence)) return false;
+    if (LEADING_QUESTION_RE.test(sentence)) return false;
+    if (isDecisionDeferral(sentence)) return false;
+    const effective = sentence
+      .replace(DEFERRED_CLAUSE_RE, ' ')
+      .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
+    return CONCRETE_DECISION_ACTION_RE.test(effective);
+  });
+}
+
+function isDecisionFollowUp(text: string): boolean {
+  const compact = text.trim().replace(/\s+/g, ' ');
+  if (/^(?:status|updates?)[.!]*$/i.test(compact)) return true;
+  if (
+    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|any updates?|status update|read[- ]?only question)\b/i.test(
+      compact
+    )
+  ) {
+    return true;
+  }
+  if (isDecisionDeferral(compact)) return true;
+  const hasQuestion =
+    /[?？]/.test(compact) ||
+    LEADING_QUESTION_RE.test(compact) ||
+    FOLLOWUP_QUESTION_RE.test(compact);
+  if (hasQuestion) {
+    return !hasDeclarativeConcreteDecision(compact);
+  }
+  return false;
 }
 
 const EXPLICIT_COMPLETION_RE =
@@ -77,8 +138,7 @@ export function shouldKeepCardOpenOnReply(
     return !EXPLICIT_COMPLETION_RE.test(trimmed);
   }
   if (!trimmed) return false;
-  if (trimmed.includes('?') || FOLLOWUP_QUESTION_RE.test(trimmed) || isDecisionDeferral(trimmed)) return true;
-  return false;
+  return isDecisionFollowUp(trimmed);
 }
 
 /**
@@ -91,12 +151,7 @@ export function hasUnavailableReplyDestination(
   return !card.threadId;
 }
 
-export type UploadState =
-  | { status: 'uploading' }
-  | { status: 'ready'; path: string }
-  | { status: 'error'; message: string };
-
-export const fileKey = (file: File): string => `${file.name}-${file.size}-${file.lastModified}`;
+export { fileKey, type UploadState } from '@/lib/draft-store';
 
 export function isAcceptedFile(file: File): boolean {
   return ACCEPTED_EXTENSIONS.test(file.name);
@@ -115,6 +170,7 @@ interface PendingSend {
 
 /** A send T3 did not confirm in time. It may or may not have reached the thread. */
 export interface UnconfirmedSend extends PendingSend {
+  messageId?: string | null;
   startedAt: number;
   /** Exact outgoing message built for the original send. */
   outgoing: string;
@@ -180,18 +236,6 @@ export function clearAllSentHistory(): void {
   }
 }
 
-const squash = (value: string): string => value.replace(/\s+/g, ' ').trim();
-
-/** The line of an outgoing message that is easiest to recognise again in the thread. */
-export function replyNeedle(message: string): string {
-  const lines = message
-    .split('\n')
-    .map(squash)
-    .filter((line) => line && !/^(min|max) lane$/.test(line) && line !== 'Attached files:');
-  const longest = lines.reduce((best, line) => (line.length > best.length ? line : best), '');
-  return longest.slice(0, 120);
-}
-
 function readUnconfirmed(cardId: string, askMessageId: string | null): UnconfirmedSend | null {
   const mem = unconfirmedMemory.get(cardId);
   if (mem) {
@@ -234,66 +278,6 @@ function writeUnconfirmed(cardId: string, value: UnconfirmedSend | null): void {
   notifyUnconfirmed(cardId, value);
 }
 
-function basenameOf(filePath: string): string {
-  const parts = filePath.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] ?? filePath;
-}
-
-function stripEnvelopeForMatch(message: string): string {
-  const lines = message
-    .split('\n')
-    .map(squash)
-    .filter(Boolean);
-  const kept: string[] = [];
-  let inAttachments = false;
-  for (const line of lines) {
-    if (/^(?:min|max)\s+lane$/i.test(line)) continue;
-    if (/^Attached files:$/i.test(line)) {
-      inAttachments = true;
-      continue;
-    }
-    if (inAttachments && line.startsWith('- ')) continue;
-    inAttachments = false;
-    kept.push(line);
-  }
-  return kept.join('\n').trim();
-}
-
-/**
- * Verifies whether a user turn in the thread matches a timed-out outgoing send.
- * - When attachments are present, every uploaded attachment basename must appear in the thread
- *   message (works even when the server resolves a symlinked uploads path, and prevents files-only
- *   replies from matching unrelated attachments).
- * - Short replies (< 24 chars, e.g. "yes") require an exact full-message or whole-line match so
- *   they never match unrelated words like "yesterday was fine".
- */
-export function matchesOutgoingMessage(
-  threadMessageText: string,
-  outgoingText: string,
-  _needle: string,
-  attachments: string[] = []
-): boolean {
-  const msgSq = squash(threadMessageText);
-  const outSq = squash(outgoingText);
-  if (!msgSq || !outSq) return false;
-
-  if (attachments.length > 0) {
-    for (const att of attachments) {
-      const base = basenameOf(att);
-      if (!base || !threadMessageText.includes(base)) return false;
-    }
-  }
-
-  if (msgSq === outSq) return true;
-
-  const coreMsgSq = squash(stripEnvelopeForMatch(threadMessageText));
-  const coreOutSq = squash(stripEnvelopeForMatch(outgoingText));
-  if (!coreOutSq) {
-    return attachments.length > 0 && coreMsgSq === '';
-  }
-  return coreMsgSq === coreOutSq;
-}
-
 interface UseCardReplyArgs {
   card: InboxCard;
   decision: DecisionDraftState;
@@ -304,6 +288,7 @@ interface UseCardReplyArgs {
   knownMessageIds?: string[];
   /** True when the thread timeline successfully loaded before send. */
   timelineReady?: boolean;
+  includeAskContext?: boolean;
   /** Optional optimistic chat queue. When supplied, `submit` enqueues immediately and dispatches FIFO. */
   queue?: MessageQueueState;
   /** Optional explicit keep-open override for ongoing live conversation. */
@@ -323,13 +308,15 @@ export function useCardReply({
   onSent,
   knownMessageIds = [],
   timelineReady = false,
+  includeAskContext = false,
   queue,
   keepOpen = false,
 }: UseCardReplyArgs) {
-  const initialStaged = getStagedCardAttachments<UploadState>(card.id, card.askMessageId ?? null);
-  const [files, setFilesState] = useState<File[]>(() => initialStaged?.files ?? []);
-  const [uploads, setUploads] = useState<Record<string, UploadState>>(() => initialStaged?.uploads ?? {});
-  const [lane, setLaneState] = useState<'min' | 'max' | null>(() => initialStaged?.lane ?? null);
+  const askId = card.askMessageId ?? null;
+  const readStaged = useCallback(() => getStagedCardAttachments(card.id, askId), [card.id, askId]);
+  // Uploads can finish while another card is open or after this one has remounted.
+  const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
+  const { files = [], uploads = {}, lane = null, missing = [] } = staged ?? {};
   const [sending, setSending] = useState(false);
   const [unconfirmed, setUnconfirmedState] = useState<UnconfirmedSend | null>(() =>
     readUnconfirmed(card.id, card.askMessageId ?? null)
@@ -351,12 +338,6 @@ export function useCardReply({
   );
 
   const inFlight = useRef(false);
-  const filesRef = useRef<File[]>(files);
-  filesRef.current = files;
-  const uploadsRef = useRef<Record<string, UploadState>>(uploads);
-  uploadsRef.current = uploads;
-  const laneRef = useRef<'min' | 'max' | null>(lane);
-  laneRef.current = lane;
   const noteRef = useRef<string>(decision.draft.note);
   noteRef.current = decision.draft.note;
   const knownMessageIdsRef = useRef<string[]>(knownMessageIds);
@@ -366,32 +347,17 @@ export function useCardReply({
   const controllers = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
 
-  const syncStagedStore = useCallback(
-    (
-      nextFiles: File[],
-      nextUploads: Record<string, UploadState>,
-      nextLane: 'min' | 'max' | null,
-      targetCardId = card.id,
-      targetAskId: string | null = card.askMessageId ?? null
-    ) => {
-      setStagedCardAttachments<UploadState>(targetCardId, {
-        askMessageId: targetAskId,
-        files: nextFiles,
-        uploads: nextUploads,
-        lane: nextLane,
-      });
-    },
-    [card.id, card.askMessageId]
-  );
-
   const setLane = useCallback(
     (next: 'min' | 'max' | null) => {
-      laneRef.current = next;
-      setLaneState(next);
-      syncStagedStore(filesRef.current, uploadsRef.current, next);
+      setStagedCardAttachments(card.id, { files: [], uploads: {}, ...readStaged(), askMessageId: askId, lane: next });
     },
-    [syncStagedStore]
+    [card.id, askId, readStaged]
   );
+
+  const dismissMissingFiles = useCallback(() => {
+    const current = readStaged();
+    if (current) setStagedCardAttachments(card.id, { ...current, missing: [] });
+  }, [card.id, readStaged]);
 
   useEffect(() => {
     mounted.current = true;
@@ -418,54 +384,21 @@ export function useCardReply({
       const controller = new AbortController();
       controllers.current.get(key)?.abort();
       controllers.current.set(key, controller);
-      setUploads((current) => {
-        const next: Record<string, UploadState> = { ...current, [key]: { status: 'uploading' } };
-        uploadsRef.current = next;
-        syncStagedStore(filesRef.current, next, laneRef.current, snapCardId, snapAskId);
-        return next;
-      });
-      api
-        .uploadFile(file, controller.signal)
-        .then((res) => {
-          if (controller.signal.aborted) return;
-          const existing = getStagedCardAttachments<UploadState>(snapCardId, snapAskId);
-          if (existing) {
-            const nextUploads: Record<string, UploadState> = {
-              ...existing.uploads,
-              [key]: { status: 'ready', path: res.path },
-            };
-            setStagedCardAttachments(snapCardId, { ...existing, uploads: nextUploads });
-          }
-          if (!mounted.current || boundAskRef.current.cardId !== snapCardId) return;
-          setUploads((current) => {
-            const next: Record<string, UploadState> = { ...current, [key]: { status: 'ready', path: res.path } };
-            uploadsRef.current = next;
-            return next;
-          });
-        })
+      const update = (state: UploadState) => {
+        if (!controller.signal.aborted) updateStagedUpload(snapCardId, snapAskId, file, state);
+      };
+      update({ status: 'uploading' });
+      api.uploadFile(file, controller.signal)
+        .then((res) => update({ status: 'ready', path: res.path }))
         .catch((err: unknown) => {
-          if (controller.signal.aborted) return;
           const message = err instanceof Error && err.message ? err.message : 'Upload failed';
-          const existing = getStagedCardAttachments<UploadState>(snapCardId, snapAskId);
-          if (existing) {
-            const nextUploads: Record<string, UploadState> = {
-              ...existing.uploads,
-              [key]: { status: 'error', message },
-            };
-            setStagedCardAttachments(snapCardId, { ...existing, uploads: nextUploads });
-          }
-          if (!mounted.current || boundAskRef.current.cardId !== snapCardId) return;
-          setUploads((current) => {
-            const next: Record<string, UploadState> = { ...current, [key]: { status: 'error', message } };
-            uploadsRef.current = next;
-            return next;
-          });
+          update({ status: 'error', message });
         })
         .finally(() => {
           if (controllers.current.get(key) === controller) controllers.current.delete(key);
         });
     },
-    [syncStagedStore]
+    []
   );
 
   /** The composer's file list changed: start what is new, drop what was removed, notify on any omission. */
@@ -515,7 +448,8 @@ export function useCardReply({
         });
       }
 
-      const current = filesRef.current;
+      const previous = readStaged();
+      const current = previous?.files ?? [];
       const before = new Set(current.map(fileKey));
       const after = new Set(accepted.map(fileKey));
       for (const file of current) {
@@ -524,43 +458,28 @@ export function useCardReply({
         controllers.current.get(key)?.abort();
         controllers.current.delete(key);
       }
-      filesRef.current = accepted;
-      setFilesState(accepted);
       const keptUploads: Record<string, UploadState> = {};
       for (const key of after) {
-        if (uploadsRef.current[key]) keptUploads[key] = uploadsRef.current[key];
+        if (previous?.uploads[key]) keptUploads[key] = previous.uploads[key];
       }
-      uploadsRef.current = keptUploads;
-      setUploads(keptUploads);
-      syncStagedStore(accepted, keptUploads, laneRef.current);
+      const added = accepted.filter((file) => !before.has(fileKey(file)));
+      setStagedCardAttachments(card.id, {
+        askMessageId: askId,
+        files: accepted,
+        uploads: keptUploads,
+        lane: previous?.lane ?? null,
+        missing: remainingReminders(previous?.missing ?? [], added),
+      });
       for (const file of accepted) {
-        if (!before.has(fileKey(file)) || !keptUploads[fileKey(file)]) {
-          upload(file);
-        }
+        if (!keptUploads[fileKey(file)]) upload(file);
       }
     },
-    [upload, syncStagedStore, toastLink]
+    [upload, readStaged, card.id, askId, toastLink]
   );
-
-  const clearFiles = useCallback(() => {
-    for (const controller of controllers.current.values()) controller.abort();
-    controllers.current.clear();
-    filesRef.current = [];
-    uploadsRef.current = {};
-    setFilesState([]);
-    setUploads({});
-    syncStagedStore([], {}, laneRef.current);
-  }, [syncStagedStore]);
 
   const clearDraftAfterEnqueue = useCallback(() => {
     for (const controller of controllers.current.values()) controller.abort();
     controllers.current.clear();
-    filesRef.current = [];
-    uploadsRef.current = {};
-    laneRef.current = null;
-    setFilesState([]);
-    setUploads({});
-    setLaneState(null);
     setStagedCardAttachments(card.id, null);
   }, [card.id]);
 
@@ -590,16 +509,6 @@ export function useCardReply({
       });
     } else if (boundAskRef.current.cardId !== card.id) {
       boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
-      const restored = getStagedCardAttachments<UploadState>(card.id, nextAsk);
-      const nextFiles = restored?.files ?? [];
-      const nextUploads = restored?.uploads ?? {};
-      const nextLane = restored?.lane ?? null;
-      filesRef.current = nextFiles;
-      uploadsRef.current = nextUploads;
-      laneRef.current = nextLane;
-      setFilesState(nextFiles);
-      setUploads(nextUploads);
-      setLaneState(nextLane);
       setUnconfirmedState(readUnconfirmed(card.id, nextAsk));
       setHistory(getScopedSentHistory(historyScopeKey));
     }
@@ -608,11 +517,12 @@ export function useCardReply({
   const addFiles = useCallback(
     (incoming: File[]) => {
       if (incoming.length === 0) return;
-      const have = new Set(filesRef.current.map(fileKey));
+      const current = readStaged()?.files ?? [];
+      const have = new Set(current.map(fileKey));
       const fresh = incoming.filter((file) => !have.has(fileKey(file)));
-      if (fresh.length > 0) setFiles([...filesRef.current, ...fresh]);
+      if (fresh.length > 0) setFiles([...current, ...fresh]);
     },
-    [setFiles]
+    [readStaged, setFiles]
   );
 
   const retryUpload = useCallback(
@@ -640,15 +550,15 @@ export function useCardReply({
   /** The message the agent receives if the operator sends now, for the live preview. */
   const previewText = useMemo(
     () =>
-      previewReply(decision.rows, decision.selections, {
+      withReplyContext(card, previewReply(decision.rows, decision.selections, {
         note,
         lane,
         attachments: files.map((file) => {
           const state = uploads[fileKey(file)];
           return state?.status === 'ready' ? state.path : file.name;
         }),
-      }),
-    [decision.rows, decision.selections, note, lane, files, uploads]
+      }), includeAskContext),
+    [card, decision.rows, decision.selections, note, lane, files, uploads, includeAskContext]
   );
 
   const refresh = useCallback(async () => {
@@ -665,8 +575,11 @@ export function useCardReply({
         rememberSentForScope(historyScopeKey, payload.text);
         if (mounted.current) setHistory(getScopedSentHistory(historyScopeKey));
       }
-      writeUnconfirmed(card.id, null);
-      if (mounted.current) setUnconfirmedState(null);
+      const pending = unconfirmedMemory.get(card.id);
+      if (pending && pending.expectedAskMessageId === payload.expectedAskMessageId &&
+          pending.clientRequestId === payload.clientRequestId) {
+        writeUnconfirmed(card.id, null);
+      }
     },
     [card.id, historyScopeKey]
   );
@@ -675,7 +588,7 @@ export function useCardReply({
     (payload: QueueDispatchPayload, startedAt: number) => {
       // Preserve an existing stored record (with its original preSendMessageIds) on reload hydration.
       const existing = readUnconfirmed(card.id, payload.expectedAskMessageId);
-      if (existing && existing.outgoing === payload.outgoingText) {
+      if (existing && existing.clientRequestId === payload.clientRequestId && existing.outgoing === payload.outgoingText) {
         if (mounted.current) setUnconfirmedState(existing);
         return;
       }
@@ -686,6 +599,7 @@ export function useCardReply({
         attachments: payload.attachments.map((a) => a.path),
         expectedAskMessageId: payload.expectedAskMessageId,
         clientRequestId: payload.clientRequestId,
+        messageId: payload.messageId,
         startedAt,
         outgoing: payload.outgoingText,
         needle: replyNeedle(payload.outgoingText),
@@ -721,7 +635,7 @@ export function useCardReply({
         `req-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const markDoneOnReply =
         !keepOpen && !shouldKeepCardOpenOnReply(card, decision.pending.length, payload.note);
-      const outgoing =
+      const outgoing = withReplyContext(card,
         payload.selections.length > 0
           ? previewReply(decision.rows, payload.selections, payload)
           : [
@@ -732,7 +646,7 @@ export function useCardReply({
                 : '',
             ]
               .filter(Boolean)
-              .join('\n\n');
+              .join('\n\n'), includeAskContext);
       try {
         if (payload.selections.length > 0) {
           const result = await api.decideCard(card.id, {
@@ -788,6 +702,9 @@ export function useCardReply({
           }
         }
         rememberSentForScope(historyScopeKey, payload.note);
+        if (boundAskRef.current.cardId !== card.id || boundAskRef.current.askMessageId !== expectedAskMessageId) {
+          return true;
+        }
         writeUnconfirmed(card.id, null);
         if (mounted.current) {
           setHistory(getScopedSentHistory(historyScopeKey));
@@ -811,14 +728,27 @@ export function useCardReply({
           !isApiErr ||
           !err.isServerJsonError ||
           (status >= 500 && !err.dispatchFailedBeforeDelivery);
-        if (isUncertainDelivery && card.threadId) {
+        if (boundAskRef.current.cardId !== card.id || boundAskRef.current.askMessageId !== expectedAskMessageId) {
+          void refresh();
+          return false;
+        }
+        const stored = readUnconfirmed(card.id, expectedAskMessageId);
+        const original = stored?.clientRequestId === clientRequestId ? stored : null;
+        // A concurrent timeline refresh may already have verified this retry.
+        if (payload.clientRequestId && !original) return false;
+        if (status === 409 && /already dispatched/i.test(message) && original) {
+          // Idempotency refused a replay. Keep the first attempt's original baseline.
+          writeUnconfirmed(card.id, { ...original, checked: 'not_yet' });
+          onSent?.();
+        } else if (isUncertainDelivery && card.threadId) {
           const record: UnconfirmedSend = {
             ...payload,
             clientRequestId,
-            startedAt,
+            messageId: (isApiErr && err.messageId) || original?.messageId,
+            startedAt: original?.startedAt ?? startedAt,
             outgoing,
             needle: replyNeedle(outgoing),
-            preSendMessageIds,
+            preSendMessageIds: original?.preSendMessageIds ?? preSendMessageIds,
             hasPreSendBaseline,
             checked: 'not_yet',
           };
@@ -832,6 +762,7 @@ export function useCardReply({
             });
           }
         } else if (status === 409) {
+          resolveUnconfirmedOutboxItems(card.id, clientRequestId);
           writeUnconfirmed(card.id, null);
           if (mounted.current) setUnconfirmedState(null);
           cardToast.error('This card changed', { ...toastLink, description: message });
@@ -846,7 +777,7 @@ export function useCardReply({
         if (mounted.current) setSending(false);
       }
     },
-    [card, decision, keepOpen, onSnapshot, onSent, refresh, clearDraftAfterEnqueue, historyScopeKey, toastLink]
+    [card, decision, keepOpen, includeAskContext, onSnapshot, onSent, refresh, clearDraftAfterEnqueue, historyScopeKey, toastLink]
   );
 
   const noThreadLinked = !card.threadId && (card.kind === 'auth_grant' || card.kind === 'connector_alert');
@@ -885,6 +816,10 @@ export function useCardReply({
       }
       if (!only && decision.problems.length > 0) {
         cardToast.warning(decision.problems[0].message, toastLink);
+        return false;
+      }
+      if (missing.length > 0) {
+        cardToast.warning('Reattach or remove the missing files before sending.', toastLink);
         return false;
       }
       if (uploadingCount > 0) {
@@ -928,7 +863,7 @@ export function useCardReply({
         queue.enqueue({
           kind: selections.length > 0 ? 'decide' : 'reply',
           text,
-          outgoingText,
+          outgoingText: withReplyContext(card, outgoingText, includeAskContext),
           expectedAskMessageId: card.askMessageId ?? null,
           markDone: selections.length > 0 ? !keepOpen : markDoneOnReply,
           lane,
@@ -938,7 +873,7 @@ export function useCardReply({
             selections.length > 0 ? remainingAfter(decision.rows, selections) : undefined,
           preSendMessageIds: knownMessageIdsRef.current.slice(-60),
           hasPreSendBaseline: timelineReadyRef.current,
-          files: filesRef.current.slice(),
+          files: files.slice(),
         });
         return true;
       }
@@ -961,11 +896,14 @@ export function useCardReply({
       decision.pending.length,
       uploadingCount,
       failedFiles.length,
+      missing.length,
+      files,
       note,
       readyPaths,
       lane,
       queue,
       keepOpen,
+      includeAskContext,
       dispatch,
       toastLink,
     ]
@@ -974,7 +912,7 @@ export function useCardReply({
   /** After a timeout: look in the thread before offering to send again. */
   const checkUnconfirmed = useCallback(async () => {
     const pending = unconfirmed;
-    if (!pending || !card.threadId || checking) return;
+    if (!pending || !card.threadId || checking || pending.expectedAskMessageId !== (card.askMessageId ?? null)) return;
     const snapCardId = card.id;
     const snapAsk = card.askMessageId ?? null;
     setChecking(true);
@@ -987,15 +925,9 @@ export function useCardReply({
       ) {
         return;
       }
-      const preSendSet = new Set(pending.preSendMessageIds ?? []);
-      const minCreatedAt = pending.hasPreSendBaseline ? pending.startedAt - 10_000 : pending.startedAt;
-      const landed = res.messages.some(
-        (message) =>
-          message.role === 'user' &&
-          !preSendSet.has(message.id) &&
-          Date.parse(message.createdAt) >= minCreatedAt &&
-          matchesOutgoingMessage(message.text, pending.outgoing, pending.needle, pending.attachments)
-      );
+      const current = readUnconfirmed(snapCardId, snapAsk);
+      if (!current || current.clientRequestId !== pending.clientRequestId) return;
+      const landed = res.messages.some((message) => matchesDelivery(message, snapCardId, pending));
       if (landed) {
         rememberSentForScope(historyScopeKey, pending.note);
         setHistory(getScopedSentHistory(historyScopeKey));
@@ -1003,10 +935,12 @@ export function useCardReply({
         const liveNote = noteRef.current;
         const typedAfterTimeout =
           liveNote.trim() && liveNote.trim() !== pending.note.trim() ? liveNote : '';
-        decision.clear();
-        if (typedAfterTimeout) decision.setNote(typedAfterTimeout);
-        if (!queue) clearDraftAfterEnqueue();
-        resolveUnconfirmedOutboxItems(card.id);
+        if (!queue) {
+          decision.clear();
+          if (typedAfterTimeout) decision.setNote(typedAfterTimeout);
+          clearDraftAfterEnqueue();
+        }
+        resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
         setUnconfirmed(null);
         cardToast.success('The reply reached the thread', {
           ...toastLink,
@@ -1020,6 +954,7 @@ export function useCardReply({
         onSent?.();
       } else {
         setUnconfirmed({ ...pending, checked: 'missing' });
+        return 'missing';
       }
     } catch (err) {
       cardToast.error('Could not read the thread', {
@@ -1035,6 +970,7 @@ export function useCardReply({
     card.threadId,
     card.askMessageId,
     checking,
+    queue,
     decision,
     onSnapshot,
     onSent,
@@ -1049,7 +985,7 @@ export function useCardReply({
     const pending = unconfirmed;
     if (!pending) return;
     if ((card.askMessageId ?? null) !== pending.expectedAskMessageId) {
-      resolveUnconfirmedOutboxItems(card.id);
+      resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
       setUnconfirmed(null);
       cardToast.error('This card changed', {
         ...toastLink,
@@ -1058,20 +994,26 @@ export function useCardReply({
       void refresh();
       return;
     }
+    // A delayed echo can arrive between Verify and Retry. Never replay if the
+    // final read fails, finds the send, or belongs to an obsolete attempt.
+    if (await checkUnconfirmed() !== 'missing') return;
+    const current = readUnconfirmed(card.id, pending.expectedAskMessageId);
+    if (!current || current.clientRequestId !== pending.clientRequestId) return;
     const ok = await dispatch(pending);
-    if (ok) resolveUnconfirmedOutboxItems(card.id);
-  }, [unconfirmed, card.id, card.askMessageId, dispatch, refresh, setUnconfirmed, toastLink]);
+    if (ok) resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
+  }, [unconfirmed, card.id, card.askMessageId, checkUnconfirmed, dispatch, refresh, setUnconfirmed, toastLink]);
 
   const dismissUnconfirmed = useCallback(() => {
-    resolveUnconfirmedOutboxItems(card.id);
+    resolveUnconfirmedOutboxItems(card.id, unconfirmed?.clientRequestId);
     setUnconfirmed(null);
-  }, [card.id, setUnconfirmed]);
+  }, [card.id, setUnconfirmed, unconfirmed]);
 
   const effectiveSending = sending || Boolean(queue?.sending);
   const canSendText =
     open &&
     !effectiveSending &&
     unconfirmed === null &&
+    missing.length === 0 &&
     note.length <= MAX_REPLY_CHARS &&
     (hasNote || files.length > 0 || decision.selections.length > 0);
 
@@ -1089,6 +1031,8 @@ export function useCardReply({
     retryUpload,
     uploadingCount,
     failedFiles,
+    missingFiles: missing,
+    dismissMissingFiles,
     lane,
     setLane,
     sending: effectiveSending,
@@ -1104,7 +1048,7 @@ export function useCardReply({
     retryUnconfirmed,
     dismissUnconfirmed,
     /** Typed text, files or a staged lane that would be lost by leaving. */
-    dirty: hasNote || files.length > 0 || lane !== null,
+    dirty: hasNote || files.length > 0 || missing.length > 0 || lane !== null,
   };
 }
 

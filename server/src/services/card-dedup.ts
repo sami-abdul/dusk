@@ -4,13 +4,15 @@ import { classifyDefaultAction } from '../collectors/t3.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
-export type PullRequestState = { repository: string; number: number; state: string };
+export type PullRequestState = { repository: string; number: number; state: string; title?: string };
 
 export function trackedPullRequests(raw: unknown): PullRequestState[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((pr) => {
     if (!pr || typeof pr.repository !== 'string' || !Number.isSafeInteger(pr.number) || pr.number <= 0) return [];
+    const title = pr.snapshot?.title ?? pr.title;
     return [{ repository: pr.repository.toLowerCase(), number: pr.number,
+      ...(typeof title === 'string' && title.trim() ? { title: title.trim() } : {}),
       state: String(pr.snapshot?.state ?? pr.state ?? '').toUpperCase() }];
   });
 }
@@ -143,7 +145,12 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
       .replace(PR_DEADLINE_SUFFIX_RE, '')
       .replace(/[\s.!)]*$/, '')
       .trim();
-    if (trailingAfter.length > 0) return;
+    const tracked = prs.filter((pr) => pr.number === Number(number) &&
+      (!repository || pr.repository === repository.toLowerCase()));
+    if (tracked.length !== 1) return;
+    // A plain-text reference may include its exact tracked title. Any other
+    // trailing request still needs the operator, even after this PR merges.
+    if (trailingAfter && trailingAfter.replace(/^[:\s-]+/, '') !== tracked[0].title) return;
     // Also reject when the full card body includes a separate action line (e.g. publish/deploy/notify)
     // alongside the PR review/merge ask, even if that extra line also mentions the PR reference.
     if (card.items.length <= 1 && card.body) {
@@ -165,9 +172,6 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
         return;
       }
     }
-    const tracked = prs.filter((pr) => pr.number === Number(number) &&
-      (!repository || pr.repository === repository.toLowerCase()));
-    if (tracked.length !== 1) return;
     const state = tracked[0].state;
     if (state !== 'MERGED' && state !== 'CLOSED') return;
     const next = state === 'MERGED' ? 'pr_merged' : 'pr_closed';
@@ -325,6 +329,16 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
       return false;
     }
   }
+  // Distinct region/platform qualifiers (e.g. "Copper" vs "Copper East") must never collapse into each other.
+  for (const axis of ['region', 'platform'] as const) {
+    const newVals = newerScopes.get(axis);
+    if (!newVals || newVals.size === 0) continue;
+    const oldVals = olderScopes.get(axis);
+    if (!oldVals || oldVals.size === 0) return false;
+    for (const val of newVals) {
+      if (!oldVals.has(val)) return false;
+    }
+  }
   const olderDirs = directionalPairs(olderText);
   if (olderDirs.length > 0) {
     const newerDirs = new Set(directionalPairs(newerText));
@@ -420,7 +434,44 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
     }
     const sharedKey = [...prior].some((word) => /[a-z]+-\d+/.test(word) && current.has(word));
     if (sharedKey && prior.size >= 2 && missing.length / prior.size <= 0.25) return true;
-    return prior.size >= 3 && missing.length === 0;
+    if (prior.size < 3 || missing.length !== 0) return false;
+    // Prevent distinct compound names (e.g. "the Copper label" vs "the Copper East/Studio label")
+    // from falsely collapsing when a new content modifier is inserted inside the older ask phrase.
+    if (priorSeq.length >= 2 && currentSeq.length > priorSeq.length) {
+      let hasContiguousMatch = false;
+      for (let start = 0; start <= currentSeq.length - priorSeq.length; start++) {
+        let allEqual = true;
+        for (let k = 0; k < priorSeq.length; k++) {
+          if (currentSeq[start + k] !== priorSeq[k]) {
+            allEqual = false;
+            break;
+          }
+        }
+        if (allEqual) {
+          hasContiguousMatch = true;
+          break;
+        }
+      }
+      if (!hasContiguousMatch) {
+        let cursor = 0;
+        const matchedIdx: number[] = [];
+        for (const word of priorSeq) {
+          const found = currentSeq.indexOf(word, cursor);
+          if (found === -1) break;
+          matchedIdx.push(found);
+          cursor = found + 1;
+        }
+        if (matchedIdx.length === priorSeq.length) {
+          const spanStart = matchedIdx[0];
+          const spanEnd = matchedIdx[matchedIdx.length - 1];
+          for (let pos = spanStart + 1; pos < spanEnd; pos++) {
+            const word = currentSeq[pos];
+            if (current.has(word) && !prior.has(word)) return false;
+          }
+        }
+      }
+    }
+    return true;
   });
 }
 

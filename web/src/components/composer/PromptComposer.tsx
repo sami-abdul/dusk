@@ -86,7 +86,7 @@ function VoiceBar({
           </>
         ) : (
           <>
-            <Loader2 size={14} className="shrink-0 animate-spin text-[var(--ink-tertiary)]" aria-hidden />
+            <Loader2 size={14} className="shrink-0 motion-safe:animate-spin text-[var(--ink-tertiary)]" aria-hidden />
             <span className="text-[12.5px] text-[var(--ink-secondary)]">Turning speech into text</span>
           </>
         )}
@@ -109,6 +109,7 @@ export interface PromptComposerProps {
   placeholder?: string;
   sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onOpenHealth?: () => void;
   onRetryConnection?: () => void;
 }
@@ -128,6 +129,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     placeholder,
     sseDisconnected = false,
     providerCatalog = [],
+    onRefreshCatalog,
     onOpenHealth,
     onRetryConnection,
   },
@@ -343,8 +345,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const activeSub = useMemo(() => {
     if (!workstream) return null;
     return (
-      catalogEntries.find((e) => e.providerId === workstream.activeProvider) ??
       snapshot.subscriptions.find((s) => s.providerId === workstream.activeProvider) ??
+      catalogEntries.find((e) => e.providerId === workstream.activeProvider) ??
       null
     );
   }, [workstream, catalogEntries, snapshot.subscriptions]);
@@ -470,10 +472,17 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
               </BannerDescription>
               <BannerActions>
                 <BannerAction variant="primary" onClick={() => void reply.checkUnconfirmed()} disabled={reply.checking}>
-                  {reply.checking ? 'Checking' : 'Verify'}
+                  {reply.checking ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 size={12} className="shrink-0 motion-safe:animate-spin" aria-hidden />
+                      <span>Checking</span>
+                    </span>
+                  ) : (
+                    'Verify'
+                  )}
                 </BannerAction>
                 {reply.unconfirmed.checked === 'missing' && (
-                  <BannerAction variant="secondary" onClick={() => void reply.retryUnconfirmed()} disabled={reply.sending}>
+                  <BannerAction variant="secondary" onClick={() => void reply.retryUnconfirmed()} disabled={reply.sending || reply.checking}>
                     Retry
                   </BannerAction>
                 )}
@@ -496,6 +505,20 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         )}
       </AnimatePresence>
 
+      {reply.missingFiles.length > 0 && (
+        <Banner role="alert" status="warning" size="compact" className="mb-2" data-missing-attachments>
+          <BannerTitle>Reloading cleared your attachments</BannerTitle>
+          <BannerDescription className="break-words">
+            Reattach {reply.missingFiles.map((item) => item.name).join(', ')} or remove the missing files before sending.
+          </BannerDescription>
+          <BannerActions>
+            <BannerAction variant="secondary" onClick={reply.dismissMissingFiles}>
+              Remove missing files
+            </BannerAction>
+          </BannerActions>
+        </Banner>
+      )}
+
       {waiting.length > 0 && (
         <ul data-upload-status className="mb-1.5 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11.5px] leading-[16px]">
           {waiting.map((file) => {
@@ -509,7 +532,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   failed ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'
                 )}
               >
-                {failed ? null : <Loader2 size={11} className="shrink-0 animate-spin" aria-hidden />}
+                {failed ? null : <Loader2 size={11} className="shrink-0 motion-safe:animate-spin" aria-hidden />}
                 <span className="max-w-[220px] truncate">{file.name}</span>
                 <span>{failed ? `did not upload: ${state.message}` : 'uploading'}</span>
                 {failed && (
@@ -618,6 +641,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   align="start"
                   open={pickerOpen}
                   onOpenChange={setPickerOpen}
+                  onRefreshCatalog={() => onRefreshCatalog?.(false)}
                   saving={savingModel}
                   onSelect={(sel) => void applyModelEffort(sel)}
                 />

@@ -18,6 +18,7 @@ import {
 import {
   createQueuedMessageItem,
   formatQueueErrorMessage,
+  hasAgentWorkEnded,
   hasNewerAssistantReply,
   markQueueItemFailed,
   markQueueItemSending,
@@ -289,6 +290,16 @@ describe('useMessageQueue FIFO queue, error handling, retry, and reconciliation'
     markDone,
     lane: null,
     attachments: [],
+  });
+
+  it('ends the working timer when the last observed queued turn disappears without a run', () => {
+    expect(hasAgentWorkEnded(null, false, false, false)).toBe(false);
+    expect(hasAgentWorkEnded(null, true, false, true)).toBe(false);
+    expect(hasAgentWorkEnded(null, false, false, true)).toBe(true);
+    const run = { runId: 'run', status: 'running' as const, startedAt: '2026-12-19T12:00:00Z' };
+    expect(hasAgentWorkEnded(run, false, true, true)).toBe(false);
+    expect(hasAgentWorkEnded(null, true, true, true)).toBe(false);
+    expect(hasAgentWorkEnded(null, false, true, false)).toBe(true);
   });
 
   it('dispatches queued messages strictly FIFO, blocks behind in-flight/failed items, and resumes after retry or cancel', () => {
@@ -570,7 +581,7 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
   it('normalizes active subscription status from either SubscriptionStatus or ProviderCatalogEntry', () => {
     expect(
       resolveActiveSubBannerState(
-        makeSub({ name: 'Slot Alpha', state: 'limited', fiveHourResetsAt: '2026-12-19T14:00:00.000Z' })
+        makeSub({ name: 'Slot Alpha', state: 'limited', canServe: false, fiveHourPct: 100, fiveHourResetsAt: '2026-12-19T14:00:00.000Z' })
       )
     ).toEqual({
       accountName: 'Slot Alpha',
@@ -585,13 +596,33 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
         createElement(ComposerEdgeBanners, {
           online: true,
           sseDisconnected: false,
-          activeSub: makeSub({ name: 'Slot Alpha', state: 'limited' }),
+          activeSub: makeSub({ name: 'Slot Alpha', state: 'limited', canServe: false, sevenDayPct: 100 }),
           onSwitchProvider: () => undefined,
         })
       )
     );
     expect(html).toContain('Usage limit reached on Slot Alpha');
     expect(html).toContain('Switch provider');
+  });
+
+  it('hides quota warnings for missing, partial, serving and unknown readings', () => {
+    const limited = { ...makeSub(), state: 'limited' as const, canServe: false, fiveHourPct: null, sevenDayPct: null };
+    for (const activeSub of [
+      { ...limited, runs24h: 1, failedRuns24h: 0 },
+      { ...limited, fiveHourPct: 99, sevenDayPct: 30 },
+      { ...limited, canServe: true, fiveHourPct: 100 },
+      { ...limited, state: 'unknown' as const, fiveHourPct: 100 },
+      { provider: 'other', label: 'Slot', providerId: 'slot', status: 'limited' as const },
+    ]) {
+      const html = renderToStaticMarkup(createElement(ComposerEdgeBanners, { activeSub, online: true }));
+      expect(html).not.toContain('Usage limit reached');
+    }
+    expect(resolveActiveSubBannerState({ ...limited, quotaExhausted: true })?.status).toBe('limited');
+    expect(resolveActiveSubBannerState({ ...limited, state: 'signed_out' })?.status).toBe('signed_out');
+    expect(resolveActiveSubBannerState({
+      provider: 'other', label: 'Slot', providerId: 'slot', status: 'limited',
+      sevenDayPct: 100, fiveHourPct: 70, sevenDayResetsAt: 'later', fiveHourResetsAt: 'sooner',
+    })).toEqual({ accountName: 'Slot', status: 'limited', resetsAt: 'later' });
   });
 
   it('parses secret_request and user_input_request safely and rejects unsafe URLs', () => {

@@ -1,13 +1,15 @@
 import { lazy, memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
-import { looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+import { TABLE_FRAME } from './tableStyles';
+import { fileNameOf, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
 
 const CsvTable = lazy(() => import('./CsvTable'));
 const HtmlPreview = lazy(() => import('./HtmlPreview'));
@@ -56,26 +58,38 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
 
 /** A local table or page the message pointed at, shown in place. */
 function LocalFileCard({ path, kind }: { path: string; kind: string }) {
-  const fallback = (
-    <code className="block rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 font-mono text-[12px] break-all text-[var(--ink-secondary)]">
-      {path}
-    </code>
-  );
+  const label = fileNameOf(path);
   if (kind === 'table') {
     return (
-      <Suspense fallback={fallback}>
+      <Suspense
+        fallback={
+          <figure className={TABLE_FRAME} aria-busy="true">
+            <InlineMediaSkeleton variant="table" label={label} />
+          </figure>
+        }
+      >
         <CsvTable path={path} />
       </Suspense>
     );
   }
   if (kind === 'html') {
     return (
-      <Suspense fallback={fallback}>
+      <Suspense
+        fallback={
+          <figure className={TABLE_FRAME} aria-busy="true">
+            <InlineMediaSkeleton variant="html" label={label} />
+          </figure>
+        }
+      >
         <HtmlPreview path={path} />
       </Suspense>
     );
   }
-  return fallback;
+  return (
+    <code className="block rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 font-mono text-[12px] break-all text-[var(--ink-secondary)]">
+      {path}
+    </code>
+  );
 }
 
 /**

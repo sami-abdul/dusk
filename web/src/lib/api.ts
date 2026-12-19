@@ -1,5 +1,5 @@
 import { pr11Api } from './pr11-api';
-import type { CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 let unauthorizedHandler: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
@@ -17,7 +17,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly isServerJsonError = true,
     dispatchFailedBeforeDelivery = false,
-    uncertainConfirmation = false
+    uncertainConfirmation = false,
+    readonly messageId?: string
   ) {
     super(message);
     this.name = 'ApiError';
@@ -26,16 +27,133 @@ export class ApiError extends Error {
   }
 }
 
-function isValidSnapshot(value: unknown): value is DashboardSnapshot {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      Array.isArray((value as DashboardSnapshot).cards) &&
-      Array.isArray((value as DashboardSnapshot).comms)
-  );
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot?: unknown }>(
+function isValidArrayOf(
+  value: unknown,
+  itemGuard: (item: Record<string, unknown>) => boolean
+): boolean {
+  if (!Array.isArray(value)) return false;
+  for (const entry of value) {
+    if (!isPlainRecord(entry) || !itemGuard(entry)) return false;
+  }
+  return true;
+}
+
+export function isValidDashboardSnapshot(value: unknown): value is DashboardSnapshot {
+  if (!isPlainRecord(value)) return false;
+  if (typeof value.syncedAt !== 'string') return false;
+  if (!isPlainRecord(value.counts)) return false;
+  if (!isPlainRecord(value.pushStatus)) return false;
+  if (!isPlainRecord(value.voiceStatus)) return false;
+  if (
+    !isValidArrayOf(
+      value.workspaces,
+      (w) => typeof w.id === 'string' && typeof w.label === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.cards,
+      (c) =>
+        typeof c.id === 'string' &&
+        typeof c.status === 'string' &&
+        typeof c.kind === 'string' &&
+        typeof c.workspace === 'string' &&
+        typeof c.title === 'string' &&
+        typeof c.summary === 'string' &&
+        Array.isArray(c.items) &&
+        isPlainRecord(c.metadata)
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.workstreams,
+      (w) =>
+        typeof w.id === 'string' &&
+        typeof w.threadId === 'string' &&
+        typeof w.workspace === 'string' &&
+        typeof w.title === 'string' &&
+        typeof w.status === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.comms,
+      (c) =>
+        typeof c.id === 'string' &&
+        typeof c.workspace === 'string' &&
+        typeof c.state === 'string' &&
+        typeof c.direction === 'string' &&
+        typeof c.contact === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.health,
+      (h) => typeof h.id === 'string' && typeof h.name === 'string' && typeof h.state === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.subscriptions,
+      (s) =>
+        typeof s.id === 'string' &&
+        typeof s.name === 'string' &&
+        typeof s.provider === 'string' &&
+        typeof s.state === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.projects,
+      (p) =>
+        typeof p.id === 'string' &&
+        typeof p.title === 'string' &&
+        typeof p.workspace === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.trackers,
+      (t) => typeof t.id === 'string' && typeof t.workspace === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (!isValidArrayOf(value.rules, (r) => typeof r.id === 'string')) {
+    return false;
+  }
+  if (!isValidArrayOf(value.recentAudit, (a) => typeof a.id === 'string')) {
+    return false;
+  }
+  return true;
+}
+
+export function assertSnapshotResult(data: unknown): DashboardSnapshot {
+  if (!isValidDashboardSnapshot(data)) {
+    throw new ApiError('Incomplete or malformed snapshot from server', 200, false, false);
+  }
+  return data;
+}
+
+export function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot?: unknown }>(
   data: T
 ): T {
   if (!data || typeof data !== 'object') {
@@ -49,10 +167,32 @@ function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot
       false
     );
   }
-  if (data.ok !== true || !isValidSnapshot(data.snapshot)) {
+  if (data.ok !== true || !isValidDashboardSnapshot(data.snapshot)) {
     throw new ApiError('Incomplete or malformed response from server', 200, false, false);
   }
   return data;
+}
+
+export function assertStartThreadResult<
+  T extends { ok?: boolean; error?: string; threadId?: unknown; snapshot?: unknown },
+>(data: T): T & { ok: true; threadId: string } {
+  if (!data || typeof data !== 'object') {
+    throw new ApiError('Incomplete or malformed response from server', 200, false, false);
+  }
+  if (data.ok === false) {
+    throw new ApiError(
+      typeof data.error === 'string' && data.error.trim()
+        ? data.error
+        : 'Workstream launch was rejected',
+      200,
+      true,
+      false
+    );
+  }
+  if (data.ok !== true || typeof data.threadId !== 'string' || !data.threadId.trim()) {
+    throw new ApiError('Server did not confirm a new workstream ID', 200, false, false);
+  }
+  return data as T & { ok: true; threadId: string };
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -73,24 +213,27 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let isServerJsonError = false;
     let dispatchFailedBeforeDelivery = false;
     let uncertainConfirmation = false;
+    let messageId: string | undefined;
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
           error?: string;
           dispatchFailedBeforeDelivery?: boolean;
           uncertainConfirmation?: boolean;
+          messageId?: string;
         };
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
           isServerJsonError = res.status !== 504;
           dispatchFailedBeforeDelivery = err.dispatchFailedBeforeDelivery === true;
           uncertainConfirmation = err.uncertainConfirmation === true;
+          if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
         }
       } catch {
         isServerJsonError = false;
       }
     }
-    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation);
+    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId);
   }
   try {
     return (await res.json()) as T;
@@ -105,6 +248,8 @@ export interface DecisionSelection {
   index: number;
   choice: DecisionChoice;
   overrideText?: string;
+  /** Approve the plan only. The operator still has to complete the external step. */
+  awaitOperator?: boolean;
   /** Required for `default` and `approve`: the exact default the operator saw. */
   expectedDefaultAction?: string;
 }
@@ -118,6 +263,7 @@ export interface CardReplyResult {
   askSuperseded: boolean;
   keptOpen?: boolean;
   dispatchedMessage: string;
+  messageId?: string | null;
   snapshot: DashboardSnapshot;
 }
 
@@ -167,8 +313,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
-  getSnapshot: () => apiFetch<DashboardSnapshot>('/api/snapshot'),
-  syncNow: () => apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }),
+  getSnapshot: (signal?: AbortSignal) =>
+    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
+      assertSnapshotResult
+    ),
+  syncNow: () =>
+    apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }).then(
+      assertSnapshotResult
+    ),
 
   /**
    * Free-text reply to the card's thread. Always pass `expectedAskMessageId` from the card the
@@ -263,13 +415,13 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ status, ...opts }),
       }
-    ),
+    ).then(assertMutationResult),
 
   setCardPriority: (id: string, priority: Priority, remember = true) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/priority`, {
       method: 'POST',
       body: JSON.stringify({ priority, remember }),
-    }),
+    }).then(assertMutationResult),
 
   batchSetCardStatus: (
     ids: string[],
@@ -285,7 +437,7 @@ export const api = {
     }>('/api/cards/batch-status', {
       method: 'POST',
       body: JSON.stringify({ ids, status, ...opts }),
-    }),
+    }).then(assertMutationResult),
 
   batchRestoreCardStates: (entries: CardStateSnapshot[]) =>
     apiFetch<{
@@ -296,7 +448,7 @@ export const api = {
     }>('/api/cards/batch-restore', {
       method: 'POST',
       body: JSON.stringify({ entries }),
-    }),
+    }).then(assertMutationResult),
 
   startThread: (payload: {
     projectId: string;
@@ -306,6 +458,7 @@ export const api = {
     model?: string;
     worktree?: string;
     branch?: string;
+    clientRequestId?: string;
   }) =>
     apiFetch<{
       ok: boolean;
@@ -315,14 +468,19 @@ export const api = {
     }>('/api/threads/start', {
       method: 'POST',
       body: JSON.stringify(payload),
-    }),
+    }).then(assertStartThreadResult),
 
   /** Oldest first. `before` is an ISO time: pass the oldest loaded message's time to page back. */
-  getThreadMessages: (threadId: string, limit = 16, before?: string) =>
-    apiFetch<{ ok: boolean; threadId: string; messages: ThreadMessageItem[] }>(
+  getThreadMessages: (threadId: string, limit = 16, before?: string, beforeId?: string) =>
+    apiFetch<{
+      ok: boolean;
+      threadId: string;
+      messages: ThreadMessageItem[];
+      activeRun?: ActiveRunInfo | null;
+    }>(
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}${
         before ? `&before=${encodeURIComponent(before)}` : ''
-      }`
+      }${before && beforeId ? `&beforeId=${encodeURIComponent(beforeId)}` : ''}`
     ),
 
   /** One message in full, for a timeline row the list endpoint returned truncated. */
@@ -331,6 +489,12 @@ export const api = {
       `/api/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`
     ),
 
+  settleThread: (threadId: string) =>
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
+      `/api/threads/${encodeURIComponent(threadId)}/settle`,
+      { method: 'POST', body: '{}' }
+    ).then(assertMutationResult),
+
   configureThread: (threadId: string, provider: string, model: string, skipSync = false) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
       `/api/threads/${encodeURIComponent(threadId)}/configure`,
@@ -338,7 +502,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ provider, model, skipSync }),
       }
-    ),
+    ).then(assertMutationResult),
 
   setThreadLane: (threadId: string, lane: 'min' | 'max') =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
@@ -347,7 +511,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ lane }),
       }
-    ),
+    ).then(assertMutationResult),
 
   confirmComms: (
     id: string,
@@ -383,24 +547,24 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(mutation),
       }
-    ),
+    ).then(assertMutationResult),
 
   toggleRule: (id: string, active: boolean) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/rules/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ active }),
-    }),
+    }).then(assertMutationResult),
 
   deleteRule: (id: string) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/rules/${id}`, {
       method: 'DELETE',
-    }),
+    }).then(assertMutationResult),
 
   subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>('/api/push/subscribe', {
       method: 'POST',
       body: JSON.stringify(sub),
-    }),
+    }).then(assertMutationResult),
 
   testPush: () =>
     apiFetch<{ sent: number; failed: number }>('/api/push/test', {

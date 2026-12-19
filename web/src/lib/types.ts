@@ -25,7 +25,7 @@ export interface NeedsOperatorItem {
   defaultAction: string;
   hasDefault?: boolean;
   reversible: boolean;
-  /** The server refuses `default` and `approve` for this item (outbound message or auth grant). */
+  /** Requires a human action. A plan approval must leave this item open. */
   sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
@@ -83,6 +83,19 @@ export interface OpenPullRequest {
   updatedAt?: string | null;
 }
 
+export interface ActiveRunInfo {
+  runId: string;
+  status: 'running' | 'starting';
+  startedAt: string;
+  provider?: string | null;
+}
+
+export interface TimelineUpdatedEvent {
+  threadIds: string[];
+  dbChanged: boolean;
+  updatedAt: string;
+}
+
 export interface Workstream {
   id: string;
   workspace: string;
@@ -94,9 +107,11 @@ export interface Workstream {
   activeModel: string;
   activeEffort?: string | null;
   activeOptions?: Record<string, string>;
+  activeRun?: ActiveRunInfo | null;
   lane: 'min' | 'max' | 'unknown';
   blockedOnMeCount: number;
   waitingOnOthersCount: number;
+  hasActiveRun?: boolean;
   runningWorkersCount: number;
   itemCount: number;
   compactionRisk: boolean;
@@ -169,6 +184,7 @@ export interface SubscriptionStatus {
   providerId: string;
   state: 'can_serve' | 'limited' | 'signed_out' | 'unknown';
   canServe: boolean;
+  quotaExhausted?: boolean;
   fiveHourPct: number | null;
   sevenDayPct: number | null;
   fiveHourResetsAt: string | null;
@@ -220,13 +236,21 @@ export interface AuditEntry {
   createdAt: string;
 }
 
+export type UserMessageDeliveryState = 'queued' | 'sent';
+
 export interface ThreadMessageItem {
   id: string;
   role: 'user' | 'assistant' | 'system';
   createdBy: string | null;
+  /** Only present for a user turn matched to a Command Inbox dispatch. */
+  sentByOperator?: boolean;
+  dispatchedCardId?: string | null;
+  dispatchedAskMessageId?: string | null;
+  dispatchedRequestId?: string | null;
   createdAt: string;
   text: string;
   truncated?: boolean;
+  deliveryState?: UserMessageDeliveryState;
 }
 
 export interface T3Project {
@@ -247,6 +271,7 @@ export interface T3Coverage {
 
 export interface DashboardSnapshot {
   t3Coverage?: T3Coverage;
+  activeRunsByThread?: Record<string, ActiveRunInfo>;
   syncedAt: string;
   snapshotSeq?: number;
   serverBootId?: string;
