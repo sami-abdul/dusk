@@ -33,6 +33,24 @@ import type { DashboardSnapshot, HealthCheck, InboxCard, RuntimeConfig } from '.
 
 const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
 
+function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
+  const raw = store.getMeta('automation_settings');
+  if (!raw) return true;
+  try {
+    const parsed = JSON.parse(raw) as {
+      enabled?: boolean;
+      tasks?: { id?: string; enabled?: boolean }[];
+    };
+    if (parsed.enabled === false) return false;
+    const taskRow = Array.isArray(parsed.tasks)
+      ? parsed.tasks.find((t) => t?.id === taskId)
+      : undefined;
+    return taskRow?.enabled !== false;
+  } catch {
+    return true;
+  }
+}
+
 export class SyncEngine {
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
@@ -392,7 +410,15 @@ export class SyncEngine {
         }
         verifiedHumanReplies.set(tid, createdAt);
       }
-      this.store.resolveAnsweredT3Cards(verifiedHumanReplies, t3Res.latestDoneAtByThread);
+      const verifiedAuthConfirms = new Map<string, string>();
+      for (const [tid, createdAt] of t3Res.latestAuthConfirmByThread.entries()) {
+        verifiedAuthConfirms.set(tid, createdAt);
+      }
+      this.store.resolveAnsweredT3Cards(
+        verifiedHumanReplies,
+        t3Res.latestDoneAtByThread,
+        verifiedAuthConfirms
+      );
     }
 
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
@@ -469,7 +495,7 @@ export class SyncEngine {
           dueAt: earliestDueIso,
           askMessageId: null,
           reversibleDefault: false,
-          items: list.slice(0, 50).map((x) => ({
+          items: list.map((x) => ({
             ask: `${x.issueKey}: ${x.title} (${x.stateName})`,
             defaultAction: '',
             hasDefault: false,
@@ -495,16 +521,23 @@ export class SyncEngine {
     }
 
     // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
-    resolveRecoveredHealth(this.store);
-    const allAlertCards = immediateHealthCards(this.config, mergedHealth, [
-      ...healthRes.alertCards,
-      ...extraAlertCards,
-    ]);
+    const autoHealthTriageEnabled = isAutomationTaskEnabled(this.store, 'triage_degraded_health');
+    if (autoHealthTriageEnabled) {
+      resolveRecoveredHealth(this.store);
+    }
+    const allAlertCards = autoHealthTriageEnabled
+      ? immediateHealthCards(this.config, mergedHealth, [
+          ...healthRes.alertCards,
+          ...extraAlertCards,
+        ])
+      : [];
     const activeConnectorFingerprints = new Set(allAlertCards.map((c) => c.fingerprint));
-    this.store.resolveStaleConnectorAlerts(
-      activeConnectorFingerprints,
-      healthRes.failedSourcePrefixes
-    );
+    if (autoHealthTriageEnabled) {
+      this.store.resolveStaleConnectorAlerts(
+        activeConnectorFingerprints,
+        healthRes.failedSourcePrefixes
+      );
+    }
 
     const skipTrackerWorkspaces = new Set<string>();
     const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
@@ -564,7 +597,9 @@ export class SyncEngine {
       }
     }
 
-    if (!t3Res.t3Error) reconcileCards(this.store, t3Res.pullRequestsByThread);
+    if (!t3Res.t3Error && isAutomationTaskEnabled(this.store, 'reconcile_cards')) {
+      reconcileCards(this.store, t3Res.pullRequestsByThread);
+    }
 
     // Re-evaluate all existing open cards against rules (preserving explicit one-off manual priority overrides)
     for (const existing of this.store.listCards('open')) {

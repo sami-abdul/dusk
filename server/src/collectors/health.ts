@@ -202,13 +202,14 @@ export async function collectHealthAndUsage(
             typeof acc.provider_id === 'string' && acc.provider_id ? acc.provider_id : accName;
           seenProviders.add(accProviderId);
           const stats = providerRuns24h.get(accProviderId) ?? { runs: 0, failed: 0 };
-          const lowAccState = (acc.state ?? '').toLowerCase();
+          const canServe = acc.can_serve === true;
+          const lowAccState = typeof acc.state === 'string' ? acc.state.toLowerCase() : '';
           const needsReauth =
-            !acc.can_serve &&
+            !canServe &&
             /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i.test(
               lowAccState
             );
-          const state: SubscriptionStatus['state'] = acc.can_serve
+          const state: SubscriptionStatus['state'] = canServe
             ? 'can_serve'
             : needsReauth
               ? 'signed_out'
@@ -220,7 +221,7 @@ export async function collectHealthAndUsage(
             provider: accProvider,
             providerId: accProviderId,
             state,
-            canServe: Boolean(acc.can_serve),
+            canServe,
             fiveHourPct: typeof acc.five_hour === 'number' ? acc.five_hour : null,
             sevenDayPct: typeof acc.seven_day === 'number' ? acc.seven_day : null,
             fiveHourResetsAt: typeof acc.five_hour_resets === 'string' ? acc.five_hour_resets : null,
@@ -327,28 +328,32 @@ export async function collectHealthAndUsage(
         preserveHealthPrefixes.push('wattson:');
       }
       for (const chk of data.checks ?? []) {
-        const isUpdaterConnector = chk.name === 'updater';
-        const isLoginAuthCheck = chk.name === 'logins';
+        if (!chk || typeof chk !== 'object') continue;
+        const chkName = typeof chk.name === 'string' && chk.name.trim() ? chk.name.trim() : 'unknown';
+        const chkState = typeof chk.state === 'string' ? chk.state : 'unknown';
+        const chkLine = typeof chk.line === 'string' && chk.line.trim() ? chk.line : `${chkName}: ${chkState}`;
+        const isUpdaterConnector = chkName === 'updater';
+        const isLoginAuthCheck = chkName === 'logins';
         const allowBrokenAlert =
           isUpdaterConnector || (isLoginAuthCheck && signedOutSubs.length === 0);
 
-        const rawBroken = chk.state === 'broken';
+        const rawBroken = chkState === 'broken';
         const mappedState: HealthCheck['state'] =
-          chk.state === 'ok'
+          chkState === 'ok'
             ? 'ok'
             : rawBroken
               ? allowBrokenAlert
                 ? 'broken'
                 : 'degraded'
-              : chk.state === 'note' || chk.state === 'warn'
+              : chkState === 'note' || chkState === 'warn'
                 ? 'degraded'
                 : 'unknown';
         const category: HealthCheck['category'] = isUpdaterConnector
           ? 'connector'
-          : chk.name.startsWith('t3.') || isLoginAuthCheck
+          : chkName.startsWith('t3.') || isLoginAuthCheck
             ? 't3'
             : 'host';
-        const checkId = `wattson:${chk.name}`;
+        const checkId = `wattson:${chkName}`;
         health.push({
           id: checkId,
           category,
@@ -356,10 +361,10 @@ export async function collectHealthAndUsage(
             ? 'Vault Updater Connector'
             : isLoginAuthCheck
               ? 'Subscription Logins'
-              : `Host: ${chk.name}`,
+              : `Host: ${chkName}`,
           state: mappedState,
-          summary: chk.line,
-          detail: chk.items && chk.items.length > 0 ? chk.items.join(', ') : null,
+          summary: chkLine,
+          detail: Array.isArray(chk.items) && chk.items.length > 0 ? chk.items.map(String).join(', ') : null,
           repairHint: isLoginAuthCheck
             ? 'Re-authenticate expired provider login files on the host.'
             : isUpdaterConnector

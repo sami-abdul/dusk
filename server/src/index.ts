@@ -47,7 +47,7 @@ import {
   UPLOAD_RETENTION_DAYS,
 } from './services/media.js';
 import { ruleMatchesCard } from './services/preferences.js';
-import { getProviderCatalog } from './services/provider-catalog.js';
+import { getProviderCatalog, validateProviderModelOptions } from './services/provider-catalog.js';
 import { isValidPushEndpoint, PushService } from './services/push.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { SyncEngine } from './sync.js';
@@ -515,6 +515,7 @@ export async function createApp(opts?: {
 
       const freshCard = store.getCardById(card.id);
       const stillSameAsk = cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes);
+      const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
       const pending = card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length;
       const unresolved = card.kind === 'auth_grant' || card.kind === 'outbound_draft' || pending > 0;
       const followUp =
@@ -522,16 +523,23 @@ export async function createApp(opts?: {
         !body.confirmSent &&
         (isAuthFollowUp(body.message) ||
           (card.kind === 'auth_grant' && !isExplicitAuthCompletion(body.message)));
-      const keptOpen = !body.markDone || followUp;
+      // Native T3 runtime requests (secret_request / user_input_request / approval_request) stay
+      // open across plain chat replies and resolve only when T3 records a terminal item state.
+      const keptOpen = isNativeRuntimeReq || !body.markDone || followUp;
       if (!keptOpen && stillSameAsk) {
         store.updateCardStatus(card.id, 'done', {
           resolutionNote: card.kind === 'auth_grant' ? 'operator_confirmed' : finalMessage.slice(0, 140),
         });
-        // Only approve the matching contact's draft when explicitly confirmed via slide-to-confirm
+        // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
         if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
           const draftContact =
             typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : null;
-          store.approvePendingDraftCommsForThread(card.threadId, draftContact);
+          const draftText =
+            typeof card.metadata.draftText === 'string' ? card.metadata.draftText : null;
+          store.approvePendingDraftCommsForThread(card.threadId, draftContact, {
+            createdAtCeiling: card.askCreatedAt,
+            expectedBody: draftText,
+          });
         }
         store.reconcileWorkstreamsFromOpenCards();
       }
@@ -572,6 +580,7 @@ export async function createApp(opts?: {
           .optional()
           .default([]),
         markDone: z.boolean().optional(),
+        clientRequestId: z.string().min(1).max(128).optional(),
       })
       .parse(req.body);
 
@@ -585,17 +594,42 @@ export async function createApp(opts?: {
       if (card.status !== 'open') {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
+      const decideRequestKey = body.clientRequestId
+        ? JSON.stringify(['decide', id, body.clientRequestId])
+        : null;
+      if (decideRequestKey && (replyRequests.get(decideRequestKey) ?? 0) > Date.now()) {
+        return reply
+          .code(409)
+          .send({ error: 'This decision was already dispatched. Check the thread before retrying.' });
+      }
 
       const expectedAskMsgId = card.askMessageId ?? null;
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
+      const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
 
-      const composed = validateAndComposeDecisions(card, body, uploadsDir);
+      const composed = validateAndComposeDecisions(
+        card,
+        isNativeRuntimeReq ? { ...body, markDone: false } : body,
+        uploadsDir
+      );
       if (!composed.ok) {
         return reply.code(composed.status).send({ error: composed.error });
       }
 
+      if (decideRequestKey) {
+        const now = Date.now();
+        for (const [key, expires] of replyRequests) {
+          if (expires <= now) replyRequests.delete(key);
+        }
+        if (replyRequests.size >= 4096) {
+          return reply.code(429).send({ error: 'Too many recent replies. Please retry later.' });
+        }
+        replyRequests.set(decideRequestKey, now + 10 * 60_000);
+      }
+
       if (card.threadId) {
         if (await isThreadExcludedById(config, card.threadId)) {
+          if (decideRequestKey) replyRequests.delete(decideRequestKey);
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         const dispatchedAt = new Date().toISOString();
@@ -610,6 +644,7 @@ export async function createApp(opts?: {
         if (!res.ok) {
           if (!res.timedOut) {
             store.deleteDispatchedReply(dispatchId);
+            if (decideRequestKey) replyRequests.delete(decideRequestKey);
           }
           return reply
             .code(res.timedOut ? 504 : 502)
@@ -619,6 +654,7 @@ export async function createApp(opts?: {
       }
 
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
+      // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
       const stillSameAsk = cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes);
       let resolvedNow = false;
@@ -627,7 +663,7 @@ export async function createApp(opts?: {
           ...freshCard.metadata,
           answeredDecisions: composed.nextAnsweredDecisions,
         });
-        if (composed.allResolved) {
+        if (composed.allResolved && !isNativeRuntimeReq) {
           store.updateCardStatus(card.id, 'done', {
             resolutionNote: composed.message.slice(0, 140),
           });
@@ -1067,6 +1103,16 @@ export async function createApp(opts?: {
     if (body.title && isExcludedThreadTitle(config, body.title)) {
       return reply.code(403).send({ error: 'Thread title is excluded by policy' });
     }
+    const startOptsCheck = validateProviderModelOptions(
+      config,
+      store,
+      body.provider || undefined,
+      body.model || undefined,
+      body.options
+    );
+    if (!startOptsCheck.ok) {
+      return reply.code(400).send({ error: startOptsCheck.error });
+    }
 
     const res = await startT3Thread(config, {
       projectId: body.projectId,
@@ -1162,6 +1208,17 @@ export async function createApp(opts?: {
         skipSync: z.boolean().optional().default(false),
       })
       .parse(req.body);
+
+    const cfgOptsCheck = validateProviderModelOptions(
+      config,
+      store,
+      body.provider,
+      body.model,
+      body.options
+    );
+    if (!cfgOptsCheck.ok) {
+      return reply.code(400).send({ error: cfgOptsCheck.error });
+    }
 
     const res = await configureT3Thread(config, threadId, body.provider, body.model, body.options);
     if (!res.ok) {

@@ -27,7 +27,6 @@ import {
 } from 'lucide-react';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { clearAllSentHistory } from '@/components/composer/useCardReply';
-import { clearAllCardOutboxes } from '@/components/composer/useMessageQueue';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
@@ -39,7 +38,6 @@ import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, setUnauthorizedHandler } from '@/lib/api';
-import { clearAllScopedDrafts } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
@@ -444,8 +442,6 @@ export function App() {
 
   const completeUnlock = useCallback(() => {
     clearAllSentHistory();
-    clearAllCardOutboxes();
-    clearAllScopedDrafts();
     authLockRef.current = false;
     setAuthSubmitting(false);
     setAuthTokenInput('');
@@ -559,6 +555,7 @@ export function App() {
     const onMessage = (ev: MessageEvent) => {
       const payload = ev.data as { type?: string; url?: string } | null;
       if (payload?.type !== 'OPEN_CARD_URL' || !payload.url) return;
+      ev.ports?.[0]?.postMessage({ ok: true });
       try {
         const parsed = new URL(payload.url, window.location.origin);
         const cardId = parsed.searchParams.get('card');
@@ -1127,6 +1124,7 @@ export function App() {
                     open={paletteOpen}
                     onClose={() => setPaletteOpen(false)}
                     snapshot={snapshot}
+                    workspaceFilter={workspaceFilter}
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
                     onSelectWorkstream={handleJumpToWorkstream}

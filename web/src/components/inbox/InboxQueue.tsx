@@ -58,8 +58,16 @@ function QueueRow({
   const urgency = getUrgencyStyle(level);
   const due = formatDueChip(card, nowMs);
   const open = card.status === 'open';
+  const trackerCount =
+    card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
+      ? card.metadata.trackerItemIds.length
+      : 0;
   const remainingDecisions =
-    card.items.length > 1 ? getRemainingDecisionItems(card).length : card.items.length;
+    card.kind === 'tracker_triage' && trackerCount > 0
+      ? trackerCount
+      : card.items.length > 1
+        ? getRemainingDecisionItems(card).length
+        : card.items.length;
 
   return (
     <motion.button

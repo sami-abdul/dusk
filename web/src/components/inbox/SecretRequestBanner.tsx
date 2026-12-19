@@ -193,14 +193,22 @@ export function parseT3RuntimeRequest(
         ? obj.title.trim()
         : typeof obj.label === 'string' && obj.label.trim()
           ? obj.label.trim()
-          : 'Approval required';
+          : typeof obj.requestKind === 'string' && obj.requestKind.trim()
+            ? `Approval required (${obj.requestKind.trim()})`
+            : 'Approval required';
+    const detail =
+      typeof obj.detail === 'string' && obj.detail.trim()
+        ? obj.detail.trim()
+        : typeof obj.prompt === 'string' && obj.prompt.trim()
+          ? obj.prompt.trim()
+          : null;
     return {
       kind: 'approval_request',
       id: typeof obj.id === 'string' ? obj.id : typeof obj.turnItemId === 'string' ? obj.turnItemId : undefined,
       title,
       reason: typeof obj.reason === 'string' ? obj.reason : null,
       command: typeof obj.command === 'string' ? obj.command : null,
-      detail: typeof obj.detail === 'string' ? obj.detail : null,
+      detail,
       t3Url: typeof obj.t3Url === 'string' ? obj.t3Url : null,
     } satisfies T3ApprovalRequest;
   }

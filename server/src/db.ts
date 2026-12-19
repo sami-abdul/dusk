@@ -1075,15 +1075,29 @@ export class Store {
     this.reconcileWorkstreamsFromOpenCards();
   }
 
-  approvePendingDraftCommsForThread(threadId: string, contact?: string | null): void {
+  approvePendingDraftCommsForThread(
+    threadId: string,
+    contact?: string | null,
+    opts?: { createdAtCeiling?: string | null; expectedBody?: string | null }
+  ): void {
     const recipient = normalizeContact(contact);
     if (!recipient) return;
+    const ceilingMs = opts?.createdAtCeiling ? Date.parse(opts.createdAtCeiling) : NaN;
+    const expectedNorm = opts?.expectedBody?.trim().replace(/\s+/g, ' ') ?? null;
     const pending = this.db.prepare(
-      `SELECT id, contact FROM comms_items WHERE thread_id = ?
+      `SELECT id, contact, created_at, full_text FROM comms_items WHERE thread_id = ?
        AND direction = 'outbound_draft' AND state = 'pending_review'`
-    ).all(threadId);
+    ).all(threadId) as { id: string; contact: string; created_at: string; full_text: string }[];
     for (const row of pending) {
-      if (normalizeContact(row.contact) === recipient) this.updateCommsState(String(row.id), 'approved');
+      if (normalizeContact(row.contact) !== recipient) continue;
+      if (expectedNorm) {
+        const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
+        if (rowNorm !== expectedNorm) continue;
+      } else if (Number.isFinite(ceilingMs)) {
+        const rowMs = Date.parse(row.created_at);
+        if (Number.isFinite(rowMs) && rowMs > ceilingMs + 5_000) continue;
+      }
+      this.updateCommsState(String(row.id), 'approved');
     }
   }
 
@@ -1140,18 +1154,23 @@ export class Store {
 
   resolveAnsweredT3Cards(
     latestHumanReplyByThread: Map<string, string>,
-    latestDoneAtByThread: Map<string, string> = new Map()
+    latestDoneAtByThread: Map<string, string> = new Map(),
+    latestAuthConfirmByThread: Map<string, string> = new Map()
   ): void {
-    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) {
+    if (
+      latestHumanReplyByThread.size === 0 &&
+      latestDoneAtByThread.size === 0 &&
+      latestAuthConfirmByThread.size === 0
+    ) {
       return;
     }
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime
+        `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime
          FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
-      .all() as { id: string; thread_id: string; ask_created_at: string; runtime: string | null }[];
+      .all() as { id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null }[];
 
     const openCountByThread = new Map<string, number>();
     for (const r of rows) {
@@ -1163,7 +1182,6 @@ export class Store {
       const askMs = Date.parse(row.ask_created_at);
       if (!Number.isFinite(askMs)) continue;
 
-      const replyAt = latestHumanReplyByThread.get(row.thread_id);
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const openCount = openCountByThread.get(row.thread_id) ?? 1;
 
@@ -1178,8 +1196,12 @@ export class Store {
         continue;
       }
 
-      // On single-card threads, a direct human reply in T3 resolves the open card immediately
-      // (multi-card threads keep sibling asks open until individually answered or DONE)
+      // Sign-in / auth_grant cards require an explicit affirmative completion reply (never ordinary
+      // status checks, lane directives, or partial notes). Other single-card threads clear on reply.
+      const replyAt =
+        row.kind === 'auth_grant'
+          ? latestAuthConfirmByThread.get(row.thread_id)
+          : latestHumanReplyByThread.get(row.thread_id);
       const replyMs = replyAt ? Date.parse(replyAt) : NaN;
       if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
         // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens
@@ -1734,17 +1756,18 @@ export class Store {
         `INSERT OR REPLACE INTO health_checks (id, category, name, state, summary, detail, repair_hint, last_checked_at, last_success_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
+      const nowIso = new Date().toISOString();
       for (const h of items) {
         stmt.run(
-          h.id,
-          h.category,
-          h.name,
-          h.state,
-          h.summary,
-          h.detail,
-          h.repairHint,
-          h.lastCheckedAt,
-          h.lastSuccessAt
+          String(h.id ?? ''),
+          String(h.category ?? 'host'),
+          String(h.name ?? h.id ?? 'Check'),
+          String(h.state ?? 'unknown'),
+          typeof h.summary === 'string' ? h.summary : '',
+          typeof h.detail === 'string' ? h.detail : null,
+          typeof h.repairHint === 'string' ? h.repairHint : null,
+          typeof h.lastCheckedAt === 'string' && h.lastCheckedAt ? h.lastCheckedAt : nowIso,
+          typeof h.lastSuccessAt === 'string' && h.lastSuccessAt ? h.lastSuccessAt : null
         );
       }
     });

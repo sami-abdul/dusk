@@ -103,6 +103,48 @@ function toItem(question: Question, index: number): NeedsOperatorItem {
   };
 }
 
+const DEVICE_CODE_STOP_WORDS = new Set([
+  'HTTP-ONLY', 'READ-ONLY', 'FULL-AUTO', 'REAL-TIME', 'AUTO-SAVE', 'SIGN-IN', 'LOG-IN',
+  'ONE-TIME', 'USER-ID', 'AUTH-CODE', 'SELF-HOST', 'LONG-TERM', 'HIGH-RISK', 'ZERO-DOWN',
+  'OPEN-AUTH', 'WORK-TREE', 'TEST-ONLY', 'PROD-ONLY', 'NONE-LEFT',
+]);
+
+function extractDeviceCode(input: string): string | null {
+  const contextual = input.match(
+    /(?:code|enter|use|type|input|verify|device|pair|pin)[^A-Z0-9\n]{0,20}\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/i
+  );
+  if (contextual && !DEVICE_CODE_STOP_WORDS.has(contextual[1].toUpperCase())) {
+    return contextual[1].toUpperCase();
+  }
+  for (const m of input.matchAll(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g)) {
+    const candidate = m[1];
+    if (DEVICE_CODE_STOP_WORDS.has(candidate)) continue;
+    // Standalone codes without explicit context should include a digit so hyphenated headings
+    // like HTTP-ONLY or READ-ONLY never false-match as device codes.
+    if (/\d/.test(candidate)) return candidate;
+  }
+  return null;
+}
+
+function redactSecretLabel(input: string, deviceCode?: string | null, url?: string | null): string {
+  let out = input;
+  if (url) out = out.split(url).join('[sign-in link]');
+  if (deviceCode) {
+    const escaped = deviceCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), '[code redacted]');
+  }
+  return out
+    .replace(/https?:\/\/[^\s)]+/gi, '[sign-in link]')
+    .replace(/(?:(?:device|user|verification)?\s*(?:code|enter|use|pair|pin)\s*[:=]?\s*)\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
+      DEVICE_CODE_STOP_WORDS.has(String(code).toUpperCase()) ? m : '[code redacted]'
+    )
+    .replace(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g, (code) =>
+      DEVICE_CODE_STOP_WORDS.has(code) ? code : '[code redacted]'
+    )
+    .replace(/\s+/g, ' ')
+    .trim() || 'Sign-in requested';
+}
+
 function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
   const { thread_id: threadId, thread_title: threadTitle, turn_item_id: turnItemId, type, status } = row;
   const reason = text(row.reason, 12000);
@@ -113,7 +155,7 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
   if (type === 'secret_request') {
     const label = text(row.label, 300) || 'Sign-in requested';
     const url = safeRequestUrl(row.url);
-    const deviceCode = reason.match(/\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/)?.[0] ?? null;
+    const deviceCode = extractDeviceCode(`${reason}\n${label}`);
     request = { turnItemId, type, label, reason, url, deviceCode, placeholder: text(row.placeholder, 300) || null, status };
     summary = label;
     body = [reason, url].filter(Boolean).join('\n\n') || label;
@@ -231,12 +273,20 @@ function validItemId(id: unknown): id is string {
     !/[\u0000-\u001f\u007f]/.test(id) && !id.includes('[masked:');
 }
 
-/** Keep device codes, sign-in URLs and secret request details on live cards only. */
+/** Keep device codes, sign-in URLs and secret request details on live cards only (never SQLite, archives, or push). */
 export function runtimeCardForStorage(card: RuntimeCard): CardInput {
   const request = card.metadata.t3RuntimeRequest;
   if (request.type !== 'secret_request') return card;
-  const { turnItemId, type, label, status } = request;
-  return { ...card, body: label, metadata: { t3RuntimeRequest: { turnItemId, type, label, status } } };
+  const { turnItemId, type, status } = request;
+  const safeLabel = redactSecretLabel(request.label, request.deviceCode, request.url);
+  const safeTitle = `${card.threadTitle ?? 'T3 Thread'}: ${safeLabel}`;
+  return {
+    ...card,
+    title: safeTitle,
+    summary: safeLabel,
+    body: safeLabel,
+    metadata: { t3RuntimeRequest: { turnItemId, type, label: safeLabel, status } },
+  };
 }
 
 export function withLiveRequest(card: InboxCard, live: ReadonlyMap<string, RuntimeCard>): InboxCard {
@@ -244,6 +294,10 @@ export function withLiveRequest(card: InboxCard, live: ReadonlyMap<string, Runti
   if (card.status !== 'open' || !current || current.threadId !== card.threadId) return card;
   return { ...card, body: current.body, metadata: { ...card.metadata, ...current.metadata } };
 }
+
+const TERMINAL_RUNTIME_STATES = new Set([
+  'completed', 'cancelled', 'canceled', 'approved', 'denied', 'rejected', 'dismissed', 'expired', 'failed',
+]);
 
 /** Absence can mean a failed read or a pagination race. Confirm a terminal status by ID first. */
 export async function resolveFinishedRuntimeRequests(
@@ -256,6 +310,7 @@ export async function resolveFinishedRuntimeRequests(
   }
 
   const ids = [...pending.keys()];
+  const terminalSql = [...TERMINAL_RUNTIME_STATES].map((s) => `'${s}'`).join(', ');
   for (let start = 0; start < ids.length; start += 40) {
     const quoted = ids.slice(start, start + 40).map((id) => `'${id.replaceAll("'", "''")}'`);
     const result = await runT3Sql<{
@@ -265,12 +320,12 @@ export async function resolveFinishedRuntimeRequests(
       FROM orchestration_v2_projection_turn_items i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
       WHERE i.turn_item_id IN (${quoted.join(',')}) AND i.type IN ${REQUEST_TYPES}
-        AND (i.status IN ('completed', 'cancelled') OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL)`);
+        AND (i.status IN (${terminalSql}) OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL)`);
     if (result.error) continue;
     for (const row of result.rows) {
       const card = pending.get(row.turn_item_id);
       if (!card || row.thread_id !== card.threadId ||
-          !(row.archived || row.status === 'completed' || row.status === 'cancelled')) continue;
+          !(row.archived || TERMINAL_RUNTIME_STATES.has(row.status))) continue;
       const fresh = store.getCardById(card.id);
       if (!fresh || (fresh.status !== 'open' && fresh.status !== 'snoozed') ||
           record(fresh.metadata.t3RuntimeRequest).turnItemId !== row.turn_item_id) continue;

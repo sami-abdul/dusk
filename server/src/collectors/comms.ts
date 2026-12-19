@@ -41,7 +41,24 @@ function isOperatorSender(
   if (!displayName) return false;
   const normalize = (name: string) => name.normalize('NFKC').replace(/^["']|["']$/g, '')
     .trim().toLowerCase().replace(/\s+/g, ' ');
-  return operatorNames.some((name) => normalize(name) === normalize(displayName));
+  const normDisplay = normalize(displayName);
+  const ORG_ROLE_TOKENS = new Set([
+    'support', 'team', 'bot', 'admin', 'helpdesk', 'service', 'services', 'notifications',
+    'notification', 'system', 'billing', 'sales', 'ops', 'noreply', 'no-reply', 'desk', 'portal',
+  ]);
+  const displayTokens = normDisplay.split(/\s+/).filter(Boolean);
+  const hasOrgRoleSuffix = displayTokens.some((tok) => ORG_ROLE_TOKENS.has(tok));
+  return operatorNames.some((name) => {
+    const normName = normalize(name);
+    if (!normName) return false;
+    if (normName === normDisplay) return true;
+    // Allow first-name/full-name token match (e.g. "First" matching "First Last") only when the
+    // sender is a real person name and NOT a service/support desk like "Operator Support".
+    if (!hasOrgRoleSuffix && normName.length >= 3 && !/^(?:me|you|myself|operator)$/i.test(normName)) {
+      return displayTokens.includes(normName);
+    }
+    return false;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -563,16 +580,23 @@ export function classifyCommsAttention(input: {
   const team = input.teamMemberNames ?? [];
   const teamEscalatesToOperator =
     mentionsOperatorDirectly(newest, input.operatorNames) ||
-    /\b(?:needs? your|your (?:approval|sign-?off|review|input|decision|call|ok|okay)|waiting (?:on|for) (?:you|your)|over to you|need you|for you to (?:decide|approve|review|confirm|handle)|up to you|defer(?:ring)? to you|you(?:'ll| will) (?:need to|have to)|for your (?:review|approval)|please (?:approve|review|confirm))\b/i.test(newest);
+    /\b(?:needs? (?:a |your )?(?:decision|approval|sign-?off|review|input)|your (?:approval|sign-?off|review|input|decision|call|ok|okay)|waiting (?:on|for) (?:you|your|approval|decision|sign-?off)|over to you|need you|for you to (?:decide|approve|review|confirm|handle)|up to you|defer(?:ring)? to you|you(?:'ll| will) (?:need to|have to)|for your (?:review|approval)|please (?:approve|review|confirm)|approve\s+it|sign\s+off\s+on)\b/i.test(newest);
   const teamUnavailable =
     /\b(?:on leave|out of office|\booo\b|away today|off today|day off|sick leave|unavailable|not available|can['’]?t (?:handle|take|cover|join|make it|say|confirm)|cannot (?:handle|take|cover|join|make it|say|confirm)|won['’]?t be able|on vacation|on holiday|do(?:n't| not) know|not sure|unsure|no idea|haven['’]?t heard|let me check|will check|checking on)\b/i.test(newest);
   const lastExternalMsg = [...parsed.messages]
     .reverse()
     .find((m) => !m.isOperator && !isOperatorSender(m.sender, team) && !isBridgeStubText(m.text));
+  const externalAsksApproval = Boolean(
+    lastExternalMsg &&
+      /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i.test(lastExternalMsg.text)
+  );
+  const teamGivesApprovalOrClosure =
+    /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
   const teamAddressesAsk =
     !lastExternalMsg ||
-    TEAM_DIRECT_ANSWER_RE.test(newest) ||
-    sharesTopicWithAsk(lastExternalMsg.text, newest);
+    (externalAsksApproval
+      ? teamGivesApprovalOrClosure
+      : TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(lastExternalMsg.text, newest));
   if (team.length && isOperatorSender(effectiveLastSender, team)
       && Boolean(lastExternalMsg)
       && !isBridgeStubText(newest)

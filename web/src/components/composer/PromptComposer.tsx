@@ -282,14 +282,21 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
 
   const onPaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
-      const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
-      if (images.length === 0) return;
+      const pastedFiles = Array.from(event.clipboardData.files);
+      if (pastedFiles.length === 0) return;
       event.preventDefault();
       const stamp = Date.now();
       reply.addFiles(
-        images.map((file, i) => {
-          const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg');
-          return new File([file], `pasted-${stamp}-${i + 1}.${ext}`, { type: file.type, lastModified: stamp + i });
+        pastedFiles.map((file, i) => {
+          // Give unnamed clipboard screenshots a clean filename while keeping real filenames (e.g. .txt, .csv).
+          if (file.type.startsWith('image/') && (!file.name || /^image\.\w+$/i.test(file.name))) {
+            const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg');
+            return new File([file], `pasted-${stamp}-${i + 1}.${ext}`, {
+              type: file.type,
+              lastModified: stamp + i,
+            });
+          }
+          return file;
         })
       );
     },
@@ -602,7 +609,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                       <button
                         type="button"
                         className={cn(PILL, reply.lane && 'border-[var(--brand)]/45 bg-[var(--brand-soft)] text-[var(--brand-ink)]')}
-                        aria-label={reply.lane ? `Lane: ${reply.lane} on send` : `Lane: ${currentLane ?? 'not set'}`}
+                        title={reply.lane ? `Lane: ${reply.lane} on send` : `Lane: ${currentLane ?? 'not set'}`}
                         data-lane-pill={reply.lane ?? 'current'}
                       >
                         <Gauge size={12} className="shrink-0" aria-hidden />

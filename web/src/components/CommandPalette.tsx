@@ -67,6 +67,7 @@ export function CommandPalette({
   open,
   onClose,
   snapshot,
+  workspaceFilter = 'all',
   onNavigate,
   onSelectCard,
   onSelectWorkstream,
@@ -78,6 +79,7 @@ export function CommandPalette({
   open: boolean;
   onClose: () => void;
   snapshot: DashboardSnapshot;
+  workspaceFilter?: string;
   onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings') => void;
   onSelectCard: (id: string) => void;
   onSelectWorkstream?: (ws: Workstream) => void;
@@ -163,13 +165,40 @@ export function CommandPalette({
       });
     }
 
-    for (const c of snapshot.cards.filter((x) => x.status === 'open')) {
-      if (!q || `${c.title} ${c.summary} ${c.sender ?? ''}`.toLowerCase().includes(q)) {
+    const wsLabels = new Map(snapshot.workspaces.map((ws) => [ws.id, ws.label]));
+    const trackerById = new Map(snapshot.trackers.map((t) => [t.id, t]));
+    const inScope = (ws: string) => workspaceFilter === 'all' || ws === workspaceFilter;
+    const withWsLabel = (ws: string, sublabel: string) => {
+      const wsLabel = wsLabels.get(ws) ?? ws;
+      if (workspaceFilter !== 'all' && ws !== workspaceFilter) {
+        return `${wsLabel} · ${sublabel}`;
+      }
+      return sublabel;
+    };
+
+    const openCards = snapshot.cards.filter((x) => x.status === 'open');
+    const orderedCards = [
+      ...openCards.filter((c) => inScope(c.workspace)),
+      ...openCards.filter((c) => !inScope(c.workspace)),
+    ];
+    for (const c of orderedCards) {
+      const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
+        ? (c.metadata.trackerItemIds as unknown[]).map(String)
+        : [];
+      const linkedTrackerText = trackerIds
+        .map((tid) => {
+          const item = trackerById.get(tid);
+          return item ? `${item.issueKey} ${item.title}` : '';
+        })
+        .join(' ');
+      const itemText = c.items.map((it) => it.ask).join(' ');
+      const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemText} ${linkedTrackerText} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${wsLabels.get(c.workspace) ?? ''}`.toLowerCase();
+      if (!q || hay.includes(q)) {
         out.push({
           id: c.id,
           group: 'Needs you',
           label: c.summary,
-          sublabel: c.sender ?? c.threadTitle ?? c.kind,
+          sublabel: withWsLabel(c.workspace, c.sender ?? c.threadTitle ?? c.kind),
           icon: Inbox,
           onSelect: () => {
             onSelectCard(c.id);
@@ -179,13 +208,20 @@ export function CommandPalette({
       }
     }
 
-    for (const w of snapshot.workstreams) {
-      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel}`.toLowerCase().includes(q)) {
+    const orderedWorkstreams = [
+      ...snapshot.workstreams.filter((w) => inScope(w.workspace)),
+      ...snapshot.workstreams.filter((w) => !inScope(w.workspace)),
+    ];
+    for (const w of orderedWorkstreams) {
+      if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${wsLabels.get(w.workspace) ?? ''}`.toLowerCase().includes(q)) {
         out.push({
           id: w.id,
           group: 'Workstream',
           label: w.title,
-          sublabel: `${w.activeProvider} · ${w.blockedOnMeCount} blocked · ${w.runningWorkersCount} running`,
+          sublabel: withWsLabel(
+            w.workspace,
+            `${w.activeProvider} · ${w.blockedOnMeCount} blocked · ${w.runningWorkersCount} running`
+          ),
           icon: Activity,
           onSelect: () => {
             if (onSelectWorkstream) {
@@ -199,19 +235,29 @@ export function CommandPalette({
       }
     }
 
-    for (const cm of snapshot.comms.filter((x) => x.state !== 'archived').slice(0, 20)) {
-      if (!q || `${cm.contact} ${cm.preview} ${cm.channel}`.toLowerCase().includes(q)) {
+    // Apply query filter across ALL non-archived conversations BEFORE truncating so #21..#113 remain searchable.
+    const activeComms = snapshot.comms.filter((x) => x.state !== 'archived');
+    const orderedComms = [
+      ...activeComms.filter((cm) => inScope(cm.workspace)),
+      ...activeComms.filter((cm) => !inScope(cm.workspace)),
+    ];
+    let commsMatched = 0;
+    for (const cm of orderedComms) {
+      const hay = `${cm.contact} ${cm.subject ?? ''} ${cm.preview} ${cm.channel} ${wsLabels.get(cm.workspace) ?? ''}`.toLowerCase();
+      if (!q || hay.includes(q)) {
         out.push({
           id: cm.id,
           group: cm.channel,
           label: cm.contact,
-          sublabel: cm.preview,
+          sublabel: withWsLabel(cm.workspace, cm.preview),
           icon: MessageSquare,
           onSelect: () => {
             onSelectComms(cm.id);
             onClose();
           },
         });
+        commsMatched++;
+        if (!q && commsMatched >= 20) break;
       }
     }
 
@@ -232,7 +278,7 @@ export function CommandPalette({
     }
 
     return out.slice(0, 14);
-  }, [query, snapshot, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
+  }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   useEffect(() => {
     if (!open) return;

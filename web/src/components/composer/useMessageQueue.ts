@@ -60,21 +60,36 @@ function nextOptimisticId(): string {
  */
 export function formatQueueErrorMessage(
   err: unknown,
-  online = true
+  online = true,
+  dispatched = false
 ): { message: string; status: number | null; timedOut: boolean } {
-  if (!online) {
+  if (!dispatched && !online) {
     return {
       message: 'You are offline — messages cannot send until reconnected',
       status: 0,
       timedOut: false,
     };
   }
-  const status = err instanceof ApiError ? err.status : null;
+  const isApiErr = err instanceof ApiError;
+  const status = isApiErr ? err.status : null;
   const raw = err instanceof Error && err.message ? err.message : 'Request failed';
   if (status === 504) {
     return {
       message: 'Timed out waiting for T3 (504) — check the thread before retrying.',
       status: 504,
+      timedOut: true,
+    };
+  }
+  // After a POST left the browser, any non-JSON proxy/gateway response (e.g. HTML 502/503),
+  // truncated 200 JSON, or connection/offline drop leaves delivery unknown and MUST verify first.
+  if (dispatched && (!isApiErr || !err.isServerJsonError)) {
+    return {
+      message: !online
+        ? 'Connection went offline after sending — verify in the thread before retrying.'
+        : status
+          ? `Unconfirmed gateway response (${status}) — verify in the thread before retrying.`
+          : 'Connection lost after sending — verify in the thread before retrying.',
+      status: status ?? 0,
       timedOut: true,
     };
   }
@@ -412,6 +427,25 @@ export function resolveUnconfirmedOutboxItems(cardId: string): void {
   notifyOutboxListeners();
 }
 
+/** Drops stale failed/timed-out bubbles from an older ask when a newer ask arrives so ask B is never blocked. */
+export function clearStaleOutboxForAsk(cardId: string, nextAskMessageId: string | null): void {
+  ensureOutboxHydrated();
+  const next = setCardOutboxItems(cardId, (prev) =>
+    prev.filter(
+      (item) =>
+        !(
+          item.delivery === 'failed' &&
+          (item.payload.expectedAskMessageId ?? null) !== (nextAskMessageId ?? null)
+        )
+    )
+  );
+  if (!next.some((item) => item.delivery === 'queued' || item.delivery === 'failed')) {
+    outboxPausedCards.delete(cardId);
+    saveOutboxToStorage();
+    notifyOutboxListeners();
+  }
+}
+
 export function getCardOutboxBadgeMap(): Map<string, CardOutboxBadge> {
   ensureOutboxHydrated();
   const map = new Map<string, CardOutboxBadge>();
@@ -453,8 +487,13 @@ export interface UseMessageQueueArgs {
   timelineMessages: ThreadMessageItem[];
   /** Called immediately after enqueue so the composer clears without waiting for the network. */
   onClearComposer?: () => void;
-  /** Called when the operator taps Edit on a failed bubble to restore text and files to composer. */
-  onRestoreDraft?: (text: string, files: File[]) => void;
+  /** Called when the operator taps Edit on a failed/queued bubble to restore text, files, decisions, and uploaded attachment paths. */
+  onRestoreDraft?: (
+    text: string,
+    files: File[],
+    decisions?: DecisionSelection[],
+    attachments?: ReplyAttachment[]
+  ) => void;
   /** Updates the app's live DashboardSnapshot after each reply/decide response. */
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   /** Fetches fresh thread messages from `/api/threads/:id/messages`. */
@@ -632,11 +671,13 @@ export function useMessageQueue({
     const dispatchStartedAt = Date.now();
 
     setCardOutboxItems(dispatchCardId, (prev) => markQueueItemSending(prev, candidate.id));
+    let dispatched = false;
 
     try {
       if (!onlineRef.current) {
         throw new Error('You are offline — messages cannot send until reconnected');
       }
+      dispatched = true;
 
       const { payload } = candidate;
       if (payload.kind === 'decide' && payload.decisions && payload.decisions.length > 0) {
@@ -716,7 +757,7 @@ export function useMessageQueue({
         startAgentPolling();
       }
     } catch (err) {
-      const formatted = formatQueueErrorMessage(err, onlineRef.current);
+      const formatted = formatQueueErrorMessage(err, onlineRef.current, dispatched);
       // Keep the failed/timed-out item at the head of the queue so any subsequent queued messages
       // stay blocked in strict FIFO order and never send ahead of an unconfirmed or failed turn.
       setCardOutboxItems(dispatchCardId, (prev) => markQueueItemFailed(prev, candidate.id, formatted));
@@ -754,23 +795,31 @@ export function useMessageQueue({
 
   /**
    * Immediately appends an optimistic outgoing bubble (`'sending'` if idle, `'queued'` if busy),
-   * clears the composer, and kicks the FIFO dispatcher.
+   * clears the composer, and kicks the FIFO dispatcher unless the card's queue is paused.
    */
   const enqueue = useCallback(
     (payload: QueueDispatchPayload): QueuedMessageItem => {
       const targetCard = cardRef.current;
       const item = createQueuedMessageItem(targetCard.id, payload);
-      const wasPaused = outboxPausedCards.delete(targetCard.id);
-      // If the operator edited a failed head-of-line message while later items were paused,
-      // place the revised message ahead of the paused queued items to preserve FIFO order.
-      updateItems((prev) => {
-        if (!wasPaused) return [...prev, item];
-        const firstQueuedIdx = prev.findIndex((entry) => entry.delivery === 'queued');
-        if (firstQueuedIdx === -1) return [...prev, item];
-        return [...prev.slice(0, firstQueuedIdx), item, ...prev.slice(firstQueuedIdx)];
-      }, targetCard.id);
+      const existing = getCardOutboxItems(targetCard.id);
+      const hasPausedHold =
+        outboxPausedCards.has(targetCard.id) &&
+        existing.some((entry) => entry.delivery === 'queued' || entry.delivery === 'failed');
+      // Never unpause or leapfrog ahead of paused items A and B when submitting C; append in
+      // strict FIFO order and let the operator explicitly send/edit/cancel paused messages.
+      if (!hasPausedHold) {
+        outboxPausedCards.delete(targetCard.id);
+      }
+      updateItems((prev) => [...prev, item], targetCard.id);
       onClearComposer?.();
-      void pumpQueue(targetCard);
+      if (hasPausedHold) {
+        cardToast.info('Added to paused queue', {
+          ...cardToastRef(targetCard),
+          description: 'Send or clear earlier paused messages in order to resume dispatch.',
+        });
+      } else {
+        void pumpQueue(targetCard);
+      }
       return getCardOutboxItems(targetCard.id).find((entry) => entry.id === item.id) ?? item;
     },
     [updateItems, onClearComposer, pumpQueue]
@@ -787,7 +836,7 @@ export function useMessageQueue({
     [updateItems, pumpQueue]
   );
 
-  /** Removes a failed or queued bubble and restores its text + attachments back into the composer.
+  /** Removes a failed or queued bubble and restores its text, decisions, and attachments back into the composer.
    *  Pauses any subsequent queued items so message #2 never jumps ahead of an edited message #1. */
   const editItem = useCallback(
     (id: string) => {
@@ -800,7 +849,12 @@ export function useMessageQueue({
         outboxPausedCards.add(targetCard.id);
       }
       updateItems(() => remaining, targetCard.id);
-      onRestoreDraft?.(found.text, found.payload.files ?? []);
+      onRestoreDraft?.(
+        found.text,
+        found.payload.files ?? [],
+        found.payload.decisions,
+        found.payload.attachments
+      );
     },
     [updateItems, onRestoreDraft]
   );

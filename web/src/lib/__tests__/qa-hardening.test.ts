@@ -6,10 +6,14 @@ import {
   hasUnavailableReplyDestination,
   shouldKeepCardOpenOnReply,
 } from '@/components/composer/useCardReply';
+import { ApiError } from '@/lib/api';
 import {
   clearAllCardOutboxes,
+  clearStaleOutboxForAsk,
   createQueuedMessageItem,
+  formatQueueErrorMessage,
   getCardOutboxBadgeMap,
+  getCardOutboxItems,
   isCardOutboxPaused,
   markQueueItemFailed,
   markQueueItemSending,
@@ -19,6 +23,7 @@ import {
 } from '@/components/composer/useMessageQueue';
 import { cardHeadline } from '@/lib/card-kinds';
 import {
+  appendVoiceTranscriptToStoredCardDraft,
   clearAllScopedDrafts,
   clearScopedDraft,
   getStagedCardAttachments,
@@ -267,5 +272,52 @@ describe('PR #11 QA hardening helpers', () => {
     );
     expect(closingOnly[0].variant).toBe('ask');
     expect(closingOnly[0].text.trim().length).toBeGreaterThan(0);
+  });
+
+  it('treats post-dispatch offline and non-JSON proxy failures as unconfirmed delivery and clears stale timed-out asks', () => {
+    // Post-dispatch offline and proxy HTML 502/503 MUST require Verify (timedOut: true).
+    expect(formatQueueErrorMessage(new TypeError('Failed to fetch'), false, true).timedOut).toBe(true);
+    expect(formatQueueErrorMessage(new ApiError('HTTP 502', 502, false), true, true).timedOut).toBe(true);
+    expect(formatQueueErrorMessage(new ApiError('HTTP 503', 503, false), true, true).timedOut).toBe(true);
+    expect(formatQueueErrorMessage(new ApiError('Incomplete response', 200, false), true, true).timedOut).toBe(true);
+    // Genuine JSON 502 from our backend remains definite failure.
+    expect(formatQueueErrorMessage(new ApiError('CLI exited 1', 502, true), true, true).timedOut).toBe(false);
+
+    // Clearing stale timed-out ask-A bubble prevents ask-B queue from staying blocked forever.
+    const oldFailed = markQueueItemFailed(
+      [createQueuedMessageItem('card-stale', { ...makePayload('Old'), expectedAskMessageId: 'ask-A' }, '2026-12-19T12:00:00Z', 'opt-old')],
+      'opt-old',
+      { message: 'Timed out', status: 504, timedOut: true }
+    );
+    const newerQueued = createQueuedMessageItem('card-stale', { ...makePayload('New'), expectedAskMessageId: 'ask-B' }, '2026-12-19T12:01:00Z', 'opt-new');
+    setCardOutboxItems('card-stale', () => [...oldFailed, newerQueued]);
+    clearStaleOutboxForAsk('card-stale', 'ask-B');
+    expect(getCardOutboxItems('card-stale').map((i) => i.id)).toEqual(['opt-new']);
+
+    // Late voice transcript from ask-A must never overwrite ask-B's stored draft/choices.
+    const store = new Map<string, string>();
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        sessionStorage: {
+          getItem: (k: string) => store.get(k) ?? null,
+          setItem: (k: string, v: string) => store.set(k, v),
+          removeItem: (k: string) => store.delete(k),
+          key: (i: number) => Array.from(store.keys())[i] ?? null,
+          get length() { return store.size; },
+        },
+      },
+    });
+    try {
+      store.set('ci.draft.card-v', JSON.stringify({ askMessageId: 'ask-B', rows: { '0': { choice: 'approve' } }, note: 'Keep me', reopened: [] }));
+      appendVoiceTranscriptToStoredCardDraft('card-v', 'ask-A', 'Stale voice note');
+      const saved = JSON.parse(store.get('ci.draft.card-v')!);
+      expect(saved.askMessageId).toBe('ask-B');
+      expect(saved.note).toBe('Keep me');
+      expect(saved.rows['0'].choice).toBe('approve');
+    } finally {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: prevWindow });
+    }
   });
 });

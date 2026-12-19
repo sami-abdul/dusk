@@ -8,7 +8,7 @@ import type {
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
 import { EFFORT_PATTERN, runStructuredLlm } from './automation-llm.js';
-import { compatibleTargets, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
+import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
 
 const SETTINGS_KEY = 'automation_settings';
 
@@ -240,7 +240,7 @@ async function reconcileOpenCards({ store, config, settings, signal }: TaskConte
       const older = byId.get(pair.olderId)!;
       const newer = byId.get(pair.newerId)!;
       if (older === newer || !(Date.parse(older.askCreatedAt) < Date.parse(newer.askCreatedAt)) ||
-          !compatibleTargets(older, newer) || !currentCard(store, older) || !currentCard(store, newer)) continue;
+          !canSafelySupersede(older, newer) || !currentCard(store, older) || !currentCard(store, newer)) continue;
       store.updateCardStatus(older.id, 'done', { resolutionNote: 'superseded_duplicate' });
       count++;
     }
@@ -267,9 +267,9 @@ function canLlmResolveComms(item: CommsItem): boolean {
   const inboundRun = msgs.slice(runStart);
   if (inboundRun.length === 0) return true;
   const distinctSenders = new Set(inboundRun.map((m) => m.sender.trim().toLowerCase()).filter(Boolean));
-  const lastText = (inboundRun.at(-1)?.text ?? '').trim();
-  // Single external sender whose latest message asks a direct question -> preserve unconditionally.
-  if (distinctSenders.size <= 1 && DIRECT_UNANSWERED_ASK_RE.test(lastText)) {
+  // Single external sender whose unanswered burst contains ANY direct ask (e.g. "Can you approve the
+  // invoice?" followed by "Thanks") -> preserve unconditionally; require a second distinct speaker.
+  if (distinctSenders.size <= 1 && inboundRun.some((m) => DIRECT_UNANSWERED_ASK_RE.test((m.text ?? '').trim()))) {
     return false;
   }
   return true;
@@ -319,12 +319,14 @@ async function reconcileComms({ store, config, settings, signal }: TaskContext):
 
 type AlertKind = 'auth_grant' | 'connector_alert';
 const transient = /\b(?:429|rate[- ]?limit(?:ed|ing)?|too many requests|quota (?:exhausted|exceeded))\b/i;
-const login = /\b(?:sign[ -]?in|signed[ _-]?out|expired|401|403|unauthori[sz]ed|cookie|token|session|re-?auth(?:entication|enticate)?|log[ -]?in)\b/i;
+const login =
+  /\b(?:sign[ -]?in|signed[ _-]?out|401|403|unauthori[sz]ed|invalid_grant|re-?auth(?:entication|enticate)?|log[ -]?in\s+(?:expired|required|failed|needed)|session\s+(?:expired|invalid|revoked)|auth(?:entication)?\s+(?:expired|failed|invalid|required)|(?:access|refresh|oauth|api|auth)\s+token\s+(?:expired|invalid|revoked|missing)|cookie\s+(?:expired|invalid|missing))\b/i;
 
 function issueKind(check: HealthCheck): AlertKind | null {
   if (check.state === 'ok') return null;
   const evidence = [check.summary, check.detail].join(' ');
-  if (transient.test(evidence)) return null;
+  // Transient degraded rate-limits/quotas stay quiet, whereas an already-broken connector MUST alert.
+  if (check.state !== 'broken' && transient.test(evidence)) return null;
   if (check.id.startsWith('sub-auth:') || login.test(evidence)) return 'auth_grant';
   if (check.state === 'broken' || (check.category === 'connector' &&
       /\b(?:broken|disconnected|unreachable|connection (?:failed|refused)|unable to connect)\b/i.test(evidence))) {
@@ -386,7 +388,7 @@ async function triageHealth({ store, config, settings, signal }: TaskContext): P
   const subscriptions = store.listSubscriptions();
   const signedOut = subscriptions.filter((s) => s.state === 'signed_out');
   for (const check of store.listHealthChecks()) {
-    if (check.state === 'ok' || transient.test([check.summary, check.detail].join(' '))) continue;
+    if (check.state === 'ok' || (check.state !== 'broken' && transient.test([check.summary, check.detail].join(' ')))) continue;
     if (check.id === 'wattson:logins' && signedOut.length) continue;
     const kind = issueKind(check);
     if (kind) alerts.set(check.id, healthCard(config, check.id, check.name, check.summary, kind));

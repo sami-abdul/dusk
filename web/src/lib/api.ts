@@ -12,7 +12,8 @@ export function notifyUnauthorized(): void {
 export class ApiError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    readonly isServerJsonError = true
   ) {
     super(message);
     this.name = 'ApiError';
@@ -28,20 +29,31 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
     if (res.status === 401 && !url.startsWith('/api/auth/session')) {
       notifyUnauthorized();
     }
     let msg = `HTTP ${res.status}`;
-    try {
-      const err = (await res.json()) as { error?: string };
-      if (err.error) msg = err.error;
-    } catch {
-      // ignore
+    let isServerJsonError = false;
+    if (contentType.includes('application/json')) {
+      try {
+        const err = (await res.json()) as { error?: string };
+        if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
+          msg = err.error;
+          isServerJsonError = res.status !== 504;
+        }
+      } catch {
+        isServerJsonError = false;
+      }
     }
-    throw new ApiError(msg, res.status);
+    throw new ApiError(msg, res.status, isServerJsonError);
   }
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError('Incomplete or malformed response from server', res.status, false);
+  }
 }
 
 export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -443,7 +444,14 @@ export function ModelEffortPicker({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const panelId = useId();
+  const [popoverStyle, setPopoverStyle] = useState<{
+    top: number;
+    left: number;
+    maxWidth: number;
+    maxHeight: number;
+  } | null>(null);
 
   // Active provider in the left rail (can browse another provider before clicking a model).
   const [browsingProviderId, setBrowsingProviderId] = useState<string>(() => {
@@ -452,24 +460,67 @@ export function ModelEffortPicker({
   });
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Keep left rail aligned with external provider changes when opened.
+  // Keep left rail aligned with external provider changes when opened (do not reset while browsing).
   useEffect(() => {
     if (!open) return;
     if (providerId && entries.some((e) => e.providerId === providerId)) {
       setBrowsingProviderId(providerId);
-    } else if (!entries.some((e) => e.providerId === browsingProviderId)) {
-      setBrowsingProviderId(
-        entries.find((e) => e.status === 'ok')?.providerId ?? entries[0]?.providerId ?? ''
+    } else {
+      setBrowsingProviderId((prev) =>
+        entries.some((e) => e.providerId === prev)
+          ? prev
+          : entries.find((e) => e.status === 'ok')?.providerId ?? entries[0]?.providerId ?? ''
       );
     }
     setSearchQuery('');
-  }, [open, providerId, entries, browsingProviderId]);
+  }, [open, providerId, entries]);
 
-  // Outside click and Escape dismiss in popover mode.
+  // Compute viewport-clamped fixed coordinates so the popover never clips inside scroll containers
+  // or narrow viewports (e.g. 1200x900, 1024x650, 768x560, 320x568).
+  const updatePopoverPosition = useCallback(() => {
+    if (mode !== 'popover' || !open || !triggerRef.current || typeof window === 'undefined') return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 8;
+    const width = Math.max(240, Math.min(580, vw - margin * 2));
+    const maxHeight = Math.max(220, Math.min(420, vh - margin * 2));
+    const measuredH = popoverRef.current?.offsetHeight || Math.min(340, maxHeight);
+    const height = Math.min(measuredH, maxHeight);
+
+    const desiredLeft = align === 'end' ? rect.right - width : rect.left;
+    const left = Math.max(margin, Math.min(desiredLeft, vw - width - margin));
+
+    const spaceAbove = rect.top - margin;
+    const spaceBelow = vh - rect.bottom - margin;
+    const placeAbove = side === 'top' ? spaceAbove >= Math.min(height, 220) || spaceAbove >= spaceBelow : spaceBelow < Math.min(height, 220) && spaceAbove > spaceBelow;
+    const desiredTop = placeAbove ? rect.top - height - 6 : rect.bottom + 6;
+    const top = Math.max(margin, Math.min(desiredTop, vh - height - margin));
+    setPopoverStyle({ top, left, maxWidth: width, maxHeight });
+  }, [mode, open, align, side]);
+
+  useLayoutEffect(() => {
+    if (mode !== 'popover' || !open) return;
+    updatePopoverPosition();
+    const raf = window.requestAnimationFrame(updatePopoverPosition);
+    const onResizeOrScroll = () => updatePopoverPosition();
+    window.addEventListener('resize', onResizeOrScroll);
+    window.addEventListener('scroll', onResizeOrScroll, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResizeOrScroll);
+      window.removeEventListener('scroll', onResizeOrScroll, true);
+    };
+  }, [mode, open, updatePopoverPosition]);
+
+  // Outside click and Escape dismiss in popover mode (checking both trigger wrapper and portal).
   useEffect(() => {
     if (mode !== 'popover' || !open) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
+      if (!(event.target instanceof Node)) return;
+      const inRoot = Boolean(rootRef.current?.contains(event.target));
+      const inPortal = Boolean(popoverRef.current?.contains(event.target));
+      if (!inRoot && !inPortal) {
         setOpen(false);
       }
     };
@@ -539,6 +590,9 @@ export function ModelEffortPicker({
   const handleSelectProvider = (entry: ProviderCatalogEntry) => {
     setBrowsingProviderId(entry.providerId);
     setSearchQuery('');
+    // In popover mode (e.g. composer), clicking a provider lets the operator browse its models
+    // without firing an immediate thread-reconfigure mutation until they choose a model or effort.
+    if (mode === 'popover') return;
     const targetModelObj =
       (entry.defaultModel ? entry.models.find((m) => m.id === entry.defaultModel) : undefined) ??
       entry.models[0] ??
@@ -592,7 +646,7 @@ export function ModelEffortPicker({
       className={cn(
         'flex flex-col overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] text-[var(--ink)] sm:flex-row',
         mode === 'popover'
-          ? 'w-[min(580px,calc(100vw-1.5rem))] shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]'
+          ? 'w-full max-w-full shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]'
           : 'w-full'
       )}
     >
@@ -871,7 +925,7 @@ export function ModelEffortPicker({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={`Model: ${triggerLabel}${effortBadgeLabel ? `, ${effortBadgeLabel}` : ''}`}
+        title={`Model: ${triggerLabel}${effortBadgeLabel ? `, ${effortBadgeLabel}` : ''}`}
         data-model-pill
         onClick={() => setOpen(!open)}
         className={cn(
@@ -884,6 +938,7 @@ export function ModelEffortPicker({
             <Loader2 size={12} className="shrink-0 animate-spin text-[var(--brand-ink)]" aria-hidden />
           ) : committedShort && !projectDefaultSelected ? (
             <span
+              aria-hidden="true"
               className="inline-flex h-4 shrink-0 items-center rounded px-1 font-mono text-[9.5px] leading-none font-semibold uppercase"
               style={{
                 backgroundColor: `color-mix(in oklab, ${committedAccent} 16%, transparent)`,
@@ -926,24 +981,37 @@ export function ModelEffortPicker({
         />
       </button>
 
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            key="model-effort-popover"
-            initial={{ opacity: 0, y: side === 'top' ? 6 : -6, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: side === 'top' ? 4 : -4, scale: 0.98, transition: spring.fast.exit }}
-            transition={spring.fast}
-            className={cn(
-              'absolute z-[var(--z-popover,60)] max-w-[calc(100vw-1.5rem)]',
-              side === 'top' ? 'bottom-full mb-2 origin-bottom' : 'top-full mt-2 origin-top',
-              align === 'end' ? 'right-0' : 'left-0'
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <AnimatePresence>
+            {open && (
+              <motion.div
+                ref={popoverRef}
+                key="model-effort-popover"
+                initial={{ opacity: 0, y: side === 'top' ? 6 : -6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: side === 'top' ? 4 : -4, scale: 0.98, transition: spring.fast.exit }}
+                transition={spring.fast}
+                style={
+                  popoverStyle
+                    ? {
+                        position: 'fixed',
+                        top: popoverStyle.top,
+                        left: popoverStyle.left,
+                        width: popoverStyle.maxWidth,
+                        maxWidth: popoverStyle.maxWidth,
+                        maxHeight: popoverStyle.maxHeight,
+                      }
+                    : { position: 'fixed', top: 8, left: 8, width: 'min(580px, calc(100vw - 16px))', maxWidth: 'calc(100vw - 16px)', maxHeight: 'calc(100vh - 16px)' }
+                }
+                className="z-[var(--z-popover,80)] overflow-auto rounded-2xl"
+              >
+                {panelBody}
+              </motion.div>
             )}
-          >
-            {panelBody}
-          </motion.div>
+          </AnimatePresence>,
+          document.body
         )}
-      </AnimatePresence>
     </div>
   );
 }

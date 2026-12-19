@@ -328,7 +328,7 @@ describe('Health triage', () => {
   it('distinguishes transient limits and sign-outs, requires evidence of recovery and reopens recurrences', async () => {
     const { store, config } = server;
     const checks = [health('login', 'degraded', 'HTTP 401 session expired'), health('bridge', 'broken', 'Unavailable'),
-      health('rate', 'broken', 'HTTP 429 token rate limit'), health('unknown', 'unknown', 'No data')];
+      health('rate', 'degraded', 'HTTP 429 token rate limit'), health('unknown', 'unknown', 'No data')];
     store.replaceHealthChecks(checks);
     store.replaceSubscriptions([subscription('signed_out')]);
     const alert = seed('placeholder', 'Bridge', { kind: 'connector_alert', threadId: null, metadata: { checkId: 'bridge' } });
@@ -772,7 +772,7 @@ describe('Final QA hardening regressions', () => {
       planeBaseUrl: 'https://plane.example.test',
       planeWorkspaceSlug: 'demo',
       operatorEmail: 'operator@example.com',
-      operatorNames: ['Operator', 'Sam'],
+      operatorNames: ['Operator', 'Alex'],
     };
 
     const fetchMock = vi.spyOn(globalThis, 'fetch');
@@ -801,7 +801,7 @@ describe('Final QA hardening regressions', () => {
     // Plane member with matching name token but conflicting email must NOT match operator.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify([{ id: 'm-other', display_name: 'Sam Other', email: 'other.sam@example.com' }]), { status: 200 })
+      new Response(JSON.stringify([{ id: 'm-other', display_name: 'Alex Other', email: 'other.alex@example.com' }]), { status: 200 })
     );
     expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/operator/i);
 
@@ -809,11 +809,30 @@ describe('Final QA hardening regressions', () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify([
-        { id: 'm-a', display_name: 'Sam Alpha' },
-        { id: 'm-b', display_name: 'Sam Beta' },
+        { id: 'm-a', display_name: 'Alex Alpha' },
+        { id: 'm-b', display_name: 'Alex Beta' },
       ]), { status: 200 })
     );
     expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/ambiguous/i);
+
+    // Plane off-origin next pagination URL must be rejected without sending API key.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        results: [{ id: 'm-1', display_name: 'Operator', email: 'operator@example.com' }],
+        next: 'https://evil.example.test/steal',
+      }), { status: 200 })
+    );
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/off-origin/i);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('evil.example.test'))).toBe(false);
+
+    // Malformed Plane/Linear responses missing results/nodes must fail rather than return empty success.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { viewer: { id: 'v1', name: 'Operator' }, myIssues: {} } }), { status: 200 })
+    );
+    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/malformed/i);
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ unexpected: true }), { status: 200 }));
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/malformed/i);
 
     // Tracker card auto-cleared during a transient empty window must reopen when due items return.
     const trackerCard = seed('tracker-card', '1 tracker item due', {
@@ -858,6 +877,7 @@ describe('Final QA hardening regressions', () => {
 
   it('keeps wrapped Default continuations, rejects compound destructive and non-concrete defaults', () => {
     expect(classifyDefaultAction('Save a copy and delete the original', 'Archive files').reversible).toBe(false);
+    expect(classifyDefaultAction('Prepare the changelog, then immediately publish it', 'Release').reversible).toBe(false);
     expect(classifyDefaultAction('See the table above', 'Pick option')).toMatchObject({ hasDefault: false, reversible: false });
     expect(classifyDefaultAction('Apply both', 'Choose actions')).toMatchObject({ hasDefault: false, reversible: false });
     expect(classifyDefaultAction('Go with option B from above.', 'Choose option')).toMatchObject({ hasDefault: false, reversible: false });
@@ -871,5 +891,107 @@ describe('Final QA hardening regressions', () => {
     expect(wrapped?.items).toHaveLength(1);
     expect(wrapped?.items[0].defaultAction).toBe('Save a draft and email the team when ready');
     expect(wrapped?.items[0].reversible).toBe(false);
+  });
+
+  it('enforces Round 1 review security, idempotency, redaction, health, and automation guards', async () => {
+    // 1. Leading-hyphen effort rejected by PATCH /api/automation/settings
+    expect((await patch({ effort: '--dangerously-skip' })).statusCode).toBe(400);
+
+    // 2. Native T3 runtime request stays open across ordinary /reply and /decide
+    vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '', timedOut: false });
+    const nativeCard = seed('native-1', 'Sign in required', {
+      kind: 'auth_grant',
+      metadata: { t3RuntimeRequest: { turnItemId: 'ti-1', type: 'secret_request', label: 'Sign in', status: 'waiting' } },
+      items: [{ ask: 'Approve sign-in', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+    });
+    const rReply = await post(`/api/cards/${nativeCard.id}/reply`, { message: 'Signed in', markDone: true });
+    expect(rReply.statusCode).toBe(200);
+    expect(rReply.json().keptOpen).toBe(true);
+    expect(server.store.getCardById(nativeCard.id)?.status).toBe('open');
+
+    // 3. /decide deduplicates repeated clientRequestId
+    const decCard = seed('dec-idem', 'Pick region', {
+      items: [
+        { ask: 'Pick primary', defaultAction: 'Keep east', hasDefault: true, reversible: true, deadlinePkt: null },
+        { ask: 'Pick backup', defaultAction: 'Keep west', hasDefault: true, reversible: true, deadlinePkt: null },
+      ],
+    });
+    const d1 = await post(`/api/cards/${decCard.id}/decide`, {
+      decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'Keep east' }],
+      clientRequestId: 'same-decide-id',
+    });
+    expect(d1.statusCode).toBe(200);
+    const d2 = await post(`/api/cards/${decCard.id}/decide`, {
+      decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'Keep east' }],
+      clientRequestId: 'same-decide-id',
+    });
+    expect(d2.statusCode).toBe(409);
+
+    // 4. runtimeCardForStorage strips embedded device code and URL from label
+    const storedRuntime = runtimeCollector.runtimeCardForStorage({
+      ...nativeCard,
+      threadId: nativeCard.threadId ?? 'thread-native-1',
+      title: 'Thread: Sign in at https://auth.example.test/pair code ABCD-1234',
+      summary: 'Sign in at https://auth.example.test/pair code ABCD-1234',
+      body: 'Open https://auth.example.test/pair code ABCD-1234',
+      metadata: {
+        t3RuntimeRequest: {
+          turnItemId: 'ti-2',
+          type: 'secret_request',
+          label: 'Sign in at https://auth.example.test/pair code ABCD-1234',
+          reason: 'Enter ABCD-1234',
+          url: 'https://auth.example.test/pair',
+          deviceCode: 'ABCD-1234',
+          placeholder: null,
+          status: 'waiting',
+        },
+      },
+    });
+    expect(JSON.stringify(storedRuntime)).not.toContain('ABCD-1234');
+    expect(JSON.stringify(storedRuntime)).not.toContain('https://auth.example.test/pair');
+
+    // 5. Region-distinct cards for same issue are not collapsed as duplicates
+    seed('reg-east', 'Deploy QA-901 to east region', { askCreatedAt: first });
+    seed('reg-west', 'Deploy QA-901 to west region', { askCreatedAt: second });
+    const { reconcileCards } = await import('../services/card-dedup.js');
+    reconcileCards(server.store);
+    expect(server.store.getCardById('reg-east')?.status).toBe('open');
+    expect(server.store.getCardById('reg-west')?.status).toBe('open');
+
+    // 6. Health triage does not misclassify JSON token error or drop broken 429 connectors, and handles missing summary
+    server.store.replaceHealthChecks([
+      health('json-err', 'degraded', 'Unexpected token < in JSON'),
+      health('quota-broken', 'broken', 'HTTP 429 quota exceeded since Monday'),
+      { ...health('missing-summary', 'degraded', ''), summary: undefined as unknown as string },
+    ]);
+    await run('triage_degraded_health');
+    expect(server.store.getCardById('auto-health:json-err')).toBeNull();
+    expect(server.store.getCardById('auto-health:quota-broken')).toMatchObject({ kind: 'connector_alert', status: 'open' });
+
+    // 7. Team escalations and upload-only replies on approval asks keep comms open
+    const checkTeam = (clientText: string, teamText: string) =>
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames: ['Teammate'],
+        parsed: {
+          messages: [
+            { id: '1', sender: 'Client', text: clientText, isOperator: false, sentAt: first },
+            { id: '2', sender: 'Teammate', text: teamText, isOperator: false, sentAt: second },
+          ],
+          lastSender: 'Teammate',
+          lastLine: teamText,
+          isOperatorLast: false,
+          tailBlock: `Client: ${clientText}\nTeammate: ${teamText}`,
+        },
+      });
+    expect(checkTeam('Refund request', 'Need a decision on the refund by end of day.').state).toBe('needs_reply');
+    expect(checkTeam('Refund request', 'Approve it and I will process it.').state).toBe('needs_reply');
+    expect(checkTeam('Can you approve the layout?', 'I uploaded a picture.').state).toBe('needs_reply');
+
+    // 8. Unsupported model option values are rejected with 400
+    expect((await post('/api/threads/thread-1/configure', {
+      provider: 'slot-a', model: 'model-a', options: { effort: 'nonsense' },
+    })).statusCode).toBe(400);
   });
 });

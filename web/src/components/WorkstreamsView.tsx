@@ -17,6 +17,7 @@ import {
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
+  resolveValidEffort,
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
@@ -354,10 +355,22 @@ export function WorkstreamsView({
                     snapshot.subscriptions[0]?.providerId ??
                     '';
                   const resolvedEff = resolveWorkstreamEffort(ws, catalogEntries);
+                  const targetModel = chooseTargetModel(initialSub, ws.activeProvider, ws.activeModel);
+                  const targetEntry = catalogEntries.find((e) => e.providerId === initialSub);
+                  const targetModelObj = targetEntry?.models.find((m) => m.id === targetModel) ?? targetEntry?.models[0] ?? null;
+                  const validatedEffort =
+                    initialSub === ws.activeProvider
+                      ? resolvedEff
+                      : targetModelObj
+                        ? (() => {
+                            const r = resolveValidEffort(targetModelObj, resolvedEff.effort);
+                            return { effort: r.effort, effortOptionId: r.optionId };
+                          })()
+                        : { effort: null, effortOptionId: null };
                   setSelectedSub(initialSub);
-                  setSelectedModel(chooseTargetModel(initialSub, ws.activeProvider, ws.activeModel));
-                  setSelectedEffort(resolvedEff.effort);
-                  setSelectedEffortOptionId(resolvedEff.effortOptionId);
+                  setSelectedModel(targetModel);
+                  setSelectedEffort(validatedEffort.effort);
+                  setSelectedEffortOptionId(validatedEffort.effortOptionId);
                 }
               }}
               className={`inline-flex size-7 items-center justify-center rounded-lg border transition-colors ${
@@ -512,11 +525,17 @@ export function WorkstreamsView({
                       if (!availableSubIds.has(selectedSub) || !selectedModel.trim()) {
                         throw new Error('Choose a valid provider and model');
                       }
+                      const targetEntry = catalogEntries.find((e) => e.providerId === selectedSub);
+                      const targetModelObj =
+                        targetEntry?.models.find((m) => m.id === selectedModel.trim()) ?? null;
+                      const safeEffort = targetModelObj
+                        ? resolveValidEffort(targetModelObj, selectedEffort)
+                        : { effort: selectedEffort, optionId: selectedEffortOptionId };
                       const res = await pr11Api.configureThreadWithEffort(
                         ws.threadId,
                         selectedSub,
                         selectedModel.trim(),
-                        { effort: selectedEffort, effortOptionId: selectedEffortOptionId }
+                        { effort: safeEffort.effort, effortOptionId: safeEffort.optionId }
                       );
                       onSnapshot(res.snapshot);
                       setConfiguringId(null);

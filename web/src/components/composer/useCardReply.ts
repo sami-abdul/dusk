@@ -9,6 +9,7 @@ import {
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
 import {
+  clearStaleOutboxForAsk,
   resolveUnconfirmedOutboxItems,
   type MessageQueueState,
   type QueueDispatchPayload,
@@ -87,6 +88,8 @@ interface PendingSend {
   attachments: string[];
   /** Ask version bound when the operator originally submitted this payload. */
   expectedAskMessageId: string | null;
+  /** Stable idempotency token reused across retries of the same send. */
+  clientRequestId?: string;
 }
 
 /** A send T3 did not confirm in time. It may or may not have reached the thread. */
@@ -552,6 +555,7 @@ export function useCardReply({
     if (boundAskRef.current.cardId === card.id && boundAskRef.current.askMessageId !== nextAsk) {
       boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
       clearDraftAfterEnqueue();
+      clearStaleOutboxForAsk(card.id, nextAsk);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('This card updated with a newer ask', {
@@ -688,7 +692,9 @@ export function useCardReply({
       const hasPreSendBaseline = timelineReadyRef.current;
       const expectedAskMessageId = payload.expectedAskMessageId;
       const attachments = payload.attachments.map((path) => ({ path }));
-      const clientRequestId = `req-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const clientRequestId =
+        payload.clientRequestId ??
+        `req-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const markDoneOnReply =
         !keepOpen && !shouldKeepCardOpenOnReply(card, decision.pending.length, payload.note);
       const outgoing =
@@ -772,11 +778,15 @@ export function useCardReply({
         onSent?.();
         return true;
       } catch (err) {
-        const status = err instanceof ApiError ? err.status : 0;
+        const isApiErr = err instanceof ApiError;
+        const status = isApiErr ? err.status : 0;
         const message = err instanceof Error && err.message ? err.message : 'Request failed';
-        if ((status === 504 || status === 0) && card.threadId) {
+        const isUncertainDelivery =
+          status === 504 || status === 0 || !isApiErr || !err.isServerJsonError;
+        if (isUncertainDelivery && card.threadId) {
           const record: UnconfirmedSend = {
             ...payload,
+            clientRequestId,
             startedAt,
             outgoing,
             needle: replyNeedle(outgoing),

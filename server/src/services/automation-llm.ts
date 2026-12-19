@@ -7,7 +7,7 @@ import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import type { AutomationSettingsState, RuntimeConfig } from '../types.js';
 import { resolveProviderHomePath } from './provider-catalog.js';
 
-export const EFFORT_PATTERN = /^[a-zA-Z0-9_-]{1,32}$/;
+export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 
 export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string };
 

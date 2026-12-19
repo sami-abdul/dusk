@@ -252,3 +252,55 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
   }
   return { driver, homePath, binaryPath };
 }
+
+const KNOWN_EFFORT_KEYS = new Set(['effort', 'reasoningEffort', 'thought_level']);
+const KNOWN_EFFORT_VALUES = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
+
+/**
+ * Validates requested thread model options against the discovered provider catalog.
+ * When a provider exists in the catalog, only options and values explicitly supported by
+ * that provider/model are allowed. Even for uncataloged test providers, rejects leading
+ * hyphens and unsupported values on known effort keys.
+ */
+export function validateProviderModelOptions(
+  config: Config,
+  store: StatusReader | undefined,
+  providerId: string | undefined,
+  modelId: string | undefined,
+  options: Record<string, string> | undefined
+): { ok: true } | { ok: false; error: string } {
+  if (!options || Object.keys(options).length === 0) return { ok: true };
+  for (const [key, value] of Object.entries(options)) {
+    if (key.startsWith('-') || value.startsWith('-')) {
+      return { ok: false, error: `Invalid option "${key}=${value}"` };
+    }
+  }
+  const catalog = providerId
+    ? getProviderCatalog(config, store ?? { listSubscriptions: () => [] })
+    : [];
+  const entry = providerId ? catalog.find((item) => item.providerInstanceId === providerId) : undefined;
+  if (entry) {
+    const model = modelId ? entry.models.find((m) => m.id === modelId) : undefined;
+    const allowedSpecs = model?.options?.length ? model.options : modelOptions(entry.driver);
+    const byId = new Map(allowedSpecs.map((spec) => [spec.id, new Set(spec.values.map((v) => v.value))]));
+    for (const [key, value] of Object.entries(options)) {
+      const allowedValues = byId.get(key);
+      if (!allowedValues) {
+        return { ok: false, error: `Option "${key}" is not supported by provider "${providerId}"` };
+      }
+      if (!allowedValues.has(value)) {
+        return {
+          ok: false,
+          error: `Unsupported value "${value}" for option "${key}" on provider "${providerId}"`,
+        };
+      }
+    }
+    return { ok: true };
+  }
+  for (const [key, value] of Object.entries(options)) {
+    if (KNOWN_EFFORT_KEYS.has(key) && !KNOWN_EFFORT_VALUES.has(value)) {
+      return { ok: false, error: `Unsupported effort value "${value}" for option "${key}"` };
+    }
+  }
+  return { ok: true };
+}

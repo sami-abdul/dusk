@@ -179,7 +179,14 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
     }
 
     const mergedMap = new Map<string, LinearNode>();
-    const firstMyNodes = json.data?.myIssues?.nodes ?? [];
+    const rawMyNodes = json.data?.myIssues?.nodes;
+    if (!Array.isArray(rawMyNodes)) {
+      return { items: [], error: 'Linear assigned issues response malformed (missing nodes)' };
+    }
+    if (json.data?.teamIssues !== undefined && !Array.isArray(json.data.teamIssues.nodes)) {
+      return { items: [], error: 'Linear team issues response malformed (missing nodes)' };
+    }
+    const firstMyNodes = rawMyNodes;
     for (const n of firstMyNodes) mergedMap.set(n.id, n);
 
     let myPageInfo = json.data?.myIssues?.pageInfo;
@@ -219,7 +226,11 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
       if (pageJson.errors && pageJson.errors.length > 0) {
         return { items: [], error: pageJson.errors[0].message };
       }
-      const nextNodes = pageJson.data?.myIssues?.nodes ?? [];
+      const rawNextNodes = pageJson.data?.myIssues?.nodes;
+      if (!Array.isArray(rawNextNodes)) {
+        return { items: [], error: 'Linear assigned issues pagination response malformed' };
+      }
+      const nextNodes = rawNextNodes;
       let added = 0;
       for (const n of nextNodes) {
         if (!mergedMap.has(n.id)) added++;
@@ -326,7 +337,10 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         next_page_results?: boolean;
         next_cursor?: string | null;
       };
-      projects.push(...(projData.results ?? []));
+      if (!Array.isArray(projData?.results)) {
+        return { items: [], error: 'Plane projects response malformed (missing results)' };
+      }
+      projects.push(...projData.results);
       if (projData.next_page_results) {
         if (!projData.next_cursor || seenProjCursors.has(projData.next_cursor) || projPages >= 10) {
           return { items: [], error: 'Plane projects pagination incomplete' };
@@ -370,7 +384,10 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
               next_cursor?: string | null;
               next?: string | null;
             };
-        const arr = Array.isArray(memJson) ? memJson : (memJson.results ?? []);
+        if (!Array.isArray(memJson) && !Array.isArray(memJson?.results)) {
+          return { items: [], error: 'Plane members response malformed (missing results)' };
+        }
+        const arr = Array.isArray(memJson) ? memJson : memJson.results!;
         for (const m of arr) {
           const id = m.member?.id ?? m.id ?? '';
           const name =
@@ -395,8 +412,22 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           if (memPages >= 10) {
             return { items: [], error: 'Plane members pagination truncated' };
           }
-          if (memJson.next && /^https?:\/\//i.test(memJson.next)) {
-            memUrl = memJson.next;
+          if (memJson.next && typeof memJson.next === 'string') {
+            let parsedNext: URL;
+            let parsedBase: URL;
+            try {
+              parsedBase = new URL(base);
+              parsedNext = new URL(memJson.next, parsedBase);
+            } catch {
+              return { items: [], error: 'Plane members pagination returned invalid URL' };
+            }
+            if (
+              parsedNext.origin !== parsedBase.origin ||
+              !parsedNext.pathname.startsWith(parsedBase.pathname)
+            ) {
+              return { items: [], error: 'Plane members pagination returned off-origin URL' };
+            }
+            memUrl = parsedNext.toString();
           } else if (memJson.next_cursor) {
             memUrl = `${base}/members/?cursor=${encodeURIComponent(memJson.next_cursor)}`;
           } else {
@@ -438,11 +469,15 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           results?: { id: string; name: string; group: string }[];
           next_page_results?: boolean;
         };
+        if (!Array.isArray(stJson?.results)) {
+          failedProjects.push(`${proj.identifier} states response malformed`);
+          continue;
+        }
         if (stJson.next_page_results) {
           failedProjects.push(`${proj.identifier} states pagination incomplete`);
           continue;
         }
-        for (const st of stJson.results ?? []) {
+        for (const st of stJson.results) {
           statesMap.set(st.id, { name: st.name, group: st.group });
         }
       } catch (err) {
@@ -488,8 +523,12 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           next_page_results?: boolean;
           next_cursor?: string | null;
         };
+        if (!Array.isArray(issJson?.results)) {
+          failedProjects.push(`${proj.identifier} issues response malformed`);
+          break;
+        }
 
-        for (const iss of issJson.results ?? []) {
+        for (const iss of issJson.results) {
           const stInfo = statesMap.get(iss.state) ?? { name: 'Open', group: 'started' };
           if (stInfo.group === 'completed' || stInfo.group === 'cancelled') continue;
 

@@ -282,7 +282,7 @@ export function classifyDefaultAction(
 
   const lowerHint = (contextHint ?? '').toLowerCase();
   const compoundIrreversibleRe =
-    /\b(?:(?:and|then|or)\s+(?:delete|drop|wipe|purge|erase|destroy|overwrite|truncate|send|post|publish|release|ship|deploy|merge|push|email|message|whatsapp|notify|tell|pay|buy|purchase|charge|refund|cancel|revoke|rotate|grant)\b|(?:and|or)\s+remove\b|(?:delete|erase|wipe|purge|destroy|remove|overwrite)\s+(?:the\s+|all\s+|every\s+|this\s+|that\s+|old\s+|previous\s+|existing\s+)?original\b|(?:add|provision|enable)\b.{0,32}\bpaid\s+seats?\b)/i;
+    /\b(?:(?:and|then|or)\s+(?:(?:\w+ly|also|just|simply|directly|immediately|automatically|silently|permanently)\s+){0,2}(?:delete|drop|wipe|purge|erase|destroy|overwrite|truncate|send|post|publish|release|ship|deploy|merge|push|email|message|whatsapp|notify|tell|pay|buy|purchase|charge|refund|cancel|revoke|rotate|grant)\b|(?:and|or)\s+(?:(?:\w+ly|also|just|simply|directly|immediately|permanently)\s+){0,2}remove\b|(?:delete|erase|wipe|purge|destroy|remove|overwrite)\s+(?:the\s+|all\s+|every\s+|this\s+|that\s+|old\s+|previous\s+|existing\s+)?original\b|(?:add|provision|enable)\b.{0,32}\bpaid\s+seats?\b)/i;
   let reversible =
     !compoundIrreversibleRe.test(lowerDef) &&
     !nonReversibleRe.test(lowerDef) &&
@@ -1067,6 +1067,7 @@ export interface T3CollectionResult {
   providerRuns24h: Map<string, { runs: number; failed: number }>;
   latestHumanReplyByThread: Map<string, string>;
   latestHumanMessageByThread: Map<string, LatestHumanMessageInfo>;
+  latestAuthConfirmByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
   t3Error: string | null;
 }
@@ -1296,6 +1297,7 @@ export async function collectFromT3(
       providerRuns24h: new Map(),
       latestHumanReplyByThread: new Map(),
       latestHumanMessageByThread: new Map(),
+      latestAuthConfirmByThread: new Map(),
       latestDoneAtByThread: new Map(),
       coverage, pullRequestsByThread, t3Error: threadsRes.error,
     };
@@ -1402,12 +1404,12 @@ export async function collectFromT3(
   // Six threads of 60 messages fit under the history reader's 400-row cap.
   const topThreads = activeThreads.filter((t) => isValidThreadId(t.thread_id));
   coverage.threadsOmitted = Math.max(0, Number(threadsRes.rows[0]?.total_threads ?? 0) - threadsRes.rows.length);
-  coverage.messageWindowsTruncated = topThreads.filter((t) => t.msg_count > THREAD_MSG_WINDOW_SIZE).length;
   const cards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const workstreams: Workstream[] = [];
   const draftComms: CommsItem[] = [];
   const latestHumanReplyByThread = new Map<string, string>();
   const latestHumanMessageByThread = new Map<string, LatestHumanMessageInfo>();
+  const latestAuthConfirmByThread = new Map<string, string>();
   const latestDoneAtByThread = new Map<string, string>();
 
   if (topThreads.length === 0) {
@@ -1421,6 +1423,7 @@ export async function collectFromT3(
       providerRuns24h,
       latestHumanReplyByThread,
       latestHumanMessageByThread,
+      latestAuthConfirmByThread,
       latestDoneAtByThread,
       coverage, pullRequestsByThread, t3Error: null,
     };
@@ -1466,6 +1469,7 @@ export async function collectFromT3(
         providerRuns24h,
         latestHumanReplyByThread,
         latestHumanMessageByThread,
+        latestAuthConfirmByThread,
         latestDoneAtByThread,
         coverage, pullRequestsByThread, t3Error: batchRes.error,
       };
@@ -1526,11 +1530,15 @@ export async function collectFromT3(
       dispatchedRepliesByThread.get(th.thread_id),
       threadMsgs.length >= THREAD_MSG_WINDOW_SIZE
     );
+    // Pure housekeeping directives (status check-ins, lane toggles, inbox echoes) never count as
+    // answering an open ask. Ordinary answers like "Use Postgres, and can you rebase first?" DO
+    // answer normal decision asks, while auth_grant cards separately require explicit auth completion.
     const isHousekeepingText = (txt: string): boolean => {
-      const trimmed = txt.trim();
+      const trimmed = txt.trim().replace(/\s+/g, ' ');
       return (
-        isAuthFollowUp(trimmed) ||
-        /^(?:min|max)\s+lane$/i.test(trimmed) ||
+        /^(?:status|updates?|any updates?|status update|update me(?: on(?: the)? status)?|(?:what(?:'s| is)\s+(?:the\s+)?(?:current\s+)?status|how(?:'s| is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?))[.!?]*$/i.test(trimmed) ||
+        /^(?:use\s+|switch(?:\s+to)?\s+)?(?:min|max)\s+lane[.!]*$/i.test(trimmed) ||
+        /\b(?:without approval|(?:do not|don't) mark)\b/i.test(trimmed) ||
         /^Sent message to .+\.$/i.test(trimmed) ||
         /^Revise the draft for /i.test(trimmed) ||
         /^Go with your default:/i.test(trimmed) ||
@@ -1539,22 +1547,25 @@ export async function collectFromT3(
     };
 
     let lastHumanIdx = -1;
+    let lastAuthConfirmIdx = -1;
     for (let i = threadMsgs.length - 1; i >= 0; i--) {
-      if (
-        threadMsgs[i].role === 'user' &&
-        threadMsgs[i].created_by === 'user' &&
-        !dispatchedIndices.has(i) &&
-        !isHousekeepingText(threadMsgs[i].text ?? '')
-      ) {
+      if (threadMsgs[i].role !== 'user' || threadMsgs[i].created_by !== 'user') continue;
+      if (dispatchedIndices.has(i)) continue;
+      const msgText = threadMsgs[i].text ?? '';
+      if (lastAuthConfirmIdx === -1 && isExplicitAuthCompletion(msgText)) {
+        lastAuthConfirmIdx = i;
+        latestAuthConfirmByThread.set(th.thread_id, threadMsgs[i].created_at);
+      }
+      if (lastHumanIdx === -1 && !isHousekeepingText(msgText)) {
         lastHumanIdx = i;
         latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
         latestHumanMessageByThread.set(th.thread_id, {
           messageId: threadMsgs[i].message_id,
           createdAt: threadMsgs[i].created_at,
-          text: threadMsgs[i].text ?? '',
+          text: msgText,
         });
-        break;
       }
+      if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1) break;
     }
 
     // Track the latest explicit DONE closing block across the entire fetched message window
@@ -1571,7 +1582,15 @@ export async function collectFromT3(
       ? Date.parse(latestDoneAtByThread.get(th.thread_id)!)
       : NaN;
 
-    // Scan assistant messages after the last human reply (anti-burial, retaining all distinct asks)
+    // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
+    // boundary inside the scanned window, so finished long threads do not cause false warnings.
+    if (th.msg_count > THREAD_MSG_WINDOW_SIZE && !latestDoneAtByThread.has(th.thread_id)) {
+      coverage.messageWindowsTruncated++;
+    }
+
+    // Scan assistant messages after the applicable human cutoff:
+    // - Normal asks clear on lastHumanIdx (ordinary answer) or DONE.
+    // - Sign-in / auth_grant asks clear ONLY on lastAuthConfirmIdx (explicit completion) or DONE.
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
     let latestAsstBlock: ParsedClosingBlock | null = null;
     const latestDraftByContact = new Map<string, CommsItem>();
@@ -1579,7 +1598,8 @@ export async function collectFromT3(
       th.thread_id, 'draft', contact + '|' + body.slice(0, 80)
     );
 
-    for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
+    const scanStart = Math.min(lastHumanIdx, lastAuthConfirmIdx) + 1;
+    for (let i = scanStart; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
       if (msg.role !== 'assistant' || !msg.text) continue;
       const msgMs = Date.parse(msg.created_at);
@@ -1595,13 +1615,18 @@ export async function collectFromT3(
             (parsed.state === 'NEEDS YOU' &&
               !(parsed.hadExplicitAskLine && parsed.items.length === 0)))
         ) {
-          unresolvedAsks.push({ idx: i, block: parsed });
+          const primaryCheck = parsed.items[0]?.ask ?? msg.text.slice(0, 400);
+          const inferred = inferCardKindAndPriority(parsed.state, primaryCheck, false);
+          const isAuthAsk = inferred.kind === 'auth_grant';
+          const answeredByHuman = isAuthAsk ? i <= lastAuthConfirmIdx : i <= lastHumanIdx;
+          if (!answeredByHuman) {
+            unresolvedAsks.push({ idx: i, block: parsed });
+          }
         }
       }
 
-      // Always extract explicit **Draft for X, channel** blocks (never skipped by no-op NEEDS YOU lines),
-      // keeping only the latest revision per contact
-      if (!completedByDone) {
+      // Always extract explicit **Draft for X, channel** blocks after the latest human reply
+      if (!completedByDone && i > lastHumanIdx) {
         const drafts = extractDraftBlocks(msg.text);
         for (const dr of drafts) {
           const contactKey = dr.contact.toLowerCase();
@@ -1868,6 +1893,7 @@ export async function collectFromT3(
     providerRuns24h,
     latestHumanReplyByThread,
     latestHumanMessageByThread,
+    latestAuthConfirmByThread,
     latestDoneAtByThread,
     coverage, pullRequestsByThread, t3Error: null,
   };

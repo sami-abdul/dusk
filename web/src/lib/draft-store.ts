@@ -245,7 +245,9 @@ export function appendVoiceTranscriptToStoredCardDraft(
     };
     if (raw) {
       const existing = JSON.parse(raw) as typeof parsed;
-      if (existing && typeof existing === 'object' && (existing.askMessageId ?? null) === (askMessageId ?? null)) {
+      if (existing && typeof existing === 'object') {
+        // Never let a late voice transcript from an older ask overwrite a newer ask's draft/choices.
+        if ((existing.askMessageId ?? null) !== (askMessageId ?? null)) return;
         parsed = existing;
       }
     }

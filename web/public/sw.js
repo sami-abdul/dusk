@@ -24,22 +24,48 @@ self.addEventListener('push', (event) => {
   );
 });
 
+function sendOpenCardWithAck(client, targetUrl, timeoutMs = 450) {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    channel.port1.onmessage = (event) => {
+      clearTimeout(timer);
+      done(Boolean(event.data && event.data.ok));
+    };
+    try {
+      client.postMessage({ type: 'OPEN_CARD_URL', url: targetUrl }, [channel.port2]);
+    } catch {
+      clearTimeout(timer);
+      done(false);
+    }
+  });
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const targetUrl = (event.notification.data && event.notification.data.url) || '/';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
       for (const client of windowClients) {
-        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+        if (!client.url.startsWith(self.location.origin) || !('focus' in client)) continue;
+        let pathname = '/';
+        try {
+          pathname = new URL(client.url).pathname;
+        } catch {
+          continue;
+        }
+        // Only target the Command Inbox SPA root (not API/media tabs lacking the app listener).
+        if (pathname !== '/' && pathname !== '/index.html') continue;
+        const acked = await sendOpenCardWithAck(client, targetUrl);
+        if (acked) {
           await client.focus();
-          try {
-            // Route in-place without calling client.navigate(), which would hard-reload an
-            // already responsive app and interrupt in-flight sends or queued replies.
-            client.postMessage({ type: 'OPEN_CARD_URL', url: targetUrl });
-            return;
-          } catch {
-            // Fall through to openWindow if the client could not receive the message.
-          }
+          return;
         }
       }
       return self.clients.openWindow(targetUrl);

@@ -206,12 +206,29 @@ export function CardDetail({
       decision.clear();
       clearAfterEnqueueRef.current();
     },
-    onRestoreDraft: (text, files) => {
+    onRestoreDraft: (text, files, decisions, attachments) => {
       // Preserve any separate unsent text already typed in the composer rather than overwriting it.
       const existing = decision.draft.note.trim();
       const merged = existing && existing !== text.trim() ? `${text}\n\n${existing}` : text;
       decision.setNote(merged);
-      if (files.length > 0) restoreFilesRef.current(files);
+      if (Array.isArray(decisions) && decisions.length > 0) {
+        for (const sel of decisions) {
+          if (sel.choice === 'default' || sel.choice === 'approve' || sel.choice === 'override' || sel.choice === 'hold') {
+            decision.setChoice(sel.index, sel.choice);
+            if (sel.choice === 'override' && typeof sel.overrideText === 'string') {
+              decision.setText(sel.index, sel.overrideText);
+            }
+          }
+        }
+      }
+      if (files.length > 0) {
+        restoreFilesRef.current(files);
+      } else if (Array.isArray(attachments) && attachments.length > 0) {
+        cardToast.warning('Re-attach files before resending', {
+          ...cardToastRef(card),
+          description: `${attachments.length} previously attached ${attachments.length === 1 ? 'file was' : 'files were'} not preserved across page reload.`,
+        });
+      }
       composerRef.current?.focus();
     },
     onUnconfirmedTimeout: (payload, startedAt) => {

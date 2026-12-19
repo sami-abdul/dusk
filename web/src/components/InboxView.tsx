@@ -107,17 +107,32 @@ export function InboxView({
     return counts;
   }, [statusScopedCards]);
 
+  const trackerById = useMemo(
+    () => new Map(snapshot.trackers.map((t) => [t.id, t])),
+    [snapshot.trackers]
+  );
+
   const filteredCards = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return statusScopedCards.filter((c) => {
       if (threadFilter && c.threadId !== threadFilter.threadId) return false;
       if (q) {
-        const hay = `${c.title} ${c.summary} ${c.sender ?? ''} ${c.threadTitle ?? ''}`.toLowerCase();
+        const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
+          ? (c.metadata.trackerItemIds as unknown[]).map(String)
+          : [];
+        const linkedTrackers = trackerIds
+          .map((tid) => {
+            const item = trackerById.get(tid);
+            return item ? `${item.issueKey} ${item.title}` : '';
+          })
+          .join(' ');
+        const itemAsks = c.items.map((it) => it.ask).join(' ');
+        const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemAsks} ${linkedTrackers} ${c.sender ?? ''} ${c.threadTitle ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [statusScopedCards, threadFilter, queueQuery]);
+  }, [statusScopedCards, threadFilter, queueQuery, trackerById]);
 
   const openSections = useMemo(
     () => (statusTab === 'open' ? groupOpenCards(filteredCards) : null),

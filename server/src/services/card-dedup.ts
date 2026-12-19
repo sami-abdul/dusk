@@ -1,5 +1,6 @@
 import type { Store } from '../db.js';
 import type { InboxCard } from '../types.js';
+import { classifyDefaultAction } from '../collectors/t3.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
@@ -54,6 +55,22 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
       .replace(/[\s.!)]*$/, '')
       .trim();
     if (trailingAfter.length > 0) return;
+    // Also reject when the full card body includes a separate action line (e.g. publish/deploy/notify)
+    // alongside the PR review/merge line.
+    if (card.items.length <= 1 && card.body) {
+      const extraLines = card.body
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !/^(?:NEEDS YOU|DONE|RUNNING|FAILED|Needs operator:|Default:)/i.test(l) && !l.includes(ref));
+      if (
+        extraLines.some((l) =>
+          /\b(?:publish|deploy|release|send|email|notify|sign-?off|migrate|cutover|announce|post)\b/i.test(l) &&
+          !/^(?:background|context|summary|note|rehearsal|tests?)\b/i.test(l)
+        )
+      ) {
+        return;
+      }
+    }
     const tracked = prs.filter((pr) => pr.number === Number(number) &&
       (!repository || pr.repository === repository.toLowerCase()));
     if (tracked.length !== 1) return;
@@ -121,7 +138,25 @@ function directionalPairs(text: string): string[] {
   return pairs;
 }
 
-// A shared workstream is insufficient when the source names different issues, environments, or accounts.
+function scopeBuckets(text: string): Map<string, Set<string>> {
+  const low = text.toLowerCase();
+  const groups: Array<[string, RegExp[]]> = [
+    ['region', [/\b(?:us-)?east(?:-\d)?\b/g, /\b(?:us-)?west(?:-\d)?\b/g, /\bnorth\b/g, /\bsouth\b/g, /\bcentral\b/g, /\beu(?:-[a-z0-9-]+)?\b/g, /\bap(?:ac|-[a-z0-9-]+)?\b/g, /\bemea\b/g]],
+    ['tier', [/\bprimary\b/g, /\bsecondary\b/g, /\bcanary\b/g, /\bstable\b/g, /\bblue\b/g, /\bgreen\b/g]],
+    ['platform', [/\bios\b/g, /\bandroid\b/g, /\bweb\b/g, /\bmobile\b/g, /\bdesktop\b/g]],
+  ];
+  const out = new Map<string, Set<string>>();
+  for (const [axis, regexes] of groups) {
+    const found = new Set<string>();
+    for (const re of regexes) {
+      for (const m of low.matchAll(re)) found.add(m[0]);
+    }
+    if (found.size > 0) out.set(axis, found);
+  }
+  return out;
+}
+
+// A shared workstream is insufficient when the source names different issues, environments, regions, or accounts.
 export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
   const olderText = asks(older).join(' ');
   const newerText = asks(newer).join(' ');
@@ -130,6 +165,18 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
   if (olderEnvs.size > 0 && newerEnvs.size > 0) {
     for (const env of olderEnvs) {
       if (!newerEnvs.has(env)) return false;
+    }
+  }
+  const olderScopes = scopeBuckets(olderText);
+  const newerScopes = scopeBuckets(newerText);
+  for (const [axis, oldVals] of olderScopes.entries()) {
+    const newVals = newerScopes.get(axis);
+    if (newVals && newVals.size > 0) {
+      for (const val of oldVals) {
+        if (!newVals.has(val)) return false;
+      }
+    } else {
+      return false;
     }
   }
   const olderDirs = directionalPairs(olderText);
@@ -141,6 +188,35 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
     .match(/(?:[\w.-]+\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]+@[\w.-]+/g) ?? []);
   const current = references(newerText);
   return [...references(olderText)].every((key) => current.has(key));
+}
+
+export function canSafelySupersede(older: Candidate, newer: Candidate): boolean {
+  if (older.kind !== newer.kind) return false;
+  if (older.kind === 'failed_run' || newer.kind === 'failed_run') return false;
+  if (older.kind === 'auth_grant' || older.kind === 'outbound_draft') return false;
+  if (!compatibleTargets(older, newer)) return false;
+  const priorText = asks(older).join(' ');
+  const currentText = asks(newer).join(' ');
+  const negative = /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i;
+  if (negative.test(priorText) !== negative.test(currentText)) return false;
+  const prioRank: Record<string, number> = { urgent: 3, high: 2, normal: 1, low: 0 };
+  if ((prioRank[older.priority] ?? 1) > (prioRank[newer.priority] ?? 1)) return false;
+  const olderIrreversible =
+    older.items.some((item) => !item.reversible) ||
+    !classifyDefaultAction(priorText, priorText).reversible;
+  if (olderIrreversible) {
+    // Never let an unrelated ask (e.g. a logo colour question) supersede an irreversible or
+    // production/approval request: require shared concrete domain tokens AND matching risk class.
+    const newerIrreversible =
+      newer.items.some((item) => !item.reversible) ||
+      !classifyDefaultAction(currentText, currentText).reversible;
+    if (!newerIrreversible) return false;
+    const olderToks = tokens(priorText);
+    const newerToks = tokens(currentText);
+    const overlap = [...olderToks].filter((t) => newerToks.has(t));
+    if (overlap.length === 0) return false;
+  }
+  return true;
 }
 
 function subsumes(older: Candidate, newer: Candidate): boolean {
