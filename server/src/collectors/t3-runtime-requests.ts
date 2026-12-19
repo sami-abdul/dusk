@@ -293,6 +293,7 @@ export function runtimeCardForStorage(card: RuntimeCard): CardInput {
   return {
     ...card,
     threadTitle: safeThreadTitle,
+    sender: safeThreadTitle,
     title: safeTitle,
     summary: safeLabel,
     body: safeLabel,

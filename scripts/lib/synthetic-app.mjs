@@ -902,7 +902,7 @@ function seedCards(store, nowMs, threads) {
       {
         itemNumber: 3,
         ask: 'Keep the old replica after the cutover?',
-        defaultAction: 'Keep it for 7 days, then remove it',
+        defaultAction: 'Keep it for 7 days, then review retention',
         hasDefault: true,
         reversible: true,
         deadlinePkt: null,

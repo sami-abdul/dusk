@@ -42,7 +42,7 @@ function isOperatorSender(
   const normalize = (name: string) => name.normalize('NFKC').replace(/^["']|["']$/g, '')
     .trim().toLowerCase().replace(/\s+/g, ' ');
   const normDisplay = normalize(displayName);
-  // Strip optional trailing parenthetical/bracket role labels (e.g. "Sami (LFG)") without ever
+  // Strip optional trailing parenthetical/bracket role labels (e.g. "Operator (Ops)") without ever
   // matching a different person who shares only a first name or surname (e.g. "Jordan Kent").
   const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g, ''));
   return operatorNames.some((name) => {
@@ -575,7 +575,7 @@ export function classifyCommsAttention(input: {
   const teamUnavailable =
     /\b(?:on leave|out of office|\booo\b|away today|off today|day off|sick leave|unavailable|not available|can['’]?t (?:handle|take|cover|join|make it|say|confirm)|cannot (?:handle|take|cover|join|make it|say|confirm)|won['’]?t be able|on vacation|on holiday|do(?:n't| not) know|not sure|unsure|no idea|haven['’]?t heard|let me check|will check|checking on)\b/i.test(newest);
   const teamNegatedOrPending =
-    /\b(?:not\s+(?:yet\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|send|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
+    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|send|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
   const lastExternalMsg = [...parsed.messages]
     .reverse()
     .find((m) => !m.isOperator && !isOperatorSender(m.sender, team) && !isBridgeStubText(m.text));
@@ -603,6 +603,7 @@ export function classifyCommsAttention(input: {
     'completed', 'complete', 'sent', 'send', 'ready', 'taken', 'care', 'signed', 'updated',
     'update', 'checked', 'check', 'pushed', 'merged', 'shared', 'answered', 'replied', 'team',
     'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
+    'yes', 'yep', 'yeah', 'nope', 'nah',
   ]);
   const DELIVERY_OR_SCHEDULE_WORDS = new Set([
     'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
@@ -614,7 +615,6 @@ export function classifyCommsAttention(input: {
       (w) => !TOPIC_STOP.has(w) && !DELIVERY_OR_SCHEDULE_WORDS.has(w)
     );
   const hasSpecificTopicMismatch = (askText: string, replyText: string): boolean => {
-    if (externalAsksWhen && teamMentionsSchedule) return false;
     const askTopics = contentTopicTokens(askText);
     const replyTopics = contentTopicTokens(replyText);
     if (askTopics.length === 0 || replyTopics.length === 0) return false;

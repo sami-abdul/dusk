@@ -345,7 +345,12 @@ export const api = {
     id: string,
     action: 'approved_sent' | 'archive' | 'request_revision',
     revisionNote?: string,
-    opts?: { expectedBodyHash?: string; clientRequestId?: string }
+    opts?: {
+      expectedBodyHash?: string;
+      expectedEventId?: string | null;
+      expectedLastInboundAt?: string | null;
+      clientRequestId?: string;
+    }
   ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/comms/${id}/confirm`, {
       method: 'POST',
@@ -353,6 +358,10 @@ export const api = {
         action,
         revisionNote,
         ...(opts?.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
+        ...(opts?.expectedEventId !== undefined ? { expectedEventId: opts.expectedEventId } : {}),
+        ...(opts?.expectedLastInboundAt !== undefined
+          ? { expectedLastInboundAt: opts.expectedLastInboundAt }
+          : {}),
         ...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
     }).then(assertMutationResult),

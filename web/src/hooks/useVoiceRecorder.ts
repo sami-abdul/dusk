@@ -155,10 +155,15 @@ export function useVoiceRecorder(
     setError(null);
 
     let stream: MediaStream | null = null;
+    const startedTargetKey = targetKeyRef.current;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       liveStreamsRef.current.add(stream);
-      if (cancelStartRef.current || unmountedRef.current) {
+      if (
+        cancelStartRef.current ||
+        unmountedRef.current ||
+        (startedTargetKey !== undefined && targetKeyRef.current !== startedTargetKey)
+      ) {
         stopStream(stream);
         return;
       }
@@ -175,7 +180,7 @@ export function useVoiceRecorder(
         stream,
         chunks: [],
         discard: false,
-        targetKey: targetKeyRef.current,
+        targetKey: startedTargetKey,
       };
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) take.chunks.push(ev.data);

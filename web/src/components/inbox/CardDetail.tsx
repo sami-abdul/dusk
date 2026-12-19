@@ -571,16 +571,20 @@ export function CardDetail({
     );
   };
 
-  const confirmSentRequestIdRef = useRef<{ key: string; id: string } | null>(null);
   const confirmDraftSent = async () => {
-    const scopeKey = `${card.id}::${card.askMessageId ?? ''}`;
-    if (!confirmSentRequestIdRef.current || confirmSentRequestIdRef.current.key !== scopeKey) {
-      confirmSentRequestIdRef.current = {
-        key: scopeKey,
-        id: `confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      };
+    const storageKey = `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}`;
+    let clientRequestId: string;
+    try {
+      const existing = window.sessionStorage.getItem(storageKey);
+      if (existing) {
+        clientRequestId = existing;
+      } else {
+        clientRequestId = `confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        window.sessionStorage.setItem(storageKey, clientRequestId);
+      }
+    } catch {
+      clientRequestId = `confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     }
-    const clientRequestId = confirmSentRequestIdRef.current.id;
     try {
       const res = await api.replyCard(card.id, 'Confirmed sent.', {
         expectedAskMessageId: card.askMessageId ?? null,
@@ -588,13 +592,21 @@ export function CardDetail({
         confirmSent: true,
         clientRequestId,
       });
-      confirmSentRequestIdRef.current = null;
+      try {
+        window.sessionStorage.removeItem(storageKey);
+      } catch {
+        // ignore
+      }
       clearScopedDraft(draftStorageKey);
       onSnapshot(res.snapshot);
       cardToast.success('Marked sent and notified thread', toastLink);
     } catch (err) {
-      if (err instanceof ApiError && err.dispatchFailedBeforeDelivery) {
-        confirmSentRequestIdRef.current = null;
+      if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
+        try {
+          window.sessionStorage.removeItem(storageKey);
+        } catch {
+          // ignore
+        }
       }
       throw err;
     }

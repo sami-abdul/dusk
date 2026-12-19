@@ -368,20 +368,46 @@ export class SyncEngine {
             }
             const prevMs = Date.parse(prev.updatedAt);
             const freshMs = fresh ? Date.parse(fresh.updatedAt) : NaN;
-            const hasNewerPositiveRecovery = Boolean(
+            // Both `can_serve` AND a `limited` reading carrying real quota metrics (not a synthetic
+            // runs.jsonl fallback where all quota fields are null) prove the account is signed in.
+            const hasRealQuotaData = Boolean(
               fresh &&
-                fresh.state === 'can_serve' &&
-                fresh.canServe === true &&
-                (!Number.isFinite(prevMs) || !Number.isFinite(freshMs) || freshMs >= prevMs)
+                (fresh.fiveHourPct !== null ||
+                  fresh.sevenDayPct !== null ||
+                  fresh.fiveHourResetsAt !== null ||
+                  fresh.sevenDayResetsAt !== null)
+            );
+            const isAuthenticatedReading = Boolean(
+              fresh &&
+                ((fresh.state === 'can_serve' && fresh.canServe === true) ||
+                  (fresh.state === 'limited' && hasRealQuotaData))
+            );
+            const hasNewerPositiveRecovery = Boolean(
+              isAuthenticatedReading &&
+                Number.isFinite(prevMs) &&
+                Number.isFinite(freshMs) &&
+                freshMs > prevMs
             );
             if (fresh) freshSubById.delete(prev.id);
             if (hasNewerPositiveRecovery && fresh) {
               return [fresh];
             }
             retainedSignedOutNames.add(prev.name);
+            const nextUpdatedAt =
+              fresh &&
+              fresh.state === 'signed_out' &&
+              Number.isFinite(freshMs) &&
+              (!Number.isFinite(prevMs) || freshMs > prevMs)
+                ? fresh.updatedAt
+                : prev.updatedAt;
             return [
               fresh
-                ? { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }
+                ? {
+                    ...prev,
+                    updatedAt: nextUpdatedAt,
+                    runs24h: fresh.runs24h,
+                    failedRuns24h: fresh.failedRuns24h,
+                  }
                 : prev,
             ];
           }),
@@ -454,7 +480,8 @@ export class SyncEngine {
       this.store.resolveAnsweredT3Cards(
         verifiedHumanReplies,
         t3Res.latestDoneAtByThread,
-        verifiedAuthConfirms
+        verifiedAuthConfirms,
+        t3Res.latestProgressAfterReplyByThread
       );
     }
 

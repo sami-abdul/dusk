@@ -615,6 +615,7 @@ export async function mutateLinearIssue(
         query: `query($id: String!) { issue(id: $id) { team { states { nodes { id type } } } } }`,
         variables: { id: rawId },
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(8000),
     });
     const lookup = (await lookupRes.json()) as {
@@ -635,6 +636,7 @@ export async function mutateLinearIssue(
       query: `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`,
       variables: { id: rawId, input },
     }),
+    redirect: 'error',
     signal: AbortSignal.timeout(8000),
   });
   const out = (await res.json()) as { data?: { issueUpdate?: { success: boolean } } };
@@ -667,7 +669,11 @@ export async function mutatePlaneIssue(
   if (mutation.dueDate) patch.target_date = mutation.dueDate;
 
   if (mutation.close) {
-    const stRes = await fetch(`${base}/states/`, { headers, signal: AbortSignal.timeout(8000) });
+    const stRes = await fetch(`${base}/states/`, {
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    });
     if (stRes.ok) {
       const stJson = (await stRes.json()) as {
         results?: { id: string; group: string }[];
@@ -682,6 +688,7 @@ export async function mutatePlaneIssue(
     method: 'PATCH',
     headers,
     body: JSON.stringify(patch),
+    redirect: 'error',
     signal: AbortSignal.timeout(8000),
   });
   return {

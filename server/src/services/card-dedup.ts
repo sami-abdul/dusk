@@ -190,7 +190,7 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
     if (olderDirs.some((pair) => !newerDirs.has(pair))) return false;
   }
   const references = (text: string) => new Set(text.toLowerCase()
-    .match(/(?:[\w.-]+\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]+@[\w.-]+|\bv?\d+(?:\.\d+)+\b|\b\d{2,}\b/g) ?? []);
+    .match(/(?:[\w.-]+\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]+@[\w.-]+|\bv?\d+(?:\.\d+)*\b/g) ?? []);
   const current = references(newerText);
   return [...references(olderText)].every((key) => current.has(key));
 }
@@ -201,7 +201,10 @@ const GENERIC_SUPERSEDE_WORDS = new Set([
   'task', 'issue', 'thread', 'today', 'tomorrow', 'now', 'ready', 'help', 'make', 'take',
   'give', 'send', 'run', 'use', 'keep', 'pick', 'choose', 'select', 'merge', 'deploy',
   'release', 'delete', 'remove', 'create', 'enable', 'disable', 'sign', 'grant', 'plan',
-  'new', 'old', 'final', 'next', 'first', 'second', 'before', 'after', 'with', 'from', 'into',
+  'publish', 'published', 'publishing', 'post', 'posted', 'email', 'notify', 'pay', 'paid',
+  'buy', 'charge', 'refund', 'cancel', 'revoke', 'rotate', 'write', 'draft', 'prepare',
+  'schedule', 'fix', 'resolve', 'new', 'old', 'final', 'next', 'first', 'second', 'before',
+  'after', 'with', 'from', 'into',
 ]);
 
 export function canSafelySupersede(older: Candidate, newer: Candidate): boolean {

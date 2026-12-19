@@ -245,23 +245,54 @@ export function CommsView({
     onJumpHandled?.();
   }, [jumpRequest, snapshot.comms, onJumpHandled]);
 
-  // Match open outbound-draft cards by (threadId, normalized contact) — NEVER threadId alone,
-  // so two drafts for different contacts in the same thread stay distinct.
-  const openDraftCardKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const c of snapshot.cards) {
-      if (c.status !== 'open' || c.kind !== 'outbound_draft' || !c.threadId) continue;
-      const contact =
-        typeof c.metadata?.draftContact === 'string' ? c.metadata.draftContact : c.sender;
-      keys.add(draftLinkKey(c.threadId, contact));
-    }
-    return keys;
-  }, [snapshot.cards]);
+  // Match open outbound-draft cards by exact draftId when present, otherwise by
+  // (threadId, normalized contact, channel, body) so distinct asks/channels stay independent.
+  const openDraftCards = useMemo(
+    () =>
+      snapshot.cards.filter(
+        (c) => c.status === 'open' && c.kind === 'outbound_draft' && Boolean(c.threadId)
+      ),
+    [snapshot.cards]
+  );
 
   const isHandledInInbox = useCallback(
-    (c: CommsItem): boolean =>
-      Boolean(isPendingDraft(c) && c.threadId && openDraftCardKeys.has(draftLinkKey(c.threadId, c.contact))),
-    [openDraftCardKeys]
+    (c: CommsItem): boolean => {
+      if (!isPendingDraft(c) || !c.threadId) return false;
+      const itemBodyNorm = c.fullText.trim().replace(/\s+/g, ' ');
+      const itemChannelNorm = c.channel.trim().toLowerCase();
+      return openDraftCards.some((card) => {
+        if (!card.threadId || card.threadId !== c.threadId) return false;
+        const linkedId =
+          typeof card.metadata?.commsId === 'string'
+            ? card.metadata.commsId
+            : typeof card.metadata?.draftId === 'string'
+              ? card.metadata.draftId
+              : null;
+        if (linkedId) return linkedId === c.id;
+        const contact =
+          typeof card.metadata?.draftContact === 'string' ? card.metadata.draftContact : card.sender;
+        if (draftLinkKey(card.threadId, contact) !== draftLinkKey(c.threadId, c.contact)) {
+          return false;
+        }
+        const cardChannel =
+          typeof card.metadata?.draftChannel === 'string'
+            ? card.metadata.draftChannel.trim().toLowerCase()
+            : null;
+        if (cardChannel && cardChannel !== itemChannelNorm) return false;
+        const cardBody =
+          typeof card.metadata?.draftBody === 'string'
+            ? card.metadata.draftBody
+            : typeof card.metadata?.draftText === 'string'
+              ? card.metadata.draftText
+              : null;
+        if (cardBody && cardBody.trim().replace(/\s+/g, ' ') !== itemBodyNorm) return false;
+        if (c.sourceMessageId && card.askMessageId && c.sourceMessageId !== card.askMessageId) {
+          return false;
+        }
+        return true;
+      });
+    },
+    [openDraftCards]
   );
 
   const scoped = useMemo(
@@ -361,11 +392,34 @@ export function CommsView({
   const sourceUrl = active ? safeHttpUrl(active.threadLink) : null;
   const ActiveIcon = active ? channelIcon(active.channel) : MessageSquare;
 
+  const readOrCreateCommsRequestId = (storageKey: string, prefix: string): string => {
+    try {
+      const existing = window.sessionStorage.getItem(storageKey);
+      if (existing) return existing;
+      const next = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      window.sessionStorage.setItem(storageKey, next);
+      return next;
+    } catch {
+      return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+  };
+  const clearCommsRequestId = (storageKey: string): void => {
+    try {
+      window.sessionStorage.removeItem(storageKey);
+    } catch {
+      // ignore
+    }
+  };
+
   const archive = async (item: CommsItem) => {
     if (archivingId === item.id) return;
     setArchivingId(item.id);
     try {
-      const res = await api.confirmComms(item.id, 'archive');
+      const res = await api.confirmComms(item.id, 'archive', undefined, {
+        expectedBodyHash: sha256Hex(item.fullText),
+        expectedEventId: item.sourceMessageId ?? null,
+        expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
+      });
       onSnapshot(res.snapshot);
       toast('Conversation archived from feed');
     } catch (err) {
@@ -375,27 +429,19 @@ export function CommsView({
     }
   };
 
-  const revisionReqRef = useRef<{ key: string; id: string } | null>(null);
-  const confirmReqRef = useRef<{ key: string; id: string } | null>(null);
-
   const requestRevision = async (item: CommsItem, note: string) => {
     const text = note.trim();
     if (!text || revising) return;
     setRevising(true);
     const bodyHash = sha256Hex(item.fullText);
-    const reqKey = `${item.id}::${bodyHash}::${text}`;
-    if (!revisionReqRef.current || revisionReqRef.current.key !== reqKey) {
-      revisionReqRef.current = {
-        key: reqKey,
-        id: `rev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      };
-    }
+    const storageKey = `ci.commsRev.${item.id}.${bodyHash}.${sha256Hex(text).slice(0, 12)}`;
+    const clientRequestId = readOrCreateCommsRequestId(storageKey, 'rev');
     try {
       const res = await api.confirmComms(item.id, 'request_revision', text, {
         expectedBodyHash: bodyHash,
-        clientRequestId: revisionReqRef.current.id,
+        clientRequestId,
       });
-      revisionReqRef.current = null;
+      clearCommsRequestId(storageKey);
       onSnapshot(res.snapshot);
       const revKey = scopedDraftKey(item.workspace, 'comms-revision', item.id);
       clearScopedDraft(revKey);
@@ -403,7 +449,7 @@ export function CommsView({
       toast.success('Revision request sent to thread');
     } catch (err) {
       if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
-        revisionReqRef.current = null;
+        clearCommsRequestId(storageKey);
       }
       toast.error('Revision request failed', { description: (err as Error).message });
     } finally {
@@ -679,26 +725,21 @@ export function CommsView({
                       onConfirm={async () => {
                         if (confirmingId === active.id) return;
                         setConfirmingId(active.id);
-                        const reqKey = `${active.id}::${activeBodyHash}`;
-                        if (!confirmReqRef.current || confirmReqRef.current.key !== reqKey) {
-                          confirmReqRef.current = {
-                            key: reqKey,
-                            id: `comms-confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-                          };
-                        }
+                        const storageKey = `ci.commsConfirm.${active.id}.${activeBodyHash}`;
+                        const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
                         try {
                           const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
                             expectedBodyHash: activeBodyHash,
-                            clientRequestId: confirmReqRef.current.id,
+                            clientRequestId,
                           });
-                          confirmReqRef.current = null;
+                          clearCommsRequestId(storageKey);
                           if (draftStorageKey) clearScopedDraft(draftStorageKey);
                           if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
                           onSnapshot(res.snapshot);
                           toast.success(`Marked sent for ${active.contact}`);
                         } catch (err) {
                           if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
-                            confirmReqRef.current = null;
+                            clearCommsRequestId(storageKey);
                           }
                           throw err;
                         } finally {

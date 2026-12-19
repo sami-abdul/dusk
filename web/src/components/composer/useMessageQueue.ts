@@ -612,7 +612,10 @@ export function useMessageQueue({
     );
     if (restoredTimedOut && card.threadId && onUnconfirmedTimeoutRef.current) {
       onUnconfirmedTimeoutRef.current(
-        restoredTimedOut.payload,
+        {
+          ...restoredTimedOut.payload,
+          clientRequestId: restoredTimedOut.payload.clientRequestId ?? restoredTimedOut.id,
+        },
         Date.parse(restoredTimedOut.createdAt) || Date.now()
       );
     }
@@ -776,6 +779,9 @@ export function useMessageQueue({
         cardRef.current.id === dispatchCardId &&
         (cardRef.current.askMessageId ?? null) !== (candidate.payload.expectedAskMessageId ?? null);
       if (formatted.timedOut && askChangedDuringFlight) {
+        // Drop the in-flight timed-out ask-A item itself (still marked 'sending') plus any
+        // other stale ask-A items so ask B's queue is never blocked permanently.
+        setCardOutboxItems(dispatchCardId, (prev) => prev.filter((item) => item.id !== candidate.id));
         clearStaleOutboxForAsk(dispatchCardId, cardRef.current.askMessageId ?? null);
         cardToast.warning('Previous reply could not be confirmed before a newer ask arrived', {
           ...toastLink,

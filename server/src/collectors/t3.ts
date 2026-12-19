@@ -259,17 +259,17 @@ export function classifyDefaultAction(
   if (/^(?:wait\b|hold\b|pause\b|stop\b|do\s+nothing\b|none\b)/i.test(lowerDef)) {
     return { hasDefault: false, defaultAction: defText, reversible: false };
   }
-  // Strip optional leading agent subject/modal ("I will ", "I'll ", "We will ", "We should ", "Auto-")
+  // Strip optional leading agent subject/modal/politeness ("Please ", "I will ", "We should ", "Auto-")
   // before testing leading irreversible action verbs.
   const strippedLead = lowerDef
     .replace(
-      /^(?:(?:i(?:'ll|\s+will|\s+shall|\s+should|\s+must|\s+need\s+to|\s+ought\s+to|\s+can|\s+could)?|we(?:'ll|\s+will|\s+shall|\s+should|\s+must|\s+need\s+to|\s+ought\s+to|\s+can|\s+could)?|agent\s+will)\s+|auto(?:[- ]+))/i,
+      /^(?:(?:please|kindly|go\s+ahead\s+and)\s+)*(?:(?:i(?:'ll|\s+will|\s+shall|\s+should|\s+must|\s+need\s+to|\s+ought\s+to|\s+can|\s+could)?|we(?:'ll|\s+will|\s+shall|\s+should|\s+must|\s+need\s+to|\s+ought\s+to|\s+can|\s+could)?|agent\s+will)\s+|auto(?:[- ]+))*(?:(?:please|kindly)\s+)*/i,
       ''
     )
     .trim();
 
   const nonReversibleRe =
-    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|dm\b|post\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|stale|user|customer|prod|production|snapshot|backup)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|upgrade\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|hosting|server|billing|order)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|merge\b|(?:squash|rebase)\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release|migration)|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|snapshots?|volumes?|data|files?|users?|accounts?|stack|cluster|bucket|infra|secrets?|keys?|tokens?)\b|(?:(?:squash|rebase)\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:(?:the|this|that|all|our|my)\s+)?(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?))|\bmerge\s+(?:this|that|it|them)\b|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service|paid\s+seat)\b|(?:upgrade|switch(?:ing)?)\b.{0,35}\b(?:annual|paid|pro|enterprise|business|team)\b.{0,20}\b(?:plan|tier|subscription|billing)?\b|(?:automatic|auto)[- ]?billing\b|(?:\$|€|£)\s*\d+|\b\d+\s*(?:dollars?|usd)\b|\bper\s+(?:month|year|seat)\b|\bannual\s+plan\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance|hosting|server|billing|order)\b|(?:add|create|invite|make|promote|grant)\b.{0,35}\b(?:admin(?:istrator)?|owner|superuser|sudo|root|access|permissions?|role)\b|post\b.{0,40}\b(?:tweet|customer\s+channel|public|slack|discord|social)\b|\b(?:by|via|over)\s+(?:email|whatsapp|missive|sms|text|slack|discord|phone)\b)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform|dm|respond\s+to)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|qa|her|him|them)\b/i;
+    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|dm\b|post\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|stale|user|customer|prod|production|snapshot|backup)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|upgrade\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|hosting|server|billing|order)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|merge\b|(?:squash|rebase)\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release|migration)|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|snapshots?|volumes?|data|files?|users?|accounts?|stack|cluster|bucket|infra|secrets?|keys?|tokens?)\b|(?:(?:squash|rebase)\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:(?:the|this|that|all|our|my)\s+)?(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?))|\bmerge\s+(?:this|that|it|them)\b|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service|paid\s+seat)\b|(?:upgrade|switch(?:ing)?)\b.{0,35}\b(?:annual|paid|pro|enterprise|business|team)\b.{0,20}\b(?:plan|tier|subscription|billing)?\b|(?:enable|turn\s+on|activate|set\s+up)\b.{0,25}\b(?:billing|autopay|auto-?pay|payment|charges?)\b|(?:automatic|auto)[- ]?billing\b|(?:\$|€|£)\s*\d+|\b\d+\s*(?:dollars?|usd)\b|\bper\s+(?:month|year|seat)\b|\bannual\s+plan\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance|hosting|server|billing|order)\b|(?:add|create|invite|make|promote|grant|give|assign)\b.{0,35}\b(?:admin(?:istrator)?|owner|superuser|sudo|root|access|permissions?|role)\b|post\b.{0,40}\b(?:tweet|customer\s+channel|public|slack|discord|social)\b|\b(?:by|via|over)\s+(?:email|whatsapp|missive|sms|text|slack|discord|phone)\b)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform|dm|respond\s+to)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|qa|her|him|them)\b/i;
 
   const isIrreversibleDeploy = (text: string, hint: string): boolean => {
     if (!/\bdeploy(?:ing|ment)?\b/i.test(text)) return false;
@@ -282,7 +282,7 @@ export function classifyDefaultAction(
 
   const lowerHint = (contextHint ?? '').toLowerCase();
   const compoundIrreversibleRe =
-    /\b(?:(?:and|then|or)\s+(?:(?:\w+ly|please|kindly|also|just|simply|directly|immediately|automatically|silently|permanently|now|soon|later|go|ahead)\s+){0,3}(?:delete|drop|wipe|purge|erase|destroy|overwrite|truncate|send|post|publish|release|ship|deploy|merge|push|email|message|whatsapp|notify|tell|pay|buy|purchase|charge|refund|cancel|revoke|rotate|grant|upgrade)\b|(?:and|or)\s+(?:(?:\w+ly|please|kindly|also|just|simply|directly|immediately|permanently)\s+){0,3}remove\b|(?:delete|erase|wipe|purge|destroy|remove|overwrite)\s+(?:the\s+|all\s+|every\s+|this\s+|that\s+|old\s+|stale\s+|previous\s+|existing\s+)?(?:original|snapshots?|backups?|records?)\b|(?:add|provision|enable)\b.{0,32}\bpaid\s+seats?\b)/i;
+    /\b(?:(?:and|then|or)\s+(?:(?:\w+ly|please|kindly|also|just|simply|directly|immediately|automatically|silently|permanently|now|soon|later|go|ahead|i(?:'ll)?|we(?:'ll)?|will|shall|should|can|agent)\s+){0,4}(?:delete|drop|wipe|purge|erase|destroy|remove|overwrite|truncate|send|post|publish|release|ship|deploy|merge|push|email|message|whatsapp|notify|tell|pay|buy|purchase|charge|refund|cancel|revoke|rotate|grant|upgrade)\b|(?:delete|erase|wipe|purge|destroy|remove|overwrite)\s+(?:the\s+|all\s+|every\s+|this\s+|that\s+|old\s+|stale\s+|previous\s+|existing\s+)?(?:original|snapshots?|backups?|records?)\b|(?:add|provision|enable)\b.{0,32}\bpaid\s+seats?\b)/i;
   let reversible =
     !compoundIrreversibleRe.test(lowerDef) &&
     !nonReversibleRe.test(lowerDef) &&
@@ -530,7 +530,7 @@ const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
   /\b(?:not\s+(?:yet\s+)?(?:signed|logged|done|approved|completed|finished|working|ready|able)|never\s+(?:signed|logged|done)|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user)|will\s+(?:tell|let|update|ping|reply|confirm|sign|log|do)\b|(?:tell|let)\s+you\s+(?:know\s+)?when\b|(?:once|when)\s+(?:it(?:'s|\s+is)\s+)?(?:done|signed|logged|ready)\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|not\s+yet|not\s+now|not\s+done|wait(?:ing)?\s+for|hold\s+off|before\s+(?:approving|signing|logging))\b/i;
 
 const EXPLICIT_AUTH_COMPLETION_RE =
-  /^(?:done|approved|granted|completed|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|go\s+ahead|resolved|fixed|(?:ok(?:ay)?[.,!\s]+)?try\s+(?:now|again))[.!\s]*$|\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|granted[.,!\s]+try\s+(?:now|again)|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:is\s+)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved)|(?:approved|granted|completed|finished|renewed|did)\s+(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access)|(?:it(?:'s|\s+is)|that(?:'s|\s+is)|i(?:'m|\s+am))\s+(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated)|^done[.,!]\s+(?:i\s+)?(?:signed|logged|approved|granted|re-?auth|carry|go|continue|all\s+set))\b/i;
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:done(?:\s+(?:now|here|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$|\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|renewed\b|(?:done|granted|approved|ok(?:ay)?)[.,!\s]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)|(?:i\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:is\s+)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved)|(?:it(?:'s|’s|s|\s+is)|that(?:'s|’s|\s+is)|i(?:'m|’m|\s+am))\s+(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
 
 export function isExplicitAuthCompletion(message: string): boolean {
   const text = message.trim().replace(/\s+/g, ' ');
@@ -764,7 +764,7 @@ export function inferCardKindAndPriority(
     /\b(?:grant\s+(?:the\s+|my\s+|our\s+|[\w-]+\s+){0,3}(?:access|permission|role|approval|aws|sso)|(?:file|approve|renew|extend)\s+(?:the\s+|a\s+)?(?:[\w-]+\s+){0,3}grant)\b/.test(
       low
     ) ||
-    /\b(?:rotate|revoke|renew|refresh|expired|missing|provide|enter|paste|re-?enter|unlock)\b[^.\n]{0,40}\b(?:token|api\s+key|credential|secret|password)\b|\b(?:token|api\s+key|credential|secret)\b[^.\n]{0,30}\b(?:expired|invalid|revoked|missing|required)\b/.test(
+    /\b(?:rotate|revoke|renew|refresh|expired|missing|provide|enter|paste|re-?enter|unlock|add|share|set|configure)\b[^.\n]{0,40}\b(?:token|api\s+key|credential|secret|password)\b|\b(?:token|api\s+key|credential|secret)\b[^.\n]{0,30}\b(?:expired|invalid|revoked|missing|required)\b/.test(
       low
     )
   ) {
@@ -1078,6 +1078,8 @@ export interface T3CollectionResult {
   latestHumanReplyByThread: Map<string, string>;
   latestHumanMessageByThread: Map<string, LatestHumanMessageInfo>;
   latestAuthConfirmByThread: Map<string, string>;
+  /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
+  latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
   t3Error: string | null;
 }
@@ -1309,6 +1311,7 @@ export async function collectFromT3(
       latestHumanReplyByThread: new Map(),
       latestHumanMessageByThread: new Map(),
       latestAuthConfirmByThread: new Map(),
+      latestProgressAfterReplyByThread: new Map(),
       latestDoneAtByThread: new Map(),
       coverage, pullRequestsByThread, t3Error: threadsRes.error,
     };
@@ -1421,6 +1424,7 @@ export async function collectFromT3(
   const latestHumanReplyByThread = new Map<string, string>();
   const latestHumanMessageByThread = new Map<string, LatestHumanMessageInfo>();
   const latestAuthConfirmByThread = new Map<string, string>();
+  const latestProgressAfterReplyByThread = new Map<string, string>();
   const latestDoneAtByThread = new Map<string, string>();
 
   if (topThreads.length === 0) {
@@ -1435,6 +1439,7 @@ export async function collectFromT3(
       latestHumanReplyByThread,
       latestHumanMessageByThread,
       latestAuthConfirmByThread,
+      latestProgressAfterReplyByThread,
       latestDoneAtByThread,
       coverage, pullRequestsByThread, t3Error: null,
     };
@@ -1481,6 +1486,7 @@ export async function collectFromT3(
         latestHumanReplyByThread,
         latestHumanMessageByThread,
         latestAuthConfirmByThread,
+        latestProgressAfterReplyByThread,
         latestDoneAtByThread,
         coverage, pullRequestsByThread, t3Error: batchRes.error,
       };
@@ -1547,7 +1553,7 @@ export async function collectFromT3(
     const isHousekeepingText = (txt: string): boolean => {
       const trimmed = txt.trim().replace(/\s+/g, ' ');
       return (
-        /^(?:status|updates?|eta|ping|checking\s+in|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|all\s+done|are\s+you\s+(?:done|there)|hello[?!.,\s]*(?:are\s+you\s+there)?|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:'s|\s+is)\s+left|what(?:'s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:'s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*$/i.test(
+        /^(?:status|updates?|eta|ping|checking\s+in|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|all\s+done|are\s+you\s+(?:done|there)|hello[?!.,\s]*(?:are\s+you\s+there)?|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*$/i.test(
           trimmed
         ) ||
         /^(?:use\s+|switch(?:\s+to)?\s+)?(?:min|max)\s+lane[.!]*$/i.test(trimmed) ||
@@ -1596,6 +1602,9 @@ export async function collectFromT3(
         }
       }
     }
+    if (lastHumanIdx !== -1 && latestClosingBlockIdx > lastHumanIdx) {
+      latestProgressAfterReplyByThread.set(th.thread_id, threadMsgs[lastHumanIdx].created_at);
+    }
     const latestDoneMs = latestDoneAtByThread.has(th.thread_id)
       ? Date.parse(latestDoneAtByThread.get(th.thread_id)!)
       : NaN;
@@ -1611,10 +1620,16 @@ export async function collectFromT3(
     // - Sign-in / auth_grant asks clear ONLY on lastAuthConfirmIdx (explicit completion) or DONE.
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
     let latestAsstBlock: ParsedClosingBlock | null = null;
-    const latestDraftByContact = new Map<string, CommsItem>();
-    const draftId = (contact: string, body: string) => 'draft_' + fingerprintAsk(
-      th.thread_id, 'draft', contact + '|' + body.slice(0, 80)
-    );
+    const latestDraftByKey = new Map<string, CommsItem>();
+    const draftId = (contact: string, channel: string, body: string, askMsgId?: string | null) =>
+      'draft_' +
+      crypto
+        .createHash('sha1')
+        .update(
+          `${th.thread_id}|draft|${contact.trim().toLowerCase()}|${normalizeCommsChannel(channel).toLowerCase()}|${askMsgId ?? ''}|${body.trim()}`
+        )
+        .digest('hex')
+        .slice(0, 20);
 
     const scanStart = Math.min(lastHumanIdx, lastAuthConfirmIdx) + 1;
     for (let i = scanStart; i < threadMsgs.length; i++) {
@@ -1649,18 +1664,46 @@ export async function collectFromT3(
         }
       }
 
-      // Always extract explicit **Draft for X, channel** blocks after the latest human reply
+      // Always extract explicit **Draft for X, channel** blocks after the latest human reply.
+      // Key by (contact, channel, normalized ask) so distinct asks stay separate (even with
+      // identical 80-char openings), while revisions of the SAME ask or explicit discard/replace
+      // corrections retire the superseded older draft cleanly.
       if (!completedByDone && i > lastHumanIdx) {
         const drafts = extractDraftBlocks(msg.text);
+        const askKey = parsed
+          ? (parsed.items.length > 1
+              ? parsed.items.map((it) => it.ask).join('\n')
+              : (parsed.items[0]?.ask ?? '')
+            )
+              .trim()
+              .toLowerCase()
+              .replace(/\s+/g, ' ')
+          : '';
+        const explicitReplace =
+          /\b(?:discard|replace|supersede|ignore)\b[^.\n]{0,40}\b(?:old|previous|earlier|prior)\b[^.\n]{0,20}\bdraft\b|\buse\s+this\s+(?:one|draft)\s+instead\b/i.test(
+            msg.text
+          );
         for (const dr of drafts) {
-          const contactKey = dr.contact.toLowerCase();
-          const commId = draftId(dr.contact, dr.body);
-          latestDraftByContact.set(contactKey, {
+          const normChannel = normalizeCommsChannel(dr.channel);
+          const commId = draftId(dr.contact, normChannel, dr.body, msg.message_id);
+          const recipientChannelPrefix = `${dr.contact.trim().toLowerCase()}::${normChannel.toLowerCase()}::`;
+          if (explicitReplace) {
+            for (const existingKey of Array.from(latestDraftByKey.keys())) {
+              if (existingKey.startsWith(recipientChannelPrefix)) {
+                latestDraftByKey.delete(existingKey);
+              }
+            }
+          }
+          const slotKey = askKey
+            ? `${recipientChannelPrefix}ask:${askKey}`
+            : `${recipientChannelPrefix}id:${commId}`;
+          latestDraftByKey.set(slotKey, {
             id: commId,
             workspace,
-            channel: normalizeCommsChannel(dr.channel),
+            channel: normChannel,
             direction: 'outbound_draft',
             state: 'pending_review',
+            sourceMessageId: msg.message_id,
             contact: dr.contact,
             subject: `Draft reply for ${dr.contact}`,
             preview: dr.body.slice(0, 220),
@@ -1674,7 +1717,7 @@ export async function collectFromT3(
         }
       }
     }
-    for (const draftItem of latestDraftByContact.values()) {
+    for (const draftItem of latestDraftByKey.values()) {
       draftComms.push(draftItem);
     }
 
@@ -1816,10 +1859,15 @@ export async function collectFromT3(
           pullRequests: tracked,
           ...(primaryDraft
             ? {
-                draftId: draftId(primaryDraft.contact, primaryDraft.body),
+                draftId: draftId(
+                  primaryDraft.contact,
+                  primaryDraft.channel,
+                  primaryDraft.body,
+                  askMsg.message_id
+                ),
                 draftBody: primaryDraft.body,
                 draftContact: primaryDraft.contact,
-                draftChannel: primaryDraft.channel,
+                draftChannel: normalizeCommsChannel(primaryDraft.channel),
               }
             : {}),
         },
@@ -1921,6 +1969,7 @@ export async function collectFromT3(
     latestHumanReplyByThread,
     latestHumanMessageByThread,
     latestAuthConfirmByThread,
+    latestProgressAfterReplyByThread,
     latestDoneAtByThread,
     coverage, pullRequestsByThread, t3Error: null,
   };

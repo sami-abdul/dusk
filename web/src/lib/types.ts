@@ -134,6 +134,9 @@ export interface CommsItem {
   direction: 'inbound' | 'outbound_draft' | 'waiting_external';
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
   conversationKey?: string | null;
+  sourceMessageId?: string | null;
+  lastInboundAt?: string | null;
+  lastActivityAt?: string | null;
   waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;

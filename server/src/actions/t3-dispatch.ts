@@ -73,9 +73,21 @@ export async function dispatchToT3Thread(
   config: RuntimeConfig,
   threadId: string,
   message: string
-): Promise<{ ok: boolean; stdout: string; stderr: string; timedOut?: boolean }> {
+): Promise<{
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  /** True ONLY when dispatch failed before the CLI process could start (e.g. invalid ID or spawn ENOENT). */
+  failedBeforeDelivery?: boolean;
+}> {
   if (!isValidThreadId(threadId)) {
-    return { ok: false, stdout: '', stderr: 'Invalid thread identifier' };
+    return {
+      ok: false,
+      stdout: '',
+      stderr: 'Invalid thread identifier',
+      failedBeforeDelivery: true,
+    };
   }
 
   return new Promise((resolve) => {
@@ -88,7 +100,13 @@ export async function dispatchToT3Thread(
     let stderr = '';
     let killTimer: NodeJS.Timeout | null = null;
 
-    const finish = (result: { ok: boolean; stdout: string; stderr: string; timedOut?: boolean }) => {
+    const finish = (result: {
+      ok: boolean;
+      stdout: string;
+      stderr: string;
+      timedOut?: boolean;
+      failedBeforeDelivery?: boolean;
+    }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -132,10 +150,15 @@ export async function dispatchToT3Thread(
       // Prevent uncaught EPIPE if child exits before stdin finishes writing
     });
     child.on('error', (err) => {
-      finish({ ok: false, stdout, stderr: err.message });
+      finish({ ok: false, stdout, stderr: err.message, failedBeforeDelivery: true });
     });
     child.on('close', (code) => {
-      finish({ ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() });
+      finish({
+        ok: code === 0,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        failedBeforeDelivery: false,
+      });
     });
 
     try {

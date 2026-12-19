@@ -368,7 +368,13 @@ export function immediateHealthCards(
     const check = byId.get(String(card.metadata.checkId));
     const kind = check && issueKind(check);
     if (!check || !kind) return [];
-    return [{ ...card, ...healthCard(config, check.id, check.name, check.summary, kind), body: card.body }];
+    return [
+      {
+        ...card,
+        ...healthCard(config, check.id, check.name, check.summary, kind, check.lastCheckedAt),
+        body: card.body,
+      },
+    ];
   });
 }
 
@@ -377,7 +383,12 @@ export function resolveRecoveredHealth(store: Store): number {
   const subUpdatedMs = new Map<string, number>();
   for (const sub of store.listSubscriptions()) {
     const key = 'sub-auth:' + sub.name;
-    if (sub.state === 'can_serve' && sub.canServe) {
+    const hasQuotaProof =
+      sub.fiveHourPct !== null ||
+      sub.sevenDayPct !== null ||
+      sub.fiveHourResetsAt !== null ||
+      sub.sevenDayResetsAt !== null;
+    if ((sub.state === 'can_serve' && sub.canServe) || (sub.state === 'limited' && hasQuotaProof)) {
       recovered.add(key);
       subUpdatedMs.set(key, Date.parse(sub.updatedAt));
     } else {

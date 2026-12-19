@@ -322,7 +322,7 @@ export function validateProviderModelOptions(
       return { ok: false, error: `Provider "${providerId}" is disabled` };
     }
     const model = modelId ? entry.models.find((m) => m.id === modelId) : undefined;
-    if (modelId && entry.models.length > 0 && !model) {
+    if (modelId && !model) {
       return {
         ok: false,
         error: `Model "${modelId}" is not available on provider "${providerId}"`,

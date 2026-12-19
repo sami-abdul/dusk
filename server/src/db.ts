@@ -745,7 +745,9 @@ export class Store {
 
       const nextAskCreatedAt = isReopenedEpisode
         ? isRecurringConnectorAlert
-          ? now
+          ? input.askCreatedAt && Number.isFinite(Date.parse(input.askCreatedAt))
+            ? input.askCreatedAt
+            : now
           : input.askCreatedAt
         : existing.askCreatedAt;
 
@@ -1065,11 +1067,30 @@ export class Store {
       `SELECT * FROM cards WHERE thread_id = ? AND kind = 'outbound_draft'
        AND workspace = ? AND status IN ('open', 'snoozed')`
     ).all(item.threadId, item.workspace);
+    const itemBodyNorm = item.fullText.trim().replace(/\s+/g, ' ');
+    const itemChannelNorm = item.channel.trim().toLowerCase();
     for (const row of rows) {
       const card = this.rowToCard(row);
       const linkedId = card.metadata.commsId ?? card.metadata.draftId;
       const recipient = normalizeContact(card.metadata.draftContact ?? card.metadata.recipient ?? card.metadata.contact);
-      if (linkedId ? linkedId !== item.id : !recipient || recipient !== normalizeContact(item.contact)) continue;
+      const cardBodyRaw =
+        typeof card.metadata.draftBody === 'string'
+          ? card.metadata.draftBody
+          : typeof card.metadata.draftText === 'string'
+            ? card.metadata.draftText
+            : null;
+      const cardChannelRaw =
+        typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
+      if (linkedId) {
+        if (linkedId !== item.id) continue;
+        if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
+        if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
+      } else {
+        if (!recipient || recipient !== normalizeContact(item.contact)) continue;
+        if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
+        if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
+        if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
+      }
       this.updateCardStatus(card.id, 'done', { resolutionNote: 'confirmed_sent_in_comms' });
     }
     this.reconcileWorkstreamsFromOpenCards();
@@ -1078,24 +1099,30 @@ export class Store {
   approvePendingDraftCommsForThread(
     threadId: string,
     contact?: string | null,
-    opts?: { draftId?: string | null; createdAtCeiling?: string | null; expectedBody?: string | null }
+    opts?: {
+      draftId?: string | null;
+      channel?: string | null;
+      createdAtCeiling?: string | null;
+      expectedBody?: string | null;
+    }
   ): void {
     const recipient = normalizeContact(contact);
     if (!recipient) return;
     const ceilingMs = opts?.createdAtCeiling ? Date.parse(opts.createdAtCeiling) : NaN;
     const expectedNorm = opts?.expectedBody?.trim().replace(/\s+/g, ' ') ?? null;
+    const expectedChannel = opts?.channel?.trim().toLowerCase() ?? null;
     const pending = this.db.prepare(
-      `SELECT id, contact, created_at, full_text FROM comms_items WHERE thread_id = ?
+      `SELECT id, contact, channel, created_at, full_text FROM comms_items WHERE thread_id = ?
        AND direction = 'outbound_draft' AND state = 'pending_review'`
-    ).all(threadId) as { id: string; contact: string; created_at: string; full_text: string }[];
+    ).all(threadId) as { id: string; contact: string; channel: string; created_at: string; full_text: string }[];
     for (const row of pending) {
       if (normalizeContact(row.contact) !== recipient) continue;
-      if (opts?.draftId) {
-        if (String(row.id) !== opts.draftId) continue;
-      } else if (expectedNorm) {
+      if (expectedChannel && String(row.channel ?? '').trim().toLowerCase() !== expectedChannel) continue;
+      if (opts?.draftId && String(row.id) !== opts.draftId) continue;
+      if (expectedNorm) {
         const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
         if (rowNorm !== expectedNorm) continue;
-      } else if (Number.isFinite(ceilingMs)) {
+      } else if (!opts?.draftId && Number.isFinite(ceilingMs)) {
         const rowMs = Date.parse(row.created_at);
         if (Number.isFinite(rowMs) && rowMs > ceilingMs) continue;
       }
@@ -1104,30 +1131,42 @@ export class Store {
   }
 
   retireSupersededThreadDrafts(
-    activeDrafts: { id: string; threadId: string | null; contact: string }[],
+    activeDrafts: { id: string; threadId: string | null; contact: string; channel?: string; createdAt?: string }[],
     latestDoneAtByThread: Map<string, string>
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
-    const activeKeys = new Set(
-      activeDrafts
-        .filter((d) => d.threadId)
-        .map((d) => `${d.threadId}::${d.contact.toLowerCase()}`)
-    );
+    const latestActiveMsByKey = new Map<string, number>();
+    for (const d of activeDrafts) {
+      if (!d.threadId) continue;
+      const ch = d.channel ? d.channel.trim().toLowerCase() : '*';
+      const key = `${d.threadId}::${d.contact.toLowerCase()}::${ch}`;
+      const ms = d.createdAt ? Date.parse(d.createdAt) : NaN;
+      const prev = latestActiveMsByKey.get(key) ?? -Infinity;
+      if (!Number.isFinite(ms)) {
+        if (!latestActiveMsByKey.has(key)) latestActiveMsByKey.set(key, Infinity);
+      } else if (ms > prev) {
+        latestActiveMsByKey.set(key, ms);
+      }
+    }
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, contact, created_at FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+        `SELECT id, thread_id, contact, channel, created_at FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
       )
-      .all() as { id: string; thread_id: string; contact: string; created_at: string }[];
+      .all() as { id: string; thread_id: string; contact: string; channel: string; created_at: string }[];
     for (const row of rows) {
       if (activeIds.has(row.id)) continue;
-      const key = `${row.thread_id}::${row.contact.toLowerCase()}`;
-      const supersededByNewRevision = activeKeys.has(key);
+      const exactKey = `${row.thread_id}::${row.contact.toLowerCase()}::${String(row.channel ?? '').trim().toLowerCase()}`;
+      const wildcardKey = `${row.thread_id}::${row.contact.toLowerCase()}::*`;
+      const newestMs = latestActiveMsByKey.get(exactKey) ?? latestActiveMsByKey.get(wildcardKey);
+      const rowMs = Date.parse(row.created_at);
+      const supersededByNewRevision =
+        newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs));
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const threadFinishedAfterDraft =
         Boolean(doneAt) &&
         Number.isFinite(Date.parse(doneAt!)) &&
-        Number.isFinite(Date.parse(row.created_at)) &&
-        Date.parse(doneAt!) > Date.parse(row.created_at);
+        Number.isFinite(rowMs) &&
+        Date.parse(doneAt!) > rowMs;
       if (supersededByNewRevision || threadFinishedAfterDraft) {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       }
@@ -1157,12 +1196,14 @@ export class Store {
   resolveAnsweredT3Cards(
     latestHumanReplyByThread: Map<string, string>,
     latestDoneAtByThread: Map<string, string> = new Map(),
-    latestAuthConfirmByThread: Map<string, string> = new Map()
+    latestAuthConfirmByThread: Map<string, string> = new Map(),
+    latestProgressAfterReplyByThread: Map<string, string> = new Map()
   ): void {
     if (
       latestHumanReplyByThread.size === 0 &&
       latestDoneAtByThread.size === 0 &&
-      latestAuthConfirmByThread.size === 0
+      latestAuthConfirmByThread.size === 0 &&
+      latestProgressAfterReplyByThread.size === 0
     ) {
       return;
     }
@@ -1198,14 +1239,26 @@ export class Store {
         continue;
       }
 
-      // Sign-in / auth_grant cards require an explicit affirmative completion reply (never ordinary
-      // status checks, lane directives, or partial notes). Other single-card threads clear on reply.
-      const replyAt =
-        row.kind === 'auth_grant'
-          ? latestAuthConfirmByThread.get(row.thread_id)
-          : latestHumanReplyByThread.get(row.thread_id);
+      // Sign-in / auth_grant cards require an explicit affirmative completion reply OR proof that
+      // the agent already moved past the operator's reply into a later closing block (e.g. RUNNING).
+      let replyAt: string | undefined;
+      let authProgressedPastAsk = false;
+      if (row.kind === 'auth_grant') {
+        const confirmAt = latestAuthConfirmByThread.get(row.thread_id);
+        const progressAt = latestProgressAfterReplyByThread.get(row.thread_id);
+        if (progressAt && Number.isFinite(Date.parse(progressAt)) && Date.parse(progressAt) > askMs) {
+          authProgressedPastAsk = true;
+        }
+        if (confirmAt && progressAt) {
+          replyAt = Date.parse(confirmAt) >= Date.parse(progressAt) ? confirmAt : progressAt;
+        } else {
+          replyAt = confirmAt ?? progressAt;
+        }
+      } else {
+        replyAt = latestHumanReplyByThread.get(row.thread_id);
+      }
       const replyMs = replyAt ? Date.parse(replyAt) : NaN;
-      if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
+      if ((openCount === 1 || authProgressedPastAsk) && Number.isFinite(replyMs) && replyMs > askMs) {
         // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens
         this.db
           .prepare(
