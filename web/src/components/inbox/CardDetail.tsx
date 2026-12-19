@@ -601,7 +601,11 @@ export function CardDetail({
       onSnapshot(res.snapshot);
       cardToast.success('Marked sent and notified thread', toastLink);
     } catch (err) {
-      if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
+      if (
+        err instanceof ApiError &&
+        (err.dispatchFailedBeforeDelivery ||
+          (err.status >= 400 && err.status < 500 && err.status !== 409))
+      ) {
         try {
           window.sessionStorage.removeItem(storageKey);
         } catch {

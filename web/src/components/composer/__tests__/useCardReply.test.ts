@@ -6,6 +6,7 @@ import {
   rememberSentForScope,
   replyNeedle,
   sentHistoryScopeKey,
+  shouldKeepCardOpenOnReply,
 } from '../useCardReply';
 
 describe('unconfirmed send verification matching', () => {
@@ -66,5 +67,39 @@ describe('unconfirmed send verification matching', () => {
 
     clearAllSentHistory();
     expect(getScopedSentHistory(alphaScope)).toEqual([]);
+  });
+
+  it('matches server auth completion and negation rules on sign-in cards', () => {
+    const authCard = { kind: 'auth_grant' as const, items: [] };
+    for (const keepOpen of [
+      'not renewed yet',
+      'I have not renewed it yet',
+      'It will be renewed tomorrow',
+      'I have not granted it yet',
+      'the grant is not renewed',
+      'never approved it',
+      'nobody approved it',
+      'I never did it',
+      'granted it to the wrong role',
+      'The design is approved',
+      'I am not signed in yet. Please continue checking locally.',
+      'Use the staging profile instead',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(authCard, 0, keepOpen), keepOpen).toBe(true);
+    }
+    for (const closeNow of [
+      'Done, try again',
+      'Done - try again',
+      'done, thanks',
+      'all done',
+      'Granted, try again',
+      'ok try now',
+      'added the key',
+      'renewed',
+      'I approved it',
+      'It is done. I signed in.',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(authCard, 0, closeNow), closeNow).toBe(false);
+    }
   });
 });

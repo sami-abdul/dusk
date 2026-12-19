@@ -7,7 +7,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import * as dispatch from '../actions/t3-dispatch.js';
 import { classifyCommsAttention, collectVaultComms, extractLastMessages } from '../collectors/comms.js';
-import { classifyDefaultAction, collectFromT3, parseClosingBlock, parseDeadlineToIso } from '../collectors/t3.js';
+import {
+  classifyDefaultAction,
+  collectFromT3,
+  inferCardKindAndPriority,
+  isExplicitAuthCompletion,
+  parseClosingBlock,
+  parseDeadlineToIso,
+} from '../collectors/t3.js';
 import * as healthCollector from '../collectors/health.js';
 import * as runtimeCollector from '../collectors/t3-runtime-requests.js';
 import * as trackers from '../collectors/trackers.js';
@@ -993,5 +1000,414 @@ describe('Final QA hardening regressions', () => {
     expect((await post('/api/threads/thread-1/configure', {
       provider: 'slot-a', model: 'model-a', options: { effort: 'nonsense' },
     })).statusCode).toBe(400);
+  });
+
+  it('keeps paired confirmation writes atomic and persists receipts across restart, clock jump, and cross-view retry', async () => {
+    const dbFile = file('restart-confirm.sqlite');
+    let dispatchCount = 0;
+    const spy = vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementation(async () => {
+      dispatchCount++;
+      return { ok: true, stdout: JSON.stringify({ messageId: `msg-sent-${dispatchCount}` }), stderr: '' };
+    });
+
+    const draftBodyA = 'Hi Partner One, confirming Thursday at 15:00.';
+    const draftBodyB = 'Hi Partner One, sending the revised Tuesday agenda.';
+    const seedPair = (appInst: Awaited<ReturnType<typeof createApp>>, suffix: string, body: string) => {
+      const commsId = `draft_pair_${suffix}`;
+      appInst.store.upsertCommsItem({
+        id: commsId, workspace: 'test', channel: 'WhatsApp', direction: 'outbound_draft',
+        state: 'pending_review', contact: 'Partner One', subject: 'Draft reply for Partner One',
+        preview: body, fullText: body, sourceFile: null, threadId: 'thread-pair',
+        threadLink: null, createdAt: first, updatedAt: first,
+      });
+      const { card } = appInst.store.upsertCard({
+        fingerprint: `fp-pair-${suffix}`, kind: 'outbound_draft', workspace: 'test',
+        priority: 'high', basePriority: 'high', score: 85, status: 'open',
+        title: `Draft ${suffix}`, summary: `Send draft ${suffix}`, body,
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null,
+        askMessageId: `ask-${suffix}`, reversibleDefault: false,
+        items: [{ ask: `Send draft ${suffix}`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'thread-pair', threadTitle: 'Client Thread', threadLink: null,
+        sourceRef: `t3:thread-pair:${suffix}`, sender: 'Agent', channel: 'T3',
+        buriedTurns: 0, askCreatedAt: first, snoozedUntil: null, resolvedAt: null,
+        resolutionNote: null, appliedRuleIds: [],
+        metadata: { draftBody: body, draftContact: 'Partner One', draftChannel: 'WhatsApp' },
+      });
+      return { commsId, card };
+    };
+
+    // Direction 1: Needs You -> fail 2nd SQLite write -> restart -> retry from Comms -> distinct draft notifies (1 -> 1 -> 2)
+    let inst = await start(true, dbFile);
+    try {
+      const { commsId, card } = seedPair(inst, 'a', draftBodyA);
+      seedPair(inst, 'b', draftBodyB);
+      vi.spyOn(inst.store, 'approvePendingDraftCommsForThread').mockImplementationOnce(() => {
+        throw new Error('simulated second write failure');
+      });
+      const r1 = await inst.app.inject({
+        url: `/api/cards/${card.id}/reply`,
+        method: 'POST',
+        payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'req-a' },
+      });
+      expect(r1.statusCode).toBe(500);
+      expect(dispatchCount).toBe(1);
+      // First write must have rolled back atomically
+      expect(inst.store.getCardById(card.id)?.status).toBe('open');
+      expect(inst.store.getCommsById(commsId)?.state).toBe('pending_review');
+      await inst.app.close();
+
+      // Reopen DB (simulating restart + fresh browser) and confirm same draft from Comms view 4h later
+      inst = await start(true, dbFile);
+      const r2 = await inst.app.inject({
+        url: `/api/comms/${commsId}/confirm`,
+        method: 'POST',
+        payload: {
+          action: 'approved_sent',
+          expectedBodyHash: createHash('sha256').update(draftBodyA).digest('hex'),
+          clientRequestId: 'fresh-browser-comms-req',
+        },
+      });
+      expect(r2.statusCode).toBe(200);
+      expect(dispatchCount).toBe(1);
+      expect(inst.store.getCommsById(commsId)?.state).toBe('approved');
+      expect(inst.store.getCardById(card.id)?.status).toBe('done');
+
+      // Different draft for same person on same thread must still notify T3 (total = 2)
+      const r3 = await inst.app.inject({
+        url: `/api/comms/draft_pair_b/confirm`,
+        method: 'POST',
+        payload: {
+          action: 'approved_sent',
+          expectedBodyHash: createHash('sha256').update(draftBodyB).digest('hex'),
+          clientRequestId: 'req-b',
+        },
+      });
+      expect(r3.statusCode).toBe(200);
+      expect(dispatchCount).toBe(2);
+    } finally {
+      await inst.app.close();
+    }
+
+    // Direction 2: Comms -> fail 2nd SQLite write (resolveConfirmedDraft) -> 4h clock jump -> retry from Needs You
+    dispatchCount = 0;
+    const dbFile2 = file('restart-confirm-2.sqlite');
+    let inst2 = await start(true, dbFile2);
+    try {
+      const { commsId, card } = seedPair(inst2, 'c', draftBodyA);
+      vi.spyOn(inst2.store, 'resolveConfirmedDraft').mockImplementationOnce(() => {
+        throw new Error('simulated card resolve failure');
+      });
+      const c1 = await inst2.app.inject({
+        url: `/api/comms/${commsId}/confirm`,
+        method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'comms-c-1' },
+      });
+      expect(c1.statusCode).toBe(500);
+      expect(dispatchCount).toBe(1);
+      expect(inst2.store.getCommsById(commsId)?.state).toBe('pending_review');
+      expect(inst2.store.getCardById(card.id)?.status).toBe('open');
+      await inst2.app.close();
+
+      const realNow = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(realNow + 4 * 3600_000);
+      inst2 = await start(true, dbFile2);
+      const c2 = await inst2.app.inject({
+        url: `/api/cards/${card.id}/reply`,
+        method: 'POST',
+        payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'card-c-2' },
+      });
+      expect(c2.statusCode).toBe(200);
+      expect(dispatchCount).toBe(1);
+      expect(inst2.store.getCardById(card.id)?.status).toBe('done');
+      expect(inst2.store.getCommsById(commsId)?.state).toBe('approved');
+    } finally {
+      await inst2.app.close();
+    }
+
+    // Direction 3: Read-only SQLite (PRAGMA query_only = ON) fails cleanly BEFORE dispatch on BOTH /confirm and /reply
+    dispatchCount = 0;
+    const dbFile3 = file('readonly-confirm.sqlite');
+    const inst3 = await start(true, dbFile3);
+    try {
+      const { commsId, card } = seedPair(inst3, 'ro', draftBodyA);
+      inst3.store.db.exec('PRAGMA query_only = ON;');
+      const roComms = await inst3.app.inject({
+        url: `/api/comms/${commsId}/confirm`,
+        method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'ro-comms-1' },
+      });
+      expect(roComms.statusCode).toBe(503);
+      expect(roComms.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+      expect(String(roComms.json().error)).toMatch(/local storage/i);
+      const roReply = await inst3.app.inject({
+        url: `/api/cards/${card.id}/reply`,
+        method: 'POST',
+        payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'ro-card-1' },
+      });
+      expect(roReply.statusCode).toBe(503);
+      expect(roReply.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+      expect(String(roReply.json().error)).toMatch(/local storage/i);
+      expect(dispatchCount).toBe(0);
+    } finally {
+      await inst3.app.close();
+      spy.mockRestore();
+    }
+  });
+
+  it('enforces negative/future auth completion guards, inbox RUNNING progress, quota proof, and schedule replies', async () => {
+    // 1. Negative / future phrases must never count as auth completion
+    for (const negative of [
+      'not renewed yet',
+      'I have not renewed it yet',
+      'It will be renewed tomorrow',
+      'I have not granted it yet',
+      'the grant is not renewed',
+      'never approved it',
+      'nobody approved it',
+      'I never did it',
+      'granted it to the wrong role',
+      'The design is approved',
+      'I am not signed in yet. Please continue checking locally.',
+      'I still cannot sign in',
+      'all done?',
+    ]) {
+      expect(isExplicitAuthCompletion(negative), negative).toBe(false);
+    }
+
+    // 2. Affirmative completion phrases close cleanly
+    for (const positive of [
+      'Done, try again',
+      'Done. Please continue',
+      'Done - try again',
+      'done, thanks',
+      'all done',
+      'ok done',
+      'done now',
+      'I approved it',
+      'approved it',
+      'renewed',
+      'its done',
+      'yes done',
+      'Done, proceed',
+      'done with the grant',
+      'Granted, try again',
+      'ok try now',
+      'added the key',
+      'It is done. I signed in.',
+    ]) {
+      expect(isExplicitAuthCompletion(positive), positive).toBe(true);
+    }
+
+    // 3. Technical token bucket decision is not misclassified as auth_grant
+    expect(inferCardKindAndPriority('NEEDS YOU', 'Set the token bucket size to 50 or 100?', false)).toEqual({
+      kind: 'decision',
+      priority: 'normal',
+    });
+
+    // 4. Inbox reply "Use the staging profile instead" + RUNNING closes auth_grant, while negative follow-ups keep it open
+    const t0 = '2026-12-19T10:00:00.000Z';
+    const t1 = '2026-12-19T10:01:00.000Z';
+    const t2 = '2026-12-19T10:02:00.000Z';
+    const readerPath = file('reader-auth.cjs');
+    const threadsData = [
+      { thread_id: 'th-inbox-progress', project_id: 'p1', title: 'Inbox Progress Thread', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 4, msg_count: 3 },
+      { thread_id: 'th-neg-running', project_id: 'p1', title: 'Neg Running Thread', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 4, msg_count: 3 },
+      { thread_id: 'th-link-color', project_id: 'p1', title: 'Link Color Thread', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 4, msg_count: 3 },
+      { thread_id: 'th-neg-failed', project_id: 'p1', title: 'Neg Failed Thread', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 4, msg_count: 3 },
+    ];
+    const msgsData = [
+      { thread_id: 'th-inbox-progress', message_id: 'm1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS with the device code.\nDefault: none' },
+      { thread_id: 'th-inbox-progress', message_id: 'm2', role: 'user', created_by: 'user', created_at: t1, text: 'Use the staging profile instead' },
+      { thread_id: 'th-inbox-progress', message_id: 'm3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Switching to the staging profile.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+      { thread_id: 'th-neg-running', message_id: 'n1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to the registry.\nDefault: none' },
+      { thread_id: 'th-neg-running', message_id: 'n2', role: 'user', created_by: 'user', created_at: t1, text: 'I am not signed in yet. Please continue checking locally.' },
+      { thread_id: 'th-neg-running', message_id: 'n3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Checking locally. The registry still needs your sign-in.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+      { thread_id: 'th-link-color', message_id: 'l1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to the registry.\nDefault: none' },
+      { thread_id: 'th-link-color', message_id: 'l2', role: 'user', created_by: 'user', created_at: t1, text: 'Send me a fresh login link' },
+      { thread_id: 'th-link-color', message_id: 'l3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'NEEDS YOU\nNeeds operator: Pick blue or green for the banner.\nDefault: Blue' },
+      { thread_id: 'th-neg-failed', message_id: 'f1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to the registry.\nDefault: none' },
+      { thread_id: 'th-neg-failed', message_id: 'f2', role: 'user', created_by: 'user', created_at: t1, text: 'I still cannot sign in' },
+      { thread_id: 'th-neg-failed', message_id: 'f3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'FAILED\nNeeds operator: none\nDefault: none' },
+    ];
+    fs.writeFileSync(
+      readerPath,
+      `#!/usr/bin/env node
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) console.log(JSON.stringify([{ project_id: 'p1', title: 'Test', default_model_selection_json: null }]));
+else if (sql.includes('FROM orchestration_v2_projection_threads')) console.log(JSON.stringify(${JSON.stringify(threadsData)}));
+else if (sql.includes('FROM orchestration_v2_projection_messages')) console.log(JSON.stringify(${JSON.stringify(msgsData)}));
+else console.log('[]');
+`,
+      { mode: 0o755 }
+    );
+    const { hashReplyText } = await import('../collectors/t3.js');
+    const dispatched = new Map([
+      ['th-inbox-progress', [{ id: 'd1', threadId: 'th-inbox-progress', cardId: 'c1', messageHash: hashReplyText('Use the staging profile instead'), messageId: 'm2', createdAt: t1, createdAtMs: Date.parse(t1) }]],
+    ]);
+    const collected = await collectFromT3(
+      {
+        ...server.config,
+        t3HistoryBin: readerPath,
+      },
+      dispatched
+    );
+    expect(collected.cards.filter((c) => c.threadId === 'th-inbox-progress')).toHaveLength(0);
+    expect(collected.latestProgressAfterReplyByThread.get('th-inbox-progress')).toBe(t1);
+    expect(collected.cards.filter((c) => c.threadId === 'th-neg-running' && c.kind === 'auth_grant')).toHaveLength(1);
+    expect(collected.latestProgressAfterReplyByThread.has('th-neg-running')).toBe(false);
+    expect(collected.cards.filter((c) => c.threadId === 'th-link-color' && c.kind === 'auth_grant')).toHaveLength(1);
+    expect(collected.cards.filter((c) => c.threadId === 'th-neg-failed' && c.kind === 'auth_grant')).toHaveLength(1);
+
+    // 5. Quota proof rejects unknown/service_error/empty with 0% and rejects stale outages both ways
+    const subAt = (
+      name: string,
+      state: SubscriptionStatus['state'],
+      updatedAt: string,
+      extra: Partial<SubscriptionStatus> = {}
+    ): SubscriptionStatus => ({
+      id: `sub_${name}`, name, provider: 'codex', providerId: name, state,
+      canServe: state === 'can_serve', fiveHourPct: null, sevenDayPct: null,
+      fiveHourResetsAt: null, sevenDayResetsAt: null, runs24h: 0, failedRuns24h: 0,
+      routingOrder: 1, isLastResort: false, updatedAt, ...extra,
+    });
+    const authAlert = (name: string, at: string): HealthCheck => ({
+      id: `sub-auth:${name}`, category: 't3', name: `Subscription Auth: ${name}`,
+      state: 'broken', summary: `${name} signed out`, detail: null, repairHint: null,
+      lastCheckedAt: at, lastSuccessAt: null,
+    });
+    const tOut = '2026-12-19T08:00:00.000Z';
+    const tMid = '2026-12-19T09:00:00.000Z';
+    const tRec = '2026-12-19T10:00:00.000Z';
+    const tStale = '2026-12-19T08:30:00.000Z';
+    const syncSpy = vi.spyOn(healthCollector, 'collectHealthAndUsage');
+    // Seed initial signed-out state for unknown (0%), explicit limited (85%), and can_serve
+    syncSpy.mockResolvedValueOnce({
+      health: [authAlert('a-unknown', tOut), authAlert('e-limited', tOut), authAlert('g-can', tOut)],
+      subscriptions: [
+        subAt('a-unknown', 'signed_out', tOut),
+        subAt('e-limited', 'signed_out', tOut),
+        subAt('g-can', 'signed_out', tOut),
+      ],
+      alertCards: [], failedSourcePrefixes: [], verifiedLimitedSubIds: new Set(),
+    });
+    await server.sync.syncNow(false);
+
+    // Next reading: a-unknown coerced to limited with 0% (NOT in verifiedLimitedSubIds), e-limited explicit limited with 85%, g-can can_serve
+    syncSpy.mockResolvedValueOnce({
+      health: [],
+      subscriptions: [
+        subAt('a-unknown', 'limited', tMid, { fiveHourPct: 0, sevenDayPct: 0 }),
+        subAt('e-limited', 'limited', tMid, { fiveHourPct: 85 }),
+        subAt('g-can', 'can_serve', tRec, { canServe: true }),
+      ],
+      alertCards: [], failedSourcePrefixes: [], verifiedLimitedSubIds: new Set(['sub_e-limited']),
+    });
+    await server.sync.syncNow(false);
+    const afterMid = new Map(server.store.listSubscriptions().map((s) => [s.name, s.state]));
+    expect(afterMid.get('a-unknown')).toBe('signed_out');
+    expect(afterMid.get('e-limited')).toBe('limited');
+    expect(afterMid.get('g-can')).toBe('can_serve');
+
+    // Older stale signed_out reading for recovered g-can must be rejected
+    syncSpy.mockResolvedValueOnce({
+      health: [authAlert('g-can', tStale)],
+      subscriptions: [
+        subAt('a-unknown', 'signed_out', tOut),
+        subAt('e-limited', 'limited', tMid, { fiveHourPct: 85 }),
+        subAt('g-can', 'signed_out', tStale),
+      ],
+      alertCards: [], failedSourcePrefixes: [], verifiedLimitedSubIds: new Set(['sub_e-limited']),
+    });
+    await server.sync.syncNow(false);
+    expect(server.store.listSubscriptions().find((s) => s.name === 'g-can')?.state).toBe('can_serve');
+    expect(server.store.listHealthChecks().some((h) => h.id === 'sub-auth:g-can')).toBe(false);
+
+    // 5b. Real readings.jsonl parser marks quota_exhausted as verifiedLimitedSubIds while rejecting unknown/error/empty
+    const usageDir = path.join(directory, 'usage');
+    fs.mkdirSync(usageDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(usageDir, 'readings.jsonl'),
+      JSON.stringify({
+        at: tRec,
+        accounts: [
+          { name: 'u-unk', provider: 'codex', provider_id: 'u-unk', state: 'unknown', can_serve: false, five_hour: 0, seven_day: 0, five_hour_resets: null, seven_day_resets: null },
+          { name: 'u-err', provider: 'codex', provider_id: 'u-err', state: 'service_error', can_serve: false, five_hour: 0, seven_day: 0, five_hour_resets: null, seven_day_resets: null },
+          { name: 'u-qex', provider: 'codex', provider_id: 'u-qex', state: 'quota_exhausted', can_serve: false, five_hour: 100, seven_day: 80, five_hour_resets: tRec, seven_day_resets: null },
+        ],
+      }) + '\n'
+    );
+    syncSpy.mockRestore();
+    const realHealth = await healthCollector.collectHealthAndUsage(
+      { ...server.config, wattsonDir: directory, vaultDir: directory },
+      new Map()
+    );
+    expect(realHealth.verifiedLimitedSubIds?.has('sub_u-qex')).toBe(true);
+    expect(realHealth.verifiedLimitedSubIds?.has('sub_u-unk')).toBe(false);
+    expect(realHealth.verifiedLimitedSubIds?.has('sub_u-err')).toBe(false);
+
+    // 6. Teammate schedule answers with timezone/office still clear while unrelated topics stay open
+    const checkTeam = (clientText: string, teamText: string) =>
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames: ['Teammate'],
+        parsed: {
+          messages: [
+            { id: '1', sender: 'Client', text: clientText, isOperator: false, sentAt: first },
+            { id: '2', sender: 'Teammate', text: teamText, isOperator: false, sentAt: second },
+          ],
+          lastSender: 'Teammate',
+          lastLine: teamText,
+          isOperatorLast: false,
+          tailBlock: `Client: ${clientText}\nTeammate: ${teamText}`,
+        },
+      });
+    expect(checkTeam('When is the demo?', '3pm PKT').waitReason).toBe('handled_by_team');
+    expect(checkTeam('When is the demo?', 'Friday at 3pm in the main office').waitReason).toBe('handled_by_team');
+    expect(checkTeam('When is the customer demo?', 'The office picnic is next Friday').state).toBe('needs_reply');
+    expect(checkTeam('When will the customer demo start?', 'The printer is fixed').state).toBe('needs_reply');
+
+    // 7. Genuine pre-spawn ENOENT reports failedBeforeDelivery: true, whereas nonzero exit after spawn reports false
+    const enoentRes = await dispatch.dispatchToT3Thread(
+      { ...server.config, t3CliBin: file('does-not-exist-t3-cli') },
+      'thread-1',
+      'hello'
+    );
+    expect(enoentRes.ok).toBe(false);
+    expect(enoentRes.failedBeforeDelivery).toBe(true);
+
+    const exitOneBin = file('exit-one.cjs');
+    fs.writeFileSync(exitOneBin, '#!/usr/bin/env node\nprocess.exit(1);\n', { mode: 0o755 });
+    const exitOneRes = await dispatch.dispatchToT3Thread(
+      { ...server.config, t3CliBin: exitOneBin },
+      'thread-1',
+      'hello'
+    );
+    expect(exitOneRes.ok).toBe(false);
+    expect(exitOneRes.failedBeforeDelivery).toBe(false);
+
+    // 8. Reworded refreshed login links supersede older expired link while preserving distinct profiles/hosts/access levels
+    const { cardResolutions } = await import('../services/card-dedup.js');
+    const loginCard = (id: string, ask: string, askCreatedAt: string) => ({
+      fingerprint: id, kind: 'auth_grant' as const, workspace: 'test', priority: 'urgent' as const,
+      basePriority: 'urgent' as const, score: 110, status: 'open' as const, title: ask, summary: ask,
+      body: ask, recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: id,
+      reversibleDefault: false,
+      items: [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      threadId: 'th-login-refresh', threadTitle: 'AWS Thread', threadLink: null, sourceRef: `t3:${id}`,
+      sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt, snoozedUntil: null,
+      resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+    });
+    const oldNorth = loginCard('old-north', 'Sign in to AWS for the north profile via https://sso.example.test/device/OLD', t0);
+    const newNorth = loginCard('new-north', 'Please sign in to AWS for the north profile using the new link https://sso.example.test/device/NEW', t1);
+    const diffProfile = loginCard('south-profile', 'Please sign in to AWS for the south profile using the new link https://sso.example.test/device/SOUTH', t2);
+    const diffHost = loginCard('other-host', 'Please sign in to AWS for the north profile using the new link https://alt.example.test/device/ALT', t2);
+    const diffAccess = loginCard('admin-north', 'Please sign in to AWS admin for the north profile using the new link https://sso.example.test/device/ADMIN', t2);
+    const resolvedLinks = cardResolutions([oldNorth, newNorth, diffProfile, diffHost, diffAccess]);
+    expect(resolvedLinks.get(oldNorth)).toBe('superseded_duplicate');
+    expect(resolvedLinks.has(newNorth)).toBe(false);
+    expect(resolvedLinks.has(diffProfile)).toBe(false);
+    expect(resolvedLinks.has(diffHost)).toBe(false);
+    expect(resolvedLinks.has(diffAccess)).toBe(false);
   });
 });

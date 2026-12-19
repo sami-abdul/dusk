@@ -336,11 +336,14 @@ export class SyncEngine {
     );
 
     // Preserve previously signed-out subscriptions until the SAME account has a newer positive
-    // can_serve reading, so omitted slots, unknown states, or stale older readings never drop
-    // Health count or clear an active sign-in alert.
+    // authenticated reading (can_serve or an explicit quota-limited state with real quota data),
+    // and symmetrically reject stale older readings so an older outage never overwrites a newer
+    // recovered reading.
     const existingSubs = this.store.listSubscriptions();
     const freshSubById = new Map(healthRes.subscriptions.map((s) => [s.id, s]));
+    const verifiedLimitedSubIds = healthRes.verifiedLimitedSubIds ?? new Set<string>();
     const retainedSignedOutNames = new Set<string>();
+    const ignoredStaleSignedOutNames = new Set<string>();
     const mergedSubs = healthRes.preserveSubscriptions
       ? [
           ...existingSubs.map((prev) => {
@@ -361,15 +364,28 @@ export class SyncEngine {
       : [
           ...existingSubs.flatMap((prev) => {
             const fresh = freshSubById.get(prev.id);
+            const prevMs = Date.parse(prev.updatedAt);
+            const freshMs = fresh ? Date.parse(fresh.updatedAt) : NaN;
             if (prev.state !== 'signed_out') {
               if (!fresh) return [];
               freshSubById.delete(prev.id);
+              // Reject stale older readings (and same-timestamp outages) so an older signed_out
+              // sample can never reopen an already-recovered account.
+              const isStaleReading =
+                Number.isFinite(prevMs) &&
+                Number.isFinite(freshMs) &&
+                (freshMs < prevMs || (fresh.state === 'signed_out' && freshMs <= prevMs));
+              if (isStaleReading) {
+                if (fresh.state === 'signed_out') {
+                  ignoredStaleSignedOutNames.add(prev.name);
+                }
+                return [{ ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }];
+              }
               return [fresh];
             }
-            const prevMs = Date.parse(prev.updatedAt);
-            const freshMs = fresh ? Date.parse(fresh.updatedAt) : NaN;
-            // Both `can_serve` AND a `limited` reading carrying real quota metrics (not a synthetic
-            // runs.jsonl fallback where all quota fields are null) prove the account is signed in.
+            // Both `can_serve` AND an explicit quota-limited reading (never unknown/error/empty
+            // coerced to limited, and never a synthetic runs.jsonl fallback with null quota fields)
+            // prove the account is signed in.
             const hasRealQuotaData = Boolean(
               fresh &&
                 (fresh.fiveHourPct !== null ||
@@ -380,7 +396,9 @@ export class SyncEngine {
             const isAuthenticatedReading = Boolean(
               fresh &&
                 ((fresh.state === 'can_serve' && fresh.canServe === true) ||
-                  (fresh.state === 'limited' && hasRealQuotaData))
+                  (fresh.state === 'limited' &&
+                    verifiedLimitedSubIds.has(fresh.id) &&
+                    hasRealQuotaData))
             );
             const hasNewerPositiveRecovery = Boolean(
               isAuthenticatedReading &&
@@ -416,7 +434,13 @@ export class SyncEngine {
 
     // Preserve existing stored health checks for any status source whose file was unreadable/corrupt
     // AND for any signed-out subscription that has not yet shown newer positive recovery evidence.
-    const freshHealth = [...healthRes.health, ...extraHealth];
+    const freshHealth = [...healthRes.health, ...extraHealth].filter(
+      (h) =>
+        !(
+          h.id.startsWith('sub-auth:') &&
+          ignoredStaleSignedOutNames.has(h.id.slice('sub-auth:'.length))
+        )
+    );
     const freshHealthIds = new Set(freshHealth.map((h) => h.id));
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
     const storedHealth = this.store.listHealthChecks();
@@ -589,9 +613,16 @@ export class SyncEngine {
     if (autoHealthTriageEnabled) {
       resolveRecoveredHealth(this.store);
     }
+    const freshAlertCards = healthRes.alertCards.filter(
+      (c) =>
+        !(
+          c.sourceRef?.startsWith('health:sub-auth:') &&
+          ignoredStaleSignedOutNames.has(c.sourceRef.slice('health:sub-auth:'.length))
+        )
+    );
     const allAlertCards = autoHealthTriageEnabled
       ? immediateHealthCards(this.config, mergedHealth, [
-          ...healthRes.alertCards,
+          ...freshAlertCards,
           ...extraAlertCards,
         ])
       : [];

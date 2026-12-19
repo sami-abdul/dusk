@@ -83,6 +83,7 @@ export interface CardStateSnapshot {
 
 export class Store {
   readonly db: DatabaseSync;
+  private txDepth = 0;
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -109,19 +110,31 @@ export class Store {
     }
   }
 
-  private runInTransaction(fn: () => void): void {
-    this.db.exec('BEGIN IMMEDIATE');
+  transaction<T>(fn: () => T): T {
+    const nested = this.txDepth > 0;
+    const savepoint = nested ? `sp_${this.txDepth}` : null;
+    this.db.exec(nested ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE');
+    this.txDepth++;
     try {
-      fn();
-      this.db.exec('COMMIT');
+      const result = fn();
+      this.db.exec(nested ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT');
+      return result;
     } catch (err) {
       try {
-        this.db.exec('ROLLBACK');
+        this.db.exec(
+          nested ? `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}` : 'ROLLBACK'
+        );
       } catch {
         // ignore rollback error
       }
       throw err;
+    } finally {
+      this.txDepth = Math.max(0, this.txDepth - 1);
     }
+  }
+
+  private runInTransaction(fn: () => void): void {
+    this.transaction(fn);
   }
 
   private migrate(): void {
@@ -303,6 +316,11 @@ export class Store {
       );
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS t3_confirm_receipts (
+        receipt_key TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS kv_meta (
         key TEXT PRIMARY KEY,
@@ -2080,6 +2098,61 @@ export class Store {
         'INSERT OR IGNORE INTO push_sent_log (dedupe_key, card_id, sent_at) VALUES (?, ?, ?)'
       )
       .run(dedupeKey, cardId, new Date().toISOString());
+  }
+
+  // ---- Persistent T3 Confirmation Receipts ----
+
+  assertWritable(): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('__write_probe', ?)`)
+      .run(new Date().toISOString());
+  }
+
+  hasT3ConfirmReceipt(keys: readonly string[]): boolean {
+    if (keys.length === 0) return false;
+    try {
+      const stmt = this.db.prepare(
+        'SELECT 1 FROM t3_confirm_receipts WHERE receipt_key = ? LIMIT 1'
+      );
+      for (const key of keys) {
+        if (stmt.get(key)) return true;
+      }
+    } catch {
+      // ignore read failure; caller also consults in-memory set
+    }
+    return false;
+  }
+
+  recordT3ConfirmReceipts(keys: readonly string[]): boolean {
+    if (keys.length === 0) return true;
+    const now = new Date().toISOString();
+    try {
+      this.transaction(() => {
+        const stmt = this.db.prepare(
+          'INSERT OR IGNORE INTO t3_confirm_receipts (receipt_key, created_at) VALUES (?, ?)'
+        );
+        for (const key of keys) {
+          stmt.run(key, now);
+        }
+        this.db.exec(
+          `DELETE FROM t3_confirm_receipts WHERE receipt_key NOT IN (
+             SELECT receipt_key FROM t3_confirm_receipts ORDER BY created_at DESC LIMIT 4096
+           )`
+        );
+      });
+      return true;
+    } catch {
+      // best-effort persistence; in-memory receipts still protect active process
+      return false;
+    }
+  }
+
+  clearT3ConfirmReceipts(keys: readonly string[]): void {
+    if (keys.length === 0) return;
+    const stmt = this.db.prepare('DELETE FROM t3_confirm_receipts WHERE receipt_key = ?');
+    for (const key of keys) {
+      stmt.run(key);
+    }
   }
 
   // ---- Audit ----

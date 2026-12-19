@@ -448,7 +448,11 @@ export function CommsView({
       setRevisionNoteState('');
       toast.success('Revision request sent to thread');
     } catch (err) {
-      if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
+      if (
+        err instanceof ApiError &&
+        (err.dispatchFailedBeforeDelivery ||
+          (err.status >= 400 && err.status < 500 && err.status !== 409))
+      ) {
         clearCommsRequestId(storageKey);
       }
       toast.error('Revision request failed', { description: (err as Error).message });
@@ -738,7 +742,11 @@ export function CommsView({
                           onSnapshot(res.snapshot);
                           toast.success(`Marked sent for ${active.contact}`);
                         } catch (err) {
-                          if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
+                          if (
+                            err instanceof ApiError &&
+                            (err.dispatchFailedBeforeDelivery ||
+                              (err.status >= 400 && err.status < 500 && err.status !== 409))
+                          ) {
                             clearCommsRequestId(storageKey);
                           }
                           throw err;

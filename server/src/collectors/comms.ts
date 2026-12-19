@@ -609,6 +609,8 @@ export function classifyCommsAttention(input: {
     'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
     'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'portal', 'over', 'slack',
     'email', 'missive', 'whatsapp', 'chat', 'channel', 'thread', 'drive', 'link', 'links',
+    'pkt', 'utc', 'est', 'edt', 'pst', 'pdt', 'cst', 'cdt', 'gmt', 'bst', 'ist', 'cet',
+    'cest', 'room', 'office', 'main', 'zoom', 'meet', 'teams', 'calendar', 'call',
   ]);
   const contentTopicTokens = (text: string): string[] =>
     (text.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? []).filter(

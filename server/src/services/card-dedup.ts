@@ -91,10 +91,16 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
 function loginIdentity(card: Candidate): string | null {
   const text = asks(card).join('\n');
   if (!/\b(?:log[ -]?in|sign[ -]?in|reauth|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
-  // Keep account names, email addresses, scopes and service domains. Only volatile link material changes.
+  // Keep account names, email addresses, profiles, access levels, scopes and service domains.
+  // Only volatile link material and link-introduction phrasing change on refreshed sign-in asks.
   const normalize = (value: string) => value.toLowerCase()
     .replace(/\b(?:please|again|still|now)\b/g, '')
     .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
+    .replace(
+      /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?(?:link|url|page)\s*(?=(?:https?:\/\/|[:=]))/gi,
+      ' '
+    )
+    .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+(?=https?:\/\/)/gi, ' ')
     .replace(/https?:\/\/[^\s)]+/gi, (raw) => {
       try {
         const url = new URL(raw);
@@ -104,7 +110,7 @@ function loginIdentity(card: Candidate): string | null {
           ' ' + identity.sort().join(' ');
       } catch { return raw; }
     })
-    .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:sign[ -]?in |login )?(?:link|url|code)\b)/g, '')
+    .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:login )?(?:link|url|code)\b)/g, '')
     .replace(/\b(?:the )?(?:link )?expires? (?:in|at|by) [\d:]+(?:\s*(?:seconds?|minutes?|mins?|hours?|pkt|utc))?/g, '')
     .replace(/\b(?:device |user )?code\s*[:=]\s*[\w-]+/g, '')
     .replace(/[^\p{L}\p{N}@._+-]+/gu, ' ').replace(/\.(?=\s|$)/g, '').trim();

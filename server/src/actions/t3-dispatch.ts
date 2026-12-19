@@ -96,6 +96,7 @@ export async function dispatchToT3Thread(
     });
 
     let settled = false;
+    let spawned = false;
     let stdout = '';
     let stderr = '';
     let killTimer: NodeJS.Timeout | null = null;
@@ -113,12 +114,28 @@ export async function dispatchToT3Thread(
       resolve(result);
     };
 
+    child.once('spawn', () => {
+      spawned = true;
+    });
     child.once('exit', () => {
       if (killTimer) clearTimeout(killTimer);
     });
 
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
+      // Settle as timedOut BEFORE killing so any post-spawn kill error (e.g. EPERM)
+      // can never race ahead and report failedBeforeDelivery: true.
+      finish({
+        ok: false,
+        timedOut: true,
+        stdout,
+        stderr:
+          'T3 send timed out after 60s; check the thread in T3 before retrying to avoid sending twice.',
+      });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
       killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
@@ -127,13 +144,6 @@ export async function dispatchToT3Thread(
         }
       }, 2000);
       killTimer.unref?.();
-      finish({
-        ok: false,
-        timedOut: true,
-        stdout,
-        stderr:
-          'T3 send timed out after 60s; check the thread in T3 before retrying to avoid sending twice.',
-      });
     }, 60000);
 
     child.stdout.on('data', (chunk) => {
@@ -150,7 +160,11 @@ export async function dispatchToT3Thread(
       // Prevent uncaught EPIPE if child exits before stdin finishes writing
     });
     child.on('error', (err) => {
-      finish({ ok: false, stdout, stderr: err.message, failedBeforeDelivery: true });
+      // Only treat errors that occurred before the child process ever spawned (no spawn event
+      // and no pid assigned) as certain pre-delivery failures. Post-spawn errors (e.g. kill EPERM)
+      // leave delivery uncertain and must NOT release idempotency reservations.
+      const preSpawn = !spawned && child.pid === undefined;
+      finish({ ok: false, stdout, stderr: err.message, failedBeforeDelivery: preSpawn });
     });
     child.on('close', (code) => {
       finish({

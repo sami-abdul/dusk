@@ -43,6 +43,8 @@ export interface HealthAndUsageResult {
   preserveHealthPrefixes?: string[];
   /** True when usage readings were unreadable, corrupt, or empty without positive account evidence. */
   preserveSubscriptions?: boolean;
+  /** Subscription IDs whose raw usage reading explicitly reported a quota-limited state (not unknown/error/empty). */
+  verifiedLimitedSubIds?: Set<string>;
 }
 
 export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
@@ -159,6 +161,7 @@ export async function collectHealthAndUsage(
   const failedSourcePrefixes: string[] = [];
   const preserveHealthPrefixes: string[] = [];
   let preserveSubscriptions = false;
+  const verifiedLimitedSubIds = new Set<string>();
 
   // 0. Subscriptions & Usage FIRST so signed-out re-auth checks are authoritative
   //    (quota low / exhausted is managed by agents and NEVER triggers Health alerts or inbox cards).
@@ -203,10 +206,16 @@ export async function collectHealthAndUsage(
           seenProviders.add(accProviderId);
           const stats = providerRuns24h.get(accProviderId) ?? { runs: 0, failed: 0 };
           const canServe = acc.can_serve === true;
-          const lowAccState = typeof acc.state === 'string' ? acc.state.toLowerCase() : '';
+          const lowAccState = typeof acc.state === 'string' ? acc.state.trim().toLowerCase() : '';
           const needsReauth =
             !canServe &&
             /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i.test(
+              lowAccState
+            );
+          const isExplicitLimited =
+            !canServe &&
+            !needsReauth &&
+            /^(?:limited|rate[_ -]?(?:limited|exhausted)|quota[_ -]?(?:limited|exceeded|exhausted)|usage[_ -]?(?:limited|exceeded|exhausted)|exhausted|throttled|cooldown|capped|over[_ -]?limit|at[_ -]?limit|waiting[_ -]?reset|resetting)$/i.test(
               lowAccState
             );
           const state: SubscriptionStatus['state'] = canServe
@@ -214,6 +223,9 @@ export async function collectHealthAndUsage(
             : needsReauth
               ? 'signed_out'
               : 'limited';
+          if (isExplicitLimited) {
+            verifiedLimitedSubIds.add(`sub_${accName}`);
+          }
           const orderIdx = orderList.indexOf(accName);
           subscriptions.push({
             id: `sub_${accName}`,
@@ -700,5 +712,6 @@ export async function collectHealthAndUsage(
     failedSourcePrefixes,
     preserveHealthPrefixes,
     preserveSubscriptions,
+    verifiedLimitedSubIds,
   };
 }
