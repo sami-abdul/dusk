@@ -495,18 +495,27 @@ export async function createApp(opts?: {
       };
       const extractDraftContacts = (text: string): string[] => {
         const contacts: string[] = [];
-        for (const blk of extractDraftBlocks(text)) {
-          const c = blk.contact.trim().toLowerCase();
-          if (c) contacts.push(c);
+        let remaining = '';
+        let lastIdx = 0;
+        const structuredRe =
+          /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
+        let m: RegExpExecArray | null;
+        while ((m = structuredRe.exec(text)) !== null) {
+          const body = m[3].trim();
+          if (body.length > 5) {
+            const c = m[1].trim().toLowerCase();
+            if (c) contacts.push(c);
+            const headerEnd = text.indexOf('**', m.index + 2) + 2;
+            remaining += text.slice(lastIdx, m.index) + '\n';
+            lastIdx = headerEnd > m.index ? headerEnd : m.index + m[0].length;
+          }
         }
-        // Strip structured headers already counted above so mixed structured + plain-text messages
-        // count every draft without double-counting structured ones.
-        const withoutStructuredHeaders = text.replace(/\*\*Draft for [^,\n*]+,\s*[^*\n]+\*\*/g, '');
-        const plain = withoutStructuredHeaders.replace(/[*_>#`]/g, '');
-        for (const m of plain.matchAll(
+        remaining += text.slice(lastIdx);
+        const plain = remaining.replace(/[*_>#`]/g, '');
+        for (const pm of plain.matchAll(
           /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
         )) {
-          const c = m[1].trim().toLowerCase();
+          const c = pm[1].trim().toLowerCase();
           if (c) contacts.push(c);
         }
         return contacts;

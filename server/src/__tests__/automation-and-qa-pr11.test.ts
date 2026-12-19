@@ -3441,6 +3441,7 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
     expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'I had already approved the PO. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'I had it approved this morning.').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the PO?', 'The PO had already been approved. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
 
     // 7b. Delayed (121s+) null-ID other-card echo and "Draft for Alpha (Email):" revision reconciliation
     const r12App = await createApp({
@@ -3617,6 +3618,28 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
       expect((await r12App.app.inject({
         url: '/api/comms/r14_mixfmt_a/confirm', method: 'POST',
         payload: { action: 'approved_sent', clientRequestId: 'r14-mf-2' },
+      })).statusCode).toBe(409);
+
+      // Inline **Draft for Alpha, Email** Hello Alpha. (uncounted by extractDraftBlocks) + plain Beta draft counts both
+      r12App.store.upsertCommsItem({
+        id: 'r15_inline_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Delta Co', subject: 'D', preview: 'Delta body', fullText: 'Delta body', sourceFile: null,
+        sourceMessageId: 'ask-inline-a', threadId: 'th-r15-inline', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy12.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r12App.app.inject({
+        url: '/api/comms/r15_inline_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r15-in-1' },
+      })).statusCode).toBe(504);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-inline-prior', thread_id: 'th-r15-inline', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha, Email** Hello Alpha.\nDraft for Beta (WhatsApp): Hello Beta.' },
+        { message_id: 'confirm-inline-one', thread_id: 'th-r15-inline', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
+        { message_id: 'ask-inline-a', thread_id: 'th-r15-inline', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Delta Co, Email**\nDelta body' },
+        { message_id: 'echo-inline-a', thread_id: 'th-r15-inline', role: 'user', created_by: 'user', created_at: laterEchoAt, text: 'Sent message to Delta Co.' },
+      ]));
+      expect((await r12App.app.inject({
+        url: '/api/comms/r15_inline_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r15-in-2' },
       })).statusCode).toBe(409);
     } finally {
       spy12.mockRestore();
