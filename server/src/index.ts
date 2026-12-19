@@ -423,8 +423,8 @@ export async function createApp(opts?: {
     expectedMessages: readonly string[],
     minTimestampMs: number,
     scope: {
-      excludeCardId: string | null;
-      excludeCommsId: string | null;
+      excludeCardIds: readonly string[];
+      excludeCommsIds: readonly string[];
       excludeReceiptKeys: readonly string[];
       sourceMessageId: string | null;
       contact: string | null;
@@ -433,22 +433,24 @@ export async function createApp(opts?: {
     }
   ): Promise<boolean> => {
     if (!Number.isFinite(minTimestampMs)) return false;
-    // Refuse to auto-reconcile from generic confirmation text if ANY sibling draft or other card
-    // on the same thread had confirmation/dispatch activity since the reservation timestamp.
+    const sinceIso = new Date(minTimestampMs).toISOString();
+    // Refuse to auto-reconcile from generic confirmation text if ANY sibling draft or other
+    // outbound-draft card on the same thread had confirmation/dispatch activity since reservation.
     if (
       store.hasOtherConfirmActivityOnThread(
         threadId,
-        scope.excludeCardId,
-        scope.excludeCommsId,
-        new Date(minTimestampMs).toISOString(),
+        scope.excludeCardIds,
+        scope.excludeCommsIds,
+        sinceIso,
         scope.excludeReceiptKeys
       )
     ) {
       return false;
     }
     const ambiguity = store.getThreadDraftAmbiguity(threadId, {
-      excludeCardId: scope.excludeCardId,
-      excludeCommsId: scope.excludeCommsId,
+      excludeCardIds: scope.excludeCardIds,
+      excludeCommsIds: scope.excludeCommsIds,
+      sinceIso,
       sourceMessageId: scope.sourceMessageId,
       contact: scope.contact,
       channel: scope.channel,
@@ -470,15 +472,86 @@ export async function createApp(opts?: {
       const expectedNorms = new Set(
         filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
-      return timeline.some((msg) => {
-        if (msg.role !== 'user') return false;
-        const msgMs = Date.parse(msg.createdAt);
-        // Reject missing/invalid timestamps and any message older than the ask or reservation
-        // so an earlier "Confirmed sent." echo can never falsely close a newer pending draft.
-        if (!Number.isFinite(msgMs) || msgMs < minTimestampMs) return false;
+      const isDraftLikeAssistant = (text: string): boolean =>
+        /\b(?:draft(?:\s+(?:for|to|message|email|reply|whatsapp))?|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
+          text
+        ) || /^---\s*draft\b/im.test(text);
+      const isConfirmEchoText = (text: string): boolean => {
+        const norm = text.trim().replace(/\s+/g, ' ').toLowerCase();
+        return norm === 'confirmed sent.' || /^sent message to .+\.$/.test(norm);
+      };
+      const targetSnippet = (scope.fullText ?? '').trim().replace(/\s+/g, ' ').toLowerCase().slice(0, 60);
+
+      // Detect any unsynced sibling draft ask directly in the live T3 timeline so a draft created
+      // and confirmed in T3 before sync runs can never falsely approve an earlier timed-out draft.
+      const ordered = timeline
+        .map((msg, idx) => ({ msg, idx, ms: Date.parse(msg.createdAt) }))
+        .sort((a, b) => {
+          const aOk = Number.isFinite(a.ms);
+          const bOk = Number.isFinite(b.ms);
+          if (aOk && bOk && a.ms !== b.ms) return a.ms - b.ms;
+          if (aOk && bOk && a.ms === b.ms && a.msg.role !== b.msg.role) {
+            return a.msg.role === 'assistant' ? -1 : 1;
+          }
+          return a.idx - b.idx;
+        });
+
+      for (let i = 0; i < ordered.length; i++) {
+        const { msg, ms: echoMs } = ordered[i];
+        if (msg.role !== 'user') continue;
+        if (!Number.isFinite(echoMs) || echoMs < minTimestampMs) continue;
         const norm = (msg.text ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-        return expectedNorms.has(norm);
-      });
+        if (!expectedNorms.has(norm)) continue;
+
+        // 1. Any intervening turn between reservation and this echo indicates newer thread activity
+        //    (such as a new draft created before sync) rather than an isolated echo of our retry.
+        let hasInterveningTurn = false;
+        for (let j = 0; j < i; j++) {
+          const prior = ordered[j];
+          if (!Number.isFinite(prior.ms) || prior.ms < minTimestampMs) continue;
+          if (scope.sourceMessageId && prior.msg.id === scope.sourceMessageId) continue;
+          hasInterveningTurn = true;
+          break;
+        }
+        if (hasInterveningTurn) continue;
+
+        // 2. Check for any other unconfirmed draft-like assistant message earlier in the timeline
+        //    (created directly in T3 before sync, even slightly before reservation).
+        let unconfirmedOtherDrafts = 0;
+        for (let j = 0; j < i; j++) {
+          const prior = ordered[j];
+          if (prior.msg.role !== 'assistant') continue;
+          if (scope.sourceMessageId && prior.msg.id === scope.sourceMessageId) continue;
+          const text = prior.msg.text ?? '';
+          if (!isDraftLikeAssistant(text)) continue;
+          if (
+            !scope.sourceMessageId &&
+            targetSnippet.length >= 12 &&
+            text.trim().replace(/\s+/g, ' ').toLowerCase().includes(targetSnippet)
+          ) {
+            continue;
+          }
+          // Ignore historical drafts already followed by a confirmation or DONE before reservation.
+          let resolvedBeforeReserve = false;
+          for (let k = j + 1; k < i; k++) {
+            const between = ordered[k];
+            if (!Number.isFinite(between.ms) || between.ms >= minTimestampMs) break;
+            if (between.msg.role === 'user' && isConfirmEchoText(between.msg.text ?? '')) {
+              resolvedBeforeReserve = true;
+              break;
+            }
+            if (between.msg.role === 'assistant' && /^\s*DONE\b/m.test(between.msg.text ?? '')) {
+              resolvedBeforeReserve = true;
+              break;
+            }
+          }
+          if (!resolvedBeforeReserve) unconfirmedOtherDrafts++;
+        }
+        if (unconfirmedOtherDrafts > 0) continue;
+
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -759,8 +832,19 @@ export async function createApp(opts?: {
         ? buildCardConfirmReceiptKeys(card, requestKey, hasLegacyCommsPartner)
         : [];
       // Validate exclusion policy and live card state BEFORE touching or clearing any uncertain
-      // confirmation receipt so a rejected 403/409 request can never delete duplicate protection.
-      if (await isThreadExcludedById(config, card.threadId)) {
+      // confirmation receipt so a rejected 403/409/503 request can never delete duplicate protection.
+      let cardThreadExcluded = false;
+      try {
+        cardThreadExcluded = await isThreadExcludedById(config, card.threadId);
+      } catch (err) {
+        return reply.code(503).send({
+          error:
+            'Could not verify thread policy right now. Nothing was sent to T3; retry once storage recovers.',
+          dispatchFailedBeforeDelivery: true,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+      if (cardThreadExcluded) {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       const preDispatchCard = store.getCardById(id);
@@ -771,13 +855,9 @@ export async function createApp(opts?: {
       ) {
         return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
       }
-      const cardDraftId =
-        typeof card.metadata.draftId === 'string' && card.metadata.draftId
-          ? card.metadata.draftId
-          : typeof card.metadata.commsId === 'string' && card.metadata.commsId
-            ? card.metadata.commsId
-            : null;
+      const pairedCommsIds = store.findPairedOutboundDraftCommsIds(card);
       let confirmReceiptInfo = body.confirmSent ? getConfirmReceiptInfo(confirmReceiptKeys) : null;
+      let hadPriorUncertainReceipt = false;
       if (confirmReceiptInfo?.status === 'uncertain') {
         if (body.confirmNotDelivered) {
           try {
@@ -790,12 +870,9 @@ export async function createApp(opts?: {
               detail: err instanceof Error ? err.message : String(err),
             });
           }
-          try {
-            store.clearT3ConfirmReceipts(confirmReceiptKeys);
-          } catch {
-            // ignore cleanup error
-          }
-          clearInMemoryConfirmReceipts(confirmReceiptKeys);
+          // Keep the durable 'uncertain' receipt in place until dispatch resolves so a storage
+          // failure or crash mid-retry can never leave an unprotected window for blind duplicates.
+          hadPriorUncertainReceipt = true;
           if (requestKey) replyRequests.delete(requestKey);
           confirmReceiptInfo = null;
         } else {
@@ -812,8 +889,8 @@ export async function createApp(opts?: {
             expectedThreadMsgs,
             minConfirmMs,
             {
-              excludeCardId: card.id,
-              excludeCommsId: cardDraftId,
+              excludeCardIds: [card.id],
+              excludeCommsIds: pairedCommsIds,
               excludeReceiptKeys: confirmReceiptKeys,
               sourceMessageId: card.askMessageId ?? null,
               contact: cardDraftContact,
@@ -877,7 +954,9 @@ export async function createApp(opts?: {
           }
         } catch (err) {
           if (requestKey) replyRequests.delete(requestKey);
-          if (confirmReceiptKeys.length > 0) clearInMemoryConfirmReceipts(confirmReceiptKeys);
+          if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
+            clearInMemoryConfirmReceipts(confirmReceiptKeys);
+          }
           return reply.code(503).send({
             error:
               'Local storage is unavailable or read-only. Nothing was sent to T3; retry once storage recovers.',
@@ -1666,13 +1745,17 @@ export async function createApp(opts?: {
       ? `t3-thread://v2/${config.t3EnvironmentId}/${res.threadId}`
       : null;
 
-    store.recordAudit({
-      action: 'start_workstream',
-      targetType: 'thread',
-      targetId: res.threadId ?? body.projectId,
-      summary: `Started workstream in ${project.title ?? body.projectId}${body.title ? `: ${body.title}` : ''}`,
-      detail: body.message.slice(0, 240),
-    });
+    try {
+      store.recordAudit({
+        action: 'start_workstream',
+        targetType: 'thread',
+        targetId: res.threadId ?? body.projectId,
+        summary: `Started workstream in ${project.title ?? body.projectId}${body.title ? `: ${body.title}` : ''}`,
+        detail: body.message.slice(0, 240),
+      });
+    } catch (err) {
+      console.warn('[threads/start] recordAudit failed after start:', err);
+    }
 
     let snapshot;
     try {
@@ -1879,6 +1962,24 @@ export async function createApp(opts?: {
           return reply.code(409).send({ error: 'A newer message arrived. Review the conversation first.' });
         }
       }
+      // Enforce exclusion policy BEFORE inspecting or touching any uncertain confirmation receipt
+      // so an excluded thread or policy lookup failure can never clear duplicate protection.
+      if (body.action === 'approved_sent' && item.threadId) {
+        let threadExcluded = false;
+        try {
+          threadExcluded = await isThreadExcludedById(config, item.threadId);
+        } catch (err) {
+          return reply.code(503).send({
+            error:
+              'Could not verify thread policy right now. Nothing was sent to T3; retry once storage recovers.',
+            dispatchFailedBeforeDelivery: true,
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (threadExcluded) {
+          return reply.code(403).send({ error: 'Thread is excluded by policy' });
+        }
+      }
 
       const commsRequestKey = body.clientRequestId
         ? JSON.stringify(['comms', id, body.action, body.clientRequestId])
@@ -1891,8 +1992,11 @@ export async function createApp(opts?: {
               !item.sourceMessageId && store.hasLegacyOutboundDraftCard(item)
             )
           : [];
+      const pairedCardIds =
+        body.action === 'approved_sent' ? store.findPairedOutboundDraftCardIds(item) : [];
       let confirmReceiptInfo =
         body.action === 'approved_sent' ? getConfirmReceiptInfo(confirmReceiptKeys) : null;
+      let hadPriorUncertainReceipt = false;
       if (confirmReceiptInfo?.status === 'uncertain') {
         if (body.confirmNotDelivered) {
           if (draftChanged()) {
@@ -1908,12 +2012,9 @@ export async function createApp(opts?: {
               detail: err instanceof Error ? err.message : String(err),
             });
           }
-          try {
-            store.clearT3ConfirmReceipts(confirmReceiptKeys);
-          } catch {
-            // ignore cleanup error
-          }
-          clearInMemoryConfirmReceipts(confirmReceiptKeys);
+          // Preserve the durable 'uncertain' receipt in place until dispatch resolves so a
+          // storage outage or error during retry never deletes duplicate protection.
+          hadPriorUncertainReceipt = true;
           if (commsRequestKey) replyRequests.delete(commsRequestKey);
           confirmReceiptInfo = null;
         } else if (item.threadId) {
@@ -1926,8 +2027,8 @@ export async function createApp(opts?: {
             [`Sent message to ${item.contact}.`, 'Confirmed sent.'],
             minConfirmMs,
             {
-              excludeCardId: null,
-              excludeCommsId: item.id,
+              excludeCardIds: pairedCardIds,
+              excludeCommsIds: [item.id],
               excludeReceiptKeys: confirmReceiptKeys,
               sourceMessageId: item.sourceMessageId ?? null,
               contact: item.contact,
@@ -2033,56 +2134,56 @@ export async function createApp(opts?: {
         }
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3) {
-        if (!(await isThreadExcludedById(config, item.threadId))) {
-          if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
-          if (!reserveCommsRequest()) {
-            return reply.code(429).send({ error: 'Too many recent requests. Please retry later.' });
-          }
-          // Durably reserve an 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage
-          // failures or crashes still block blind duplicates across views and restarts.
-          const reserved =
-            confirmReceiptKeys.length > 0
-              ? recordConfirmReceipts(confirmReceiptKeys, 'uncertain')
-              : (() => {
-                  try {
-                    store.assertWritable();
-                    return true;
-                  } catch {
-                    return false;
-                  }
-                })();
-          if (!reserved) {
-            if (commsRequestKey) replyRequests.delete(commsRequestKey);
-            if (confirmReceiptKeys.length > 0) clearInMemoryConfirmReceipts(confirmReceiptKeys);
-            return reply.code(503).send({
-              error:
-                'Local storage is unavailable or read-only. Nothing was sent to T3; retry once storage recovers.',
-              dispatchFailedBeforeDelivery: true,
-            });
-          }
-          const res = await dispatchToT3Thread(config, item.threadId, `Sent message to ${item.contact}.`);
-          if (!res.ok) {
-            const emittedId = Boolean(extractDispatchedMessageId(res.stdout));
-            const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !emittedId;
-            if (preDelivery) {
-              if (commsRequestKey) replyRequests.delete(commsRequestKey);
-              if (confirmReceiptKeys.length > 0) {
+        if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+        if (!reserveCommsRequest()) {
+          return reply.code(429).send({ error: 'Too many recent requests. Please retry later.' });
+        }
+        // Durably reserve an 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage
+        // failures or crashes still block blind duplicates across views and restarts.
+        const reserved =
+          confirmReceiptKeys.length > 0
+            ? recordConfirmReceipts(confirmReceiptKeys, 'uncertain')
+            : (() => {
                 try {
-                  store.clearT3ConfirmReceipts(confirmReceiptKeys);
+                  store.assertWritable();
+                  return true;
                 } catch {
-                  // ignore cleanup error
+                  return false;
                 }
-                clearInMemoryConfirmReceipts(confirmReceiptKeys);
+              })();
+        if (!reserved) {
+          if (commsRequestKey) replyRequests.delete(commsRequestKey);
+          if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
+            clearInMemoryConfirmReceipts(confirmReceiptKeys);
+          }
+          return reply.code(503).send({
+            error:
+              'Local storage is unavailable or read-only. Nothing was sent to T3; retry once storage recovers.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        const res = await dispatchToT3Thread(config, item.threadId, `Sent message to ${item.contact}.`);
+        if (!res.ok) {
+          const emittedId = Boolean(extractDispatchedMessageId(res.stdout));
+          const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !emittedId;
+          if (preDelivery) {
+            if (commsRequestKey) replyRequests.delete(commsRequestKey);
+            if (confirmReceiptKeys.length > 0) {
+              try {
+                store.clearT3ConfirmReceipts(confirmReceiptKeys);
+              } catch {
+                // ignore cleanup error
               }
+              clearInMemoryConfirmReceipts(confirmReceiptKeys);
             }
-            return reply.code(res.timedOut ? 504 : 502).send({
-              error: res.stderr || 'Failed to notify thread of confirmed send',
-              dispatchFailedBeforeDelivery: preDelivery,
-            });
           }
-          if (confirmReceiptKeys.length > 0) {
-            confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
-          }
+          return reply.code(res.timedOut ? 504 : 502).send({
+            error: res.stderr || 'Failed to notify thread of confirmed send',
+            dispatchFailedBeforeDelivery: preDelivery,
+          });
+        }
+        if (confirmReceiptKeys.length > 0) {
+          confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
         }
       }
 

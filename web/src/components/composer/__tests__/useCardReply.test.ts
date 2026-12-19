@@ -144,6 +144,14 @@ describe('unconfirmed send verification matching', () => {
       'Hold off',
       'wait until Monday',
       'ask me again tomorrow',
+      "I'll think about it",
+      'Not sure yet',
+      'Later today',
+      'Let me sleep on it',
+      'Give me a day',
+      'Not decided yet',
+      'Decide later',
+      'Park this for now',
     ]) {
       expect(shouldKeepCardOpenOnReply(decisionCard, 1, deferral), deferral).toBe(true);
     }
@@ -153,6 +161,12 @@ describe('unconfirmed send verification matching', () => {
       "Don't deploy, merge only",
       'Everything except the migration',
       'Deploy tomorrow at 9am',
+      'Merge now, wait until Monday to deploy',
+      'Not yet A, go with B',
+      'We should decide on Postgres',
+      'Wait until the tests pass, then merge',
+      'I want to decide this: B',
+      'I need to decide between A and B: A',
     ]) {
       expect(shouldKeepCardOpenOnReply(decisionCard, 1, decAnswer), decAnswer).toBe(false);
     }

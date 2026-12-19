@@ -2321,4 +2321,379 @@ else console.log('[]');
     expect(commsTeam("When's the call?", '3pm PKT on Zoom').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the budget when you get a chance?', 'Confirmed for 5pm').state).toBe('needs_reply');
   });
+
+  it('closes Round 8 review findings across unsynced T3 siblings, paired timing, exclusion order, RUNNING auth, direct deferrals, dedup, and comms', async () => {
+    const t0 = '2026-12-19T08:00:00.000Z';
+    const t1 = '2026-12-19T09:00:00.000Z';
+    const t2 = '2026-12-19T10:00:00.000Z';
+    const tOld = '2026-12-17T08:00:00.000Z';
+
+    // 1. Unsynced T3 sibling (created & confirmed in T3 before sync) blocks false reconcile;
+    //    paired card timeout + echo + Comms retry succeeds even on same millisecond;
+    //    2-day-old approved sibling & unrelated decision reply do NOT block legitimate reconcile;
+    //    excluded thread on Comms approved_sent returns 403 and preserves uncertain receipt.
+    const tlFile = file('r8-timeline.json');
+    const r8Reader = file('reader-r8-confirm.cjs');
+    fs.writeFileSync(
+      r8Reader,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) {
+  console.log(JSON.stringify([{ project_id: 'proj-r8', title: 'Test', default_model_selection_json: null }]));
+} else if (sql.includes('FROM orchestration_v2_projection_threads')) {
+  if (sql.includes('th-r8-excl')) {
+    console.log(JSON.stringify([{ title: 'Secret Excluded Thread' }]));
+  } else {
+    console.log(JSON.stringify([{ title: 'Normal Thread' }]));
+  }
+} else {
+  const data = JSON.parse(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
+  console.log(JSON.stringify(data));
+}
+`,
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(tlFile, '[]');
+    const r8App = await createApp({
+      disableTimer: true,
+      dbPath: ':memory:',
+      uploadsDir: file('uploads'),
+      configOverride: {
+        t3DataDir: directory,
+        t3HistoryBin: r8Reader,
+        t3CliBin: file('dispatch.cjs'),
+        vaultDir: directory,
+        apiToken: null,
+        workspaces,
+        operatorNames: ['Operator'],
+        excludeThreadTitlePatterns: ['secret excluded'],
+        metaThreadTitlePatterns: [],
+      },
+    });
+    const spy = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    try {
+      // 1a. Unsynced T3 sibling created and confirmed directly in T3 before sync -> 409
+      r8App.store.upsertCommsItem({
+        id: 'r8_unsync_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner One', subject: 'A', preview: 'Draft A body', fullText: 'Draft A body', sourceFile: null,
+        sourceMessageId: 'ask-unsync-a', threadId: 'th-r8-unsync', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r8App.app.inject({
+        url: '/api/comms/r8_unsync_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r8-u-1' },
+      })).statusCode).toBe(504);
+      const afterReserve1 = new Date(Date.now() + 1_000).toISOString();
+      const afterReserve2 = new Date(Date.now() + 2_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-unsync-a', thread_id: 'th-r8-unsync', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'Draft for Partner One: Draft A body' },
+        { message_id: 'ask-unsync-b', thread_id: 'th-r8-unsync', role: 'assistant', created_by: 'assistant', created_at: afterReserve1, text: 'Draft for Partner Two: Draft B body' },
+        { message_id: 'echo-unsync-b', thread_id: 'th-r8-unsync', role: 'user', created_by: 'user', created_at: afterReserve2, text: 'Confirmed sent.' },
+      ]));
+      const rUnsyncRetry = await r8App.app.inject({
+        url: '/api/comms/r8_unsync_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r8-u-2' },
+      });
+      expect(rUnsyncRetry.statusCode).toBe(409);
+      expect(rUnsyncRetry.json().uncertainConfirmation).toBe(true);
+      expect(r8App.store.getCommsById('r8_unsync_a')?.state).toBe('pending_review');
+
+      // 1b. Paired card confirm times out, genuine echo lands, unrelated decision card replied,
+      //     and an old 2-day-old approved draft to the same contact exists -> Comms retry reconciles (200) with 0 extra dispatches!
+      r8App.store.upsertCommsItem({
+        id: 'r8_old_approved', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'approved',
+        contact: 'Partner Pair', subject: 'Old', preview: 'Old draft', fullText: 'Old draft', sourceFile: null,
+        sourceMessageId: 'ask-old', threadId: 'th-r8-pair', threadLink: null, createdAt: tOld, updatedAt: tOld,
+      });
+      const pairBody = 'Fresh draft body for Partner Pair.';
+      r8App.store.upsertCommsItem({
+        id: 'r8_pair_comms', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Pair', subject: 'New', preview: pairBody, fullText: pairBody, sourceFile: null,
+        sourceMessageId: 'ask-pair', threadId: 'th-r8-pair', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      const { card: pairCard } = r8App.store.upsertCard({
+        fingerprint: 'fp-r8-pair', kind: 'outbound_draft', workspace: 'test', priority: 'high', basePriority: 'high',
+        score: 85, status: 'open', title: 'Send pair draft', summary: 'Send pair draft', body: pairBody,
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-pair',
+        reversibleDefault: false, items: [{ ask: 'Send pair draft', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-r8-pair', threadTitle: 'Pair Thread', threadLink: null, sourceRef: 't3:th-r8-pair',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t1, snoozedUntil: null, resolvedAt: null,
+        resolutionNote: null, appliedRuleIds: [],
+        metadata: { draftId: 'r8_pair_comms', draftBody: pairBody, draftContact: 'Partner Pair', draftChannel: 'Email' },
+      });
+      const { card: otherDec } = r8App.store.upsertCard({
+        fingerprint: 'fp-r8-other-dec', kind: 'decision', workspace: 'test', priority: 'normal', basePriority: 'normal',
+        score: 50, status: 'open', title: 'Pick DB', summary: 'Pick DB', body: 'Pick DB',
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-dec',
+        reversibleDefault: false, items: [{ ask: 'Pick DB', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-r8-pair', threadTitle: 'Pair Thread', threadLink: null, sourceRef: 't3:th-r8-pair',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t1, snoozedUntil: null, resolvedAt: null,
+        resolutionNote: null, appliedRuleIds: [], metadata: {},
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r8App.app.inject({
+        url: `/api/cards/${pairCard.id}/reply`, method: 'POST',
+        payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'r8-pair-1' },
+      })).statusCode).toBe(504);
+      const pairEchoAt = new Date(Date.now() + 500).toISOString();
+      const decReplyAt = new Date(Date.now() + 1_500).toISOString();
+      // Answer unrelated decision card on same thread AFTER echo lands
+      spy.mockResolvedValueOnce({ ok: true, stdout: JSON.stringify({ messageId: 'dec-msg' }), stderr: '' });
+      expect((await r8App.app.inject({
+        url: `/api/cards/${otherDec.id}/reply`, method: 'POST',
+        payload: { message: 'Use Postgres instead of MySQL', markDone: true, clientRequestId: 'r8-dec-1' },
+      })).statusCode).toBe(200);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-old', thread_id: 'th-r8-pair', role: 'assistant', created_by: 'assistant', created_at: tOld, text: 'Draft for Partner Pair: Old draft' },
+        { message_id: 'echo-old', thread_id: 'th-r8-pair', role: 'user', created_by: 'user', created_at: tOld, text: 'Confirmed sent.' },
+        { message_id: 'ask-pair', thread_id: 'th-r8-pair', role: 'assistant', created_by: 'assistant', created_at: t1, text: `Draft for Partner Pair: ${pairBody}` },
+        { message_id: 'echo-pair', thread_id: 'th-r8-pair', role: 'user', created_by: 'user', created_at: pairEchoAt, text: 'Confirmed sent.' },
+        { message_id: 'dec-msg', thread_id: 'th-r8-pair', role: 'user', created_by: 'user', created_at: decReplyAt, text: 'Use Postgres instead of MySQL' },
+      ]));
+      const dispatchesBeforeReconcile = spy.mock.calls.length;
+      const rPairReconcile = await r8App.app.inject({
+        url: '/api/comms/r8_pair_comms/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r8-pair-2' },
+      });
+      expect(rPairReconcile.statusCode).toBe(200);
+      expect(spy.mock.calls.length).toBe(dispatchesBeforeReconcile);
+      expect(r8App.store.getCommsById('r8_pair_comms')?.state).toBe('approved');
+      expect(r8App.store.getCardById(pairCard.id)?.status).toBe('done');
+
+      // 1c. Excluded thread on Comms approved_sent returns 403 and preserves any existing uncertain receipt
+      r8App.store.upsertCommsItem({
+        id: 'r8_excl_draft', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Excl', subject: 'Excl', preview: 'Excluded body', fullText: 'Excluded body', sourceFile: null,
+        sourceMessageId: 'ask-excl', threadId: 'th-r8-excl', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      const rExcl = await r8App.app.inject({
+        url: '/api/comms/r8_excl_draft/confirm', method: 'POST',
+        payload: { action: 'approved_sent', confirmNotDelivered: true, clientRequestId: 'r8-excl-1' },
+      });
+      expect(rExcl.statusCode).toBe(403);
+      expect(r8App.store.getCommsById('r8_excl_draft')?.state).toBe('pending_review');
+
+      // 1d. retireSupersededThreadDrafts must NOT archive a distinct newer ask with identical body during a temporary omission
+      const identical = 'Identical outbound copy across two distinct asks.';
+      r8App.store.upsertCommsItem({
+        id: 'r8_id_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Client Dup', subject: 'A', preview: identical, fullText: identical, sourceFile: null,
+        sourceMessageId: 'ask-dup-a', threadId: 'th-r8-dup', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      r8App.store.upsertCommsItem({
+        id: 'r8_id_b', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Client Dup', subject: 'B', preview: identical, fullText: identical, sourceFile: null,
+        sourceMessageId: 'ask-dup-b', threadId: 'th-r8-dup', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      r8App.store.retireSupersededThreadDrafts(
+        [{ id: 'r8_id_a', threadId: 'th-r8-dup', contact: 'Client Dup', channel: 'Email', createdAt: t0, sourceMessageId: 'ask-dup-a', fullText: identical }],
+        new Map()
+      );
+      expect(r8App.store.getCommsById('r8_id_b')?.state).toBe('pending_review');
+
+      // 1e. POST /api/threads/start stays 200 if audit write fails after T3 already started the thread
+      const startSpy = vi.spyOn(dispatch, 'startT3Thread').mockImplementationOnce(async () => {
+        (r8App.store as unknown as { db: DatabaseSync }).db.exec('PRAGMA query_only = ON;');
+        return { ok: true, threadId: 'th-started-ok', stdout: '', stderr: '' };
+      });
+      try {
+        const rStarted = await r8App.app.inject({
+          url: '/api/threads/start',
+          method: 'POST',
+          payload: { projectId: 'proj-r8', title: 'Audit Fault', message: 'Start work' },
+        });
+        expect(rStarted.statusCode).toBe(200);
+        expect(rStarted.json().threadId).toBe('th-started-ok');
+      } finally {
+        (r8App.store as unknown as { db: DatabaseSync }).db.exec('PRAGMA query_only = OFF;');
+        startSpy.mockRestore();
+      }
+    } finally {
+      spy.mockRestore();
+      await r8App.app.close();
+    }
+
+    // 2. RUNNING auth regex: all blocked phrases keep auth_grant open; all resolved/no-auth-needed phrases close
+    const blockedRunningProse = [
+      'AWS sign-in is not yet complete. Checking local config meanwhile.',
+      'AWS sign-in not yet complete, checking config meanwhile.',
+      'The login is not confirmed yet. Working on docs meanwhile.',
+      'AWS sign-in is required to complete the deploy. Checking config meanwhile.',
+      'AWS sign-in is required to keep working on the deploy.',
+      'Login is pending, nothing is working until then.',
+      'Authentication is not complete yet. Checking config meanwhile.',
+      'The device code grant is pending, I confirmed the config meanwhile.',
+      "Blocked until you're signed in.",
+      "Blocked until you've signed in.",
+      'Cannot continue until you sign in.',
+      'AWS SSO session expired, sign in again to continue.',
+      'You are not signed in to AWS yet.',
+    ];
+    const resolvedRunningProse = [
+      'AWS sign-in is no longer required, continuing.',
+      'No sign-in needed, continuing.',
+      'No AWS login required for this step.',
+      'After you signed in, the deploy went through. Continuing with the rollout.',
+      'Once you approved the grant, the job resumed. Continuing.',
+      'When you signed in the token refreshed, continuing.',
+    ];
+    const r8AuthThreads = [
+      ...blockedRunningProse.map((_, idx) => ({
+        thread_id: `th-r8-blk-${idx}`, project_id: 'p1', title: `Blk ${idx}`,
+        provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2,
+        payload_json: '{"createdBy":"user"}', total_threads: blockedRunningProse.length + resolvedRunningProse.length, msg_count: 3,
+      })),
+      ...resolvedRunningProse.map((_, idx) => ({
+        thread_id: `th-r8-res-${idx}`, project_id: 'p1', title: `Res ${idx}`,
+        provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2,
+        payload_json: '{"createdBy":"user"}', total_threads: blockedRunningProse.length + resolvedRunningProse.length, msg_count: 3,
+      })),
+    ];
+    const r8AuthMsgs = [
+      ...blockedRunningProse.flatMap((prose, idx) => [
+        { message_id: `b-${idx}-1`, thread_id: `th-r8-blk-${idx}`, role: 'assistant', created_by: 'assistant', created_at: t0, text: `NEEDS YOU\nNeeds operator: Sign in to AWS via https://login.example.invalid/device/B${idx}\nDefault: none` },
+        { message_id: `b-${idx}-2`, thread_id: `th-r8-blk-${idx}`, role: 'user', created_by: 'user', created_at: t1, text: 'Keep checking the config.' },
+        { message_id: `b-${idx}-3`, thread_id: `th-r8-blk-${idx}`, role: 'assistant', created_by: 'assistant', created_at: t2, text: `${prose}\n\nRUNNING\nNeeds operator: none\nDefault: none` },
+      ]),
+      ...resolvedRunningProse.flatMap((prose, idx) => [
+        { message_id: `r-${idx}-1`, thread_id: `th-r8-res-${idx}`, role: 'assistant', created_by: 'assistant', created_at: t0, text: `NEEDS YOU\nNeeds operator: Sign in to AWS via https://login.example.invalid/device/R${idx}\nDefault: none` },
+        { message_id: `r-${idx}-2`, thread_id: `th-r8-res-${idx}`, role: 'user', created_by: 'user', created_at: t1, text: 'Keep checking the config.' },
+        { message_id: `r-${idx}-3`, thread_id: `th-r8-res-${idx}`, role: 'assistant', created_by: 'assistant', created_at: t2, text: `${prose}\n\nRUNNING\nNeeds operator: none\nDefault: none` },
+      ]),
+    ];
+    const r8AuthReader = file('reader-r8-auth.cjs');
+    fs.writeFileSync(
+      r8AuthReader,
+      `#!/usr/bin/env node
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) console.log(JSON.stringify([{ project_id: 'p1', title: 'Test', default_model_selection_json: null }]));
+else if (sql.includes('FROM orchestration_v2_projection_threads')) console.log(JSON.stringify(${JSON.stringify(r8AuthThreads)}));
+else if (sql.includes('FROM orchestration_v2_projection_messages')) console.log(JSON.stringify(${JSON.stringify(r8AuthMsgs)}));
+else console.log('[]');
+`,
+      { mode: 0o755 }
+    );
+    const r8AuthRes = await collectFromT3({ ...server.config, t3HistoryBin: r8AuthReader, t3DataDir: directory });
+    const r8AuthOpenThreads = new Set(r8AuthRes.cards.map((c) => c.threadId));
+    blockedRunningProse.forEach((prose, idx) => {
+      expect(r8AuthOpenThreads.has(`th-r8-blk-${idx}`), `should stay open: ${prose}`).toBe(true);
+    });
+    resolvedRunningProse.forEach((prose, idx) => {
+      expect(r8AuthOpenThreads.has(`th-r8-res-${idx}`), `should resolve: ${prose}`).toBe(false);
+    });
+
+    // 3. Decision deferrals stay open in BOTH direct T3 replies and isGeneralFollowUp, while real answers close
+    const deferrals = [
+      'Not yet', 'I will decide tomorrow', 'Hold off', 'wait until Monday', 'ask me again tomorrow',
+      "I'll think about it", 'Not sure yet', 'Later today', 'Let me sleep on it',
+      'Give me a day', 'Not decided yet', 'Decide later', 'Park this for now',
+    ];
+    const realDecisionAnswers = [
+      'Merge now, wait until Monday to deploy',
+      'Not yet A, go with B',
+      'We should decide on Postgres',
+      'Wait until the tests pass, then merge',
+      'I want to decide this: B',
+      'I need to decide between A and B: A',
+      'Use Postgres instead of MySQL',
+      'Deploy tomorrow at 9am',
+    ];
+    for (const d of deferrals) expect(isGeneralFollowUp(d), d).toBe(true);
+    for (const a of realDecisionAnswers) expect(isGeneralFollowUp(a), a).toBe(false);
+    const defThreads = [
+      ...deferrals.map((_, idx) => ({
+        thread_id: `th-r8-def-${idx}`, project_id: 'p1', title: `Def ${idx}`,
+        provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2,
+        payload_json: '{"createdBy":"user"}', total_threads: deferrals.length + realDecisionAnswers.length, msg_count: 2,
+      })),
+      ...realDecisionAnswers.map((_, idx) => ({
+        thread_id: `th-r8-ans-${idx}`, project_id: 'p1', title: `Ans ${idx}`,
+        provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2,
+        payload_json: '{"createdBy":"user"}', total_threads: deferrals.length + realDecisionAnswers.length, msg_count: 2,
+      })),
+    ];
+    const defMsgs = [
+      ...deferrals.flatMap((text, idx) => [
+        { message_id: `df-${idx}-1`, thread_id: `th-r8-def-${idx}`, role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Pick A or B\nDefault: none' },
+        { message_id: `df-${idx}-2`, thread_id: `th-r8-def-${idx}`, role: 'user', created_by: 'user', created_at: t1, text },
+      ]),
+      ...realDecisionAnswers.flatMap((text, idx) => [
+        { message_id: `an-${idx}-1`, thread_id: `th-r8-ans-${idx}`, role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Pick A or B\nDefault: none' },
+        { message_id: `an-${idx}-2`, thread_id: `th-r8-ans-${idx}`, role: 'user', created_by: 'user', created_at: t1, text },
+      ]),
+    ];
+    const r8DefReader = file('reader-r8-def.cjs');
+    fs.writeFileSync(
+      r8DefReader,
+      `#!/usr/bin/env node
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) console.log(JSON.stringify([{ project_id: 'p1', title: 'Test', default_model_selection_json: null }]));
+else if (sql.includes('FROM orchestration_v2_projection_threads')) console.log(JSON.stringify(${JSON.stringify(defThreads)}));
+else if (sql.includes('FROM orchestration_v2_projection_messages')) console.log(JSON.stringify(${JSON.stringify(defMsgs)}));
+else console.log('[]');
+`,
+      { mode: 0o755 }
+    );
+    const r8DefRes = await collectFromT3({ ...server.config, t3HistoryBin: r8DefReader, t3DataDir: directory });
+    const r8DefOpenThreads = new Set(r8DefRes.cards.map((c) => c.threadId));
+    deferrals.forEach((d, idx) => {
+      expect(r8DefOpenThreads.has(`th-r8-def-${idx}`), `direct T3 deferral should stay open: ${d}`).toBe(true);
+    });
+    realDecisionAnswers.forEach((a, idx) => {
+      expect(r8DefOpenThreads.has(`th-r8-ans-${idx}`), `direct T3 answer should close: ${a}`).toBe(false);
+    });
+
+    // 4. Card dedup: branch/prose slashes & self-URL PR labels, Monday at 5 / 17 UTC deadlines, non-Tailscale /a/ paths
+    const { cardResolutions } = await import('../services/card-dedup.js');
+    const mk = (fp: string, ask: string, createdAt = t0, kind: InboxCard['kind'] = 'decision') => ({
+      fingerprint: fp, kind, workspace: 'test', priority: 'normal' as const, basePriority: 'normal' as const,
+      score: 50, status: 'open' as const, title: ask, summary: ask, body: ask,
+      recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: fp,
+      reversibleDefault: false, items: [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      threadId: 'th-r8-dedup', threadTitle: 'Dedup', threadLink: null, sourceRef: 't3:th-r8-dedup',
+      sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: createdAt, snoozedUntil: null,
+      resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+    });
+    const mergedMap = new Map([['th-r8-dedup', [{ repository: 'org/fake', number: 42, state: 'MERGED' }]]]);
+    const prSelfUrl = mk('pr-self', 'Please merge [https://github.com/org/fake/pull/42](https://github.com/org/fake/pull/42)');
+    const prBranch = mk('pr-branch', 'Please merge [PR #42 (feat/new-ui)](https://github.com/org/fake/pull/42)');
+    const prProse = mk('pr-prose', 'Please merge [PR #42: fix login/logout flow](https://github.com/org/fake/pull/42)');
+    const prMon5 = mk('pr-mon5', 'Please merge org/fake#42 by Monday at 5');
+    const pr17Utc = mk('pr-17utc', 'Please merge org/fake#42 by 17 UTC');
+    const prWrongRepo = mk('pr-wrong', 'Please merge [other/repo PR #42](https://github.com/org/fake/pull/42)');
+    const prRes = cardResolutions([prSelfUrl, prBranch, prProse, prMon5, pr17Utc, prWrongRepo], mergedMap);
+    for (const c of [prSelfUrl, prBranch, prProse, prMon5, pr17Utc]) {
+      expect(prRes.get(c), c.fingerprint).toBe('pr_merged');
+    }
+    expect(prRes.get(prWrongRepo)).toBeUndefined();
+
+    const acctFin = mk('a-fin', 'Sign in via https://app.example.invalid/a/finance', t0, 'auth_grant');
+    const acctLeg = mk('a-leg', 'Sign in via https://app.example.invalid/a/legal', t1, 'auth_grant');
+    const acctAcme = mk('a-acme', 'Sign in via https://www.example.invalid/a/acme.com', t0, 'auth_grant');
+    const acctOther = mk('a-other', 'Sign in via https://www.example.invalid/a/other.com', t1, 'auth_grant');
+    const acctRes = cardResolutions([acctFin, acctLeg, acctAcme, acctOther]);
+    expect(acctRes.size).toBe(0);
+
+    // 5. Comms: explicit approvals with time + when would/did + call confirmed before call
+    const commsTeam = (ask: string, reply: string) =>
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames: ['Teammate'],
+        parsed: {
+          messages: [
+            { id: '1', sender: 'Client', text: ask, isOperator: false, sentAt: t0 },
+            { id: '2', sender: 'Teammate', text: reply, isOperator: false, sentAt: t1 },
+          ],
+          lastSender: 'Teammate', lastLine: reply, isOperatorLast: false,
+          tailBlock: `Client: ${ask}\nTeammate: ${reply}`,
+        },
+      });
+    expect(commsTeam('Can you approve the budget when you get a chance?', 'Approved at 5pm').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the budget when you get a chance?', 'Approved, will send the PO at 5pm').waitReason).toBe('handled_by_team');
+    expect(commsTeam('When would the report be ready?', 'Yes').state).toBe('needs_reply');
+    expect(commsTeam('When did you send the invoice?', 'Yes').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the budget before the call?', 'Call confirmed for 5pm').state).toBe('needs_reply');
+  });
 });

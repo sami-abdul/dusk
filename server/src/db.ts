@@ -1245,21 +1245,156 @@ export class Store {
     this.reconcileWorkstreamsFromOpenCards();
   }
 
+  findPairedOutboundDraftCardIds(item: {
+    id: string;
+    threadId: string | null;
+    contact: string;
+    channel: string;
+    fullText: string;
+    sourceMessageId?: string | null;
+  }): string[] {
+    if (!item.threadId) return [];
+    const targetContact = normalizeContact(item.contact);
+    const targetChannel = normalizeCommsChannel(item.channel).toLowerCase();
+    const targetBody = item.fullText.trim().replace(/\s+/g, ' ');
+    const rows = this.db
+      .prepare(
+        `SELECT id, ask_message_id, metadata_json FROM cards
+         WHERE thread_id = ? AND kind = 'outbound_draft'`
+      )
+      .all(item.threadId) as { id: string; ask_message_id: string | null; metadata_json: string }[];
+    const ids: string[] = [];
+    for (const row of rows) {
+      let meta: Record<string, unknown> = {};
+      try {
+        meta = JSON.parse(row.metadata_json || '{}');
+      } catch {
+        meta = {};
+      }
+      const metaDraftId =
+        typeof meta.draftId === 'string' && meta.draftId
+          ? meta.draftId
+          : typeof meta.commsId === 'string' && meta.commsId
+            ? meta.commsId
+            : null;
+      if (metaDraftId === item.id) {
+        ids.push(row.id);
+        continue;
+      }
+      if (metaDraftId && metaDraftId !== item.id) continue;
+      if (item.sourceMessageId && row.ask_message_id && row.ask_message_id !== item.sourceMessageId) continue;
+      const metaContact =
+        typeof meta.draftContact === 'string'
+          ? meta.draftContact
+          : typeof meta.recipient === 'string'
+            ? meta.recipient
+            : typeof meta.contact === 'string'
+              ? meta.contact
+              : '';
+      const metaChannel = typeof meta.draftChannel === 'string' ? meta.draftChannel : '';
+      const metaBody =
+        typeof meta.draftBody === 'string'
+          ? meta.draftBody
+          : typeof meta.draftText === 'string'
+            ? meta.draftText
+            : '';
+      if (
+        normalizeContact(metaContact) === targetContact &&
+        (!metaChannel || normalizeCommsChannel(metaChannel).toLowerCase() === targetChannel) &&
+        metaBody.trim().replace(/\s+/g, ' ') === targetBody &&
+        ((item.sourceMessageId && row.ask_message_id === item.sourceMessageId) ||
+          (!item.sourceMessageId && !row.ask_message_id))
+      ) {
+        ids.push(row.id);
+      }
+    }
+    return ids;
+  }
+
+  findPairedOutboundDraftCommsIds(card: {
+    threadId: string | null;
+    askMessageId?: string | null;
+    metadata: Record<string, unknown>;
+  }): string[] {
+    if (!card.threadId) return [];
+    const metaDraftId =
+      typeof card.metadata.draftId === 'string' && card.metadata.draftId
+        ? card.metadata.draftId
+        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
+          ? card.metadata.commsId
+          : null;
+    if (metaDraftId) return [metaDraftId];
+    const metaContact =
+      typeof card.metadata.draftContact === 'string'
+        ? card.metadata.draftContact
+        : typeof card.metadata.recipient === 'string'
+          ? card.metadata.recipient
+          : typeof card.metadata.contact === 'string'
+            ? card.metadata.contact
+            : '';
+    const metaChannel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : '';
+    const metaBody =
+      typeof card.metadata.draftBody === 'string'
+        ? card.metadata.draftBody
+        : typeof card.metadata.draftText === 'string'
+          ? card.metadata.draftText
+          : '';
+    const targetContact = normalizeContact(metaContact);
+    const targetChannel = metaChannel ? normalizeCommsChannel(metaChannel).toLowerCase() : null;
+    const targetBody = metaBody.trim().replace(/\s+/g, ' ');
+    if (!targetContact || !targetBody) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id, contact, channel, full_text, source_message_id FROM comms_items
+         WHERE thread_id = ? AND direction = 'outbound_draft'`
+      )
+      .all(card.threadId) as {
+      id: string;
+      contact: string;
+      channel: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (card.askMessageId && row.source_message_id && row.source_message_id !== card.askMessageId) continue;
+      if (normalizeContact(row.contact) !== targetContact) continue;
+      if (targetChannel && normalizeCommsChannel(row.channel).toLowerCase() !== targetChannel) continue;
+      if (row.full_text.trim().replace(/\s+/g, ' ') !== targetBody) continue;
+      if (
+        (card.askMessageId && row.source_message_id === card.askMessageId) ||
+        (!card.askMessageId && !row.source_message_id)
+      ) {
+        ids.push(row.id);
+      }
+    }
+    return ids;
+  }
+
   hasOtherConfirmActivityOnThread(
     threadId: string,
-    excludeCardId: string | null,
-    excludeCommsId: string | null,
+    excludeCardIds: readonly string[],
+    excludeCommsIds: readonly string[],
     sinceIso: string,
     excludeReceiptKeys: readonly string[] = []
   ): boolean {
     const sinceMs = Date.parse(sinceIso);
     if (!Number.isFinite(sinceMs)) return true;
+    const excludedCards = new Set(excludeCardIds.filter(Boolean));
+    const excludedComms = new Set(excludeCommsIds.filter(Boolean));
     try {
+      // Count only outbound-draft confirmation dispatches so answering an unrelated decision card
+      // on the same thread never blocks reconciling a draft confirmation.
       const dispatches = this.db
-        .prepare(`SELECT card_id, created_at FROM dispatched_replies WHERE thread_id = ?`)
-        .all(threadId) as { card_id: string | null; created_at: string }[];
+        .prepare(
+          `SELECT d.card_id, d.created_at, c.kind FROM dispatched_replies d
+           LEFT JOIN cards c ON c.id = d.card_id
+           WHERE d.thread_id = ?`
+        )
+        .all(threadId) as { card_id: string | null; created_at: string; kind: string | null }[];
       for (const r of dispatches) {
-        if (excludeCardId && r.card_id === excludeCardId) continue;
+        if (r.kind && r.kind !== 'outbound_draft') continue;
+        if (r.card_id && excludedCards.has(r.card_id)) continue;
         const ms = Date.parse(r.created_at);
         if (Number.isFinite(ms) && ms >= sinceMs) return true;
       }
@@ -1271,7 +1406,7 @@ export class Store {
         .all(threadId) as { id: string; state: string; updated_at: string }[];
       const siblingCommsIds = new Set<string>();
       for (const r of threadComms) {
-        if (excludeCommsId && r.id === excludeCommsId) continue;
+        if (excludedComms.has(r.id)) continue;
         siblingCommsIds.add(r.id);
         if (r.state === 'approved') {
           const ms = Date.parse(r.updated_at);
@@ -1286,7 +1421,7 @@ export class Store {
         .all(threadId) as { id: string; status: string; resolved_at: string | null; updated_at: string }[];
       const siblingCardIds = new Set<string>();
       for (const r of threadCards) {
-        if (excludeCardId && r.id === excludeCardId) continue;
+        if (excludedCards.has(r.id)) continue;
         siblingCardIds.add(r.id);
         if (r.status === 'done') {
           const ms = Date.parse(r.resolved_at ?? r.updated_at);
@@ -1325,14 +1460,18 @@ export class Store {
   getThreadDraftAmbiguity(
     threadId: string,
     target: {
-      excludeCardId: string | null;
-      excludeCommsId: string | null;
+      excludeCardIds: readonly string[];
+      excludeCommsIds: readonly string[];
+      sinceIso: string;
       sourceMessageId: string | null;
       contact: string | null;
       channel: string | null;
       fullText: string | null;
     }
   ): { hasAnySibling: boolean; hasSameContactSibling: boolean } {
+    const sinceMs = Date.parse(target.sinceIso);
+    const excludedCards = new Set(target.excludeCardIds.filter(Boolean));
+    const excludedComms = new Set(target.excludeCommsIds.filter(Boolean));
     const targetContact = normalizeContact(target.contact);
     const targetChannel = target.channel ? normalizeCommsChannel(target.channel).toLowerCase() : null;
     const targetBody = target.fullText?.trim().replace(/\s+/g, ' ') ?? null;
@@ -1363,18 +1502,25 @@ export class Store {
     try {
       const commsRows = this.db
         .prepare(
-          `SELECT id, contact, channel, full_text, source_message_id FROM comms_items
+          `SELECT id, state, updated_at, contact, channel, full_text, source_message_id FROM comms_items
            WHERE thread_id = ? AND direction = 'outbound_draft' AND state != 'archived'`
         )
         .all(threadId) as {
         id: string;
+        state: string;
+        updated_at: string;
         contact: string;
         channel: string;
         full_text: string;
         source_message_id: string | null;
       }[];
       for (const row of commsRows) {
-        if (target.excludeCommsId && row.id === target.excludeCommsId) continue;
+        if (excludedComms.has(row.id)) continue;
+        // Ignore historical drafts already resolved before the current reservation timestamp.
+        const rowUpdatedMs = Date.parse(row.updated_at);
+        if (row.state !== 'pending_review' && Number.isFinite(sinceMs) && Number.isFinite(rowUpdatedMs) && rowUpdatedMs < sinceMs) {
+          continue;
+        }
         if (
           isSameDraft({
             contact: row.contact,
@@ -1393,12 +1539,30 @@ export class Store {
 
       const cardRows = this.db
         .prepare(
-          `SELECT id, ask_message_id, metadata_json FROM cards
+          `SELECT id, status, resolved_at, updated_at, ask_message_id, metadata_json FROM cards
            WHERE thread_id = ? AND kind = 'outbound_draft' AND status != 'hidden'`
         )
-        .all(threadId) as { id: string; ask_message_id: string | null; metadata_json: string }[];
+        .all(threadId) as {
+        id: string;
+        status: string;
+        resolved_at: string | null;
+        updated_at: string;
+        ask_message_id: string | null;
+        metadata_json: string;
+      }[];
       for (const row of cardRows) {
-        if (target.excludeCardId && row.id === target.excludeCardId) continue;
+        if (excludedCards.has(row.id)) continue;
+        // Ignore historical draft cards already closed before the current reservation timestamp.
+        const rowActivityMs = Date.parse(row.resolved_at ?? row.updated_at);
+        if (
+          row.status !== 'open' &&
+          row.status !== 'snoozed' &&
+          Number.isFinite(sinceMs) &&
+          Number.isFinite(rowActivityMs) &&
+          rowActivityMs < sinceMs
+        ) {
+          continue;
+        }
         let meta: Record<string, unknown> = {};
         try {
           meta = JSON.parse(row.metadata_json || '{}');
@@ -1411,7 +1575,7 @@ export class Store {
             : typeof meta.commsId === 'string' && meta.commsId
               ? meta.commsId
               : null;
-        if (target.excludeCommsId && metaDraftId === target.excludeCommsId) continue;
+        if (metaDraftId && excludedComms.has(metaDraftId)) continue;
         const metaContact =
           typeof meta.draftContact === 'string'
             ? meta.draftContact
@@ -1567,8 +1731,10 @@ export class Store {
       const supersededByNewRevision =
         newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs));
       const rowBodyNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
+      // Only match legacy unscoped rows (source_message_id IS NULL) by identical body so a
+      // distinct newer ask with its own source_message_id is never archived during a temporary gap.
       const duplicatesActiveDraft =
-        activeBodyKeys.has(`${exactKey}::${rowBodyNorm}`) ||
+        (!row.source_message_id && activeBodyKeys.has(`${exactKey}::${rowBodyNorm}`)) ||
         Boolean(row.source_message_id && activeSourceKeys.has(`${exactKey}::${row.source_message_id}`));
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const threadFinishedAfterDraft =
@@ -2016,12 +2182,16 @@ export class Store {
   }
 
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
+    const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE comms_items SET state = ?, wait_reason = CASE WHEN ? = 'waiting' THEN wait_reason ELSE NULL END
+        `UPDATE comms_items
+         SET state = ?,
+             wait_reason = CASE WHEN ? = 'waiting' THEN wait_reason ELSE NULL END,
+             updated_at = CASE WHEN ? = 'approved' THEN ? ELSE updated_at END
          WHERE id = ?`
       )
-      .run(state, state, id);
+      .run(state, state, state, now, id);
     return this.getCommsById(id);
   }
 

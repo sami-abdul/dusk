@@ -26,11 +26,12 @@ const PR_DEADLINE_MONTH =
   '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 const PR_DEADLINE_DAY = `(?:today|tomorrow|tonight|eod|eow|end\\s+of\\s+(?:the\\s+)?(?:day|week|business)|noon|midnight|(?:(?:this|next)\\s+)?${PR_DEADLINE_WEEKDAY}|(?:this|next)\\s+week)`;
 const PR_DEADLINE_PART = '(?:morning|afternoon|evening|night|noon|midnight|eod|end\\s+of\\s+day)';
-const PR_DEADLINE_TIME = `(?:\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)|\\d{1,2}:\\d{2})(?:\\s*${PR_DEADLINE_TZ})?`;
+const PR_DEADLINE_TIME = `(?:\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)|\\d{1,2}:\\d{2}|\\d{1,2}\\s*${PR_DEADLINE_TZ})(?:\\s*${PR_DEADLINE_TZ})?`;
 const PR_DEADLINE_DATE = `(?:\\d{1,2}(?:st|nd|rd|th)?\\s+${PR_DEADLINE_MONTH}|${PR_DEADLINE_MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?|\\d{4}-\\d{2}-\\d{2})`;
 const PR_DEADLINE_UNIT = `(?:${PR_DEADLINE_TIME}|${PR_DEADLINE_DATE}|${PR_DEADLINE_DAY}(?:\\s+${PR_DEADLINE_PART})?)`;
+const PR_DEADLINE_AT_TIME = `(?:${PR_DEADLINE_TIME}|\\d{1,2}(?:\\s*${PR_DEADLINE_TZ})?)`;
 const PR_DEADLINE_SUFFIX_RE = new RegExp(
-  `\\s*(?:by|before)\\s+${PR_DEADLINE_UNIT}(?:(?:,?\\s+|\\s+at\\s+|\\s+on\\s+)${PR_DEADLINE_UNIT}){0,2}(?:\\s*${PR_DEADLINE_TZ})?\\s*[.!)]*$`,
+  `\\s*(?:by|before)\\s+${PR_DEADLINE_UNIT}(?:(?:,?\\s+|\\s+on\\s+)${PR_DEADLINE_UNIT}|\\s+at\\s+${PR_DEADLINE_AT_TIME}){0,2}(?:\\s*${PR_DEADLINE_TZ})?\\s*[.!)]*$`,
   'i'
 );
 
@@ -48,7 +49,22 @@ function normalizeGithubPrLinks(text: string): string | null {
       }
       const repo = gh[1].toLowerCase();
       const num = gh[2];
-      const labelRepos = [...label.matchAll(/\b([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/gi)];
+      const trimmedLabel = label.trim();
+      const labelGhUrl = trimmedLabel.match(
+        /^https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s)]*)?$/i
+      );
+      if (labelGhUrl) {
+        if (labelGhUrl[1].toLowerCase() !== repo || labelGhUrl[2] !== num) {
+          mismatch = true;
+          return full;
+        }
+        return `${gh[1]}#${num}`;
+      }
+      const labelRepos = [
+        ...trimmedLabel.matchAll(
+          /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?=\s*(?:pr|pull(?:\s+request)?)?\s*#?\d+\b|\s*$)/gi
+        ),
+      ];
       for (const [, lblRepo] of labelRepos) {
         if (lblRepo.toLowerCase() !== repo) {
           mismatch = true;
@@ -182,11 +198,18 @@ function canonicalLoginUrlIdentity(raw: string): string {
       .sort()
       .join(' ');
     let basePath = url.pathname.replace(/\/+$/, '');
-    const m = basePath.match(/^(.*\/(?:device|activate|login|verify|authorize|auth|link|a))\/([^/]+)$/i);
-    if (m && !isStableLoginSegment(m[2])) {
-      basePath = m[1];
+    const hostLower = url.host.toLowerCase();
+    // Strip Tailscale one-time `/a/<token>` auth codes ONLY on tailscale.com hosts so generic
+    // account paths like `/a/finance` and `/a/legal` stay distinct.
+    if (/(?:^|\.)tailscale\.com$/i.test(hostLower) && /^\/a\/[^/]+$/i.test(basePath)) {
+      basePath = '/a';
+    } else {
+      const m = basePath.match(/^(.*\/(?:device|activate|login|verify|authorize|auth|link))\/([^/]+)$/i);
+      if (m && !isStableLoginSegment(m[2])) {
+        basePath = m[1];
+      }
     }
-    return `${url.host.toLowerCase()}${basePath}${identity ? ' ' + identity : ''}`.trim();
+    return `${hostLower}${basePath}${identity ? ' ' + identity : ''}`.trim();
   } catch {
     return cleaned.toLowerCase();
   }

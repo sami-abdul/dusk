@@ -586,10 +586,11 @@ export function classifyCommsAttention(input: {
   const externalAsksWhen = Boolean(
     lastExternalMsg &&
       !externalAsksApproval &&
-      /\bwhen(?:['’]?s|\s+(?:is|are|will|does|do|can|should|was|were))\b|\b(?:what\s+time\b|which\s+day\b|what\s+date\b)/i.test(
+      /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time\b|which\s+day\b|what\s+date\b)/i.test(
         lastExternalMsg.text
       )
   );
+  const teamExplicitlyApproves = /\b(?:approved|signed\s+off)\b/i.test(newest);
   const teamGivesApprovalOrClosure =
     /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
   const teamMentionsSchedule =
@@ -632,12 +633,18 @@ export function classifyCommsAttention(input: {
     return !replyTopics.some((t) => askSet.has(t));
   };
   const topicMismatch = lastExternalMsg ? hasSpecificTopicMismatch(lastExternalMsg.text, newest) : false;
+  const sharesNonScheduleTopic = (askText: string, replyText: string): boolean => {
+    const askNonSched = new Set(contentTopicTokens(askText, true));
+    if (askNonSched.size === 0) return false;
+    return contentTopicTokens(replyText, true).some((t) => askNonSched.has(t));
+  };
   const teamAddressesAsk =
     !lastExternalMsg ||
     (!topicMismatch &&
       (externalAsksApproval
-        ? teamGivesApprovalOrClosure &&
-          !(teamMentionsSchedule && !sharesTopicWithAsk(lastExternalMsg.text, newest))
+        ? teamExplicitlyApproves ||
+          (teamGivesApprovalOrClosure &&
+            !(teamMentionsSchedule && !sharesNonScheduleTopic(lastExternalMsg.text, newest)))
         : externalAsksWhen
           ? teamMentionsSchedule || sharesTopicWithAsk(lastExternalMsg.text, newest)
           : TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(lastExternalMsg.text, newest)));
