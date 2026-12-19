@@ -299,6 +299,7 @@ export function App() {
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
   const retiredBootIdsRef = useRef<Set<string>>(new Set());
   const setSnapshot = useCallback((next: DashboardSnapshot) => {
+    if (!next || typeof next !== 'object' || !Array.isArray(next.cards)) return;
     setSnapshotRaw((prev) => {
       if (!prev) return next;
       const prevBoot = prev.serverBootId;

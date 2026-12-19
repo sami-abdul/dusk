@@ -502,9 +502,16 @@ export async function createApp(opts?: {
         }
         return reply
           .code(res.timedOut ? 504 : 502)
-          .send({ error: res.stderr || 'Failed to dispatch to T3 thread' });
+          .send({
+            error: res.stderr || 'Failed to dispatch to T3 thread',
+            dispatchFailedBeforeDelivery: !res.timedOut,
+          });
       }
-      store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+      try {
+        store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+      } catch (err) {
+        console.warn('[reply] finalizeDispatchedReply failed after T3 delivery:', err);
+      }
       store.recordAudit({
         action: 't3_reply',
         targetType: 'card',
@@ -532,13 +539,20 @@ export async function createApp(opts?: {
         });
         // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
         if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
+          const draftId =
+            typeof card.metadata.draftId === 'string' ? card.metadata.draftId : null;
           const draftContact =
             typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : null;
-          const draftText =
-            typeof card.metadata.draftText === 'string' ? card.metadata.draftText : null;
+          const draftBody =
+            typeof card.metadata.draftBody === 'string'
+              ? card.metadata.draftBody
+              : typeof card.metadata.draftText === 'string'
+                ? card.metadata.draftText
+                : null;
           store.approvePendingDraftCommsForThread(card.threadId, draftContact, {
+            draftId,
             createdAtCeiling: card.askCreatedAt,
-            expectedBody: draftText,
+            expectedBody: draftBody,
           });
         }
         store.reconcileWorkstreamsFromOpenCards();
@@ -632,6 +646,16 @@ export async function createApp(opts?: {
           if (decideRequestKey) replyRequests.delete(decideRequestKey);
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
+        // Re-verify the card is still open on the same ask after awaiting exclusion policy.
+        const beforeDispatch = store.getCardById(id);
+        if (
+          !beforeDispatch ||
+          beforeDispatch.status !== 'open' ||
+          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes)
+        ) {
+          if (decideRequestKey) replyRequests.delete(decideRequestKey);
+          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+        }
         const dispatchedAt = new Date().toISOString();
         const dispatchId = store.recordDispatchedReply(
           card.threadId,
@@ -648,9 +672,16 @@ export async function createApp(opts?: {
           }
           return reply
             .code(res.timedOut ? 504 : 502)
-            .send({ error: res.stderr || 'Failed to dispatch decisions to T3 thread' });
+            .send({
+              error: res.stderr || 'Failed to dispatch decisions to T3 thread',
+              dispatchFailedBeforeDelivery: !res.timedOut,
+            });
         }
-        store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+        try {
+          store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+        } catch (err) {
+          console.warn('[decide] finalizeDispatchedReply failed after T3 delivery:', err);
+        }
       }
 
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
@@ -718,10 +749,10 @@ export async function createApp(opts?: {
           .code(409)
           .send({ error: 'This card updated with a newer ask; refresh before accepting defaults.' });
       }
-      if (card.kind === 'outbound_draft' || card.kind === 'auth_grant') {
+      if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || Boolean(card.metadata?.t3RuntimeRequest)) {
         return reply
           .code(400)
-          .send({ error: 'Outbound drafts and auth grants require explicit operator action.' });
+          .send({ error: 'Outbound drafts, auth grants, and native T3 requests require explicit operator action.' });
       }
 
       const expectedAskMsgId = card.askMessageId ?? null;
@@ -764,6 +795,14 @@ export async function createApp(opts?: {
         if (await isThreadExcludedById(config, card.threadId)) {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
+        const beforeDispatch = store.getCardById(id);
+        if (
+          !beforeDispatch ||
+          beforeDispatch.status !== 'open' ||
+          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes)
+        ) {
+          return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
+        }
         const dispatchedAt = new Date().toISOString();
         const dispatchId = store.recordDispatchedReply(
           card.threadId,
@@ -779,9 +818,16 @@ export async function createApp(opts?: {
           }
           return reply
             .code(res.timedOut ? 504 : 502)
-            .send({ error: res.stderr || 'Failed to dispatch default to T3' });
+            .send({
+              error: res.stderr || 'Failed to dispatch default to T3',
+              dispatchFailedBeforeDelivery: !res.timedOut,
+            });
         }
-        store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+        try {
+          store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
+        } catch (err) {
+          console.warn('[take-default] finalizeDispatchedReply failed after T3 delivery:', err);
+        }
       }
 
       const freshCard = store.getCardById(card.id);
@@ -1271,11 +1317,21 @@ export async function createApp(opts?: {
         action: z.enum(['approved_sent', 'archive', 'request_revision']),
         revisionNote: z.string().max(4000).optional(),
         expectedBodyHash: z.string().min(1).max(128).optional(),
+        clientRequestId: z.string().min(1).max(128).optional(),
       })
       .parse(req.body);
 
     const item = store.getCommsById(id);
     if (!item) return reply.code(404).send({ error: 'Comms item not found' });
+
+    const commsRequestKey = body.clientRequestId
+      ? JSON.stringify(['comms', id, body.action, body.clientRequestId])
+      : null;
+    if (commsRequestKey && (replyRequests.get(commsRequestKey) ?? 0) > Date.now()) {
+      return reply
+        .code(409)
+        .send({ error: 'This comms action was already dispatched. Check the thread before retrying.' });
+    }
 
     const draftChanged = () => store.getCommsById(id)?.fullText !== item.fullText;
     if (body.expectedBodyHash !== undefined) {
@@ -1284,6 +1340,17 @@ export async function createApp(opts?: {
         crypto.createHash('sha256').update(text).digest('hex') === expected);
       if (!matches) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
     }
+
+    const reserveCommsRequest = () => {
+      if (!commsRequestKey) return true;
+      const now = Date.now();
+      for (const [key, expires] of replyRequests) {
+        if (expires <= now) replyRequests.delete(key);
+      }
+      if (replyRequests.size >= 4096) return false;
+      replyRequests.set(commsRequestKey, now + 10 * 60_000);
+      return true;
+    };
 
     if (body.action === 'request_revision') {
       const note = body.revisionNote?.trim() ?? '';
@@ -1296,49 +1363,69 @@ export async function createApp(opts?: {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+      if (!reserveCommsRequest()) {
+        return reply.code(429).send({ error: 'Too many recent requests. Please retry later.' });
+      }
       const res = await dispatchToT3Thread(
         config,
         item.threadId,
         `Revise the draft for ${item.contact}: ${note}`
       );
       if (!res.ok) {
-        return reply.code(502).send({ error: res.stderr || 'Failed to dispatch revision request' });
+        if (!res.timedOut && commsRequestKey) replyRequests.delete(commsRequestKey);
+        return reply.code(res.timedOut ? 504 : 502).send({
+          error: res.stderr || 'Failed to dispatch revision request',
+          dispatchFailedBeforeDelivery: !res.timedOut,
+        });
       }
-      store.recordAudit({
-        action: 'draft_revision',
-        targetType: 'comms',
-        targetId: item.id,
-        summary: `Requested revision on draft for ${item.contact}`,
-        detail: note,
-      });
+      try {
+        store.recordAudit({
+          action: 'draft_revision',
+          targetType: 'comms',
+          targetId: item.id,
+          summary: `Requested revision on draft for ${item.contact}`,
+          detail: note,
+        });
+      } catch (err) {
+        console.warn('[comms/confirm] recordAudit failed after revision dispatch:', err);
+      }
       return { ok: true, snapshot: sync.emitSnapshot() };
     }
 
     if (body.action === 'approved_sent' && item.threadId) {
       if (!(await isThreadExcludedById(config, item.threadId))) {
         if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+        if (!reserveCommsRequest()) {
+          return reply.code(429).send({ error: 'Too many recent requests. Please retry later.' });
+        }
         const res = await dispatchToT3Thread(config, item.threadId, `Sent message to ${item.contact}.`);
         if (!res.ok) {
-          return reply
-            .code(502)
-            .send({ error: res.stderr || 'Failed to notify thread of confirmed send' });
+          if (!res.timedOut && commsRequestKey) replyRequests.delete(commsRequestKey);
+          return reply.code(res.timedOut ? 504 : 502).send({
+            error: res.stderr || 'Failed to notify thread of confirmed send',
+            dispatchFailedBeforeDelivery: !res.timedOut,
+          });
         }
       }
     }
 
     if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
     const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
-    store.updateCommsState(item.id, nextState);
-    if (body.action === 'approved_sent' && item.threadId) {
-      store.resolveConfirmedDraft(item);
+    try {
+      store.updateCommsState(item.id, nextState);
+      if (body.action === 'approved_sent' && item.threadId) {
+        store.resolveConfirmedDraft(item);
+      }
+      store.recordAudit({
+        action: `comms_${body.action}`,
+        targetType: 'comms',
+        targetId: item.id,
+        summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
+        detail: item.channel,
+      });
+    } catch (err) {
+      console.warn('[comms/confirm] post-dispatch persistence warning:', err);
     }
-    store.recordAudit({
-      action: `comms_${body.action}`,
-      targetType: 'comms',
-      targetId: item.id,
-      summary: `${body.action === 'approved_sent' ? 'Confirmed sent' : 'Archived'}: ${item.contact}`,
-      detail: item.channel,
-    });
 
     return { ok: true, snapshot: sync.emitSnapshot() };
   });

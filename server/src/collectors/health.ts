@@ -284,8 +284,10 @@ export async function collectHealthAndUsage(
       name: providerId.replace(/^antigravity_/, 'antigravity:'),
       provider,
       providerId,
-      state: 'can_serve',
-      canServe: true,
+      // Providers observed only in runs.jsonl (omitted from readings.jsonl) must NEVER synthesize
+      // can_serve, otherwise a partial reading clears an open signed-out alert.
+      state: 'limited',
+      canServe: false,
       fiveHourPct: null,
       sevenDayPct: null,
       fiveHourResetsAt: null,
@@ -376,7 +378,7 @@ export async function collectHealthAndUsage(
 
         if (mappedState === 'broken') {
           if (isLoginAuthCheck && Array.isArray(chk.items) && chk.items.length > 0) {
-            const brokenHints = chk.items.map((x) => x.toLowerCase());
+            const brokenHints = chk.items.map((x) => String(x ?? '').toLowerCase());
             for (const sub of subscriptions) {
               if (
                 brokenHints.some(

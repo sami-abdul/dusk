@@ -42,22 +42,13 @@ function isOperatorSender(
   const normalize = (name: string) => name.normalize('NFKC').replace(/^["']|["']$/g, '')
     .trim().toLowerCase().replace(/\s+/g, ' ');
   const normDisplay = normalize(displayName);
-  const ORG_ROLE_TOKENS = new Set([
-    'support', 'team', 'bot', 'admin', 'helpdesk', 'service', 'services', 'notifications',
-    'notification', 'system', 'billing', 'sales', 'ops', 'noreply', 'no-reply', 'desk', 'portal',
-  ]);
-  const displayTokens = normDisplay.split(/\s+/).filter(Boolean);
-  const hasOrgRoleSuffix = displayTokens.some((tok) => ORG_ROLE_TOKENS.has(tok));
+  // Strip optional trailing parenthetical/bracket role labels (e.g. "Sami (LFG)") without ever
+  // matching a different person who shares only a first name or surname (e.g. "Jordan Kent").
+  const strippedRoleDisplay = normalize(normDisplay.replace(/\s*(?:\([^)]*\)|\[[^\]]*\])\s*$/g, ''));
   return operatorNames.some((name) => {
     const normName = normalize(name);
     if (!normName) return false;
-    if (normName === normDisplay) return true;
-    // Allow first-name/full-name token match (e.g. "First" matching "First Last") only when the
-    // sender is a real person name and NOT a service/support desk like "Operator Support".
-    if (!hasOrgRoleSuffix && normName.length >= 3 && !/^(?:me|you|myself|operator)$/i.test(normName)) {
-      return displayTokens.includes(normName);
-    }
-    return false;
+    return normName === normDisplay || normName === strippedRoleDisplay;
   });
 }
 
@@ -583,6 +574,8 @@ export function classifyCommsAttention(input: {
     /\b(?:needs? (?:a |your )?(?:decision|approval|sign-?off|review|input)|your (?:approval|sign-?off|review|input|decision|call|ok|okay)|waiting (?:on|for) (?:you|your|approval|decision|sign-?off)|over to you|need you|for you to (?:decide|approve|review|confirm|handle)|up to you|defer(?:ring)? to you|you(?:'ll| will) (?:need to|have to)|for your (?:review|approval)|please (?:approve|review|confirm)|approve\s+it|sign\s+off\s+on)\b/i.test(newest);
   const teamUnavailable =
     /\b(?:on leave|out of office|\booo\b|away today|off today|day off|sick leave|unavailable|not available|can['’]?t (?:handle|take|cover|join|make it|say|confirm)|cannot (?:handle|take|cover|join|make it|say|confirm)|won['’]?t be able|on vacation|on holiday|do(?:n't| not) know|not sure|unsure|no idea|haven['’]?t heard|let me check|will check|checking on)\b/i.test(newest);
+  const teamNegatedOrPending =
+    /\b(?:not\s+(?:yet\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|send|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
   const lastExternalMsg = [...parsed.messages]
     .reverse()
     .find((m) => !m.isOperator && !isOperatorSender(m.sender, team) && !isBridgeStubText(m.text));
@@ -590,19 +583,60 @@ export function classifyCommsAttention(input: {
     lastExternalMsg &&
       /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i.test(lastExternalMsg.text)
   );
+  const externalAsksWhen = Boolean(
+    lastExternalMsg &&
+      /\b(?:when\b|what\s+time\b|which\s+day\b|what\s+date\b)/i.test(lastExternalMsg.text)
+  );
   const teamGivesApprovalOrClosure =
     /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
+  const teamMentionsSchedule =
+    /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|at\s+\d{1,2}\b|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i.test(newest);
+  const TOPIC_STOP = new Set([
+    'the', 'and', 'for', 'are', 'was', 'were', 'can', 'not', 'you', 'but', 'yet', 'has', 'had',
+    'our', 'its', 'who', 'how', 'why', 'when', 'what', 'which', 'where', 'all', 'any', 'one',
+    'two', 'get', 'got', 'set', 'let', 'put', 'out', 'off', 'now', 'too', 'very', 'until',
+    'before', 'after', 'still', 'this', 'that', 'these', 'those', 'with', 'from', 'into',
+    'about', 'just', 'already', 'also', 'here', 'there', 'them', 'they', 'your', 'ours', 'mine',
+    'have', 'been', 'will', 'would', 'could', 'should', 'please', 'thanks', 'thank', 'hello',
+    'good', 'great', 'looks', 'sure', 'okay', 'done', 'approved', 'approve', 'confirmed',
+    'confirm', 'handled', 'handle', 'fixed', 'fix', 'resolved', 'resolve', 'sorted', 'decided',
+    'completed', 'complete', 'sent', 'send', 'ready', 'taken', 'care', 'signed', 'updated',
+    'update', 'checked', 'check', 'pushed', 'merged', 'shared', 'answered', 'replied', 'team',
+    'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
+  ]);
+  const DELIVERY_OR_SCHEDULE_WORDS = new Set([
+    'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
+    'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'portal', 'over', 'slack',
+    'email', 'missive', 'whatsapp', 'chat', 'channel', 'thread', 'drive', 'link', 'links',
+  ]);
+  const contentTopicTokens = (text: string): string[] =>
+    (text.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? []).filter(
+      (w) => !TOPIC_STOP.has(w) && !DELIVERY_OR_SCHEDULE_WORDS.has(w)
+    );
+  const hasSpecificTopicMismatch = (askText: string, replyText: string): boolean => {
+    if (externalAsksWhen && teamMentionsSchedule) return false;
+    const askTopics = contentTopicTokens(askText);
+    const replyTopics = contentTopicTokens(replyText);
+    if (askTopics.length === 0 || replyTopics.length === 0) return false;
+    const askSet = new Set(askTopics);
+    return !replyTopics.some((t) => askSet.has(t));
+  };
+  const topicMismatch = lastExternalMsg ? hasSpecificTopicMismatch(lastExternalMsg.text, newest) : false;
   const teamAddressesAsk =
     !lastExternalMsg ||
-    (externalAsksApproval
-      ? teamGivesApprovalOrClosure
-      : TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(lastExternalMsg.text, newest));
+    (!topicMismatch &&
+      (externalAsksApproval
+        ? teamGivesApprovalOrClosure
+        : externalAsksWhen
+          ? teamMentionsSchedule || sharesTopicWithAsk(lastExternalMsg.text, newest)
+          : TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(lastExternalMsg.text, newest)));
   if (team.length && isOperatorSender(effectiveLastSender, team)
       && Boolean(lastExternalMsg)
       && !isBridgeStubText(newest)
       && !isClosingAcknowledgment(newest, input.operatorNames)
       && !teamEscalatesToOperator
       && !teamUnavailable
+      && !teamNegatedOrPending
       && teamAddressesAsk
       && !/[?？]|\b(?:can you|could you|please|need you to)\b/i.test(newest)) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team' };

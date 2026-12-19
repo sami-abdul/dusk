@@ -26,7 +26,7 @@ import { InputMessage } from '@/components/ui/input-message';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import { ApiError, api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import {
   commsPreviewLine,
   commsSubjectLine,
@@ -375,18 +375,36 @@ export function CommsView({
     }
   };
 
+  const revisionReqRef = useRef<{ key: string; id: string } | null>(null);
+  const confirmReqRef = useRef<{ key: string; id: string } | null>(null);
+
   const requestRevision = async (item: CommsItem, note: string) => {
     const text = note.trim();
     if (!text || revising) return;
     setRevising(true);
+    const bodyHash = sha256Hex(item.fullText);
+    const reqKey = `${item.id}::${bodyHash}::${text}`;
+    if (!revisionReqRef.current || revisionReqRef.current.key !== reqKey) {
+      revisionReqRef.current = {
+        key: reqKey,
+        id: `rev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      };
+    }
     try {
-      const res = await api.confirmComms(item.id, 'request_revision', text);
+      const res = await api.confirmComms(item.id, 'request_revision', text, {
+        expectedBodyHash: bodyHash,
+        clientRequestId: revisionReqRef.current.id,
+      });
+      revisionReqRef.current = null;
       onSnapshot(res.snapshot);
       const revKey = scopedDraftKey(item.workspace, 'comms-revision', item.id);
       clearScopedDraft(revKey);
       setRevisionNoteState('');
       toast.success('Revision request sent to thread');
     } catch (err) {
+      if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
+        revisionReqRef.current = null;
+      }
       toast.error('Revision request failed', { description: (err as Error).message });
     } finally {
       setRevising(false);
@@ -661,14 +679,28 @@ export function CommsView({
                       onConfirm={async () => {
                         if (confirmingId === active.id) return;
                         setConfirmingId(active.id);
+                        const reqKey = `${active.id}::${activeBodyHash}`;
+                        if (!confirmReqRef.current || confirmReqRef.current.key !== reqKey) {
+                          confirmReqRef.current = {
+                            key: reqKey,
+                            id: `comms-confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+                          };
+                        }
                         try {
                           const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
                             expectedBodyHash: activeBodyHash,
+                            clientRequestId: confirmReqRef.current.id,
                           });
+                          confirmReqRef.current = null;
                           if (draftStorageKey) clearScopedDraft(draftStorageKey);
                           if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
                           onSnapshot(res.snapshot);
                           toast.success(`Marked sent for ${active.contact}`);
+                        } catch (err) {
+                          if (err instanceof ApiError && (err.dispatchFailedBeforeDelivery || (err.status >= 400 && err.status < 500))) {
+                            confirmReqRef.current = null;
+                          }
+                          throw err;
                         } finally {
                           setConfirmingId((cur) => (cur === active.id ? null : cur));
                         }

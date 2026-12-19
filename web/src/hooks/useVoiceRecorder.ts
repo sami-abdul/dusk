@@ -18,11 +18,14 @@ interface ActiveTake {
   stream: MediaStream;
   chunks: BlobPart[];
   discard: boolean;
+  targetKey?: string;
 }
 
 export interface VoiceRecorderOptions {
-  /** Called if a transcript finishes after the component unmounted (e.g. user switched cards). */
-  onBackgroundTranscript?: (text: string) => void;
+  /** Scope identifier (e.g. cardId + askMessageId) captured when recording starts so a delayed transcript never lands in a newer ask. */
+  targetKey?: string;
+  /** Called if a transcript finishes after the component unmounted or its targetKey changed. */
+  onBackgroundTranscript?: (text: string, capturedTargetKey?: string) => void;
   /** Called if an active microphone recording had to be discarded because the component unmounted. */
   onDiscardedOnUnmount?: () => void;
 }
@@ -57,6 +60,8 @@ export function useVoiceRecorder(
   onBackgroundTranscriptRef.current = options.onBackgroundTranscript;
   const onDiscardedOnUnmountRef = useRef(options.onDiscardedOnUnmount);
   onDiscardedOnUnmountRef.current = options.onDiscardedOnUnmount;
+  const targetKeyRef = useRef(options.targetKey);
+  targetKeyRef.current = options.targetKey;
 
   const stopMeter = useCallback(() => {
     if (meterRef.current !== null) {
@@ -170,6 +175,7 @@ export function useVoiceRecorder(
         stream,
         chunks: [],
         discard: false,
+        targetKey: targetKeyRef.current,
       };
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) take.chunks.push(ev.data);
@@ -191,8 +197,8 @@ export function useVoiceRecorder(
         try {
           const res = await api.transcribeAudio(blob);
           const clean = res.text.trim();
-          if (unmountedRef.current) {
-            if (clean) onBackgroundTranscriptRef.current?.(clean);
+          if (unmountedRef.current || (take.targetKey !== undefined && take.targetKey !== targetKeyRef.current)) {
+            if (clean) onBackgroundTranscriptRef.current?.(clean, take.targetKey);
             return;
           }
           if (clean) {

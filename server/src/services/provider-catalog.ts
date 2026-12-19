@@ -46,6 +46,41 @@ const optionSpecs = new Map<string, [string, string, string, string[]]>([
   ['antigravity', ['thought_level', 'Thinking Level', 'medium', ['low', 'medium', 'high', 'xhigh']]],
 ]);
 
+function manifestModelOptions(spec: Json, profileName: unknown, driver: string): ProviderOptionSpec[] {
+  const fallback = modelOptions(driver);
+  if (typeof profileName !== 'string' || !profileName) return fallback;
+  const profiles = record(spec.profiles);
+  const profile = record(profiles[profileName]);
+  const descriptors = list(record(profile.capabilities).optionDescriptors);
+  if (!descriptors.length) return fallback;
+  const primaryId = optionSpecs.get(driver)?.[0];
+  const parsed: ProviderOptionSpec[] = [];
+  for (const rawDesc of descriptors) {
+    const desc = record(rawDesc);
+    if (desc.type !== 'select' || typeof desc.id !== 'string' || !identifier(desc.id)) continue;
+    if (primaryId && desc.id !== primaryId && !KNOWN_EFFORT_KEYS.has(desc.id)) continue;
+    const rawOpts = list(desc.options);
+    const values: { value: string; label: string }[] = [];
+    let defaultValue = '';
+    for (const rawOpt of rawOpts) {
+      const opt = record(rawOpt);
+      const val = typeof opt.id === 'string' ? opt.id : typeof opt.value === 'string' ? opt.value : '';
+      if (!val || !identifier(val)) continue;
+      values.push({ value: val, label: label(opt.label, val) });
+      if (opt.isDefault === true) defaultValue = val;
+    }
+    if (values.length > 0) {
+      parsed.push({
+        id: desc.id,
+        label: label(desc.label, optionSpecs.get(driver)?.[1] ?? desc.id),
+        defaultValue: defaultValue || values[0].value,
+        values,
+      });
+    }
+  }
+  return parsed.length > 0 ? parsed : fallback;
+}
+
 function modelOptions(driver: string): ProviderOptionSpec[] {
   const spec = optionSpecs.get(driver);
   if (!spec) return [];
@@ -129,6 +164,7 @@ function modelsFor(settings: Json, manifest: Json, id: string, driver: string, i
   const spec = record(providers[driver]);
   const current = list(record(manifest.currentModels)[driver]).filter(identifier);
   const names = new Map<string, string>();
+  const profilesBySlug = new Map<string, unknown>();
   const models = new Map<string, string>();
   const prefs = record(record(settings.providerModelPreferences)[id]);
   const hidden = new Set(list(prefs.hiddenModels).filter(identifier));
@@ -137,6 +173,7 @@ function modelsFor(settings: Json, manifest: Json, id: string, driver: string, i
     const item = record(raw);
     const slug = typeof raw === 'string' ? raw : item.slug ?? item.id;
     if (!identifier(slug) || item.enabled === false) return;
+    if (item.profile !== undefined) profilesBySlug.set(slug, item.profile);
     target.set(slug, label(item.name ?? item.label, names.get(slug) ?? slug));
   }
 
@@ -165,7 +202,7 @@ function modelsFor(settings: Json, manifest: Json, id: string, driver: string, i
   ]);
   return [...order].flatMap((slug) =>
     typeof slug === 'string' && models.has(slug) && !hidden.has(slug)
-      ? [{ id: slug, label: models.get(slug)!, options: modelOptions(driver) }] : []
+      ? [{ id: slug, label: models.get(slug)!, options: manifestModelOptions(spec, profilesBySlug.get(slug), driver) }] : []
   );
 }
 
@@ -254,7 +291,7 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
 }
 
 const KNOWN_EFFORT_KEYS = new Set(['effort', 'reasoningEffort', 'thought_level']);
-const KNOWN_EFFORT_VALUES = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink']);
+const KNOWN_EFFORT_VALUES = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink', 'ultracode']);
 
 /**
  * Validates requested thread model options against the discovered provider catalog.
@@ -269,21 +306,31 @@ export function validateProviderModelOptions(
   modelId: string | undefined,
   options: Record<string, string> | undefined
 ): { ok: true } | { ok: false; error: string } {
-  if (!options || Object.keys(options).length === 0) return { ok: true };
-  for (const [key, value] of Object.entries(options)) {
+  const opts = options ?? {};
+  for (const [key, value] of Object.entries(opts)) {
     if (key.startsWith('-') || value.startsWith('-')) {
       return { ok: false, error: `Invalid option "${key}=${value}"` };
     }
   }
-  const catalog = providerId
-    ? getProviderCatalog(config, store ?? { listSubscriptions: () => [] })
-    : [];
-  const entry = providerId ? catalog.find((item) => item.providerInstanceId === providerId) : undefined;
-  if (entry) {
+  const catalog = getProviderCatalog(config, store ?? { listSubscriptions: () => [] });
+  if (catalog.length > 0 && providerId) {
+    const entry = catalog.find((item) => item.providerInstanceId === providerId);
+    if (!entry) {
+      return { ok: false, error: `Unknown provider "${providerId}"` };
+    }
+    if (!entry.enabled) {
+      return { ok: false, error: `Provider "${providerId}" is disabled` };
+    }
     const model = modelId ? entry.models.find((m) => m.id === modelId) : undefined;
+    if (modelId && entry.models.length > 0 && !model) {
+      return {
+        ok: false,
+        error: `Model "${modelId}" is not available on provider "${providerId}"`,
+      };
+    }
     const allowedSpecs = model?.options?.length ? model.options : modelOptions(entry.driver);
     const byId = new Map(allowedSpecs.map((spec) => [spec.id, new Set(spec.values.map((v) => v.value))]));
-    for (const [key, value] of Object.entries(options)) {
+    for (const [key, value] of Object.entries(opts)) {
       const allowedValues = byId.get(key);
       if (!allowedValues) {
         return { ok: false, error: `Option "${key}" is not supported by provider "${providerId}"` };
@@ -297,8 +344,11 @@ export function validateProviderModelOptions(
     }
     return { ok: true };
   }
-  for (const [key, value] of Object.entries(options)) {
-    if (KNOWN_EFFORT_KEYS.has(key) && !KNOWN_EFFORT_VALUES.has(value)) {
+  for (const [key, value] of Object.entries(opts)) {
+    if (!KNOWN_EFFORT_KEYS.has(key)) {
+      return { ok: false, error: `Unsupported option "${key}"` };
+    }
+    if (!KNOWN_EFFORT_VALUES.has(value)) {
       return { ok: false, error: `Unsupported effort value "${value}" for option "${key}"` };
     }
   }

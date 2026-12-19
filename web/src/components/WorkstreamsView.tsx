@@ -540,7 +540,7 @@ export function WorkstreamsView({
                       onSnapshot(res.snapshot);
                       setConfiguringId(null);
                       toast.success(
-                        `Switched ${ws.title} to ${selectedModel.trim()}${selectedEffort ? ` (${selectedEffort})` : ''}`
+                        `Switched ${ws.title} to ${selectedModel.trim()}${safeEffort.effort ? ` (${safeEffort.effort})` : ''}`
                       );
                     }}
                     onActionError={(err) => {

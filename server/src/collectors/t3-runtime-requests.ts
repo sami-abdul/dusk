@@ -106,15 +106,24 @@ function toItem(question: Question, index: number): NeedsOperatorItem {
 const DEVICE_CODE_STOP_WORDS = new Set([
   'HTTP-ONLY', 'READ-ONLY', 'FULL-AUTO', 'REAL-TIME', 'AUTO-SAVE', 'SIGN-IN', 'LOG-IN',
   'ONE-TIME', 'USER-ID', 'AUTH-CODE', 'SELF-HOST', 'LONG-TERM', 'HIGH-RISK', 'ZERO-DOWN',
-  'OPEN-AUTH', 'WORK-TREE', 'TEST-ONLY', 'PROD-ONLY', 'NONE-LEFT',
+  'OPEN-AUTH', 'WORK-TREE', 'TEST-ONLY', 'PROD-ONLY', 'NONE-LEFT', 'FULL-TIME', 'PART-TIME',
+  'USER-NAME', 'REAL-NAME', 'FIRST-NAME', 'LAST-NAME', 'HARD-CODE', 'SAFE-MODE', 'DARK-MODE',
 ]);
 
 function extractDeviceCode(input: string): string | null {
-  const contextual = input.match(
-    /(?:code|enter|use|type|input|verify|device|pair|pin)[^A-Z0-9\n]{0,20}\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/i
-  );
-  if (contextual && !DEVICE_CODE_STOP_WORDS.has(contextual[1].toUpperCase())) {
-    return contextual[1].toUpperCase();
+  // Match uppercase XXXX-XXXX codes even across newlines or parentheticals after a cue keyword
+  // (e.g. "Then enter the code:\n\nQCFK-NWBX", "Code (expires in 10 minutes): QCFK-NWBX")
+  // while NEVER matching lowercase hyphenated English words like "full-time" or "user-name".
+  const cueRe = /\b(?:code|enter|use|type|input|verify|device|pair|pin)\b/gi;
+  let cueMatch: RegExpExecArray | null;
+  while ((cueMatch = cueRe.exec(input)) !== null) {
+    const windowStr = input.slice(cueMatch.index + cueMatch[0].length, cueMatch.index + cueMatch[0].length + 64);
+    for (const m of windowStr.matchAll(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g)) {
+      const candidate = m[1];
+      if (!DEVICE_CODE_STOP_WORDS.has(candidate)) {
+        return candidate;
+      }
+    }
   }
   for (const m of input.matchAll(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g)) {
     const candidate = m[1];
@@ -127,14 +136,14 @@ function extractDeviceCode(input: string): string | null {
 }
 
 function redactSecretLabel(input: string, deviceCode?: string | null, url?: string | null): string {
-  let out = input;
+  // Always strip full URLs via regex FIRST so a prefix `url` never leaves query parameters behind.
+  let out = input.replace(/https?:\/\/[^\s)]+/gi, '[sign-in link]');
   if (url) out = out.split(url).join('[sign-in link]');
   if (deviceCode) {
     const escaped = deviceCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     out = out.replace(new RegExp(escaped, 'gi'), '[code redacted]');
   }
   return out
-    .replace(/https?:\/\/[^\s)]+/gi, '[sign-in link]')
     .replace(/(?:(?:device|user|verification)?\s*(?:code|enter|use|pair|pin)\s*[:=]?\s*)\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
       DEVICE_CODE_STOP_WORDS.has(String(code).toUpperCase()) ? m : '[code redacted]'
     )
@@ -279,9 +288,11 @@ export function runtimeCardForStorage(card: RuntimeCard): CardInput {
   if (request.type !== 'secret_request') return card;
   const { turnItemId, type, status } = request;
   const safeLabel = redactSecretLabel(request.label, request.deviceCode, request.url);
-  const safeTitle = `${card.threadTitle ?? 'T3 Thread'}: ${safeLabel}`;
+  const safeThreadTitle = redactSecretLabel(card.threadTitle ?? 'T3 Thread', request.deviceCode, request.url);
+  const safeTitle = `${safeThreadTitle}: ${safeLabel}`;
   return {
     ...card,
+    threadTitle: safeThreadTitle,
     title: safeTitle,
     summary: safeLabel,
     body: safeLabel,
@@ -296,7 +307,7 @@ export function withLiveRequest(card: InboxCard, live: ReadonlyMap<string, Runti
 }
 
 const TERMINAL_RUNTIME_STATES = new Set([
-  'completed', 'cancelled', 'canceled', 'approved', 'denied', 'rejected', 'dismissed', 'expired', 'failed',
+  'completed', 'cancelled', 'canceled', 'interrupted', 'approved', 'denied', 'rejected', 'dismissed', 'expired', 'failed',
 ]);
 
 /** Absence can mean a failed read or a pagination race. Confirm a terminal status by ID first. */

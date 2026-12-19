@@ -23,6 +23,7 @@ import type {
   ProviderModelOptionChoice,
 } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   inferProviderFamily,
@@ -460,20 +461,27 @@ export function ModelEffortPicker({
   });
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Keep left rail aligned with external provider changes when opened (do not reset while browsing).
+  // Keep left rail aligned with external provider changes when opened (do not reset on snapshot ticks while browsing).
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
   useEffect(() => {
     if (!open) return;
-    if (providerId && entries.some((e) => e.providerId === providerId)) {
+    const currentEntries = entriesRef.current;
+    if (providerId && currentEntries.some((e) => e.providerId === providerId)) {
       setBrowsingProviderId(providerId);
     } else {
       setBrowsingProviderId((prev) =>
-        entries.some((e) => e.providerId === prev)
+        currentEntries.some((e) => e.providerId === prev)
           ? prev
-          : entries.find((e) => e.status === 'ok')?.providerId ?? entries[0]?.providerId ?? ''
+          : currentEntries.find((e) => e.status === 'ok')?.providerId ?? currentEntries[0]?.providerId ?? ''
       );
     }
     setSearchQuery('');
-  }, [open, providerId, entries]);
+  }, [open, providerId]);
+
+  // Trap Tab / Shift+Tab inside the portaled popover dialog (yields above any parent modal focus trap)
+  // so pressing Enter on the trigger then Tab moves directly into the provider rail instead of behind it.
+  useFocusTrap(mode === 'popover' && open, popoverRef, { autoFocus: false });
 
   // Compute viewport-clamped fixed coordinates so the popover never clips inside scroll containers
   // or narrow viewports (e.g. 1200x900, 1024x650, 768x560, 320x568).
@@ -526,7 +534,9 @@ export function ModelEffortPicker({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation();
         setOpen(false);
         triggerRef.current?.focus();
       }

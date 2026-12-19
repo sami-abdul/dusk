@@ -552,10 +552,12 @@ export function useCardReply({
   });
   useEffect(() => {
     const nextAsk = card.askMessageId ?? null;
+    // Always prune stale ask-A timed-out/failed bubbles on mount, card switch, or ask change so
+    // ask B is never blocked by an un-verifiable persisted bubble from an earlier ask.
+    clearStaleOutboxForAsk(card.id, nextAsk);
     if (boundAskRef.current.cardId === card.id && boundAskRef.current.askMessageId !== nextAsk) {
       boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
       clearDraftAfterEnqueue();
-      clearStaleOutboxForAsk(card.id, nextAsk);
       setUnconfirmed((prev) => {
         if (prev) {
           cardToast.warning('This card updated with a newer ask', {
@@ -662,6 +664,7 @@ export function useCardReply({
         lane: payload.lane,
         attachments: payload.attachments.map((a) => a.path),
         expectedAskMessageId: payload.expectedAskMessageId,
+        clientRequestId: payload.clientRequestId,
         startedAt,
         outgoing: payload.outgoingText,
         needle: replyNeedle(payload.outgoingText),
@@ -782,7 +785,11 @@ export function useCardReply({
         const status = isApiErr ? err.status : 0;
         const message = err instanceof Error && err.message ? err.message : 'Request failed';
         const isUncertainDelivery =
-          status === 504 || status === 0 || !isApiErr || !err.isServerJsonError;
+          status === 504 ||
+          status === 0 ||
+          !isApiErr ||
+          !err.isServerJsonError ||
+          (status >= 500 && !err.dispatchFailedBeforeDelivery);
         if (isUncertainDelivery && card.threadId) {
           const record: UnconfirmedSend = {
             ...payload,

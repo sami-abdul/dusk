@@ -27,6 +27,8 @@ export interface QueueDispatchPayload {
   /** Message IDs present before enqueue, used to verify delivery safely across timeouts/reloads. */
   preSendMessageIds?: string[];
   hasPreSendBaseline?: boolean;
+  /** Stable idempotency token reused if this queued item enters Verify -> Retry. */
+  clientRequestId?: string;
   /** Original File objects retained so clicking Edit on a failed bubble restores attachments too. */
   files?: File[];
 }
@@ -80,14 +82,21 @@ export function formatQueueErrorMessage(
       timedOut: true,
     };
   }
-  // After a POST left the browser, any non-JSON proxy/gateway response (e.g. HTML 502/503),
-  // truncated 200 JSON, or connection/offline drop leaves delivery unknown and MUST verify first.
-  if (dispatched && (!isApiErr || !err.isServerJsonError)) {
+  // After a POST left the browser, treat any non-JSON gateway response, truncated 200 JSON,
+  // connection/offline drop, OR generic 5xx without an explicit pre-delivery failure flag from
+  // our server as delivery-unknown so the operator verifies in the thread before retrying.
+  const isUncertain5xx =
+    dispatched &&
+    isApiErr &&
+    status !== null &&
+    status >= 500 &&
+    !err.dispatchFailedBeforeDelivery;
+  if (dispatched && (!isApiErr || !err.isServerJsonError || isUncertain5xx)) {
     return {
       message: !online
         ? 'Connection went offline after sending — verify in the thread before retrying.'
         : status
-          ? `Unconfirmed gateway response (${status}) — verify in the thread before retrying.`
+          ? `Unconfirmed server/gateway response (${status}) — verify in the thread before retrying.`
           : 'Connection lost after sending — verify in the thread before retrying.',
       status: status ?? 0,
       timedOut: true,
@@ -427,17 +436,22 @@ export function resolveUnconfirmedOutboxItems(cardId: string): void {
   notifyOutboxListeners();
 }
 
-/** Drops stale failed/timed-out bubbles from an older ask when a newer ask arrives so ask B is never blocked. */
+/**
+ * Drops stale timed-out bubbles AND stale queued bubbles bound to an older ask when a newer ask
+ * arrives (or on mount/hydration), so ask B is never blocked by an un-verifiable timed-out item
+ * or answered by an old queued message. Non-timed-out failed bubbles (e.g. HTTP 409) remain
+ * visible with Edit and Dismiss controls so the operator's text is never lost.
+ */
 export function clearStaleOutboxForAsk(cardId: string, nextAskMessageId: string | null): void {
   ensureOutboxHydrated();
   const next = setCardOutboxItems(cardId, (prev) =>
-    prev.filter(
-      (item) =>
-        !(
-          item.delivery === 'failed' &&
-          (item.payload.expectedAskMessageId ?? null) !== (nextAskMessageId ?? null)
-        )
-    )
+    prev.filter((item) => {
+      const staleAsk = (item.payload.expectedAskMessageId ?? null) !== (nextAskMessageId ?? null);
+      if (!staleAsk) return true;
+      if (item.delivery === 'failed' && item.timedOut) return false;
+      if (item.delivery === 'queued') return false;
+      return true;
+    })
   );
   if (!next.some((item) => item.delivery === 'queued' || item.delivery === 'failed')) {
     outboxPausedCards.delete(cardId);
@@ -758,27 +772,41 @@ export function useMessageQueue({
       }
     } catch (err) {
       const formatted = formatQueueErrorMessage(err, onlineRef.current, dispatched);
-      // Keep the failed/timed-out item at the head of the queue so any subsequent queued messages
-      // stay blocked in strict FIFO order and never send ahead of an unconfirmed or failed turn.
-      setCardOutboxItems(dispatchCardId, (prev) => markQueueItemFailed(prev, candidate.id, formatted));
-      if (formatted.timedOut && targetCard.threadId && onUnconfirmedTimeoutRef.current) {
-        onUnconfirmedTimeoutRef.current(candidate.payload, dispatchStartedAt);
-        cardToast.warning('Delivery could not be confirmed', {
+      const askChangedDuringFlight =
+        cardRef.current.id === dispatchCardId &&
+        (cardRef.current.askMessageId ?? null) !== (candidate.payload.expectedAskMessageId ?? null);
+      if (formatted.timedOut && askChangedDuringFlight) {
+        clearStaleOutboxForAsk(dispatchCardId, cardRef.current.askMessageId ?? null);
+        cardToast.warning('Previous reply could not be confirmed before a newer ask arrived', {
           ...toastLink,
-          description: 'Open this card to verify in the thread before sending anything else.',
+          description: 'Review the thread and the new ask before responding.',
         });
       } else {
-        cardToast.error(
-          formatted.status === 409
-            ? 'This card changed'
-            : formatted.timedOut
-              ? 'Delivery unconfirmed'
-              : 'Reply not sent',
-          {
+        // Keep the failed/timed-out item at the head of the queue so any subsequent queued messages
+        // stay blocked in strict FIFO order and never send ahead of an unconfirmed or failed turn.
+        setCardOutboxItems(dispatchCardId, (prev) => markQueueItemFailed(prev, candidate.id, formatted));
+        if (formatted.timedOut && targetCard.threadId && onUnconfirmedTimeoutRef.current) {
+          onUnconfirmedTimeoutRef.current(
+            { ...candidate.payload, clientRequestId: candidate.payload.clientRequestId ?? candidate.id },
+            dispatchStartedAt
+          );
+          cardToast.warning('Delivery could not be confirmed', {
             ...toastLink,
-            description: formatted.message,
-          }
-        );
+            description: 'Open this card to verify in the thread before sending anything else.',
+          });
+        } else {
+          cardToast.error(
+            formatted.status === 409
+              ? 'This card changed'
+              : formatted.timedOut
+                ? 'Delivery unconfirmed'
+                : 'Reply not sent',
+            {
+              ...toastLink,
+              description: formatted.message,
+            }
+          );
+        }
       }
       if (formatted.status === 409) {
         void api.getSnapshot().then(onSnapshotRef.current).catch(() => undefined);

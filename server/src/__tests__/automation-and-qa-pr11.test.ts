@@ -772,7 +772,7 @@ describe('Final QA hardening regressions', () => {
       planeBaseUrl: 'https://plane.example.test',
       planeWorkspaceSlug: 'demo',
       operatorEmail: 'operator@example.com',
-      operatorNames: ['Operator', 'Alex'],
+      operatorNames: ['Operator', 'Lead'],
     };
 
     const fetchMock = vi.spyOn(globalThis, 'fetch');
@@ -801,7 +801,7 @@ describe('Final QA hardening regressions', () => {
     // Plane member with matching name token but conflicting email must NOT match operator.
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
     fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify([{ id: 'm-other', display_name: 'Alex Other', email: 'other.alex@example.com' }]), { status: 200 })
+      new Response(JSON.stringify([{ id: 'm-other', display_name: 'Lead Other', email: 'other.lead@example.com' }]), { status: 200 })
     );
     expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/operator/i);
 
@@ -809,8 +809,8 @@ describe('Final QA hardening regressions', () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify([
-        { id: 'm-a', display_name: 'Alex Alpha' },
-        { id: 'm-b', display_name: 'Alex Beta' },
+        { id: 'm-a', display_name: 'Lead Alpha' },
+        { id: 'm-b', display_name: 'Lead Beta' },
       ]), { status: 200 })
     );
     expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/ambiguous/i);

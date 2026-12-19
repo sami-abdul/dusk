@@ -10,14 +10,46 @@ export function notifyUnauthorized(): void {
 }
 
 export class ApiError extends Error {
+  readonly dispatchFailedBeforeDelivery: boolean;
   constructor(
     message: string,
     readonly status: number,
-    readonly isServerJsonError = true
+    readonly isServerJsonError = true,
+    dispatchFailedBeforeDelivery = false
   ) {
     super(message);
     this.name = 'ApiError';
+    this.dispatchFailedBeforeDelivery = dispatchFailedBeforeDelivery;
   }
+}
+
+function isValidSnapshot(value: unknown): value is DashboardSnapshot {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      Array.isArray((value as DashboardSnapshot).cards) &&
+      Array.isArray((value as DashboardSnapshot).comms)
+  );
+}
+
+function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot?: unknown }>(
+  data: T
+): T {
+  if (!data || typeof data !== 'object') {
+    throw new ApiError('Incomplete or malformed response from server', 200, false, false);
+  }
+  if (data.ok === false) {
+    throw new ApiError(
+      typeof data.error === 'string' && data.error.trim() ? data.error : 'Request rejected',
+      200,
+      true,
+      false
+    );
+  }
+  if (data.ok !== true || !isValidSnapshot(data.snapshot)) {
+    throw new ApiError('Incomplete or malformed response from server', 200, false, false);
+  }
+  return data;
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -36,23 +68,28 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     }
     let msg = `HTTP ${res.status}`;
     let isServerJsonError = false;
+    let dispatchFailedBeforeDelivery = false;
     if (contentType.includes('application/json')) {
       try {
-        const err = (await res.json()) as { error?: string };
+        const err = (await res.json()) as {
+          error?: string;
+          dispatchFailedBeforeDelivery?: boolean;
+        };
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
           isServerJsonError = res.status !== 504;
+          dispatchFailedBeforeDelivery = err.dispatchFailedBeforeDelivery === true;
         }
       } catch {
         isServerJsonError = false;
       }
     }
-    throw new ApiError(msg, res.status, isServerJsonError);
+    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery);
   }
   try {
     return (await res.json()) as T;
   } catch {
-    throw new ApiError('Incomplete or malformed response from server', res.status, false);
+    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
   }
 }
 
@@ -154,13 +191,13 @@ export const api = {
         attachments: opts.attachments ?? [],
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
-    }),
+    }).then(assertMutationResult),
 
   takeDefault: (id: string, expectedAskMessageId: string | null) =>
     apiFetch<CardReplyResult>(`/api/cards/${id}/take-default`, {
       method: 'POST',
       body: JSON.stringify({ expectedAskMessageId }),
-    }),
+    }).then(assertMutationResult),
 
   /** Per-item answers plus an optional note, sent as one message to the card's thread. */
   decideCard: (
@@ -186,7 +223,7 @@ export const api = {
         markDone: payload.markDone,
         clientRequestId: payload.clientRequestId,
       }),
-    }),
+    }).then(assertMutationResult),
 
   uploadFile: (file: File, signal?: AbortSignal) => {
     const fd = new FormData();
@@ -308,7 +345,7 @@ export const api = {
     id: string,
     action: 'approved_sent' | 'archive' | 'request_revision',
     revisionNote?: string,
-    opts?: { expectedBodyHash?: string }
+    opts?: { expectedBodyHash?: string; clientRequestId?: string }
   ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/comms/${id}/confirm`, {
       method: 'POST',
@@ -316,8 +353,9 @@ export const api = {
         action,
         revisionNote,
         ...(opts?.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
+        ...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
-    }),
+    }).then(assertMutationResult),
 
   mutateTracker: (id: string, mutation: { close?: boolean; dueDate?: string }) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(

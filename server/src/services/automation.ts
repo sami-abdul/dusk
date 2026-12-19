@@ -335,15 +335,24 @@ function issueKind(check: HealthCheck): AlertKind | null {
   return null;
 }
 
-function healthCard(config: RuntimeConfig, key: string, name: string, summary: string, kind: AlertKind) {
+function healthCard(
+  config: RuntimeConfig,
+  key: string,
+  name: string,
+  summary: string,
+  kind: AlertKind,
+  observedAt?: string
+) {
   const id = 'auto-health:' + key;
   const title = (kind === 'auth_grant' ? 'Sign in to ' : 'Repair ') + name;
+  const askCreatedAt =
+    observedAt && Number.isFinite(Date.parse(observedAt)) ? observedAt : new Date().toISOString();
   return {
     id, fingerprint: id, source: 'health', sourceRef: 'health:' + key,
     workspace: config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b',
     kind, priority: 'urgent', basePriority: 'urgent', score: kind === 'auth_grant' ? 116 : 118,
     title, summary, body: summary + '\n\n' + title + ' and check Health again.',
-    status: 'open', askCreatedAt: new Date().toISOString(), threadId: null, threadLink: null, threadTitle: null,
+    status: 'open', askCreatedAt, threadId: null, threadLink: null, threadTitle: null,
     sender: name, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null,
     reversibleDefault: false, items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
     appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId: key },
@@ -365,18 +374,29 @@ export function immediateHealthCards(
 
 export function resolveRecoveredHealth(store: Store): number {
   const recovered = new Set(store.listHealthChecks().filter((c) => c.state === 'ok').map((c) => c.id));
+  const subUpdatedMs = new Map<string, number>();
   for (const sub of store.listSubscriptions()) {
     const key = 'sub-auth:' + sub.name;
-    if (sub.state === 'can_serve') recovered.add(key);
-    else recovered.delete(key);
+    if (sub.state === 'can_serve' && sub.canServe) {
+      recovered.add(key);
+      subUpdatedMs.set(key, Date.parse(sub.updatedAt));
+    } else {
+      recovered.delete(key);
+    }
   }
   let count = 0;
   for (const key of recovered) {
     const card = store.getCardById('auto-health:' + key);
-    if (card && card.resolutionNote !== 'recovered_automatically') {
-      store.updateCardStatus(card.id, 'done', { resolutionNote: 'recovered_automatically' });
-      count++;
+    if (!card || card.resolutionNote === 'recovered_automatically') continue;
+    if (subUpdatedMs.has(key)) {
+      const observedMs = subUpdatedMs.get(key)!;
+      const askMs = Date.parse(card.askCreatedAt);
+      if (Number.isFinite(observedMs) && Number.isFinite(askMs) && observedMs < askMs) {
+        continue;
+      }
     }
+    store.updateCardStatus(card.id, 'done', { resolutionNote: 'recovered_automatically' });
+    count++;
   }
   return count;
 }
@@ -396,7 +416,7 @@ async function triageHealth({ store, config, settings, signal }: TaskContext): P
   }
   for (const sub of signedOut) {
     const key = 'sub-auth:' + sub.name;
-    alerts.set(key, healthCard(config, key, sub.name, 'The subscription is signed out.', 'auth_grant'));
+    alerts.set(key, healthCard(config, key, sub.name, 'The subscription is signed out.', 'auth_grant', sub.updatedAt));
   }
   let filed = 0;
   for (const card of alerts.values()) if (store.upsertCard(card).isNew) filed++;

@@ -56,15 +56,20 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
       .trim();
     if (trailingAfter.length > 0) return;
     // Also reject when the full card body includes a separate action line (e.g. publish/deploy/notify)
-    // alongside the PR review/merge line.
+    // alongside the PR review/merge ask, even if that extra line also mentions the PR reference.
     if (card.items.length <= 1 && card.body) {
+      const normalizedAsk = ask.trim().toLowerCase();
       const extraLines = card.body
         .split(/\r?\n/)
         .map((l) => l.trim())
-        .filter((l) => l && !/^(?:NEEDS YOU|DONE|RUNNING|FAILED|Needs operator:|Default:)/i.test(l) && !l.includes(ref));
+        .filter((l) => {
+          if (!l || /^(?:NEEDS YOU|DONE|RUNNING|FAILED|Needs operator:|Default:)/i.test(l)) return false;
+          const stripped = l.replace(/^[-*•\d.)\s]+/, '').trim().toLowerCase();
+          return stripped !== normalizedAsk;
+        });
       if (
         extraLines.some((l) =>
-          /\b(?:publish|deploy|release|send|email|notify|sign-?off|migrate|cutover|announce|post)\b/i.test(l) &&
+          /\b(?:publish|deploy|release|send|email|notify|sign-?off|migrate|cutover|announce|post|run|execute|restart|rollback)\b/i.test(l) &&
           !/^(?:background|context|summary|note|rehearsal|tests?)\b/i.test(l)
         )
       ) {
@@ -185,10 +190,19 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
     if (olderDirs.some((pair) => !newerDirs.has(pair))) return false;
   }
   const references = (text: string) => new Set(text.toLowerCase()
-    .match(/(?:[\w.-]+\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]+@[\w.-]+/g) ?? []);
+    .match(/(?:[\w.-]+\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]+@[\w.-]+|\bv?\d+(?:\.\d+)+\b|\b\d{2,}\b/g) ?? []);
   const current = references(newerText);
   return [...references(olderText)].every((key) => current.has(key));
 }
+
+const GENERIC_SUPERSEDE_WORDS = new Set([
+  'approve', 'approved', 'approval', 'confirm', 'confirmed', 'review', 'decide', 'decision',
+  'check', 'update', 'change', 'request', 'proceed', 'continue', 'action', 'item', 'card',
+  'task', 'issue', 'thread', 'today', 'tomorrow', 'now', 'ready', 'help', 'make', 'take',
+  'give', 'send', 'run', 'use', 'keep', 'pick', 'choose', 'select', 'merge', 'deploy',
+  'release', 'delete', 'remove', 'create', 'enable', 'disable', 'sign', 'grant', 'plan',
+  'new', 'old', 'final', 'next', 'first', 'second', 'before', 'after', 'with', 'from', 'into',
+]);
 
 export function canSafelySupersede(older: Candidate, newer: Candidate): boolean {
   if (older.kind !== newer.kind) return false;
@@ -197,6 +211,10 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
   if (!compatibleTargets(older, newer)) return false;
   const priorText = asks(older).join(' ');
   const currentText = asks(newer).join(' ');
+  // Production-scoped asks can never be superseded by a non-production or unscoped ask.
+  const olderEnvs = envBuckets(priorText);
+  const newerEnvs = envBuckets(currentText);
+  if (olderEnvs.has('prod') !== newerEnvs.has('prod')) return false;
   const negative = /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i;
   if (negative.test(priorText) !== negative.test(currentText)) return false;
   const prioRank: Record<string, number> = { urgent: 3, high: 2, normal: 1, low: 0 };
@@ -205,16 +223,17 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
     older.items.some((item) => !item.reversible) ||
     !classifyDefaultAction(priorText, priorText).reversible;
   if (olderIrreversible) {
-    // Never let an unrelated ask (e.g. a logo colour question) supersede an irreversible or
-    // production/approval request: require shared concrete domain tokens AND matching risk class.
+    // Never let an unrelated ask (e.g. a logo approval) supersede an irreversible or
+    // production/database request: require matching risk class AND shared concrete domain nouns.
     const newerIrreversible =
       newer.items.some((item) => !item.reversible) ||
       !classifyDefaultAction(currentText, currentText).reversible;
     if (!newerIrreversible) return false;
-    const olderToks = tokens(priorText);
-    const newerToks = tokens(currentText);
-    const overlap = [...olderToks].filter((t) => newerToks.has(t));
-    if (overlap.length === 0) return false;
+    const olderDomain = [...tokens(priorText)].filter((t) => !GENERIC_SUPERSEDE_WORDS.has(t));
+    const newerDomain = new Set([...tokens(currentText)].filter((t) => !GENERIC_SUPERSEDE_WORDS.has(t)));
+    if (olderDomain.length === 0) return false;
+    const overlap = olderDomain.filter((t) => newerDomain.has(t));
+    if (overlap.length === 0 || overlap.length < Math.ceil(olderDomain.length / 2)) return false;
   }
   return true;
 }

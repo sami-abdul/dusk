@@ -287,7 +287,19 @@ async function main() {
       await cdp.press('Enter');
       const revisionPath = `/api/comms/${FIXTURE.looseDraftId}/confirm`;
       await waitRequest(revisionPath);
-      equal(requestsTo(revisionPath).map((r) => r.body), [{ action: 'request_revision', revisionNote: 'Make it one line shorter.' }], 'the revision request names the note');
+      const revisionReqs = requestsTo(revisionPath);
+      equal(
+        revisionReqs.map((r) => ({ action: r.body?.action, revisionNote: r.body?.revisionNote })),
+        [{ action: 'request_revision', revisionNote: 'Make it one line shorter.' }],
+        'the revision request names the note'
+      );
+      check(
+        typeof revisionReqs[0]?.body?.expectedBodyHash === 'string' &&
+          revisionReqs[0].body.expectedBodyHash.length >= 64 &&
+          typeof revisionReqs[0]?.body?.clientRequestId === 'string' &&
+          revisionReqs[0].body.clientRequestId.length > 0,
+        'the revision request binds expectedBodyHash and clientRequestId'
+      );
       await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === ''`, 'revision field cleared');
       equal(
         synthetic.sentMessages().map((m) => [m.threadId, m.text]),

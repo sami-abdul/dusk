@@ -187,12 +187,25 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     title: card.title,
     summary: card.summary,
   };
+  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}`;
   const voice = useVoiceRecorder(insertTranscript, {
-    onBackgroundTranscript: (text) => {
+    targetKey: voiceTargetKey,
+    onBackgroundTranscript: (text, capturedTargetKey) => {
       const snap = voiceCardSnapshotRef.current;
-      appendVoiceTranscriptToStoredCardDraft(snap.cardId, snap.askMessageId, text);
+      const [capturedCardId, capturedAskRaw] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
+      const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
+      // If still mounted on the same card after an ask change, do not overwrite ask B's draft.
+      if (capturedCardId === snap.cardId && capturedAsk !== snap.askMessageId) {
+        cardToast.warning('Voice note not applied to newer ask', {
+          cardId: snap.cardId,
+          cardTitle: snap.title || snap.summary,
+          description: 'This card updated with a newer ask while transcription finished.',
+        });
+        return;
+      }
+      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text);
       cardToast.success('Voice note saved to draft', {
-        cardId: snap.cardId,
+        cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,
         description: text.slice(0, 80),
       });
@@ -284,6 +297,14 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       const pastedFiles = Array.from(event.clipboardData.files);
       if (pastedFiles.length === 0) return;
+      // When copying rich cells/text from spreadsheets or docs, the clipboard contains BOTH
+      // plain text AND a synthetic raster image preview. Let normal text paste win in that case,
+      // while standalone screenshots (no plain text) and real file objects (.txt, .csv, .pdf) attach.
+      const plainText = event.clipboardData.getData('text/plain');
+      const allSyntheticImages = pastedFiles.every(
+        (file) => file.type.startsWith('image/') && (!file.name || /^image\.\w+$/i.test(file.name))
+      );
+      if (plainText && plainText.trim().length > 0 && allSyntheticImages) return;
       event.preventDefault();
       const stamp = Date.now();
       reply.addFiles(

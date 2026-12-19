@@ -1078,7 +1078,7 @@ export class Store {
   approvePendingDraftCommsForThread(
     threadId: string,
     contact?: string | null,
-    opts?: { createdAtCeiling?: string | null; expectedBody?: string | null }
+    opts?: { draftId?: string | null; createdAtCeiling?: string | null; expectedBody?: string | null }
   ): void {
     const recipient = normalizeContact(contact);
     if (!recipient) return;
@@ -1090,12 +1090,14 @@ export class Store {
     ).all(threadId) as { id: string; contact: string; created_at: string; full_text: string }[];
     for (const row of pending) {
       if (normalizeContact(row.contact) !== recipient) continue;
-      if (expectedNorm) {
+      if (opts?.draftId) {
+        if (String(row.id) !== opts.draftId) continue;
+      } else if (expectedNorm) {
         const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
         if (rowNorm !== expectedNorm) continue;
       } else if (Number.isFinite(ceilingMs)) {
         const rowMs = Date.parse(row.created_at);
-        if (Number.isFinite(rowMs) && rowMs > ceilingMs + 5_000) continue;
+        if (Number.isFinite(rowMs) && rowMs > ceilingMs) continue;
       }
       this.updateCommsState(String(row.id), 'approved');
     }

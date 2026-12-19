@@ -280,8 +280,11 @@ describe('PR #11 QA hardening helpers', () => {
     expect(formatQueueErrorMessage(new ApiError('HTTP 502', 502, false), true, true).timedOut).toBe(true);
     expect(formatQueueErrorMessage(new ApiError('HTTP 503', 503, false), true, true).timedOut).toBe(true);
     expect(formatQueueErrorMessage(new ApiError('Incomplete response', 200, false), true, true).timedOut).toBe(true);
-    // Genuine JSON 502 from our backend remains definite failure.
-    expect(formatQueueErrorMessage(new ApiError('CLI exited 1', 502, true), true, true).timedOut).toBe(false);
+    // Generic JSON 500/502 without explicit pre-delivery flag MUST enter Verify/timedOut so retries never double-send.
+    expect(formatQueueErrorMessage(new ApiError('Upstream connection reset', 502, true, false), true, true).timedOut).toBe(true);
+    expect(formatQueueErrorMessage(new ApiError('Internal server error', 500, true, false), true, true).timedOut).toBe(true);
+    // Explicit pre-delivery 502 from our backend remains definite failure.
+    expect(formatQueueErrorMessage(new ApiError('CLI exited 1', 502, true, true), true, true).timedOut).toBe(false);
 
     // Clearing stale timed-out ask-A bubble prevents ask-B queue from staying blocked forever.
     const oldFailed = markQueueItemFailed(

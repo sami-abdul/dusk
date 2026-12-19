@@ -185,20 +185,29 @@ export function CommandPalette({
       const trackerIds = Array.isArray(c.metadata?.trackerItemIds)
         ? (c.metadata.trackerItemIds as unknown[]).map(String)
         : [];
-      const linkedTrackerText = trackerIds
-        .map((tid) => {
-          const item = trackerById.get(tid);
-          return item ? `${item.issueKey} ${item.title}` : '';
-        })
+      const linkedTrackerItems = trackerIds
+        .map((tid) => trackerById.get(tid))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item));
+      const linkedTrackerText = linkedTrackerItems
+        .map((item) => `${item.issueKey} ${item.title}`)
         .join(' ');
       const itemText = c.items.map((it) => it.ask).join(' ');
       const hay = `${c.title} ${c.summary} ${c.body ?? ''} ${itemText} ${linkedTrackerText} ${c.sender ?? ''} ${c.threadTitle ?? ''} ${wsLabels.get(c.workspace) ?? ''}`.toLowerCase();
       if (!q || hay.includes(q)) {
+        const matchedTracker =
+          q && !c.summary.toLowerCase().includes(q)
+            ? linkedTrackerItems.find((item) =>
+                `${item.issueKey} ${item.title}`.toLowerCase().includes(q)
+              )
+            : null;
+        const baseSublabel = matchedTracker
+          ? `${matchedTracker.issueKey} · ${matchedTracker.title}`
+          : c.sender ?? c.threadTitle ?? c.kind;
         out.push({
           id: c.id,
           group: 'Needs you',
           label: c.summary,
-          sublabel: withWsLabel(c.workspace, c.sender ?? c.threadTitle ?? c.kind),
+          sublabel: withWsLabel(c.workspace, baseSublabel),
           icon: Inbox,
           onSelect: () => {
             onSelectCard(c.id);

@@ -647,7 +647,7 @@ function ApprovalRequestCard({
             </pre>
           )}
           {request.detail && (
-            <p className="mt-1.5 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
+            <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
               {request.detail}
             </p>
           )}

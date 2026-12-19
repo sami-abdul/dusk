@@ -23,7 +23,7 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { api, formatPktTime, safeHttpUrl, tomorrowMorningPktIso, tomorrowPktDate } from '@/lib/api';
+import { ApiError, api, formatPktTime, safeHttpUrl, tomorrowMorningPktIso, tomorrowPktDate } from '@/lib/api';
 import { cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
@@ -213,7 +213,13 @@ export function CardDetail({
       decision.setNote(merged);
       if (Array.isArray(decisions) && decisions.length > 0) {
         for (const sel of decisions) {
-          if (sel.choice === 'default' || sel.choice === 'approve' || sel.choice === 'override' || sel.choice === 'hold') {
+          if (
+            sel.choice === 'default' ||
+            sel.choice === 'approve' ||
+            sel.choice === 'override' ||
+            sel.choice === 'hold' ||
+            sel.choice === 'done'
+          ) {
             decision.setChoice(sel.index, sel.choice);
             if (sel.choice === 'override' && typeof sel.overrideText === 'string') {
               decision.setText(sel.index, sel.overrideText);
@@ -565,15 +571,33 @@ export function CardDetail({
     );
   };
 
+  const confirmSentRequestIdRef = useRef<{ key: string; id: string } | null>(null);
   const confirmDraftSent = async () => {
-    const res = await api.replyCard(card.id, 'Confirmed sent.', {
-      expectedAskMessageId: card.askMessageId ?? null,
-      markDone: true,
-      confirmSent: true,
-    });
-    clearScopedDraft(draftStorageKey);
-    onSnapshot(res.snapshot);
-    cardToast.success('Marked sent and notified thread', toastLink);
+    const scopeKey = `${card.id}::${card.askMessageId ?? ''}`;
+    if (!confirmSentRequestIdRef.current || confirmSentRequestIdRef.current.key !== scopeKey) {
+      confirmSentRequestIdRef.current = {
+        key: scopeKey,
+        id: `confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      };
+    }
+    const clientRequestId = confirmSentRequestIdRef.current.id;
+    try {
+      const res = await api.replyCard(card.id, 'Confirmed sent.', {
+        expectedAskMessageId: card.askMessageId ?? null,
+        markDone: true,
+        confirmSent: true,
+        clientRequestId,
+      });
+      confirmSentRequestIdRef.current = null;
+      clearScopedDraft(draftStorageKey);
+      onSnapshot(res.snapshot);
+      cardToast.success('Marked sent and notified thread', toastLink);
+    } catch (err) {
+      if (err instanceof ApiError && err.dispatchFailedBeforeDelivery) {
+        confirmSentRequestIdRef.current = null;
+      }
+      throw err;
+    }
   };
 
   // ── Tracker triage rows ride under the ask ──

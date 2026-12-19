@@ -156,6 +156,7 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
         Authorization: apiKey,
       },
       body: JSON.stringify({ query: initialQuery }),
+      redirect: 'error',
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) {
@@ -214,6 +215,7 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
           Authorization: apiKey,
         },
         body: JSON.stringify({ query: nextMyIssuesQuery, variables: { after: cursor } }),
+        redirect: 'error',
         signal: AbortSignal.timeout(10000),
       });
       if (!pageRes.ok) {
@@ -237,8 +239,11 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
         mergedMap.set(n.id, n);
       }
       myPageInfo = pageJson.data?.myIssues?.pageInfo;
-      hasNext = Boolean(myPageInfo?.hasNextPage);
-      cursor = myPageInfo?.endCursor ?? null;
+      if (!myPageInfo || typeof myPageInfo.hasNextPage !== 'boolean') {
+        return { items: [], error: 'Linear assigned issues pagination metadata missing on subsequent page' };
+      }
+      hasNext = myPageInfo.hasNextPage;
+      cursor = myPageInfo.endCursor ?? null;
       if (hasNext && added === 0) {
         return { items: [], error: 'Linear assigned issues pagination did not advance' };
       }
@@ -327,6 +332,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         : `${base}/projects/`;
       const projRes = await fetch(projUrl, {
         headers,
+        redirect: 'error',
         signal: AbortSignal.timeout(10000),
       });
       if (!projRes.ok) {
@@ -371,6 +377,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         memPages++;
         const memRes = await fetch(memUrl, {
           headers,
+          redirect: 'error',
           signal: AbortSignal.timeout(8000),
         });
         if (!memRes.ok) {
@@ -421,9 +428,10 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
             } catch {
               return { items: [], error: 'Plane members pagination returned invalid URL' };
             }
+            const basePath = parsedBase.pathname.replace(/\/+$/, '');
             if (
               parsedNext.origin !== parsedBase.origin ||
-              !parsedNext.pathname.startsWith(parsedBase.pathname)
+              !(parsedNext.pathname === basePath || parsedNext.pathname.startsWith(`${basePath}/`))
             ) {
               return { items: [], error: 'Plane members pagination returned off-origin URL' };
             }
@@ -459,6 +467,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       try {
         const stRes = await fetch(`${base}/projects/${proj.id}/states/`, {
           headers,
+          redirect: 'error',
           signal: AbortSignal.timeout(8000),
         });
         if (!stRes.ok) {
@@ -508,6 +517,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         try {
           issRes = await fetch(url, {
             headers,
+            redirect: 'error',
             signal: AbortSignal.timeout(10000),
           });
         } catch (err) {

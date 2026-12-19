@@ -133,9 +133,11 @@ export class SyncEngine {
       for (const r of list) initialDispatchIds.add(r.id);
     }
     const runtime = await collectT3RuntimeRequests(this.config);
+    const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
     const t3Res = await collectFromT3(
       this.config, dispatchedReplies, new Set(runtime.cards.map((card) => card.threadId)),
-      this.store.listOpenT3ThreadIds()
+      this.store.listOpenT3ThreadIds(),
+      { reconcileCards: autoReconcileEnabled }
     );
     this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
@@ -333,42 +335,77 @@ export class SyncEngine {
       'Verify Plane API key and workspace slug in local runtime settings.'
     );
 
-    // Preserve existing stored health checks & subscriptions for any status source whose file was
-    // unreadable, corrupt, or empty so failed reads never wipe active alerts to Health 0.
+    // Preserve previously signed-out subscriptions until the SAME account has a newer positive
+    // can_serve reading, so omitted slots, unknown states, or stale older readings never drop
+    // Health count or clear an active sign-in alert.
+    const existingSubs = this.store.listSubscriptions();
+    const freshSubById = new Map(healthRes.subscriptions.map((s) => [s.id, s]));
+    const retainedSignedOutNames = new Set<string>();
+    const mergedSubs = healthRes.preserveSubscriptions
+      ? [
+          ...existingSubs.map((prev) => {
+            const fresh = freshSubById.get(prev.id);
+            if (!fresh) {
+              if (prev.state === 'signed_out') retainedSignedOutNames.add(prev.name);
+              return prev;
+            }
+            freshSubById.delete(prev.id);
+            if (prev.state === 'signed_out') {
+              retainedSignedOutNames.add(prev.name);
+              return { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h };
+            }
+            return fresh;
+          }),
+          ...Array.from(freshSubById.values()),
+        ]
+      : [
+          ...existingSubs.flatMap((prev) => {
+            const fresh = freshSubById.get(prev.id);
+            if (prev.state !== 'signed_out') {
+              if (!fresh) return [];
+              freshSubById.delete(prev.id);
+              return [fresh];
+            }
+            const prevMs = Date.parse(prev.updatedAt);
+            const freshMs = fresh ? Date.parse(fresh.updatedAt) : NaN;
+            const hasNewerPositiveRecovery = Boolean(
+              fresh &&
+                fresh.state === 'can_serve' &&
+                fresh.canServe === true &&
+                (!Number.isFinite(prevMs) || !Number.isFinite(freshMs) || freshMs >= prevMs)
+            );
+            if (fresh) freshSubById.delete(prev.id);
+            if (hasNewerPositiveRecovery && fresh) {
+              return [fresh];
+            }
+            retainedSignedOutNames.add(prev.name);
+            return [
+              fresh
+                ? { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }
+                : prev,
+            ];
+          }),
+          ...Array.from(freshSubById.values()),
+        ];
+
+    // Preserve existing stored health checks for any status source whose file was unreadable/corrupt
+    // AND for any signed-out subscription that has not yet shown newer positive recovery evidence.
     const freshHealth = [...healthRes.health, ...extraHealth];
     const freshHealthIds = new Set(freshHealth.map((h) => h.id));
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
-    const preservedHealth =
-      preservePrefixes.length > 0
-        ? this.store
-            .listHealthChecks()
-            .filter(
-              (h) =>
-                !freshHealthIds.has(h.id) &&
-                preservePrefixes.some((prefix) => h.id.startsWith(prefix))
-            )
-        : [];
+    const storedHealth = this.store.listHealthChecks();
+    const preservedHealth = storedHealth.filter((h) => {
+      if (freshHealthIds.has(h.id)) return false;
+      if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
+      if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
+        return true;
+      }
+      return false;
+    });
     const mergedHealth = [...freshHealth, ...preservedHealth];
+    const preservedSubAuthSources = Array.from(retainedSignedOutNames).map((name) => `health:sub-auth:${name}`);
     this.store.replaceHealthChecks(mergedHealth);
-
-    if (healthRes.preserveSubscriptions) {
-      const existingSubs = this.store.listSubscriptions();
-      const freshById = new Map(healthRes.subscriptions.map((s) => [s.id, s]));
-      const mergedSubs = [
-        ...existingSubs.map((prev) => {
-          const fresh = freshById.get(prev.id);
-          if (!fresh) return prev;
-          freshById.delete(prev.id);
-          // Keep previously signed-out status intact when usage readings were unreadable/empty
-          if (prev.state === 'signed_out') return { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h };
-          return fresh;
-        }),
-        ...Array.from(freshById.values()),
-      ];
-      this.store.replaceSubscriptions(mergedSubs);
-    } else {
-      this.store.replaceSubscriptions(healthRes.subscriptions);
-    }
+    this.store.replaceSubscriptions(mergedSubs);
     if (!t3Res.t3Error) {
       if (t3Res.projectsOk) {
         this.store.replaceProjects(t3Res.projects);
@@ -535,7 +572,7 @@ export class SyncEngine {
     if (autoHealthTriageEnabled) {
       this.store.resolveStaleConnectorAlerts(
         activeConnectorFingerprints,
-        healthRes.failedSourcePrefixes
+        [...healthRes.failedSourcePrefixes, ...preservedSubAuthSources]
       );
     }
 

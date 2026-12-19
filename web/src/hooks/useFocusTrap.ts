@@ -16,9 +16,13 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   });
 }
 
+let nextTrapId = 1;
+const activeTrapStack: number[] = [];
+
 /**
- * Traps Tab / Shift+Tab focus inside an open modal dialog and restores focus to the previously
- * active element when closed.
+ * Traps Tab / Shift+Tab focus inside an open modal or portaled dialog and restores focus to the
+ * previously active element when closed. Nested traps (such as a portaled picker inside a modal)
+ * yield to the topmost open trap automatically.
  */
 export function useFocusTrap(
   open: boolean,
@@ -29,54 +33,13 @@ export function useFocusTrap(
 
   useEffect(() => {
     if (!open) return;
+    const trapId = nextTrapId++;
+    activeTrapStack.push(trapId);
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    if (autoFocus) {
-      const timer = window.setTimeout(() => {
-        const container = containerRef.current;
-        if (!container) return;
-        if (container.contains(document.activeElement)) return;
-        const focusables = getFocusableElements(container);
-        if (focusables.length > 0) {
-          focusables[0].focus();
-        } else {
-          container.focus();
-        }
-      }, 25);
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (event.key !== 'Tab') return;
-        const container = containerRef.current;
-        if (!container) return;
-        const focusables = getFocusableElements(container);
-        if (focusables.length === 0) {
-          event.preventDefault();
-          return;
-        }
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        const active = document.activeElement as HTMLElement | null;
-        if (event.shiftKey) {
-          if (!active || !container.contains(active) || active === first) {
-            event.preventDefault();
-            last.focus();
-          }
-        } else if (!active || !container.contains(active) || active === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      };
-      window.addEventListener('keydown', onKeyDown, true);
-      return () => {
-        window.clearTimeout(timer);
-        window.removeEventListener('keydown', onKeyDown, true);
-        if (previouslyFocused && document.contains(previouslyFocused)) {
-          previouslyFocused.focus();
-        }
-      };
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
+    const handleTab = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
+      if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
       const container = containerRef.current;
       if (!container) return;
       const focusables = getFocusableElements(container);
@@ -97,9 +60,28 @@ export function useFocusTrap(
         first.focus();
       }
     };
-    window.addEventListener('keydown', onKeyDown, true);
+
+    const timer = autoFocus
+      ? window.setTimeout(() => {
+          if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
+          const container = containerRef.current;
+          if (!container) return;
+          if (container.contains(document.activeElement)) return;
+          const focusables = getFocusableElements(container);
+          if (focusables.length > 0) {
+            focusables[0].focus();
+          } else {
+            container.focus();
+          }
+        }, 25)
+      : null;
+
+    window.addEventListener('keydown', handleTab, true);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener('keydown', handleTab, true);
+      const idx = activeTrapStack.lastIndexOf(trapId);
+      if (idx !== -1) activeTrapStack.splice(idx, 1);
       if (previouslyFocused && document.contains(previouslyFocused)) {
         previouslyFocused.focus();
       }
