@@ -472,7 +472,7 @@ describe('public link recovery', () => {
     expect(calls().map((entry) => entry.args)).toEqual([['thread', 'show', '--json', '--messages', '50', threadId]]);
     expect((await app.inject({ method: 'GET', url: url + '/msg-b' })).json().message.text).toBe(publicUrl);
     fs.writeFileSync(file('history-error'), '');
-    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url })).statusCode).toBe(503);
     config.excludeThreadTitlePatterns.length = 0;
     expect((await app.inject({ method: 'GET', url })).statusCode).toBe(502);
     expect(calls()).toHaveLength(2);

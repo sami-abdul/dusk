@@ -20,13 +20,13 @@ import {
 } from './actions/t3-dispatch.js';
 import {
   checkThreadExclusionStatus,
+  extractDraftBlocks,
   getThreadSingleMessage,
   getThreadTimelineMessages,
   hashReplyText,
   isAuthFollowUp,
   isExplicitAuthCompletion,
   isGeneralFollowUp,
-  isThreadExcludedById,
   isValidMessageId,
   lookupActiveT3Project,
   parseClosingBlock,
@@ -477,26 +477,69 @@ export async function createApp(opts?: {
         filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
       const isDraftLikeAssistant = (text: string): boolean => {
+        if (extractDraftBlocks(text).length > 0) return true;
         const parsed = parseClosingBlock(text);
         if (parsed && parsed.state === 'NEEDS YOU') {
           return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
             text
           );
         }
+        const plain = text.replace(/[*_>#`]/g, '');
         return (
           /^---\s*draft\b/im.test(text) ||
-          /^\s*draft(?:\s+(?:for|to|message|email|reply|whatsapp))?\s*:/im.test(text) ||
-          /\b(?:draft\s+(?:for|to)\s+[^:\n]{1,60}:|outbound\s+draft\b|copy\s+and\s+send\b|ready\s+to\s+send\b)/i.test(
-            text
+          /^\s*draft(?:\s+(?:for|to|message|email|reply|whatsapp))?\s*[:,-]/im.test(plain) ||
+          /\b(?:draft\s+(?:for|to)\s+[^:\n]{1,60}[:,]|outbound\s+draft\b|copy\s+and\s+send\b|ready\s+to\s+send\b)/i.test(
+            plain
           )
         );
       };
-      const isConfirmEchoText = (text: string): boolean => {
-        const norm = text.trim().replace(/\s+/g, ' ').toLowerCase();
-        return norm === 'confirmed sent.' || /^sent message to .+\.$/.test(norm);
+      const extractDraftContacts = (text: string): string[] => {
+        const contacts = new Set<string>();
+        for (const blk of extractDraftBlocks(text)) {
+          const c = blk.contact.trim().toLowerCase();
+          if (c) contacts.add(c);
+        }
+        const plain = text.replace(/[*_>#`]/g, '');
+        for (const m of plain.matchAll(/\bdraft\s+(?:for|to)\s+([^,\n:()]{2,60}?)(?=[,\n:()]|$)/gi)) {
+          const c = m[1].trim().toLowerCase();
+          if (c) contacts.add(c);
+        }
+        return [...contacts];
       };
-      const isRevisionRequestText = (text: string): boolean =>
-        /^revise the draft\b|\brevise\s+(?:the\s+|that\s+|this\s+)?draft\b/i.test(text.trim());
+      const doesUserMessageResolvePriorDraft = (
+        betweenText: string,
+        priorDraftText: string
+      ): boolean => {
+        const norm = betweenText.trim().replace(/\s+/g, ' ').toLowerCase();
+        if (!norm) return false;
+        if (norm === 'confirmed sent.') return true;
+        const priorContacts = extractDraftContacts(priorDraftText);
+        const priorNorm = priorDraftText.replace(/[*_>#`]/g, '').toLowerCase();
+        const sentTo = norm.match(/^sent message to (.+)\.$/);
+        if (sentTo) {
+          const target = sentTo[1].trim();
+          if (!target) return false;
+          if (priorContacts.length > 0) {
+            return priorContacts.length === 1 && priorContacts[0] === target;
+          }
+          return priorNorm.includes(target);
+        }
+        if (/^revise the draft\b|\brevise\s+(?:the\s+|that\s+|this\s+)?draft\b/i.test(norm)) {
+          const revTarget = norm.match(
+            /\brevise\s+(?:the\s+|that\s+|this\s+)?draft\s+(?:for|to)\s+([^:.\n,]{2,60})/i
+          );
+          if (revTarget) {
+            const target = revTarget[1].trim();
+            if (!target) return false;
+            if (priorContacts.length > 0) {
+              return priorContacts.length === 1 && priorContacts[0] === target;
+            }
+            return priorNorm.includes(target);
+          }
+          return true;
+        }
+        return false;
+      };
       const targetSnippet = (scope.fullText ?? '').trim().replace(/\s+/g, ' ').toLowerCase().slice(0, 60);
 
       // Detect any unsynced sibling draft ask directly in the live T3 timeline so a draft created
@@ -534,6 +577,15 @@ export async function createApp(opts?: {
         if (!Number.isFinite(echoMs) || echoMs < minTimestampMs) continue;
         const norm = (msg.text ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
         if (!expectedNorms.has(norm)) continue;
+        if (
+          store.isMessageDispatchedByOtherCard(threadId, msg.id, scope.excludeCardIds, {
+            messageHash: hashReplyText(msg.text ?? ''),
+            minTimestampMs,
+            echoMs,
+          })
+        ) {
+          continue;
+        }
 
         // 1. Any intervening turn between reservation and this echo indicates newer thread activity
         //    (such as a new draft created before sync) rather than an isolated echo of our retry.
@@ -575,7 +627,7 @@ export async function createApp(opts?: {
             if (!Number.isFinite(between.ms) || between.ms >= minTimestampMs) break;
             if (
               between.msg.role === 'user' &&
-              (isConfirmEchoText(between.msg.text ?? '') || isRevisionRequestText(between.msg.text ?? ''))
+              doesUserMessageResolvePriorDraft(between.msg.text ?? '', text)
             ) {
               resolvedBeforeReserve = true;
               break;
@@ -1037,7 +1089,7 @@ export async function createApp(opts?: {
           }
           if (preDelivery) {
             if (requestKey) replyRequests.delete(requestKey);
-            if (confirmReceiptKeys.length > 0) {
+            if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
               try {
                 store.clearT3ConfirmReceipts(confirmReceiptKeys);
               } catch {
@@ -1232,7 +1284,16 @@ export async function createApp(opts?: {
       }
 
       if (card.threadId) {
-        if (await isThreadExcludedById(config, card.threadId)) {
+        const decideExclusion = await checkThreadExclusionStatus(config, card.threadId);
+        if (decideExclusion === 'unavailable') {
+          if (decideRequestKey) replyRequests.delete(decideRequestKey);
+          return reply.code(503).send({
+            error:
+              'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        if (decideExclusion === 'excluded') {
           if (decideRequestKey) replyRequests.delete(decideRequestKey);
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
@@ -1395,7 +1456,15 @@ export async function createApp(opts?: {
       }
 
       if (card.threadId) {
-        if (await isThreadExcludedById(config, card.threadId)) {
+        const defaultExclusion = await checkThreadExclusionStatus(config, card.threadId);
+        if (defaultExclusion === 'unavailable') {
+          return reply.code(503).send({
+            error:
+              'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        if (defaultExclusion === 'excluded') {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         const beforeDispatch = store.getCardById(id);
@@ -1832,7 +1901,13 @@ export async function createApp(opts?: {
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
-    if (await isThreadExcludedById(config, threadId)) {
+    const msgExclusion = await checkThreadExclusionStatus(config, threadId);
+    if (msgExclusion === 'unavailable') {
+      return reply.code(503).send({
+        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
+      });
+    }
+    if (msgExclusion === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     const query = req.query as { limit?: string; before?: string } | undefined;
@@ -1855,7 +1930,13 @@ export async function createApp(opts?: {
     if (!isValidThreadId(threadId) || !isValidMessageId(messageId)) {
       return reply.code(400).send({ error: 'Invalid thread or message identifier' });
     }
-    if (await isThreadExcludedById(config, threadId)) {
+    const singleExclusion = await checkThreadExclusionStatus(config, threadId);
+    if (singleExclusion === 'unavailable') {
+      return reply.code(503).send({
+        error: 'Could not verify thread policy right now because T3 history is unavailable. Retry shortly.',
+      });
+    }
+    if (singleExclusion === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     const msg = await getThreadSingleMessage(config, threadId, messageId);
@@ -1872,7 +1953,15 @@ export async function createApp(opts?: {
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
-    if (await isThreadExcludedById(config, threadId)) {
+    const cfgExclusion = await checkThreadExclusionStatus(config, threadId);
+    if (cfgExclusion === 'unavailable') {
+      return reply.code(503).send({
+        error:
+          'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+        dispatchFailedBeforeDelivery: true,
+      });
+    }
+    if (cfgExclusion === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     const body = z
@@ -1916,7 +2005,15 @@ export async function createApp(opts?: {
     if (!isValidThreadId(threadId)) {
       return reply.code(400).send({ error: 'Invalid thread identifier' });
     }
-    if (await isThreadExcludedById(config, threadId)) {
+    const laneExclusion = await checkThreadExclusionStatus(config, threadId);
+    if (laneExclusion === 'unavailable') {
+      return reply.code(503).send({
+        error:
+          'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+        dispatchFailedBeforeDelivery: true,
+      });
+    }
+    if (laneExclusion === 'excluded') {
       return reply.code(403).send({ error: 'Thread is excluded by policy' });
     }
     const body = z.object({ lane: z.enum(['min', 'max']) }).parse(req.body);
@@ -2255,7 +2352,7 @@ export async function createApp(opts?: {
           const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !emittedId;
           if (preDelivery) {
             if (commsRequestKey) replyRequests.delete(commsRequestKey);
-            if (confirmReceiptKeys.length > 0) {
+            if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
               try {
                 store.clearT3ConfirmReceipts(confirmReceiptKeys);
               } catch {
@@ -2460,13 +2557,20 @@ export async function createApp(opts?: {
       return reply.code(resolved.status).send({ error: resolved.error });
     }
     const attThreadId = extractAttachmentThreadIdCandidate(resolved.realPath);
-    if (attThreadId && (await isThreadExcludedById(config, attThreadId))) {
-      try {
-        fs.closeSync(resolved.fd);
-      } catch {
-        // ignore
+    if (attThreadId) {
+      const attExclusion = await checkThreadExclusionStatus(config, attThreadId);
+      if (attExclusion !== 'allowed') {
+        try {
+          fs.closeSync(resolved.fd);
+        } catch {
+          // ignore
+        }
+        return attExclusion === 'unavailable'
+          ? reply.code(503).send({
+              error: 'Could not verify attachment policy right now because T3 history is unavailable. Retry shortly.',
+            })
+          : reply.code(403).send({ error: 'Attachment belongs to an excluded thread' });
       }
-      return reply.code(403).send({ error: 'Attachment belongs to an excluded thread' });
     }
     reply.header('Content-Type', resolved.mime);
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -2496,8 +2600,16 @@ export async function createApp(opts?: {
     }
     try {
       const attThreadId = extractAttachmentThreadIdCandidate(resolved.realPath);
-      if (attThreadId && (await isThreadExcludedById(config, attThreadId))) {
-        return reply.code(403).send({ error: 'Attachment belongs to an excluded thread' });
+      if (attThreadId) {
+        const attExclusion = await checkThreadExclusionStatus(config, attThreadId);
+        if (attExclusion === 'unavailable') {
+          return reply.code(503).send({
+            error: 'Could not verify attachment policy right now because T3 history is unavailable. Retry shortly.',
+          });
+        }
+        if (attExclusion === 'excluded') {
+          return reply.code(403).send({ error: 'Attachment belongs to an excluded thread' });
+        }
       }
       const content = fs.readFileSync(resolved.fd, 'utf8');
       reply.header('X-Content-Type-Options', 'nosniff');

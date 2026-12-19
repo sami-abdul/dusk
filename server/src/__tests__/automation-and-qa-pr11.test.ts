@@ -10,6 +10,7 @@ import { classifyCommsAttention, collectVaultComms, extractLastMessages } from '
 import {
   classifyDefaultAction,
   collectFromT3,
+  hashReplyText,
   inferCardKindAndPriority,
   isExplicitAuthCompletion,
   isGeneralFollowUp,
@@ -2942,5 +2943,294 @@ else console.log('[]');
         },
       }).state
     ).toBe('needs_reply');
+  });
+
+  it('closes Round 10 review findings across unsynced markdown drafts, cross-contact revisions, post-timeout archive timestamps, other-card echoes, forced retry pre-delivery, PR labels, RUNNING auth, deferrals, Comms, and 503 policy checks', async () => {
+    const t0 = '2026-12-19T08:00:00.000Z';
+    const t1 = '2026-12-19T09:00:00.000Z';
+    const t2 = '2026-12-19T10:00:00.000Z';
+    const tOld = '2026-12-18T08:00:00.000Z';
+
+    const tlFile = file('r10-timeline.json');
+    const errFlag = file('r10-err.flag');
+    const r10Reader = file('reader-r10.cjs');
+    fs.writeFileSync(
+      r10Reader,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const sql = process.argv[process.argv.length - 1] || '';
+if (fs.existsSync(${JSON.stringify(errFlag)})) {
+  process.stderr.write('t3-history offline');
+  process.exit(1);
+}
+if (sql.includes('FROM orchestration_v2_projection_threads')) {
+  console.log(JSON.stringify([{ title: 'Normal Thread' }]));
+} else {
+  const data = JSON.parse(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
+  console.log(JSON.stringify(data));
+}
+`,
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(tlFile, '[]');
+    const r10App = await createApp({
+      disableTimer: true,
+      dbPath: ':memory:',
+      uploadsDir: file('uploads'),
+      configOverride: {
+        t3DataDir: directory,
+        t3HistoryBin: r10Reader,
+        t3CliBin: file('dispatch.cjs'),
+        vaultDir: directory,
+        apiToken: null,
+        workspaces,
+        operatorNames: ['Operator'],
+        excludeThreadTitlePatterns: ['secret excluded'],
+        metaThreadTitlePatterns: [],
+      },
+    });
+    const spy = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    try {
+      // 1. Unsynced **Draft for Customer, WhatsApp** without NEEDS YOU block blocks false approval of timed-out A
+      r10App.store.upsertCommsItem({
+        id: 'r10_md_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Alpha Client', subject: 'A', preview: 'Alpha body', fullText: 'Alpha body', sourceFile: null,
+        sourceMessageId: 'ask-md-a', threadId: 'th-r10-md', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r10App.app.inject({
+        url: '/api/comms/r10_md_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-md-1' },
+      })).statusCode).toBe(504);
+      const mdEchoAt = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-md-a', thread_id: 'th-r10-md', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha Client, Email**\nAlpha body' },
+        { message_id: 'ask-md-b', thread_id: 'th-r10-md', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Beta Customer, WhatsApp**\nHello Beta, confirming delivery.' },
+        { message_id: 'echo-md-b', thread_id: 'th-r10-md', role: 'user', created_by: 'user', created_at: mdEchoAt, text: 'Confirmed sent.' },
+      ]));
+      const rMdRetry = await r10App.app.inject({
+        url: '/api/comms/r10_md_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-md-2' },
+      });
+      expect(rMdRetry.statusCode).toBe(409);
+      expect(r10App.store.getCommsById('r10_md_a')?.state).toBe('pending_review');
+
+      // 2. Revision request for another contact does NOT resolve an earlier draft for Alpha
+      r10App.store.upsertCommsItem({
+        id: 'r10_rev_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Alpha Client', subject: 'A', preview: 'Alpha rev body', fullText: 'Alpha rev body', sourceFile: null,
+        sourceMessageId: 'ask-rev-a', threadId: 'th-r10-rev', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r10App.app.inject({
+        url: '/api/comms/r10_rev_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-rev-1' },
+      })).statusCode).toBe(504);
+      const revEchoAt = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-rev-b', thread_id: 'th-r10-rev', role: 'assistant', created_by: 'assistant', created_at: tOld, text: '**Draft for Gamma Contact, Email**\nHello Gamma, please review.' },
+        { message_id: 'rev-other', thread_id: 'th-r10-rev', role: 'user', created_by: 'user', created_at: t0, text: 'Revise the draft for Delta Contact: shorten the intro' },
+        { message_id: 'ask-rev-a', thread_id: 'th-r10-rev', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Alpha Client, Email**\nAlpha rev body' },
+        { message_id: 'echo-rev-a', thread_id: 'th-r10-rev', role: 'user', created_by: 'user', created_at: revEchoAt, text: 'Sent message to Alpha Client.' },
+      ]));
+      const rRevRetry = await r10App.app.inject({
+        url: '/api/comms/r10_rev_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-rev-2' },
+      });
+      expect(rRevRetry.statusCode).toBe(409);
+
+      // 3. Archiving sibling B AFTER A timed out stamps updated_at=now and survives sync -> A still returns 409
+      r10App.store.upsertCommsItem({
+        id: 'r10_arch_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner ArchA', subject: 'A', preview: 'Arch body A', fullText: 'Arch body A', sourceFile: null,
+        sourceMessageId: 'ask-arch-a', threadId: 'th-r10-arch', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      r10App.store.upsertCommsItem({
+        id: 'r10_arch_b', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner ArchB', subject: 'B', preview: 'Arch body B', fullText: 'Arch body B', sourceFile: null,
+        sourceMessageId: 'ask-arch-b', threadId: 'th-r10-arch', threadLink: null, createdAt: tOld, updatedAt: tOld,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r10App.app.inject({
+        url: '/api/comms/r10_arch_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-arch-1' },
+      })).statusCode).toBe(504);
+      // Archive B AFTER A timed out, then sync re-upserts B with tOld
+      r10App.store.updateCommsState('r10_arch_b', 'archived');
+      r10App.store.upsertCommsItem({
+        id: 'r10_arch_b', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner ArchB', subject: 'B', preview: 'Arch body B', fullText: 'Arch body B', sourceFile: null,
+        sourceMessageId: 'ask-arch-b', threadId: 'th-r10-arch', threadLink: null, createdAt: tOld, updatedAt: tOld,
+      });
+      const archEchoAt = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-arch-b', thread_id: 'th-r10-arch', role: 'assistant', created_by: 'assistant', created_at: tOld, text: '**Draft for Partner ArchB, Email**\nArch body B' },
+        { message_id: 'ask-arch-a', thread_id: 'th-r10-arch', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Partner ArchA, Email**\nArch body A' },
+        { message_id: 'echo-arch-a', thread_id: 'th-r10-arch', role: 'user', created_by: 'user', created_at: archEchoAt, text: 'Sent message to Partner ArchA.' },
+      ]));
+      const rArchRetry = await r10App.app.inject({
+        url: '/api/comms/r10_arch_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-arch-2' },
+      });
+      expect(rArchRetry.statusCode).toBe(409);
+
+      // 4. Reply on an unrelated decision card with "Confirmed sent." must NOT approve draft A
+      const { card: otherDecCard } = r10App.store.upsertCard({
+        fingerprint: 'r10-other-dec', kind: 'decision', workspace: 'test', priority: 'normal', basePriority: 'normal',
+        score: 50, status: 'open', title: 'Other decision', summary: 'Other decision', body: 'Other decision',
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-other-dec',
+        reversibleDefault: false, items: [{ ask: 'Confirm?', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-r10-othercard', threadTitle: 'Other Card', threadLink: null, sourceRef: 't3:th-r10-othercard',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null,
+        resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+      });
+      r10App.store.upsertCommsItem({
+        id: 'r10_othercard_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Other', subject: 'A', preview: 'Other body', fullText: 'Other body', sourceFile: null,
+        sourceMessageId: 'ask-oc-a', threadId: 'th-r10-othercard', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r10App.app.inject({
+        url: '/api/comms/r10_othercard_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-oc-1' },
+      })).statusCode).toBe(504);
+      const ocEchoAt = new Date(Date.now() + 1_000).toISOString();
+      r10App.store.recordDispatchedReply(
+        'th-r10-othercard',
+        otherDecCard.id,
+        hashReplyText('Confirmed sent.'),
+        ocEchoAt,
+        'msg-other-dec-reply'
+      );
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-oc-a', thread_id: 'th-r10-othercard', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Partner Other, Email**\nOther body' },
+        { message_id: 'msg-other-dec-reply', thread_id: 'th-r10-othercard', role: 'user', created_by: 'user', created_at: ocEchoAt, text: 'Confirmed sent.' },
+      ]));
+      const rOcRetry = await r10App.app.inject({
+        url: '/api/comms/r10_othercard_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-oc-2' },
+      });
+      expect(rOcRetry.statusCode).toBe(409);
+
+      // 5. Forced retry that fails pre-delivery (ENOENT) must NOT clear the earlier uncertain receipt
+      r10App.store.upsertCommsItem({
+        id: 'r10_force_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Force', subject: 'F', preview: 'Force body', fullText: 'Force body', sourceFile: null,
+        sourceMessageId: 'ask-force-a', threadId: 'th-r10-force', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      fs.writeFileSync(tlFile, '[]');
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r10App.app.inject({
+        url: '/api/comms/r10_force_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-force-1' },
+      })).statusCode).toBe(504);
+      // Forced retry fails before delivery (spawn ENOENT)
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'spawn ENOENT', timedOut: false, failedBeforeDelivery: true });
+      expect((await r10App.app.inject({
+        url: '/api/comms/r10_force_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', confirmNotDelivered: true, clientRequestId: 'r10-force-2' },
+      })).statusCode).toBe(502);
+      // Plain retry afterward must STILL be blocked with 409 (not silently resend)
+      const dispatchesBeforeBlind = spy.mock.calls.length;
+      const rBlind = await r10App.app.inject({
+        url: '/api/comms/r10_force_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r10-force-3' },
+      });
+      expect(rBlind.statusCode).toBe(409);
+      expect(spy.mock.calls.length).toBe(dispatchesBeforeBlind);
+
+      // 6. T3 history outage returns 503 (not 403) on /messages, /lane, and /decide
+      fs.writeFileSync(errFlag, '1');
+      try {
+        expect((await r10App.app.inject({ url: '/api/threads/th-r10-force/messages', method: 'GET' })).statusCode).toBe(503);
+        expect((await r10App.app.inject({
+          url: '/api/threads/th-r10-force/lane', method: 'POST', payload: { lane: 'min' },
+        })).statusCode).toBe(503);
+        expect((await r10App.app.inject({
+          url: `/api/cards/${otherDecCard.id}/decide`, method: 'POST',
+          payload: { decisions: [{ index: 0, choice: 'override', overrideText: 'Go with A' }] },
+        })).statusCode).toBe(503);
+      } finally {
+        fs.rmSync(errFlag, { force: true });
+      }
+    } finally {
+      spy.mockRestore();
+      await r10App.app.close();
+    }
+
+    // 7. PR label mismatches stay open
+    const { cardResolutions } = await import('../services/card-dedup.js');
+    const mk = (fp: string, ask: string) => ({
+      fingerprint: fp, kind: 'decision' as const, workspace: 'test', priority: 'normal' as const,
+      basePriority: 'normal' as const, score: 50, status: 'open' as const, title: ask, summary: ask, body: ask,
+      recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: fp,
+      reversibleDefault: false, items: [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      threadId: 'th-r10-pr', threadTitle: 'PR', threadLink: null, sourceRef: 't3:th-r10-pr',
+      sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null,
+      resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+    });
+    const merged = new Map([['th-r10-pr', [{ repository: 'org/fake', number: 42, state: 'MERGED' }]]]);
+    const prRepoColon = mk('pr-rc', 'Please merge [PR #42, repo: other/repo](https://github.com/org/fake/pull/42)');
+    const prFromRepo = mk('pr-fr', 'Please merge [PR #42 from other/repo](https://github.com/org/fake/pull/42)');
+    const prParenRepo = mk('pr-pr', 'Please merge [other/repo (PR #42)](https://github.com/org/fake/pull/42)');
+    const prRes = cardResolutions([prRepoColon, prFromRepo, prParenRepo], merged);
+    expect(prRes.get(prRepoColon)).toBeUndefined();
+    expect(prRes.get(prFromRepo)).toBeUndefined();
+    expect(prRes.get(prParenRepo)).toBeUndefined();
+
+    // 8. RUNNING auth blocks with comma-separated "still required" and contractions ("isn't done yet") stay open
+    const r10AuthReader = file('reader-r10-auth.cjs');
+    fs.writeFileSync(
+      r10AuthReader,
+      `#!/usr/bin/env node
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) console.log(JSON.stringify([{ project_id: 'p1', title: 'Test', default_model_selection_json: null }]));
+else if (sql.includes('FROM orchestration_v2_projection_threads')) console.log(JSON.stringify([
+  { thread_id: 'th-r10-a1', project_id: 'p1', title: 'A1', provider_instance_id: 'slot', default_provider: 'codex', updated_at: ${JSON.stringify(t2)}, payload_json: '{"createdBy":"user"}', total_threads: 2, msg_count: 3 },
+  { thread_id: 'th-r10-a2', project_id: 'p1', title: 'A2', provider_instance_id: 'slot', default_provider: 'codex', updated_at: ${JSON.stringify(t2)}, payload_json: '{"createdBy":"user"}', total_threads: 2, msg_count: 3 }
+]));
+else if (sql.includes('FROM orchestration_v2_projection_messages')) console.log(JSON.stringify([
+  { message_id: 'a1-1', thread_id: 'th-r10-a1', role: 'assistant', created_by: 'assistant', created_at: ${JSON.stringify(t0)}, text: 'NEEDS YOU\\nNeeds operator: Sign in to AWS\\nDefault: none' },
+  { message_id: 'a1-2', thread_id: 'th-r10-a1', role: 'user', created_by: 'user', created_at: ${JSON.stringify(t1)}, text: 'Keep checking the config.' },
+  { message_id: 'a1-3', thread_id: 'th-r10-a1', role: 'assistant', created_by: 'assistant', created_at: ${JSON.stringify(t2)}, text: 'AWS sign-in, which is still required, is blocking the deploy.\\n\\nRUNNING\\nNeeds operator: none\\nDefault: none' },
+  { message_id: 'a2-1', thread_id: 'th-r10-a2', role: 'assistant', created_by: 'assistant', created_at: ${JSON.stringify(t0)}, text: 'NEEDS YOU\\nNeeds operator: Sign in to AWS\\nDefault: none' },
+  { message_id: 'a2-2', thread_id: 'th-r10-a2', role: 'user', created_by: 'user', created_at: ${JSON.stringify(t1)}, text: 'Keep checking the config.' },
+  { message_id: 'a2-3', thread_id: 'th-r10-a2', role: 'assistant', created_by: 'assistant', created_at: ${JSON.stringify(t2)}, text: "AWS login isn't done yet. Checking local tests.\\n\\nRUNNING\\nNeeds operator: none\\nDefault: none" }
+]));
+else console.log('[]');
+`,
+      { mode: 0o755 }
+    );
+    const r10AuthRes = await collectFromT3({ ...server.config, t3HistoryBin: r10AuthReader, t3DataDir: directory });
+    expect(r10AuthRes.cards.map((c) => c.threadId).sort()).toEqual(['th-r10-a1', 'th-r10-a2']);
+
+    // 9. Decision deferrals naming actions stay open while numbered decision answers close
+    for (const deferral of [
+      'Hold off on the deploy',
+      "Not yet, don't merge",
+      'Not yet: waiting on legal',
+      'Defer the deploy until Monday',
+    ]) {
+      expect(isGeneralFollowUp(deferral), deferral).toBe(true);
+    }
+    expect(isGeneralFollowUp('Decision 1: B. Wait until Monday to start.')).toBe(false);
+
+    // 10. Comms: "Approved, the PO will be sent at 5pm" -> handled_by_team; "It will get approved at 5pm" -> needs_reply
+    const commsTeam = (ask: string, reply: string) =>
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames: ['Teammate'],
+        parsed: {
+          messages: [
+            { id: '1', sender: 'Client', text: ask, isOperator: false, sentAt: t0 },
+            { id: '2', sender: 'Teammate', text: reply, isOperator: false, sentAt: t1 },
+          ],
+          lastSender: 'Teammate', lastLine: reply, isOperatorLast: false,
+          tailBlock: `Client: ${ask}\nTeammate: ${reply}`,
+        },
+      });
+    expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the budget?', 'It will get approved at 5pm').state).toBe('needs_reply');
   });
 });

@@ -67,9 +67,11 @@ function normalizeGithubPrLinks(text: string): string | null {
       }
       const labelRepos = [
         ...trimmedLabel.matchAll(
-          /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?=\s*[:,-]?\s*(?:pr|pull(?:\s+request)?)?\s*#?\d+\b)/gi
+          /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?=\s*[:,\-(]?\s*(?:pr|pull(?:\s+request)?)?\s*#?\d+\b)/gi
         ),
-        ...trimmedLabel.matchAll(/\b(?:in|repo|repository)\s+([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/gi),
+        ...trimmedLabel.matchAll(
+          /\b(?:in|from|on|repo(?:sitory)?\s*:?)\s+([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/gi
+        ),
       ];
       for (const [, lblRepo] of labelRepos) {
         if (lblRepo.toLowerCase() !== repo) {

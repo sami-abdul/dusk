@@ -574,8 +574,10 @@ export function classifyCommsAttention(input: {
     /\b(?:needs? (?:a |your )?(?:decision|approval|sign-?off|review|input)|your (?:approval|sign-?off|review|input|decision|call|ok|okay)|waiting (?:on|for) (?:you|your|approval|decision|sign-?off)|over to you|need you|for you to (?:decide|approve|review|confirm|handle)|up to you|defer(?:ring)? to you|you(?:'ll| will) (?:need to|have to)|for your (?:review|approval)|please (?:approve|review|confirm)|approve\s+it|sign\s+off\s+on)\b/i.test(newest);
   const teamUnavailable =
     /\b(?:on leave|out of office|\booo\b|away today|off today|day off|sick leave|unavailable|not available|can['’]?t (?:handle|take|cover|join|make it|say|confirm)|cannot (?:handle|take|cover|join|make it|say|confirm)|won['’]?t be able|on vacation|on holiday|do(?:n't| not) know|not sure|unsure|no idea|haven['’]?t heard|let me check|will check|checking on)\b/i.test(newest);
-  const teamNegatedOrPending =
-    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall)\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|send|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
+  const teamNegatedOrPendingCore =
+    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|send|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
+  const teamFutureSendOnly =
+    /\b(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+sent\b/i.test(newest);
   const lastExternalMsg = [...parsed.messages]
     .reverse()
     .find((m) => !m.isOperator && !isOperatorSender(m.sender, team) && !isBridgeStubText(m.text));
@@ -591,6 +593,8 @@ export function classifyCommsAttention(input: {
       )
   );
   const teamExplicitlyApproves = /\b(?:approved|signed\s+off)\b/i.test(newest);
+  const teamNegatedOrPending =
+    teamNegatedOrPendingCore || (teamFutureSendOnly && !(externalAsksApproval && teamExplicitlyApproves));
   const teamGivesApprovalOrClosure =
     /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
   const teamMentionsSchedule =

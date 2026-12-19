@@ -1371,6 +1371,46 @@ export class Store {
     return ids;
   }
 
+  isMessageDispatchedByOtherCard(
+    threadId: string,
+    messageId: string,
+    excludeCardIds: readonly string[],
+    opts?: { messageHash?: string; minTimestampMs?: number; echoMs?: number }
+  ): boolean {
+    const excluded = new Set(excludeCardIds.filter(Boolean));
+    if (messageId) {
+      const byId = this.db
+        .prepare(`SELECT card_id FROM dispatched_replies WHERE thread_id = ? AND message_id = ?`)
+        .all(threadId, messageId) as { card_id: string | null }[];
+      if (byId.some((r) => !r.card_id || !excluded.has(r.card_id))) {
+        return true;
+      }
+    }
+    if (opts?.messageHash) {
+      const byHash = this.db
+        .prepare(
+          `SELECT card_id, created_at FROM dispatched_replies
+           WHERE thread_id = ? AND message_id IS NULL AND message_hash = ?`
+        )
+        .all(threadId, opts.messageHash) as { card_id: string | null; created_at: string }[];
+      for (const r of byHash) {
+        if (r.card_id && excluded.has(r.card_id)) continue;
+        const ms = Date.parse(r.created_at);
+        if (!Number.isFinite(ms)) continue;
+        const floorOk =
+          opts.minTimestampMs === undefined ||
+          !Number.isFinite(opts.minTimestampMs) ||
+          ms >= opts.minTimestampMs - 5_000;
+        const ceilOk =
+          opts.echoMs === undefined ||
+          !Number.isFinite(opts.echoMs) ||
+          ms <= opts.echoMs + 5_000;
+        if (floorOk && ceilOk) return true;
+      }
+    }
+    return false;
+  }
+
   hasOtherConfirmActivityOnThread(
     threadId: string,
     excludeCardIds: readonly string[],
@@ -2116,7 +2156,8 @@ export class Store {
     const effectiveUpdatedAt =
       existing &&
       !revisedDraft &&
-      existing.state === 'approved' &&
+      (existing.state === 'approved' || existing.state === 'archived') &&
+      state === existing.state &&
       Number.isFinite(Date.parse(existing.updatedAt)) &&
       (!Number.isFinite(Date.parse(item.updatedAt)) ||
         Date.parse(existing.updatedAt) > Date.parse(item.updatedAt))
@@ -2197,7 +2238,7 @@ export class Store {
         `UPDATE comms_items
          SET state = ?,
              wait_reason = CASE WHEN ? = 'waiting' THEN wait_reason ELSE NULL END,
-             updated_at = CASE WHEN ? = 'approved' THEN ? ELSE updated_at END
+             updated_at = CASE WHEN ? IN ('approved', 'archived') THEN ? ELSE updated_at END
          WHERE id = ?`
       )
       .run(state, state, state, now, id);
