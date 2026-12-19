@@ -1375,7 +1375,12 @@ export class Store {
     threadId: string,
     messageId: string,
     excludeCardIds: readonly string[],
-    opts?: { messageHash?: string; minTimestampMs?: number; echoMs?: number }
+    opts?: {
+      messageHash?: string;
+      minTimestampMs?: number;
+      echoMs?: number;
+      priorMatchingEchoTimes?: readonly number[];
+    }
   ): boolean {
     const excluded = new Set(excludeCardIds.filter(Boolean));
     if (messageId) {
@@ -1393,6 +1398,7 @@ export class Store {
            WHERE thread_id = ? AND message_id IS NULL AND message_hash = ?`
         )
         .all(threadId, opts.messageHash) as { card_id: string | null; created_at: string }[];
+      const otherDispTimes: number[] = [];
       for (const r of byHash) {
         if (r.card_id && excluded.has(r.card_id)) continue;
         const ms = Date.parse(r.created_at);
@@ -1401,7 +1407,25 @@ export class Store {
           opts.echoMs === undefined ||
           !Number.isFinite(opts.echoMs) ||
           ms <= opts.echoMs + 5_000;
-        if (ceilOk) return true;
+        if (ceilOk) otherDispTimes.push(ms);
+      }
+      if (otherDispTimes.length > 0) {
+        otherDispTimes.sort((a, b) => a - b);
+        const priorEchoes = [...(opts.priorMatchingEchoTimes ?? [])]
+          .filter((ms) => Number.isFinite(ms))
+          .sort((a, b) => a - b);
+        let echoCursor = 0;
+        for (const dispMs of otherDispTimes) {
+          while (echoCursor < priorEchoes.length && priorEchoes[echoCursor] < dispMs - 5_000) {
+            echoCursor++;
+          }
+          if (echoCursor < priorEchoes.length) {
+            // This older null-ID dispatch already appeared as an earlier echo in the timeline.
+            echoCursor++;
+          } else {
+            return true;
+          }
+        }
       }
     }
     return false;

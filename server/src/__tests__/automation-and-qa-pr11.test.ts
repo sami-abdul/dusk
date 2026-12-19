@@ -3409,13 +3409,15 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
       await r11App.app.close();
     }
 
-    // 6. Decision deferrals: "Decision 1: Not yet." and "Not ready to approve yet" stay open; bolded answer closes
+    // 6. Decision deferrals: bolded and plain deferrals stay open; bolded concrete answer closes
     expect(isGeneralFollowUp('Decision 1: Not yet.')).toBe(true);
+    expect(isGeneralFollowUp('Decision 1: **Not decided yet**.')).toBe(true);
+    expect(isGeneralFollowUp('Decision 1: **Still thinking about it.**')).toBe(true);
     expect(isGeneralFollowUp('Not ready to approve yet')).toBe(true);
     expect(isGeneralFollowUp('Decision 1: B. Wait until Monday to start.')).toBe(false);
     expect(isGeneralFollowUp('Decision 1: **B**. Wait until Monday to start.')).toBe(false);
 
-    // 7. Conditional approvals stay needs_reply while real approval + future send resolves
+    // 7. Conditional approvals stay needs_reply while real/past-perfect approvals + future send resolve
     const commsTeam = (ask: string, reply: string) =>
       classifyCommsAttention({
         channel: 'WhatsApp',
@@ -3436,6 +3438,8 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
     expect(commsTeam('Can you approve the PO?', "It will be sent once I've approved it").state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', "It isn't approved yet, the PO will be sent at 5pm").state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the PO?', 'I had already approved the PO. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the PO?', 'I had it approved this morning.').waitReason).toBe('handled_by_team');
 
     // 7b. Delayed (121s+) null-ID other-card echo and "Draft for Alpha (Email):" revision reconciliation
     const r12App = await createApp({
@@ -3511,6 +3515,63 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
       });
       expect(rParen.statusCode).toBe(200);
       expect(spy12.mock.calls.length).toBe(dispatchesBeforeParen);
+
+      // Same contact across Email + WhatsApp in one prior message must NOT collapse into 1 contact
+      r12App.store.upsertCommsItem({
+        id: 'r13_samec_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Target Co', subject: 'S', preview: 'Target body', fullText: 'Target body', sourceFile: null,
+        sourceMessageId: 'ask-samec-a', threadId: 'th-r13-samec', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy12.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r12App.app.inject({
+        url: '/api/comms/r13_samec_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r13-sc-1' },
+      })).statusCode).toBe(504);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-samec-prior', thread_id: 'th-r13-samec', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'Draft for Alpha (Email): Email body\nDraft for Alpha (WhatsApp): WA body' },
+        { message_id: 'confirm-samec-one', thread_id: 'th-r13-samec', role: 'user', created_by: 'user', created_at: t0, text: 'Sent message to Alpha.' },
+        { message_id: 'ask-samec-a', thread_id: 'th-r13-samec', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Target Co, Email**\nTarget body' },
+        { message_id: 'echo-samec-a', thread_id: 'th-r13-samec', role: 'user', created_by: 'user', created_at: parenEchoAt, text: 'Sent message to Target Co.' },
+      ]));
+      expect((await r12App.app.inject({
+        url: '/api/comms/r13_samec_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r13-sc-2' },
+      })).statusCode).toBe(409);
+
+      // An older null-ID other-card dispatch whose echo already appeared earlier does NOT poison a later genuine confirm
+      const { card: decOld } = r12App.store.upsertCard({
+        fingerprint: 'r13-dec-old', kind: 'decision', workspace: 'test', priority: 'normal', basePriority: 'normal',
+        score: 50, status: 'open', title: 'Old Dec', summary: 'Old Dec', body: 'Old Dec',
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-old-dec',
+        reversibleDefault: false, items: [{ ask: 'Confirm?', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-r13-old', threadTitle: 'Old', threadLink: null, sourceRef: 't3:th-r13-old',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null,
+        resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+      });
+      r12App.store.recordDispatchedReply('th-r13-old', decOld.id, hashReplyText('Confirmed sent.'), t0, null);
+      r12App.store.upsertCommsItem({
+        id: 'r13_old_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Later Partner', subject: 'L', preview: 'Later body', fullText: 'Later body', sourceFile: null,
+        sourceMessageId: 'ask-old-a', threadId: 'th-r13-old', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy12.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r12App.app.inject({
+        url: '/api/comms/r13_old_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r13-old-1' },
+      })).statusCode).toBe(504);
+      const laterEchoAt = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'echo-old-dec', thread_id: 'th-r13-old', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
+        { message_id: 'ask-old-a', thread_id: 'th-r13-old', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Later Partner, Email**\nLater body' },
+        { message_id: 'echo-old-a', thread_id: 'th-r13-old', role: 'user', created_by: 'user', created_at: laterEchoAt, text: 'Confirmed sent.' },
+      ]));
+      const dispatchesBeforeOld = spy12.mock.calls.length;
+      const rOldOk = await r12App.app.inject({
+        url: '/api/comms/r13_old_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r13-old-2' },
+      });
+      expect(rOldOk.statusCode).toBe(200);
+      expect(spy12.mock.calls.length).toBe(dispatchesBeforeOld);
     } finally {
       spy12.mockRestore();
       await r12App.app.close();

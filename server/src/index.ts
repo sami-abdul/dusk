@@ -494,19 +494,21 @@ export async function createApp(opts?: {
         );
       };
       const extractDraftContacts = (text: string): string[] => {
-        const contacts = new Set<string>();
-        for (const blk of extractDraftBlocks(text)) {
-          const c = blk.contact.trim().toLowerCase();
-          if (c) contacts.add(c);
+        const blocks = extractDraftBlocks(text);
+        if (blocks.length > 0) {
+          return blocks
+            .map((blk) => blk.contact.trim().toLowerCase())
+            .filter(Boolean);
         }
+        const contacts: string[] = [];
         const plain = text.replace(/[*_>#`]/g, '');
         for (const m of plain.matchAll(
-          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:()]{2,60}?)(?=[,\n:()]|$)/gi
+          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
         )) {
           const c = m[1].trim().toLowerCase();
-          if (c) contacts.add(c);
+          if (c) contacts.push(c);
         }
-        return [...contacts];
+        return contacts;
       };
       const matchesContactBoundary = (haystack: string, needle: string): boolean => {
         const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -586,11 +588,21 @@ export async function createApp(opts?: {
         if (!Number.isFinite(echoMs) || echoMs < minTimestampMs) continue;
         const norm = (msg.text ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
         if (!expectedNorms.has(norm)) continue;
+        const echoHash = hashReplyText(msg.text ?? '');
+        const priorMatchingEchoTimes: number[] = [];
+        for (let p = 0; p < i; p++) {
+          const pm = ordered[p];
+          if (pm.msg.role !== 'user' || !Number.isFinite(pm.ms)) continue;
+          if (hashReplyText(pm.msg.text ?? '') === echoHash) {
+            priorMatchingEchoTimes.push(pm.ms);
+          }
+        }
         if (
           store.isMessageDispatchedByOtherCard(threadId, msg.id, scope.excludeCardIds, {
-            messageHash: hashReplyText(msg.text ?? ''),
+            messageHash: echoHash,
             minTimestampMs,
             echoMs,
+            priorMatchingEchoTimes,
           })
         ) {
           continue;

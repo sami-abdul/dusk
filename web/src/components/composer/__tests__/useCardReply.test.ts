@@ -159,6 +159,8 @@ describe('unconfirmed send verification matching', () => {
       'Not yet: waiting on legal',
       'Defer the deploy until Monday',
       'Decision 1: Not yet.',
+      'Decision 1: **Not decided yet**.',
+      'Decision 1: **Still thinking about it.**',
       'Not ready to approve yet',
     ]) {
       expect(shouldKeepCardOpenOnReply(decisionCard, 1, deferral), deferral).toBe(true);
