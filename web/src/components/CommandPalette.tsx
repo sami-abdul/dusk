@@ -11,6 +11,8 @@ import {
   Server,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { Kbd } from '@/components/FluidLabel';
+import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
@@ -47,14 +49,14 @@ function ResultRow({
         selected ? 'bg-[var(--bg-active)]' : ''
       }`}
     >
-      <Icon className="relative z-10 size-4 shrink-0 text-[var(--ink-muted)]" />
+      <Icon className="relative z-10 size-4 shrink-0 text-[var(--ink-tertiary)]" />
       <div className="relative z-10 min-w-0 flex-1">
-        <div className="truncate font-medium text-[var(--ink)]">{item.label}</div>
-        <div className="truncate text-xs text-[var(--ink-muted)]">{item.sublabel}</div>
+        <div className="truncate font-medium text-[var(--ink)]">
+          <InlineMarkdown plainLinks text={item.label} />
+        </div>
+        <div className="truncate text-xs text-[var(--ink-tertiary)]">{item.sublabel}</div>
       </div>
-      <span className="relative z-10 shrink-0 font-mono text-[10.5px] uppercase text-[var(--ink-muted)]">
-        {item.group}
-      </span>
+      <span className="relative z-10 shrink-0 text-[11px] text-[var(--ink-tertiary)]">{item.group}</span>
     </button>
   );
 }
@@ -145,7 +147,7 @@ export function CommandPalette({
       if (!q || `${c.title} ${c.summary} ${c.sender ?? ''}`.toLowerCase().includes(q)) {
         out.push({
           id: c.id,
-          group: 'Needs You',
+          group: 'Needs you',
           label: c.summary,
           sublabel: c.sender ?? c.threadTitle ?? c.kind,
           icon: Inbox,
@@ -253,7 +255,7 @@ export function CommandPalette({
             className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
           >
             <div className="flex items-center gap-2.5 border-b border-[var(--hairline)] px-4 py-3">
-              <Search className="size-4 text-[var(--ink-muted)]" />
+              <Search className="size-4 text-[var(--ink-tertiary)]" />
               <input
                 ref={inputRef}
                 type="text"
@@ -265,11 +267,11 @@ export function CommandPalette({
                 placeholder="Search asks, workstreams, drafts, connectors..."
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
-              <span className="font-mono text-[11px] text-[var(--ink-muted)]">ESC</span>
+              <Kbd>Esc</Kbd>
             </div>
             <div className="max-h-[55vh] overflow-y-auto p-2">
               {results.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
+                <div className="py-8 text-center text-xs text-[var(--ink-tertiary)]">
                   No matches found.
                 </div>
               ) : (

@@ -6,8 +6,11 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 
 - **Anti-Burial `Needs You` Inbox:** Deduplicates unresolved `NEEDS YOU` closing blocks, failed runs, connector breaks, auth/grant requests, outbound draft approvals, and due tracker batches into persistent cards that stay open even when later worker turns or heartbeats land in the same T3 thread.
 - **Direct T3 Dispatch & Account Switching:** Sends replies, voice-transcribed decisions, lane switches (`min` / `max`), and live provider/model swaps through the official local `t3 thread send` and `t3 thread configure` CLI commands.
-- **Holistic Workstreams Board:** Shows every active workstream grouped by workspace isolation boundary with explicit **Blocked on Me**, **Waiting on Others**, and **Running** buckets, open PRs, and compaction risk flags.
-- **Human-Confirm Comms & Drafts:** Surfaces inbound logs and pending outbound drafts with a deliberate `GlassSlideToConfirm` gate and never sends external messages unattended.
+- **Workstreams Board:** Shows every active workstream grouped by workspace isolation boundary with explicit **Blocked on Me**, **Waiting on Others**, and **Running** buckets, open PRs, and compaction risk flags.
+- **Per-Item Decisions:** A card with several asks shows each one with the exact default the agent proposes. Take the default, approve, override or hold item by item, take every safe default at once, and send the answers in one message through `POST /api/cards/:id/decide`.
+- **Always-Open Ask and Reply:** The ask is shown in full at the top of the card's conversation and the reply field is always on screen, with file and image uploads, paste, dictation, the model menu and the lane switch.
+- **Rich Agent Output:** Markdown tables, fenced CSV as a searchable table, code blocks, image cards with a viewer, and sandboxed HTML previews render inside the conversation. Raw HTML in a message is never executed.
+- **Human-Confirm Comms & Drafts:** Shows conversations as chat bubbles and pending outbound drafts with a deliberate `GlassSlideToConfirm` gate, and never sends external messages unattended. The Comms badge counts only people waiting on a reply: automated senders, closing acknowledgments, calls, threads already answered and archived rows never raise it, and the default `Waiting on you` tab lists exactly the rows the badge counts.
 - **Out-of-Band Health & Subscriptions:** Monitors connectors, `t3-watch`, host units, and subscription quotas independently of T3 threads so settling any chat thread cannot silence alerts.
 - **Local Voice Replies:** Hold `Space` (or click Mic) to transcribe replies locally via `faster-whisper` under `uv`, with zero cloud audio uploads.
 - **Tier-1 Web Push & Preference Memory:** Local VAPID Web Push notifies only on unresolved human blockers or broken connectors (never routine turn completions), while priority overrides (`P`) and hide reasons (`X`) persist as editable rules.
@@ -15,7 +18,7 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 ## Stack
 
 - **Backend (`server/`):** Node 24 (`node:sqlite`), Fastify, TypeScript, Zod, `web-push`, Vitest.
-- **Frontend (`web/`):** React 19, Vite, Tailwind CSS v4, Fluid Functionalism (`@fluid` springs, fluid hover, ghost-span font weights), verbatim Liquid Glass WebGL2 controls (`web/src/components/liquid-glass/`), and Impeccable Operate mode restraint.
+- **Frontend (`web/`):** React 19, Vite, Tailwind CSS v4, Fluid Functionalism components installed from the `@fluid` registry (`web/src/components/ui/`), verbatim Liquid Glass WebGL2 controls (`web/src/components/liquid-glass/`), `react-markdown` with `remark-gfm`, self-hosted Geist fonts, and Impeccable Operate mode restraint. Soft Light is the default theme and Soft Velvet Charcoal is the dark toggle. See `DESIGN.md`.
 - **Voice (`voice/`):** `uv`-managed Python `faster-whisper` helper (`base.en` int8 on CPU).
 
 ## Local Commands
@@ -25,17 +28,51 @@ pnpm install
 pnpm typecheck
 pnpm test
 pnpm build
+pnpm test:ui
 pnpm start
 ```
+
+`pnpm test:ui` needs a build and a local Chrome. It boots the built server against synthetic data in a temporary folder, drives the app in headless Chrome and never touches real threads or messages. `node scripts/capture-screens.mjs [--out <dir>] [--prefix <name>]` uses the same synthetic data to write 2x screenshots of the main screens, to `data/screens` by default.
 
 Runtime workspace routing lives outside git at `~/.config/command-inbox/workspaces.json`.
 
 ## Keyboard Shortcuts
 
-- `J` / `K` or `↑` / `↓`: Move through `Needs You` queue
-- `R`: Open reply composer
-- Hold `Space`: Record local voice reply (`faster-whisper`)
-- `E`: Mark active card done (with Undo)
-- `P`: Change priority (learns preference rule)
-- `X`: Hide card and optionally save suppression rule
-- `⌘K` / `Ctrl+K`: Multi-source command palette
+Press `?` in the app for the same list.
+
+Anywhere:
+
+- `⌘K` / `Ctrl+K`: Search and commands
+- `1` `2` `3` `4`: Needs you, Workstreams, Comms, Health
+- `?`: Show or hide the shortcut list
+- `Esc`: Close a dialog, or leave Select mode
+
+Queue:
+
+- `J` / `↓` and `K` / `↑`: Next and previous card
+- `E`: Mark the card done (with Undo)
+- `P`: Set its priority (learns a preference rule)
+- `X`: Hide it and optionally save a rule
+
+Decisions:
+
+- `1` to `9`: Pick a decision, on a card with two or more. On such a card the digits no longer switch views.
+- `D`: Use the default, or approve
+- `O`: Override with your own answer
+- `H`: Hold
+- `Shift+D`: Use every safe default
+- `⌘↵` / `Ctrl+↵`: Send the answers
+
+Reply:
+
+- `R` or `/`: Put the caret in the reply
+- `Enter`: Send. `Shift+Enter`: New line
+- `↑`: Bring back your last reply
+- `Esc`: Leave the reply field
+- Hold `Space`: Dictate while held (`faster-whisper`, local)
+
+Image viewer:
+
+- `←` / `→`: Previous and next image
+- `+` / `-`: Zoom in and out
+- `0` / `1`: Fit the window, actual size

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { inferCardKindAndPriority } from '../collectors/t3.js';
+import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem } from '../types.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
@@ -160,6 +160,9 @@ export function validateAndComposeDecisions(
     const itemNum = item.itemNumber ?? d.index + 1;
     const hasRealDefault = Boolean(item.hasDefault && item.defaultAction.trim().length > 0);
     const sensitiveItem = isDecisionItemSensitive(item);
+    const effectiveReversible =
+      Boolean(item.reversible) &&
+      classifyDefaultAction(item.defaultAction, `${item.ask} ${item.context ?? ''}`).reversible;
 
     if (d.choice === 'default' || d.choice === 'approve') {
       if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || sensitiveItem) {
@@ -176,7 +179,7 @@ export function validateAndComposeDecisions(
           error: `Item ${itemNum} has no proposed default; send an explicit override instead.`,
         };
       }
-      if (d.choice === 'default' && !item.reversible) {
+      if (d.choice === 'default' && !effectiveReversible) {
         return {
           ok: false,
           status: 400,

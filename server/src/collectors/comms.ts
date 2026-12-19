@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { classifyWorkspace } from '../config.js';
-import type { CommsItem, CommsMessage, RuntimeConfig } from '../types.js';
+import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
 export type VaultCommsChannel = 'WhatsApp' | 'Missive' | 'Email' | 'Calls';
 
@@ -13,6 +13,7 @@ interface ParsedFrontmatter {
   title: string;
   date: string;
   source: string;
+  account: string;
 }
 
 function isOperatorSender(
@@ -43,6 +44,548 @@ function isOperatorSender(
     const n = name.trim().toLowerCase();
     return n.length > 0 && (displayName === n || tokens.includes(n));
   });
+}
+
+// ---------------------------------------------------------------------------
+// Attention: is a person waiting for the operator's response?
+// ---------------------------------------------------------------------------
+
+const EMAIL_ADDRESS_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+const EMAIL_ADDRESS_GLOBAL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+
+/** Mailboxes only machines send from. Matched as the whole local part (a `+tag` is ignored). */
+const AUTOMATED_LOCAL_PARTS = new Set([
+  'postmaster',
+  'notifications',
+  'notification',
+  'notify',
+  'alerts',
+  'alert',
+  'billing',
+  'receipts',
+  'receipt',
+  'invoices',
+  'updates',
+  'update',
+  'newsletter',
+  'newsletters',
+  'news',
+  'digest',
+  'marketing',
+  'bounce',
+  'bounces',
+  'system',
+  'mailer',
+  'calendar-notification',
+  'automated',
+  'automation',
+]);
+
+/** "Nobody reads replies" markers, wherever they sit in the address or the display name. */
+const AUTOMATED_SENDER_TOKEN_RE = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon/i;
+
+const AUTOMATED_DISPLAY_NAME_RE =
+  /^(?:automated\b.*|.*\bautomated (?:message|email|alert|notification|reminder|report)s?)$/i;
+
+/**
+ * A bare notification-service name as the whole display name ("GitHub", "Stripe Billing").
+ * A person who works at one of these companies has their own name here and is not matched.
+ */
+const NOTIFICATION_SERVICE_RE =
+  /^(?:github|gitlab|linear|stripe|vercel|aws|amazon web services|google|google calendar|google workspace|google cloud|google accounts|zoho|zoho mail|zoho accounts|zoho crm|calendar|cloudflare|sentry|slack|notion|paypal)(?:\s+(?:notifications?|alerts?|billing|security|team|updates?|digest|accounts?))?$/i;
+
+/**
+ * Subjects only a machine writes: one-time codes, security and sign-in alerts, digests, and
+ * calendar notices. Kept to machine phrasing so a person writing about "OTP" or a "password
+ * reset" problem is never hidden.
+ */
+const AUTOMATED_SUBJECT_RE = new RegExp(
+  [
+    String.raw`^\s*(?:alert|cleared|closed|resolved|warning|critical|notice|notification)\s*:`,
+    String.raw`\b(?:your|the) (?:otp|one[- ]time (?:pass(?:word|code)|code|pin)|verification code|security code|login code|sign[- ]in code)\b`,
+    String.raw`\b(?:otp|verification code|security code|one[- ]time (?:pass(?:word|code)|code|pin))\s*(?:is|:)\s*\d{4,8}\b`,
+    String.raw`\b\d{4,8} is your\b`,
+    String.raw`\bverify your (?:email|account|identity)\b`,
+    String.raw`\bconfirm your email\b`,
+    String.raw`\bsecurity alert\b`,
+    String.raw`\bnew (?:sign[- ]in|login) (?:to|on|from)\b`,
+    String.raw`\bsign[- ]in attempt\b`,
+    String.raw`\b(?:unusual|suspicious) (?:sign[- ]in|login|activity)\b`,
+    String.raw`\breset your password\b`,
+    String.raw`^\s*(?:your\s+)?password\s+reset\s+(?:request|link|code|instructions)\s*$|\bhere\s+is\s+your\s+password\s+reset\s+(?:link|code|instructions)\b|\byour\s+password\s+reset\s+(?:code|instructions)\b`,
+    String.raw`\b(?:daily|weekly|monthly|activity|notification|alert) digest\b`,
+    String.raw`^\s*(?:updated invitation|invitation|accepted|declined|tentatively accepted)\s*:.*\s@\s`,
+    String.raw`^\s*cancell?ed event\b`,
+  ].join('|'),
+  'i'
+);
+
+/** Bulk-mail and do-not-reply footers. Checked on email bodies only, never on chat messages. */
+const AUTOMATED_BODY_RE =
+  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|^\s*(?:click\s+here\s+to\s+)?unsubscribe\.?\s*$|\bclick\s+here\s+to\s+unsubscribe\b|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences|\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/im;
+
+/** True when the sender is a machine mailbox or a notification service, never a person. */
+export function isAutomatedSender(sender: string): boolean {
+  const raw = sender.trim();
+  if (!raw) return false;
+  if (AUTOMATED_SENDER_TOKEN_RE.test(raw)) return true;
+
+  const email = raw.match(EMAIL_ADDRESS_RE)?.[0].toLowerCase() ?? '';
+  if (email) {
+    const local = email.slice(0, email.indexOf('@')).replace(/\+.*$/, '');
+    if (AUTOMATED_LOCAL_PARTS.has(local)) return true;
+  }
+
+  const display = raw
+    .replace(/<[^>]*>/g, ' ')
+    .replace(EMAIL_ADDRESS_GLOBAL_RE, ' ')
+    .replace(/["'`*]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!display) return false;
+  return AUTOMATED_DISPLAY_NAME_RE.test(display) || NOTIFICATION_SERVICE_RE.test(display);
+}
+
+/** True when the subject or the body marks machine-generated mail. */
+export function isAutomatedContent(input: { subject?: string | null; text?: string | null }): boolean {
+  const subject = (input.subject ?? '').trim();
+  if (subject && AUTOMATED_SUBJECT_RE.test(subject)) return true;
+  const text = input.text ?? '';
+  return Boolean(text) && AUTOMATED_BODY_RE.test(text);
+}
+
+const ACK_EMOJI_RE = /[👍🙏👌✅✔☑🙌👏🤝💯😊🙂😀😃😄😁😇🥰❤♥💙💚🫡🤗✨🎉]/gu;
+const EMOJI_JOINERS_RE = /[\u200d\ufe0f\u{1F3FB}-\u{1F3FF}]/gu;
+
+/** Words that close a conversation. Normalized: lower case, no punctuation. */
+const ACK_PHRASES = new Set([
+  'thank you so much',
+  'thank you very much',
+  'thanks so much',
+  'thanks very much',
+  'thanks a lot',
+  'thanks a ton',
+  'thanks a bunch',
+  'many thanks',
+  'much appreciated',
+  'appreciate it',
+  'appreciated',
+  'thank you',
+  'thank u',
+  'thankyou',
+  'thanks',
+  'thanx',
+  'thnx',
+  'thx',
+  'tysm',
+  'tyvm',
+  'ty',
+  'cheers',
+  'okay',
+  'okey',
+  'okie',
+  'okk',
+  'ok',
+  'kk',
+  'k',
+  'got it',
+  'got that',
+  'gotcha',
+  'sounds like a plan',
+  'sounds perfect',
+  'sounds great',
+  'sounds good',
+  'sounds fine',
+  'noted with thanks',
+  'duly noted',
+  'noted',
+  'great',
+  'cool',
+  'perfect',
+  'awesome',
+  'excellent',
+  'wonderful',
+  'brilliant',
+  'fantastic',
+  'nice',
+  'lovely',
+  'will do',
+  'sure thing',
+  'sure',
+  'np',
+  'no problem',
+  'no problems',
+  'no worries',
+  'not a problem',
+  'alright',
+  'all right',
+  'all good',
+  'understood',
+  'roger that',
+  'roger',
+  'copy that',
+  'that works',
+  'works for me',
+  'agreed',
+  'done',
+  'fine',
+  'good',
+  'good to know',
+  'see you',
+  'see you then',
+  'see you tomorrow',
+  'talk soon',
+  'speak soon',
+  'take care',
+  'bye',
+  'good night',
+  'goodnight',
+  'have a good one',
+  'have a good day',
+  'have a great day',
+  'have a nice day',
+  'have a good weekend',
+  'have a great weekend',
+  'you too',
+  'likewise',
+  'welcome',
+  'youre welcome',
+  'you are welcome',
+  'my pleasure',
+  'anytime',
+  // Roman Urdu closers
+  'shukriya',
+  'shukria',
+  'theek hai',
+  'thik hai',
+  'theek',
+  'acha',
+  'achha',
+  'accha',
+  'jazakallah',
+  'jazakallah khair',
+  'jazak allah',
+  'inshallah',
+  'insha allah',
+]);
+
+const THANKS_HEADS = new Set([
+  'thank you so much',
+  'thank you very much',
+  'thanks so much',
+  'thanks very much',
+  'thanks a lot',
+  'thanks a ton',
+  'thanks a bunch',
+  'many thanks',
+  'thank you',
+  'thank u',
+  'thankyou',
+  'thanks',
+  'thanx',
+  'thnx',
+  'thx',
+  'ty',
+  'cheers',
+]);
+
+/** "thanks for the update" and close relatives: gratitude for something already received. */
+const THANKS_TAIL_RE =
+  /^for (?:the |your |this |that )?(?:quick |fast |prompt |kind )?(?:updates?|help|info|information|heads up|reply|response|turnaround|confirmation|confirming|sharing|clarification|clarifying|letting (?:me|us) know|support|time)(?= |$)/;
+
+/** Words that carry no request and may sit beside an acknowledgment. */
+const ACK_FILLERS = new Set([
+  'and',
+  'then',
+  'so',
+  'very',
+  'much',
+  'really',
+  'that',
+  'thats',
+  'it',
+  'is',
+  'all',
+  'for',
+  'now',
+  'again',
+  'too',
+  'good',
+  'well',
+  'yes',
+  'yeah',
+  'yep',
+  'yup',
+  'ya',
+  'oh',
+  'ah',
+  'hi',
+  'hey',
+  'bro',
+  'sir',
+  'maam',
+  'boss',
+  'mate',
+  'man',
+  'dear',
+  'team',
+  'guys',
+  'everyone',
+  'lol',
+  'haha',
+  'ji',
+  'jee',
+  'bhai',
+  'yaar',
+]);
+
+const ACK_MAX_RAW_CHARS = 80;
+const ACK_MAX_WORD_CHARS = 60;
+
+/**
+ * True when `text` is a short closing acknowledgment such as "ok thanks 👍" or
+ * "Sounds good, will do": no question, no request, only acknowledgment words.
+ * `extraFillers` are names that may trail the acknowledgment ("Thanks, <name>").
+ */
+export function isClosingAcknowledgment(text: string, extraFillers: string[] = []): boolean {
+  const raw = text.trim();
+  if (!raw || raw.length > ACK_MAX_RAW_CHARS) return false;
+  if (/[?？؟]/.test(raw)) return false;
+
+  let hadAckEmoji = false;
+  const withoutAckEmoji = raw.replace(EMOJI_JOINERS_RE, '').replace(ACK_EMOJI_RE, () => {
+    hadAckEmoji = true;
+    return ' ';
+  });
+  // Any other pictograph (a frown, a question face) is a signal, not an acknowledgment.
+  if (/\p{Extended_Pictographic}/u.test(withoutAckEmoji)) return false;
+
+  const normalized = withoutAckEmoji
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return hadAckEmoji;
+  if (normalized.length > ACK_MAX_WORD_CHARS) return false;
+
+  const fillers = new Set(
+    extraFillers
+      .flatMap((name) => name.toLowerCase().split(/[^\p{L}\p{N}]+/u))
+      .filter((token) => token.length > 1)
+  );
+  const words = normalized.split(' ');
+  let i = 0;
+  let matchedAck = hadAckEmoji;
+  while (i < words.length) {
+    let advanced = false;
+    for (let len = Math.min(5, words.length - i); len >= 1; len--) {
+      const phrase = words.slice(i, i + len).join(' ');
+      if (!ACK_PHRASES.has(phrase)) continue;
+      i += len;
+      matchedAck = true;
+      advanced = true;
+      if (THANKS_HEADS.has(phrase)) {
+        const tail = words.slice(i).join(' ').match(THANKS_TAIL_RE);
+        if (tail) i += tail[0].split(' ').length;
+      }
+      break;
+    }
+    if (advanced) continue;
+    if (ACK_FILLERS.has(words[i]) || fillers.has(words[i])) {
+      i++;
+      continue;
+    }
+    return false;
+  }
+  return matchedAck;
+}
+
+/** Drops an email sign-off ("Best,", a name line, "Sent from my phone") so only the message is judged. */
+function stripEmailSignOff(text: string): string {
+  const kept: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    if (/^(?:--+|__+)$/.test(trimmed)) break;
+    if (
+      /^(?:best|best regards|best wishes|kind regards|warm regards|regards|sincerely|yours|thanks (?:and|&) regards|sent from my .+|get outlook for .+)[,.!]*$/i.test(
+        trimmed
+      )
+    ) {
+      break;
+    }
+    kept.push(trimmed);
+  }
+  return kept.join(' ').trim();
+}
+
+export interface CommsAttention {
+  direction: CommsItem['direction'];
+  state: CommsItem['state'];
+  waitReason: CommsWaitReason | null;
+}
+
+/**
+ * Decides whether a vault conversation is waiting on the operator. The first matching rule wins:
+ * call summary, operator spoke last, automated sender or content, closing acknowledgment, else a
+ * person is waiting. Only that last case may raise the Comms badge.
+ */
+function stripLeadingEmailHeaders(text: string): string {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (
+      !trimmed ||
+      trimmed === '---' ||
+      /^(?:-\s*)?(?:\*\*)?(?:From|To|Cc|Bcc|Subject|Date|Sent|Received|Sender|Message[- ]?ID|Thread|Folder|Account|Source)(?:\*\*)?:\s*/i.test(
+        trimmed
+      )
+    ) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(i).join('\n').trim() || text;
+}
+
+const GENERIC_UNPARSED_SENDER_RE = /^(?:email|missive|whatsapp|unknown|system)$/i;
+
+export function classifyCommsAttention(input: {
+  channel: string;
+  parsed: ParsedMessageBlock;
+  operatorNames?: string[];
+}): CommsAttention {
+  const { channel, parsed } = input;
+  if (channel === 'Calls') {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'call' };
+  }
+  if (parsed.isOperatorLast) {
+    return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
+  }
+
+  if (
+    isAutomatedSender(parsed.lastSender) ||
+    isAutomatedSender(parsed.lastSenderAddress ?? '') ||
+    isAutomatedContent({ subject: parsed.subjectOverride }) ||
+    parsed.bodyLooksAutomated === true
+  ) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'automated' };
+  }
+
+  // An unparsed summary/container note with no real person sender must never raise the Comms badge.
+  const cleanSender = parsed.lastSender.trim();
+  if (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender)) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'unparsed' };
+  }
+
+  // Every inbound message since the operator last spoke must be an acknowledgment, so an
+  // unanswered question followed by "thanks" still counts as waiting.
+  let runStart = parsed.messages.length;
+  while (runStart > 0 && !parsed.messages[runStart - 1].isOperator) runStart--;
+  const run = parsed.messages.slice(runStart);
+  const nameFillers = [...(input.operatorNames ?? []), parsed.lastSender.replace(/<[^>]*>/g, ' ')];
+  const runTexts =
+    channel === 'Email'
+      ? run.map((m, idx) =>
+          stripEmailSignOff(
+            stripLeadingEmailHeaders(
+              idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+            )
+          )
+        )
+      : run.map((m) => m.text);
+  if (runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers))) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
+  }
+
+  return { direction: 'inbound', state: 'needs_reply', waitReason: null };
+}
+
+// ---------------------------------------------------------------------------
+// Conversation identity: one row per conversation, not one per dated file
+// ---------------------------------------------------------------------------
+
+function vaultFileSlug(filename: string): string {
+  let slug = filename.toLowerCase().replace(/\.md$/, '');
+  slug = slug.replace(/^\d{4}-\d{2}-\d{2}-/, '');
+  if (/(?:missive|zoho|gmail|backlog|inbox)/.test(slug)) {
+    slug = slug.replace(/-(?:[01]\d|2[0-3])(?:00|[0-5]\d[0-5]\d)$/, '');
+  }
+  return slug;
+}
+
+export function normalizeEmailSubject(subject: string): string {
+  let out = subject.toLowerCase().trim();
+  for (let pass = 0; pass < 8; pass++) {
+    const next = out.replace(/^(?:re|fwd?|fw|aw|sv|tr)\s*(?:\[\d+\])?\s*:\s*/, '');
+    if (next === out) break;
+    out = next;
+  }
+  return out.replace(/\s+/g, ' ').trim().slice(0, 140);
+}
+
+function senderIdentity(sender: string): string {
+  const email = sender.match(EMAIL_ADDRESS_RE)?.[0];
+  if (email) return email.toLowerCase();
+  return sender
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+/** Sort key parts read from the filename: the leading date as a number, 0 when absent. */
+export function extractVaultFileDate(filename: string): number {
+  const m = filename.match(/^(\d{4})-(\d{2})-(\d{2})-/);
+  return m ? Number(`${m[1]}${m[2]}${m[3]}`) : 0;
+}
+
+/**
+ * Stable identity of a vault conversation across dated snapshot files.
+ * - WhatsApp: one chat, whatever the day of the log file.
+ * - Missive: one conversation, whatever the day or the snapshot clock.
+ * - Email: one thread per subject and counterparty (the sender, or the recipient of an operator reply).
+ * - Calls and everything else: the filename key, so each call stays its own row.
+ */
+function emailAccountSlug(filename: string, accountHint?: string | null): string {
+  const cleanAccount = (accountHint ?? '').trim().toLowerCase();
+  if (cleanAccount) return cleanAccount;
+  return vaultFileSlug(filename).replace(/-(?:inbox|sent|outbox|backlog|drafts|archive)$/i, '');
+}
+
+export function conversationKeyForVaultFile(
+  filename: string,
+  channel: string,
+  parsed?: Pick<ParsedMessageBlock, 'subjectOverride' | 'lastSender' | 'isOperatorLast' | 'recipient'> | null,
+  accountHint?: string | null
+): string {
+  if (channel === 'WhatsApp') return `whatsapp:${vaultFileSlug(filename)}`;
+  if (channel === 'Missive') return `missive:${vaultFileSlug(filename)}`;
+  if (channel === 'Email') {
+    const account = emailAccountSlug(filename, accountHint);
+    const subject = normalizeEmailSubject(parsed?.subjectOverride ?? '');
+    const counterpartyRaw = parsed?.isOperatorLast ? (parsed.recipient ?? '') : (parsed?.lastSender ?? '');
+    const counterparty = counterpartyRaw && counterpartyRaw !== 'Email' ? senderIdentity(counterpartyRaw) : '';
+    if (subject && counterparty) return `email:${account}:${subject}:${counterparty}`;
+    if (subject) return `email:${account}:${subject}`;
+    if (counterparty) return `email:${account}:from:${counterparty}`;
+    return `email:${account}`;
+  }
+  return dedupeKeyForVaultFilename(filename);
+}
+
+/**
+ * Conversation key for a stored row written before keys were persisted. Only channels whose key
+ * depends on the filename alone can be derived. Email returns null.
+ */
+export function deriveStoredConversationKey(channel: string, sourceFile: string): string | null {
+  if (channel === 'WhatsApp' || channel === 'Missive') {
+    return conversationKeyForVaultFile(sourceFile, channel);
+  }
+  if (channel === 'Email') return null;
+  return dedupeKeyForVaultFilename(sourceFile);
 }
 
 export function extractSnapshotClock(filename: string): number {
@@ -121,6 +664,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
   const internal = /\binternal:\s*true\b/i.test(fm) || filename.toLowerCase().includes('-drafts-');
   const titleMatch = fm.match(/^title:\s*["']?([^"'\n]+)["']?/m);
   const sourceMatch = fm.match(/^source:\s*["']?([^"'\n]+)["']?/im);
+  const accountMatch = fm.match(/^(?:account|mailbox):\s*["']?([^"'\n]+)["']?/im);
   const h1Match = content.match(/^#\s+(.+)$/m);
   const dateMatch = filename.match(/^(\d{4}-\d{2}-\d{2})-(.+?)(?:-whatsapp)?\.md$/i);
   const rawSlug = (dateMatch ? dateMatch[2] : filename.replace(/\.md$/i, '')).replace(
@@ -152,6 +696,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
     title: cleanedTitle || contact,
     date: dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10),
     source: (sourceMatch?.[1] ?? '').trim().toLowerCase(),
+    account: (accountMatch?.[1] ?? '').trim().toLowerCase(),
   };
 }
 
@@ -162,6 +707,14 @@ export interface ParsedMessageBlock {
   isOperatorLast: boolean;
   subjectOverride?: string;
   messages: CommsMessage[];
+  /** Email only: first `To:` recipient, used to tie an operator reply to the contact's thread. */
+  recipient?: string;
+  /** The newest message's own words, without a generated summary, for acknowledgment checks. */
+  attentionText?: string;
+  /** Set when the untruncated newest message carries bulk-mail or do-not-reply markers. */
+  bodyLooksAutomated?: boolean;
+  /** Missive only: the newest external message's address, when the display name hides it. */
+  lastSenderAddress?: string;
 }
 
 function parseWaTimestampToIso(rawTs: string): string | null {
@@ -304,7 +857,18 @@ function parseMissiveBody(
           created_at?: number;
           author?: { name?: string };
         }[];
+        comments?: {
+          body?: string;
+          created_at?: number;
+          author?: { name?: string };
+        }[];
         external_messages?: {
+          preview?: string;
+          body?: string;
+          delivered_at?: number;
+          from_field?: { name?: string; address?: string };
+        }[];
+        messages?: {
           preview?: string;
           body?: string;
           delivered_at?: number;
@@ -312,26 +876,57 @@ function parseMissiveBody(
         }[];
       };
 
-      const entries: { ts: number; sender: string; text: string }[] = [];
-      for (const c of payload.internal_comments ?? []) {
+      const entries: {
+        ts: number;
+        sender: string;
+        text: string;
+        bodyText: string;
+        external: boolean;
+        automatedEvidence: boolean;
+        address?: string;
+      }[] = [];
+      const commentList = [
+        ...(Array.isArray(payload.internal_comments) ? payload.internal_comments : []),
+        ...(Array.isArray(payload.comments) ? payload.comments : []),
+      ];
+      for (const c of commentList) {
         const text = String(c.body ?? '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
         entries.push({
           ts: Number(c.created_at ?? 0),
           sender: c.author?.name?.trim() || 'Teammate',
           text,
+          bodyText: text,
+          external: false,
+          automatedEvidence: false,
         });
       }
-      for (const m of payload.external_messages ?? []) {
-        const rawText = String(m.preview ?? m.body ?? '');
-        const text = (looksLikeHtml(rawText) ? stripHtmlToText(rawText) : rawText)
-          .replace(/\s+/g, ' ')
-          .trim();
+      const messageList = [
+        ...(Array.isArray(payload.external_messages) ? payload.external_messages : []),
+        ...(Array.isArray(payload.messages) ? payload.messages : []),
+      ];
+      for (const m of messageList) {
+        const rawPreview = String(m.preview ?? '');
+        const rawBody = String(m.body ?? '');
+        const previewLines = (looksLikeHtml(rawPreview) ? stripHtmlToText(rawPreview) : rawPreview).trim();
+        const bodyLines = (looksLikeHtml(rawBody) ? stripHtmlToText(rawBody) : rawBody).trim();
+        const previewClean = previewLines.replace(/\s+/g, ' ').trim();
+        const bodyClean = bodyLines.replace(/\s+/g, ' ').trim();
+        const text = previewClean || bodyClean;
+        const bodyText = bodyClean || previewClean;
         if (!text) continue;
         entries.push({
           ts: Number(m.delivered_at ?? 0),
           sender: m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact',
           text,
+          bodyText,
+          external: true,
+          automatedEvidence:
+            AUTOMATED_BODY_RE.test(bodyLines) ||
+            AUTOMATED_BODY_RE.test(previewLines) ||
+            AUTOMATED_BODY_RE.test(bodyText) ||
+            AUTOMATED_BODY_RE.test(text),
+          address: m.from_field?.address?.trim() || undefined,
         });
       }
 
@@ -355,6 +950,8 @@ function parseMissiveBody(
             isOperator: isOperatorSender(e.sender, operatorNames, operatorEmail),
             sentAt,
             text: boundedText,
+            external: e.external,
+            automatedEvidence: e.automatedEvidence || undefined,
           };
         });
         return {
@@ -363,6 +960,10 @@ function parseMissiveBody(
           tailBlock: fullBlock.slice(0, 2400),
           isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
           messages: structuredMessages,
+          attentionText: last.text,
+          // Only an external email can be bulk mail. Inspect both preview and full stripped body.
+          bodyLooksAutomated: last.external && last.automatedEvidence,
+          lastSenderAddress: last.address,
         };
       }
     } catch {
@@ -413,6 +1014,10 @@ function parseEmailBody(
   if (subjectMatch) {
     subject = subjectMatch[1].replace(/[`*]/g, '').trim();
   }
+  const recipientMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?To(?:\*\*)?:\s*(.+)$/im);
+  const recipient = recipientMatch
+    ? recipientMatch[1].replace(/[`*]/g, '').split(/[,;]/)[0].trim()
+    : '';
 
   // Extract prose strictly from the unquoted section outside fenced blocks (skipping boilerplate metadata lines)
   const proseLines = unquotedUnfenced
@@ -426,12 +1031,30 @@ function parseEmailBody(
     );
   const proseSummary = proseLines.join('\n').trim();
 
-  // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent)
+  // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent).
+  // When a multi-message note has multiple JSON blocks, pair metadata from the block itself (or its immediately
+  // preceding heading/metadata lines) rather than borrowing an unrelated top-of-file Sender.
   let decodedBody = '';
   const jsonBlocks = [...body.matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)];
   for (let i = jsonBlocks.length - 1; i >= 0; i--) {
     try {
-      const parsed = JSON.parse(jsonBlocks[i][1]) as Record<string, unknown>;
+      const rawParsed = JSON.parse(jsonBlocks[i][1]) as unknown;
+      const pickObj = (val: unknown): Record<string, unknown> | null => {
+        if (!val || typeof val !== 'object') return null;
+        if (Array.isArray(val)) {
+          for (let j = val.length - 1; j >= 0; j--) {
+            if (val[j] && typeof val[j] === 'object') return val[j] as Record<string, unknown>;
+          }
+          return null;
+        }
+        const rec = val as Record<string, unknown>;
+        if (Array.isArray(rec.messages) && rec.messages.length > 0) {
+          return pickObj(rec.messages);
+        }
+        return rec;
+      };
+      const parsed = pickObj(rawParsed);
+      if (!parsed) continue;
       const html =
         typeof parsed.htmlContent === 'string'
           ? parsed.htmlContent
@@ -442,13 +1065,31 @@ function parseEmailBody(
               : '';
       if (html.trim()) {
         decodedBody = stripHtmlToText(html);
+        const blockStart = jsonBlocks[i].index ?? 0;
+        const localHeaderWindow = body.slice(Math.max(0, blockStart - 900), blockStart);
+        const localSender = localHeaderWindow.match(
+          /^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:\s*(.+)$/im
+        )?.[1]?.replace(/[`*]/g, '').trim();
+        const localSubject = localHeaderWindow.match(
+          /^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:\s*(.+)$/im
+        )?.[1]?.replace(/[`*]/g, '').trim();
+
         if (typeof parsed.sender === 'string' && parsed.sender.trim()) {
           sender = parsed.sender.trim();
         } else if (typeof parsed.fromAddress === 'string' && parsed.fromAddress.trim()) {
           sender = parsed.fromAddress.trim();
+        } else if (localSender) {
+          sender = localSender;
+        } else if (jsonBlocks.length > 1) {
+          // Multi-message file without a sender on or right above the newest block: do not borrow
+          // the first message's From: header from the top of the file.
+          sender = '';
         }
+
         if (typeof parsed.subject === 'string' && parsed.subject.trim()) {
           subject = parsed.subject.trim();
+        } else if (localSubject) {
+          subject = localSubject;
         }
         break;
       }
@@ -501,6 +1142,9 @@ function parseEmailBody(
     tailBlock: combined.slice(0, 2600),
     isOperatorLast: isOp,
     subjectOverride: subject || undefined,
+    recipient: recipient || undefined,
+    attentionText: decodedBody || proseSummary,
+    bodyLooksAutomated: AUTOMATED_BODY_RE.test(combined),
     messages: [
       {
         id: makeStableCommsMsgId('email', resolvedSender, parsedReceived, combined),
@@ -662,160 +1306,309 @@ export function extractLastMessages(
 export interface VaultCommsResult {
   items: CommsItem[];
   scannedOk: boolean;
+  /** Files of an emitted conversation that lost to a newer file of the same conversation. */
+  supersededFiles: string[];
+}
+
+const MAX_VAULT_COMMS_ITEMS = 40;
+/** Email files must be parsed to learn their thread, so the scan is bounded. */
+const MAX_EMAIL_FILES_PARSED = 160;
+/** WhatsApp logs are one file per day; older days are merged so a thread reads across midnight. */
+const MAX_WHATSAPP_MERGE_FILES = 6;
+const MAX_MERGED_MESSAGES = 40;
+
+function senderDisplayName(sender: string): string {
+  const display = sender
+    .replace(/<[^>]*>/g, ' ')
+    .replace(EMAIL_ADDRESS_GLOBAL_RE, ' ')
+    .replace(/["'`*]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (display) return display;
+  return sender.match(EMAIL_ADDRESS_RE)?.[0] ?? sender.trim();
+}
+
+function dateNumberFromMs(ms: number): number {
+  const d = new Date(ms);
+  return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+}
+
+/** The newest message time when the source carries one, else the file's modification time. */
+function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const at = messages[i].sentAt;
+    if (!at) continue;
+    const ms = Date.parse(at);
+    if (Number.isFinite(ms) && ms <= Date.now() + 24 * 3600 * 1000) return new Date(ms).toISOString();
+    break;
+  }
+  return new Date(fallbackMs).toISOString();
+}
+
+/**
+ * Re-evaluates a stored inbound row with the same rules, from the fields the store keeps.
+ * Used for rows the current scan did not refresh, so older bot mail and closing
+ * acknowledgments stop counting without a second read of the vault.
+ */
+export function classifyStoredCommsItem(item: CommsItem, operatorNames: string[] = []): CommsAttention {
+  const messages = item.messages ?? [];
+  const last = messages[messages.length - 1];
+  const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
+  const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? '';
+  const lastText = last?.text ?? previewSplit?.[2] ?? item.preview;
+  // On Missive, only external emails can be automated bulk mail; internal teammate comments are
+  // never flagged by body keywords like "do not reply".
+  const scansBody =
+    item.channel === 'Email' || (item.channel === 'Missive' && last?.external === true);
+  return classifyCommsAttention({
+    channel: item.channel,
+    operatorNames,
+    parsed: {
+      lastSender,
+      lastLine: lastText.slice(0, 260),
+      tailBlock: item.fullText,
+      isOperatorLast: last ? last.isOperator : item.direction === 'waiting_external',
+      subjectOverride:
+        item.channel === 'Email' ? item.subject.replace(/\s+·\s+\d{4}-\d{2}-\d{2}$/, '') : undefined,
+      messages:
+        messages.length > 0
+          ? messages
+          : [{ id: 'stored', sender: lastSender, isOperator: false, sentAt: null, text: lastText }],
+      attentionText: lastText,
+      bodyLooksAutomated:
+        scansBody &&
+        (Boolean(last?.automatedEvidence) ||
+          (item.channel === 'Email'
+            ? AUTOMATED_BODY_RE.test(item.fullText) || AUTOMATED_BODY_RE.test(lastText)
+            : AUTOMATED_BODY_RE.test(lastText))),
+    },
+  });
 }
 
 export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
   const meetingsDir = path.join(config.vaultDir, 'meetings');
-  if (!fs.existsSync(meetingsDir)) return { items: [], scannedOk: false };
+  if (!fs.existsSync(meetingsDir)) return { items: [], scannedOk: false, supersededFiles: [] };
 
   const cutoffMs = Date.now() - 7 * 24 * 3600 * 1000;
   const items: CommsItem[] = [];
+  const supersededFiles: string[] = [];
+
+  interface Candidate {
+    f: string;
+    full: string;
+    mtimeMs: number;
+    /** YYYYMMDD from the filename, or from the modification time when the name has no date. */
+    fileDate: number;
+    snapshotClock: number;
+    channel: VaultCommsChannel;
+  }
+  interface Loaded {
+    fm: ParsedFrontmatter;
+    parsed: ParsedMessageBlock;
+  }
+
+  // Newest first by what the filename says. The modification time only breaks ties, because a
+  // git checkout or a late rewrite of an old snapshot makes it newer than the file really is.
+  const newestFirst = (a: Candidate, b: Candidate): number =>
+    b.fileDate - a.fileDate ||
+    b.snapshotClock - a.snapshotClock ||
+    b.mtimeMs - a.mtimeMs ||
+    b.f.localeCompare(a.f);
+
+  const readFrontmatterPrefix = (filePath: string): string => {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(8192);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+      const head = buf.subarray(0, bytesRead).toString('utf8');
+      // If frontmatter is longer than 8 KiB without closing delimiter, fall back to full file read
+      if (head.startsWith('---') && !/^---\r?\n[\s\S]*?\r?\n---/.test(head)) {
+        return fs.readFileSync(filePath, 'utf8');
+      }
+      return head;
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+
+  const loadedCache = new Map<string, Loaded | null>();
+  const load = (entry: Candidate): Loaded | null => {
+    const cached = loadedCache.get(entry.f);
+    if (cached !== undefined) return cached;
+    let result: Loaded | null = null;
+    try {
+      const content = fs.readFileSync(entry.full, 'utf8');
+      const fm = parseFrontmatter(content, entry.f);
+      if (!fm.internal && fm.channel) {
+        const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail);
+        if (parsed) result = { fm, parsed };
+      }
+    } catch {
+      // File may have been renamed or deleted by a concurrent vault sync; skip cleanly
+      result = null;
+    }
+    loadedCache.set(entry.f, result);
+    return result;
+  };
 
   try {
-    const candidates = fs
-      .readdirSync(meetingsDir)
-      .filter((f) => !shouldSkipFilename(f))
-      .map((f) => {
-        const full = path.join(meetingsDir, f);
-        try {
-          const st = fs.statSync(full);
-          if (!st.isFile() || st.mtimeMs < cutoffMs) return null;
-          return {
-            f,
-            full,
-            mtimeMs: st.mtimeMs,
-            dedupeKey: dedupeKeyForVaultFilename(f),
-            snapshotClock: extractSnapshotClock(f),
-          };
-        } catch {
-          return null;
-        }
-      })
-      .filter(
-        (
-          e
-        ): e is {
-          f: string;
-          full: string;
-          mtimeMs: number;
-          dedupeKey: string;
-          snapshotClock: number;
-        } => e !== null
-      );
-
-    // Group candidates by logical dedupe key, ordering each group newest-snapshot-first
-    // (highest filename clock first, then mtime) so if the newest snapshot is empty or mid-write,
-    // we fall back cleanly to the previous valid snapshot for the same conversation.
-    const groupsByKey = new Map<string, (typeof candidates)[number][]>();
-    for (const c of candidates) {
-      const arr = groupsByKey.get(c.dedupeKey) ?? [];
-      arr.push(c);
-      groupsByKey.set(c.dedupeKey, arr);
-    }
-    const orderedGroups = Array.from(groupsByKey.values())
-      .map((group) =>
-        group.sort(
-          (a, b) =>
-            b.snapshotClock - a.snapshotClock ||
-            b.mtimeMs - a.mtimeMs ||
-            b.f.localeCompare(a.f)
-        )
-      )
-      .sort((a, b) => b[0].mtimeMs - a[0].mtimeMs || b[0].f.localeCompare(a[0].f));
-
-    const readFrontmatterPrefix = (filePath: string): string => {
-      const fd = fs.openSync(filePath, 'r');
+    const candidates: Candidate[] = [];
+    for (const f of fs.readdirSync(meetingsDir)) {
+      if (shouldSkipFilename(f)) continue;
+      const full = path.join(meetingsDir, f);
       try {
-        const buf = Buffer.alloc(8192);
-        const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
-        const head = buf.subarray(0, bytesRead).toString('utf8');
-        // If frontmatter is longer than 8 KiB without closing delimiter, fall back to full file read
-        if (head.startsWith('---') && !/^---\r?\n[\s\S]*?\r?\n---/.test(head)) {
-          return fs.readFileSync(filePath, 'utf8');
-        }
-        return head;
-      } finally {
-        fs.closeSync(fd);
-      }
-    };
-
-    for (const group of orderedGroups) {
-      if (items.length >= 40) break;
-      for (const entry of group) {
-        let head: string;
-        try {
-          head = readFrontmatterPrefix(entry.full);
-        } catch {
-          // File may have been renamed/deleted by a concurrent vault sync; skip cleanly
-          continue;
-        }
-        const fmPeek = parseFrontmatter(head, entry.f);
+        const st = fs.statSync(full);
+        if (!st.isFile() || st.mtimeMs < cutoffMs) continue;
+        const fmPeek = parseFrontmatter(readFrontmatterPrefix(full), f);
         if (fmPeek.internal || !fmPeek.channel) continue;
-
-        let content: string;
-        try {
-          content = fs.readFileSync(entry.full, 'utf8');
-        } catch {
-          continue;
-        }
-        const fm = parseFrontmatter(content, entry.f);
-        if (fm.internal || !fm.channel) continue;
-
-        const parsed = extractLastMessages(
-          content,
-          fm.channel,
-          config.operatorNames,
-          config.operatorEmail
-        );
-        if (!parsed) continue;
-
-        const workspace = classifyWorkspace(config, `${entry.f} ${fm.contact} ${fm.title}`, 'comms');
-        const id = `comm_${crypto.createHash('sha1').update(entry.dedupeKey).digest('hex').slice(0, 14)}`;
-        const updatedIso = new Date(entry.mtimeMs).toISOString();
-        const direction: CommsItem['direction'] =
-          fm.channel === 'Calls'
-            ? 'inbound'
-            : parsed.isOperatorLast
-              ? 'waiting_external'
-              : 'inbound';
-        const state: CommsItem['state'] =
-          fm.channel === 'Calls'
-            ? 'waiting'
-            : parsed.isOperatorLast
-              ? 'waiting'
-              : 'needs_reply';
-
-        items.push({
-          id,
-          workspace,
-          channel: fm.channel,
-          direction,
-          state,
-          contact: fm.contact,
-          subject: parsed.subjectOverride
-            ? `${parsed.subjectOverride} · ${fm.date}`
-            : `${fm.title} · ${fm.date}`,
-          preview:
-            fm.channel === 'Calls'
-              ? parsed.lastLine
-              : `${parsed.lastSender}: ${parsed.lastLine}`,
-          fullText: parsed.tailBlock,
-          messages: parsed.messages.map((m) => ({
-            ...m,
-            sentAt: m.sentAt ?? updatedIso,
-          })),
-          sourceFile: entry.f,
-          threadId: null,
-          threadLink: null,
-          createdAt: updatedIso,
-          updatedAt: updatedIso,
+        candidates.push({
+          f,
+          full,
+          mtimeMs: st.mtimeMs,
+          fileDate: extractVaultFileDate(f) || dateNumberFromMs(st.mtimeMs),
+          snapshotClock: extractSnapshotClock(f),
+          channel: fmPeek.channel,
         });
-        break;
+      } catch {
+        continue;
       }
     }
-    return { items, scannedOk: true };
+    candidates.sort(newestFirst);
+
+    // Group every candidate by conversation. Because candidates are already newest first, each
+    // group is newest first too, so an empty or half-written newest snapshot falls back to the
+    // previous valid one for the same conversation.
+    const groups = new Map<string, Candidate[]>();
+    let emailParsed = 0;
+    for (const entry of candidates) {
+      let key: string;
+      if (entry.channel === 'Email') {
+        if (emailParsed >= MAX_EMAIL_FILES_PARSED) continue;
+        emailParsed++;
+        const loaded = load(entry);
+        if (!loaded) continue;
+        key = conversationKeyForVaultFile(
+          entry.f,
+          loaded.fm.channel ?? entry.channel,
+          loaded.parsed,
+          loaded.fm.account
+        );
+      } else {
+        key = conversationKeyForVaultFile(entry.f, entry.channel);
+      }
+      const group = groups.get(key);
+      if (group) group.push(entry);
+      else groups.set(key, [entry]);
+    }
+
+    const orderedGroups = Array.from(groups.entries()).sort(
+      ([, a], [, b]) =>
+        b[0].fileDate - a[0].fileDate || b[0].mtimeMs - a[0].mtimeMs || b[0].f.localeCompare(a[0].f)
+    );
+
+    for (const [conversationKey, group] of orderedGroups) {
+      if (items.length >= MAX_VAULT_COMMS_ITEMS) break;
+      const winnerIndex = group.findIndex((entry) => load(entry) !== null);
+      if (winnerIndex < 0) continue;
+      const entry = group[winnerIndex];
+      const { fm, parsed } = load(entry)!;
+      const channel = fm.channel ?? entry.channel;
+
+      // Merge earlier files of the same WhatsApp chat or Email thread so the full conversation
+      // and unanswered-question burst stay intact across snapshots and days. Repeated snapshots
+      // that add zero new messages do not consume the merge budget.
+      let messages = parsed.messages.map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(entry.mtimeMs).toISOString() }));
+      if (channel === 'WhatsApp' || channel === 'Email') {
+        const older = group.slice(winnerIndex + 1, winnerIndex + 1 + 24);
+        let mergedFiles = 0;
+        for (const prev of older) {
+          if (messages.length >= MAX_MERGED_MESSAGES || mergedFiles >= MAX_WHATSAPP_MERGE_FILES) break;
+          const prevLoaded = load(prev);
+          if (!prevLoaded) continue;
+          const seen = new Set(messages.map((m) => m.id));
+          const seenBodies = new Set(
+            messages.map((m) => `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`)
+          );
+          const prevMessages = prevLoaded.parsed.messages
+            .filter((m) => {
+              if (seen.has(m.id)) return false;
+              const bodyKey = `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`;
+              return !seenBodies.has(bodyKey);
+            })
+            .map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(prev.mtimeMs).toISOString() }));
+          if (prevMessages.length === 0) continue;
+          mergedFiles++;
+          messages = [...prevMessages, ...messages].slice(-MAX_MERGED_MESSAGES);
+        }
+      }
+
+      const attention = classifyCommsAttention({
+        channel,
+        parsed: { ...parsed, messages },
+        operatorNames: config.operatorNames,
+      });
+
+      for (let i = 0; i < group.length; i++) {
+        if (i !== winnerIndex) supersededFiles.push(group[i].f);
+      }
+
+      const id = `comm_${crypto.createHash('sha1').update(conversationKey).digest('hex').slice(0, 14)}`;
+      const updatedIso = lastActivityIso(messages, entry.mtimeMs);
+
+      // An email row is one thread with one person, so it is named after that person, not the
+      // inbox. Classify workspace strictly from file name + account/source first so an external
+      // sender's subject line can never redirect an email into an unrelated isolated workspace.
+      let contact = fm.contact;
+      const trustedWorkspaceHint = `${entry.f} ${fm.account} ${fm.source}`;
+      let fallbackWorkspaceHint = `${trustedWorkspaceHint} ${fm.contact} ${fm.title}`;
+      if (channel === 'Email') {
+        const counterparty = parsed.isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
+        if (counterparty && counterparty !== 'Email') {
+          contact = senderDisplayName(counterparty) || fm.contact;
+          fallbackWorkspaceHint += ` ${counterparty} ${parsed.subjectOverride ?? ''}`;
+        }
+      }
+      const matchWorkspaceExplicit = (hint: string): string | null => {
+        for (const ws of config.workspaces) {
+          for (const pat of ws.commsFilePatterns) {
+            try {
+              if (new RegExp(pat, 'i').test(hint)) return ws.id;
+            } catch {
+              if (hint.toLowerCase().includes(pat.toLowerCase())) return ws.id;
+            }
+          }
+        }
+        return null;
+      };
+      const workspace =
+        matchWorkspaceExplicit(trustedWorkspaceHint) ??
+        classifyWorkspace(config, fallbackWorkspaceHint, 'comms');
+
+      items.push({
+        id,
+        workspace,
+        channel,
+        direction: attention.direction,
+        state: attention.state,
+        conversationKey,
+        waitReason: attention.waitReason,
+        contact,
+        subject: parsed.subjectOverride
+          ? `${parsed.subjectOverride} · ${fm.date}`
+          : `${fm.title} · ${fm.date}`,
+        preview: channel === 'Calls' ? parsed.lastLine : `${parsed.lastSender}: ${parsed.lastLine}`,
+        fullText: parsed.tailBlock,
+        messages,
+        sourceFile: entry.f,
+        threadId: null,
+        threadLink: null,
+        createdAt: updatedIso,
+        updatedAt: updatedIso,
+      });
+    }
+    return { items, scannedOk: true, supersededFiles };
   } catch (err) {
     console.warn('[comms-collector] failed:', (err as Error).message);
-    return { items, scannedOk: false };
+    return { items, scannedOk: false, supersededFiles };
   }
 }

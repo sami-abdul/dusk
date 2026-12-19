@@ -57,6 +57,11 @@ export interface NeedsOperatorItem {
   defaultAction: string;
   hasDefault?: boolean;
   reversible: boolean;
+  /**
+   * Set on snapshot items only: the item asks for an outbound message or an auth grant, so the
+   * decide endpoint rejects `default` and `approve` for it. Derived, never stored.
+   */
+  sensitive?: boolean;
   deadlinePkt: string | null;
   deadlineAt?: string | null;
 }
@@ -142,7 +147,17 @@ export interface CommsMessage {
   isOperator: boolean;
   sentAt: string | null;
   text: string;
+  /** For Missive rows: true on external emails, false on internal teammate comments. */
+  external?: boolean;
+  /** True when the untruncated source body carried bulk-mail/automated markers. */
+  automatedEvidence?: boolean;
 }
+
+/**
+ * Why an item is not waiting on the operator. `null` on items that need a reply and on
+ * outbound drafts. Stored so the UI can explain why something is not counted.
+ */
+export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed';
 
 export interface CommsItem {
   id: string;
@@ -150,6 +165,9 @@ export interface CommsItem {
   channel: string;
   direction: 'inbound' | 'outbound_draft' | 'waiting_external';
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
+  /** Stable identity of the conversation across dated snapshot files. */
+  conversationKey?: string | null;
+  waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;
   preview: string;
@@ -251,6 +269,9 @@ export interface T3Project {
 
 export interface DashboardSnapshot {
   syncedAt: string;
+  /** Monotonic per-process sequence number so late HTTP responses never overwrite newer SSE state. */
+  snapshotSeq?: number;
+  serverBootId?: string;
   hostName: string;
   tailscaleUrl: string;
   workspaces: WorkspaceDefinition[];

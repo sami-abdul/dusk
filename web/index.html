@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,16 +9,17 @@
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Command Inbox" />
-    <meta name="theme-color" content="#070A13" />
+    <meta name="theme-color" content="#F7F5F0" />
     <script>
       (function () {
         try {
+          // Soft Light is the default. Dark applies only when the operator chose it, or a link asks for it.
           var p = new URLSearchParams(window.location.search).get('theme');
-          var s = localStorage.getItem('command-inbox-theme');
-          var isDark = p === 'dark' ? true : p === 'light' ? false : s === 'light' ? false : true;
+          var s = localStorage.getItem('command-inbox-theme-v2');
+          var isDark = p === 'dark' ? true : p === 'light' ? false : s === 'dark';
           document.documentElement.classList.toggle('dark', isDark);
           var m = document.querySelector('meta[name="theme-color"]');
-          if (m) m.setAttribute('content', isDark ? '#070A13' : '#F2F5FC');
+          if (m) m.setAttribute('content', isDark ? '#1A1C1F' : '#F7F5F0');
         } catch (_) {}
       })();
     </script>

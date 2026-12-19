@@ -167,6 +167,16 @@ export async function createApp(opts?: {
   });
   await app.register(multipart, { limits: { fileSize: 15 * 1024 * 1024 } });
 
+  // Prevent preview iframes (including srcdoc frames with Run scripts enabled) from navigating
+  // to localhost, tailnet, or remote URLs.
+  app.addHook('onSend', async (req, reply, payload) => {
+    const ct = String(reply.getHeader('content-type') ?? '');
+    if (ct.includes('text/html') && !reply.getHeader('content-security-policy')) {
+      reply.header('Content-Security-Policy', "frame-src 'none'");
+    }
+    return payload;
+  });
+
   // Strict origin / cross-site fetch guard + optional bearer/cookie token on all /api/* endpoints
   app.addHook('onRequest', async (req, reply) => {
     const rawPath = req.url.split('?')[0] ?? '';

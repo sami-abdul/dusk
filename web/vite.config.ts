@@ -8,15 +8,30 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      // PDF first-page previews are not bundled: see src/lib/pdfjs-stub.ts
+      'pdfjs-dist': path.resolve(__dirname, './src/lib/pdfjs-stub.ts'),
     },
   },
   build: {
     rollupOptions: {
       output: {
+        // Every chunk stays under 500 kB: vendors by family, shared UI kits apart from the entry,
+        // and the heavy artifact viewers (CSV, lightbox, HTML preview) load on demand.
         manualChunks(id) {
           const marker = 'node_modules/';
           const lastIdx = id.lastIndexOf(marker);
-          if (lastIdx === -1) return undefined;
+          if (lastIdx === -1) {
+            if (id.includes('/src/components/liquid-glass/')) return 'glass-ui';
+            if (
+              id.includes('/src/components/ui/') ||
+              id.includes('/src/hooks/use-fluid-hover') ||
+              id.includes('/src/hooks/use-merge-split') ||
+              id.includes('/src/components/fluid-hover-highlight')
+            ) {
+              return 'fluid-ui';
+            }
+            return undefined;
+          }
           const pkg = id.slice(lastIdx + marker.length);
           if (
             pkg.startsWith('react/') ||
@@ -38,6 +53,16 @@ export default defineConfig({
           }
           if (pkg.startsWith('lucide-react/')) {
             return 'icons-vendor';
+          }
+          if (pkg.startsWith('@radix-ui/') || pkg.startsWith('@floating-ui/')) {
+            return 'radix-vendor';
+          }
+          if (
+            /^(react-markdown|remark-|rehype-|micromark|mdast-|hast-|unist-|unified|vfile|bail|trough|devlop|decode-named-character-reference|character-entities|property-information|space-separated-tokens|comma-separated-tokens|html-url-attributes|markdown-table|ccount|escape-string-regexp|longest-streak|zwitch|is-plain-obj|trim-lines|estree-util-is-identifier-name|style-to-js|style-to-object|inline-style-parser|extend)/.test(
+              pkg
+            )
+          ) {
+            return 'markdown-vendor';
           }
           return undefined;
         },

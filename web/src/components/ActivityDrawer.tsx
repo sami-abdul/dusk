@@ -72,9 +72,9 @@ export function ActivityDrawer({
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
               <div className="flex items-center gap-2">
-                <History className="size-4 text-[var(--ink-muted)]" />
+                <History className="size-4 text-[var(--ink-tertiary)]" />
                 <h2 className="font-display text-xl text-[var(--ink)]">Recent activity</h2>
-                <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ink-muted)]">
+                <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
                   {entries.length}
                 </span>
               </div>
@@ -82,7 +82,7 @@ export function ActivityDrawer({
                 type="button"
                 aria-label="Close activity drawer"
                 onClick={onClose}
-                className="inline-flex size-8 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
+                className="inline-flex size-8 items-center justify-center rounded-lg text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
               >
                 <X className="size-4" />
               </button>
@@ -90,7 +90,7 @@ export function ActivityDrawer({
 
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               {entries.length === 0 ? (
-                <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] p-6 text-center text-xs leading-relaxed text-[var(--ink-muted)]">
+                <div className="rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] p-6 text-center text-xs leading-relaxed text-[var(--ink-tertiary)]">
                   No actions recorded yet. Replies, defaults taken, account switches, tracker
                   updates, and confirmed drafts will appear here with exact PKT timestamps.
                 </div>
@@ -108,7 +108,7 @@ export function ActivityDrawer({
                             <span className="truncate text-xs font-medium text-[var(--ink)]">
                               {entry.summary}
                             </span>
-                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-tertiary)]">
                               {formatRelativeTime(entry.createdAt)}
                             </span>
                           </div>
@@ -117,8 +117,8 @@ export function ActivityDrawer({
                               {entry.detail}
                             </p>
                           )}
-                          <div className="mt-1 flex items-center gap-2 font-mono text-[10px] text-[var(--ink-muted)]">
-                            <span className="uppercase">{entry.action.replace(/_/g, ' ')}</span>
+                          <div className="mt-1 flex items-center gap-2 text-[11px] tabular-nums text-[var(--ink-tertiary)]">
+                            <span className="first-letter:uppercase">{entry.action.replace(/_/g, ' ')}</span>
                             <span>·</span>
                             <span>{formatPktTime(entry.createdAt)}</span>
                           </div>

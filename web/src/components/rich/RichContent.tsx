@@ -1,0 +1,189 @@
+import { lazy, memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
+import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { cn } from '@/lib/utils';
+import { CodeFrame } from './CodeFrame';
+import { childElements, codeLanguage, hastText, isElement } from './hast';
+import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
+import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
+import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
+import { looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+
+const CsvTable = lazy(() => import('./CsvTable'));
+const HtmlPreview = lazy(() => import('./HtmlPreview'));
+
+/**
+ * Which addresses survive, and in what form. Web and mail links pass as written. A local
+ * absolute path (or a `file://` address to one) comes out as the plain path, decoded from the
+ * percent-encoded form Markdown gives an address: the media route decides what it will serve.
+ * Everything else (`javascript:`, `data:`, unknown schemes) is dropped by the default rule.
+ */
+function urlTransform(url: string): string {
+  const local = localPathFromUrl(url);
+  if (local) return local;
+  if (url.startsWith('/') && !url.startsWith('//')) {
+    try {
+      return decodeURI(url);
+    } catch {
+      return url;
+    }
+  }
+  return defaultUrlTransform(url);
+}
+
+/** A fenced block: a table for CSV, a preview for HTML, the code frame for everything else. */
+function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
+  const codeElement = node ? childElements(node, 'code')[0] : undefined;
+  const code = (codeElement ? hastText(codeElement) : node ? hastText(node) : '').replace(/\n$/, '');
+  const lang = codeLanguage(codeElement);
+
+  if (lang === 'csv' || lang === 'tsv') {
+    return (
+      <Suspense fallback={<CodeFrame code={code} lang={lang} />}>
+        <CsvTable text={code} lang={lang} />
+      </Suspense>
+    );
+  }
+  if (lang === 'html' || lang === 'htm' || lang === 'xhtml' || (!lang && looksLikeHtmlDocument(code))) {
+    return (
+      <Suspense fallback={<CodeFrame code={code} lang="html" />}>
+        <HtmlPreview code={code} />
+      </Suspense>
+    );
+  }
+  return <CodeFrame code={code} lang={lang} />;
+}
+
+/** A local table or page the message pointed at, shown in place. */
+function LocalFileCard({ path, kind }: { path: string; kind: string }) {
+  const fallback = (
+    <code className="block rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 font-mono text-[12px] break-all text-[var(--ink-secondary)]">
+      {path}
+    </code>
+  );
+  if (kind === 'table') {
+    return (
+      <Suspense fallback={fallback}>
+        <CsvTable path={path} />
+      </Suspense>
+    );
+  }
+  if (kind === 'html') {
+    return (
+      <Suspense fallback={fallback}>
+        <HtmlPreview path={path} />
+      </Suspense>
+    );
+  }
+  return fallback;
+}
+
+/**
+ * Files lifted out of a paragraph. Images that sit together become one gallery (a grid from two
+ * up); a table or a page gets its own card. Reads the tree node, not the rendered children, so
+ * each file is built once from what the message said.
+ */
+function MediaGroup({ node }: ExtraProps) {
+  const blocks: ReactNode[] = [];
+  let images: RichImage[] = [];
+  const flush = () => {
+    if (images.length === 0) return;
+    blocks.push(<ImageGallery key={`images-${blocks.length}`} images={images} />);
+    images = [];
+  };
+  for (const child of node?.children ?? []) {
+    if (!isElement(child)) continue;
+    if (child.tagName === 'img') {
+      images.push({
+        source: String(child.properties?.src ?? ''),
+        alt: typeof child.properties?.alt === 'string' ? child.properties.alt : undefined,
+      });
+    } else if (child.tagName === 'local-file') {
+      flush();
+      blocks.push(
+        <LocalFileCard
+          key={`file-${blocks.length}`}
+          path={String(child.properties?.dataPath ?? '')}
+          kind={String(child.properties?.dataKind ?? '')}
+        />
+      );
+    }
+  }
+  flush();
+  return (
+    <div data-media-group className="not-typeset flex flex-col gap-2">
+      {blocks}
+    </div>
+  );
+}
+
+/** An image that could not be lifted to a card (inside a heading or a table cell): a link to it. */
+function InlineImage({ src, alt }: ComponentProps<'img'> & ExtraProps) {
+  const image = resolveImage({ source: String(src ?? ''), alt: alt ?? undefined });
+  if (!image.src) return <span>{image.alt}</span>;
+  return (
+    <a href={image.src} target="_blank" rel="noopener noreferrer" data-inline-image>
+      {image.alt || image.name}
+    </a>
+  );
+}
+
+/** A local file named where a card cannot go: the path, as code. */
+function InlineLocalFile({ node }: ExtraProps) {
+  return <code>{String(node?.properties?.dataPath ?? '')}</code>;
+}
+
+/** Links leave the app in a new tab. Anything that is not a web or mail address is plain text. */
+function Anchor({ href, children }: ComponentProps<'a'> & ExtraProps) {
+  if (!href || !/^(https?:\/\/|mailto:)/i.test(href)) return <span>{children}</span>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
+
+const COMPONENTS = {
+  pre: Pre,
+  a: Anchor,
+  img: InlineImage,
+  table: MdTable,
+  thead: MdThead,
+  tbody: MdTbody,
+  tr: MdTr,
+  th: MdTh,
+  td: MdTd,
+  'media-group': MediaGroup,
+  'local-file': InlineLocalFile,
+} as unknown as Components;
+
+const REMARK_PLUGINS = [remarkGfm, remarkLocalMedia];
+
+export interface RichContentProps {
+  content: string;
+  className?: string;
+  /** Tighter type for previews and side panels. */
+  compact?: boolean;
+}
+
+/**
+ * Agent and contact messages as rich content: GitHub-flavoured Markdown with tables in the
+ * Fluid table, fenced CSV as a sortable table, images and local image paths as cards with a
+ * viewer, code in the code frame and HTML in a locked preview. Raw HTML in a message is never
+ * rendered: it shows as the text it is.
+ */
+export const RichContent = memo(function RichContent({ content, className, compact = false }: RichContentProps) {
+  const source = useMemo(() => normalizeTypedBullets(content.replace(/\r\n?/g, '\n')), [content]);
+  return (
+    <div
+      data-rich-content
+      className={cn('typeset ci-prose min-w-0', compact && 'typeset-compact ci-prose-compact', className)}
+    >
+      <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} urlTransform={urlTransform}>
+        {source}
+      </Markdown>
+    </div>
+  );
+});
+
+export default RichContent;

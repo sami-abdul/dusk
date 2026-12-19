@@ -1,0 +1,1504 @@
+/**
+ * Shared harness for the UI smoke test and the screenshot capture.
+ *
+ * Boots the built server on a loopback port against a throwaway directory: an in-memory database,
+ * a synthetic vault read by the real Comms collector, stand-ins for the two T3 command-line tools,
+ * and synthetic cards. Nothing here reads the operator's own config, vault or T3 history, and
+ * every name is invented.
+ */
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const REPO_ROOT = path.resolve(__dirname, '..', '..');
+
+const PKT_OFFSET_MS = 5 * 3600 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+export function findChromeBin() {
+  const candidates = [
+    process.env.CHROME_BIN,
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  throw new Error('Headless Chrome/Chromium binary not found. Set CHROME_BIN to run the UI checks.');
+}
+
+// ---------------------------------------------------------------------------
+// Chrome over the DevTools protocol
+// ---------------------------------------------------------------------------
+
+const KEY_CODES = {
+  Enter: 13,
+  Escape: 27,
+  Tab: 9,
+  Backspace: 8,
+  ArrowUp: 38,
+  ArrowDown: 40,
+  ' ': 32,
+};
+
+export class CdpClient {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', reject, { once: true });
+    });
+    this.ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        const handlers = this.listeners.get(msg.method) ?? [];
+        for (const fn of handlers) fn(msg.params);
+      }
+    });
+  }
+
+  on(method, fn) {
+    const arr = this.listeners.get(method) ?? [];
+    arr.push(fn);
+    this.listeners.set(method, arr);
+  }
+
+  async send(method, params = {}) {
+    await this.ready;
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP timeout on ${method}`));
+      }, 20000);
+      this.pending.set(id, {
+        resolve: (val) => {
+          clearTimeout(timer);
+          resolve(val);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evalJs(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      const detail =
+        res.exceptionDetails.exception?.description ||
+        res.exceptionDetails.text ||
+        JSON.stringify(res.exceptionDetails);
+      throw new Error(`Page JS error: ${detail}`);
+    }
+    return res.result?.value;
+  }
+
+  async waitFor(predicateExpr, label, timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const ok = await this.evalJs(`Boolean(document.body && (${predicateExpr}))`);
+        if (ok) return;
+      } catch {
+        // The execution context resets while the page navigates
+      }
+      await sleep(80);
+    }
+    const bodyText = await this.evalJs(`(document.body?.innerText || '').slice(0, 600)`);
+    throw new Error(`Timed out waiting for: ${label}\nPage text: ${bodyText}`);
+  }
+
+  /** Clicks the first visible element the selector matches. */
+  async click(selector, label = selector) {
+    const clicked = await this.evalJs(`(() => {
+      const all = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+      const el = all.find((node) => node.getClientRects().length > 0) ?? null;
+      if (!el) return false;
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      el.click();
+      return true;
+    })()`);
+    assert.equal(clicked, true, `Expected a visible element to click: ${label}`);
+  }
+
+  /** Clicks the first visible button, tab, radio or menu item whose text contains the needle. */
+  async clickText(text, scopeSelector = 'body') {
+    const clicked = await this.evalJs(`(() => {
+      const needle = ${JSON.stringify(text.toLowerCase())};
+      const scope = document.querySelector(${JSON.stringify(scopeSelector)});
+      if (!scope) return false;
+      const pool = Array.from(
+        scope.querySelectorAll('button, [role="tab"], [role="radio"], [role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"], a[href]')
+      ).filter((node) => node.getClientRects().length > 0);
+      const read = (node) => (node.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      const found = pool.find((node) => read(node) === needle) ?? pool.find((node) => read(node).includes(needle));
+      if (!found) return false;
+      found.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      found.click();
+      return true;
+    })()`);
+    assert.equal(clicked, true, `Expected a visible control containing "${text}" inside ${scopeSelector}`);
+  }
+
+  /** A real pointer click at the centre of the element, for controls that listen to pointer events. */
+  async pointerClick(selector, label = selector) {
+    const point = await this.evalJs(`(() => {
+      const all = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+      const el = all.find((node) => node.getClientRects().length > 0) ?? null;
+      if (!el) return null;
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    assert.ok(point, `Expected a visible element to click: ${label}`);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: point.x,
+      y: point.y,
+      button: 'left',
+      clickCount: 1,
+    });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: point.x,
+      y: point.y,
+      button: 'left',
+      clickCount: 1,
+    });
+  }
+
+  /**
+   * Picks a tab by its label. Tabs switch on pointer down rather than on click, so this is a
+   * real pointer click. A tab draws its label once per weight, so its text can read doubled.
+   */
+  async selectTab(label, scopeSelector = 'body') {
+    const point = await this.evalJs(`(() => {
+      const needle = ${JSON.stringify(label.toLowerCase())};
+      const scope = document.querySelector(${JSON.stringify(scopeSelector)});
+      if (!scope) return null;
+      const read = (node) => (node.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      const el = Array.from(scope.querySelectorAll('[role="tab"]'))
+        .filter((node) => node.getClientRects().length > 0)
+        .find((node) => read(node) === needle || read(node) === needle + needle);
+      if (!el) return null;
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    assert.ok(point, `Expected a visible tab labelled "${label}" inside ${scopeSelector}`);
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+  }
+
+  /** Presses one key. `text` is filled in for printable keys so the page also gets the character. */
+  async press(key, { shift = false, ctrl = false, meta = false } = {}) {
+    const modifiers = (shift ? 8 : 0) | (ctrl ? 2 : 0) | (meta ? 4 : 0);
+    const printable = key.length === 1;
+    const code = printable
+      ? /[a-z]/i.test(key)
+        ? `Key${key.toUpperCase()}`
+        : /\d/.test(key)
+          ? `Digit${key}`
+          : key === ' '
+            ? 'Space'
+            : key === '/'
+              ? 'Slash'
+              : ''
+      : key;
+    const keyCode = printable ? key.toUpperCase().charCodeAt(0) : (KEY_CODES[key] ?? 0);
+    const base = { key, code, modifiers, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+    const sendsText = (printable && !ctrl && !meta) || key === 'Enter';
+    await this.send('Input.dispatchKeyEvent', {
+      ...base,
+      type: sendsText ? 'keyDown' : 'rawKeyDown',
+      ...(sendsText ? { text: key === 'Enter' ? '\r' : key } : {}),
+    });
+    await this.send('Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
+  }
+
+  /** Types into whatever has focus, as one insertion. */
+  async type(text) {
+    await this.send('Input.insertText', { text });
+  }
+
+  async setViewport({ width, height, scale = 1, mobile = false }) {
+    await this.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: scale,
+      mobile,
+    });
+    await this.send('Emulation.setTouchEmulationEnabled', { enabled: mobile });
+  }
+
+  async screenshot(filePath) {
+    const { data } = await this.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, Buffer.from(data, 'base64'));
+    return filePath;
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function launchChrome(chromeBin, userDataDir, url) {
+  const proc = spawn(
+    chromeBin,
+    [
+      '--headless',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--disable-dev-shm-usage',
+      '--no-first-run',
+      '--disable-extensions',
+      '--no-proxy-server',
+      '--password-store=basic',
+      '--use-mock-keychain',
+      '--hide-scrollbars',
+      '--remote-debugging-port=0',
+      '--remote-allow-origins=*',
+      `--user-data-dir=${userDataDir}`,
+      '--window-size=1440,900',
+      url,
+    ],
+    { stdio: ['ignore', 'ignore', 'pipe'] }
+  );
+
+  let stderrBuf = '';
+  const port = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Chrome startup timed out: ${stderrBuf}`)), 15000);
+    proc.stderr.on('data', (chunk) => {
+      stderrBuf += String(chunk);
+      const m = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+      if (m) {
+        clearTimeout(timer);
+        resolve(Number(m[1]));
+      }
+    });
+    proc.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Chrome exited prematurely (${code}): ${stderrBuf}`));
+    });
+  });
+
+  let target = null;
+  for (let i = 0; i < 40; i++) {
+    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (target) break;
+    await sleep(100);
+  }
+  if (!target) throw new Error('Could not find Chrome page DevTools target');
+  return { proc, wsUrl: target.webSocketDebuggerUrl };
+}
+
+/**
+ * Starts Chrome on a blank page and wires error capture before the app loads, so an exception
+ * during boot is recorded too.
+ */
+export async function openBrowser() {
+  const chromeBin = findChromeBin();
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-e2e-chrome-'));
+  const launched = await launchChrome(chromeBin, userDataDir, 'about:blank');
+  const cdp = new CdpClient(launched.wsUrl);
+  const consoleErrors = [];
+  const pageErrors = [];
+  const requests = [];
+
+  await cdp.send('Page.enable');
+  await cdp.send('Runtime.enable');
+  await cdp.send('Log.enable');
+  await cdp.send('Network.enable');
+  // A headless page gains focus on its first mouse event and can lose it again a moment later.
+  // Menus close when the window blurs, so the page is told it always has focus.
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+
+  cdp.on('Runtime.exceptionThrown', (params) => {
+    pageErrors.push(
+      params.exceptionDetails?.exception?.description || params.exceptionDetails?.text || 'Uncaught exception'
+    );
+  });
+  cdp.on('Runtime.consoleAPICalled', (params) => {
+    if (params.type === 'error') {
+      consoleErrors.push(params.args?.map((a) => a.value ?? a.description).join(' ') || 'console.error');
+    }
+  });
+  cdp.on('Log.entryAdded', (params) => {
+    if (params.entry?.level === 'error') {
+      consoleErrors.push(`${params.entry.text}${params.entry.url ? ` (${params.entry.url})` : ''}`);
+    }
+  });
+  cdp.on('Network.requestWillBeSent', (params) => {
+    const req = params.request;
+    if (!req || req.method === 'GET') return;
+    let body = null;
+    try {
+      body = req.postData ? JSON.parse(req.postData) : null;
+    } catch {
+      body = req.postData ?? null;
+    }
+    requests.push({ method: req.method, path: new URL(req.url).pathname, body });
+  });
+
+  const navigate = async (url) => {
+    const loaded = new Promise((resolve) => cdp.on('Page.loadEventFired', resolve));
+    await cdp.send('Page.navigate', { url });
+    await Promise.race([loaded, sleep(5000)]);
+  };
+
+  const close = async () => {
+    cdp.close();
+    let killTimer = null;
+    launched.proc.once('exit', () => {
+      if (killTimer) clearTimeout(killTimer);
+    });
+    try {
+      launched.proc.kill('SIGTERM');
+    } catch {
+      // ignore
+    }
+    killTimer = setTimeout(() => {
+      try {
+        launched.proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }, 2000);
+    killTimer.unref?.();
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  };
+
+  return { cdp, consoleErrors, pageErrors, requests, navigate, close };
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic files
+// ---------------------------------------------------------------------------
+
+const pad = (n, width = 2) => String(n).padStart(width, '0');
+
+/** The wall-clock parts of an instant in PKT. */
+function pktParts(ms) {
+  const d = new Date(ms + PKT_OFFSET_MS);
+  return {
+    date: `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`,
+    clock: `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`,
+    compact: `${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`,
+  };
+}
+
+function crc32(buf) {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf) >>> 0;
+  let crc = ~0;
+  for (const byte of buf) {
+    crc ^= byte;
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return ~crc >>> 0;
+}
+
+function pngChunk(type, data) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length, 0);
+  head.write(type, 4, 'ascii');
+  const tail = Buffer.alloc(4);
+  tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+  return Buffer.concat([head, data, tail]);
+}
+
+/** A plain bar chart drawn pixel by pixel, so the image card has a real picture to load. */
+function buildChartPng(width = 1200, height = 640) {
+  const raw = Buffer.alloc((width * 4 + 1) * height);
+  const bars = [0.42, 0.55, 0.48, 0.71, 0.92, 0.6, 0.38];
+  const left = 90;
+  const right = width - 60;
+  const top = 70;
+  const bottom = height - 80;
+  const slot = (right - left) / bars.length;
+  const barWidth = Math.round(slot * 0.56);
+  const paint = (offset, [r, g, b]) => {
+    raw[offset] = r;
+    raw[offset + 1] = g;
+    raw[offset + 2] = b;
+    raw[offset + 3] = 255;
+  };
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 4 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x++) {
+      let colour = [254, 254, 254];
+      const inPlot = x >= left && x <= right && y >= top && y <= bottom;
+      if (inPlot && (bottom - y) % Math.round((bottom - top) / 4) === 0) colour = [232, 234, 240];
+      if (y === bottom && x >= left && x <= right) colour = [160, 166, 182];
+      if (inPlot) {
+        const index = Math.floor((x - left) / slot);
+        const barLeft = left + index * slot + (slot - barWidth) / 2;
+        const barTop = bottom - (bottom - top) * bars[index];
+        if (index < bars.length && x >= barLeft && x <= barLeft + barWidth && y >= barTop && y < bottom) {
+          colour = index === 4 ? [238, 96, 24] : [78, 111, 168];
+        }
+      }
+      paint(row + 1 + x * 4, colour);
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 6;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** Stand-in for `t3-history sql`: answers the thread message queries from a JSON file. */
+const T3_HISTORY_STANDIN = `
+const fs = require('node:fs');
+const path = require('node:path');
+const query = process.argv[process.argv.length - 1] || '';
+const pick = (re) => (re.exec(query) || [])[1];
+if (!/FROM orchestration_v2_projection_messages/.test(query)) {
+  process.stdout.write('[]');
+  process.exit(0);
+}
+const store = JSON.parse(fs.readFileSync(path.join(__dirname, 'threads.json'), 'utf8'));
+const threadId = pick(/thread_id = '([^']+)'/);
+const messageId = pick(/message_id = '([^']+)'/);
+const before = pick(/created_at < '([^']+)'/);
+const limit = Number(pick(/LIMIT (\\d+)/) || 400);
+let rows = (store[threadId] || []).slice();
+if (messageId) rows = rows.filter((row) => row.message_id === messageId);
+if (before) rows = rows.filter((row) => row.created_at < before);
+rows.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+process.stdout.write(JSON.stringify(rows.slice(0, limit).map((row) => ({ ...row, thread_id: threadId, is_truncated: 0 }))));
+`;
+
+/** Stand-in for the `t3` CLI: records what the server sends and adds it to the thread. */
+const T3_CLI_STANDIN = `
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+const log = (name, entry) => fs.appendFileSync(path.join(__dirname, name), JSON.stringify(entry) + '\\n');
+if (args[0] === 'thread' && args[1] === 'send') {
+  const threadId = args[args.length - 2];
+  let text = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => (text += chunk));
+  process.stdin.on('end', () => {
+    const file = path.join(__dirname, 'threads.json');
+    const store = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const messageId = 'msg-sent-' + Date.now().toString(36);
+    (store[threadId] = store[threadId] || []).push({
+      message_id: messageId,
+      role: 'user',
+      created_by: 'user',
+      created_at: new Date().toISOString(),
+      text,
+    });
+    fs.writeFileSync(file, JSON.stringify(store));
+    log('sent.jsonl', { threadId, messageId, text });
+    process.stdout.write(JSON.stringify({ messageId }));
+  });
+} else {
+  log('calls.jsonl', { args });
+  process.stdout.write('{}');
+}
+`;
+
+function writeExecutable(filePath, body) {
+  fs.writeFileSync(filePath, `#!${process.execPath}\n${body}`);
+  fs.chmodSync(filePath, 0o755);
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "19 December 2026" for a YYYY-MM-DD date, the way the vault titles its day files. */
+function longDate(date) {
+  const [year, month, day] = date.split('-').map(Number);
+  return `${day} ${MONTHS[month - 1]} ${year}`;
+}
+
+const whatsappLog = (title, date, lines) =>
+  `---\ntitle: "${title} on WhatsApp, ${longDate(date)}"\n---\n# ${title} on WhatsApp\n\n\`\`\`text\n${lines.join('\n')}\n\`\`\`\n`;
+
+const emailNote = (headers, body) =>
+  `---\nsource: zoho-mail\ntitle: Team Inbox\n---\n${headers.map((h) => `- ${h}`).join('\n')}\n\n${body}\n`;
+
+/**
+ * Writes a small vault: three people waiting on the operator, and every kind of conversation that
+ * must not raise the Comms badge.
+ */
+function writeSyntheticVault(meetingsDir, nowMs) {
+  // A file's modification time stands in for when the connector saved it
+  const write = (name, content, atMs = nowMs) => {
+    const file = path.join(meetingsDir, name);
+    fs.writeFileSync(file, content);
+    fs.utimesSync(file, new Date(atMs), new Date(atMs));
+  };
+
+  const whatsapp = (slug, title, messages) => {
+    const byDay = new Map();
+    messages.forEach(([agoMs, sender, text], i) => {
+      const at = pktParts(nowMs - agoMs);
+      const line = `[${at.date} ${at.clock} +05:00] [id ${slug}-${i + 1}] ${sender}: ${text}`;
+      byDay.set(at.date, [...(byDay.get(at.date) ?? []), line]);
+    });
+    const lastAt = nowMs - Math.min(...messages.map(([agoMs]) => agoMs));
+    for (const [date, lines] of byDay) write(`${date}-${slug}-whatsapp.md`, whatsappLog(title, date, lines), lastAt);
+  };
+  const email = (agoMs, box, headers, body) => {
+    const at = pktParts(nowMs - agoMs);
+    write(`${at.date}-team-zoho-${box}-${at.compact}.md`, emailNote(headers, body), nowMs - agoMs);
+  };
+
+  // 1. A client asks a question across two days and nobody has answered: waiting on the operator
+  whatsapp('contact-a', 'Contact A', [
+    [27 * HOUR, 'Contact A', 'Hi, did the staging build go out?'],
+    [27 * HOUR - 4 * MINUTE, 'Operator', 'Yes, it went out at four. Release notes are in the shared doc.'],
+    [27 * HOUR - 9 * MINUTE, 'Contact A', 'Great, looking at it now.'],
+    [26 * HOUR, 'Operator', 'Tell me if anything looks off and I will fix it before the review.'],
+    [52 * MINUTE, 'Contact A', 'Two things from the review. The export button is missing on the invoices page.'],
+    [51 * MINUTE, 'Contact A', 'And can we move the launch to Thursday?'],
+  ]);
+
+  // 2. The same email thread captured on two days is one conversation, still unanswered
+  email(
+    25 * HOUR,
+    'inbox',
+    ['Sender: Partner One <partner.one@client.example>', 'Subject: Launch timeline'],
+    'Can we move the launch to Thursday?'
+  );
+  email(
+    3 * HOUR,
+    'inbox',
+    ['Sender: Partner One <partner.one@client.example>', 'Subject: Re: Launch timeline'],
+    'Following up on this. Can we move the launch to Thursday? I need to tell my team today.'
+  );
+
+  // 3. A team member asks in the team inbox and waits
+  const missiveAt = Math.floor((nowMs - 95 * MINUTE) / 1000);
+  const missive = pktParts(nowMs - 90 * MINUTE);
+  write(
+    `${missive.date}-client-missive-tech-${missive.compact.slice(0, 4)}.md`,
+    `---\ntitle: "Client Tech Missive comments through ${longDate(missive.date)}"\n---\n# Client Tech\n\n~~~json\n${JSON.stringify({
+      internal_comments: [
+        { created_at: missiveAt, body: 'Which branch should I deploy for the demo?', author: { name: 'Teammate One' } },
+      ],
+    })}\n~~~\n`,
+    nowMs - 90 * MINUTE
+  );
+
+  // 4. Machines never wait: a tracker notification, a newsletter and a receipt
+  email(
+    2 * HOUR,
+    'inbox',
+    ['Sender: Tracker <notifications@tracker.example>', 'Subject: Issue assigned to you'],
+    'Issue 42 was assigned to you.'
+  );
+  email(
+    4 * HOUR,
+    'inbox',
+    ['Sender: Vendor News <hello@vendor.example>', 'Subject: December product news'],
+    'Here is what shipped this month.\n\nUnsubscribe from these emails'
+  );
+  email(
+    5 * HOUR,
+    'inbox',
+    ['Sender: Billing <noreply@billing.example>', 'Subject: Your receipt'],
+    'Thanks for your payment. This is an automated message, please do not reply.'
+  );
+
+  // 5. A closing acknowledgment after the operator answered: nobody is waiting
+  whatsapp('contact-b', 'Contact B', [
+    [6 * HOUR, 'Contact B', 'Can you resend the invoice?'],
+    [6 * HOUR - 5 * MINUTE, 'Operator', 'Sent it again just now.'],
+    [6 * HOUR - 8 * MINUTE, 'Contact B', 'thanks 👍'],
+  ]);
+
+  // 6. The operator spoke last: waiting on the other side
+  email(
+    8 * HOUR,
+    'inbox',
+    ['Sender: Contact D <contact.d@client.example>', 'Subject: Invoice 42'],
+    'Can you resend invoice 42?'
+  );
+  email(
+    7 * HOUR,
+    'sent',
+    ['Sender: Operator <operator@team.example>', 'To: Contact D <contact.d@client.example>', 'Subject: Re: Invoice 42'],
+    'Resent just now.'
+  );
+
+  // 7. A call summary is a record, not a request
+  const call = pktParts(nowMs - 9 * HOUR);
+  write(
+    `${call.date}-partner-call-1-transcript.md`,
+    '---\nchannel: call-recording\ntitle: Partner Weekly Sync\n---\n# Partner Weekly Sync\n\nSummary of the weekly call with the partner team. Shipping timeline locked for next Tuesday.\n',
+    nowMs - 9 * HOUR
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+export const FIXTURE = {
+  workspaces: [
+    {
+      id: 'ws-alpha',
+      label: 'Alpha',
+      threadTitlePatterns: [],
+      commsFilePatterns: ['contact-a', 'contact-b', 'partner[-. ]one'],
+      trackerSources: ['linear'],
+    },
+    { id: 'ws-beta', label: 'Beta', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [] },
+  ],
+  /** Conversations where a person waits on the operator. The Comms badge counts exactly these. */
+  waitingContacts: ['Contact A', 'Partner One', 'Teammate One'],
+  openCardCount: 5,
+  cutoverAskId: 'msg-rel-ask',
+  /** A draft with an open card in Needs you: Comms lists it under All, marked as handled there. */
+  cardDraftId: 'draft_e2e_partner',
+  /** A draft with no card: the one row of the Comms Drafts tab. */
+  looseDraftId: 'draft_e2e_contact_c',
+  looseDraftThreadId: 'thread-e2e-5',
+};
+
+function threadRows(nowMs, mediaPath) {
+  const at = (agoMs) => new Date(nowMs - agoMs).toISOString();
+  const agent = (id, agoMs, text) => ({ message_id: id, role: 'assistant', created_by: 'agent', created_at: at(agoMs), text });
+  const operator = (id, agoMs, text) => ({ message_id: id, role: 'user', created_by: 'user', created_at: at(agoMs), text });
+
+  const cutoverAsk = [
+    'The cutover is ready for tonight. Rehearsal on staging:',
+    '',
+    '| Step | Time | Result |',
+    '| --- | ---: | --- |',
+    '| Schema migration | 3m 12s | Passed |',
+    '| Backfill | 11m 40s | Passed |',
+    '| Read replica sync | 2m 05s | Passed |',
+    '',
+    'What is left before the window opens:',
+    '',
+    '3. Approve the rollback plan',
+    '4. Run `pnpm migrate` on production',
+    '',
+    'NEEDS YOU',
+    'Needs operator: four decisions on `prod-db-cutover`, listed on the card.',
+    'Default: I hold the cutover until you answer.',
+  ].join('\n');
+
+  const reportAsk = [
+    'The weekly numbers are ready. Signups by plan:',
+    '',
+    '| Plan | Signups | Paid | Conversion |',
+    '| --- | ---: | ---: | ---: |',
+    '| Starter | 412 | 96 | 23.3% |',
+    '| Team | 187 | 71 | 38.0% |',
+    '| Scale | 44 | 22 | 50.0% |',
+    '',
+    'Daily export:',
+    '',
+    '```csv',
+    'day,signups,paid,refunds',
+    'Mon,88,24,1',
+    'Tue,97,29,0',
+    'Wed,91,26,2',
+    'Thu,118,37,1',
+    'Fri,141,44,0',
+    'Sat,62,17,0',
+    'Sun,46,12,1',
+    '```',
+    '',
+    `Chart of the week: ${mediaPath}`,
+    '',
+    'The summary block I would publish:',
+    '',
+    '```html',
+    '<!doctype html>',
+    '<html>',
+    '  <body style="font-family: system-ui, sans-serif; margin: 24px; color: #12182a">',
+    '    <h1 style="font-size: 20px; margin: 0 0 8px">Weekly report</h1>',
+    '    <p style="margin: 0 0 12px">643 signups, 189 paid. Friday was the best day.</p>',
+    '    <table style="border-collapse: collapse; font-size: 14px">',
+    '      <tr><td style="padding: 4px 16px 4px 0">Starter</td><td>412</td></tr>',
+    '      <tr><td style="padding: 4px 16px 4px 0">Team</td><td>187</td></tr>',
+    '      <tr><td style="padding: 4px 16px 4px 0">Scale</td><td>44</td></tr>',
+    '    </table>',
+    '  </body>',
+    '</html>',
+    '```',
+    '',
+    'NEEDS YOU',
+    'Needs operator: Save the weekly report to the shared folder?',
+    'Default: Save it to the shared folder at 17:00 PKT.',
+  ].join('\n');
+
+  const draftAsk = [
+    'Partner One asked to confirm the Thursday call. Here is the message for you to send.',
+    '',
+    '**Draft for Partner One, WhatsApp**',
+    'Hi Partner One, confirming Thursday at 15:00. I will share the agenda the day before.',
+    '',
+    'NEEDS YOU',
+    'Needs operator: Send the confirmation to Partner One on WhatsApp.',
+    'Default: none, I wait for you.',
+  ].join('\n');
+
+  return {
+    rows: {
+      'thread-e2e-1': [
+        operator('msg-rel-1', 26 * HOUR, 'Plan tonight\'s database cutover and tell me what you need from me.'),
+        agent('msg-rel-2', 26 * HOUR - 3 * MINUTE, 'Plan drafted. I will rehearse the migration on staging first and report back before I touch production.'),
+        operator('msg-rel-3', 3 * HOUR, 'Use the blue-green path, not the in-place upgrade.'),
+        agent('msg-rel-4', 3 * HOUR - 4 * MINUTE, 'Switched to blue-green. The rehearsal is running on staging now.'),
+        agent(FIXTURE.cutoverAskId, 18 * MINUTE, cutoverAsk),
+      ],
+      'thread-e2e-2': [
+        operator('msg-cli-1', 70 * MINUTE, 'Draft a confirmation for Thursday\'s call with Partner One.'),
+        agent('msg-cli-ask', 64 * MINUTE, draftAsk),
+      ],
+      'thread-e2e-4': [
+        operator('msg-rep-1', 25 * HOUR, 'Send me the weekly numbers every Friday, with the raw export.'),
+        agent('msg-rep-2', 25 * HOUR - 2 * MINUTE, 'Will do. The first report lands this Friday.'),
+        agent('msg-rep-ask', 34 * MINUTE, reportAsk),
+      ],
+    },
+    cutoverAsk,
+    reportAsk,
+    draftAsk,
+  };
+}
+
+function seedCards(store, nowMs, threads) {
+  const iso = (agoMs) => new Date(nowMs - agoMs).toISOString();
+  const inIso = (aheadMs) => new Date(nowMs + aheadMs).toISOString();
+  const base = {
+    recommendedDefault: null,
+    defaultDeadlinePkt: null,
+    dueAt: null,
+    reversibleDefault: false,
+    items: [],
+    threadId: null,
+    threadTitle: null,
+    threadLink: null,
+    channel: 'T3 Thread',
+    buriedTurns: 0,
+    snoozedUntil: null,
+    resolvedAt: null,
+    resolutionNote: null,
+    appliedRuleIds: [],
+    metadata: {},
+  };
+  const thread = (id, title) => ({
+    threadId: id,
+    threadTitle: title,
+    threadLink: `t3-thread://v2/env-e2e/${id}`,
+    sourceRef: `t3:${id}`,
+    sender: title,
+  });
+
+  // Urgent, four decisions of different kinds
+  store.upsertCard({
+    ...base,
+    ...thread('thread-e2e-1', 'Release Thread'),
+    fingerprint: 'e2e_open_urgent',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'urgent',
+    basePriority: 'urgent',
+    score: 110,
+    status: 'open',
+    title: 'Release Thread: Approve database cutover',
+    summary: 'Approve `prod-db-cutover` before 18:00 PKT',
+    body: threads.cutoverAsk,
+    recommendedDefault: 'Run the production cutover at 22:00 PKT',
+    defaultDeadlinePkt: '18:00 PKT',
+    dueAt: inIso(2 * HOUR),
+    askMessageId: FIXTURE.cutoverAskId,
+    askCreatedAt: iso(18 * MINUTE),
+    items: [
+      {
+        itemNumber: 1,
+        ask: 'Approve `prod-db-cutover` before 18:00 PKT',
+        context: 'The rehearsal passed on staging. Production takes about 17 minutes.',
+        defaultAction: 'Run the production cutover at 22:00 PKT',
+        hasDefault: true,
+        reversible: false,
+        deadlinePkt: '18:00 PKT',
+        deadlineAt: inIso(2 * HOUR),
+      },
+      {
+        itemNumber: 2,
+        ask: 'Pick the maintenance banner wording',
+        defaultAction: 'Show "Scheduled maintenance, back by 22:30 PKT"',
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+        deadlineAt: null,
+      },
+      {
+        itemNumber: 3,
+        ask: 'Keep the old replica after the cutover?',
+        defaultAction: 'Keep it for 7 days, then remove it',
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+        deadlineAt: null,
+      },
+      {
+        itemNumber: 4,
+        ask: 'Who is on call during the window?',
+        defaultAction: '',
+        hasDefault: false,
+        reversible: false,
+        deadlinePkt: null,
+        deadlineAt: null,
+      },
+    ],
+    metadata: { activeProvider: 'claude-slot-a', activeModel: 'claude-opus-5-5', lane: 'max' },
+  });
+
+  // A message to a person: the app only ever copies it
+  store.upsertCard({
+    ...base,
+    ...thread('thread-e2e-2', 'Client Thread'),
+    fingerprint: 'e2e_open_draft',
+    kind: 'outbound_draft',
+    workspace: 'ws-beta',
+    priority: 'high',
+    basePriority: 'high',
+    score: 85,
+    status: 'open',
+    title: 'Client Thread: Confirm Thursday call',
+    summary: 'Send draft confirmation to Partner One',
+    body: threads.draftAsk,
+    defaultDeadlinePkt: '18:00 PKT',
+    dueAt: inIso(4 * HOUR),
+    askMessageId: 'msg-cli-ask',
+    askCreatedAt: iso(64 * MINUTE),
+    items: [
+      {
+        ask: 'Send draft confirmation to Partner One',
+        defaultAction: '',
+        hasDefault: false,
+        reversible: false,
+        deadlinePkt: '18:00 PKT',
+        deadlineAt: inIso(4 * HOUR),
+      },
+    ],
+    metadata: {
+      draftBody: 'Hi Partner One, confirming Thursday at 15:00. I will share the agenda the day before.',
+      draftContact: 'Partner One',
+      draftChannel: 'WhatsApp',
+    },
+  });
+
+  // Tables, a CSV export, an image and an HTML block in one ask
+  store.upsertCard({
+    ...base,
+    ...thread('thread-e2e-4', 'Reporting Thread'),
+    fingerprint: 'e2e_open_artifacts',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 55,
+    status: 'open',
+    title: 'Reporting Thread: Weekly report',
+    summary: 'Save the weekly report to the shared folder?',
+    body: threads.reportAsk,
+    recommendedDefault: 'Save it to the shared folder at 17:00 PKT',
+    reversibleDefault: true,
+    askMessageId: 'msg-rep-ask',
+    askCreatedAt: iso(34 * MINUTE),
+    items: [
+      {
+        ask: 'Save the weekly report to the shared folder?',
+        defaultAction: 'Save it to the shared folder at 17:00 PKT',
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+        deadlineAt: null,
+      },
+    ],
+  });
+
+  // A grant only the operator can make
+  store.upsertCard({
+    ...base,
+    fingerprint: 'e2e_open_grant',
+    kind: 'auth_grant',
+    workspace: 'ws-alpha',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 45,
+    status: 'open',
+    title: 'Deploy Thread: Registry sign-in expired',
+    summary: 'Sign in to the package registry again',
+    body: 'The package registry sign-in expired during the nightly build. I cannot publish until it is renewed.\n\nNEEDS YOU\nNeeds operator: Sign in to the package registry again.\nDefault: none, I wait for you.',
+    sourceRef: 't3:deploy',
+    sender: 'Deploy Thread',
+    askCreatedAt: iso(95 * MINUTE),
+    items: [
+      {
+        ask: 'Sign in to the package registry again',
+        defaultAction: '',
+        hasDefault: false,
+        reversible: false,
+        deadlinePkt: null,
+        deadlineAt: null,
+      },
+    ],
+  });
+
+  // Low stakes, one reversible default, no thread behind it
+  store.upsertCard({
+    ...base,
+    fingerprint: 'e2e_open_waiting',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'low',
+    basePriority: 'low',
+    score: 30,
+    status: 'open',
+    title: 'Docs Thread: Review architecture notes',
+    summary: 'Confirm section layout when convenient',
+    body: 'Please confirm the section layout for the docs refresh.',
+    recommendedDefault: 'Keep current layout',
+    reversibleDefault: true,
+    sourceRef: 't3:docs',
+    sender: 'Docs Thread',
+    askCreatedAt: iso(2 * HOUR),
+    items: [
+      {
+        ask: 'Confirm section layout when convenient',
+        defaultAction: 'Keep current layout',
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+        deadlineAt: null,
+      },
+    ],
+  });
+
+  store.upsertCard({
+    ...base,
+    fingerprint: 'e2e_snoozed_card',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 50,
+    status: 'snoozed',
+    title: 'Snoozed Followup',
+    summary: 'Revisit benchmark threshold tomorrow',
+    body: 'Snoozed benchmark item.',
+    sourceRef: 't3:snoozed',
+    sender: 'Benchmarks',
+    askCreatedAt: iso(30 * MINUTE),
+    snoozedUntil: inIso(24 * HOUR),
+  });
+
+  store.upsertCard({
+    ...base,
+    fingerprint: 'e2e_closed_card',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 20,
+    status: 'done',
+    title: 'Closed Followup',
+    summary: 'Completed staging verification',
+    body: 'Staging check already verified.',
+    sourceRef: 't3:closed',
+    sender: 'Staging',
+    askCreatedAt: iso(2 * HOUR),
+    resolvedAt: iso(10 * MINUTE),
+    resolutionNote: 'verified',
+  });
+}
+
+function seedEverythingElse(store, nowMs) {
+  const nowIso = new Date(nowMs).toISOString();
+  const thread = (id) => ({ threadId: id, threadLink: `t3-thread://v2/env-e2e/${id}` });
+  const stream = {
+    activeProvider: 'claude-slot-b',
+    activeModel: 'claude-opus-5-5',
+    lane: 'min',
+    blockedOnMeCount: 0,
+    waitingOnOthersCount: 0,
+    runningWorkersCount: 0,
+    itemCount: 12,
+    compactionRisk: false,
+    openPrs: [],
+    blockedOnMeSummary: [],
+    waitingOnOthersSummary: [],
+    runningSummary: [],
+    lastActivityAt: nowIso,
+  };
+
+  store.replaceWorkstreams([
+    {
+      ...stream,
+      ...thread('thread-e2e-1'),
+      id: 'ws_thread-e2e-1',
+      workspace: 'ws-alpha',
+      title: 'Release Thread',
+      status: 'needs_you',
+      activeProvider: 'claude-slot-a',
+      lane: 'max',
+      blockedOnMeCount: 1,
+      waitingOnOthersCount: 1,
+      itemCount: 42,
+      openPrs: [
+        {
+          repository: 'org/service-api',
+          number: 42,
+          url: 'https://github.com/org/service-api/pull/42',
+          state: 'open',
+          waitingOn: 'Changes requested',
+          title: 'feat: retry backoff',
+          isDraft: false,
+          checksState: 'failing',
+          reviewDecision: 'changes-requested',
+          additions: 12,
+          deletions: 3,
+        },
+      ],
+      blockedOnMeSummary: ['Approve prod-db-cutover before 18:00 PKT'],
+      waitingOnOthersSummary: ['org/service-api#42 (Changes requested)'],
+    },
+    {
+      ...stream,
+      ...thread('thread-e2e-4'),
+      id: 'ws_thread-e2e-4',
+      workspace: 'ws-alpha',
+      title: 'Reporting Thread',
+      status: 'running',
+      runningWorkersCount: 2,
+      itemCount: 18,
+      runningSummary: ['Building the weekly export', 'Checking the conversion numbers'],
+      lastActivityAt: new Date(nowMs - 6 * MINUTE).toISOString(),
+    },
+    {
+      ...stream,
+      ...thread('thread-e2e-5'),
+      id: 'ws_thread-e2e-5',
+      workspace: 'ws-beta',
+      title: 'Portal Thread',
+      status: 'waiting_others',
+      waitingOnOthersCount: 1,
+      itemCount: 27,
+      openPrs: [
+        {
+          repository: 'org/portal-web',
+          number: 7,
+          url: 'https://github.com/org/portal-web/pull/7',
+          state: 'open',
+          waitingOn: 'Review requested',
+          title: 'fix: invoice export button',
+          isDraft: false,
+          checksState: 'passing',
+          reviewDecision: 'review-required',
+          additions: 48,
+          deletions: 9,
+        },
+      ],
+      waitingOnOthersSummary: ['org/portal-web#7 (Review requested)'],
+      lastActivityAt: new Date(nowMs - 48 * MINUTE).toISOString(),
+    },
+    {
+      ...stream,
+      ...thread('thread-e2e-6'),
+      id: 'ws_thread-e2e-6',
+      workspace: 'ws-beta',
+      title: 'Docs Thread',
+      status: 'idle',
+      itemCount: 9,
+      lastActivityAt: new Date(nowMs - 5 * HOUR).toISOString(),
+    },
+  ]);
+
+  store.replaceProjects([
+    { id: 'proj-alpha-1', title: 'Alpha Service', workspace: 'ws-alpha', defaultProvider: 'claude-slot-b', defaultModel: 'claude-opus-5-5' },
+    { id: 'proj-beta-2', title: 'Beta Portal', workspace: 'ws-beta', defaultProvider: 'claude-slot-b', defaultModel: 'claude-sonnet-5-5' },
+  ]);
+
+  store.replaceSubscriptions([
+    {
+      id: 'sub_slot_a',
+      name: 'slot-a',
+      provider: 'claude',
+      providerId: 'claude-slot-a',
+      state: 'limited',
+      canServe: false,
+      fiveHourPct: 100,
+      sevenDayPct: 100,
+      fiveHourResetsAt: new Date(nowMs + HOUR).toISOString(),
+      sevenDayResetsAt: new Date(nowMs + 48 * HOUR).toISOString(),
+      runs24h: 12,
+      failedRuns24h: 1,
+      routingOrder: 1,
+      isLastResort: false,
+      updatedAt: nowIso,
+    },
+    {
+      id: 'sub_slot_b',
+      name: 'slot-b',
+      provider: 'claude',
+      providerId: 'claude-slot-b',
+      state: 'can_serve',
+      canServe: true,
+      fiveHourPct: 15,
+      sevenDayPct: 24,
+      fiveHourResetsAt: null,
+      sevenDayResetsAt: null,
+      runs24h: 6,
+      failedRuns24h: 0,
+      routingOrder: 2,
+      isLastResort: false,
+      updatedAt: nowIso,
+    },
+  ]);
+
+  // A draft the agent wrote for a person. Its card is open in Needs you, so Comms keeps it out
+  // of Drafts and marks it there. It never counts as someone waiting.
+  store.upsertCommsItem({
+    id: 'draft_e2e_partner',
+    workspace: 'ws-beta',
+    channel: 'WhatsApp',
+    direction: 'outbound_draft',
+    state: 'pending_review',
+    contact: 'Partner One',
+    subject: 'Draft reply for Partner One',
+    preview: 'Hi Partner One, confirming Thursday at 15:00.',
+    fullText: 'Hi Partner One, confirming Thursday at 15:00. I will share the agenda the day before.',
+    sourceFile: null,
+    threadId: 'thread-e2e-2',
+    threadLink: 't3-thread://v2/env-e2e/thread-e2e-2',
+    createdAt: new Date(nowMs - 64 * MINUTE).toISOString(),
+    updatedAt: new Date(nowMs - 64 * MINUTE).toISOString(),
+  });
+  // A draft with no card of its own: the Drafts tab lists it until the operator confirms it
+  store.upsertCommsItem({
+    id: 'draft_e2e_contact_c',
+    workspace: 'ws-beta',
+    channel: 'Email',
+    direction: 'outbound_draft',
+    state: 'pending_review',
+    contact: 'Contact C',
+    subject: 'Draft reply for Contact C',
+    preview: 'Hi Contact C, the invoice export is fixed.',
+    fullText: 'Hi Contact C, the invoice export is fixed. You can download last month again from the billing page.',
+    sourceFile: null,
+    threadId: 'thread-e2e-5',
+    threadLink: 't3-thread://v2/env-e2e/thread-e2e-5',
+    createdAt: new Date(nowMs - 95 * MINUTE).toISOString(),
+    updatedAt: new Date(nowMs - 95 * MINUTE).toISOString(),
+  });
+  // An archived conversation never counts, whatever it held
+  store.upsertCommsItem({
+    id: 'comm_e2e_archived',
+    workspace: 'ws-alpha',
+    channel: 'Email',
+    direction: 'inbound',
+    state: 'archived',
+    contact: 'Contact E',
+    subject: 'Old quote',
+    preview: 'Contact E: Is the old quote still valid?',
+    fullText: 'Is the old quote still valid?',
+    sourceFile: null,
+    threadId: null,
+    threadLink: null,
+    createdAt: new Date(nowMs - 72 * HOUR).toISOString(),
+    updatedAt: new Date(nowMs - 72 * HOUR).toISOString(),
+  });
+
+  store.replaceTrackerItems('linear', [
+    {
+      id: 'linear:ENG-101',
+      source: 'linear',
+      workspace: 'ws-alpha',
+      issueKey: 'ENG-101',
+      title: 'Fix payment webhook retry',
+      stateName: 'In Progress',
+      stateGroup: 'started',
+      priority: 'urgent',
+      assigneeName: 'Operator',
+      ownerBucket: 'me',
+      dueDate: '2026-12-10',
+      isOverdue: true,
+      isDueToday: false,
+      url: 'https://linear.app/team/issue/ENG-101',
+      projectName: 'Core API',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'linear:ENG-102',
+      source: 'linear',
+      workspace: 'ws-beta',
+      issueKey: 'ENG-102',
+      title: 'Document onboarding checklist',
+      stateName: 'Todo',
+      stateGroup: 'unstarted',
+      priority: 'normal',
+      assigneeName: 'Operator',
+      ownerBucket: 'me',
+      dueDate: '2026-12-25',
+      isOverdue: false,
+      isDueToday: false,
+      url: 'https://linear.app/team/issue/ENG-102',
+      projectName: 'Docs',
+      updatedAt: nowIso,
+    },
+  ]);
+
+  store.replaceHealthChecks([
+    {
+      id: 'vault-connector:email',
+      category: 'connector',
+      name: 'Email Connector',
+      state: 'ok',
+      summary: 'Synced 2m ago',
+      detail: null,
+      repairHint: null,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: nowIso,
+    },
+    {
+      id: 'vault-connector:whatsapp',
+      category: 'connector',
+      name: 'WhatsApp Connector',
+      state: 'ok',
+      summary: 'Synced 4m ago',
+      detail: null,
+      repairHint: null,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: nowIso,
+    },
+    {
+      id: 'host:local-resources',
+      category: 'host',
+      name: 'Host: synthetic',
+      state: 'ok',
+      summary: 'RAM 8/64 GiB · Load 0.40',
+      detail: null,
+      repairHint: null,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: nowIso,
+    },
+  ]);
+
+  store.recordAudit({
+    action: 'start_workstream',
+    targetType: 'thread',
+    targetId: 'thread-e2e-1',
+    summary: 'Started workstream in Alpha Service',
+    detail: 'Synthetic E2E audit entry',
+  });
+}
+
+/**
+ * Boots the built server against synthetic data and returns handles to it. Call `stop()` when done.
+ */
+export async function bootSyntheticApp() {
+  const distIndex = path.join(REPO_ROOT, 'server', 'dist', 'index.js');
+  const distComms = path.join(REPO_ROOT, 'server', 'dist', 'collectors', 'comms.js');
+  const webIndex = path.join(REPO_ROOT, 'web', 'dist', 'index.html');
+  assert.ok(fs.existsSync(distIndex), 'Build the server first: run `pnpm build`');
+  assert.ok(fs.existsSync(webIndex), 'Build the web app first: run `pnpm build`');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-e2e-'));
+  const dirs = {
+    vault: path.join(tmpRoot, 'vault'),
+    meetings: path.join(tmpRoot, 'vault', 'meetings'),
+    uploads: path.join(tmpRoot, 'uploads'),
+    media: path.join(tmpRoot, 'media'),
+    bin: path.join(tmpRoot, 'bin'),
+    wattson: path.join(tmpRoot, 'wattson'),
+  };
+  for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
+
+  const nowMs = Date.now();
+  const chartPath = path.join(dirs.media, 'weekly-signups.png');
+  fs.writeFileSync(chartPath, buildChartPng());
+  const threads = threadRows(nowMs, chartPath);
+  fs.writeFileSync(path.join(dirs.bin, 'threads.json'), JSON.stringify(threads.rows));
+  writeExecutable(path.join(dirs.bin, 't3-history'), T3_HISTORY_STANDIN);
+  writeExecutable(path.join(dirs.bin, 't3'), T3_CLI_STANDIN);
+  writeSyntheticVault(dirs.meetings, nowMs);
+
+  // Keep the operator's own runtime config out of the run
+  process.env.COMMAND_INBOX_CONFIG = path.join(tmpRoot, 'no-config.json');
+  delete process.env.COMMAND_INBOX_API_TOKEN;
+  delete process.env.COMMAND_INBOX_TAILSCALE_URL;
+
+  const port = await findFreePort();
+  const config = {
+    port,
+    host: '127.0.0.1',
+    tailscaleUrl: `http://127.0.0.1:${port}`,
+    apiToken: null,
+    t3EnvironmentId: 'env-e2e',
+    t3HistoryBin: path.join(dirs.bin, 't3-history'),
+    t3CliBin: path.join(dirs.bin, 't3'),
+    t3WatchEntry: path.join(tmpRoot, 'no-watch.js'),
+    wattsonDir: dirs.wattson,
+    vaultDir: dirs.vault,
+    linearEnvFile: path.join(tmpRoot, 'no-linear.env'),
+    planeEnvFile: path.join(tmpRoot, 'no-plane.env'),
+    planeBaseUrl: '',
+    planeWorkspaceSlug: '',
+    operatorNames: ['Operator'],
+    operatorEmail: 'operator@team.example',
+    excludeThreadTitlePatterns: [],
+    prReviewerRules: [],
+    mediaRoots: [dirs.media],
+    workspaces: FIXTURE.workspaces,
+  };
+
+  const { createApp } = await import(pathToFileURL(distIndex).href);
+  const { collectVaultComms } = await import(pathToFileURL(distComms).href);
+  const { app, store } = await createApp({
+    dbPath: ':memory:',
+    uploadsDir: dirs.uploads,
+    disableTimer: true,
+    configOverride: config,
+  });
+
+  seedCards(store, nowMs, threads);
+  seedEverythingElse(store, nowMs);
+  const vault = collectVaultComms({ ...config, metaThreadTitlePatterns: [], quietHoursPkt: { start: 22, end: 7 }, linearEnvVar: 'LINEAR_API_KEY' });
+  assert.equal(vault.scannedOk, true, 'The synthetic vault should scan cleanly');
+  for (const item of vault.items) store.upsertCommsItem(item);
+
+  const address = await app.listen({ port, host: '127.0.0.1' });
+  const baseUrl = address.startsWith('http') ? address : `http://${address}`;
+
+  const readLines = (name) => {
+    const file = path.join(dirs.bin, name);
+    if (!fs.existsSync(file)) return [];
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  };
+
+  return {
+    app,
+    store,
+    baseUrl,
+    tmpRoot,
+    chartPath,
+    vaultItems: vault.items,
+    /** Messages the server handed to the T3 stand-in, oldest first. */
+    sentMessages: () => readLines('sent.jsonl'),
+    async stop() {
+      await app.close();
+      await waitForStandIns(tmpRoot);
+      try {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+/**
+ * Waits until no stand-in command started from `root` is still running.
+ *
+ * A request the browser dropped on its way out can leave the server with a history read it has
+ * just started. Removing the folder under that command makes it fail and print a stack trace
+ * after the run has already passed.
+ */
+async function waitForStandIns(root, timeoutMs = 3000) {
+  const running = () => {
+    let entries;
+    try {
+      entries = fs.readdirSync('/proc');
+    } catch {
+      return null; // no /proc on this system
+    }
+    return entries.some((entry) => {
+      if (!/^\d+$/.test(entry) || Number(entry) === process.pid) return false;
+      try {
+        return fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').includes(root);
+      } catch {
+        return false; // it ended between the listing and the read
+      }
+    });
+  };
+
+  const deadline = Date.now() + timeoutMs;
+  let quietPolls = 0;
+  while (Date.now() < deadline) {
+    const state = running();
+    if (state === null) {
+      await sleep(300);
+      return;
+    }
+    // One command can follow another, so the folder goes only after a few quiet polls in a row
+    quietPolls = state ? 0 : quietPolls + 1;
+    if (quietPolls >= 4) return;
+    await sleep(50);
+  }
+}

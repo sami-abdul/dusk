@@ -10,12 +10,13 @@ import {
   useRef,
   useState,
 } from 'react';
-import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
   AlertTriangle,
   History,
   Inbox,
+  Keyboard,
   MessageSquare,
   Moon,
   RefreshCw,
@@ -23,15 +24,21 @@ import {
   Server,
   Sun,
 } from 'lucide-react';
+import { clearAllSentHistory } from '@/components/composer/useCardReply';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
-import { FluidLabel, Kbd } from '@/components/FluidLabel';
+import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api } from '@/lib/api';
+import { FluidProvider } from '@/lib/fluid-provider';
+import { KeyCaps } from '@/lib/key-cap';
+import { decisionDigitsClaimed } from '@/lib/key-scope';
 import {
   type BadgeTone,
   computeRailBadges,
@@ -97,7 +104,7 @@ class ChunkErrorBoundary extends Component<
                   this.setState({ hasError: false, message: '' });
                   this.props.onDismiss?.();
                 }}
-                className="rounded-lg px-2 py-1.5 text-xs text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                className="rounded-lg px-2 py-1.5 text-xs text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
               >
                 Dismiss
               </button>
@@ -157,7 +164,7 @@ const ShortcutsModal = lazy(() =>
 
 function ViewFallback() {
   return (
-    <div className="flex h-full items-center justify-center p-8 text-xs text-[var(--ink-muted)]">
+    <div className="flex h-full items-center justify-center p-8 text-xs text-[var(--ink-tertiary)]">
       Loading view...
     </div>
   );
@@ -168,11 +175,32 @@ type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health';
 const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
   crimson: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)] ring-1 ring-inset ring-[var(--u-urgent)]/25',
   amber: 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)] ring-1 ring-inset ring-[var(--u-high)]/25',
-  cobalt: 'bg-[var(--accent-soft)] text-[var(--accent-ink)] ring-1 ring-inset ring-[var(--accent)]/20',
+  cobalt: 'bg-[var(--brand-soft)] text-[var(--brand-ink)] ring-1 ring-inset ring-[var(--brand)]/20',
 };
 
+const THEME_KEY = 'command-inbox-theme-v2';
+const THEME_COLOR = { light: '#F7F5F0', dark: '#1A1C1F' } as const;
+
+function useIsDesktop(): boolean {
+  const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 768px)').matches);
+  useEffect(() => {
+    const query = window.matchMedia('(min-width: 768px)');
+    const onChange = () => setDesktop(query.matches);
+    onChange();
+    query.addEventListener('change', onChange);
+    return () => query.removeEventListener('change', onChange);
+  }, []);
+  return desktop;
+}
+
+/**
+ * One destination. In the sidebar it is a calm 30px row with its count on the right; in the
+ * phone's tab bar it is an icon over a short word with the count on its corner.
+ */
 function NavItem({
+  id,
   index,
+  layout,
   active,
   label,
   shortLabel,
@@ -183,7 +211,9 @@ function NavItem({
   registerItem,
   onClick,
 }: {
+  id: ViewId;
   index: number;
+  layout: 'row' | 'tab';
   active: boolean;
   label: string;
   shortLabel: string;
@@ -196,57 +226,84 @@ function NavItem({
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
+  const row = layout === 'row';
+  const counter = (
+    <AnimatePresence initial={false}>
+      {badge > 0 && (
+        <motion.span
+          key="badge"
+          initial={{ opacity: 0, scale: 0.65, filter: 'blur(4px)' }}
+          animate={{ opacity: stale ? 0.5 : 1, scale: 1, filter: 'blur(0px)' }}
+          exit={{ opacity: 0, scale: 0.65, filter: 'blur(4px)' }}
+          transition={spring.fast}
+          data-badge-tone={tone}
+          data-badge-count={badge}
+          aria-label={`${badge} waiting`}
+          className={`z-10 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[10.5px] leading-none tabular-nums ${
+            row ? 'relative' : 'absolute top-1 left-1/2 ml-2.5'
+          } ${BADGE_TONE_CLASS[tone]}`}
+        >
+          <GlassCounter value={badge} follow />
+        </motion.span>
+      )}
+    </AnimatePresence>
+  );
+
   return (
     <button
       ref={ref}
       type="button"
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
-      className={`relative flex w-full min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-xl px-1 py-1.5 text-[10.5px] transition-colors md:flex-row md:justify-between md:gap-1.5 md:px-3 md:py-2 md:text-[13.5px] ${
-        active ? 'text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
-      }`}
+      data-nav={id}
+      className={`relative flex min-w-0 outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+        row
+          ? 'h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-[13px]'
+          : 'h-12 w-full flex-col items-center justify-center gap-0.5 rounded-xl text-[10.5px]'
+      } ${active ? 'text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'}`}
     >
       {active && (
         <motion.span
-          layoutId="rail-active"
+          layoutId={row ? 'rail-active' : 'tabbar-active'}
           transition={spring.moderate}
-          className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--surface)] shadow-[inset_0_0_0_1px_var(--hairline-strong),0_2px_10px_-4px_rgba(0,0,0,0.28)]"
+          className={`pointer-events-none absolute inset-0 bg-[var(--selected)] ${row ? 'rounded-lg' : 'rounded-xl'}`}
         />
       )}
-      <span className="relative z-10 flex flex-col items-center gap-0.5 md:flex-row md:gap-2.5">
-        <span className="relative inline-flex items-center justify-center">
-          <Icon
-            className="size-4 shrink-0 transition-colors"
-            style={{ color: active ? 'var(--accent)' : undefined }}
-          />
-        </span>
-        <span className="font-medium md:hidden">{shortLabel}</span>
-        <span className="hidden md:inline">
+      <Icon
+        className="relative z-10 size-4 shrink-0 transition-colors"
+        style={{ color: active ? 'var(--brand-ink)' : 'var(--ink-tertiary)' }}
+        aria-hidden
+      />
+      {row ? (
+        <span className="relative z-10 min-w-0 flex-1 truncate text-left">
           <FluidLabel active={active}>{label}</FluidLabel>
         </span>
-      </span>
-      <AnimatePresence initial={false}>
-        {badge > 0 && (
-          <motion.span
-            key="badge"
-            initial={{ opacity: 0, scale: 0.65, filter: 'blur(4px)' }}
-            animate={{ opacity: stale ? 0.5 : 1, scale: 1, filter: 'blur(0px)' }}
-            exit={{ opacity: 0, scale: 0.65, filter: 'blur(4px)' }}
-            transition={spring.fast}
-            data-badge-tone={tone}
-            data-badge-count={badge}
-            className={`absolute top-1 right-2 z-10 inline-flex min-w-[17px] shrink-0 items-center justify-center rounded-full px-1 py-0 font-mono text-[9.5px] font-medium tabular-nums md:static md:min-w-[22px] md:px-1.5 md:py-0.5 md:text-[11px] ${BADGE_TONE_CLASS[tone]}`}
-          >
-            <GlassCounter value={badge} follow />
-          </motion.span>
-        )}
-      </AnimatePresence>
+      ) : (
+        <span className="relative z-10">
+          <FluidLabel active={active}>{shortLabel}</FluidLabel>
+        </span>
+      )}
+      {counter}
     </button>
   );
 }
 
 export function App() {
-  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
+  const setSnapshot = useCallback((next: DashboardSnapshot) => {
+    setSnapshotRaw((prev) => {
+      if (
+        prev &&
+        typeof prev.snapshotSeq === 'number' &&
+        typeof next.snapshotSeq === 'number' &&
+        prev.serverBootId === next.serverBootId &&
+        next.snapshotSeq < prev.snapshotSeq
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authTokenInput, setAuthTokenInput] = useState('');
@@ -304,33 +361,35 @@ export function App() {
     const param = new URLSearchParams(window.location.search).get('theme');
     return param === 'dark' || param === 'light' ? param : null;
   }, []);
-  const themeUserToggledRef = useRef(false);
   const [dark, setDark] = useState(() => {
     if (themeQueryOverride === 'dark') return true;
     if (themeQueryOverride === 'light') return false;
     try {
-      const saved = localStorage.getItem('command-inbox-theme');
-      // Nocturne dark is the default unless the operator explicitly chose light
-      return saved !== 'light';
+      // Soft Light is the default. Dark applies only once the operator has chosen it.
+      return localStorage.getItem(THEME_KEY) === 'dark';
     } catch {
-      return true;
+      return false;
     }
   });
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    if (!themeQueryOverride || themeUserToggledRef.current) {
-      try {
-        localStorage.setItem('command-inbox-theme', dark ? 'dark' : 'light');
-      } catch {
-        // Ignore storage errors in restricted browsing modes
-      }
-    }
     const themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeMeta) {
-      themeMeta.setAttribute('content', dark ? '#070A13' : '#F2F5FC');
-    }
-  }, [dark, themeQueryOverride]);
+    if (themeMeta) themeMeta.setAttribute('content', dark ? THEME_COLOR.dark : THEME_COLOR.light);
+  }, [dark]);
+
+  // The choice is stored only when the operator makes it, never as a side effect of loading.
+  const toggleTheme = useCallback(() => {
+    setDark((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem(THEME_KEY, next ? 'dark' : 'light');
+      } catch {
+        // Storage can be blocked: the theme still switches for this visit.
+      }
+      return next;
+    });
+  }, []);
 
   const authenticateUnlock = useCallback(async () => {
     const token = authTokenInput.trim();
@@ -354,6 +413,7 @@ export function App() {
   }, [authTokenInput]);
 
   const completeUnlock = useCallback(() => {
+    clearAllSentHistory();
     authLockRef.current = false;
     setAuthSubmitting(false);
     setAuthTokenInput('');
@@ -456,6 +516,8 @@ export function App() {
       if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) return;
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
       if (target?.closest('[role="dialog"], [role="slider"]')) return;
+      // On a card with several open decisions the digits pick a decision, not a view.
+      if (view === 'inbox' && decisionDigitsClaimed()) return;
       if (e.key === '1') {
         e.preventDefault();
         setView('inbox');
@@ -571,208 +633,209 @@ export function App() {
     [sseDisconnected, snapshot?.syncedAt, clockMs]
   );
 
-  // Reflect urgent queue ambience on the ambient radial aura and live count in browser tab title
+  // The open count rides in the browser tab title.
   useEffect(() => {
-    if (railBadges.inbox.tone === 'crimson' && railBadges.inbox.count > 0) {
-      document.documentElement.dataset.queueTone = 'urgent';
-    } else {
-      delete document.documentElement.dataset.queueTone;
-    }
-    document.title =
-      railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
-  }, [railBadges.inbox.count, railBadges.inbox.tone]);
+    document.title = railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
+  }, [railBadges.inbox.count]);
 
   const actionableHealthAlerts = useMemo(
     () => getActionableHealthSummary(snapshot).labels,
     [snapshot]
   );
 
+  const isDesktop = useIsDesktop();
+  const NAV_ITEMS: { id: ViewId; label: string; shortLabel: string; icon: typeof Inbox; badge: keyof typeof railBadges }[] = [
+    { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
+    { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity, badge: 'workstreams' },
+    { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
+    { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
+  ];
+  const navItems = (layout: 'row' | 'tab') =>
+    NAV_ITEMS.map((item, index) => (
+      <NavItem
+        key={item.id}
+        id={item.id}
+        index={index}
+        layout={layout}
+        active={view === item.id}
+        label={item.label}
+        shortLabel={item.shortLabel}
+        badge={railBadges[item.badge].count}
+        tone={railBadges[item.badge].tone}
+        stale={badgesStale}
+        icon={item.icon}
+        registerItem={navHover.registerItem}
+        onClick={() => setView(item.id)}
+      />
+    ));
+  const brand = (
+    <span className="flex min-w-0 items-center gap-2">
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--brand-soft)]">
+        <Inbox className="size-3.5 text-[var(--brand-ink)]" aria-hidden />
+      </span>
+      <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+        Command Inbox
+      </span>
+      {sseDisconnected && (
+        <span
+          data-reconnecting
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 text-[10.5px] text-[var(--u-high-ink)]"
+        >
+          <span className="ci-breathe size-1.5 rounded-full bg-[var(--u-high)]" />
+          Reconnecting
+        </span>
+      )}
+    </span>
+  );
+  const utilities = (
+    <TooltipGroup>
+      <Tooltip content="Recent activity">
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
+          <History />
+        </Button>
+      </Tooltip>
+      <Tooltip content="Sync now">
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
+          <RefreshCw className={syncing ? 'animate-spin' : ''} />
+        </Button>
+      </Tooltip>
+      <Tooltip content={dark ? 'Switch to Soft Light' : 'Switch to Velvet Charcoal'}>
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Toggle theme" data-theme-toggle onClick={toggleTheme}>
+          {dark ? <Sun /> : <Moon />}
+        </Button>
+      </Tooltip>
+      <Tooltip content="Keyboard shortcuts" shortcut="?">
+        <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
+          <Keyboard />
+        </Button>
+      </Tooltip>
+    </TooltipGroup>
+  );
+
   return (
-    <MotionConfig reducedMotion="user">
-      <div className="flex h-screen flex-col overflow-hidden bg-transparent text-[var(--ink)]">
-        <GlassToaster side="top" align="end" />
+    <FluidProvider>
+      <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
+        {/* Toasts stay clear of the card's action group in the top right corner and of the reply
+            field: bottom left on a desktop, over the title bar on a phone. */}
+        <GlassToaster side={isDesktop ? 'bottom' : 'top'} align={isDesktop ? 'start' : 'center'} />
 
-        {/* Actionable Health strip: ONLY shown for broken connectors or subscriptions requiring re-auth */}
-        <AnimatePresence>
-          {actionableHealthAlerts.length > 0 && (
-            <motion.div
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: 'auto', opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={spring.fast}
-              className="shrink-0 overflow-hidden border-b border-[var(--u-urgent)]/25 bg-[var(--u-urgent-soft)] backdrop-blur-md"
-            >
-              <div className="flex items-center justify-between gap-3 px-4 py-2 text-xs text-[var(--u-urgent-ink)]">
-                <div className="flex min-w-0 items-center gap-2">
-                  <AlertTriangle className="size-3.5 shrink-0" />
-                  <span className="truncate font-medium">
-                    {actionableHealthAlerts.length} connector or auth issue
-                    {actionableHealthAlerts.length === 1 ? '' : 's'}:{' '}
-                    {actionableHealthAlerts.join(', ')}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setView('health')}
-                  className="shrink-0 rounded-lg bg-[var(--u-urgent)] px-2.5 py-1 text-[11px] font-semibold text-[var(--on-urgent)] hover:opacity-90"
-                >
-                  Inspect
-                </button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {isDesktop ? (
+          /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
+          <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
+            <div className="flex h-8 items-center px-1.5">{brand}</div>
 
-        {/* Top Chrome: translucent glass over the cool aura */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--rail)]/80 px-4 py-2.5 backdrop-blur-md">
-          <div className="flex items-center gap-2.5">
-            <div className="flex items-center gap-2.5">
-              <span className="flex size-7 items-center justify-center rounded-lg bg-gradient-to-br from-[var(--accent)]/25 via-[var(--violet)]/20 to-[var(--cyan)]/20 ring-1 ring-inset ring-[var(--accent)]/30">
-                <Inbox className="size-3.5 text-[var(--accent-ink)]" />
-              </span>
-              <span className="font-display text-[15px] text-[var(--ink)]">Command Inbox</span>
-            </div>
-            {sseDisconnected && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 font-mono text-[10.5px] font-medium text-[var(--u-high-ink)]">
-                <span className="ci-breathe size-1.5 rounded-full bg-[var(--u-high)]" />
-                Reconnecting
-              </span>
-            )}
-          </div>
-
-          {/* Workspace isolation GlassTabs */}
-          <div className="order-3 flex w-full justify-center sm:order-2 sm:w-auto">
-            <GlassTabs
-              aria-label="Workspace filter"
-              size="sm"
-              value={workspaceFilter}
-              onValueChange={setWorkspaceFilter}
-              options={workspaceTabs}
-            />
-          </div>
-
-          <div className="order-2 flex items-center gap-1.5 sm:order-3">
             <button
               type="button"
               onClick={() => setPaletteOpen(true)}
-              className="inline-flex h-8 items-center gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 px-2.5 text-xs text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
+              data-open-palette
+              className="mt-3 flex h-8 w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] text-[var(--ink-tertiary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
             >
-              <Search className="size-3.5" />
-              <span className="hidden md:inline">Search</span>
-              <Kbd>⌘K</Kbd>
+              <Search className="size-3.5 shrink-0" aria-hidden />
+              <span className="flex-1 text-left">Search</span>
+              <KeyCaps keys="⌘K" />
             </button>
-            <button
-              type="button"
-              aria-label="Recent activity"
-              title="Recent activity"
-              onClick={() => setActivityOpen(true)}
-              className="inline-flex size-8 items-center justify-center rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
-            >
-              <History className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="Sync now"
-              title="Sync now"
-              disabled={syncing}
-              onClick={() => void handleSync()}
-              className="inline-flex size-8 items-center justify-center rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)] disabled:opacity-50"
-            >
-              <RefreshCw className={`size-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            </button>
-            <button
-              type="button"
-              aria-label="Toggle theme"
-              title={dark ? 'Switch to Ice light theme' : 'Switch to Nocturne dark theme'}
-              onClick={() => {
-                themeUserToggledRef.current = true;
-                setDark((d) => !d);
-              }}
-              className="inline-flex size-8 items-center justify-center rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)]/90 text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
-            >
-              {dark ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-            </button>
-          </div>
-        </header>
 
-        {/* Main Workspace */}
-        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          {/* Left Rail Navigation */}
-          <nav
-            aria-label="Primary navigation"
-            className="flex shrink-0 flex-row items-center gap-1 border-b border-[var(--hairline)] bg-[var(--rail)]/75 px-2 py-1.5 backdrop-blur-md md:w-[220px] md:flex-col md:items-stretch md:border-r md:border-b-0 md:p-3"
-          >
-            <div
-              ref={navRef}
-              {...navHover.handlers}
-              className="relative grid w-full grid-cols-4 gap-1 md:flex md:flex-col md:gap-1"
-            >
-              <FluidHoverHighlight hover={navHover} className="rounded-xl" />
-              <NavItem
-                index={0}
-                active={view === 'inbox'}
-                label="Needs you"
-                shortLabel="Inbox"
-                badge={railBadges.inbox.count}
-                tone={railBadges.inbox.tone}
-                stale={badgesStale}
-                icon={Inbox}
-                registerItem={navHover.registerItem}
-                onClick={() => setView('inbox')}
-              />
-              <NavItem
-                index={1}
-                active={view === 'workstreams'}
-                label="Workstreams"
-                shortLabel="Streams"
-                badge={railBadges.workstreams.count}
-                tone={railBadges.workstreams.tone}
-                stale={badgesStale}
-                icon={Activity}
-                registerItem={navHover.registerItem}
-                onClick={() => setView('workstreams')}
-              />
-              <NavItem
-                index={2}
-                active={view === 'comms'}
-                label="Comms"
-                shortLabel="Comms"
-                badge={railBadges.comms.count}
-                tone={railBadges.comms.tone}
-                stale={badgesStale}
-                icon={MessageSquare}
-                registerItem={navHover.registerItem}
-                onClick={() => setView('comms')}
-              />
-              <NavItem
-                index={3}
-                active={view === 'health'}
-                label="Health"
-                shortLabel="Health"
-                badge={railBadges.health.count}
-                tone={railBadges.health.tone}
-                stale={badgesStale}
-                icon={Server}
-                registerItem={navHover.registerItem}
-                onClick={() => setView('health')}
-              />
+            <nav aria-label="Primary navigation" className="mt-3">
+              <div ref={navRef} {...navHover.handlers} className="relative flex flex-col gap-0.5">
+                <FluidHoverHighlight hover={navHover} className="rounded-lg" />
+                {navItems('row')}
+              </div>
+            </nav>
+
+            <div className="mt-5 min-h-0 overflow-y-auto">
+              <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
+                Workspace
+              </div>
+              <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
+                {workspaceTabs.map((tab) => {
+                  const on = workspaceFilter === tab.value;
+                  return (
+                    <button
+                      key={tab.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      data-workspace={tab.value}
+                      onClick={() => setWorkspaceFilter(tab.value)}
+                      className={`flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+                        on ? 'bg-[var(--selected)] text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      <span
+                        aria-hidden
+                        className="flex size-4 shrink-0 items-center justify-center"
+                      >
+                        <span
+                          className="size-1.5 rounded-full transition-colors"
+                          style={{ backgroundColor: on ? 'var(--brand)' : 'var(--hairline-strong)' }}
+                        />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate">
+                        <FluidLabel active={on}>{tab.label}</FluidLabel>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="mt-auto hidden pt-3 md:block">
-              <button
-                type="button"
-                aria-label="Keyboard shortcuts"
-                onClick={() => setShortcutsOpen(true)}
-                className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--ink-muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--ink-secondary)]"
-              >
-                <span>Shortcuts</span>
-                <Kbd>?</Kbd>
-              </button>
+            <div className="mt-auto flex items-center justify-between gap-1 px-0.5 pt-3">{utilities}</div>
+          </aside>
+        ) : (
+          /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
+          <header data-topbar className="shrink-0 px-2.5 pt-2 pb-1.5">
+            <div className="flex h-8 items-center justify-between gap-2 px-1">
+              {brand}
+              <span className="flex shrink-0 items-center gap-0.5">
+                <Button type="button" size="icon-compact" variant="ghost" aria-label="Search" data-open-palette onClick={() => setPaletteOpen(true)}>
+                  <Search />
+                </Button>
+                {utilities}
+              </span>
             </div>
-          </nav>
+            <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
+              <GlassTabs
+                aria-label="Workspace filter"
+                size="sm"
+                value={workspaceFilter}
+                onValueChange={setWorkspaceFilter}
+                options={workspaceTabs}
+              />
+            </div>
+          </header>
+        )}
 
-          {/* Active View */}
-          <main className="min-h-0 flex-1 overflow-hidden">
+        {/* The inset workspace: one rounded card the views live in */}
+        <div className={`flex min-h-0 min-w-0 flex-1 flex-col ${isDesktop ? 'py-2 pr-2' : 'px-2'}`}>
+          <main className="ha-workspace" data-workspace-surface>
+            {/* Shown only for broken connectors or subscriptions that need a new sign-in */}
+            <AnimatePresence>
+              {actionableHealthAlerts.length > 0 && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={spring.fast}
+                  data-health-strip
+                  className="shrink-0 overflow-hidden border-b border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)]"
+                >
+                  <div className="flex items-center justify-between gap-3 px-4 py-1.5 text-[12.5px] text-[var(--u-urgent-ink)]">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+                      <span className="truncate">
+                        {actionableHealthAlerts.length} connector or auth issue
+                        {actionableHealthAlerts.length === 1 ? '' : 's'}: {actionableHealthAlerts.join(', ')}
+                      </span>
+                    </div>
+                    <Button type="button" size="compact" variant="tertiary" onClick={() => setView('health')}>
+                      Inspect
+                    </Button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div className="min-h-0 flex-1 overflow-hidden">
             {authRequired && !snapshot ? (
               <div className="flex h-full items-center justify-center p-8">
                 <form
@@ -800,7 +863,7 @@ export function App() {
                     onChange={(e) => setAuthTokenInput(e.target.value)}
                     placeholder="Access token"
                     aria-label="Access token"
-                    className="mt-4 w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--ink)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-60"
+                    className="mt-4 w-full rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2.5 text-sm text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                   />
                   {error && <p className="mt-2 text-xs text-[var(--u-urgent-ink)]">{error}</p>}
                   <div className="mt-4">
@@ -810,8 +873,8 @@ export function App() {
                       sweep={{
                         from: 'center',
                         colors: dark
-                          ? ['#070A13', '#1E3A8A', '#4F8BFF', '#22D3EE']
-                          : ['#F2F5FC', '#DBEAFE', '#4F8BFF', '#22D3EE'],
+                          ? ['#1A1C1F', '#30333A', '#8FB2EA', '#6CC5D6']
+                          : ['#F7F5F0', '#EAEEF7', '#3F5F9A', '#1F7A8C'],
                         change: completeUnlock,
                       }}
                       pendingLabel="Unlocking..."
@@ -831,7 +894,7 @@ export function App() {
                 </div>
               </div>
             ) : !snapshot ? (
-              <div className="flex h-full items-center justify-center p-8 text-sm text-[var(--ink-muted)]">
+              <div className="flex h-full items-center justify-center p-8 text-sm text-[var(--ink-tertiary)]">
                 Loading live control plane...
               </div>
             ) : view === 'inbox' ? (
@@ -885,8 +948,22 @@ export function App() {
                 </Suspense>
               </ChunkErrorBoundary>
             )}
+            </div>
           </main>
         </div>
+
+        {!isDesktop && (
+          <nav
+            aria-label="Primary navigation"
+            data-tabbar
+            className="shrink-0 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"
+          >
+            <div ref={navRef} {...navHover.handlers} className="relative grid grid-cols-4 gap-1">
+              <FluidHoverHighlight hover={navHover} className="rounded-xl" />
+              {navItems('tab')}
+            </div>
+          </nav>
+        )}
 
         {snapshot && (
           <>
@@ -974,7 +1051,7 @@ export function App() {
           </>
         )}
       </div>
-    </MotionConfig>
+    </FluidProvider>
   );
 }
 export default App;

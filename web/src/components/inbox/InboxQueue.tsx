@@ -1,0 +1,447 @@
+import { useRef } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
+import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
+import { InlineMarkdown } from '@/components/MarkdownText';
+import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
+import { SignalMeter } from '@/components/SignalMeter';
+import { ToneBadge } from '@/components/ToneBadge';
+import { Button } from '@/components/ui/button';
+import { Tabs, TabsItem } from '@/components/ui/tabs';
+import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { tomorrowMorningPktIso } from '@/lib/api';
+import { cardHeadline, cardSource } from '@/lib/card-kinds';
+import { spring } from '@/lib/springs';
+import type { CardStatus, InboxCard } from '@/lib/types';
+import {
+  formatDueChip,
+  formatElapsedShort,
+  getUrgencyLevel,
+  getUrgencyStyle,
+  type OpenCardSection,
+} from '@/lib/urgency';
+import { cn } from '@/lib/utils';
+
+export type QueueStatusTab = 'open' | 'later' | 'closed';
+const TAB_ORDER: QueueStatusTab[] = ['open', 'later', 'closed'];
+const TAB_LABELS: Record<QueueStatusTab, string> = { open: 'Open', later: 'Later', closed: 'Closed' };
+
+function QueueRow({
+  card,
+  index,
+  nowMs,
+  selected,
+  selectMode,
+  checked,
+  workspaceLabel,
+  registerItem,
+  onSelect,
+}: {
+  card: InboxCard;
+  index: number;
+  nowMs: number;
+  selected: boolean;
+  selectMode: boolean;
+  checked: boolean;
+  /** Shown when the queue mixes workspaces. */
+  workspaceLabel: string | null;
+  registerItem: (index: number, el: HTMLElement | null) => void;
+  onSelect: () => void;
+}) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useRegisterFluidHoverItem(registerItem, index, ref);
+  const level = getUrgencyLevel(card, nowMs);
+  const urgency = getUrgencyStyle(level);
+  const due = formatDueChip(card, nowMs);
+  const open = card.status === 'open';
+
+  return (
+    <motion.button
+      ref={ref}
+      layout="position"
+      initial={{ opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, x: 24, transition: spring.fast.exit }}
+      transition={spring.moderate}
+      type="button"
+      onClick={onSelect}
+      aria-pressed={selectMode ? checked : undefined}
+      aria-current={!selectMode && selected ? 'true' : undefined}
+      data-queue-row
+      data-card-id={card.id}
+      data-urgency={open ? level : undefined}
+      className={cn(
+        'relative flex w-full gap-2.5 rounded-xl py-2.5 pr-3 pl-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)]',
+        (selected || checked) && 'z-10'
+      )}
+    >
+      {/* Urgent rows carry a whisper of their colour, under the selection plate. */}
+      {open && level === 'urgent' && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--u-urgent-wash)]"
+        />
+      )}
+      {selectMode && checked ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--brand-soft)] shadow-[inset_0_0_0_1px_var(--brand)]"
+        />
+      ) : (
+        selected && (
+          <motion.span
+            layoutId="queue-selected"
+            transition={spring.moderate}
+            className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--selected)] shadow-[inset_0_0_0_1px_var(--hairline-strong)]"
+          />
+        )
+      )}
+
+      <span className="relative z-10 flex h-[19px] w-4 shrink-0 items-center justify-center">
+        {selectMode ? (
+          <span
+            aria-hidden="true"
+            className={cn(
+              'flex size-4 items-center justify-center rounded-[5px] border transition-colors',
+              checked
+                ? 'border-[var(--brand)] bg-[var(--brand)] text-[var(--on-brand)]'
+                : 'border-[var(--hairline-strong)] bg-[var(--surface-raised)]'
+            )}
+          >
+            {checked && <Check className="size-3" strokeWidth={3} />}
+          </span>
+        ) : open ? (
+          <SignalMeter level={level} pulse={selected} />
+        ) : (
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-[var(--hairline-strong)]" />
+        )}
+      </span>
+
+      <span className="relative z-10 flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{cardSource(card)}</span>
+          <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
+            {formatElapsedShort(card.askCreatedAt, nowMs)}
+          </span>
+        </span>
+        <span
+          className="line-clamp-2 text-[13.5px] leading-[19px] text-[var(--ink)] transition-[font-variation-settings] duration-100"
+          style={{ fontVariationSettings: selected ? '"wght" 580' : '"wght" 440' }}
+        >
+          <InlineMarkdown plainLinks text={cardHeadline(card)} />
+        </span>
+        {((open && urgency.showPill) || due || workspaceLabel || card.items.length > 1) && (
+          <span className="mt-0.5 flex flex-wrap items-center gap-1">
+            {open && urgency.showPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
+            {due && (
+              <ToneBadge
+                tone={due.tone === 'overdue' ? 'urgent' : due.tone === 'soon' ? 'high' : 'neutral'}
+                numeric
+                icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}
+              >
+                {due.label}
+              </ToneBadge>
+            )}
+            {card.items.length > 1 && (
+              <ToneBadge tone="brand" numeric>
+                {card.items.length} decisions
+              </ToneBadge>
+            )}
+            {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
+          </span>
+        )}
+      </span>
+    </motion.button>
+  );
+}
+
+export interface InboxQueueProps {
+  /** On a phone the queue gives way to the open card. */
+  hiddenOnMobile: boolean;
+  statusTab: QueueStatusTab;
+  onStatusTab: (tab: QueueStatusTab) => void;
+  query: string;
+  onQuery: (value: string) => void;
+  threadFilter: { threadId: string; title: string } | null;
+  onClearThreadFilter: () => void;
+  cards: InboxCard[];
+  /** The open queue in its Urgent, Due and Waiting groups. Null on the other tabs. */
+  sections: OpenCardSection[] | null;
+  activeCardId: string | null;
+  nowMs: number;
+  workspaceLabelFor: ((card: InboxCard) => string) | null;
+  selectMode: boolean;
+  selectedIds: Set<string>;
+  selectedCount: number;
+  batchBusy: boolean;
+  onToggleSelectMode: () => void;
+  onToggleSelected: (id: string) => void;
+  onSelectAll: (all: boolean) => void;
+  onBatch: (status: CardStatus, opts?: { snoozedUntil?: string | null; label?: string }) => void;
+  onOpenCard: (id: string) => void;
+}
+
+const SECTION_TONE: Record<string, SectionTone> = { urgent: 'urgent', due: 'high', waiting: 'muted' };
+
+/** The left pane: what needs the operator, most pressing first. */
+export function InboxQueue({
+  hiddenOnMobile,
+  statusTab,
+  onStatusTab,
+  query,
+  onQuery,
+  threadFilter,
+  onClearThreadFilter,
+  cards,
+  sections,
+  activeCardId,
+  nowMs,
+  workspaceLabelFor,
+  selectMode,
+  selectedIds,
+  selectedCount,
+  batchBusy,
+  onToggleSelectMode,
+  onToggleSelected,
+  onSelectAll,
+  onBatch,
+  onOpenCard,
+}: InboxQueueProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const hover = useFluidHover(listRef, { axis: 'y' });
+  const noneSelected = batchBusy || selectedCount === 0;
+
+  const row = (card: InboxCard, index: number) => (
+    <QueueRow
+      key={card.id}
+      card={card}
+      index={index}
+      nowMs={nowMs}
+      selected={card.id === activeCardId}
+      selectMode={selectMode}
+      checked={selectedIds.has(card.id)}
+      workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
+      registerItem={hover.registerItem}
+      onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
+    />
+  );
+
+  let rowIndex = 0;
+
+  return (
+    <aside
+      data-inbox-queue
+      aria-label="Needs you queue"
+      className={cn(
+        hiddenOnMobile ? 'hidden lg:flex' : 'flex',
+        'min-h-0 w-full flex-1 flex-col border-[var(--hairline)] lg:w-[360px] lg:flex-none lg:border-r'
+      )}
+    >
+      <div className="px-3.5 pt-3.5 pb-2.5">
+        <div className="flex h-7 items-center justify-between gap-2">
+          <h1 className="text-[17px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+            Needs you
+          </h1>
+          {cards.length > 0 && (
+            <Button
+              type="button"
+              size="compact"
+              variant={selectMode ? 'primary' : 'tertiary'}
+              data-select-toggle
+              onClick={onToggleSelectMode}
+            >
+              {selectMode ? 'Cancel' : 'Select'}
+            </Button>
+          )}
+        </div>
+
+        <Tabs
+          size="compact"
+          className="mt-2.5"
+          aria-label="Queue status"
+          idPrefix="queue-status"
+          selectedIndex={TAB_ORDER.indexOf(statusTab)}
+          onSelect={(index) => onStatusTab(TAB_ORDER[index] ?? 'open')}
+        >
+          {TAB_ORDER.map((tab, index) => (
+            <TabsItem key={tab} index={index} label={TAB_LABELS[tab]} />
+          ))}
+        </Tabs>
+
+        <div className="mt-2.5 space-y-2">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-tertiary)]"
+              aria-hidden
+            />
+            <input
+              type="text"
+              value={query}
+              onChange={(event) => onQuery(event.target.value)}
+              placeholder="Filter queue"
+              aria-label="Filter queue"
+              className="h-8 w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] pr-7 pl-8 text-[12.5px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)]"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear queue filter"
+                onClick={() => onQuery('')}
+                className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          {threadFilter && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--brand)]/30 bg-[var(--brand-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--brand-ink)]">
+              <span className="truncate" style={{ fontVariationSettings: '"wght" 560' }}>
+                Thread: {threadFilter.title} ({cards.length})
+              </span>
+              <button
+                type="button"
+                aria-label="Clear thread filter"
+                onClick={onClearThreadFilter}
+                className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-[var(--brand)]/15"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          )}
+
+          {selectMode && (
+            <div data-batch-bar className="space-y-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-2.5">
+              <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <span className="font-mono tabular-nums text-[var(--ink)]" data-selected-count>
+                  {selectedCount} selected
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onSelectAll(selectedCount !== cards.length)}
+                  className="rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
+                >
+                  {selectedCount === cards.length ? 'Clear all' : `Select all (${cards.length})`}
+                </button>
+              </div>
+              {/* Four actions do not fit one line in this column: two even rows read better than an orphan. */}
+              <div className="grid grid-cols-2 gap-1.5">
+                {statusTab === 'open' ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="primary"
+                      className="w-full"
+                      leadingIcon={CheckCheck}
+                      disabled={noneSelected}
+                      onClick={() => onBatch('done', { label: 'Marked done' })}
+                    >
+                      Mark done
+                    </Button>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="tertiary"
+                      className="w-full"
+                      disabled={noneSelected}
+                      onClick={() =>
+                        onBatch('snoozed', {
+                          snoozedUntil: new Date(Date.now() + 4 * 3600 * 1000).toISOString(),
+                          label: 'Snoozed 4h',
+                        })
+                      }
+                    >
+                      Snooze 4h
+                    </Button>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="tertiary"
+                      className="w-full"
+                      disabled={noneSelected}
+                      onClick={() => onBatch('snoozed', { snoozedUntil: tomorrowMorningPktIso(), label: 'Snoozed until tomorrow' })}
+                    >
+                      Tomorrow 09:00
+                    </Button>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="tertiary"
+                      className="w-full"
+                      disabled={noneSelected}
+                      onClick={() => onBatch('hidden', { label: 'Hidden' })}
+                    >
+                      Hide
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="primary"
+                      className="w-full"
+                      leadingIcon={RotateCcw}
+                      disabled={noneSelected}
+                      onClick={() => onBatch('open', { label: 'Reopened' })}
+                    >
+                      Reopen
+                    </Button>
+                    {statusTab !== 'closed' && (
+                      <Button
+                        type="button"
+                        size="compact"
+                        variant="tertiary"
+                        className="w-full"
+                        disabled={noneSelected}
+                        onClick={() => onBatch('done', { label: 'Marked done' })}
+                      >
+                        Mark done
+                      </Button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        {cards.length === 0 ? (
+          <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
+            No {statusTab} cards in this view.
+          </p>
+        ) : (
+          <div ref={listRef} {...hover.handlers} className="relative flex flex-col gap-2.5">
+            <FluidHoverHighlight hover={hover} className="rounded-xl" />
+            {sections ? (
+              sections.map((section) => (
+                <div key={section.id} data-queue-section={section.id} className="space-y-0.5">
+                  <SectionLabel
+                    as="div"
+                    tone={SECTION_TONE[section.id] ?? 'muted'}
+                    count={section.cards.length}
+                    className="px-2.5 pt-1 pb-1"
+                  >
+                    {section.label}
+                  </SectionLabel>
+                  <AnimatePresence mode="popLayout" initial={false}>
+                    {section.cards.map((card) => row(card, rowIndex++))}
+                  </AnimatePresence>
+                </div>
+              ))
+            ) : (
+              <div className="space-y-0.5">
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {cards.map((card, index) => row(card, index))}
+                </AnimatePresence>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

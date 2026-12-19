@@ -1,932 +1,747 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency headless Chrome CDP UI smoke test for Command Inbox.
- * Boots an isolated in-memory server on a random loopback port seeded with synthetic fixtures,
- * then drives Chrome headless over CDP to verify desktop and mobile UI flows with zero console/page errors.
+ * Headless Chrome smoke test for Command Inbox, with no test dependencies.
+ *
+ * It boots the built server on a loopback port against synthetic fixtures only (see
+ * scripts/lib/synthetic-app.mjs: a temp vault read by the real Comms collector, stand-ins for
+ * the two T3 binaries, an in-memory database), then drives Chrome over CDP through the flows
+ * an operator uses every day. Nothing here reads a real vault, thread or account, and the
+ * run never calls /api/sync.
+ *
+ *   pnpm build && pnpm test:ui
  */
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import net from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { bootSyntheticApp, FIXTURE, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
-function findFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close(() => resolve(port));
-    });
-  });
-}
+/** The fixture cards by fingerprint. The store issues the ids, so the run reads them once. */
+const FINGERPRINT = {
+  urgent: 'e2e_open_urgent',
+  draft: 'e2e_open_draft',
+  artifacts: 'e2e_open_artifacts',
+  grant: 'e2e_open_grant',
+  waiting: 'e2e_open_waiting',
+};
+const CARD = {};
+/** The ask message each fixture card answers, as the snapshot reports it. */
+const ASK = {};
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, '..');
+const q = (value) => JSON.stringify(value);
 
-function findChromeBin() {
-  const candidates = [
-    process.env.CHROME_BIN,
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-  ].filter(Boolean);
-  for (const bin of candidates) {
-    if (fs.existsSync(bin)) return bin;
-  }
-  throw new Error('Headless Chrome/Chromium binary not found. Set CHROME_BIN to run UI smoke tests.');
-}
+/** True while at least one queue row is laid out, which on a phone means the queue is showing. */
+const QUEUE_ON_SCREEN = `Array.from(document.querySelectorAll('[data-queue-row]')).some((n) => n.getClientRects().length > 0)`;
 
-class CdpClient {
-  constructor(wsUrl) {
-    this.ws = new WebSocket(wsUrl);
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-    this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', resolve, { once: true });
-      this.ws.addEventListener('error', reject, { once: true });
-    });
-    this.ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(String(ev.data));
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-        else resolve(msg.result);
-      } else if (msg.method) {
-        const handlers = this.listeners.get(msg.method) ?? [];
-        for (const fn of handlers) fn(msg.params);
-      }
-    });
-  }
-
-  on(method, fn) {
-    const arr = this.listeners.get(method) ?? [];
-    arr.push(fn);
-    this.listeners.set(method, arr);
-  }
-
-  async send(method, params = {}) {
-    await this.ready;
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP timeout on ${method}`));
-      }, 15000);
-      this.pending.set(id, {
-        resolve: (val) => {
-          clearTimeout(timer);
-          resolve(val);
-        },
-        reject: (err) => {
-          clearTimeout(timer);
-          reject(err);
-        },
-      });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evalJs(expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      returnByValue: true,
-      awaitPromise: true,
-    });
-    if (res.exceptionDetails) {
-      const detail =
-        res.exceptionDetails.exception?.description ||
-        res.exceptionDetails.text ||
-        JSON.stringify(res.exceptionDetails);
-      throw new Error(`Page JS error: ${detail}`);
-    }
-    return res.result?.value;
-  }
-
-  async waitFor(predicateExpr, label, timeoutMs = 8000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      try {
-        const ok = await this.evalJs(`Boolean(document.body && (${predicateExpr}))`);
-        if (ok) return;
-      } catch {
-        // Ignore transient execution context resets during page navigation
-      }
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    const bodyText = await this.evalJs(`(document.body?.innerText || '').slice(0, 400)`);
-    throw new Error(`Timed out waiting for: ${label}\nPage text: ${bodyText}`);
-  }
-
-  async clickButtonByText(text) {
-    const clicked = await this.evalJs(`(() => {
-      const needle = ${JSON.stringify(text.toLowerCase())};
-      const btns = Array.from(document.querySelectorAll('button, [role="tab"]'));
-      const visible = btns.filter((b) => b.offsetParent !== null);
-      const pool = visible.length > 0 ? visible : btns;
-      const found = pool.find((b) => (b.textContent || '').trim().toLowerCase().includes(needle));
-      if (!found) return false;
-      found.click();
-      return true;
-    })()`);
-    assert.equal(clicked, true, `Expected clickable button containing "${text}"`);
-  }
-
-  async clickAriaLabel(label) {
-    const clicked = await this.evalJs(`(() => {
-      const el = document.querySelector(${JSON.stringify(`[aria-label="${label}"]`)});
-      if (!el) return false;
-      el.click();
-      return true;
-    })()`);
-    assert.equal(clicked, true, `Expected clickable element with aria-label="${label}"`);
-  }
-
-  close() {
-    try {
-      this.ws.close();
-    } catch {
-      // ignore
-    }
-  }
-}
-
-async function launchChrome(chromeBin, userDataDir, url) {
-  const proc = spawn(
-    chromeBin,
-    [
-      '--headless',
-      '--no-sandbox',
-      '--disable-gpu',
-      '--disable-dev-shm-usage',
-      '--no-first-run',
-      '--disable-extensions',
-      '--no-proxy-server',
-      '--password-store=basic',
-      '--use-mock-keychain',
-      '--remote-debugging-port=0',
-      '--remote-allow-origins=*',
-      `--user-data-dir=${userDataDir}`,
-      '--window-size=1440,900',
-      url,
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
-  );
-
-  let stderrBuf = '';
-  const port = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Chrome startup timed out: ${stderrBuf}`)), 15000);
-    proc.stderr.on('data', (chunk) => {
-      stderrBuf += String(chunk);
-      const m = stderrBuf.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
-      if (m) {
-        clearTimeout(timer);
-        resolve(Number(m[1]));
-      }
-    });
-    proc.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited prematurely (${code}): ${stderrBuf}`));
-    });
-  });
-
-  // Wait for page target to appear
-  let target = null;
-  for (let i = 0; i < 40; i++) {
-    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-    target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-    if (target) break;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  if (!target) throw new Error('Could not find Chrome page DevTools target');
-  return { proc, wsUrl: target.webSocketDebuggerUrl };
-}
-
-function seedSyntheticFixtures(store) {
-  const nowMs = Date.now();
-  const nowIso = new Date(nowMs).toISOString();
-  const inTwoHoursIso = new Date(nowMs + 2 * 3600 * 1000).toISOString();
-  const inFourHoursIso = new Date(nowMs + 4 * 3600 * 1000).toISOString();
-  const twoHoursAgoIso = new Date(nowMs - 2 * 3600 * 1000).toISOString();
-
-  store.upsertCard({
-    fingerprint: 'e2e_open_urgent_buried',
-    kind: 'decision',
-    workspace: 'ws-alpha',
-    priority: 'urgent',
-    basePriority: 'urgent',
-    score: 110,
-    status: 'open',
-    title: 'Release Thread: Approve database cutover',
-    summary: 'Approve `prod-db-cutover` before 18:00 PKT',
-    body: 'Migration steps:\n\n3. Approve the rollback plan\n4. Run `pnpm migrate` on staging\n\nNEEDS YOU\nNeeds operator: Approve `prod-db-cutover` before 18:00 PKT\nDefault: hold until approved',
-    recommendedDefault: 'hold until approved',
-    defaultDeadlinePkt: '18:00 PKT',
-    dueAt: inTwoHoursIso,
-    reversibleDefault: false,
-    items: [
-      {
-        ask: 'Approve `prod-db-cutover` before 18:00 PKT',
-        defaultAction: 'hold until approved',
-        reversible: false,
-        deadlinePkt: '18:00 PKT',
-        deadlineAt: inTwoHoursIso,
-      },
-    ],
-    threadId: 'thread-e2e-1',
-    threadTitle: 'Release Thread',
-    threadLink: 't3-thread://v2/env-e2e/thread-e2e-1',
-    sourceRef: 't3:thread-e2e-1',
-    sender: 'Release Thread',
-    channel: 'T3 Thread',
-    buriedTurns: 2,
-    askCreatedAt: nowIso,
-    snoozedUntil: null,
-    resolvedAt: null,
-    resolutionNote: null,
-    appliedRuleIds: [],
-    metadata: { activeProvider: 'claude-slot-a', activeModel: 'claude-opus-5-5', lane: 'max' },
-  });
-
-  store.upsertCard({
-    fingerprint: 'e2e_open_draft',
-    kind: 'outbound_draft',
-    workspace: 'ws-beta',
-    priority: 'high',
-    basePriority: 'high',
-    score: 85,
-    status: 'open',
-    title: 'Client Thread: Confirm Thursday call',
-    summary: 'Send draft confirmation to Partner One',
-    body: '**Draft for Partner One, WhatsApp**\nHi *Partner One*, confirming Thursday at 15:00.',
-    recommendedDefault: null,
-    defaultDeadlinePkt: '18:00 PKT',
-    dueAt: inFourHoursIso,
-    reversibleDefault: false,
-    items: [
-      {
-        ask: 'Send draft confirmation to Partner One',
-        defaultAction: null,
-        hasDefault: false,
-        reversible: false,
-        deadlinePkt: '18:00 PKT',
-        deadlineAt: inFourHoursIso,
-      },
-    ],
-    threadId: 'thread-e2e-2',
-    threadTitle: 'Client Thread',
-    threadLink: 't3-thread://v2/env-e2e/thread-e2e-2',
-    sourceRef: 't3:thread-e2e-2',
-    sender: 'Client Thread',
-    channel: 'T3 Thread',
-    buriedTurns: 0,
-    askCreatedAt: nowIso,
-    snoozedUntil: null,
-    resolvedAt: null,
-    resolutionNote: null,
-    appliedRuleIds: [],
-    metadata: {
-      draftBody: 'Hi *Partner One*, confirming Thursday at 15:00.',
-      draftContact: 'Partner One',
-      draftChannel: 'WhatsApp',
-    },
-  });
-
-  store.upsertCard({
-    fingerprint: 'e2e_open_waiting',
-    kind: 'decision',
-    workspace: 'ws-alpha',
-    priority: 'normal',
-    basePriority: 'normal',
-    score: 40,
-    status: 'open',
-    title: 'Docs Thread: Review architecture notes',
-    summary: 'Confirm section layout when convenient',
-    body: 'Please confirm section layout for the docs refresh.',
-    recommendedDefault: 'Keep current layout',
-    defaultDeadlinePkt: null,
-    dueAt: null,
-    reversibleDefault: true,
-    items: [
-      {
-        ask: 'Confirm section layout when convenient',
-        defaultAction: 'Keep current layout',
-        hasDefault: true,
-        reversible: true,
-        deadlinePkt: null,
-        deadlineAt: null,
-      },
-    ],
-    threadId: 'thread-e2e-3',
-    threadTitle: 'Docs Thread',
-    threadLink: 't3-thread://v2/env-e2e/thread-e2e-3',
-    sourceRef: 't3:thread-e2e-3',
-    sender: 'Docs Thread',
-    channel: 'T3 Thread',
-    buriedTurns: 0,
-    askCreatedAt: twoHoursAgoIso,
-    snoozedUntil: null,
-    resolvedAt: null,
-    resolutionNote: null,
-    appliedRuleIds: [],
-    metadata: {},
-  });
-
-  store.upsertCard({
-    fingerprint: 'e2e_snoozed_card',
-    kind: 'decision',
-    workspace: 'ws-alpha',
-    priority: 'normal',
-    basePriority: 'normal',
-    score: 50,
-    status: 'snoozed',
-    title: 'Snoozed Followup',
-    summary: 'Revisit benchmark threshold tomorrow',
-    body: 'Snoozed benchmark item.',
-    recommendedDefault: null,
-    defaultDeadlinePkt: null,
-    dueAt: null,
-    reversibleDefault: false,
-    items: [],
-    threadId: null,
-    threadTitle: null,
-    threadLink: null,
-    sourceRef: 't3:snoozed',
-    sender: 'Benchmarks',
-    channel: 'T3 Thread',
-    buriedTurns: 0,
-    askCreatedAt: nowIso,
-    snoozedUntil: new Date(nowMs + 24 * 3600 * 1000).toISOString(),
-    resolvedAt: null,
-    resolutionNote: null,
-    appliedRuleIds: [],
-    metadata: {},
-  });
-
-  store.upsertCard({
-    fingerprint: 'e2e_closed_card',
-    kind: 'decision',
-    workspace: 'ws-alpha',
-    priority: 'normal',
-    basePriority: 'normal',
-    score: 20,
-    status: 'done',
-    title: 'Closed Followup',
-    summary: 'Completed staging verification',
-    body: 'Staging check already verified.',
-    recommendedDefault: null,
-    defaultDeadlinePkt: null,
-    dueAt: null,
-    reversibleDefault: false,
-    items: [],
-    threadId: null,
-    threadTitle: null,
-    threadLink: null,
-    sourceRef: 't3:closed',
-    sender: 'Staging',
-    channel: 'T3 Thread',
-    buriedTurns: 0,
-    askCreatedAt: twoHoursAgoIso,
-    snoozedUntil: null,
-    resolvedAt: nowIso,
-    resolutionNote: 'verified',
-    appliedRuleIds: [],
-    metadata: {},
-  });
-
-  store.replaceWorkstreams([
-    {
-      id: 'ws_thread-e2e-1',
-      workspace: 'ws-alpha',
-      title: 'Release Thread',
-      threadId: 'thread-e2e-1',
-      threadLink: 't3-thread://v2/env-e2e/thread-e2e-1',
-      status: 'needs_you',
-      activeProvider: 'claude-slot-a',
-      activeModel: 'claude-opus-5-5',
-      lane: 'max',
-      blockedOnMeCount: 1,
-      waitingOnOthersCount: 1,
-      runningWorkersCount: 0,
-      itemCount: 42,
-      compactionRisk: false,
-      openPrs: [
-        {
-          repository: 'org/service-api',
-          number: 42,
-          url: 'https://github.com/org/service-api/pull/42',
-          state: 'open',
-          waitingOn: 'Changes requested',
-          title: 'feat: retry backoff',
-          isDraft: false,
-          checksState: 'failing',
-          reviewDecision: 'changes-requested',
-          additions: 12,
-          deletions: 3,
-        },
-      ],
-      blockedOnMeSummary: ['Approve prod-db-cutover before 18:00 PKT'],
-      waitingOnOthersSummary: ['org/service-api#42 (Changes requested)'],
-      runningSummary: [],
-      lastActivityAt: nowIso,
-    },
-  ]);
-
-  store.replaceProjects([
-    {
-      id: 'proj-alpha-1',
-      title: 'Alpha Service',
-      workspace: 'ws-alpha',
-      defaultProvider: 'claude-slot-b',
-      defaultModel: 'claude-opus-5-5',
-    },
-    {
-      id: 'proj-beta-2',
-      title: 'Beta Portal',
-      workspace: 'ws-beta',
-      defaultProvider: 'claude-slot-b',
-      defaultModel: 'claude-sonnet-5-5',
-    },
-  ]);
-
-  store.replaceSubscriptions([
-    {
-      id: 'sub_slot_a',
-      name: 'slot-a',
-      provider: 'claude',
-      providerId: 'claude-slot-a',
-      state: 'limited',
-      canServe: false,
-      fiveHourPct: 100,
-      sevenDayPct: 100,
-      fiveHourResetsAt: new Date(Date.now() + 3600 * 1000).toISOString(),
-      sevenDayResetsAt: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
-      runs24h: 12,
-      failedRuns24h: 1,
-      routingOrder: 1,
-      isLastResort: false,
-      updatedAt: nowIso,
-    },
-    {
-      id: 'sub_slot_b',
-      name: 'slot-b',
-      provider: 'claude',
-      providerId: 'claude-slot-b',
-      state: 'can_serve',
-      canServe: true,
-      fiveHourPct: 15,
-      sevenDayPct: 24,
-      fiveHourResetsAt: null,
-      sevenDayResetsAt: null,
-      runs24h: 6,
-      failedRuns24h: 0,
-      routingOrder: 2,
-      isLastResort: false,
-      updatedAt: nowIso,
-    },
-  ]);
-
-  store.upsertCommsItem({
-    id: 'comm_e2e_email',
-    workspace: 'ws-alpha',
-    channel: 'Email',
-    direction: 'inbound',
-    state: 'needs_reply',
-    contact: 'Contact A',
-    subject: 'Q4 Scope · 2026-12-18',
-    preview: 'Contact A: Ready to review the draft contract',
-    fullText: 'Ready to review the draft contract before Friday.',
-    sourceFile: '2026-12-18-contact-a-email-0600.md',
-    threadId: null,
-    threadLink: null,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  });
-
-  store.upsertCommsItem({
-    id: 'comm_e2e_call',
-    workspace: 'ws-beta',
-    channel: 'Calls',
-    direction: 'inbound',
-    state: 'waiting',
-    contact: 'Partner Weekly Sync',
-    subject: 'Partner Weekly Sync · 2026-12-18',
-    preview: 'Shipping timeline locked for next Tuesday.',
-    fullText: '## What was said\n\n1. **Shipping timeline locked.** Release next Tuesday.',
-    sourceFile: '2026-12-18-partner-call-1-transcript.md',
-    threadId: null,
-    threadLink: null,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  });
-
-  store.replaceTrackerItems('linear', [
-    {
-      id: 'linear:ENG-101',
-      source: 'linear',
-      workspace: 'ws-alpha',
-      issueKey: 'ENG-101',
-      title: 'Fix payment webhook retry',
-      stateName: 'In Progress',
-      stateGroup: 'started',
-      priority: 'urgent',
-      assigneeName: 'Operator',
-      ownerBucket: 'me',
-      dueDate: '2026-12-10',
-      isOverdue: true,
-      isDueToday: false,
-      url: 'https://linear.app/team/issue/ENG-101',
-      projectName: 'Core API',
-      updatedAt: nowIso,
-    },
-    {
-      id: 'linear:ENG-102',
-      source: 'linear',
-      workspace: 'ws-beta',
-      issueKey: 'ENG-102',
-      title: 'Document onboarding checklist',
-      stateName: 'Todo',
-      stateGroup: 'unstarted',
-      priority: 'normal',
-      assigneeName: 'Operator',
-      ownerBucket: 'me',
-      dueDate: '2026-12-25',
-      isOverdue: false,
-      isDueToday: false,
-      url: 'https://linear.app/team/issue/ENG-102',
-      projectName: 'Docs',
-      updatedAt: nowIso,
-    },
-  ]);
-
-  store.replaceHealthChecks([
-    {
-      id: 'vault-connector:email',
-      category: 'connector',
-      name: 'Email Connector',
-      state: 'ok',
-      summary: 'Synced 2m ago',
-      detail: null,
-      repairHint: null,
-      lastCheckedAt: nowIso,
-      lastSuccessAt: nowIso,
-    },
-    {
-      id: 'host:local-resources',
-      category: 'host',
-      name: 'Host: synthetic',
-      state: 'ok',
-      summary: 'RAM 8/64 GiB · Load 0.40',
-      detail: null,
-      repairHint: null,
-      lastCheckedAt: nowIso,
-      lastSuccessAt: nowIso,
-    },
-  ]);
-
-  store.recordAudit({
-    action: 'start_workstream',
-    targetType: 'thread',
-    targetId: 'thread-e2e-1',
-    summary: 'Started workstream in Alpha Service',
-    detail: 'Synthetic E2E audit entry',
-  });
-}
+/** True when no workstream title wraps: a squeezed card header breaks its title over two lines. */
+const ONE_LINE_STREAM_TITLES = `(() => {
+  const titles = Array.from(document.querySelectorAll('[data-workspace-surface] h3')).filter((h) => h.getClientRects().length > 0);
+  return titles.length > 0 && titles.every((h) => h.getBoundingClientRect().height < 30);
+})()`;
 
 async function main() {
-  const distIndex = path.join(REPO_ROOT, 'server', 'dist', 'index.js');
-  const webIndex = path.join(REPO_ROOT, 'web', 'dist', 'index.html');
-  assert.ok(fs.existsSync(distIndex), 'Build server first (`pnpm build`) before running `pnpm test:ui`');
-  assert.ok(fs.existsSync(webIndex), 'Build web first (`pnpm build`) before running `pnpm test:ui`');
+  const synthetic = await bootSyntheticApp();
+  const browser = await openBrowser();
+  const { cdp } = browser;
+  let checks = 0;
+  let flows = 0;
 
-  const chromeBin = findChromeBin();
-  const port = await findFreePort();
-  const { createApp } = await import(distIndex);
-  const { app, store } = await createApp({
-    dbPath: ':memory:',
-    disableTimer: true,
-    configOverride: {
-      port,
-      host: '127.0.0.1',
-      apiToken: null,
-      t3HistoryBin: '/bin/false',
-      t3CliBin: '/bin/false',
-      workspaces: [
-        {
-          id: 'ws-alpha',
-          label: 'Alpha',
-          threadTitlePatterns: [],
-          commsFilePatterns: [],
-          trackerSources: ['linear'],
-        },
-        {
-          id: 'ws-beta',
-          label: 'Beta',
-          threadTitlePatterns: [],
-          commsFilePatterns: [],
-          trackerSources: [],
-        },
-      ],
-    },
-  });
+  const check = (condition, message) => {
+    assert.ok(condition, message);
+    checks += 1;
+  };
+  const equal = (actual, expected, message) => {
+    assert.deepEqual(actual, expected, message);
+    checks += 1;
+  };
+  const section = async (name, run) => {
+    const started = Date.now();
+    await run();
+    flows += 1;
+    console.log(`ok  ${name} (${Date.now() - started} ms)`);
+  };
+  /** Waits for the page to reach a state, and counts reaching it as a check. */
+  const until = async (expression, label) => {
+    await cdp.waitFor(expression, label);
+    checks += 1;
+  };
 
-  seedSyntheticFixtures(store);
-  const address = await app.listen({ port, host: '127.0.0.1' });
-  const baseUrl = address.startsWith('http') ? address : `http://${address}`;
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-e2e-chrome-'));
+  const js = (expression) => cdp.evalJs(expression);
+  const text = (selector) => js(`(document.querySelector(${q(selector)})?.innerText ?? '')`);
+  const count = (selector) => js(`document.querySelectorAll(${q(selector)}).length`);
+  const bodyHas = (needle) => js(`document.body.innerText.includes(${q(needle)})`);
+  const waitText = (needle, label = `text "${needle}"`) => cdp.waitFor(`document.body.innerText.includes(${q(needle)})`, label);
 
-  let chromeProc = null;
-  let cdp = null;
-  const consoleErrors = [];
-  const pageErrors = [];
+  /** The count on a nav item's badge, read from the nav that is on screen (sidebar or phone tabs). */
+  const navBadgeExpr = (view) => `(() => {
+    const nav = Array.from(document.querySelectorAll('[data-nav="${view}"]')).find((n) => n.getClientRects().length > 0);
+    const badge = nav?.querySelector('[data-badge-count]');
+    return badge ? Number(badge.getAttribute('data-badge-count')) : 0;
+  })()`;
+  const navBadge = (view) => js(navBadgeExpr(view));
+  const waitBadge = (view, wanted) => cdp.waitFor(`${navBadgeExpr(view)} === ${wanted}`, `${view} badge ${wanted}`);
+
+  const goTo = async (view) => {
+    await cdp.click(`[data-nav="${view}"]`, `${view} nav`);
+    await sleep(150);
+  };
+  const openCard = async (id) => {
+    await cdp.click(`[data-queue-row][data-card-id="${id}"]`, `queue row ${id}`);
+    await cdp.waitFor(`document.querySelector('[data-card-detail]')?.getAttribute('data-card-id') === ${q(id)}`, `card ${id} open`);
+    await cdp.waitFor(`Boolean(document.querySelector('[data-card-detail] [data-chat-variant="ask"]'))`, `ask bubble of ${id}`);
+  };
+  const focusOn = (selector) =>
+    js(`(() => { const el = document.querySelector(${q(selector)}); if (!el) return false; el.focus(); return document.activeElement === el; })()`);
+  const blurActive = () => js(`(document.activeElement instanceof HTMLElement && document.activeElement.blur(), true)`);
+  const requestsTo = (path) => browser.requests.filter((r) => r.path === path);
+  const waitRequest = async (path, wanted = 1) => {
+    for (let i = 0; i < 160 && requestsTo(path).length < wanted; i += 1) await sleep(50);
+    check(requestsTo(path).length >= wanted, `expected a request to ${path}`);
+  };
+  /** Requests that tell the server a draft was sent to a person. Only a slide by the operator makes one. */
+  const sentToPeople = () => browser.requests.filter((r) => r.path.endsWith('/confirm') && r.body?.action === 'approved_sent');
+  const noOverflow = async (label) => {
+    const overflow = await js(
+      `Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - window.innerWidth`
+    );
+    check(overflow <= 0, `${label} should not scroll sideways (overflow ${overflow}px)`);
+  };
 
   try {
-    const launched = await launchChrome(chromeBin, userDataDir, 'about:blank');
-    chromeProc = launched.proc;
-    cdp = new CdpClient(launched.wsUrl);
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('Log.enable');
-
-    cdp.on('Runtime.exceptionThrown', (params) => {
-      const desc =
-        params.exceptionDetails?.exception?.description ||
-        params.exceptionDetails?.text ||
-        'Uncaught exception';
-      pageErrors.push(desc);
-    });
-    cdp.on('Runtime.consoleAPICalled', (params) => {
-      if (params.type === 'error') {
-        consoleErrors.push(params.args?.map((a) => a.value ?? a.description).join(' ') || 'console.error');
-      }
-    });
-    // Navigate explicitly AFTER attaching Runtime/Log listeners so early boot exceptions are captured
-    const loaded = new Promise((resolve) => cdp.on('Page.loadEventFired', resolve));
-    await cdp.send('Page.navigate', { url: baseUrl });
-    await Promise.race([loaded, new Promise((r) => setTimeout(r, 4000))]);
-
-    // 1. Wait for Needs You view + Nocturne dark default + strict Urgent->Due->Waiting sections + zero buried-turn clutter
-    await cdp.waitFor(
-      `document.body.innerText.includes('Approve') && document.body.innerText.includes('prod-db-cutover')`,
-      'Needs You initial card render'
+    await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+    await browser.navigate(synthetic.baseUrl);
+    await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue rendered');
+    const seeded = await js(
+      `fetch('/api/snapshot').then((r) => r.json()).then((s) => s.cards.map((c) => [c.fingerprint, c.id, c.askMessageId ?? null]))`
     );
-    const initialThemeAndOrder = await cdp.evalJs(`(() => {
-      const dark = document.documentElement.classList.contains('dark');
-      const themeColor = document.querySelector('meta[name="theme-color"]')?.getAttribute('content');
-      const queueTone = document.documentElement.dataset.queueTone;
-      const codes = Array.from(document.querySelectorAll('code')).map((c) => c.textContent);
-      const ol = document.querySelector('ol[start="3"]');
-      const rows = Array.from(document.querySelectorAll('aside button[data-urgency]')).map((b) => ({
-        urgency: b.getAttribute('data-urgency'),
-        text: (b.textContent || '').trim(),
-      }));
-      const asideText = (document.querySelector('aside')?.innerText || '').toLowerCase();
-      return {
-        dark,
-        themeColor,
-        queueTone,
-        hasInlineCodeAndOrderedStart: codes.includes('prod-db-cutover') && Boolean(ol),
-        hasBuriedText: asideText.includes('buried'),
-        rowCount: rows.length,
-        firstIsCutover: rows[0]?.text.includes('prod-db-cutover') && rows[0]?.urgency === 'urgent',
-        secondIsPartner: rows[1]?.text.includes('Partner One'),
-        thirdIsDocs: rows[2]?.text.includes('Confirm section layout'),
-        hasSectionOrder:
-          asideText.indexOf('urgent') >= 0 &&
-          asideText.indexOf('due') > asideText.indexOf('urgent') &&
-          asideText.indexOf('waiting') > asideText.indexOf('due'),
-      };
-    })()`);
-    assert.equal(initialThemeAndOrder.dark, true, 'Expected Nocturne dark theme by default');
-    assert.equal(initialThemeAndOrder.themeColor, '#070A13', 'Expected Nocturne theme-color');
-    assert.equal(initialThemeAndOrder.queueTone, 'urgent', 'Expected data-queue-tone="urgent"');
-    assert.equal(
-      initialThemeAndOrder.hasInlineCodeAndOrderedStart,
-      true,
-      'Expected inline <code> and <ol start="3"> in MarkdownText'
-    );
-    assert.equal(initialThemeAndOrder.hasBuriedText, false, 'Buried turns clutter must be removed');
-    assert.equal(initialThemeAndOrder.rowCount, 3, 'Expected 3 open cards');
-    assert.equal(initialThemeAndOrder.firstIsCutover, true, 'Urgent card must sort first');
-    assert.equal(initialThemeAndOrder.secondIsPartner, true, 'Due card must sort second');
-    assert.equal(initialThemeAndOrder.thirdIsDocs, true, 'Waiting card must sort third');
-    assert.equal(initialThemeAndOrder.hasSectionOrder, true, 'Expected Urgent -> Due -> Waiting section order');
+    for (const [name, fingerprint] of Object.entries(FINGERPRINT)) {
+      const found = seeded.find(([print]) => print === fingerprint);
+      assert.ok(found, `the fixture card ${fingerprint} is in the snapshot`);
+      [, CARD[name], ASK[name]] = found;
+    }
 
-    // 2. Later & Closed status tabs stay selected (regression guard against tab snap-back)
-    await cdp.clickButtonByText('Later');
-    await cdp.waitFor(
-      `document.body.innerText.includes('Revisit benchmark threshold tomorrow')`,
-      'Later tab content'
-    );
-    await new Promise((r) => setTimeout(r, 350));
-    const stillLater = await cdp.evalJs(`document.body.innerText.includes('Revisit benchmark threshold tomorrow')`);
-    assert.equal(stillLater, true, 'Later tab snapped back unexpectedly');
-    await cdp.clickButtonByText('Closed');
-    await cdp.waitFor(
-      `document.body.innerText.includes('Completed staging verification')`,
-      'Closed tab content'
-    );
-    await cdp.clickButtonByText('Open');
-    await cdp.waitFor(`document.body.innerText.includes('Send draft confirmation')`, 'Return to Open tab');
+    // ── 1. Soft Light by default, Velvet Charcoal on the toggle, remembered across a reload ──
+    await section('theme: light default, dark toggle, remembered', async () => {
+      const themeColor = `document.querySelector('meta[name="theme-color"]').content.toUpperCase()`;
+      const tokens = (names) =>
+        js(`(() => { const s = getComputedStyle(document.documentElement); return ${q(names)}.map((n) => s.getPropertyValue(n).trim().toUpperCase()); })()`);
+      const palette = ['--canvas', '--rail', '--surface', '--ink', '--u-urgent', '--u-urgent-strong', '--u-high', '--u-normal'];
+      const urgentBar = `getComputedStyle(document.querySelector('[data-queue-row][data-urgency="urgent"] [data-signal-bars] [data-lit]')).backgroundColor`;
 
-    // 3. Workspace filter switching updates both queue AND left-rail counters accurately (All -> Beta -> All)
-    const allBadges = await cdp.evalJs(`(() => {
-      const navBtns = Array.from(document.querySelectorAll('nav button'));
-      const read = (label) => {
-        const b = navBtns.find((el) => (el.textContent || '').includes(label));
-        return b?.querySelector('[data-badge-count]')?.getAttribute('data-badge-count') ?? '';
-      };
-      return {
-        inbox: read('Needs you'),
-        workstreams: read('Workstreams'),
-        comms: read('Comms'),
-        health: read('Health'),
-      };
-    })()`);
-    assert.equal(allBadges.inbox, '3', 'Expected Needs you badge = 3 under All');
-    assert.equal(allBadges.workstreams, '1', 'Expected Workstreams badge = 1 under All');
-    assert.equal(allBadges.comms, '1', 'Expected Comms badge = 1 under All');
-    assert.equal(allBadges.health, '', 'Expected Health badge hidden (0) when quota exhausted but connectors ok');
+      equal(await js(`document.documentElement.classList.contains('dark')`), false, 'the default theme is light');
+      equal(await js(themeColor), '#F7F5F0', 'light theme-color');
+      equal(await tokens(palette), ['#F7F5F0', '#F6F5F2', '#FEFEFE', '#12182A', '#EE6018', '#D93848', '#D97706', '#4E6FA8'], 'Soft Light tokens');
+      equal(await js(urgentBar), 'rgb(238, 96, 24)', 'the urgent meter is drawn in the urgent colour');
+      check((await js(`getComputedStyle(document.body).fontFamily`)).includes('Geist'), 'the UI face is Geist');
+      equal(await js(`getComputedStyle(document.documentElement).fontSize`), '16px', 'the root keeps the 16px the components are sized against');
 
-    await cdp.clickButtonByText('Beta');
-    await cdp.waitFor(
-      `document.body.innerText.includes('Partner One') && !document.body.innerText.includes('prod-db-cutover')`,
-      'Beta workspace filter'
-    );
-    await cdp.waitFor(
-      `(() => {
-        const navBtns = Array.from(document.querySelectorAll('nav button'));
-        const read = (label) => {
-          const b = navBtns.find((el) => (el.textContent || '').includes(label));
-          return b?.querySelector('[data-badge-count]')?.getAttribute('data-badge-count') ?? '';
+      // The shell: a fog sidebar with search on top and calm rows, around an inset rounded surface
+      const shell = await js(`(() => {
+        const box = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, height: r.height }; };
+        const surface = document.querySelector('[data-workspace-surface]');
+        const style = getComputedStyle(surface);
+        const nav = document.querySelector('[data-sidebar] [data-nav="inbox"]');
+        return {
+          shell: Boolean(document.querySelector('.ha-shell')),
+          search: box(document.querySelector('[data-sidebar] [data-open-palette]')),
+          searchText: document.querySelector('[data-sidebar] [data-open-palette]').innerText.replace(/\s+/g, ' '),
+          nav: box(nav),
+          badge: box(nav.querySelector('[data-badge-count]')),
+          surface: box(surface),
+          radius: parseFloat(style.borderTopLeftRadius),
+          border: style.borderTopWidth,
+          window: { width: window.innerWidth, height: window.innerHeight },
         };
-        return read('Needs you') === '1' && read('Workstreams') === '' && read('Comms') === '';
-      })()`,
-      'Beta workspace rail badge update'
-    );
+      })()`);
+      check(shell.shell, 'the inset shell renders');
+      check(shell.search.bottom <= shell.nav.top, 'search sits above the destinations');
+      check(shell.searchText.includes('Search') && shell.searchText.includes('K'), 'search shows its shortcut');
+      equal(Math.round(shell.nav.height), 30, 'a sidebar row is 30px');
+      check(shell.badge.right > shell.nav.right - 16, 'the counter sits at the right end of its row');
+      check(shell.radius >= 16 && shell.border === '1px', 'the main surface is a rounded, hairlined panel');
+      check(
+        shell.surface.top > 0 && shell.surface.right < shell.window.width && shell.surface.bottom < shell.window.height,
+        'the main surface is inset from the window edge'
+      );
 
-    await cdp.clickButtonByText('All');
-    await cdp.waitFor(`document.body.innerText.includes('prod-db-cutover')`, 'Reset workspace filter to All');
+      await cdp.click('[data-theme-toggle]', 'theme toggle');
+      await until(`document.documentElement.classList.contains('dark')`, 'dark theme on');
+      equal(await js(themeColor), '#1A1C1F', 'dark theme-color');
+      equal(await tokens(palette), ['#1A1C1F', '#202226', '#24262A', '#EDEEF0', '#FF6B4A', '#FF6E7F', '#F0A84B', '#7FA6E0'], 'Velvet Charcoal tokens');
+      equal(await js(urgentBar), 'rgb(255, 107, 74)', 'the urgent meter follows the dark theme');
 
-    // 4. Activity Drawer open & Escape close
-    await cdp.clickAriaLabel('Recent activity');
-    await cdp.waitFor(
-      `document.body.innerText.includes('Recent activity') && document.body.innerText.includes('Synthetic E2E audit entry')`,
-      'Activity drawer render'
-    );
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
-    await cdp.waitFor(`!document.body.innerText.includes('Synthetic E2E audit entry')`, 'Activity drawer close on Escape');
+      await browser.navigate(synthetic.baseUrl);
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue after reload');
+      equal(await js(`document.documentElement.classList.contains('dark')`), true, 'the dark choice survives a reload');
+      equal(await js(themeColor), '#1A1C1F', 'dark theme-color after reload');
 
-    // 5. Command Palette open, filter, and Escape close
-    await cdp.clickButtonByText('Search');
-    await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'Command palette open');
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
-    await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'Command palette close on Escape');
-
-    // 6. Workstreams view: simplified grouping + rich PR CI failing badge + diff stats + NO quota failover clutter + New Workstream modal
-    await cdp.clickButtonByText('Workstreams');
-    await cdp.waitFor(
-      `document.body.innerText.includes('Blocked on you') && document.body.innerText.includes('CI failing') && document.body.innerText.includes('+12')`,
-      'Workstreams simplified grouping and PR diagnostics'
-    );
-    const hasQuotaFailoverClutter = await cdp.evalJs(`document.body.innerText.includes('Move to slot-b')`);
-    assert.equal(hasQuotaFailoverClutter, false, 'Workstreams view should not render subscription quota failover banners');
-    await cdp.clickButtonByText('New workstream');
-    await cdp.waitFor(
-      `Boolean(document.querySelector('[aria-label="Start new workstream"]')) && (document.querySelector('#nw-project')?.textContent || '').includes('Alpha Service')`,
-      'NewWorkstreamModal with synced projects'
-    );
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
-    await cdp.waitFor(`!document.querySelector('[aria-label="Start new workstream"]')`, 'NewWorkstreamModal close');
-
-    // 7. Comms view: channel pills (Email + Calls) filter cleanly
-    await cdp.clickButtonByText('Comms');
-    await cdp.waitFor(
-      `document.body.innerText.includes('Contact A') && document.body.innerText.includes('Partner Weekly Sync')`,
-      'Comms view multi-channel render'
-    );
-    await cdp.clickButtonByText('Calls');
-    await cdp.waitFor(
-      `document.body.innerText.includes('Partner Weekly Sync') && !document.body.innerText.includes('Contact A')`,
-      'Comms Calls channel filter'
-    );
-
-    // 8. Health view: calm hero when connectors healthy, zero quota progress bars or tracker tables
-    await cdp.clickButtonByText('Health');
-    await cdp.waitFor(
-      `document.body.innerText.includes('All connectors healthy') && document.body.innerText.includes('2 subscription accounts authenticated')`,
-      'Health view calm authenticated hero'
-    );
-    const healthClutter = await cdp.evalJs(`({
-      hasQuotaWindow: document.body.innerText.includes('5-hour window'),
-      hasBatchFailover: document.body.innerText.includes('Reassign 1 stream'),
-      hasTrackerTable: document.body.innerText.includes('ENG-101'),
-    })`);
-    assert.equal(healthClutter.hasQuotaWindow, false, 'Health view must not show quota usage bars');
-    assert.equal(healthClutter.hasBatchFailover, false, 'Health view must not show quota failover controls');
-    assert.equal(healthClutter.hasTrackerTable, false, 'Health view must not show tracker tables');
-
-    // 9. Theme toggle switches Nocturne dark -> Ice light -> Nocturne dark AND updates meta[name="theme-color"]
-    const darkBefore = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
-    assert.equal(darkBefore, true, 'Expected Nocturne dark mode before toggle');
-    await cdp.clickAriaLabel('Toggle theme');
-    const darkAfter = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
-    assert.equal(darkAfter, false, 'Theme toggle should switch to Ice light mode');
-    const lightThemeColor = await cdp.evalJs(`document.querySelector('meta[name="theme-color"]')?.getAttribute('content')`);
-    assert.equal(lightThemeColor, '#F2F5FC', 'theme-color meta should match Ice light theme');
-    await cdp.clickAriaLabel('Toggle theme');
-    const darkRestored = await cdp.evalJs(`document.documentElement.classList.contains('dark')`);
-    assert.equal(darkRestored, true, 'Second toggle should restore Nocturne dark mode');
-
-    // 10. Keyboard shortcuts modal opens via click and closes on Escape
-    await cdp.clickButtonByText('Needs you');
-    await cdp.waitFor(`document.body.innerText.includes('Approve')`, 'Return to Needs You for shortcuts & batch test');
-    await cdp.clickAriaLabel('Keyboard shortcuts');
-    await cdp.waitFor(
-      `Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')) && document.body.innerText.includes('Hold Space')`,
-      'ShortcutsModal render'
-    );
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
-    await cdp.waitFor(
-      `!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`,
-      'ShortcutsModal close on Escape'
-    );
-
-    // 11. Batch select mode marks all visible cards done and Undo restores them cleanly
-    await cdp.clickButtonByText('Select');
-    await cdp.waitFor(`document.body.innerText.includes('Select all (3)')`, 'Batch select toolbar');
-    await cdp.clickButtonByText('Select all (3)');
-    await cdp.waitFor(`document.body.innerText.includes('3 selected')`, 'All 3 open cards selected');
-    await cdp.clickButtonByText('Mark done');
-    await cdp.waitFor(
-      `document.body.innerText.includes('No open cards in this view') && document.body.innerText.includes('Undo')`,
-      'Batch mark done clears open queue and shows Undo toast'
-    );
-    await cdp.clickButtonByText('Undo');
-    await cdp.waitFor(
-      `document.body.innerText.includes('prod-db-cutover') && document.body.innerText.includes('Partner One')`,
-      'Batch undo restores open cards'
-    );
-
-    // 12. Mobile viewport (390x844) drill-in and back navigation with zero horizontal overflow
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 2,
-      mobile: true,
+      await cdp.click('[data-theme-toggle]', 'theme toggle');
+      await until(`!document.documentElement.classList.contains('dark')`, 'light theme back');
+      equal(await js(themeColor), '#F7F5F0', 'light theme-color restored');
     });
-    await cdp.waitFor(`document.body.innerText.includes('Approve')`, 'Mobile Needs You list');
-    const overflowPx = await cdp.evalJs(
-      `Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth)`
-    );
-    assert.ok(overflowPx <= 2, `Expected zero horizontal overflow on 390px mobile viewport, got ${overflowPx}px`);
-    await cdp.clickButtonByText('prod-db-cutover');
-    await cdp.waitFor(`document.body.innerText.includes('Back to Needs you')`, 'Mobile card detail drill-in');
-    await cdp.clickButtonByText('Back to Needs you');
-    await cdp.waitFor(`!document.body.innerText.includes('Back to Needs you')`, 'Mobile return to queue');
 
-    assert.deepEqual(pageErrors, [], `Uncaught page errors: ${pageErrors.join('; ')}`);
-    assert.deepEqual(consoleErrors, [], `Console errors: ${consoleErrors.join('; ')}`);
+    // ── 2. The Comms badge counts people waiting on the operator, and nothing else ──
+    await section('comms badge: only people waiting on a reply', async () => {
+      const snapshot = await js(`fetch('/api/snapshot').then((r) => r.json())`);
+      const serverCounts = snapshot.counts.commsActionableByWorkspace;
+      equal(serverCounts, { 'ws-alpha': 2, 'ws-beta': 1 }, 'server count per workspace');
+      const byReason = {};
+      for (const item of snapshot.comms) {
+        const key = item.direction === 'inbound' && item.state === 'needs_reply' ? 'needs_reply' : (item.waitReason ?? `${item.direction}:${item.state}`);
+        byReason[key] = (byReason[key] ?? 0) + 1;
+      }
+      equal(byReason.needs_reply, 3, 'three conversations need a reply');
+      check(byReason.automated >= 3, 'bot, newsletter and no-reply mail are marked automated');
+      check(byReason.acknowledged >= 1, 'a closing thanks is marked acknowledged');
+      check(byReason.call >= 1, 'a call record is marked as a call');
+      check(
+        snapshot.comms.some((c) => c.direction === 'waiting_external'),
+        'a conversation the operator answered last is waiting on them'
+      );
+      equal(
+        snapshot.comms.filter((c) => c.contact === 'Partner One' && c.state === 'needs_reply').length,
+        1,
+        'two captures of one email make one row'
+      );
 
-    console.log('E2E_UI_SMOKE_PASSED (12/12 flows verified, 0 console/page errors)');
+      equal(await navBadge('comms'), 3, 'Comms badge');
+      await goTo('comms');
+      await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length >= 1`, 'comms rows');
+      equal(await js(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab')`), 'waiting_on_you', 'Comms opens on Waiting on you');
+      const rows = await js(
+        `Array.from(document.querySelectorAll('[data-comms-row]')).map((row) => ({ attention: row.getAttribute('data-attention'), text: row.innerText }))`
+      );
+      equal(rows.length, 3, 'the default tab lists exactly what the badge counts');
+      check(rows.every((row) => row.attention === 'waiting_on_you'), 'every default row is waiting on the operator');
+      for (const contact of ['Contact A', 'Partner One', 'Client Tech (Missive)']) {
+        check(rows.some((row) => row.text.includes(contact)), `${contact} is waiting`);
+      }
+      for (const quiet of ['Tracker', 'Vendor News', 'Billing', 'Contact B', 'Contact D', 'Contact E', 'Partner Weekly Sync']) {
+        check(!rows.some((row) => row.text.includes(quiet)), `${quiet} does not count as waiting`);
+      }
+      equal(
+        Number(await js(`document.querySelector('[data-waiting-count]')?.getAttribute('data-waiting-count')`)),
+        3,
+        'the Comms header count matches the badge'
+      );
+
+      // The All tab still shows the quiet ones, labelled, and the badge does not move.
+      await cdp.selectTab('All', '[data-comms-view]');
+      await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'all'`, 'All tab');
+      await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length > 3`, 'all rows');
+      const allText = await text('[data-comms-view]');
+      for (const label of ['Automated message', 'Closed with thanks', 'You replied last', 'Call record']) {
+        check(allText.includes(label), `the All tab labels "${label}"`);
+      }
+      check(!allText.includes('Contact E'), 'an archived conversation stays out of All');
+      equal(await navBadge('comms'), 3, 'the badge is unchanged on the All tab');
+
+      // Workspace filter: the badge and the default tab move together.
+      await cdp.selectTab('Waiting on you', '[data-comms-view]');
+      await cdp.click('[data-workspace="ws-alpha"]', 'Alpha workspace');
+      await waitBadge('comms', 2);
+      await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 2`, 'two Alpha rows');
+      equal(await navBadge('inbox'), 4, 'Alpha has four open cards');
+      await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
+      await waitBadge('comms', 1);
+      await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one Beta row');
+      check((await text('[data-comms-row]')).includes('Client Tech (Missive)'), 'the teammate thread sits in Beta');
+      equal(await navBadge('inbox'), 1, 'Beta has one open card');
+      await cdp.click('[data-workspace="all"]', 'All workspaces');
+      await waitBadge('comms', 3);
+    });
+
+    // ── 3. Comms conversations read like a chat: bubbles, day pills, two sides ──
+    await section('comms: chat bubbles with day pills, drafts never sent by the app', async () => {
+      await js(`(Array.from(document.querySelectorAll('[data-comms-row]')).find((row) => row.innerText.includes('Contact A'))?.click(), true)`);
+      await cdp.waitFor(`document.querySelectorAll('[data-comms-detail] [data-chat-row]').length >= 5`, 'chat bubbles');
+      const sides = await js(`Array.from(document.querySelectorAll('[data-comms-detail] [data-chat-row]')).map((row) => {
+        const bubble = row.querySelector('[data-chat-bubble]').getBoundingClientRect();
+        return { side: row.getAttribute('data-chat-side'), mid: bubble.left + bubble.width / 2 };
+      })`);
+      const inbound = sides.filter((s) => s.side === 'in');
+      const outbound = sides.filter((s) => s.side === 'out');
+      check(inbound.length >= 3 && outbound.length >= 2, 'both sides of the conversation show');
+      check(
+        Math.max(...inbound.map((s) => s.mid)) < Math.min(...outbound.map((s) => s.mid)),
+        'their messages sit left and the operator sits right'
+      );
+      check((await count('[data-comms-detail] [data-date-pill]')) >= 2, 'day pills separate the days');
+      check((await text('[data-comms-next]')).includes('waiting on you'), 'the dock says who is waiting');
+      equal(await count('[data-comms-dock] textarea'), 0, 'there is no field that sends to a person');
+
+      // Drafts: only the draft that has no card in Needs you. The other one is handled there.
+      await cdp.selectTab('Drafts', '[data-comms-view]');
+      await cdp.waitFor(`document.querySelector('[data-comms-view]').getAttribute('data-comms-tab') === 'drafts'`, 'Drafts tab');
+      await cdp.waitFor(`document.querySelectorAll('[data-comms-row]').length === 1`, 'one draft outside Needs you');
+      equal(await js(`document.querySelector('[data-comms-row]').getAttribute('data-comms-id')`), FIXTURE.looseDraftId, 'Drafts lists the draft with no card');
+      check((await text('[data-comms-row]')).includes('Draft, not sent'), 'the row says the draft is not sent');
+      await cdp.click('[data-comms-row]', 'draft row');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-detail] [data-chat-variant="draft"]'))`, 'draft bubble');
+      equal(await js(`document.querySelector('[data-comms-detail] [data-chat-row][data-chat-variant="draft"]').getAttribute('data-chat-side')`), 'out', 'a draft sits on the operator side');
+      check(await js(`Boolean(document.querySelector('[data-comms-dock] [role="slider"]'))`), 'a draft is confirmed by sliding, after sending it by hand');
+      check(await js(`Boolean(document.querySelector('[data-comms-dock] [data-copy-draft]'))`), 'the draft can be copied');
+
+      // Asking for a revision talks to the agent thread, never to the person.
+      check(await focusOn('[data-revision-composer] textarea'), 'the revision field takes focus');
+      await cdp.type('Make it one line shorter.');
+      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === 'Make it one line shorter.'`, 'revision typed');
+      await cdp.press('Enter');
+      const revisionPath = `/api/comms/${FIXTURE.looseDraftId}/confirm`;
+      await waitRequest(revisionPath);
+      equal(requestsTo(revisionPath).map((r) => r.body), [{ action: 'request_revision', revisionNote: 'Make it one line shorter.' }], 'the revision request names the note');
+      await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === ''`, 'revision field cleared');
+      equal(
+        synthetic.sentMessages().map((m) => [m.threadId, m.text]),
+        [[FIXTURE.looseDraftThreadId, 'Revise the draft for Contact C: Make it one line shorter.']],
+        'the revision went to the agent thread'
+      );
+      equal(sentToPeople().length, 0, 'no draft was marked sent on the operator\'s behalf');
+
+      await cdp.selectTab('All', '[data-comms-view]');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-comms-row][data-comms-id="${FIXTURE.cardDraftId}"]'))`, 'card draft in All');
+      check(
+        (await text(`[data-comms-row][data-comms-id="${FIXTURE.cardDraftId}"]`)).includes('In Needs you'),
+        'a draft with an open card points at Needs you'
+      );
+      await cdp.selectTab('Waiting on you', '[data-comms-view]');
+    });
+
+    // ── 4. Queue: sections, status tabs, batch select with undo ──
+    await section('queue: urgency sections, Later and Closed, batch done with undo', async () => {
+      await goTo('inbox');
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'open queue');
+      equal(await navBadge('inbox'), FIXTURE.openCardCount, 'Needs you badge');
+      equal(
+        await js(`Array.from(document.querySelectorAll('[data-queue-section]')).map((s) => s.getAttribute('data-queue-section'))`),
+        ['urgent', 'due', 'waiting'],
+        'the queue is grouped by urgency'
+      );
+      equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-card-id')`), CARD.urgent, 'the urgent card leads');
+      equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-urgency')`), 'urgent', 'its urgency is marked');
+      const bars = await js(`(() => {
+        const read = (id) => {
+          const meter = document.querySelector('[data-queue-row][data-card-id="' + id + '"] [data-signal-bars]');
+          return meter ? Number(meter.getAttribute('data-signal-bars')) : null;
+        };
+        return [read(${q(CARD.urgent)}), read(${q(CARD.draft)}), read(${q(CARD.artifacts)}), read(${q(CARD.waiting)})];
+      })()`);
+      equal(bars, [4, 3, 2, 1], 'the signal meter lights 4, 3, 2 and 1 bars');
+
+      await cdp.selectTab('Later', '[data-inbox-queue]');
+      await waitText('Revisit benchmark threshold tomorrow', 'snoozed card');
+      // The tabs focus themselves from script on mouse down. After a key press the browser calls
+      // that focus visible, so a clicked tab used to keep the ring meant for keyboard focus.
+      const tabRing = `(() => {
+        const ring = document.querySelector('[data-inbox-queue] [role="tablist"] > [class*="--focus-ring"]');
+        return Boolean(ring) && getComputedStyle(ring).display !== 'none';
+      })()`;
+      await cdp.press('ArrowRight');
+      await until(tabRing, 'a tab reached with the arrow keys shows its focus ring');
+      await cdp.selectTab('Closed', '[data-inbox-queue]');
+      await waitText('Completed staging verification', 'done card');
+      check(!(await js(tabRing)), 'a tab clicked with the mouse keeps no focus ring');
+      await cdp.selectTab('Open', '[data-inbox-queue]');
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'open queue again');
+
+      await cdp.click('[data-select-toggle]', 'Select');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-batch-bar]'))`, 'batch bar');
+      await cdp.clickText(`Select all (${FIXTURE.openCardCount})`, '[data-batch-bar]');
+      await cdp.waitFor(`document.querySelector('[data-selected-count]').innerText.includes('${FIXTURE.openCardCount} selected')`, 'all selected');
+      await cdp.clickText('Mark done', '[data-batch-bar]');
+      await waitBadge('inbox', 0);
+      check(requestsTo('/api/cards/batch-status').length === 1, 'one batch request marks them done');
+      await waitText('Undo', 'undo offer');
+      await cdp.clickText('Undo');
+      await waitBadge('inbox', FIXTURE.openCardCount);
+      check(requestsTo('/api/cards/batch-restore').length === 1, 'undo restores the batch');
+      if (await js(`Boolean(document.querySelector('[data-batch-bar]'))`)) await cdp.click('[data-select-toggle]', 'leave Select');
+      await cdp.waitFor(`!document.querySelector('[data-batch-bar]')`, 'Select mode left');
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+    });
+
+    // ── 5. A card: three rows, the ask open in full, the reply field always there ──
+    await section('card: ask always expanded, composer always visible', async () => {
+      await openCard(CARD.urgent);
+      await cdp.waitFor(`document.querySelectorAll('[data-card-detail] [data-chat-row]').length >= 4`, 'thread history');
+      const ask = '[data-card-detail] [data-chat-variant="ask"]';
+      const askText = await text(ask);
+      check(askText.includes('The cutover is ready for tonight'), 'the ask shows its opening line');
+      check(askText.includes('on production'), 'the ask shows its last line');
+      check(!askText.includes('Needs operator:') && !/\bNEEDS YOU\b/.test(askText), 'the closing status block is not repeated in the bubble');
+      equal(await js(`document.querySelector(${q(ask)}).getAttribute('data-message-id')`), FIXTURE.cutoverAskId, 'the ask is matched by its message id');
+      equal(await js(`document.querySelector(${q(`${ask} ol`)})?.getAttribute('start')`), '3', 'an ordered list keeps its numbering');
+      check((await js(`Array.from(document.querySelectorAll(${q(`${ask} code`)})).map((n) => n.textContent)`)).includes('pnpm migrate'), 'inline code renders');
+      check(await js(`Boolean(document.querySelector(${q(`${ask} [data-md-table]`)}))`), 'a Markdown table renders as a table');
+      equal(await js(`document.querySelectorAll(${q(`${ask} [data-folded]`)}).length`), 0, 'the ask is never folded');
+      const detailText = await text('[data-card-detail]');
+      for (const gone of ['Expand full message', 'Ask message', 'Thread timeline', 'Write reply', 'Show more']) {
+        check(!detailText.includes(gone), `the old "${gone}" control is gone`);
+      }
+
+      const layout = await js(`(() => {
+        const rect = (el) => { const r = el.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, height: r.height }; };
+        const detail = document.querySelector('[data-card-detail]');
+        const viewport = detail.querySelector('[role="region"]');
+        const askRow = detail.querySelector('[data-chat-variant="ask"]');
+        return {
+          header: rect(detail.querySelector('header')),
+          viewport: rect(viewport),
+          dock: rect(detail.querySelector('[data-detail-dock]')),
+          ask: rect(askRow),
+          composer: rect(detail.querySelector('[data-prompt-composer] textarea')),
+          focused: document.activeElement?.tagName ?? null,
+          floating: Array.from(detail.querySelectorAll('[data-detail-dock]')).some((el) => ['fixed', 'absolute'].includes(getComputedStyle(el).position)),
+        };
+      })()`);
+      equal(Math.round(layout.header.height), 48, 'the header row is 48px');
+      check(layout.header.bottom <= layout.viewport.top + 1, 'the conversation starts under the header');
+      check(layout.viewport.bottom <= layout.dock.top + 1, 'the dock sits under the conversation, not over it');
+      equal(layout.floating, false, 'the dock is in the layout, not floating');
+      check(layout.ask.top >= layout.viewport.top - 1 && layout.ask.top < layout.viewport.bottom, 'the ask is on screen when the card opens');
+      check(layout.composer.height > 0, 'the reply field is visible without a click');
+      check(layout.focused !== 'TEXTAREA', 'the reply field does not take focus by itself');
+      check(await js(`Boolean(document.querySelector('[data-card-detail] [data-date-pill]'))`), 'the thread has day pills');
+      check(
+        await js(`['in', 'out'].every((side) => document.querySelector('[data-card-detail] [data-chat-row][data-chat-side="' + side + '"]'))`),
+        'the thread shows the agent on the left and the operator on the right'
+      );
+      for (const action of ['done', 'snooze', 'priority', 'hide']) {
+        check(await js(`Boolean(document.querySelector('[data-card-detail] header [data-action="${action}"]'))`), `the header offers ${action}`);
+      }
+      check((await text('[data-model-pill]')).includes('claude-opus-5-5'), 'the model pill shows the thread model');
+      check((await text('[data-lane-pill]')).includes('max lane'), 'the lane pill shows the thread lane');
+
+      await cdp.press('r');
+      await until(`document.activeElement === document.querySelector('[data-prompt-composer] textarea')`, 'R focuses the reply');
+      await cdp.press('Escape');
+      await until(`document.activeElement !== document.querySelector('[data-prompt-composer] textarea')`, 'Escape leaves the reply');
+
+      // The header menus come from the glass group and stay open until dismissed.
+      await cdp.pointerClick('[data-action="snooze"]', 'Snooze');
+      await cdp.waitFor(`Boolean(document.querySelector('[role="menu"]'))`, 'snooze menu');
+      await sleep(400);
+      const snoozeItems = await text('[role="menu"]');
+      for (const label of ['In 1 hour', 'In 4 hours', 'Tomorrow 09:00 PKT', 'In 24 hours']) {
+        check(snoozeItems.includes(label), `snooze offers "${label}"`);
+      }
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.querySelector('[role="menu"]')`, 'snooze menu closed');
+    });
+
+    // ── 6. Decisions: exact defaults, a choice per item, one message to the agent ──
+    await section('decisions: defaults shown, per-item choices, sent through /decide', async () => {
+      const row = (index) => `[data-decision-row][data-index="${index}"]`;
+      equal(Number(await js(`document.querySelector('[data-decision-panel]').getAttribute('data-open-count')`)), 4, 'four open decisions');
+      const rows = await js(`Array.from(document.querySelectorAll('[data-decision-row]')).map((el) => ({
+        // The row names its number for screen readers ahead of the ask
+        ask: el.querySelector('[data-decision-ask]').innerText.replace(/^Item \\d+:\\s*/, '').trim(),
+        proposal: el.querySelector('[data-decision-default]').innerText.trim(),
+        choices: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.getAttribute('data-choice-button')),
+      }))`);
+      equal(rows.map((r) => r.ask), [
+        'Approve prod-db-cutover before 18:00 PKT',
+        'Pick the maintenance banner wording',
+        'Keep the old replica after the cutover?',
+        'Who is on call during the window?',
+      ], 'each row carries the exact ask');
+      check(rows[0].proposal.startsWith('Agent will, once you approve: Run the production cutover at 22:00 PKT'), 'an irreversible default waits for approval');
+      check(rows[1].proposal.startsWith('Agent will: Show "Scheduled maintenance, back by 22:30 PKT"'), 'a safe default is quoted exactly');
+      check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then remove it'), 'the third default is quoted exactly');
+      equal(rows[3].proposal, 'No default. Agent waits.', 'an item with no default says so');
+      equal(rows.map((r) => r.choices), [
+        ['approve', 'override', 'hold'],
+        ['default', 'override', 'hold'],
+        ['default', 'override', 'hold'],
+        ['override', 'hold'],
+      ], 'each row offers the choices that fit it');
+
+      check((await text('[data-safe-defaults]')).includes('Use 2 safe defaults'), 'safe defaults are offered together');
+      await cdp.click('[data-safe-defaults]', 'Use 2 safe defaults');
+      await until(`document.querySelector(${q(row(1))}).getAttribute('data-choice') === 'default' && document.querySelector(${q(row(2))}).getAttribute('data-choice') === 'default'`, 'safe defaults chosen');
+      equal(await js(`document.querySelector(${q(row(0))}).getAttribute('data-choice')`), 'none', 'the irreversible item is not chosen for the operator');
+
+      // Keyboard: 4 picks the fourth decision, O overrides it.
+      await blurActive();
+      await cdp.press('4');
+      await cdp.press('o');
+      await until(`document.activeElement === document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)})`, '4 then O opens the fourth override');
+      await cdp.type('Contact A is on call');
+      await until(`document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)}).value === 'Contact A is on call'`, 'override text typed');
+      await cdp.press('Escape');
+      await cdp.click(`${row(0)} [data-choice-button="approve"]`, 'Approve');
+      await until(`document.querySelector(${q(row(0))}).getAttribute('data-choice') === 'approve'`, 'approve chosen');
+
+      check((await text('[data-send-summary]')).includes('Sends 4 answers'), 'the footer says what will be sent');
+      await cdp.click('[data-preview-toggle]', 'preview toggle');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-reply-preview]'))`, 'reply preview');
+      const preview = await text('[data-reply-preview]');
+      for (const line of ['2. Default: Show "Scheduled maintenance, back by 22:30 PKT"', '3. Default: Keep it for 7 days, then remove it', '4. Override: Contact A is on call']) {
+        check(preview.includes(line), `the preview carries "${line}"`);
+      }
+      check(/1\. Approve/.test(preview), 'the preview carries the approval');
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.querySelector('[data-reply-preview]')`, 'preview closed');
+
+      await cdp.click('[data-send-decisions]', 'Send answers');
+      const decidePath = `/api/cards/${CARD.urgent}/decide`;
+      await waitRequest(decidePath);
+      const sent = requestsTo(decidePath);
+      equal(sent.length, 1, 'one POST to /decide');
+      const body = sent[0].body;
+      equal(body.expectedAskMessageId, FIXTURE.cutoverAskId, 'the request names the ask it answers');
+      equal(body.decisions.map((d) => [d.index, d.choice]), [[0, 'approve'], [1, 'default'], [2, 'default'], [3, 'override']], 'one decision per item');
+      equal(body.decisions[0].expectedDefaultAction, 'Run the production cutover at 22:00 PKT', 'approval names the default it approves');
+      equal(body.decisions[1].expectedDefaultAction, 'Show "Scheduled maintenance, back by 22:30 PKT"', 'a default names the action it accepts');
+      equal(body.decisions[3].overrideText, 'Contact A is on call', 'the override carries the typed answer');
+
+      await waitBadge('inbox', FIXTURE.openCardCount - 1);
+      const dispatched = synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-1');
+      equal(dispatched.length, 1, 'the card thread received one message');
+      for (const line of ['Scheduled maintenance, back by 22:30 PKT', 'Keep it for 7 days', 'Contact A is on call']) {
+        check(dispatched[0].text.includes(line), `the dispatched message carries "${line}"`);
+      }
+
+      // One decision, taken with the keyboard: D picks the default, Cmd+Enter sends it.
+      await openCard(CARD.waiting);
+      await cdp.waitFor(`Boolean(document.querySelector('[data-decision-row] [data-choice-button="default"]'))`, 'single decision');
+      check((await text('[data-decision-default]')).includes('Agent will: Keep current layout'), 'the single default is shown');
+      await blurActive();
+      await cdp.press('d');
+      await until(`document.querySelector('[data-decision-row]').getAttribute('data-choice') === 'default'`, 'D chooses the default');
+      await cdp.press('Enter', { meta: true });
+      const waitingPath = `/api/cards/${CARD.waiting}/decide`;
+      await waitRequest(waitingPath);
+      const single = requestsTo(waitingPath);
+      equal(single.length, 1, 'Cmd+Enter sends the answer');
+      equal(
+        single[0].body.decisions.map((d) => [d.index, d.choice, d.expectedDefaultAction]),
+        [[0, 'default', 'Keep current layout']],
+        'the default is sent with the action it accepts'
+      );
+      await waitBadge('inbox', FIXTURE.openCardCount - 2);
+
+      // A sign-in card: nothing to accept, the operator says it is done.
+      await openCard(CARD.grant);
+      equal(
+        await js(`Array.from(document.querySelectorAll('[data-decision-row] [data-choice-button]')).map((b) => b.getAttribute('data-choice-button'))`),
+        ['override', 'hold', 'done'],
+        'a sign-in card offers Done on my side instead of a default'
+      );
+    });
+
+    // ── 7. Reply in the operator's own words ──
+    await section('reply: free text goes through /reply and closes the card', async () => {
+      await blurActive();
+      await cdp.press('/');
+      await until(`document.activeElement === document.querySelector('[data-prompt-composer] textarea')`, '/ focuses the reply');
+      await cdp.type('Signed in again, carry on.');
+      await cdp.waitFor(`document.querySelector('[data-prompt-composer] textarea').value === 'Signed in again, carry on.'`, 'reply typed');
+      await cdp.press('Enter');
+      const replyPath = `/api/cards/${CARD.grant}/reply`;
+      await waitRequest(replyPath);
+      const replies = requestsTo(replyPath);
+      equal(replies.length, 1, 'Enter sends the reply');
+      equal(replies[0].body.message, 'Signed in again, carry on.', 'the reply carries the typed words');
+      equal(replies[0].body.markDone, true, 'a reply closes the card');
+      await waitBadge('inbox', FIXTURE.openCardCount - 3);
+    });
+
+    // ── 8. Rich content inside the ask ──
+    await section('rich content: table, CSV, image with viewer, sandboxed HTML', async () => {
+      await openCard(CARD.artifacts);
+      const ask = '[data-card-detail] [data-chat-variant="ask"]';
+      // The card opens scrolled to today's ask, which leaves yesterday's pill riding the top
+      const ridingPill = '[data-card-detail] [data-date-pill-row][data-stuck]';
+      await until(`Boolean(document.querySelector(${q(ridingPill)}))`, 'the card opens past an earlier day');
+      equal(await js(`getComputedStyle(document.querySelector(${q(ridingPill)})).opacity`), '0', 'a card opens with no day pill sitting on a message');
+      await cdp.waitFor(`Boolean(document.querySelector(${q(`${ask} [data-md-table]`)}))`, 'Markdown table');
+      await cdp.waitFor(`Boolean(document.querySelector(${q(`${ask} [data-csv-table="ready"]`)}))`, 'CSV table');
+      await cdp.waitFor(`Boolean(document.querySelector(${q(`${ask} [data-image-card][data-image-state="loaded"]`)}))`, 'image loaded');
+      await cdp.waitFor(`Boolean(document.querySelector(${q(`${ask} iframe[data-html-frame]`)}))`, 'HTML preview');
+      equal(await js(`document.querySelectorAll(${q(`${ask} [data-folded]`)}).length`), 0, 'a long ask is still shown in full');
+
+      equal(await js(`document.querySelectorAll(${q(`${ask} [data-md-table] tbody tr`)}).length`), 3, 'the Markdown table has its three rows');
+      check((await text(`${ask} [data-md-table]`)).includes('23.3%'), 'the Markdown table shows its cells');
+      equal(Number(await js(`document.querySelector(${q(`${ask} [data-csv-table]`)}).getAttribute('data-csv-rows')`)), 7, 'the CSV block parses seven rows');
+      equal(await js(`document.querySelectorAll(${q(`${ask} [data-csv-table] tbody tr`)}).length`), 7, 'the CSV renders as a table');
+      check(await focusOn(`${ask} [data-csv-table] input`), 'the CSV table has a search field');
+      await cdp.type('Fri');
+      await cdp.waitFor(`document.querySelectorAll(${q(`${ask} [data-csv-table] tbody tr`)}).length === 1`, 'CSV search filters rows');
+      check((await text(`${ask} [data-csv-table] tbody`)).includes('141'), 'the matching row stays');
+      await blurActive();
+
+      check((await text(`${ask} [data-image-dimensions]`)).replace(/\s+/g, ' ').includes('1200 × 640'), 'the image card shows the image size');
+      await cdp.click(`${ask} [data-image-card] button`, 'image card');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-lightbox]'))`, 'image viewer open');
+      check((await js(`document.querySelector('[data-lightbox]').getAttribute('aria-label')`)).includes('weekly-signups.png'), 'the viewer names the image');
+      await cdp.press('Escape');
+      await until(`!document.querySelector('[data-lightbox]')`, 'Escape closes the viewer');
+
+      const frame = await js(`(() => {
+        const el = document.querySelector(${q(`${ask} iframe[data-html-frame]`)});
+        return { sandbox: el.getAttribute('sandbox'), srcdoc: el.getAttribute('srcdoc') ?? '', src: el.getAttribute('src') };
+      })()`);
+      equal(frame.sandbox, '', 'the HTML preview runs in an empty sandbox');
+      check(frame.srcdoc.includes('Content-Security-Policy') && frame.srcdoc.includes("script-src 'none'"), 'the preview document forbids scripts and the network');
+      check(frame.srcdoc.includes('Weekly report'), 'the preview holds the fenced HTML');
+      equal(frame.src, null, 'the preview loads no address');
+    });
+
+    // ── 9. A draft for a person is copied and confirmed by hand ──
+    await section('draft card: edit, copy, slide to confirm, never sent by the app', async () => {
+      await openCard(CARD.draft);
+      await cdp.waitFor(`Boolean(document.querySelector('[data-card-detail] [data-chat-variant="draft"]'))`, 'draft bubble');
+      check(await js(`Boolean(document.querySelector('[data-draft-confirm] [role="slider"]'))`), 'the draft is confirmed by a slide');
+      check(await js(`Boolean(document.querySelector('[data-copy-draft]'))`), 'the draft can be copied');
+      equal(await count('[data-card-detail] [data-decision-panel]'), 0, 'a draft card has no decision list');
+      const askText = await text('[data-card-detail] [data-chat-variant="ask"]');
+      check(askText.includes('Here is the message for you to send'), 'the ask keeps its own words');
+      check(!askText.includes('confirming Thursday at 15:00'), 'the ask does not repeat the draft');
+      check((await js(`document.querySelector('[data-card-detail] [data-chat-variant="draft"] textarea')?.value ?? ''`)).includes('confirming Thursday at 15:00'), 'the draft is editable in its own bubble');
+      check((await text('[data-draft-confirm]')).includes('never messages people'), 'the bar says the app does not send');
+      equal(sentToPeople().length, 0, 'nothing was marked sent on the operator\'s behalf');
+      equal(synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-2').length, 0, 'opening the draft sent nothing to its thread');
+    });
+
+    // ── 10. Search, activity, shortcuts ──
+    await section('overlays: palette, activity, shortcuts', async () => {
+      await blurActive();
+      await cdp.press('k', { meta: true });
+      await cdp.waitFor(`Boolean(document.querySelector('[aria-label="Command palette"]'))`, 'palette open');
+      await sleep(120);
+      await cdp.type('Portal');
+      await cdp.waitFor(`document.querySelector('[aria-label="Command palette"]').innerText.includes('Portal Thread')`, 'palette finds a workstream');
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.querySelector('[aria-label="Command palette"]')`, 'palette closed');
+
+      await cdp.click('[aria-label="Recent activity"]', 'Recent activity');
+      await waitText('Synthetic E2E audit entry', 'activity entry');
+      for (const entry of ['Requested revision on draft for Contact C', 'Restored 5 cards from batch action']) {
+        check(await bodyHas(entry), `the activity list records "${entry}"`);
+      }
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.body.innerText.includes('Synthetic E2E audit entry')`, 'activity closed');
+
+      await blurActive();
+      await cdp.press('?');
+      await cdp.waitFor(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`, 'shortcuts open');
+      const guide = await text('[role="dialog"][aria-label="Keyboard shortcuts"]');
+      for (const label of ['Use every safe default', 'Put the caret in the reply', 'Dictate while held', 'Next card', 'Search and commands']) {
+        check(guide.includes(label), `the guide lists "${label}"`);
+      }
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
+    });
+
+    // ── 11. Workstreams and Health ──
+    await section('workstreams and health', async () => {
+      await goTo('workstreams');
+      await waitText('Release Thread', 'workstreams');
+      check(await js(ONE_LINE_STREAM_TITLES), 'each workstream title sits on one line');
+      const streams = await text('[data-workspace-surface]');
+      for (const label of ['Blocked on you', 'Running', 'Waiting', 'CI failing', 'Changes requested', '+12', 'org/portal-web#7', '2 workers running']) {
+        check(streams.includes(label), `Workstreams shows "${label}"`);
+      }
+      equal(await navBadge('workstreams'), 1, 'one workstream is blocked on the operator');
+      await cdp.clickText('New workstream');
+      await cdp.waitFor(`Boolean(document.querySelector('#nw-project'))`, 'new workstream form');
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.querySelector('#nw-project')`, 'form closed');
+
+      await goTo('health');
+      await waitText('All connectors healthy', 'health');
+      check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
+      equal(await navBadge('health'), 0, 'a healthy host raises no badge');
+    });
+
+    // ── 12. Phone layout ──
+    await section('phone: 390 x 844, no sideways scroll', async () => {
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await sleep(400);
+      for (const view of ['health', 'workstreams', 'comms', 'inbox']) {
+        await goTo(view);
+        await sleep(350);
+        await noOverflow(`phone ${view}`);
+        if (view === 'workstreams') {
+          check(await js(ONE_LINE_STREAM_TITLES), 'on a phone the workstream actions drop under the title instead of squeezing it');
+        }
+      }
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount - 3}`, 'phone queue');
+      await openCard(CARD.artifacts);
+      await sleep(500);
+      await noOverflow('phone card');
+      check(await js(`(() => { const b = document.querySelector('[aria-label="Back to Needs you"]'); return Boolean(b) && b.getClientRects().length > 0; })()`), 'a phone card has a way back to the queue');
+      const phone = await js(`(() => {
+        const field = document.querySelector('[data-prompt-composer] textarea').getBoundingClientRect();
+        const tabs = Array.from(document.querySelectorAll('[data-nav="inbox"]')).find((n) => n.getClientRects().length > 0).getBoundingClientRect();
+        return { fieldBottom: field.bottom, fieldHeight: field.height, tabsTop: tabs.top, height: window.innerHeight };
+      })()`);
+      check(phone.fieldHeight > 0 && phone.fieldBottom <= phone.tabsTop + 1, 'the reply field sits above the tab bar');
+      check(phone.tabsTop < phone.height, 'the tab bar is on screen');
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await until(QUEUE_ON_SCREEN, 'queue back on the phone');
+
+      // A draft whose card is selected while the queue covers it is laid out hidden. Its field
+      // has no size to measure then, and used to stay shut when the card was opened.
+      await openCard(CARD.draft);
+      await cdp.waitFor(`Boolean(document.querySelector('[data-card-detail] [data-draft-editor]'))`, 'draft field');
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await goTo('health');
+      await goTo('inbox');
+      await until(QUEUE_ON_SCREEN, 'queue on the phone again');
+      const hiddenDraft = await js(`(() => {
+        const el = document.querySelector('[data-draft-editor]');
+        return el ? el.getClientRects().length === 0 : null;
+      })()`);
+      equal(hiddenDraft, true, 'the selected draft is laid out behind the queue');
+      await openCard(CARD.draft);
+      const draftField = `(() => {
+        const el = document.querySelector('[data-card-detail] [data-draft-editor]');
+        if (!el || el.getClientRects().length === 0) return null;
+        return { height: el.clientHeight, scroll: el.scrollHeight, value: el.value };
+      })()`;
+      await until(`Boolean(${draftField})`, 'draft field on screen');
+      const field = await js(draftField);
+      check(field.height >= 21 && field.scroll <= field.height + 1, 'a draft laid out behind the queue opens at the height of its text');
+      check(field.value.includes('confirming Thursday at 15:00'), 'and shows the draft');
+      await noOverflow('phone draft card');
+      await cdp.click('[aria-label="Back to Needs you"]', 'back');
+      await until(QUEUE_ON_SCREEN, 'queue back after the draft');
+    });
+
+    // ── 13. One tap accepts a safe default, from the phone ──
+    await section('take default: one tap sends the safe default', async () => {
+      await openCard(CARD.artifacts);
+      // The glass button also carries its label for screen readers, so its text reads twice
+      const takeDefault = `Array.from(document.querySelectorAll('[data-decision-panel] button')).some((b) => b.innerText.includes('Take default'))`;
+      await until(takeDefault, 'a card with one safe default offers Take default');
+      check((await text('[data-decision-default]')).includes('Agent will: Save it to the shared folder at 17:00 PKT'), 'the default it takes is spelled out');
+      await cdp.clickText('Take default', '[data-decision-panel]');
+      const path = `/api/cards/${CARD.artifacts}/decide`;
+      await waitRequest(path);
+      const body = requestsTo(path)[0].body;
+      equal(
+        body.decisions.map((d) => [d.index, d.choice, d.expectedDefaultAction]),
+        [[0, 'default', 'Save it to the shared folder at 17:00 PKT']],
+        'the request accepts the default it showed'
+      );
+      equal(body.expectedAskMessageId, ASK.artifacts, 'the request names the ask it answers');
+      await waitBadge('inbox', FIXTURE.openCardCount - 4);
+      const sent = synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-4');
+      equal(sent.length, 1, 'the reporting thread received one message');
+      check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
+    });
+
+    equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
+    equal(browser.pageErrors, [], 'no uncaught page errors');
+    equal(browser.consoleErrors, [], 'no console errors');
+    console.log(`E2E_UI_SMOKE_PASSED (${checks} checks in ${flows} flows)`);
   } catch (err) {
-    if (pageErrors.length > 0) console.error('Captured pageErrors:', pageErrors);
-    if (consoleErrors.length > 0) console.error('Captured consoleErrors:', consoleErrors);
+    if (browser.pageErrors.length) console.error('Page errors:', browser.pageErrors);
+    if (browser.consoleErrors.length) console.error('Console errors:', browser.consoleErrors);
     throw err;
   } finally {
-    cdp?.close();
-    if (chromeProc) {
-      let killTimer = null;
-      chromeProc.once('exit', () => {
-        if (killTimer) clearTimeout(killTimer);
-      });
-      try {
-        chromeProc.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
-      killTimer = setTimeout(() => {
-        try {
-          chromeProc.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }, 2000);
-      killTimer.unref?.();
-    }
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {
-      // ignore
-    }
-    await app.close();
+    await browser.close();
+    await synthetic.stop();
   }
 }
 

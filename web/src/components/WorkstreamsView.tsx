@@ -17,10 +17,20 @@ import {
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { MarkdownText } from '@/components/MarkdownText';
+import { SectionLabel } from '@/components/SectionLabel';
 import { api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import { spring } from '@/lib/springs';
 import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
 import type { DashboardSnapshot, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
+import { cn } from '@/lib/utils';
+
+/** One fact in a workstream's meta line, led by its own separator dot. */
+const META_FACT =
+  "relative pl-3.5 whitespace-nowrap before:absolute before:left-[5px] before:font-sans before:text-[12px] before:text-[var(--ink-tertiary)] before:content-['·']";
+
+/** A pull request chip. Its parts stay whole and move to a second line when the card is narrow. */
+const PR_CHIP =
+  'inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs';
 
 interface WorkstreamsViewProps {
   snapshot: DashboardSnapshot;
@@ -206,7 +216,7 @@ export function WorkstreamsView({
           style={{ boxShadow: '0 0 8px var(--u-high-glow)' }}
         />
       ) : ws.status === 'running' ? (
-        <span className="ci-breathe size-2 shrink-0 rounded-full bg-[var(--accent)]" />
+        <span className="ci-breathe size-2 shrink-0 rounded-full bg-[var(--brand)]" />
       ) : (
         <span className="size-1.5 shrink-0 rounded-full bg-[var(--u-low)]" />
       );
@@ -216,13 +226,15 @@ export function WorkstreamsView({
         key={ws.id}
         className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--hairline-strong)]"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
+        {/* The title column asks for 14rem before it shares the line, so on a phone the actions
+            drop under it instead of squeezing the title into a sliver */}
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2.5">
+          <div className="min-w-0 flex-[1_1_14rem]">
             <div className="flex flex-wrap items-center gap-2">
               {statusDot}
               <h3 className="text-[14.5px] font-semibold text-[var(--ink)]">{ws.title}</h3>
               {workspaceFilter === 'all' && (
-                <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-muted)]">
+                <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-tertiary)]">
                   {wsLabelMap.get(ws.workspace) ?? ws.workspace}
                 </span>
               )}
@@ -232,18 +244,20 @@ export function WorkstreamsView({
                 </span>
               )}
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--ink-muted)]">
-              <span>{ws.activeModel !== 'unknown' ? ws.activeModel : ws.activeProvider}</span>
-              <span>·</span>
-              <span className="tabular-nums">active {formatRelativeTime(ws.lastActivityAt)}</span>
-              {ws.runningWorkersCount > 0 && (
-                <>
-                  <span>·</span>
-                  <span className="text-[var(--accent-ink)]">
+            {/* Each fact brings its own dot and the row is pulled left by the dot's width under
+                a clipping parent, so a wrapped line never starts or ends on a stray separator */}
+            <div className="mt-1 overflow-hidden text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
+              <div className="-ml-3.5 flex flex-wrap gap-y-0.5">
+                <span className={cn(META_FACT, 'font-mono text-[11px]')}>
+                  {ws.activeModel !== 'unknown' ? ws.activeModel : ws.activeProvider}
+                </span>
+                <span className={cn(META_FACT, 'tabular-nums')}>active {formatRelativeTime(ws.lastActivityAt)}</span>
+                {ws.runningWorkersCount > 0 && (
+                  <span className={cn(META_FACT, 'text-[var(--brand-ink)]')}>
                     {ws.runningWorkersCount} worker{ws.runningWorkersCount === 1 ? '' : 's'} running
                   </span>
-                </>
-              )}
+                )}
+              </div>
             </div>
           </div>
 
@@ -263,7 +277,7 @@ export function WorkstreamsView({
               aria-expanded={isPeekOpen}
               className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${
                 isPeekOpen
-                  ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                  ? 'border-[var(--brand)]/50 bg-[var(--brand-soft)] text-[var(--brand-ink)]'
                   : 'border-[var(--hairline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
               }`}
             >
@@ -295,7 +309,7 @@ export function WorkstreamsView({
               }}
               className={`inline-flex size-7 items-center justify-center rounded-lg border transition-colors ${
                 isConfigOpen
-                  ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                  ? 'border-[var(--brand)]/50 bg-[var(--brand-soft)] text-[var(--brand-ink)]'
                   : 'border-[var(--hairline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
               }`}
             >
@@ -338,7 +352,7 @@ export function WorkstreamsView({
                 typeof pr.additions === 'number' && typeof pr.deletions === 'number';
               const inner = (
                 <>
-                  <GitPullRequest className="size-3 shrink-0 text-[var(--ink-muted)]" />
+                  <GitPullRequest className="size-3 shrink-0 text-[var(--ink-tertiary)]" />
                   {ci && (
                     <span
                       title={ci.label}
@@ -346,41 +360,41 @@ export function WorkstreamsView({
                       className={`size-1.5 shrink-0 rounded-full ${ci.cls}`}
                     />
                   )}
-                  <span className="font-mono text-[11px] font-medium text-[var(--ink)]">
+                  <span className="min-w-0 truncate font-mono text-[11px] font-medium text-[var(--ink)]">
                     {pr.repository}#{pr.number}
                   </span>
                   {pr.isDraft && (
-                    <span className="rounded bg-[var(--surface)] px-1 text-[10px] text-[var(--ink-muted)]">
+                    <span className="rounded bg-[var(--surface)] px-1 text-[10px] whitespace-nowrap text-[var(--ink-tertiary)]">
                       Draft
                     </span>
                   )}
                   {pr.checksState === 'failing' && (
-                    <span className="rounded bg-[var(--u-urgent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-urgent-ink)]">
+                    <span className="rounded bg-[var(--u-urgent-soft)] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--u-urgent-ink)]">
                       CI failing
                     </span>
                   )}
                   {pr.checksState === 'pending' && (
-                    <span className="rounded bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--u-high-ink)]">
+                    <span className="rounded bg-[var(--u-high-soft)] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--u-high-ink)]">
                       CI pending
                     </span>
                   )}
                   {pr.waitingOn && (
                     <span
-                      className={`text-[10.5px] ${
+                      className={`text-[10.5px] whitespace-nowrap ${
                         pr.waitingOn === 'Changes requested'
                           ? 'text-[var(--u-urgent-ink)]'
                           : pr.waitingOn === 'Approved'
                             ? 'text-[var(--ok-ink)]'
-                            : 'text-[var(--ink-muted)]'
+                            : 'text-[var(--ink-tertiary)]'
                       }`}
                     >
                       {pr.waitingOn}
                     </span>
                   )}
                   {hasDiff && (
-                    <span className="font-mono text-[10px] tabular-nums">
+                    <span className="font-mono text-[10px] whitespace-nowrap tabular-nums">
                       <span className="text-[var(--ok-ink)]">+{pr.additions}</span>
-                      <span className="text-[var(--ink-muted)]">/</span>
+                      <span className="text-[var(--ink-tertiary)]">/</span>
                       <span className="text-[var(--u-urgent-ink)]">-{pr.deletions}</span>
                     </span>
                   )}
@@ -394,14 +408,14 @@ export function WorkstreamsView({
                   target="_blank"
                   rel="noreferrer"
                   title={pr.title ?? `${pr.repository}#${pr.number}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs transition-colors hover:border-[var(--accent)]/40"
+                  className={cn(PR_CHIP, 'transition-colors hover:border-[var(--brand)]/40')}
                 >
                   {inner}
                 </a>
               ) : (
                 <span
                   key={`${pr.repository}#${pr.number}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs"
+                  className={PR_CHIP}
                 >
                   {inner}
                 </span>
@@ -519,7 +533,7 @@ export function WorkstreamsView({
                         }}
                         className={`h-7 rounded-lg border px-2 font-mono text-[11px] uppercase transition-colors disabled:cursor-default ${
                           isCurrentLane
-                            ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent-ink)]'
+                            ? 'border-[var(--brand)]/50 bg-[var(--brand-soft)] text-[var(--brand-ink)]'
                             : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-50'
                         }`}
                       >
@@ -544,7 +558,7 @@ export function WorkstreamsView({
               className="overflow-hidden"
             >
               <div className="mt-3 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] p-3">
-                <div className="mb-2 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                <div className="mb-2 flex items-center justify-between text-[11px] text-[var(--ink-tertiary)]">
                   <span>Recent messages</span>
                   <button
                     type="button"
@@ -563,14 +577,14 @@ export function WorkstreamsView({
                   </button>
                 </div>
                 {peekLoading ? (
-                  <div className="flex items-center gap-2 py-4 text-xs text-[var(--ink-muted)]">
+                  <div className="flex items-center gap-2 py-4 text-xs text-[var(--ink-tertiary)]">
                     <Loader2 className="size-3.5 animate-spin" />
                     Loading recent turns...
                   </div>
                 ) : peekError ? (
                   <p className="py-2 text-xs text-[var(--u-urgent-ink)]">{peekError}</p>
                 ) : peekMessages.length === 0 ? (
-                  <p className="py-2 text-xs text-[var(--ink-muted)]">No messages available.</p>
+                  <p className="py-2 text-xs text-[var(--ink-tertiary)]">No messages available.</p>
                 ) : (
                   <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
                     {peekMessages.map((m) => (
@@ -578,11 +592,11 @@ export function WorkstreamsView({
                         key={m.id}
                         className={`rounded-xl border px-3 py-2 text-xs ${
                           m.role === 'user'
-                            ? 'ml-8 border-[var(--accent)]/25 bg-[var(--accent-soft)]'
+                            ? 'ml-8 border-[var(--brand)]/25 bg-[var(--brand-soft)]'
                             : 'mr-8 border-[var(--hairline)] bg-[var(--surface)]'
                         }`}
                       >
-                        <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-[var(--ink-muted)]">
+                        <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-[var(--ink-tertiary)]">
                           <span>{m.role === 'user' ? 'You' : 'Agent'}</span>
                           <span>{formatPktTime(m.createdAt)}</span>
                         </div>
@@ -609,7 +623,7 @@ export function WorkstreamsView({
             <button
               type="button"
               onClick={onNewWorkstream}
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--on-accent)] shadow-sm transition-opacity hover:opacity-90"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[var(--brand)] px-3 text-xs font-semibold text-[var(--on-brand)] shadow-sm transition-opacity hover:opacity-90"
             >
               <Plus className="size-3.5" />
               New workstream
@@ -634,7 +648,7 @@ export function WorkstreamsView({
                 className={`relative rounded-lg px-3 py-1 font-medium transition-colors ${
                   statusFilter === k
                     ? 'text-[var(--ink)]'
-                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]'
+                    : 'text-[var(--ink-tertiary)] hover:text-[var(--ink-secondary)]'
                 }`}
               >
                 {statusFilter === k && (
@@ -650,21 +664,21 @@ export function WorkstreamsView({
           </div>
 
           <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--ink-tertiary)]" />
             <input
               type="text"
               aria-label="Filter workstreams"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter streams, PRs, models..."
-              className="h-8 w-full rounded-xl border border-[var(--hairline)] bg-[var(--surface)] pr-7 pl-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:outline-none"
+              className="h-8 w-full rounded-xl border border-[var(--hairline)] bg-[var(--surface)] pr-7 pl-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none"
             />
             {query && (
               <button
                 type="button"
                 aria-label="Clear workstream filter"
                 onClick={() => setQuery('')}
-                className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--ink-muted)] hover:text-[var(--ink)]"
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
               >
                 <X className="size-3.5" />
               </button>
@@ -676,7 +690,7 @@ export function WorkstreamsView({
         {filtered.length === 0 ? (
           <div className="mt-8 rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-10 text-center">
             <p className="font-display text-lg text-[var(--ink)]">No matching workstreams</p>
-            <p className="mt-1 text-xs text-[var(--ink-muted)]">
+            <p className="mt-1 text-xs text-[var(--ink-tertiary)]">
               Only threads opened directly by you appear here.
             </p>
           </div>
@@ -684,27 +698,27 @@ export function WorkstreamsView({
           <div className="mt-5 space-y-6 pb-8">
             {groups.blocked.length > 0 && (
               <section className="space-y-2.5">
-                <h2 className="px-1 font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--u-high-ink)]">
-                  Blocked on you · {groups.blocked.length}
-                </h2>
+                <SectionLabel tone="high" count={groups.blocked.length} className="px-1">
+                  Blocked on you
+                </SectionLabel>
                 <div className="space-y-2.5">{groups.blocked.map(renderStreamRow)}</div>
               </section>
             )}
 
             {groups.running.length > 0 && (
               <section className="space-y-2.5">
-                <h2 className="px-1 font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--accent-ink)]">
-                  Running · {groups.running.length}
-                </h2>
+                <SectionLabel tone="brand" count={groups.running.length} className="px-1">
+                  Running
+                </SectionLabel>
                 <div className="space-y-2.5">{groups.running.map(renderStreamRow)}</div>
               </section>
             )}
 
             {groups.waiting.length > 0 && (
               <section className="space-y-2.5">
-                <h2 className="px-1 font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)]">
-                  Waiting · {groups.waiting.length}
-                </h2>
+                <SectionLabel count={groups.waiting.length} className="px-1">
+                  Waiting
+                </SectionLabel>
                 <div className="space-y-2.5">{groups.waiting.map(renderStreamRow)}</div>
               </section>
             )}
@@ -714,14 +728,17 @@ export function WorkstreamsView({
                 <button
                   type="button"
                   onClick={() => setIdleOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-1 font-mono text-[11px] font-medium uppercase tracking-wider text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
+                  aria-expanded={idleOpen || query.trim().length > 0}
+                  className="inline-flex items-center gap-1 rounded px-1 text-[var(--ink-tertiary)] hover:text-[var(--ink-secondary)]"
                 >
                   {idleOpen || query.trim().length > 0 ? (
                     <ChevronDown className="size-3.5" />
                   ) : (
                     <ChevronRight className="size-3.5" />
                   )}
-                  Idle · {groups.idle.length}
+                  <SectionLabel as="span" count={groups.idle.length} className="text-inherit">
+                    Idle
+                  </SectionLabel>
                 </button>
                 <AnimatePresence>
                   {(idleOpen || query.trim().length > 0) && (

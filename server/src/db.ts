@@ -2,13 +2,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { dedupeKeyForVaultFilename } from './collectors/comms.js';
+import {
+  dedupeKeyForVaultFilename,
+  deriveStoredConversationKey,
+  extractSnapshotClock,
+  extractVaultFileDate,
+} from './collectors/comms.js';
 import { classifyDefaultAction } from './collectors/t3.js';
 import { extractValidAnsweredDecisions } from './services/decisions.js';
 import type {
   AuditEntry,
   CardStatus,
   CommsItem,
+  CommsWaitReason,
   HealthCheck,
   InboxCard,
   PreferenceRule,
@@ -295,6 +301,30 @@ export class Store {
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
     }
+    if (!commsCols.some((c) => c.name === 'wait_reason')) {
+      this.db.exec('ALTER TABLE comms_items ADD COLUMN wait_reason TEXT');
+      // A call summary never waits on the operator, whatever an older build stored.
+      this.db.exec(`
+        UPDATE comms_items SET state = 'waiting' WHERE LOWER(channel) IN ('call', 'calls') AND state = 'needs_reply';
+        UPDATE comms_items SET wait_reason = 'call' WHERE LOWER(channel) IN ('call', 'calls') AND state = 'waiting';
+        UPDATE comms_items SET wait_reason = 'operator_replied' WHERE direction = 'waiting_external' AND state = 'waiting';
+      `);
+    }
+    if (!commsCols.some((c) => c.name === 'conversation_key')) {
+      this.db.exec('ALTER TABLE comms_items ADD COLUMN conversation_key TEXT');
+      // Rows written before conversations had an identity get the key their file name implies, so
+      // per-day rows of one chat collapse on the next sync. Email threads need the parsed subject
+      // and stay without a key until the collector writes them again.
+      const legacy = this.db
+        .prepare('SELECT id, channel, source_file FROM comms_items WHERE source_file IS NOT NULL AND thread_id IS NULL')
+        .all() as { id: string; channel: string; source_file: string }[];
+      const setKey = this.db.prepare('UPDATE comms_items SET conversation_key = ? WHERE id = ?');
+      for (const row of legacy) {
+        const key = deriveStoredConversationKey(normalizeCommsChannel(row.channel), row.source_file);
+        if (key) setKey.run(key, row.id);
+      }
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_comms_conversation_key ON comms_items (conversation_key)');
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
     if (!drCols.some((c) => c.name === 'message_id')) {
       this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN message_id TEXT');
@@ -1085,16 +1115,24 @@ export class Store {
     const rawItems = JSON.parse(String(r.items_json || '[]')) as InboxCard['items'];
     const normalizedItems = Array.isArray(rawItems)
       ? rawItems.map((it, idx) => {
+          const classified = classifyDefaultAction(
+            String(it.defaultAction ?? ''),
+            `${it.ask ?? ''} ${it.context ?? ''}`
+          );
           if (typeof it.hasDefault === 'boolean') {
             return {
               ...it,
               itemNumber: it.itemNumber ?? idx + 1,
               defaultAction: String(it.defaultAction ?? '').trim(),
+              reversible:
+                Boolean(it.reversible) &&
+                it.hasDefault &&
+                classified.hasDefault &&
+                classified.reversible,
               deadlineAt: it.deadlineAt ?? null,
             };
           }
           // Share the exact current default classifier for legacy SQLite rows lacking hasDefault
-          const classified = classifyDefaultAction(String(it.defaultAction ?? ''));
           return {
             ...it,
             itemNumber: it.itemNumber ?? idx + 1,
@@ -1105,6 +1143,13 @@ export class Store {
           };
         })
       : [];
+    const recommendedDefault = r.recommended_default ? String(r.recommended_default) : null;
+    const rawReversibleDefault = Boolean(r.reversible_default);
+    const effectiveReversibleDefault =
+      rawReversibleDefault &&
+      (normalizedItems.length > 0
+        ? normalizedItems.every((i) => i.hasDefault && i.reversible)
+        : classifyDefaultAction(recommendedDefault).reversible);
     return {
       id: String(r.id),
       fingerprint: String(r.fingerprint),
@@ -1118,11 +1163,11 @@ export class Store {
       title: String(r.title),
       summary: String(r.summary),
       body: String(r.body),
-      recommendedDefault: r.recommended_default ? String(r.recommended_default) : null,
+      recommendedDefault,
       defaultDeadlinePkt: r.default_deadline_pkt ? String(r.default_deadline_pkt) : null,
       dueAt: r.due_at ? String(r.due_at) : null,
       askMessageId: r.ask_message_id ? String(r.ask_message_id) : null,
-      reversibleDefault: Boolean(r.reversible_default),
+      reversibleDefault: effectiveReversibleDefault,
       items: normalizedItems,
       threadId: r.thread_id ? String(r.thread_id) : null,
       threadTitle: r.thread_title ? String(r.thread_title) : null,
@@ -1251,28 +1296,43 @@ export class Store {
 
   upsertCommsItem(item: CommsItem): void {
     const normalizedChannel = normalizeCommsChannel(item.channel);
+    type Prior = { state: string; updated_at: string; preview: string; full_text: string };
     let existing = this.db
       .prepare('SELECT state, updated_at, preview, full_text FROM comms_items WHERE id = ?')
-      .get(item.id) as
-      | { state: string; updated_at: string; preview: string; full_text: string }
-      | undefined;
+      .get(item.id) as Prior | undefined;
 
-    // Seamless upgrade migration: when a vault item's ID changed (e.g. hourly snapshot dedup),
-    // inherit archived/approved state ONLY from a prior row matching the exact file or exact logical dedupe key.
-    if (!existing && item.sourceFile && !item.threadId) {
+    const isVaultItem = Boolean(item.sourceFile) && !item.threadId;
+    const conversationKey = isVaultItem
+      ? (item.conversationKey ?? deriveStoredConversationKey(normalizedChannel, item.sourceFile!))
+      : null;
+
+    // Seamless upgrade migration: when a vault item's ID changed (hourly snapshot dedup, then
+    // conversation identity), inherit archived/approved state ONLY from a prior row matching the
+    // exact file, the same conversation, or the exact logical dedupe key.
+    if (!existing && isVaultItem) {
       const byFile = this.db
         .prepare(
           `SELECT state, updated_at, preview, full_text FROM comms_items
            WHERE source_file = ? AND thread_id IS NULL LIMIT 1`
         )
-        .get(item.sourceFile) as
-        | { state: string; updated_at: string; preview: string; full_text: string }
-        | undefined;
+        .get(item.sourceFile!) as Prior | undefined;
+      const byConversation =
+        !byFile && conversationKey
+          ? (this.db
+              .prepare(
+                `SELECT state, updated_at, preview, full_text FROM comms_items
+                 WHERE conversation_key = ? AND thread_id IS NULL AND id != ?
+                 ORDER BY updated_at DESC LIMIT 1`
+              )
+              .get(conversationKey, item.id) as Prior | undefined)
+          : undefined;
       if (byFile) {
         existing = byFile;
+      } else if (byConversation) {
+        existing = byConversation;
       } else {
-        const targetKey = dedupeKeyForVaultFilename(item.sourceFile);
-        if (targetKey !== item.sourceFile.toLowerCase()) {
+        const targetKey = dedupeKeyForVaultFilename(item.sourceFile!);
+        if (targetKey !== item.sourceFile!.toLowerCase()) {
           const escapedPrefix = `${targetKey}-`.replace(/[\\%_]/g, (m) => `\\${m}`);
           const candidates = this.db
             .prepare(
@@ -1280,13 +1340,7 @@ export class Store {
                WHERE thread_id IS NULL AND LOWER(source_file) LIKE ? ESCAPE '\\'
                ORDER BY updated_at DESC`
             )
-            .all(`${escapedPrefix}%`) as {
-            source_file: string;
-            state: string;
-            updated_at: string;
-            preview: string;
-            full_text: string;
-          }[];
+            .all(`${escapedPrefix}%`) as (Prior & { source_file: string })[];
           const exactMatch = candidates.find(
             (c) => dedupeKeyForVaultFilename(c.source_file) === targetKey
           );
@@ -1297,13 +1351,16 @@ export class Store {
       }
     }
 
-    // Reopen an archived vault conversation ONLY when the latest message preview changes
-    // (never on full_text truncation changes, identical hourly snapshots, mtime touches, or static Call summaries).
+    // Reopen an archived vault conversation ONLY when a person is waiting again: the latest message
+    // preview changed and the collector judged it a real request (never on full_text truncation
+    // changes, identical hourly snapshots, mtime touches, static Call summaries, bot mail, or a
+    // closing "thanks").
     const latestMessageChanged = Boolean(existing && item.preview !== existing.preview);
     const hasNewInboundActivity =
       existing &&
       existing.state === 'archived' &&
       item.direction === 'inbound' &&
+      item.state === 'needs_reply' &&
       normalizedChannel !== 'Calls' &&
       latestMessageChanged;
 
@@ -1313,18 +1370,19 @@ export class Store {
       (existing.state === 'approved' || existing.state === 'archived')
         ? existing.state
         : item.state;
+    const waitReason: CommsWaitReason | null = state === 'waiting' ? (item.waitReason ?? null) : null;
     const messagesJson = JSON.stringify(item.messages ?? []);
     this.db
       .prepare(
         `INSERT INTO comms_items (
           id, workspace, channel, direction, state, contact, subject, preview, full_text, messages_json,
-          source_file, thread_id, thread_link, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           workspace = excluded.workspace,
           channel = excluded.channel,
           direction = excluded.direction,
-          state = ?,
+          state = excluded.state,
           contact = excluded.contact,
           subject = excluded.subject,
           preview = excluded.preview,
@@ -1333,7 +1391,9 @@ export class Store {
           source_file = excluded.source_file,
           thread_id = excluded.thread_id,
           thread_link = excluded.thread_link,
-          updated_at = excluded.updated_at`
+          updated_at = excluded.updated_at,
+          conversation_key = excluded.conversation_key,
+          wait_reason = excluded.wait_reason`
       )
       .run(
         item.id,
@@ -1351,69 +1411,172 @@ export class Store {
         item.threadLink,
         item.createdAt,
         item.updatedAt,
-        state
+        conversationKey,
+        waitReason
       );
   }
 
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
-    this.db.prepare('UPDATE comms_items SET state = ? WHERE id = ?').run(state, id);
+    this.db
+      .prepare(
+        `UPDATE comms_items SET state = ?, wait_reason = CASE WHEN ? = 'waiting' THEN wait_reason ELSE NULL END
+         WHERE id = ?`
+      )
+      .run(state, state, id);
     return this.getCommsById(id);
   }
 
-  pruneSupersededVaultSnapshots(activeItems: { id: string; sourceFile: string | null }[]): number {
+  /**
+   * Removes vault rows that another row of the same conversation has replaced, so one
+   * conversation is one row. A conversation outside the current scan is never deleted outright:
+   * when several stored rows share one conversation, only the newest is kept.
+   */
+  pruneSupersededVaultSnapshots(
+    activeItems: { id: string; sourceFile: string | null }[],
+    supersededFiles: string[] = []
+  ): number {
     const activeIds = new Set(activeItems.map((i) => i.id));
-    const activeKeys = new Set(
-      activeItems
-        .filter((i) => i.sourceFile)
-        .map((i) => dedupeKeyForVaultFilename(i.sourceFile!))
+    const activeFiles = new Set(
+      activeItems.filter((i) => i.sourceFile).map((i) => i.sourceFile!.toLowerCase())
     );
-    if (activeKeys.size === 0) return 0;
+    const activeLegacyKeys = new Set(
+      activeItems.filter((i) => i.sourceFile).map((i) => dedupeKeyForVaultFilename(i.sourceFile!))
+    );
+    const superseded = new Set(supersededFiles.map((f) => f.toLowerCase()));
 
-    // Delete ONLY superseded hourly snapshot rows sharing the exact same logical dedupe key as an active item.
-    // Never delete unanswered or archived conversations outside the current 7-day / 40-item scan window.
-    const rows = this.db
-      .prepare(`SELECT id, source_file FROM comms_items WHERE source_file IS NOT NULL AND thread_id IS NULL`)
-      .all() as { id: string; source_file: string }[];
+    const rows = (
+      this.db
+        .prepare(
+          `SELECT id, channel, source_file, conversation_key, updated_at FROM comms_items
+           WHERE source_file IS NOT NULL AND thread_id IS NULL`
+        )
+        .all() as {
+        id: string;
+        channel: string;
+        source_file: string;
+        conversation_key: string | null;
+        updated_at: string;
+      }[]
+    ).map((row) => ({
+      ...row,
+      key: row.conversation_key ?? deriveStoredConversationKey(row.channel, row.source_file),
+    }));
+    const activeConversationKeys = new Set(
+      rows.filter((row) => activeIds.has(row.id) && row.key).map((row) => row.key!)
+    );
+
+    const remove = this.db.prepare('DELETE FROM comms_items WHERE id = ?');
     let removed = 0;
+    const leftovers = new Map<string, typeof rows>();
     for (const row of rows) {
       if (activeIds.has(row.id)) continue;
-      if (activeKeys.has(dedupeKeyForVaultFilename(row.source_file))) {
-        this.db.prepare('DELETE FROM comms_items WHERE id = ?').run(row.id);
+      const file = row.source_file.toLowerCase();
+      if (
+        superseded.has(file) ||
+        activeFiles.has(file) ||
+        (row.key === null && activeLegacyKeys.has(dedupeKeyForVaultFilename(row.source_file))) ||
+        (row.key !== null && activeConversationKeys.has(row.key))
+      ) {
+        remove.run(row.id);
+        removed++;
+        continue;
+      }
+      if (row.key) {
+        const group = leftovers.get(row.key);
+        if (group) group.push(row);
+        else leftovers.set(row.key, [row]);
+      }
+    }
+
+    // Older rows the scan no longer reaches: per-day rows of one chat collapse to the newest day.
+    for (const group of leftovers.values()) {
+      if (group.length < 2) continue;
+      group.sort(
+        (a, b) =>
+          extractVaultFileDate(b.source_file) - extractVaultFileDate(a.source_file) ||
+          extractSnapshotClock(b.source_file) - extractSnapshotClock(a.source_file) ||
+          b.updated_at.localeCompare(a.updated_at)
+      );
+      for (const stale of group.slice(1)) {
+        remove.run(stale.id);
         removed++;
       }
     }
     return removed;
   }
 
-  listComms(): CommsItem[] {
-    const rows = this.db
-      .prepare('SELECT * FROM comms_items ORDER BY updated_at DESC LIMIT 80')
-      .all() as Record<string, unknown>[];
-    return rows.map((r) => this.rowToComms(r));
-  }
-
-  countActionableCommsByWorkspace(): Record<string, number> {
-    const openDraftThreads = new Set(
-      (
-        this.db
-          .prepare(
-            `SELECT DISTINCT thread_id FROM cards WHERE status = 'open' AND kind = 'outbound_draft' AND thread_id IS NOT NULL`
-          )
-          .all() as { thread_id: string }[]
-      ).map((r) => r.thread_id)
-    );
+  /**
+   * Re-applies the attention rules to stored vault rows the current scan did not refresh.
+   * It only ever lowers a row from `needs_reply` to `waiting`, so an older bot email or a
+   * closing "thanks" stops counting without the row being deleted.
+   */
+  reclassifyStoredVaultComms(
+    refreshedIds: Set<string>,
+    classify: (item: CommsItem) => { state: CommsItem['state']; waitReason: CommsWaitReason | null }
+  ): number {
     const rows = this.db
       .prepare(
-        `SELECT workspace, state, thread_id FROM comms_items WHERE state IN ('needs_reply', 'pending_review')`
+        `SELECT * FROM comms_items
+         WHERE direction = 'inbound' AND state = 'needs_reply' AND source_file IS NOT NULL AND thread_id IS NULL`
       )
-      .all() as { workspace: string; state: string; thread_id: string | null }[];
-    const counts: Record<string, number> = {};
-    for (const r of rows) {
-      if (r.state === 'pending_review' && r.thread_id && openDraftThreads.has(r.thread_id)) {
-        continue;
-      }
-      counts[r.workspace] = (counts[r.workspace] ?? 0) + 1;
+      .all() as Record<string, unknown>[];
+    let changed = 0;
+    for (const raw of rows) {
+      const item = this.rowToComms(raw);
+      if (refreshedIds.has(item.id)) continue;
+      const verdict = classify(item);
+      if (verdict.state !== 'waiting') continue;
+      this.db
+        .prepare(`UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?`)
+        .run(verdict.waitReason, item.id);
+      changed++;
     }
+    return changed;
+  }
+
+  /**
+   * Every conversation waiting on the operator, plus the 80 most recent others. The waiting rows
+   * are never cut off, so the list always holds exactly what the Comms badge counts.
+   */
+  listComms(): CommsItem[] {
+    const active = this.db
+      .prepare(
+        `SELECT * FROM comms_items
+         WHERE (direction = 'inbound' AND state = 'needs_reply')
+            OR (direction = 'outbound_draft' AND state = 'pending_review')
+         ORDER BY updated_at DESC`
+      )
+      .all() as Record<string, unknown>[];
+    const others = this.db
+      .prepare(
+        `SELECT * FROM comms_items
+         WHERE NOT (
+           (direction = 'inbound' AND state = 'needs_reply')
+           OR (direction = 'outbound_draft' AND state = 'pending_review')
+         )
+         ORDER BY updated_at DESC LIMIT 80`
+      )
+      .all() as Record<string, unknown>[];
+    return [...active, ...others]
+      .map((r) => this.rowToComms(r))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /**
+   * The Comms badge: conversations where a person is waiting for the operator, and nothing else.
+   * Drafts, call summaries, bot mail, closing acknowledgments, conversations the operator
+   * answered last, and archived rows are never counted. The web fallback and the default
+   * `Waiting on you` tab apply the same rule.
+   */
+  countActionableCommsByWorkspace(): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT workspace, COUNT(*) AS n FROM comms_items
+         WHERE direction = 'inbound' AND state = 'needs_reply' GROUP BY workspace`
+      )
+      .all() as { workspace: string; n: number }[];
+    const counts: Record<string, number> = {};
+    for (const r of rows) counts[r.workspace] = Number(r.n);
     return counts;
   }
 
@@ -1436,6 +1599,8 @@ export class Store {
       preview: String(r.preview),
       fullText: String(r.full_text),
       messages: parsedMessages,
+      conversationKey: r.conversation_key ? String(r.conversation_key) : null,
+      waitReason: r.wait_reason ? (String(r.wait_reason) as CommsWaitReason) : null,
       sourceFile: r.source_file ? String(r.source_file) : null,
       threadId: r.thread_id ? String(r.thread_id) : null,
       threadLink: r.thread_link ? String(r.thread_link) : null,

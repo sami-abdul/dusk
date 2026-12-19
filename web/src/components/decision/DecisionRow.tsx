@@ -1,0 +1,240 @@
+import { forwardRef, useRef } from 'react';
+import { Check, Clock, RotateCcw } from 'lucide-react';
+import { InlineMarkdown } from '@/components/MarkdownText';
+import { Button } from '@/components/ui/button';
+import { useAutoHeight } from '@/hooks/useAutoHeight';
+import type { DecisionChoice } from '@/lib/api';
+import { cn } from '@/lib/utils';
+import { CHOICE_LABELS, choicesFor, proposalLead, type RowDraft, type RowModel, type StoredAnswer } from './logic';
+
+function answerSummary(answer: StoredAnswer): string {
+  switch (answer.choice) {
+    case 'default':
+      return 'Default taken';
+    case 'approve':
+      return 'Approved';
+    case 'override':
+      return answer.text ? `You said: ${answer.text}` : 'Your own answer';
+    case 'done':
+      return 'Done on your side';
+    case 'hold':
+      return 'On hold';
+  }
+}
+
+/** A text field that is as tall as what was typed into it, up to a cap. */
+function GrowingInput({
+  value,
+  onChange,
+  label,
+  placeholder,
+  disabled,
+  inputRef,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  label: string;
+  placeholder: string;
+  disabled: boolean;
+  inputRef: (el: HTMLTextAreaElement | null) => void;
+}) {
+  const local = useRef<HTMLTextAreaElement | null>(null);
+  useAutoHeight(local, value, 168);
+
+  return (
+    <textarea
+      ref={(el) => {
+        local.current = el;
+        inputRef(el);
+      }}
+      data-decision-override
+      rows={1}
+      value={value}
+      disabled={disabled}
+      aria-label={label}
+      placeholder={placeholder}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        // Escape hands the keyboard back to the row, so the letter keys work again.
+        if (event.key === 'Escape') {
+          event.stopPropagation();
+          event.currentTarget.blur();
+        }
+      }}
+      className="mt-2 block w-full resize-none rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[13px] leading-[19px] text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:shadow-[0_0_0_3px_var(--brand-soft)] disabled:opacity-60"
+    />
+  );
+}
+
+export interface DecisionRowProps {
+  row: RowModel;
+  draft: RowDraft;
+  /** False for an item that is answered and not opened again: it shows as one closed line. */
+  pending: boolean;
+  /** The card has several items, so each shows its number. */
+  multi: boolean;
+  /** The row the keyboard is on. */
+  active: boolean;
+  disabled: boolean;
+  onChoice: (choice: DecisionChoice) => void;
+  onText: (text: string) => void;
+  onReopen: () => void;
+  onKeepAnswer: () => void;
+  onActivate: () => void;
+  registerInput: (el: HTMLTextAreaElement | null) => void;
+}
+
+/**
+ * One item the agent asked about: the ask in its own words, what the agent does if the operator
+ * says nothing, and the choices the server accepts for it. An answered item folds to one line
+ * with a tick, and a click opens it again.
+ */
+export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
+  { row, draft, pending, multi, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onActivate, registerInput },
+  ref
+) {
+  if (!pending && row.answered) {
+    return (
+      <div ref={ref} data-decision-row data-index={row.index} data-state="answered" className="group/answered">
+        <button
+          type="button"
+          onClick={onReopen}
+          disabled={disabled}
+          aria-label={`Item ${row.number} answered. ${answerSummary(row.answered)}. Change the answer`}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none"
+        >
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--ok-soft)] text-[var(--ok-ink)]">
+            <Check size={10} strokeWidth={3.2} aria-hidden />
+          </span>
+          {multi && (
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">{row.number}</span>
+          )}
+          <span className="min-w-0 flex-1 truncate text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">{row.ask}</span>
+          <span className="max-w-[46%] shrink-0 truncate text-[12px] leading-[18px] text-[var(--ink-tertiary)]">
+            {answerSummary(row.answered)}
+          </span>
+          <span className="shrink-0 text-[11px] text-[var(--brand-ink)] opacity-0 transition-opacity group-hover/answered:opacity-100 group-focus-within/answered:opacity-100">
+            Change
+          </span>
+        </button>
+      </div>
+    );
+  }
+
+  const choices = choicesFor(row);
+  const ownWordsOnly = row.sensitive && row.hasDefault && row.accept === null;
+
+  return (
+    <div
+      ref={ref}
+      tabIndex={-1}
+      data-decision-row
+      data-index={row.index}
+      data-state="pending"
+      data-choice={draft.choice ?? 'none'}
+      data-active={active ? 'true' : undefined}
+      onPointerDown={onActivate}
+      onFocusCapture={onActivate}
+      className={cn(
+        '@container rounded-xl border px-3 py-2.5 outline-none transition-[border-color,background-color,box-shadow] duration-150',
+        draft.choice
+          ? 'border-[var(--hairline-strong)] bg-[var(--surface-raised)]'
+          : 'border-[var(--hairline)] bg-[var(--surface)]',
+        active && 'shadow-[0_0_0_2px_var(--brand-soft)] border-[var(--brand)]/45'
+      )}
+    >
+      <div className="flex gap-2.5">
+        {multi && (
+          <span
+            aria-hidden
+            className="mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-md bg-[var(--surface-subtle)] px-1 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]"
+          >
+            {row.number}
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-col gap-2 @2xl:flex-row @2xl:items-start @2xl:gap-4">
+          <div className="min-w-0 flex-1">
+          <p
+            data-decision-ask
+            className="text-[13.5px] leading-[20px] text-[var(--ink)] [overflow-wrap:anywhere]"
+            style={{ fontVariationSettings: '"wght" 560' }}
+          >
+            {multi && <span className="sr-only">Item {row.number}: </span>}
+            <InlineMarkdown text={row.ask} />
+          </p>
+          <p
+            data-decision-default
+            data-proposal={row.proposal}
+            className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)] [overflow-wrap:anywhere]"
+          >
+            <span className="text-[var(--ink-tertiary)]">{proposalLead(row)}</span>
+            {row.hasDefault && (
+              <>
+                {' '}
+                <InlineMarkdown text={row.defaultAction} />
+              </>
+            )}
+            {row.deadline && (
+              <span
+                data-decision-deadline
+                className="ml-2 inline-flex items-center gap-1 align-baseline text-[11.5px] leading-[16px] whitespace-nowrap text-[var(--ink-tertiary)]"
+              >
+                <Clock size={11} className="inline" aria-hidden />
+                {row.deadline}
+              </span>
+            )}
+          </p>
+          {row.context && (
+            <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-tertiary)] [overflow-wrap:anywhere]">
+              <InlineMarkdown text={row.context} />
+            </p>
+          )}
+
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 @2xl:max-w-[52%] @2xl:justify-end">
+            {choices.map((choice) => {
+              const selected = draft.choice === choice;
+              return (
+                <Button
+                  key={choice}
+                  type="button"
+                  size="compact"
+                  variant={selected ? 'primary' : 'tertiary'}
+                  aria-pressed={selected}
+                  data-choice-button={choice}
+                  disabled={disabled}
+                  onClick={() => onChoice(choice)}
+                >
+                  {CHOICE_LABELS[choice]}
+                </Button>
+              );
+            })}
+            {row.answered && (
+              <Button type="button" size="compact" variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
+                Keep my answer
+              </Button>
+            )}
+          </div>
+          </div>
+
+          {draft.choice === 'override' && (
+            <GrowingInput
+              value={draft.text}
+              onChange={onText}
+              disabled={disabled}
+              inputRef={registerInput}
+              label={multi ? `Your answer for item ${row.number}` : 'Your answer'}
+              placeholder="What should the agent do instead?"
+            />
+          )}
+          {ownWordsOnly && (
+            <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
+              This step reaches a person, an account or money, so it takes your own answer, not a one-click default.
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});

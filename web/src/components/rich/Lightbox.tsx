@@ -1,0 +1,387 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { motion } from 'motion/react';
+import { ChevronLeft, ChevronRight, ExternalLink, Maximize, Minus, Plus, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { spring } from '@/lib/springs';
+import { cn } from '@/lib/utils';
+
+export interface LightboxImage {
+  src: string;
+  name: string;
+  alt: string;
+}
+
+interface View {
+  /** Zoom relative to the fitted size: 1 shows the whole image. */
+  scale: number;
+  x: number;
+  y: number;
+}
+
+const FIT: View = { scale: 1, x: 0, y: 0 };
+const ZOOM_STEP = 1.25;
+
+const FOCUSABLE = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+/**
+ * A full-screen image viewer. Fits the image on open, zooms and pans with springs, and steps
+ * through the other images of the same message. Keys: left and right move between images,
+ * 0 fits, 1 shows actual size, plus and minus zoom, Esc closes.
+ */
+export default function Lightbox({
+  images,
+  index,
+  onIndexChange,
+  onClose,
+}: {
+  images: LightboxImage[];
+  index: number;
+  onIndexChange: (index: number) => void;
+  onClose: () => void;
+}) {
+  const safeIndex = Math.min(Math.max(index, 0), images.length - 1);
+  const image = images[safeIndex];
+  const many = images.length > 1;
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [stage, setStage] = useState({ w: 0, h: 0 });
+  const [view, setView] = useState<View>(FIT);
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ id: number; startX: number; startY: number; x: number; y: number; moved: boolean } | null>(
+    null
+  );
+
+  // How much of its natural size the image shows at when fitted. Never above 1: a small image
+  // is not blown up to fill the screen.
+  const fit = natural && stage.w > 0 ? Math.min(1, stage.w / natural.w, stage.h / natural.h) : 1;
+  const shownW = natural ? natural.w * fit : 0;
+  const shownH = natural ? natural.h * fit : 0;
+  const actualScale = 1 / fit;
+  const maxScale = Math.max(8, actualScale * 4);
+
+  const clamp = useCallback(
+    (next: View): View => {
+      const scale = Math.min(Math.max(next.scale, 1), maxScale);
+      const maxX = Math.max(0, (shownW * scale - stage.w) / 2);
+      const maxY = Math.max(0, (shownH * scale - stage.h) / 2);
+      return {
+        scale,
+        x: Math.min(Math.max(next.x, -maxX), maxX),
+        y: Math.min(Math.max(next.y, -maxY), maxY),
+      };
+    },
+    [maxScale, shownW, shownH, stage.w, stage.h]
+  );
+
+  const zoomTo = useCallback(
+    (scale: number) =>
+      setView((current) => {
+        const ratio = scale / current.scale;
+        return clamp({ scale, x: current.x * ratio, y: current.y * ratio });
+      }),
+    [clamp]
+  );
+  const zoomBy = useCallback(
+    (factor: number) =>
+      setView((current) => {
+        const scale = Math.min(Math.max(current.scale * factor, 1), maxScale);
+        const ratio = scale / current.scale;
+        return clamp({ scale, x: current.x * ratio, y: current.y * ratio });
+      }),
+    [clamp, maxScale]
+  );
+  const step = useCallback(
+    (delta: number) => {
+      if (!many) return;
+      onIndexChange((safeIndex + delta + images.length) % images.length);
+    },
+    [many, onIndexChange, safeIndex, images.length]
+  );
+
+  // A different image starts fitted.
+  useEffect(() => {
+    setNatural(null);
+    setView(FIT);
+  }, [image?.src]);
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => setStage({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Keep the pan inside the new bounds when the window or the zoom limit changes.
+  useEffect(() => {
+    setView((current) => clamp(current));
+  }, [clamp]);
+
+  // Focus moves into the viewer and returns to where it was on close.
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => previous?.focus?.({ preventScroll: true });
+  }, []);
+
+  // The viewer is modal: it takes every key while open, so the queue shortcuts under it rest.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      e.stopPropagation();
+      switch (e.key) {
+        case 'Escape':
+          e.preventDefault();
+          onClose();
+          return;
+        case 'ArrowLeft':
+          e.preventDefault();
+          step(-1);
+          return;
+        case 'ArrowRight':
+          e.preventDefault();
+          step(1);
+          return;
+        case '0':
+          e.preventDefault();
+          setView(FIT);
+          return;
+        case '1':
+          e.preventDefault();
+          zoomTo(actualScale);
+          return;
+        case '+':
+        case '=':
+          e.preventDefault();
+          zoomBy(ZOOM_STEP);
+          return;
+        case '-':
+        case '_':
+          e.preventDefault();
+          zoomBy(1 / ZOOM_STEP);
+          return;
+        case 'Tab': {
+          const focusable = Array.from(rootRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+          if (focusable.length === 0) return;
+          const first = focusable[0];
+          const last = focusable[focusable.length - 1];
+          const active = document.activeElement;
+          if (e.shiftKey && (active === first || !rootRef.current?.contains(active))) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && (active === last || !rootRef.current?.contains(active))) {
+            e.preventDefault();
+            first.focus();
+          }
+          return;
+        }
+        default:
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose, step, zoomTo, zoomBy, actualScale]);
+
+  if (!image) return null;
+
+  const zoomed = view.scale > 1.001;
+  const percent = natural ? Math.round(view.scale * fit * 100) : 100;
+
+  return createPortal(
+    <motion.div
+      ref={rootRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Image viewer: ${image.name}`}
+      data-lightbox
+      // Always dark, in both themes: an image reads best on a dark surround.
+      className="dark fixed inset-0 z-[75] flex flex-col bg-[rgb(13_14_16/0.94)] text-[var(--ink)] backdrop-blur-sm"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0, transition: spring.moderate.exit }}
+      transition={spring.moderate}
+    >
+      <div className="flex h-12 shrink-0 items-center gap-2 pr-2 pl-4">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13px] text-[var(--ink)]" title={image.name}>
+            {image.name}
+          </div>
+        </div>
+        <span data-lightbox-meta className="hidden font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)] sm:inline">
+          {natural ? `${natural.w} × ${natural.h}` : 'Loading'}
+          {many ? ` · ${safeIndex + 1} of ${images.length}` : ''}
+        </span>
+        <div className="flex items-center gap-0.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-compact"
+            aria-label="Zoom out"
+            title="Zoom out (-)"
+            disabled={!zoomed}
+            onClick={() => zoomBy(1 / ZOOM_STEP)}
+          >
+            <Minus strokeWidth={1.5} />
+          </Button>
+          <button
+            type="button"
+            data-lightbox-zoom
+            aria-label={`Zoom ${percent} percent. Show actual size`}
+            title="Actual size (1)"
+            onClick={() => zoomTo(actualScale)}
+            className="h-7 min-w-[52px] cursor-pointer rounded-md px-1.5 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)] transition-colors duration-80 hover:bg-[var(--hover)] hover:text-[var(--ink)]"
+          >
+            {percent}%
+          </button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-compact"
+            aria-label="Zoom in"
+            title="Zoom in (+)"
+            disabled={view.scale >= maxScale}
+            onClick={() => zoomBy(ZOOM_STEP)}
+          >
+            <Plus strokeWidth={1.5} />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-compact"
+            aria-label="Fit to screen"
+            title="Fit to screen (0)"
+            disabled={!zoomed}
+            onClick={() => setView(FIT)}
+          >
+            <Maximize strokeWidth={1.5} />
+          </Button>
+          <Button variant="ghost" size="icon-compact" asChild>
+            <a href={image.src} target="_blank" rel="noopener noreferrer" aria-label="Open original in a new tab" title="Open original">
+              <ExternalLink strokeWidth={1.5} />
+            </a>
+          </Button>
+          <Button
+            ref={closeRef}
+            type="button"
+            variant="ghost"
+            size="icon-compact"
+            aria-label="Close image viewer"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <X strokeWidth={1.5} />
+          </Button>
+        </div>
+      </div>
+
+      <div
+        ref={stageRef}
+        data-lightbox-stage
+        className={cn(
+          'relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden select-none',
+          zoomed ? (dragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-out'
+        )}
+        onClick={(e) => {
+          // A click on the surround closes; a click that ended a drag does not.
+          if (e.target === e.currentTarget) onClose();
+        }}
+        onWheel={(e) => zoomBy(Math.exp(-e.deltaY * 0.0016))}
+      >
+        <motion.img
+          key={image.src}
+          src={image.src}
+          alt={image.alt}
+          draggable={false}
+          decoding="async"
+          onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+          style={natural ? { width: shownW, height: shownH } : { maxWidth: '100%', maxHeight: '100%' }}
+          className={cn('ci-checker max-w-none rounded-[3px]', !zoomed && 'cursor-zoom-in')}
+          initial={{ opacity: 0, scale: 0.97 }}
+          animate={{ opacity: natural ? 1 : 0, scale: view.scale, x: view.x, y: view.y }}
+          transition={dragging ? { duration: 0 } : spring.moderate}
+          onClick={(e) => {
+            // One click zooms to actual size, the next goes back to the fitted view. A click that
+            // ended a drag is the end of a pan, not a zoom.
+            e.stopPropagation();
+            if (drag.current?.moved) return;
+            if (zoomed) setView(FIT);
+            else zoomTo(actualScale > 1.001 ? actualScale : 2);
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            drag.current = { id: e.pointerId, startX: e.clientX, startY: e.clientY, x: view.x, y: view.y, moved: false };
+            if (!zoomed) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setDragging(true);
+          }}
+          onPointerMove={(e) => {
+            const d = drag.current;
+            if (!d || d.id !== e.pointerId || !zoomed) return;
+            const dx = e.clientX - d.startX;
+            const dy = e.clientY - d.startY;
+            if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+            setView((current) => clamp({ scale: current.scale, x: d.x + dx, y: d.y + dy }));
+          }}
+          onPointerUp={(e) => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+            setDragging(false);
+          }}
+          onPointerCancel={() => {
+            drag.current = null;
+            setDragging(false);
+          }}
+        />
+
+        {many && (
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              aria-label="Previous image"
+              title="Previous image (←)"
+              onClick={(e) => {
+                e.stopPropagation();
+                step(-1);
+              }}
+              className="absolute top-1/2 left-3 -translate-y-1/2"
+            >
+              <ChevronLeft strokeWidth={1.5} />
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              aria-label="Next image"
+              title="Next image (→)"
+              onClick={(e) => {
+                e.stopPropagation();
+                step(1);
+              }}
+              className="absolute top-1/2 right-3 -translate-y-1/2"
+            >
+              <ChevronRight strokeWidth={1.5} />
+            </Button>
+          </>
+        )}
+      </div>
+
+      <div className="flex h-9 shrink-0 items-center justify-center gap-3 px-4 font-mono text-[11px] text-[var(--ink-tertiary)]">
+        <span className="sm:hidden">
+          {natural ? `${natural.w} × ${natural.h}` : ''}
+          {many ? ` · ${safeIndex + 1} of ${images.length}` : ''}
+        </span>
+        <span className="hidden sm:inline">
+          {many ? '← → move · ' : ''}0 fit · 1 actual size · Esc close
+        </span>
+      </div>
+    </motion.div>,
+    document.body
+  );
+}

@@ -1,0 +1,108 @@
+import { useEffect, useMemo, useRef, type ReactNode, type Ref } from 'react';
+import type { LucideIcon } from 'lucide-react';
+import type { Tone } from '@/components/ToneBadge';
+import { ChatBubble, DatePill } from './ChatBubble';
+import { groupChatMessages, type ChatMessage, type ChatRow } from './grouping';
+import { useStuckDatePills } from './useStuckDatePills';
+
+interface DaySection {
+  key: string;
+  label: string | null;
+  rows: Extract<ChatRow, { type: 'message' }>[];
+}
+
+function toSections(rows: ChatRow[]): DaySection[] {
+  const sections: DaySection[] = [];
+  for (const row of rows) {
+    if (row.type === 'date') {
+      sections.push({ key: row.key, label: row.label, rows: [] });
+      continue;
+    }
+    if (sections.length === 0) sections.push({ key: 'undated', label: null, rows: [] });
+    sections[sections.length - 1].rows.push(row);
+  }
+  return sections;
+}
+
+/**
+ * A conversation as chat bubbles: grouped by sender, split by day with sticky date pills, the
+ * agent or contact on the left and the operator on the right. It only lays the rows out. The
+ * scrolling belongs to the `MessageScroller` it sits in, so the Inbox and Comms share it.
+ */
+export function ChatThread({
+  messages,
+  nowMs,
+  channelIcon,
+  showSenderNames,
+  askRef,
+  askTone = 'normal',
+  askBadge = 'Needs you',
+  onLoadFull,
+  renderBody,
+  renderFooter,
+  draftBadge = 'Draft, not sent',
+}: {
+  messages: ChatMessage[];
+  nowMs?: number;
+  channelIcon?: LucideIcon;
+  /** Name each inbound group. Defaults to on when more than one person writes on the left. */
+  showSenderNames?: boolean;
+  /** Receives the ask bubble's row, so the view can bring it on screen. */
+  askRef?: Ref<HTMLDivElement>;
+  askTone?: Tone;
+  askBadge?: string;
+  onLoadFull?: (id: string) => Promise<string>;
+  /** A custom body for a message: the inline editor of a draft, for example. */
+  renderBody?: (message: ChatMessage) => ReactNode;
+  renderFooter?: (message: ChatMessage) => ReactNode;
+  draftBadge?: string;
+}) {
+  const rows = useMemo(() => groupChatMessages(messages, nowMs), [messages, nowMs]);
+  const sections = useMemo(() => toSections(rows), [rows]);
+  const manySenders = useMemo(
+    () => new Set(messages.filter((m) => m.side === 'in').map((m) => m.sender)).size > 1,
+    [messages]
+  );
+  const namesOn = showSenderNames ?? manySenders;
+
+  // History that is there when the thread opens does not animate. What arrives later springs in.
+  const seen = useRef<Set<string> | null>(null);
+  if (seen.current === null) seen.current = new Set(messages.map((m) => m.id));
+  useEffect(() => {
+    for (const m of messages) seen.current?.add(m.id);
+  }, [messages]);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  useStuckDatePills(rootRef, sections.length);
+
+  return (
+    <div ref={rootRef} data-chat-thread className="flex flex-col">
+      {sections.map((section) => (
+        <section key={section.key} data-chat-day={section.label ?? undefined} className="flex flex-col">
+          {section.label && <DatePill label={section.label} />}
+          {section.rows.map((row) => {
+            const variant = row.message.variant ?? 'message';
+            return (
+              <ChatBubble
+                key={row.key}
+                ref={variant === 'ask' ? askRef : undefined}
+                message={row.message}
+                first={row.first}
+                last={row.last}
+                showSender={namesOn}
+                channelIcon={channelIcon}
+                animateIn={!seen.current?.has(row.message.id)}
+                tone={askTone}
+                badge={variant === 'ask' ? askBadge : variant === 'draft' ? draftBadge : undefined}
+                onLoadFull={onLoadFull}
+                footer={renderFooter?.(row.message)}
+              >
+                {renderBody?.(row.message)}
+              </ChatBubble>
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
+}
