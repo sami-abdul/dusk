@@ -593,7 +593,7 @@ export function classifyCommsAttention(input: {
       )
   );
   const newestWithoutConditionalApproval = newest.replace(
-    /(?:(?:^|[,.;:!?\n]\s*)had\s+[^,.;:!?\n]{1,40}?\bbeen\b|\b(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|the\s+moment|upon|subject\s+to|in\s+case|should|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b)[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/gi,
+    /\b(?:had\s+(?!(?:(?:already|just|previously|recently|actually|officially|formally|finally|fully|also|still|even|now|then|long)\s+)*been\b)[^,.;:!?\n]{1,40}?\bbeen\b|(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|the\s+moment|upon|subject\s+to|in\s+case|should|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b)[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/gi,
     ' '
   );
   const teamExplicitlyApproves = /\b(?:approved|signed\s+off)\b/i.test(newestWithoutConditionalApproval);

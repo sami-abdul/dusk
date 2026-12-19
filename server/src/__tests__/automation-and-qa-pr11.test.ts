@@ -3438,6 +3438,8 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
     expect(commsTeam('Can you approve the PO?', "It will be sent once I've approved it").state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', "It isn't approved yet, the PO will be sent at 5pm").state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'Had the PO been approved, we would have sent it').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'We would have sent it had the PO been approved.').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'We would have sent it had the PO been signed off.').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'I had already approved the PO. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'I had it approved this morning.').waitReason).toBe('handled_by_team');
