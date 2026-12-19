@@ -21,6 +21,7 @@ interface WattsonUsageLine {
     provider: string;
     provider_id: string;
     state: string;
+    error?: string | null;
     can_serve: boolean;
     five_hour: number | null;
     seven_day: number | null;
@@ -39,6 +40,14 @@ export interface HealthAndUsageResult {
   subscriptions: SubscriptionStatus[];
   alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[];
   failedSourcePrefixes: string[];
+  /** Health check ID prefixes whose stored rows should be preserved because the source file was unreadable or empty. */
+  preserveHealthPrefixes?: string[];
+  /** True when usage readings were unreadable, corrupt, or empty without positive account evidence. */
+  preserveSubscriptions?: boolean;
+  /** Subscription IDs whose raw usage reading explicitly reported a quota-limited state (not unknown/error/empty). */
+  verifiedLimitedSubIds?: Set<string>;
+  /** Subscription IDs synthesized solely from runs.jsonl (no readings.jsonl entry). */
+  syntheticRunsOnlySubIds?: Set<string>;
 }
 
 export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
@@ -153,6 +162,10 @@ export async function collectHealthAndUsage(
   const subscriptions: SubscriptionStatus[] = [];
   const alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const failedSourcePrefixes: string[] = [];
+  const preserveHealthPrefixes: string[] = [];
+  let preserveSubscriptions = false;
+  const verifiedLimitedSubIds = new Set<string>();
+  const syntheticRunsOnlySubIds = new Set<string>();
 
   // 0. Subscriptions & Usage FIRST so signed-out re-auth checks are authoritative
   //    (quota low / exhausted is managed by agents and NEVER triggers Health alerts or inbox cards).
@@ -174,75 +187,107 @@ export async function collectHealthAndUsage(
   try {
     const lastLine = readLastLineTail(readingsPath);
     if (!lastLine) {
-      // Without a readable usage reading, preserve existing re-auth alerts until recovery is confirmed
+      // Without a readable usage reading, preserve existing re-auth alerts and subscriptions until recovery is confirmed
       failedSourcePrefixes.push('health:sub-auth:');
+      preserveHealthPrefixes.push('sub-auth:');
+      preserveSubscriptions = true;
     } else {
       const parsed = JSON.parse(lastLine) as WattsonUsageLine;
-      const updatedAt = parsed.at ?? now;
-      for (const acc of parsed.accounts ?? []) {
-        seenProviders.add(acc.provider_id);
-        const stats = providerRuns24h.get(acc.provider_id) ?? { runs: 0, failed: 0 };
-        const lowAccState = (acc.state ?? '').toLowerCase();
-        const needsReauth =
-          !acc.can_serve &&
-          /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i.test(
-            lowAccState
-          );
-        const state: SubscriptionStatus['state'] = acc.can_serve
-          ? 'can_serve'
-          : needsReauth
-            ? 'signed_out'
-            : 'limited';
-        const orderIdx = orderList.indexOf(acc.name);
-        subscriptions.push({
-          id: `sub_${acc.name}`,
-          name: acc.name,
-          provider: acc.provider,
-          providerId: acc.provider_id,
-          state,
-          canServe: Boolean(acc.can_serve),
-          fiveHourPct: acc.five_hour,
-          sevenDayPct: acc.seven_day,
-          fiveHourResetsAt: acc.five_hour_resets,
-          sevenDayResetsAt: acc.seven_day_resets,
-          runs24h: stats.runs,
-          failedRuns24h: stats.failed,
-          routingOrder: orderIdx >= 0 ? orderIdx + 1 : null,
-          isLastResort: lastResort.has(acc.name),
-          updatedAt,
-        });
-        if (state === 'signed_out') {
-          signedOutSubs.push({ name: acc.name, provider: acc.provider, updatedAt });
-          const checkId = `sub-auth:${acc.name}`;
-          health.push({
-            id: checkId,
-            category: 't3',
-            name: `Subscription Auth: ${acc.name}`,
-            state: 'broken',
-            summary: `${acc.name} (${acc.provider}) is signed out and needs re-authentication`,
-            detail: `Reported state: ${acc.state}`,
-            repairHint: `Re-authenticate ${acc.name} on ${hostName} so agents can use it again.`,
-            lastCheckedAt: updatedAt,
-            lastSuccessAt: null,
+      const accounts = Array.isArray(parsed?.accounts) ? parsed.accounts : [];
+      if (accounts.length === 0) {
+        // Valid JSON with an empty accounts list gives no positive evidence of restored logins
+        failedSourcePrefixes.push('health:sub-auth:');
+        preserveHealthPrefixes.push('sub-auth:');
+        preserveSubscriptions = true;
+      } else {
+        const updatedAt = typeof parsed.at === 'string' && parsed.at ? parsed.at : now;
+        for (const acc of accounts) {
+          if (!acc || typeof acc !== 'object') continue;
+          const accName = typeof acc.name === 'string' && acc.name ? acc.name : String(acc.provider_id ?? 'unknown');
+          const accProvider = typeof acc.provider === 'string' && acc.provider ? acc.provider : 'other';
+          const accProviderId =
+            typeof acc.provider_id === 'string' && acc.provider_id ? acc.provider_id : accName;
+          seenProviders.add(accProviderId);
+          const stats = providerRuns24h.get(accProviderId) ?? { runs: 0, failed: 0 };
+          const canServe = acc.can_serve === true;
+          const lowAccState = typeof acc.state === 'string' ? acc.state.trim().toLowerCase() : '';
+          const lowAccError = typeof acc.error === 'string' ? acc.error.trim().toLowerCase() : '';
+          const stateAuthRe =
+            /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i;
+          // On usage errors with state="unknown", only hard sign-out codes (no_token, unauthorized,
+          // invalid_grant) raise urgent sign-out alerts. Routine `token_expired` self-refreshes on
+          // the next session and must not trigger quiet-hours urgent notifications.
+          const hardErrorAuthRe =
+            /(?:no[_ -]?token|unauth|invalid[_ -]?grant|signed[_ -]?out|reauth|login|auth_?required|logged[_ -]?out)/i;
+          const needsReauth =
+            !canServe && (stateAuthRe.test(lowAccState) || (Boolean(lowAccError) && hardErrorAuthRe.test(lowAccError)));
+          const isExplicitLimited =
+            !canServe &&
+            !needsReauth &&
+            /^(?:limited|cannot[_ -]?serve|rate[_ -]?(?:limited|exhausted)|quota[_ -]?(?:limited|exceeded|exhausted)|usage[_ -]?(?:limited|exceeded|exhausted)|exhausted|throttled|cooldown|capped|over[_ -]?limit|at[_ -]?limit|waiting[_ -]?reset|resetting)$/i.test(
+              lowAccState
+            );
+          const state: SubscriptionStatus['state'] = canServe
+            ? 'can_serve'
+            : needsReauth
+              ? 'signed_out'
+              : 'limited';
+          if (isExplicitLimited) {
+            verifiedLimitedSubIds.add(`sub_${accName}`);
+          }
+          const orderIdx = orderList.indexOf(accName);
+          subscriptions.push({
+            id: `sub_${accName}`,
+            name: accName,
+            provider: accProvider,
+            providerId: accProviderId,
+            state,
+            canServe,
+            fiveHourPct: typeof acc.five_hour === 'number' ? acc.five_hour : null,
+            sevenDayPct: typeof acc.seven_day === 'number' ? acc.seven_day : null,
+            fiveHourResetsAt: typeof acc.five_hour_resets === 'string' ? acc.five_hour_resets : null,
+            sevenDayResetsAt: typeof acc.seven_day_resets === 'string' ? acc.seven_day_resets : null,
+            runs24h: stats.runs,
+            failedRuns24h: stats.failed,
+            routingOrder: orderIdx >= 0 ? orderIdx + 1 : null,
+            isLastResort: lastResort.has(accName),
+            updatedAt,
           });
-          alertCards.push(
-            makeBrokenAlertCard(config, {
+          if (state === 'signed_out') {
+            signedOutSubs.push({ name: accName, provider: accProvider, updatedAt });
+            const checkId = `sub-auth:${accName}`;
+            health.push({
               id: checkId,
-              title: `Re-authenticate subscription: ${acc.name}`,
-              summary: `${acc.name} (${acc.provider}) is signed out and needs re-authentication.`,
-              body: `Subscription **${acc.name}** (${acc.provider}) reported state \`${acc.state}\` at ${updatedAt}.\n\nRe-authenticate this account so agents can resume serving from it.`,
-              ask: `Re-authenticate ${acc.name} (${acc.provider})`,
-              sender: 'Subscription Auth',
-              channel: 'Auth Monitor',
-              checkedAt: updatedAt,
-              score: 118,
-            })
-          );
+              category: 't3',
+              name: `Subscription Auth: ${accName}`,
+              state: 'broken',
+              summary: `${accName} (${accProvider}) is signed out and needs re-authentication`,
+              detail: `Reported state: ${acc.state ?? 'signed_out'}`,
+              repairHint: `Re-authenticate ${accName} on ${hostName} so agents can use it again.`,
+              lastCheckedAt: updatedAt,
+              lastSuccessAt: null,
+            });
+            alertCards.push(
+              makeBrokenAlertCard(config, {
+                id: checkId,
+                title: `Re-authenticate subscription: ${accName}`,
+                summary: `${accName} (${accProvider}) is signed out and needs re-authentication.`,
+                body: `Subscription **${accName}** (${accProvider}) reported state \`${acc.state ?? 'signed_out'}\` at ${updatedAt}.\n\nRe-authenticate this account so agents can resume serving from it.`,
+                ask: `Re-authenticate ${accName} (${accProvider})`,
+                sender: 'Subscription Auth',
+                channel: 'Auth Monitor',
+                checkedAt: updatedAt,
+                score: 118,
+              })
+            );
+          }
         }
       }
     }
   } catch (err) {
     failedSourcePrefixes.push('health:sub-auth:');
+    preserveHealthPrefixes.push('sub-auth:');
+    preserveSubscriptions = true;
     console.warn('[usage] readings.jsonl parse failed:', (err as Error).message);
   }
 
@@ -255,13 +300,17 @@ export async function collectHealthAndUsage(
         : providerId.startsWith('claude')
           ? 'claude'
           : 'other';
+    const syntheticId = `sub_${providerId}`;
+    syntheticRunsOnlySubIds.add(syntheticId);
     subscriptions.push({
-      id: `sub_${providerId}`,
+      id: syntheticId,
       name: providerId.replace(/^antigravity_/, 'antigravity:'),
       provider,
       providerId,
-      state: 'can_serve',
-      canServe: true,
+      // Providers observed only in runs.jsonl (omitted from readings.jsonl) must NEVER synthesize
+      // can_serve, otherwise a partial reading clears an open signed-out alert.
+      state: 'limited',
+      canServe: false,
       fiveHourPct: null,
       sevenDayPct: null,
       fiveHourResetsAt: null,
@@ -299,29 +348,37 @@ export async function collectHealthAndUsage(
           lastSuccessAt: checkedAt,
         });
       }
+      if (!Array.isArray(data.checks) || data.checks.length === 0) {
+        failedSourcePrefixes.push('health:wattson:');
+        preserveHealthPrefixes.push('wattson:');
+      }
       for (const chk of data.checks ?? []) {
-        const isUpdaterConnector = chk.name === 'updater';
-        const isLoginAuthCheck = chk.name === 'logins';
+        if (!chk || typeof chk !== 'object') continue;
+        const chkName = typeof chk.name === 'string' && chk.name.trim() ? chk.name.trim() : 'unknown';
+        const chkState = typeof chk.state === 'string' ? chk.state : 'unknown';
+        const chkLine = typeof chk.line === 'string' && chk.line.trim() ? chk.line : `${chkName}: ${chkState}`;
+        const isUpdaterConnector = chkName === 'updater';
+        const isLoginAuthCheck = chkName === 'logins';
         const allowBrokenAlert =
           isUpdaterConnector || (isLoginAuthCheck && signedOutSubs.length === 0);
 
-        const rawBroken = chk.state === 'broken';
+        const rawBroken = chkState === 'broken';
         const mappedState: HealthCheck['state'] =
-          chk.state === 'ok'
+          chkState === 'ok'
             ? 'ok'
             : rawBroken
               ? allowBrokenAlert
                 ? 'broken'
                 : 'degraded'
-              : chk.state === 'note' || chk.state === 'warn'
+              : chkState === 'note' || chkState === 'warn'
                 ? 'degraded'
                 : 'unknown';
         const category: HealthCheck['category'] = isUpdaterConnector
           ? 'connector'
-          : chk.name.startsWith('t3.') || isLoginAuthCheck
+          : chkName.startsWith('t3.') || isLoginAuthCheck
             ? 't3'
             : 'host';
-        const checkId = `wattson:${chk.name}`;
+        const checkId = `wattson:${chkName}`;
         health.push({
           id: checkId,
           category,
@@ -329,10 +386,10 @@ export async function collectHealthAndUsage(
             ? 'Vault Updater Connector'
             : isLoginAuthCheck
               ? 'Subscription Logins'
-              : `Host: ${chk.name}`,
+              : `Host: ${chkName}`,
           state: mappedState,
-          summary: chk.line,
-          detail: chk.items && chk.items.length > 0 ? chk.items.join(', ') : null,
+          summary: chkLine,
+          detail: Array.isArray(chk.items) && chk.items.length > 0 ? chk.items.map(String).join(', ') : null,
           repairHint: isLoginAuthCheck
             ? 'Re-authenticate expired provider login files on the host.'
             : isUpdaterConnector
@@ -344,7 +401,7 @@ export async function collectHealthAndUsage(
 
         if (mappedState === 'broken') {
           if (isLoginAuthCheck && Array.isArray(chk.items) && chk.items.length > 0) {
-            const brokenHints = chk.items.map((x) => x.toLowerCase());
+            const brokenHints = chk.items.map((x) => String(x ?? '').toLowerCase());
             for (const sub of subscriptions) {
               if (
                 brokenHints.some(
@@ -379,9 +436,13 @@ export async function collectHealthAndUsage(
           );
         }
       }
+    } else {
+      failedSourcePrefixes.push('health:wattson:');
+      preserveHealthPrefixes.push('wattson:');
     }
   } catch (err) {
     failedSourcePrefixes.push('health:wattson:');
+    preserveHealthPrefixes.push('wattson:');
     health.push({
       id: 'wattson:reader',
       category: 'host',
@@ -453,7 +514,12 @@ export async function collectHealthAndUsage(
         { state: HealthCheck['state']; summary: string; lastSuccess: string | null; lastAttempt: string | null }
       >();
 
-      for (const [key, val] of Object.entries(raw.sources ?? {})) {
+      const sourceEntries = Object.entries(raw.sources ?? {});
+      if (sourceEntries.length === 0) {
+        failedSourcePrefixes.push('health:vault-connector:');
+        preserveHealthPrefixes.push('vault-connector:');
+      }
+      for (const [key, val] of sourceEntries) {
         const prefix = key.split(':')[0];
         if (EXCLUDED_VAULT_SOURCES.has(prefix)) continue;
         if (val.active_scope === false) continue;
@@ -562,9 +628,13 @@ export async function collectHealthAndUsage(
           );
         }
       }
+    } else {
+      failedSourcePrefixes.push('health:vault-connector:');
+      preserveHealthPrefixes.push('vault-connector:');
     }
   } catch (err) {
     failedSourcePrefixes.push('health:vault-connector:');
+    preserveHealthPrefixes.push('vault-connector:');
     console.warn('[health] source-sync-state read failed:', (err as Error).message);
   }
 
@@ -646,5 +716,14 @@ export async function collectHealthAndUsage(
     lastSuccessAt: now,
   });
 
-  return { health, subscriptions, alertCards, failedSourcePrefixes };
+  return {
+    health,
+    subscriptions,
+    alertCards,
+    failedSourcePrefixes,
+    preserveHealthPrefixes,
+    preserveSubscriptions,
+    verifiedLimitedSubIds,
+    syntheticRunsOnlySubIds,
+  };
 }

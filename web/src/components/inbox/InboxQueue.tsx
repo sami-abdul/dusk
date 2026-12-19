@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, CheckCheck, Clock, RotateCcw, Search, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
+import { useCardOutboxBadges, type CardOutboxBadge } from '@/components/composer/useMessageQueue';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
@@ -16,6 +17,7 @@ import type { CardStatus, InboxCard } from '@/lib/types';
 import {
   formatDueChip,
   formatElapsedShort,
+  getRemainingDecisionItems,
   getUrgencyLevel,
   getUrgencyStyle,
   type OpenCardSection,
@@ -34,6 +36,7 @@ function QueueRow({
   selectMode,
   checked,
   workspaceLabel,
+  outboxBadge,
   registerItem,
   onSelect,
 }: {
@@ -45,6 +48,7 @@ function QueueRow({
   checked: boolean;
   /** Shown when the queue mixes workspaces. */
   workspaceLabel: string | null;
+  outboxBadge: CardOutboxBadge | null;
   registerItem: (index: number, el: HTMLElement | null) => void;
   onSelect: () => void;
 }) {
@@ -54,6 +58,16 @@ function QueueRow({
   const urgency = getUrgencyStyle(level);
   const due = formatDueChip(card, nowMs);
   const open = card.status === 'open';
+  const trackerCount =
+    card.kind === 'tracker_triage' && Array.isArray(card.metadata?.trackerItemIds)
+      ? card.metadata.trackerItemIds.length
+      : 0;
+  const remainingDecisions =
+    card.kind === 'tracker_triage' && trackerCount > 0
+      ? trackerCount
+      : card.items.length > 1
+        ? getRemainingDecisionItems(card).length
+        : card.items.length;
 
   return (
     <motion.button
@@ -130,8 +144,31 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {((open && urgency.showPill) || due || workspaceLabel || card.items.length > 1) && (
+        {((open && urgency.showPill) || due || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
+            {outboxBadge?.status === 'sending' && (
+              <ToneBadge
+                tone="brand"
+                data-queue-outbox="sending"
+                icon={<Loader2 className="size-2.5 animate-spin" strokeWidth={2.2} aria-hidden />}
+              >
+                Sending
+              </ToneBadge>
+            )}
+            {outboxBadge?.status === 'queued' && (
+              <ToneBadge tone="neutral" data-queue-outbox="queued" numeric>
+                {outboxBadge.count} queued
+              </ToneBadge>
+            )}
+            {outboxBadge?.status === 'failed' && (
+              <ToneBadge
+                tone="urgent"
+                data-queue-outbox="failed"
+                icon={<AlertCircle className="size-2.5" strokeWidth={2.2} aria-hidden />}
+              >
+                Send failed
+              </ToneBadge>
+            )}
             {open && urgency.showPill && <ToneBadge tone="urgent">Urgent</ToneBadge>}
             {due && (
               <ToneBadge
@@ -142,9 +179,9 @@ function QueueRow({
                 {due.label}
               </ToneBadge>
             )}
-            {card.items.length > 1 && (
+            {remainingDecisions > 1 && (
               <ToneBadge tone="brand" numeric>
-                {card.items.length} decisions
+                {remainingDecisions} {card.kind === 'tracker_triage' ? 'due items' : 'decisions'}
               </ToneBadge>
             )}
             {workspaceLabel && <ToneBadge tone="neutral">{workspaceLabel}</ToneBadge>}
@@ -209,6 +246,7 @@ export function InboxQueue({
 }: InboxQueueProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
+  const outboxBadges = useCardOutboxBadges();
   const noneSelected = batchBusy || selectedCount === 0;
 
   const row = (card: InboxCard, index: number) => (
@@ -221,6 +259,7 @@ export function InboxQueue({
       selectMode={selectMode}
       checked={selectedIds.has(card.id)}
       workspaceLabel={workspaceLabelFor ? workspaceLabelFor(card) : null}
+      outboxBadge={outboxBadges.get(card.id) ?? null}
       registerItem={hover.registerItem}
       onSelect={() => (selectMode ? onToggleSelected(card.id) : onOpenCard(card.id))}
     />
@@ -408,7 +447,12 @@ export function InboxQueue({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+      <div
+        id={`queue-status-panel-${TAB_ORDER.indexOf(statusTab)}`}
+        role="tabpanel"
+        aria-labelledby={`queue-status-tab-${TAB_ORDER.indexOf(statusTab)}`}
+        className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
+      >
         {cards.length === 0 ? (
           <p data-queue-empty className="px-4 py-10 text-center text-[13px] text-[var(--ink-tertiary)]">
             No {statusTab} cards in this view.
@@ -442,6 +486,17 @@ export function InboxQueue({
           </div>
         )}
       </div>
+      {TAB_ORDER.map((tab, idx) =>
+        tab === statusTab ? null : (
+          <div
+            key={`panel-placeholder-${tab}`}
+            id={`queue-status-panel-${idx}`}
+            role="tabpanel"
+            aria-labelledby={`queue-status-tab-${idx}`}
+            hidden
+          />
+        )
+      )}
     </aside>
   );
 }

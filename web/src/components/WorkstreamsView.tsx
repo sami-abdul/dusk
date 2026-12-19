@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ChevronDown,
@@ -14,11 +14,20 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import {
+  buildFallbackProviderCatalog,
+  ModelEffortPicker,
+  resolveValidEffort,
+  resolveWorkstreamEffort,
+} from '@/components/composer/ModelEffortPicker';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { MarkdownText } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
+import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import { pr11Api } from '@/lib/pr11-api';
+import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
 import type { DashboardSnapshot, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
@@ -35,6 +44,9 @@ const PR_CHIP =
 interface WorkstreamsViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
+  providerCatalog?: ProviderCatalogEntry[];
+  highlightWorkstreamId?: string | null;
+  onHighlightHandled?: () => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onJumpToCard: (threadId: string) => void;
   onNewWorkstream?: () => void;
@@ -52,6 +64,9 @@ function ciDotClass(state: OpenPullRequest['checksState']): { cls: string; label
 export function WorkstreamsView({
   snapshot,
   workspaceFilter,
+  providerCatalog = [],
+  highlightWorkstreamId,
+  onHighlightHandled,
   onSnapshot,
   onJumpToCard,
   onNewWorkstream,
@@ -62,9 +77,15 @@ export function WorkstreamsView({
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedSub, setSelectedSub] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('');
+  const [selectedEffort, setSelectedEffort] = useState<string | null>(null);
+  const [selectedEffortOptionId, setSelectedEffortOptionId] = useState<string | null>(null);
   const [laneBusyThreadIds, setLaneBusyThreadIds] = useState<Set<string>>(() => new Set());
   const [peekThreadId, setPeekThreadId] = useState<string | null>(null);
   const [peekMessages, setPeekMessages] = useState<ThreadMessageItem[]>([]);
+  const [expandedPeekIds, setExpandedPeekIds] = useState<Set<string>>(() => new Set());
+  const [peekFullTextById, setPeekFullTextById] = useState<Record<string, string>>({});
+  const [peekFullLoadingIds, setPeekFullLoadingIds] = useState<Set<string>>(() => new Set());
+  const [peekFullErrorById, setPeekFullErrorById] = useState<Record<string, string>>({});
   const [peekLoading, setPeekLoading] = useState(false);
   const [peekError, setPeekError] = useState<string | null>(null);
   const peekCacheRef = useRef<Map<string, { versionKey: string; messages: ThreadMessageItem[] }>>(
@@ -72,6 +93,23 @@ export function WorkstreamsView({
   );
   const peekReqIdRef = useRef(0);
   const activePeekThreadRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!highlightWorkstreamId) return;
+    setStatusFilter('all');
+    setQuery('');
+    const target = snapshot.workstreams.find((w) => w.id === highlightWorkstreamId);
+    if (target) {
+      if (target.status === 'idle' && target.openPrs.length === 0) setIdleOpen(true);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(`[data-workstream-id="${CSS.escape(target.id)}"]`)?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      });
+    }
+    onHighlightHandled?.();
+  }, [highlightWorkstreamId, snapshot.workstreams, onHighlightHandled]);
 
   const wsLabelMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -115,16 +153,28 @@ export function WorkstreamsView({
     [snapshot.subscriptions]
   );
 
+  const catalogEntries = useMemo(
+    () =>
+      providerCatalog.length > 0
+        ? providerCatalog
+        : buildFallbackProviderCatalog(snapshot.subscriptions),
+    [providerCatalog, snapshot.subscriptions]
+  );
+
   const availableSubIds = useMemo(
-    () => new Set(snapshot.subscriptions.map((s) => s.providerId)),
-    [snapshot.subscriptions]
+    () => new Set([...snapshot.subscriptions.map((s) => s.providerId), ...catalogEntries.map((e) => e.providerId)]),
+    [snapshot.subscriptions, catalogEntries]
   );
 
   const chooseTargetModel = useCallback(
     (targetProviderId: string, currentProvider: string, currentModel: string) => {
+      const catEntry = catalogEntries.find((e) => e.providerId === targetProviderId);
       const targetSub = snapshot.subscriptions.find((s) => s.providerId === targetProviderId);
-      const targetFamily = inferProviderFamily(targetSub?.provider || targetProviderId);
-      const presets = MODEL_PRESETS_BY_PROVIDER[targetFamily] ?? [];
+      const targetFamily = inferProviderFamily(catEntry?.provider || targetSub?.provider || targetProviderId);
+      const presets =
+        catEntry && catEntry.models.length > 0
+          ? catEntry.models.map((m) => m.id)
+          : (MODEL_PRESETS_BY_PROVIDER[targetFamily] ?? []);
       const currentSub = snapshot.subscriptions.find((s) => s.providerId === currentProvider);
       const currentFamily = inferProviderFamily(currentSub?.provider || currentProvider);
       if (
@@ -136,16 +186,10 @@ export function WorkstreamsView({
       ) {
         return currentModel;
       }
-      return presets[0] ?? '';
+      return catEntry?.defaultModel ?? presets[0] ?? '';
     },
-    [snapshot.subscriptions]
+    [catalogEntries, snapshot.subscriptions]
   );
-
-  const selectedConfigPresets = useMemo(() => {
-    const sub = snapshot.subscriptions.find((s) => s.providerId === selectedSub);
-    const family = inferProviderFamily(sub?.provider || selectedSub);
-    return MODEL_PRESETS_BY_PROVIDER[family] ?? [];
-  }, [snapshot.subscriptions, selectedSub]);
 
   const loadPeekMessages = useCallback(
     async (threadId: string, versionKey: string, force = false) => {
@@ -192,6 +236,7 @@ export function WorkstreamsView({
     }
     const versionKey = `${ws.itemCount}:${ws.lastActivityAt}`;
     setPeekThreadId(ws.threadId);
+    setExpandedPeekIds(new Set());
     void loadPeekMessages(ws.threadId, versionKey, false);
   };
 
@@ -224,6 +269,7 @@ export function WorkstreamsView({
     return (
       <div
         key={ws.id}
+        data-workstream-id={ws.id}
         className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--hairline-strong)]"
       >
         {/* The title column asks for 14rem before it shares the line, so on a phone the actions
@@ -250,6 +296,10 @@ export function WorkstreamsView({
               <div className="-ml-3.5 flex flex-wrap gap-y-0.5">
                 <span className={cn(META_FACT, 'font-mono text-[11px]')}>
                   {ws.activeModel !== 'unknown' ? ws.activeModel : ws.activeProvider}
+                  {(() => {
+                    const eff = resolveWorkstreamEffort(ws, catalogEntries).effort;
+                    return eff ? ` · ${eff}` : '';
+                  })()}
                 </span>
                 <span className={cn(META_FACT, 'tabular-nums')}>active {formatRelativeTime(ws.lastActivityAt)}</span>
                 {ws.runningWorkersCount > 0 && (
@@ -301,10 +351,26 @@ export function WorkstreamsView({
                     current?.providerId ??
                     healthySubs[0]?.providerId ??
                     snapshot.subscriptions.find((s) => s.state !== 'signed_out')?.providerId ??
+                    catalogEntries[0]?.providerId ??
                     snapshot.subscriptions[0]?.providerId ??
                     '';
+                  const resolvedEff = resolveWorkstreamEffort(ws, catalogEntries);
+                  const targetModel = chooseTargetModel(initialSub, ws.activeProvider, ws.activeModel);
+                  const targetEntry = catalogEntries.find((e) => e.providerId === initialSub);
+                  const targetModelObj = targetEntry?.models.find((m) => m.id === targetModel) ?? targetEntry?.models[0] ?? null;
+                  const validatedEffort =
+                    initialSub === ws.activeProvider
+                      ? resolvedEff
+                      : targetModelObj
+                        ? (() => {
+                            const r = resolveValidEffort(targetModelObj, resolvedEff.effort);
+                            return { effort: r.effort, effortOptionId: r.optionId };
+                          })()
+                        : { effort: null, effortOptionId: null };
                   setSelectedSub(initialSub);
-                  setSelectedModel(chooseTargetModel(initialSub, ws.activeProvider, ws.activeModel));
+                  setSelectedModel(targetModel);
+                  setSelectedEffort(validatedEffort.effort);
+                  setSelectedEffortOptionId(validatedEffort.effortOptionId);
                 }
               }}
               className={`inline-flex size-7 items-center justify-center rounded-lg border transition-colors ${
@@ -424,7 +490,7 @@ export function WorkstreamsView({
           </div>
         )}
 
-        {/* Inline model & lane drawer */}
+        {/* Inline 3-column model, effort & lane drawer */}
         <AnimatePresence>
           {isConfigOpen && (
             <motion.div
@@ -434,113 +500,102 @@ export function WorkstreamsView({
               transition={spring.fast}
               className="overflow-hidden"
             >
-              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3">
-                <select
-                  aria-label="Provider subscription"
-                  value={availableSubIds.has(selectedSub) ? selectedSub : ''}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setSelectedSub(nextId);
-                    const sub = snapshot.subscriptions.find((s) => s.providerId === nextId);
-                    const fam = inferProviderFamily(sub?.provider || nextId);
-                    const presets = MODEL_PRESETS_BY_PROVIDER[fam] ?? [];
-                    if (presets.length > 0) setSelectedModel(presets[0]);
+              <div className="mt-3 space-y-2.5 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3">
+                <ModelEffortPicker
+                  entries={catalogEntries}
+                  providerId={selectedSub}
+                  model={selectedModel}
+                  effort={selectedEffort}
+                  mode="inline"
+                  onSelect={(sel) => {
+                    setSelectedSub(sel.providerId);
+                    setSelectedModel(sel.model);
+                    setSelectedEffort(sel.effort);
+                    setSelectedEffortOptionId(sel.effortOptionId ?? null);
                   }}
-                  className="h-8 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 text-xs text-[var(--ink)]"
-                >
-                  {snapshot.subscriptions.length === 0 && (
-                    <option value="">No provider configured</option>
-                  )}
-                  {snapshot.subscriptions.map((s) => (
-                    <option key={s.id} value={s.providerId}>
-                      {s.name} ({s.provider})
-                      {s.state === 'signed_out' ? ' · needs sign-in' : ''}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  list={`ws-models-${ws.id}`}
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  placeholder="Model id"
-                  className="h-8 w-44 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 font-mono text-xs text-[var(--ink)]"
                 />
-                <datalist id={`ws-models-${ws.id}`}>
-                  {selectedConfigPresets.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-                <GlassActionButton
-                  size="sm"
-                  pendingLabel="Applying..."
-                  successLabel="Updated"
-                  resetAfter={1200}
-                  disabled={!availableSubIds.has(selectedSub) || !selectedModel.trim()}
-                  onAction={async () => {
-                    if (!availableSubIds.has(selectedSub) || !selectedModel.trim()) {
-                      throw new Error('Choose a valid provider and model');
-                    }
-                    const res = await api.configureThread(
-                      ws.threadId,
-                      selectedSub,
-                      selectedModel.trim()
-                    );
-                    onSnapshot(res.snapshot);
-                    setConfiguringId(null);
-                    toast.success(`Switched ${ws.title} to ${selectedModel.trim()}`);
-                  }}
-                  onActionError={(err) => {
-                    toast.error('Model update failed', {
-                      description: (err as Error).message,
-                    });
-                  }}
-                >
-                  Apply model
-                </GlassActionButton>
-                <div className="ml-auto flex items-center gap-1">
-                  {(['min', 'max'] as const).map((laneVal) => {
-                    const isCurrentLane = ws.lane === laneVal;
-                    const isLaneBusy = laneBusyThreadIds.has(ws.threadId);
-                    return (
-                      <button
-                        key={laneVal}
-                        type="button"
-                        disabled={isCurrentLane || isLaneBusy}
-                        onClick={async () => {
-                          if (isCurrentLane || isLaneBusy) return;
-                          setLaneBusyThreadIds((prev) => {
-                            const next = new Set(prev);
-                            next.add(ws.threadId);
-                            return next;
-                          });
-                          try {
-                            const res = await api.setThreadLane(ws.threadId, laneVal);
-                            onSnapshot(res.snapshot);
-                            toast.success(`Switched ${ws.title} to ${laneVal} lane`);
-                          } catch (err) {
-                            toast.error('Lane switch failed', {
-                              description: (err as Error).message,
-                            });
-                          } finally {
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <GlassActionButton
+                    size="sm"
+                    pendingLabel="Applying..."
+                    successLabel="Updated"
+                    resetAfter={1200}
+                    disabled={!availableSubIds.has(selectedSub) || !selectedModel.trim()}
+                    onAction={async () => {
+                      if (!availableSubIds.has(selectedSub) || !selectedModel.trim()) {
+                        throw new Error('Choose a valid provider and model');
+                      }
+                      const targetEntry = catalogEntries.find((e) => e.providerId === selectedSub);
+                      const targetModelObj =
+                        targetEntry?.models.find((m) => m.id === selectedModel.trim()) ?? null;
+                      const safeEffort = targetModelObj
+                        ? resolveValidEffort(targetModelObj, selectedEffort)
+                        : { effort: selectedEffort, optionId: selectedEffortOptionId };
+                      const res = await pr11Api.configureThreadWithEffort(
+                        ws.threadId,
+                        selectedSub,
+                        selectedModel.trim(),
+                        { effort: safeEffort.effort, effortOptionId: safeEffort.optionId }
+                      );
+                      onSnapshot(res.snapshot);
+                      setConfiguringId(null);
+                      toast.success(
+                        `Switched ${ws.title} to ${selectedModel.trim()}${safeEffort.effort ? ` (${safeEffort.effort})` : ''}`
+                      );
+                    }}
+                    onActionError={(err) => {
+                      toast.error('Model update failed', {
+                        description: (err as Error).message,
+                      });
+                    }}
+                  >
+                    Apply model
+                  </GlassActionButton>
+                  <div className="ml-auto flex items-center gap-1">
+                    {(['min', 'max'] as const).map((laneVal) => {
+                      const isCurrentLane = ws.lane === laneVal;
+                      const isLaneBusy = laneBusyThreadIds.has(ws.threadId);
+                      return (
+                        <button
+                          key={laneVal}
+                          type="button"
+                          disabled={isCurrentLane || isLaneBusy}
+                          onClick={async () => {
+                            if (isCurrentLane || isLaneBusy) return;
                             setLaneBusyThreadIds((prev) => {
-                              if (!prev.has(ws.threadId)) return prev;
                               const next = new Set(prev);
-                              next.delete(ws.threadId);
+                              next.add(ws.threadId);
                               return next;
                             });
-                          }
-                        }}
-                        className={`h-7 rounded-lg border px-2 font-mono text-[11px] uppercase transition-colors disabled:cursor-default ${
-                          isCurrentLane
-                            ? 'border-[var(--brand)]/50 bg-[var(--brand-soft)] text-[var(--brand-ink)]'
-                            : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-50'
-                        }`}
-                      >
-                        {laneVal} lane
-                      </button>
-                    );
-                  })}
+                            try {
+                              const res = await api.setThreadLane(ws.threadId, laneVal);
+                              onSnapshot(res.snapshot);
+                              toast.success(`Switched ${ws.title} to ${laneVal} lane`);
+                            } catch (err) {
+                              toast.error('Lane switch failed', {
+                                description: (err as Error).message,
+                              });
+                            } finally {
+                              setLaneBusyThreadIds((prev) => {
+                                if (!prev.has(ws.threadId)) return prev;
+                                const next = new Set(prev);
+                                next.delete(ws.threadId);
+                                return next;
+                              });
+                            }
+                          }}
+                          className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 font-mono text-[11px] uppercase transition-colors disabled:cursor-default ${
+                            isCurrentLane
+                              ? 'border-[var(--brand)]/50 bg-[var(--brand-soft)] text-[var(--brand-ink)]'
+                              : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-50'
+                          }`}
+                        >
+                          {isLaneBusy && !isCurrentLane && <Loader2 className="size-3 animate-spin" />}
+                          {laneVal} lane
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </motion.div>
@@ -586,23 +641,117 @@ export function WorkstreamsView({
                 ) : peekMessages.length === 0 ? (
                   <p className="py-2 text-xs text-[var(--ink-tertiary)]">No messages available.</p>
                 ) : (
-                  <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                    {peekMessages.map((m) => (
-                      <div
-                        key={m.id}
-                        className={`rounded-xl border px-3 py-2 text-xs ${
-                          m.role === 'user'
-                            ? 'ml-8 border-[var(--brand)]/25 bg-[var(--brand-soft)]'
-                            : 'mr-8 border-[var(--hairline)] bg-[var(--surface)]'
-                        }`}
-                      >
-                        <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-[var(--ink-tertiary)]">
-                          <span>{m.role === 'user' ? 'You' : 'Agent'}</span>
-                          <span>{formatPktTime(m.createdAt)}</span>
+                  <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                    {peekMessages.map((m) => {
+                      const fullLoaded = peekFullTextById[m.id];
+                      const fullLoading = peekFullLoadingIds.has(m.id);
+                      const fullError = peekFullErrorById[m.id];
+                      const effectiveText = fullLoaded ?? m.text;
+                      const stillServerTruncated = Boolean(m.truncated) && fullLoaded === undefined;
+                      const isLong = effectiveText.length > 900 || Boolean(m.truncated);
+                      const isExpanded = expandedPeekIds.has(m.id);
+                      const shownText =
+                        isLong && !isExpanded ? `${effectiveText.slice(0, 900)}…` : effectiveText;
+                      const toggleExpand = async () => {
+                        if (isExpanded && !stillServerTruncated) {
+                          setExpandedPeekIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(m.id);
+                            return next;
+                          });
+                          return;
+                        }
+                        if (stillServerTruncated && peekThreadId) {
+                          setPeekFullLoadingIds((prev) => new Set(prev).add(m.id));
+                          setPeekFullErrorById((prev) => {
+                            const next = { ...prev };
+                            delete next[m.id];
+                            return next;
+                          });
+                          try {
+                            const res = await api.getThreadMessage(peekThreadId, m.id);
+                            setPeekFullTextById((prev) => ({ ...prev, [m.id]: res.message.text }));
+                            setExpandedPeekIds((prev) => new Set(prev).add(m.id));
+                          } catch (err) {
+                            setPeekFullErrorById((prev) => ({
+                              ...prev,
+                              [m.id]: err instanceof Error ? err.message : 'Could not load full message',
+                            }));
+                            setExpandedPeekIds((prev) => new Set(prev).add(m.id));
+                          } finally {
+                            setPeekFullLoadingIds((prev) => {
+                              const next = new Set(prev);
+                              next.delete(m.id);
+                              return next;
+                            });
+                          }
+                          return;
+                        }
+                        setExpandedPeekIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(m.id)) next.delete(m.id);
+                          else next.add(m.id);
+                          return next;
+                        });
+                      };
+                      return (
+                        <div
+                          key={m.id}
+                          className={`rounded-xl border px-3 py-2 text-xs ${
+                            m.role === 'user'
+                              ? 'ml-8 border-[var(--brand)]/25 bg-[var(--brand-soft)]'
+                              : 'mr-8 border-[var(--hairline)] bg-[var(--surface)]'
+                          }`}
+                        >
+                          <div className="mb-1 flex items-center justify-between font-mono text-[10px] text-[var(--ink-tertiary)]">
+                            <span>{m.role === 'user' ? 'You' : 'Agent'}</span>
+                            <span>{formatPktTime(m.createdAt)}</span>
+                          </div>
+                          <MarkdownText content={shownText} compact />
+                          {isLong && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-1.5 text-[11px]">
+                              <span className="text-[var(--ink-tertiary)]">
+                                {fullLoading
+                                  ? 'Loading full message…'
+                                  : isExpanded && !stillServerTruncated
+                                    ? 'Showing full message'
+                                    : stillServerTruncated
+                                      ? fullError
+                                        ? `Excerpt only — middle omitted (${fullError})`
+                                        : `Shortened excerpt (${m.text.length.toLocaleString()} chars shown, middle omitted)`
+                                      : `Shortened (${effectiveText.length.toLocaleString()} chars)`}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={fullLoading}
+                                data-peek-expand={m.id}
+                                onClick={() => void toggleExpand()}
+                                className="font-medium text-[var(--brand-ink)] underline-offset-2 hover:underline disabled:opacity-50"
+                              >
+                                {fullLoading
+                                  ? 'Loading…'
+                                  : isExpanded && !stillServerTruncated
+                                    ? 'Show less'
+                                    : stillServerTruncated
+                                      ? fullError
+                                        ? 'Retry full message'
+                                        : 'Load full message'
+                                      : 'Show full message'}
+                              </button>
+                              {ws.blockedOnMeCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => onJumpToCard(ws.threadId)}
+                                  className="font-medium text-[var(--brand-ink)] underline-offset-2 hover:underline"
+                                >
+                                  Open in Needs you
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <MarkdownText content={m.text.slice(0, 900)} compact />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -630,6 +779,8 @@ export function WorkstreamsView({
             </button>
           )}
         </div>
+
+        <T3CoverageBanner coverage={snapshot.t3Coverage} className="mt-4" />
 
         {/* Minimal Filter & Search Bar */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">

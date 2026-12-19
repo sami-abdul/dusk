@@ -90,21 +90,22 @@ export class PushService {
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
-    private readonly dataDir: string
+    private readonly dataDir: string | null
   ) {
     this.initVapid();
   }
 
   private initVapid(): void {
     try {
-      fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
-      const keyFile = path.join(this.dataDir, 'vapid.json');
-      if (fs.existsSync(keyFile)) {
+      // An in-memory inbox should never load or create the persistent installation's keys.
+      if (this.dataDir) fs.mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+      const keyFile = this.dataDir && path.join(this.dataDir, 'vapid.json');
+      if (keyFile && fs.existsSync(keyFile)) {
         this.keys = JSON.parse(fs.readFileSync(keyFile, 'utf8')) as VapidKeys;
       } else {
         const generated = webpush.generateVAPIDKeys();
         this.keys = { publicKey: generated.publicKey, privateKey: generated.privateKey };
-        fs.writeFileSync(keyFile, JSON.stringify(this.keys, null, 2), { mode: 0o600 });
+        if (keyFile) fs.writeFileSync(keyFile, JSON.stringify(this.keys, null, 2), { mode: 0o600 });
       }
       webpush.setVapidDetails(
         'mailto:operator@localhost',

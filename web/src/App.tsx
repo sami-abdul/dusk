@@ -22,8 +22,10 @@ import {
   RefreshCw,
   Search,
   Server,
+  Settings,
   Sun,
 } from 'lucide-react';
+import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { clearAllSentHistory } from '@/components/composer/useCardReply';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
@@ -31,11 +33,11 @@ import { InboxView } from '@/components/InboxView';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
-import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { ApiError, api } from '@/lib/api';
+import { ApiError, api, setUnauthorizedHandler } from '@/lib/api';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
@@ -45,8 +47,10 @@ import {
   getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
+import { pr11Api } from '@/lib/pr11-api';
+import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
-import type { DashboardSnapshot } from '@/lib/types';
+import type { DashboardSnapshot, Workstream } from '@/lib/types';
 
 class ChunkErrorBoundary extends Component<
   {
@@ -149,6 +153,9 @@ const CommsView = lazy(() =>
 const HealthView = lazy(() =>
   import('@/components/HealthView').then((m) => ({ default: m.HealthView }))
 );
+const AutomationSettingsView = lazy(() =>
+  import('@/components/AutomationSettingsView').then((m) => ({ default: m.AutomationSettingsView }))
+);
 const CommandPalette = lazy(() =>
   import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
 );
@@ -170,7 +177,7 @@ function ViewFallback() {
   );
 }
 
-type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health';
+type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings';
 
 const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
   crimson: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)] ring-1 ring-inset ring-[var(--u-urgent)]/25',
@@ -290,16 +297,36 @@ function NavItem({
 
 export function App() {
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
+  const retiredBootIdsRef = useRef<Set<string>>(new Set());
   const setSnapshot = useCallback((next: DashboardSnapshot) => {
+    if (!next || typeof next !== 'object' || !Array.isArray(next.cards)) return;
     setSnapshotRaw((prev) => {
-      if (
-        prev &&
-        typeof prev.snapshotSeq === 'number' &&
-        typeof next.snapshotSeq === 'number' &&
-        prev.serverBootId === next.serverBootId &&
-        next.snapshotSeq < prev.snapshotSeq
-      ) {
-        return prev;
+      if (!prev) return next;
+      const prevBoot = prev.serverBootId;
+      const nextBoot = next.serverBootId;
+      if (prevBoot && nextBoot) {
+        if (nextBoot === prevBoot) {
+          if (
+            typeof prev.snapshotSeq === 'number' &&
+            typeof next.snapshotSeq === 'number' &&
+            next.snapshotSeq < prev.snapshotSeq
+          ) {
+            return prev;
+          }
+          return next;
+        }
+        // Reject late responses belonging to an earlier server boot that has already been superseded.
+        if (retiredBootIdsRef.current.has(nextBoot)) {
+          return prev;
+        }
+        const prevTime = Date.parse(prev.syncedAt);
+        const nextTime = Date.parse(next.syncedAt);
+        if (Number.isFinite(prevTime) && Number.isFinite(nextTime) && nextTime < prevTime) {
+          retiredBootIdsRef.current.add(nextBoot);
+          return prev;
+        }
+        retiredBootIdsRef.current.add(prevBoot);
+        return next;
       }
       return next;
     });
@@ -312,9 +339,11 @@ export function App() {
   const [authNonce, setAuthNonce] = useState(0);
   const [view, setView] = useState<ViewId>(() => {
     const v = new URLSearchParams(window.location.search).get('view');
-    if (v === 'inbox' || v === 'workstreams' || v === 'comms' || v === 'health') return v;
+    if (v === 'inbox' || v === 'workstreams' || v === 'comms' || v === 'health' || v === 'settings') return v;
     return 'inbox';
   });
+  const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
+  const [highlightWorkstreamId, setHighlightWorkstreamId] = useState<string | null>(null);
   const [workspaceFilter, setWorkspaceFilter] = useState<string>('all');
   const [selectedCardId, setSelectedCardId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
@@ -421,52 +450,121 @@ export function App() {
     setAuthNonce((n) => n + 1);
   }, []);
 
-  // Initial load + live SSE subscription with reconnect indicator
+  // Any 401 from a mutation or background request prompts immediate re-authentication instead of leaving dead controls.
   useEffect(() => {
-    let active = true;
-    let receivedSse = false;
-    void api
-      .getSnapshot()
-      .then((snap) => {
-        if (active && !receivedSse) {
-          setSnapshot(snap);
-          setAuthRequired(false);
-          setError(null);
-        }
-      })
-      .catch((err) => {
-        if (!active || receivedSse) return;
-        if (err instanceof ApiError && err.status === 401) {
-          setAuthRequired(true);
-          setError(null);
-        } else {
-          setError((err as Error).message);
-        }
-      });
-
-    const es = new EventSource('/api/events');
-    es.addEventListener('snapshot', (ev) => {
-      try {
-        const next = JSON.parse((ev as MessageEvent).data) as DashboardSnapshot;
-        if (active) {
-          receivedSse = true;
-          setSnapshot(next);
-          setAuthRequired(false);
-          setError(null);
-          setSseDisconnected(false);
-        }
-      } catch {
-        // ignore parse glitch
-      }
+    setUnauthorizedHandler(() => {
+      setPaletteOpen(false);
+      setActivityOpen(false);
+      setShortcutsOpen(false);
+      setNewWorkstreamOpen(false);
+      setAuthRequired(true);
     });
-    es.onerror = () => {
-      if (active) setSseDisconnected(true);
-    };
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  // Clear any pending overlays and toasts whenever authentication lock activates.
+  useEffect(() => {
+    if (!authRequired) return;
+    setPaletteOpen(false);
+    setActivityOpen(false);
+    setShortcutsOpen(false);
+    setNewWorkstreamOpen(false);
+    toast.dismiss();
+  }, [authRequired]);
+
+  // Fetch dynamic T3 provider + model + effort catalog once authenticated.
+  useEffect(() => {
+    if (authRequired) return;
+    let active = true;
+    void pr11Api
+      .getProviderCatalog()
+      .then((entries) => {
+        if (active && entries.length > 0) setProviderCatalog(entries);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
-      es.close();
     };
-  }, [authNonce]);
+  }, [authRequired, authNonce]);
+
+  // Initial load + live SSE subscription with automatic reconnect even after HTTP 503 closures.
+  // Never keep an existing SSE stream open while locked on 401.
+  useEffect(() => {
+    if (authRequired) return;
+    let active = true;
+    let receivedSse = false;
+    let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let retryDelayMs = 2_000;
+
+    const loadSnapshot = () =>
+      api
+        .getSnapshot()
+        .then((snap) => {
+          if (active) {
+            setSnapshot(snap);
+            setAuthRequired(false);
+            setError(null);
+          }
+        })
+        .catch((err) => {
+          if (!active || receivedSse) return;
+          if (err instanceof ApiError && err.status === 401) {
+            setAuthRequired(true);
+            setError(null);
+          } else {
+            setError((err as Error).message);
+          }
+        });
+
+    void loadSnapshot();
+
+    const connectSse = () => {
+      if (!active) return;
+      es?.close();
+      const source = new EventSource('/api/events');
+      es = source;
+      source.addEventListener('snapshot', (ev) => {
+        try {
+          const next = JSON.parse((ev as MessageEvent).data) as DashboardSnapshot;
+          if (active) {
+            receivedSse = true;
+            retryDelayMs = 2_000;
+            setSnapshot(next);
+            setAuthRequired(false);
+            setError(null);
+            setSseDisconnected(false);
+          }
+        } catch {
+          // ignore parse glitch
+        }
+      });
+      source.onerror = () => {
+        if (!active) return;
+        setSseDisconnected(true);
+        // Browsers permanently close EventSource on non-200 responses (e.g. HTTP 503); explicitly reconnect with backoff.
+        if (source.readyState === EventSource.CLOSED) {
+          source.close();
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          const delay = retryDelayMs;
+          retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.6));
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            void loadSnapshot();
+            connectSse();
+          }, delay);
+        }
+      };
+    };
+
+    connectSse();
+
+    return () => {
+      active = false;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      es?.close();
+    };
+  }, [authNonce, authRequired, setSnapshot]);
 
   // Listen for service-worker notification click deep-links
   useEffect(() => {
@@ -474,6 +572,7 @@ export function App() {
     const onMessage = (ev: MessageEvent) => {
       const payload = ev.data as { type?: string; url?: string } | null;
       if (payload?.type !== 'OPEN_CARD_URL' || !payload.url) return;
+      ev.ports?.[0]?.postMessage({ ok: true });
       try {
         const parsed = new URL(payload.url, window.location.origin);
         const cardId = parsed.searchParams.get('card');
@@ -491,11 +590,13 @@ export function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, []);
 
-  // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-4 view switching outside inputs
+  // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-5 view switching outside inputs
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (authRequired || !snapshot) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        // Never stack CommandPalette on top of another open modal dialog.
+        if (!paletteOpen && (activityOpen || newWorkstreamOpen || shortcutsOpen)) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
@@ -530,6 +631,9 @@ export function App() {
       } else if (e.key === '4') {
         e.preventDefault();
         setView('health');
+      } else if (e.key === '5') {
+        e.preventDefault();
+        setView('settings');
       }
     };
     window.addEventListener('keydown', onKey);
@@ -587,6 +691,17 @@ export function App() {
     [snapshot, handleJumpToCard]
   );
 
+  const handleJumpToWorkstream = useCallback(
+    (ws: Workstream) => {
+      if (workspaceFilter !== 'all' && ws.workspace !== workspaceFilter) {
+        setWorkspaceFilter('all');
+      }
+      setHighlightWorkstreamId(ws.id);
+      setView('workstreams');
+    },
+    [workspaceFilter]
+  );
+
   const handleJumpToComms = useCallback(
     (commsId: string) => {
       if (snapshot) {
@@ -633,22 +748,33 @@ export function App() {
     [sseDisconnected, snapshot?.syncedAt, clockMs]
   );
 
-  // The open count rides in the browser tab title.
+  // The open count rides in the browser tab title only when unlocked.
   useEffect(() => {
+    if (authRequired) {
+      document.title = 'Command Inbox';
+      return;
+    }
     document.title = railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
-  }, [railBadges.inbox.count]);
+  }, [authRequired, railBadges.inbox.count]);
 
   const actionableHealthAlerts = useMemo(
-    () => getActionableHealthSummary(snapshot).labels,
+    () => getActionableHealthSummary(snapshot).criticalLabels,
     [snapshot]
   );
 
   const isDesktop = useIsDesktop();
-  const NAV_ITEMS: { id: ViewId; label: string; shortLabel: string; icon: typeof Inbox; badge: keyof typeof railBadges }[] = [
+  const NAV_ITEMS: {
+    id: ViewId;
+    label: string;
+    shortLabel: string;
+    icon: typeof Inbox;
+    badge?: keyof typeof railBadges;
+  }[] = [
     { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
     { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity, badge: 'workstreams' },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
+    { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
   ];
   const navItems = (layout: 'row' | 'tab') =>
     NAV_ITEMS.map((item, index) => (
@@ -660,8 +786,8 @@ export function App() {
         active={view === item.id}
         label={item.label}
         shortLabel={item.shortLabel}
-        badge={railBadges[item.badge].count}
-        tone={railBadges[item.badge].tone}
+        badge={item.badge ? railBadges[item.badge].count : 0}
+        tone={item.badge ? railBadges[item.badge].tone : 'cobalt'}
         stale={badgesStale}
         icon={item.icon}
         registerItem={navHover.registerItem}
@@ -689,26 +815,32 @@ export function App() {
   );
   const utilities = (
     <TooltipGroup>
-      <Tooltip content="Recent activity">
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
-          <History />
-        </Button>
-      </Tooltip>
-      <Tooltip content="Sync now">
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
-          <RefreshCw className={syncing ? 'animate-spin' : ''} />
-        </Button>
-      </Tooltip>
+      {!authRequired && (
+        <>
+          <Tooltip content="Recent activity">
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
+              <History />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Sync now">
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
+              <RefreshCw className={syncing ? 'animate-spin' : ''} />
+            </Button>
+          </Tooltip>
+        </>
+      )}
       <Tooltip content={dark ? 'Switch to Soft Light' : 'Switch to Velvet Charcoal'}>
         <Button type="button" size="icon-compact" variant="ghost" aria-label="Toggle theme" data-theme-toggle onClick={toggleTheme}>
           {dark ? <Sun /> : <Moon />}
         </Button>
       </Tooltip>
-      <Tooltip content="Keyboard shortcuts" shortcut="?">
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
-          <Keyboard />
-        </Button>
-      </Tooltip>
+      {!authRequired && (
+        <Tooltip content="Keyboard shortcuts" shortcut="?">
+          <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
+            <Keyboard />
+          </Button>
+        </Tooltip>
+      )}
     </TooltipGroup>
   );
 
@@ -716,68 +848,78 @@ export function App() {
     <FluidProvider>
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Toasts stay clear of the card's action group in the top right corner and of the reply
-            field: bottom left on a desktop, over the title bar on a phone. */}
-        <GlassToaster side={isDesktop ? 'bottom' : 'top'} align={isDesktop ? 'start' : 'center'} />
+            field: bottom left on a desktop, over the title bar on a phone. Hidden while locked. */}
+        {!authRequired && (
+          <CardGlassToaster
+            side={isDesktop ? 'bottom' : 'top'}
+            align={isDesktop ? 'start' : 'center'}
+            onJumpToCard={handleJumpToCard}
+          />
+        )}
 
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
           <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
             <div className="flex h-8 items-center px-1.5">{brand}</div>
 
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              data-open-palette
-              className="mt-3 flex h-8 w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] text-[var(--ink-tertiary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-            >
-              <Search className="size-3.5 shrink-0" aria-hidden />
-              <span className="flex-1 text-left">Search</span>
-              <KeyCaps keys="⌘K" />
-            </button>
+            {!authRequired && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(true)}
+                  data-open-palette
+                  className="mt-3 flex h-8 w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] text-[var(--ink-tertiary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                >
+                  <Search className="size-3.5 shrink-0" aria-hidden />
+                  <span className="flex-1 text-left">Search</span>
+                  <KeyCaps keys="⌘K" />
+                </button>
 
-            <nav aria-label="Primary navigation" className="mt-3">
-              <div ref={navRef} {...navHover.handlers} className="relative flex flex-col gap-0.5">
-                <FluidHoverHighlight hover={navHover} className="rounded-lg" />
-                {navItems('row')}
-              </div>
-            </nav>
+                <nav aria-label="Primary navigation" className="mt-3">
+                  <div ref={navRef} {...navHover.handlers} className="relative flex flex-col gap-0.5">
+                    <FluidHoverHighlight hover={navHover} className="rounded-lg" />
+                    {navItems('row')}
+                  </div>
+                </nav>
 
-            <div className="mt-5 min-h-0 overflow-y-auto">
-              <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
-                Workspace
-              </div>
-              <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
-                {workspaceTabs.map((tab) => {
-                  const on = workspaceFilter === tab.value;
-                  return (
-                    <button
-                      key={tab.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      data-workspace={tab.value}
-                      onClick={() => setWorkspaceFilter(tab.value)}
-                      className={`flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
-                        on ? 'bg-[var(--selected)] text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      <span
-                        aria-hidden
-                        className="flex size-4 shrink-0 items-center justify-center"
-                      >
-                        <span
-                          className="size-1.5 rounded-full transition-colors"
-                          style={{ backgroundColor: on ? 'var(--brand)' : 'var(--hairline-strong)' }}
-                        />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">
-                        <FluidLabel active={on}>{tab.label}</FluidLabel>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                <div className="mt-5 min-h-0 overflow-y-auto">
+                  <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
+                    Workspace
+                  </div>
+                  <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
+                    {workspaceTabs.map((tab) => {
+                      const on = workspaceFilter === tab.value;
+                      return (
+                        <button
+                          key={tab.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          data-workspace={tab.value}
+                          onClick={() => setWorkspaceFilter(tab.value)}
+                          className={`flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+                            on ? 'bg-[var(--selected)] text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          <span
+                            aria-hidden
+                            className="flex size-4 shrink-0 items-center justify-center"
+                          >
+                            <span
+                              className="size-1.5 rounded-full transition-colors"
+                              style={{ backgroundColor: on ? 'var(--brand)' : 'var(--hairline-strong)' }}
+                            />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">
+                            <FluidLabel active={on}>{tab.label}</FluidLabel>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="mt-auto flex items-center justify-between gap-1 px-0.5 pt-3">{utilities}</div>
           </aside>
@@ -787,21 +929,25 @@ export function App() {
             <div className="flex h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
-                <Button type="button" size="icon-compact" variant="ghost" aria-label="Search" data-open-palette onClick={() => setPaletteOpen(true)}>
-                  <Search />
-                </Button>
+                {!authRequired && (
+                  <Button type="button" size="icon-compact" variant="ghost" aria-label="Search" data-open-palette onClick={() => setPaletteOpen(true)}>
+                    <Search />
+                  </Button>
+                )}
                 {utilities}
               </span>
             </div>
-            <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
-              <GlassTabs
-                aria-label="Workspace filter"
-                size="sm"
-                value={workspaceFilter}
-                onValueChange={setWorkspaceFilter}
-                options={workspaceTabs}
-              />
-            </div>
+            {!authRequired && (
+              <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
+                <GlassTabs
+                  aria-label="Workspace filter"
+                  size="sm"
+                  value={workspaceFilter}
+                  onValueChange={setWorkspaceFilter}
+                  options={workspaceTabs}
+                />
+              </div>
+            )}
           </header>
         )}
 
@@ -810,7 +956,7 @@ export function App() {
           <main className="ha-workspace" data-workspace-surface>
             {/* Shown only for broken connectors or subscriptions that need a new sign-in */}
             <AnimatePresence>
-              {actionableHealthAlerts.length > 0 && (
+              {!authRequired && actionableHealthAlerts.length > 0 && (
                 <motion.div
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: 'auto', opacity: 1 }}
@@ -836,7 +982,7 @@ export function App() {
             </AnimatePresence>
 
             <div className="min-h-0 flex-1 overflow-hidden">
-            {authRequired && !snapshot ? (
+            {authRequired ? (
               <div className="flex h-full items-center justify-center p-8">
                 <form
                   onSubmit={async (e) => {
@@ -889,8 +1035,23 @@ export function App() {
               </div>
             ) : error && !snapshot ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
-                <div className="max-w-sm rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] p-6 text-sm text-[var(--danger)]">
-                  Could not connect to Command Inbox backend: {error}
+                <div className="max-w-sm space-y-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] p-6 text-sm text-[var(--u-urgent-ink)]">
+                  <p>Could not connect to Command Inbox backend: {error}</p>
+                  <div className="flex justify-center">
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="primary"
+                      leadingIcon={RefreshCw}
+                      data-retry-connection
+                      onClick={() => {
+                        setError(null);
+                        setAuthNonce((n) => n + 1);
+                      }}
+                    >
+                      Retry connection
+                    </Button>
+                  </div>
                 </div>
               </div>
             ) : !snapshot ? (
@@ -909,6 +1070,9 @@ export function App() {
                 onSnapshot={setSnapshot}
                 onOpenHealth={() => setView('health')}
                 onBusyChange={setInboxBusy}
+                sseDisconnected={sseDisconnected}
+                providerCatalog={providerCatalog}
+                onRetryConnection={() => void handleSync()}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
@@ -916,6 +1080,9 @@ export function App() {
                   <WorkstreamsView
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
+                    providerCatalog={providerCatalog}
+                    highlightWorkstreamId={highlightWorkstreamId}
+                    onHighlightHandled={() => setHighlightWorkstreamId(null)}
                     onSnapshot={setSnapshot}
                     onJumpToCard={handleJumpToThreadCard}
                     onNewWorkstream={() => setNewWorkstreamOpen(true)}
@@ -937,13 +1104,25 @@ export function App() {
                   />
                 </Suspense>
               </ChunkErrorBoundary>
-            ) : (
+            ) : view === 'health' ? (
               <ChunkErrorBoundary key="health" label="Health">
                 <Suspense fallback={<ViewFallback />}>
                   <HealthView
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
                     onSnapshot={setSnapshot}
+                    onOpenSettings={() => setView('settings')}
+                  />
+                </Suspense>
+              </ChunkErrorBoundary>
+            ) : (
+              <ChunkErrorBoundary key="settings" label="Settings">
+                <Suspense fallback={<ViewFallback />}>
+                  <AutomationSettingsView
+                    snapshot={snapshot}
+                    providerCatalog={providerCatalog}
+                    onSnapshot={setSnapshot}
+                    onOpenHealth={() => setView('health')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -952,20 +1131,20 @@ export function App() {
           </main>
         </div>
 
-        {!isDesktop && (
+        {!isDesktop && !authRequired && (
           <nav
             aria-label="Primary navigation"
             data-tabbar
             className="shrink-0 px-2 pt-1.5 pb-[max(6px,env(safe-area-inset-bottom))]"
           >
-            <div ref={navRef} {...navHover.handlers} className="relative grid grid-cols-4 gap-1">
+            <div ref={navRef} {...navHover.handlers} className="relative grid grid-cols-5 gap-1">
               <FluidHoverHighlight hover={navHover} className="rounded-xl" />
               {navItems('tab')}
             </div>
           </nav>
         )}
 
-        {snapshot && (
+        {snapshot && !authRequired && (
           <>
             {(paletteEverOpened || paletteOpen) && (
               <ChunkErrorBoundary
@@ -982,8 +1161,10 @@ export function App() {
                     open={paletteOpen}
                     onClose={() => setPaletteOpen(false)}
                     snapshot={snapshot}
+                    workspaceFilter={workspaceFilter}
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
+                    onSelectWorkstream={handleJumpToWorkstream}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
@@ -1027,6 +1208,7 @@ export function App() {
                     onClose={() => setNewWorkstreamOpen(false)}
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
+                    providerCatalog={providerCatalog}
                     onSnapshot={setSnapshot}
                     onStarted={() => setView('workstreams')}
                   />

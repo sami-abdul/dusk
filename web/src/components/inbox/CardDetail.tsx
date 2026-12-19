@@ -1,26 +1,40 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, CheckCheck, Clock, ExternalLink, EyeOff, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
+import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
+import { useOnlineStatus } from '@/components/composer/ComposerEdgeBanners';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { PromptComposer, type PromptComposerHandle } from '@/components/composer/PromptComposer';
 import { useCardReply } from '@/components/composer/useCardReply';
+import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
+import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
-import { toast } from '@/components/liquid-glass/glass-toast';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
+import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
-import { api, formatPktTime, safeHttpUrl, tomorrowMorningPktIso, tomorrowPktDate } from '@/lib/api';
+import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { ApiError, api, formatPktTime, tomorrowMorningPktIso, tomorrowPktDate } from '@/lib/api';
 import { cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
+import { cardToast, cardToastRef } from '@/lib/cardToast';
+import {
+  clearScopedDraft,
+  readScopedDraft,
+  scopedDraftKey,
+  simpleTextHash,
+  writeScopedDraft,
+} from '@/lib/draft-store';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
 import { getUrgencyLevel } from '@/lib/urgency';
@@ -63,11 +77,19 @@ export function buildCardChat(
   const out = items.map(toChatMessage);
   const showsDraft = card.kind === 'outbound_draft' && typeof opts.draftText === 'string';
   const askText = (raw: string) => {
-    const text = stripClosingBlock(raw);
-    return showsDraft && opts.originalDraft ? stripDraftBlock(text, opts.originalDraft) : text;
+    const stripped = stripClosingBlock(raw);
+    const withoutDraft = showsDraft && opts.originalDraft ? stripDraftBlock(stripped, opts.originalDraft) : stripped;
+    if (withoutDraft.trim()) return withoutDraft;
+    // A closing-block-only message has no prose above NEEDS YOU; keep the raw/summary text so
+    // the ask bubble never renders empty.
+    const fallback = raw.trim() || card.summary.trim();
+    return showsDraft && opts.originalDraft ? stripDraftBlock(fallback, opts.originalDraft) : fallback;
   };
   let askIndex = card.askMessageId ? items.findIndex((m) => m.id === card.askMessageId) : -1;
-  if (askIndex === -1 && items.length > 0) {
+  // Only fall back to timestamp proximity when the card has no known askMessageId. When an
+  // askMessageId is known but pushed off the first history page by newer progress notes, never
+  // hijack an unrelated progress note as the ask — fall through to the stored ask body instead.
+  if (askIndex === -1 && !card.askMessageId && items.length > 0) {
     const askAt = Date.parse(card.askCreatedAt);
     let gap = 90_000;
     items.forEach((m, i) => {
@@ -133,6 +155,9 @@ export interface CardDetailProps {
   onBusyChange?: (busy: boolean) => void;
   /** On a phone: back to the queue. */
   onBack?: () => void;
+  sseDisconnected?: boolean;
+  providerCatalog?: ProviderCatalogEntry[];
+  onRetryConnection?: () => void;
 }
 
 /**
@@ -153,12 +178,75 @@ export function CardDetail({
   onOpenHealth,
   onBusyChange,
   onBack,
+  sseDisconnected = false,
+  providerCatalog = [],
+  onRetryConnection,
 }: CardDetailProps) {
   const open = card.status === 'open';
   const level = getUrgencyLevel(card, nowMs);
+  const actions = useActionFeedback();
+  const online = useOnlineStatus();
+  const toastLink = useMemo(() => cardToastRef(card), [card]);
+  const runtimeRequest = useMemo(() => parseT3RuntimeRequest(card.metadata), [card.metadata]);
   const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null);
   const decision = useDecisionDraft(card);
   const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
+  const composerRef = useRef<PromptComposerHandle | null>(null);
+
+  const clearAfterEnqueueRef = useRef<() => void>(() => undefined);
+  const restoreFilesRef = useRef<(files: File[]) => void>(() => undefined);
+  const unconfirmedFromQueueRef = useRef<(payload: QueueDispatchPayload, startedAt: number) => void>(() => undefined);
+  const deliveredFromQueueRef = useRef<(payload: QueueDispatchPayload) => void>(() => undefined);
+
+  const messageQueue = useMessageQueue({
+    card,
+    timelineMessages: timeline.messages,
+    online,
+    onClearComposer: () => {
+      decision.clear();
+      clearAfterEnqueueRef.current();
+    },
+    onRestoreDraft: (text, files, decisions, attachments) => {
+      // Preserve any separate unsent text already typed in the composer rather than overwriting it.
+      const existing = decision.draft.note.trim();
+      const merged = existing && existing !== text.trim() ? `${text}\n\n${existing}` : text;
+      decision.setNote(merged);
+      if (Array.isArray(decisions) && decisions.length > 0) {
+        for (const sel of decisions) {
+          if (
+            sel.choice === 'default' ||
+            sel.choice === 'approve' ||
+            sel.choice === 'override' ||
+            sel.choice === 'hold' ||
+            sel.choice === 'done'
+          ) {
+            decision.setChoice(sel.index, sel.choice);
+            if (sel.choice === 'override' && typeof sel.overrideText === 'string') {
+              decision.setText(sel.index, sel.overrideText);
+            }
+          }
+        }
+      }
+      if (files.length > 0) {
+        restoreFilesRef.current(files);
+      } else if (Array.isArray(attachments) && attachments.length > 0) {
+        cardToast.warning('Re-attach files before resending', {
+          ...cardToastRef(card),
+          description: `${attachments.length} previously attached ${attachments.length === 1 ? 'file was' : 'files were'} not preserved across page reload.`,
+        });
+      }
+      composerRef.current?.focus();
+    },
+    onUnconfirmedTimeout: (payload, startedAt) => {
+      unconfirmedFromQueueRef.current(payload, startedAt);
+    },
+    onDelivered: (payload) => {
+      deliveredFromQueueRef.current(payload);
+    },
+    onSnapshot,
+    onRefreshTimeline: timeline.refresh,
+  });
+
   const reply = useCardReply({
     card,
     decision,
@@ -166,33 +254,84 @@ export function CardDetail({
     onSent: timeline.refresh,
     knownMessageIds,
     timelineReady: timeline.state === 'ready',
+    queue: messageQueue,
   });
-  const composerRef = useRef<PromptComposerHandle | null>(null);
+  clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
+  restoreFilesRef.current = reply.setFiles;
+  unconfirmedFromQueueRef.current = reply.recordUnconfirmedFromQueue;
+  deliveredFromQueueRef.current = reply.recordDeliveredFromQueue;
 
-  // ── Outbound draft: edited here, copied by the operator, never sent by the app ──
+  // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
+  const originalDraftHash = useMemo(() => simpleTextHash(originalDraft), [originalDraft]);
+  const draftStorageKey = useMemo(
+    () => scopedDraftKey(card.workspace, 'card-draft', card.id),
+    [card.workspace, card.id]
+  );
   const draftContact = typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : card.sender;
   const draftChannel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : card.channel;
-  const [draftText, setDraftText] = useState(originalDraft);
-  useEffect(() => setDraftText(originalDraft), [originalDraft]);
   const isDraftCard = card.kind === 'outbound_draft';
+  const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
+    const saved = readScopedDraft(draftStorageKey, originalDraftHash);
+    if (saved) return { text: saved.value, sourceChanged: saved.sourceChanged };
+    return { text: originalDraft, sourceChanged: false };
+  });
+  const draftText = draftState.text;
+  const draftSourceChanged = draftState.sourceChanged;
+
+  const setDraftText = useCallback(
+    (next: string) => {
+      setDraftState({ text: next, sourceChanged: false });
+      writeScopedDraft(draftStorageKey, next, originalDraftHash, originalDraft);
+    },
+    [draftStorageKey, originalDraftHash, originalDraft]
+  );
+
+  // When the upstream draft body updates in place, preserve unsaved edits and flag the change cleanly.
+  const prevOriginalDraftRef = useRef<{ key: string; hash: string }>({
+    key: draftStorageKey,
+    hash: originalDraftHash,
+  });
+  useEffect(() => {
+    if (
+      prevOriginalDraftRef.current.key === draftStorageKey &&
+      prevOriginalDraftRef.current.hash === originalDraftHash
+    ) {
+      return;
+    }
+    prevOriginalDraftRef.current = { key: draftStorageKey, hash: originalDraftHash };
+    const saved = readScopedDraft(draftStorageKey, originalDraftHash);
+    if (saved) {
+      setDraftState({ text: saved.value, sourceChanged: saved.sourceChanged });
+    } else {
+      setDraftState({ text: originalDraft, sourceChanged: false });
+    }
+  }, [draftStorageKey, originalDraftHash, originalDraft]);
 
   // ── The ask, in full. The list endpoint cuts very long messages, the ask is never cut. ──
   const [askFull, setAskFull] = useState<{ id: string; text: string } | null>(null);
+  const [askFullFailedId, setAskFullFailedId] = useState<string | null>(null);
+  const [askFullRetryNonce, setAskFullRetryNonce] = useState(0);
   const askItem = card.askMessageId ? timeline.messages.find((m) => m.id === card.askMessageId) : undefined;
   const { loadFull } = timeline;
   useEffect(() => {
     if (!askItem?.truncated || askFull?.id === askItem.id) return;
     let live = true;
+    setAskFullFailedId((prev) => (prev === askItem.id ? null : prev));
     loadFull(askItem.id)
       .then((text) => {
-        if (live) setAskFull({ id: askItem.id, text });
+        if (live) {
+          setAskFull({ id: askItem.id, text });
+          setAskFullFailedId(null);
+        }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (live) setAskFullFailedId(askItem.id);
+      });
     return () => {
       live = false;
     };
-  }, [askItem?.id, askItem?.truncated, askFull?.id, loadFull]);
+  }, [askItem?.id, askItem?.truncated, askFull?.id, askFullRetryNonce, loadFull]);
 
   const chat = useMemo(
     () =>
@@ -287,48 +426,77 @@ export function CardDetail({
   const hideInputRef = useRef<HTMLInputElement | null>(null);
 
   const markDone = useCallback(async () => {
-    try {
-      const res = await api.setCardStatus(card.id, 'done', { note: 'marked_done_in_inbox' });
-      onSnapshot(res.snapshot);
-      toast('Marked done', {
-        description: card.summary.slice(0, 80),
-        action: {
-          label: 'Undo',
-          onAction: async () => {
-            try {
-              const back = await api.setCardStatus(card.id, 'open');
-              onSnapshot(back.snapshot);
-            } catch (err) {
-              toast.error('Undo failed', { description: (err as Error).message });
-            }
+    await actions.runAction(
+      'header:done',
+      'done',
+      async () => {
+        const res = await api.setCardStatus(card.id, 'done', {
+          note: 'marked_done_in_inbox',
+          expectedAskMessageId: card.askMessageId ?? null,
+        });
+        onSnapshot(res.snapshot);
+        cardToast('Marked done', {
+          ...toastLink,
+          description: card.summary.slice(0, 80),
+          action: {
+            label: 'Undo',
+            onAction: async () => {
+              try {
+                const back = await api.setCardStatus(card.id, 'open');
+                onSnapshot(back.snapshot);
+              } catch (err) {
+                cardToast.error('Undo failed', { ...toastLink, description: (err as Error).message });
+              }
+            },
           },
+        });
+      },
+      {
+        onError: (err) => {
+          cardToast.error('Could not mark done', { ...toastLink, description: (err as Error).message });
         },
-      });
-    } catch (err) {
-      toast.error('Could not mark done', { description: (err as Error).message });
-    }
-  }, [card.id, card.summary, onSnapshot]);
+      }
+    );
+  }, [actions, card.id, card.askMessageId, card.summary, onSnapshot, toastLink]);
 
   const setPriority = async (priority: Priority) => {
-    try {
-      const res = await api.setCardPriority(card.id, priority, true);
-      onSnapshot(res.snapshot);
-      toast.success(`Priority set to ${PRIORITY_LABELS[priority].toLowerCase()}`, {
-        description: 'Remembered for future asks from this source.',
-      });
-    } catch (err) {
-      toast.error('Priority update failed', { description: (err as Error).message });
-    }
+    await actions.runAction(
+      'header:priority',
+      priority,
+      async () => {
+        const res = await api.setCardPriority(card.id, priority, true);
+        onSnapshot(res.snapshot);
+        cardToast.success(`Priority set to ${PRIORITY_LABELS[priority].toLowerCase()}`, {
+          ...toastLink,
+          description: 'Remembered for future asks from this source.',
+        });
+      },
+      {
+        onError: (err) => {
+          cardToast.error('Priority update failed', { ...toastLink, description: (err as Error).message });
+        },
+      }
+    );
   };
 
   const snooze = async (until: string) => {
-    try {
-      const res = await api.setCardStatus(card.id, 'snoozed', { snoozedUntil: until });
-      onSnapshot(res.snapshot);
-      toast('Card snoozed', { description: `Returns ${formatPktTime(until)}` });
-    } catch (err) {
-      toast.error('Snooze failed', { description: (err as Error).message });
-    }
+    await actions.runAction(
+      'header:snooze',
+      'snooze',
+      async () => {
+        const res = await api.setCardStatus(card.id, 'snoozed', {
+          snoozedUntil: until,
+          expectedAskMessageId: card.askMessageId ?? null,
+        });
+        onSnapshot(res.snapshot);
+        cardToast('Card snoozed', { ...toastLink, description: `Returns ${formatPktTime(until)}` });
+      },
+      {
+        onError: (err) => {
+          cardToast.error('Snooze failed', { ...toastLink, description: (err as Error).message });
+        },
+      }
+    );
   };
 
   const openHide = useCallback(() => {
@@ -341,59 +509,119 @@ export function CardDetail({
   }, [hideOpen]);
 
   const confirmHide = async (remember: boolean) => {
-    setHideOpen(false);
     const keyword = hideKeyword.trim();
-    try {
-      const res = await api.setCardStatus(card.id, 'hidden', {
-        note: hideReason || 'hidden_by_operator',
-        rememberRule:
-          remember && keyword
-            ? {
-                matchField: card.threadId ? 'keyword' : 'sender',
-                matchValue: keyword,
-                reason: hideReason.trim() || `Skip items matching "${keyword}"`,
+    await actions.runAction(
+      'header:hide',
+      remember ? 'remember' : 'once',
+      async () => {
+        const res = await api.setCardStatus(card.id, 'hidden', {
+          note: hideReason || 'hidden_by_operator',
+          expectedAskMessageId: card.askMessageId ?? null,
+          rememberRule:
+            remember && keyword
+              ? {
+                  matchField: card.threadId ? 'keyword' : 'sender',
+                  matchValue: keyword,
+                  reason: hideReason.trim() || `Skip items matching "${keyword}"`,
+                  workspace: card.workspace,
+                }
+              : undefined,
+        });
+        setHideOpen(false);
+        onSnapshot(res.snapshot);
+        const createdRuleId = res.createdRuleId;
+        cardToast(remember && keyword ? 'Hidden and rule remembered' : 'Card hidden', {
+          ...toastLink,
+          action: {
+            label: 'Undo',
+            onAction: async () => {
+              try {
+                if (createdRuleId) await api.deleteRule(createdRuleId);
+                const back = await api.setCardStatus(card.id, 'open');
+                onSnapshot(back.snapshot);
+              } catch (err) {
+                cardToast.error('Undo failed', { ...toastLink, description: (err as Error).message });
               }
-            : undefined,
-      });
-      onSnapshot(res.snapshot);
-      const createdRuleId = res.createdRuleId;
-      toast(remember && keyword ? 'Hidden and rule remembered' : 'Card hidden', {
-        action: {
-          label: 'Undo',
-          onAction: async () => {
-            try {
-              if (createdRuleId) await api.deleteRule(createdRuleId);
-              const back = await api.setCardStatus(card.id, 'open');
-              onSnapshot(back.snapshot);
-            } catch (err) {
-              toast.error('Undo failed', { description: (err as Error).message });
-            }
+            },
           },
+        });
+      },
+      {
+        onError: (err) => {
+          cardToast.error('Hide failed', { ...toastLink, description: (err as Error).message });
         },
-      });
-    } catch (err) {
-      toast.error('Hide failed', { description: (err as Error).message });
-    }
+      }
+    );
   };
 
   const reopen = async () => {
-    try {
-      const res = await api.setCardStatus(card.id, 'open');
-      onSnapshot(res.snapshot);
-      toast.success('Card reopened');
-    } catch (err) {
-      toast.error('Reopen failed', { description: (err as Error).message });
-    }
+    await actions.runAction(
+      'header:reopen',
+      'reopen',
+      async () => {
+        const res = await api.setCardStatus(card.id, 'open');
+        onSnapshot(res.snapshot);
+        cardToast.success('Card reopened', toastLink);
+      },
+      {
+        onError: (err) => {
+          cardToast.error('Reopen failed', { ...toastLink, description: (err as Error).message });
+        },
+      }
+    );
   };
 
-  const confirmDraftSent = async () => {
-    const res = await api.replyCard(card.id, 'Confirmed sent.', {
-      expectedAskMessageId: card.askMessageId ?? null,
-      markDone: true,
-      confirmSent: true,
-    });
-    onSnapshot(res.snapshot);
-    toast.success('Marked sent and notified thread');
+  const [uncertainConfirmKey, setUncertainConfirmKey] = useState<string | null>(null);
+  const [retryingUncertainConfirm, setRetryingUncertainConfirm] = useState(false);
+
+  const confirmDraftSent = async (confirmNotDelivered = false) => {
+    const storageKey = `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}`;
+    let clientRequestId: string;
+    try {
+      const existing = window.sessionStorage.getItem(storageKey);
+      if (existing) {
+        clientRequestId = existing;
+      } else {
+        clientRequestId = `confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        window.sessionStorage.setItem(storageKey, clientRequestId);
+      }
+    } catch {
+      clientRequestId = `confirm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    try {
+      const res = await api.replyCard(card.id, 'Confirmed sent.', {
+        expectedAskMessageId: card.askMessageId ?? null,
+        markDone: true,
+        confirmSent: true,
+        confirmNotDelivered,
+        clientRequestId,
+      });
+      try {
+        window.sessionStorage.removeItem(storageKey);
+      } catch {
+        // ignore
+      }
+      setUncertainConfirmKey(null);
+      clearScopedDraft(draftStorageKey);
+      onSnapshot(res.snapshot);
+      cardToast.success('Marked sent and notified thread', toastLink);
+    } catch (err) {
+      if (err instanceof ApiError && err.uncertainConfirmation) {
+        setUncertainConfirmKey(storageKey);
+      }
+      if (
+        err instanceof ApiError &&
+        (err.dispatchFailedBeforeDelivery ||
+          (err.status >= 400 && err.status < 500 && err.status !== 409))
+      ) {
+        try {
+          window.sessionStorage.removeItem(storageKey);
+        } catch {
+          // ignore
+        }
+      }
+      throw err;
+    }
   };
 
   // ── Tracker triage rows ride under the ask ──
@@ -404,13 +632,33 @@ export function CardDetail({
   }, [card.kind, card.metadata.trackerItemIds, snapshot.trackers]);
 
   const trackerAction = async (item: TrackerItem, action: 'close' | 'tomorrow') => {
-    try {
-      const res = await api.mutateTracker(item.id, action === 'close' ? { close: true } : { dueDate: tomorrowPktDate() });
-      onSnapshot(res.snapshot);
-      toast.success(action === 'close' ? `${item.issueKey} closed` : `${item.issueKey} moved to tomorrow`);
-    } catch (err) {
-      toast.error('Tracker update failed', { description: (err as Error).message });
-    }
+    const key = `tracker:${item.id}`;
+    const confirmLabel = action === 'close' ? 'Closed' : 'Moved to tomorrow';
+    await actions.runAction(
+      key,
+      action,
+      async () => {
+        const res = await api.mutateTracker(
+          item.id,
+          action === 'close' ? { close: true } : { dueDate: tomorrowPktDate() }
+        );
+        onSnapshot(res.snapshot);
+        cardToast.success(
+          action === 'close' ? `${item.issueKey} closed` : `${item.issueKey} moved to tomorrow`,
+          toastLink
+        );
+      },
+      {
+        confirmLabel,
+        keepConfirmed: true,
+        onError: (err) => {
+          cardToast.error('Tracker update failed', {
+            ...toastLink,
+            description: (err as Error).message,
+          });
+        },
+      }
+    );
   };
 
   // E done, P priority, X hide. Replying, dictating and the decision keys live in their own parts.
@@ -449,9 +697,16 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  const threadUrl = safeHttpUrl(card.threadLink);
-  const showDecisions = open && !isDraftCard && decision.rows.length > 0;
+  const threadUrl = safeT3Link(card.threadLink);
+  const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
+  const showDecisions = open && !isDraftCard && !isRedundantTrackerDecisions && decision.rows.length > 0;
   const meta = [KIND_META[card.kind].label, workspaceLabel, formatPktTime(card.askCreatedAt)].filter(Boolean).join(' · ');
+  const headerDoneBusy = actions.isBusy('header:done');
+  const headerSnoozeBusy = actions.isBusy('header:snooze');
+  const headerPriorityBusy = actions.isBusy('header:priority');
+  const headerHideBusy = actions.isBusy('header:hide');
+  const headerReopenBusy = actions.isBusy('header:reopen');
+  const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
 
   return (
     <div data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
@@ -496,16 +751,21 @@ export function CardDetail({
 
         {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
         {open && (
-          <GlassButtonGroup aria-label="Card actions" size="sm" className="bg-[var(--surface-raised)] text-[var(--ink)]">
-            <GlassButtonGroupItem aria-label="Mark done" data-action="done" onClick={() => void markDone()}>
-              <CheckCheck className="size-3.5" />
+          <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
+            <GlassButtonGroupItem
+              aria-label="Mark done"
+              data-action="done"
+              disabled={anyHeaderBusy}
+              onClick={() => void markDone()}
+            >
+              {headerDoneBusy ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCheck className="size-3.5" />}
               <span className="ml-1.5 hidden text-[12.5px] md:inline">Done</span>
             </GlassButtonGroupItem>
             <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
               <DropdownTrigger
                 render={
-                  <GlassButtonGroupItem aria-label="Snooze card" data-action="snooze">
-                    <Clock className="size-3.5" />
+                  <GlassButtonGroupItem aria-label="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
+                    {headerSnoozeBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Clock className="size-3.5" />}
                     <span className="ml-1.5 hidden text-[12.5px] md:inline">Snooze</span>
                   </GlassButtonGroupItem>
                 }
@@ -521,8 +781,8 @@ export function CardDetail({
             <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
               <DropdownTrigger
                 render={
-                  <GlassButtonGroupItem aria-label="Set priority" data-action="priority">
-                    <SlidersHorizontal className="size-3.5" />
+                  <GlassButtonGroupItem aria-label="Set priority" data-action="priority" disabled={anyHeaderBusy}>
+                    {headerPriorityBusy ? <Loader2 className="size-3.5 animate-spin" /> : <SlidersHorizontal className="size-3.5" />}
                     <span className="ml-1.5 hidden text-[12.5px] md:inline">Priority</span>
                   </GlassButtonGroupItem>
                 }
@@ -540,8 +800,14 @@ export function CardDetail({
                 ))}
               </DropdownContent>
             </DropdownMenu>
-            <GlassButtonGroupItem aria-label="Hide and teach" data-action="hide" aria-expanded={hideOpen} onClick={() => (hideOpen ? setHideOpen(false) : openHide())}>
-              <EyeOff className="size-3.5" />
+            <GlassButtonGroupItem
+              aria-label="Hide and teach"
+              data-action="hide"
+              aria-expanded={hideOpen}
+              disabled={anyHeaderBusy}
+              onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
+            >
+              {headerHideBusy ? <Loader2 className="size-3.5 animate-spin" /> : <EyeOff className="size-3.5" />}
               <span className="ml-1.5 hidden text-[12.5px] md:inline">Hide</span>
             </GlassButtonGroupItem>
           </GlassButtonGroup>
@@ -589,10 +855,24 @@ export function CardDetail({
               />
             </div>
             <div className="mt-3 flex items-center justify-end gap-2">
-              <Button type="button" size="compact" variant="ghost" onClick={() => void confirmHide(false)}>
+              <Button
+                type="button"
+                size="compact"
+                variant="ghost"
+                loading={actions.busyAction('header:hide') === 'once'}
+                disabled={headerHideBusy}
+                onClick={() => void confirmHide(false)}
+              >
                 Hide once
               </Button>
-              <Button type="button" size="compact" variant="primary" onClick={() => void confirmHide(true)}>
+              <Button
+                type="button"
+                size="compact"
+                variant="primary"
+                loading={actions.busyAction('header:hide') === 'remember'}
+                disabled={headerHideBusy}
+                onClick={() => void confirmHide(true)}
+              >
                 Remember and hide
               </Button>
             </div>
@@ -628,47 +908,125 @@ export function CardDetail({
             onLoadFull={card.threadId ? timeline.loadFull : undefined}
             renderBody={(message) =>
               message.variant === 'draft' ? (
-                <DraftEditor value={draftText} original={originalDraft} onChange={setDraftText} label="Editable outbound draft" />
+                <div className="space-y-1.5">
+                  {draftSourceChanged && (
+                    <div
+                      data-draft-source-changed
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--u-high)]/35 bg-[var(--u-high-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--u-high-ink)]"
+                    >
+                      <span>The draft updated in the thread. Your edits are preserved.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearScopedDraft(draftStorageKey);
+                          setDraftState({ text: originalDraft, sourceChanged: false });
+                        }}
+                        className="font-medium underline underline-offset-2"
+                      >
+                        Load latest
+                      </button>
+                    </div>
+                  )}
+                  <DraftEditor value={draftText} original={originalDraft} onChange={setDraftText} label="Editable outbound draft" />
+                </div>
               ) : undefined
             }
             renderFooter={(message) => {
               if (message.variant !== 'ask') return undefined;
+              const blocks: ReactNode[] = [];
+              if (runtimeRequest) {
+                blocks.push(
+                  <div key="runtime-req" className="mt-3">
+                    <SecretRequestBanner
+                      request={runtimeRequest}
+                      scopeKey={`${card.workspace}::${card.id}`}
+                      threadLink={card.threadLink}
+                      disabled={!open || !online || reply.destinationUnavailable}
+                      onInsertIntoComposer={(answer) => {
+                        const existing = decision.draft.note.trim();
+                        const next = existing ? `${existing}\n${answer}` : answer;
+                        decision.setNote(next);
+                        composerRef.current?.focus();
+                      }}
+                    />
+                  </div>
+                );
+              }
               if (linkedTrackers.length > 0) {
-                return (
-                  <div data-tracker-triage className="mt-3 border-t border-[var(--hairline)] pt-2.5">
+                blocks.push(
+                  <div key="trackers" data-tracker-triage className="mt-3 border-t border-[var(--hairline)] pt-2.5">
                     <p className="text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">Due items ready for one-tap triage</p>
                     <ul className="mt-1.5 space-y-1">
-                      {linkedTrackers.map((item) => (
-                        <li key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
-                          <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
-                          <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink)]">{item.title}</span>
-                          <span className={`text-[11.5px] ${item.isOverdue ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
-                            {item.stateName}
-                            {item.dueDate ? ` · due ${item.dueDate}` : ''}
-                          </span>
-                          <Button type="button" size="compact" variant="tertiary" onClick={() => void trackerAction(item, 'tomorrow')}>
-                            Tomorrow
-                          </Button>
-                          <Button type="button" size="compact" variant="secondary" onClick={() => void trackerAction(item, 'close')}>
-                            Close
-                          </Button>
-                        </li>
-                      ))}
+                      {linkedTrackers.map((item) => {
+                        const tKey = `tracker:${item.id}`;
+                        const busy = actions.busyAction(tKey);
+                        const confirmed = actions.getConfirmation(tKey);
+                        return (
+                          <li key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-[var(--surface-raised)] px-2.5 py-1.5">
+                            <span className="font-mono text-[11.5px] text-[var(--ink-secondary)]">{item.issueKey}</span>
+                            <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink)]">{item.title}</span>
+                            <span className={`text-[11.5px] ${item.isOverdue ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'}`}>
+                              {item.stateName}
+                              {item.dueDate ? ` · due ${item.dueDate}` : ''}
+                            </span>
+                            {confirmed ? (
+                              <ToneBadge
+                                tone="ok"
+                                data-tracker-confirmed={item.id}
+                                icon={<Check className="size-3" strokeWidth={2.5} aria-hidden />}
+                              >
+                                {confirmed.label}
+                              </ToneBadge>
+                            ) : (
+                              <>
+                                <Button
+                                  type="button"
+                                  size="compact"
+                                  variant="tertiary"
+                                  loading={busy === 'tomorrow'}
+                                  disabled={Boolean(busy)}
+                                  onClick={() => void trackerAction(item, 'tomorrow')}
+                                >
+                                  Tomorrow
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="compact"
+                                  variant="secondary"
+                                  loading={busy === 'close'}
+                                  disabled={Boolean(busy)}
+                                  onClick={() => void trackerAction(item, 'close')}
+                                >
+                                  Close
+                                </Button>
+                              </>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
                 );
               }
               if (card.kind === 'connector_alert') {
-                return (
-                  <div className="mt-3">
+                blocks.push(
+                  <div key="connector-health" className="mt-3">
                     <Button type="button" size="compact" variant="secondary" onClick={onOpenHealth}>
                       Inspect health and subscriptions
                     </Button>
                   </div>
                 );
               }
-              return undefined;
+              return blocks.length > 0 ? <>{blocks}</> : undefined;
             }}
+          />
+          <OptimisticChatRows
+            items={messageQueue.items}
+            paused={messageQueue.paused}
+            agentWorking={messageQueue.agentWorking}
+            onRetry={messageQueue.retryItem}
+            onEdit={messageQueue.editItem}
+            onCancelQueued={messageQueue.cancelQueued}
           />
           {timeline.state === 'loading' && (
             <p data-thread-state="loading" className="px-1 pt-3 text-[12px] text-[var(--ink-tertiary)]">
@@ -684,8 +1042,11 @@ export function CardDetail({
         <JumpToLatest />
       </MessageScroller>
 
-      {/* Row 3: decisions and the reply field, docked */}
-      <div data-detail-dock className="shrink-0 border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5">
+      {/* Row 3: decisions and the reply field, docked — bounded height keeps header & Send visible on compact screens */}
+      <div
+        data-detail-dock
+        className="max-h-[54dvh] shrink-0 overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5"
+      >
         <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5">
           {!open && (
             <div
@@ -697,9 +1058,57 @@ export function CardDetail({
                 {card.resolutionNote ? ` · ${card.resolutionNote.replace(/_/g, ' ')}` : ''}
                 {card.snoozedUntil ? ` · until ${formatPktTime(card.snoozedUntil)}` : ''}
               </span>
-              <Button type="button" size="compact" variant="secondary" leadingIcon={RotateCcw} onClick={() => void reopen()}>
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                leadingIcon={RotateCcw}
+                loading={headerReopenBusy}
+                disabled={headerReopenBusy}
+                onClick={() => void reopen()}
+              >
                 Reopen
               </Button>
+            </div>
+          )}
+          {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}` && (
+            <div
+              role="alert"
+              data-uncertain-confirm
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+            >
+              <span>
+                A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {threadUrl && (
+                  <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
+                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                      Open thread
+                    </a>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  loading={retryingUncertainConfirm}
+                  disabled={retryingUncertainConfirm || reply.sending}
+                  onClick={async () => {
+                    if (retryingUncertainConfirm) return;
+                    setRetryingUncertainConfirm(true);
+                    try {
+                      await confirmDraftSent(true);
+                    } catch (err) {
+                      cardToast.error('Not confirmed', { ...toastLink, description: (err as Error).message });
+                    } finally {
+                      setRetryingUncertainConfirm(false);
+                    }
+                  }}
+                >
+                  Retry T3 confirmation
+                </Button>
+              </div>
             </div>
           )}
           {open && isDraftCard && (
@@ -707,9 +1116,30 @@ export function CardDetail({
               channel={draftChannel}
               contact={draftContact}
               draftText={draftText}
-              onConfirm={confirmDraftSent}
-              disabled={reply.sending}
+              onConfirm={() => confirmDraftSent(false)}
+              disabled={reply.sending || retryingUncertainConfirm}
             />
+          )}
+          {askItem?.truncated && askFull?.id !== askItem.id && askFullFailedId === askItem.id && (
+            <div
+              role="alert"
+              data-ask-full-error
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+            >
+              <span>The middle of this long ask was shortened and could not be loaded.</span>
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                data-retry-full-ask
+                onClick={() => {
+                  setAskFullFailedId(null);
+                  setAskFullRetryNonce((n) => n + 1);
+                }}
+              >
+                Retry full message
+              </Button>
+            </div>
           )}
           {showDecisions && (
             <DecisionPanel
@@ -734,6 +1164,10 @@ export function CardDetail({
             snapshot={snapshot}
             onSnapshot={onSnapshot}
             keysEnabled={keysEnabled}
+            sseDisconnected={sseDisconnected}
+            providerCatalog={providerCatalog}
+            onOpenHealth={onOpenHealth}
+            onRetryConnection={onRetryConnection}
             placeholder={
               !open
                 ? undefined

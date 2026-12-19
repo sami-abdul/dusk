@@ -80,6 +80,7 @@ export function loadConfig(): RuntimeConfig {
       `http://${host}:${port}`,
     apiToken: process.env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
     t3EnvironmentId: userOverrides.t3EnvironmentId ?? readEnvironmentId(),
+    t3DataDir: userOverrides.t3DataDir ?? path.join(HOME, '.t3', 'userdata'),
     t3HistoryBin:
       userOverrides.t3HistoryBin ??
       path.join(HOME, '.config', 'wattson-t3', 'global', 'bin', 't3-history'),

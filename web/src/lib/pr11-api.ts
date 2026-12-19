@@ -1,0 +1,390 @@
+import { ApiError, notifyUnauthorized } from './api';
+import type {
+  AutomationRunRecord,
+  AutomationRunResult,
+  AutomationRunStatus,
+  AutomationSettingsPatch,
+  AutomationSettingsState,
+  AutomationTaskConfig,
+  ProviderCatalogEntry,
+} from './pr11-types';
+import type { DashboardSnapshot } from './types';
+
+async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    if (res.status === 401) notifyUnauthorized();
+    let msg = `HTTP ${res.status}`;
+    try {
+      const err = (await res.json()) as { error?: string; message?: string };
+      if (err.error) msg = err.error;
+      else if (err.message) msg = err.message;
+    } catch {
+      // keep default HTTP status message
+    }
+    throw new ApiError(msg, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+const VALID_RUN_STATUSES = new Set<AutomationRunStatus>([
+  'ok',
+  'running',
+  'error',
+  'skipped',
+  'idle',
+]);
+
+function normalizeRunStatus(raw: unknown): AutomationRunStatus {
+  if (typeof raw === 'string') {
+    const low = raw.toLowerCase();
+    if (VALID_RUN_STATUSES.has(low as AutomationRunStatus)) {
+      return low as AutomationRunStatus;
+    }
+    if (low === 'success' || low === 'completed' || low === 'done') return 'ok';
+    if (low === 'failed' || low === 'failure') return 'error';
+  }
+  return 'idle';
+}
+
+const DEFAULT_TASK_METADATA: Record<string, { label: string; description: string }> = {
+  reconcile_cards: {
+    label: 'Reconcile open cards',
+    description:
+      'Cross-check open inbox cards against live T3 threads and auto-close already answered asks.',
+  },
+  reconcile_comms: {
+    label: 'Reconcile comms waiting list',
+    description:
+      'Re-evaluate inbound conversations and retire threads that were already answered or acknowledged.',
+  },
+  triage_degraded_health: {
+    label: 'Triage degraded health checks',
+    description:
+      'Inspect degraded or unchecked connectors, attempt safe diagnostics, and summarize next steps.',
+  },
+};
+
+function humanizeTaskId(id: string): string {
+  return id.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Normalizes the response from `GET /api/automation/settings` or `PATCH /api/automation/settings`,
+ * tolerating wrapped `{ settings }` payloads, flat settings objects, and either array or keyed-map
+ * representations of tasks.
+ */
+export function normalizeAutomationSettings(raw: unknown): AutomationSettingsState {
+  const outer = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const src =
+    outer.settings && typeof outer.settings === 'object'
+      ? (outer.settings as Record<string, unknown>)
+      : outer;
+
+  const tasks: AutomationTaskConfig[] = [];
+  if (Array.isArray(src.tasks)) {
+    for (const item of src.tasks) {
+      if (!item || typeof item !== 'object') continue;
+      const t = item as Record<string, unknown>;
+      const id = typeof t.id === 'string' && t.id.trim() ? t.id.trim() : null;
+      if (!id) continue;
+      const fallback = DEFAULT_TASK_METADATA[id];
+      tasks.push({
+        id,
+        label:
+          typeof t.label === 'string' && t.label.trim()
+            ? t.label.trim()
+            : typeof t.name === 'string' && t.name.trim()
+              ? t.name.trim()
+              : (fallback?.label ?? humanizeTaskId(id)),
+        description:
+          typeof t.description === 'string' && t.description.trim()
+            ? t.description.trim()
+            : (fallback?.description ?? 'Automated background maintenance task.'),
+        enabled: t.enabled !== false,
+        lastRunAt: typeof t.lastRunAt === 'string' ? t.lastRunAt : null,
+        lastStatus: normalizeRunStatus(t.lastStatus ?? t.status),
+        lastSummary: typeof t.lastSummary === 'string' ? t.lastSummary : null,
+        lastError: typeof t.lastError === 'string' ? t.lastError : null,
+        lastDurationMs: typeof t.lastDurationMs === 'number' ? t.lastDurationMs : null,
+      });
+    }
+  } else if (src.tasks && typeof src.tasks === 'object') {
+    for (const [id, val] of Object.entries(src.tasks as Record<string, unknown>)) {
+      const fallback = DEFAULT_TASK_METADATA[id];
+      if (typeof val === 'boolean') {
+        tasks.push({
+          id,
+          label: fallback?.label ?? humanizeTaskId(id),
+          description: fallback?.description ?? 'Automated background maintenance task.',
+          enabled: val,
+          lastRunAt: null,
+          lastStatus: 'idle',
+          lastSummary: null,
+          lastError: null,
+        });
+      } else if (val && typeof val === 'object') {
+        const t = val as Record<string, unknown>;
+        tasks.push({
+          id,
+          label:
+            typeof t.label === 'string' && t.label.trim()
+              ? t.label.trim()
+              : (fallback?.label ?? humanizeTaskId(id)),
+          description:
+            typeof t.description === 'string' && t.description.trim()
+              ? t.description.trim()
+              : (fallback?.description ?? 'Automated background maintenance task.'),
+          enabled: t.enabled !== false,
+          lastRunAt: typeof t.lastRunAt === 'string' ? t.lastRunAt : null,
+          lastStatus: normalizeRunStatus(t.lastStatus ?? t.status),
+          lastSummary: typeof t.lastSummary === 'string' ? t.lastSummary : null,
+          lastError: typeof t.lastError === 'string' ? t.lastError : null,
+          lastDurationMs: typeof t.lastDurationMs === 'number' ? t.lastDurationMs : null,
+        });
+      }
+    }
+  }
+
+  const rawRuns = Array.isArray(src.recentRuns)
+    ? src.recentRuns
+    : Array.isArray(outer.recentRuns)
+      ? outer.recentRuns
+      : [];
+  const recentRuns: AutomationRunRecord[] = [];
+  for (let i = 0; i < rawRuns.length; i++) {
+    const r = rawRuns[i];
+    if (!r || typeof r !== 'object') continue;
+    const rec = r as Record<string, unknown>;
+    const taskId = typeof rec.taskId === 'string' ? rec.taskId : 'maintenance';
+    const startedAt =
+      typeof rec.startedAt === 'string'
+        ? rec.startedAt
+        : typeof rec.createdAt === 'string'
+          ? rec.createdAt
+          : new Date(0).toISOString();
+    recentRuns.push({
+      id: typeof rec.id === 'string' ? rec.id : `run-${taskId}-${i}`,
+      taskId,
+      taskLabel:
+        typeof rec.taskLabel === 'string'
+          ? rec.taskLabel
+          : (tasks.find((t) => t.id === taskId)?.label ??
+            DEFAULT_TASK_METADATA[taskId]?.label ??
+            humanizeTaskId(taskId)),
+      trigger:
+        rec.trigger === 'manual' || rec.trigger === 'scheduled' || rec.trigger === 'run_all'
+          ? rec.trigger
+          : undefined,
+      startedAt,
+      finishedAt: typeof rec.finishedAt === 'string' ? rec.finishedAt : null,
+      status: normalizeRunStatus(rec.status),
+      summary: typeof rec.summary === 'string' ? rec.summary : null,
+      error: typeof rec.error === 'string' ? rec.error : null,
+      durationMs: typeof rec.durationMs === 'number' ? rec.durationMs : null,
+      provider: typeof rec.provider === 'string' ? rec.provider : null,
+      model: typeof rec.model === 'string' ? rec.model : null,
+      effort: typeof rec.effort === 'string' ? rec.effort : null,
+    });
+  }
+
+  const rawInterval = Number(src.intervalMinutes);
+  const intervalMinutes = Number.isFinite(rawInterval) && rawInterval >= 0 ? rawInterval : 0;
+
+  return {
+    enabled: Boolean(src.enabled),
+    provider: typeof src.provider === 'string' ? src.provider : '',
+    model: typeof src.model === 'string' ? src.model : '',
+    effort: typeof src.effort === 'string' && src.effort.trim() ? src.effort.trim() : null,
+    intervalMinutes,
+    tasks,
+    recentRuns,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
+  };
+}
+
+/**
+ * PR #11 API extensions. Merge into `web/src/lib/api.ts` (see INTEGRATION.md).
+ */
+export const pr11Api = {
+  /** Fetches and normalizes the dynamic T3 provider + model + effort option catalog. */
+  getProviderCatalog: async (): Promise<ProviderCatalogEntry[]> => {
+    const res = await pr11Fetch<
+      { providers?: unknown[]; catalog?: unknown[] } | unknown[]
+    >('/api/providers/catalog');
+    const rawList = Array.isArray(res)
+      ? res
+      : Array.isArray(res.providers)
+        ? res.providers
+        : Array.isArray(res.catalog)
+          ? res.catalog
+          : [];
+    const out: ProviderCatalogEntry[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      if (rec.enabled === false) continue;
+      const providerId = String(rec.providerId ?? rec.providerInstanceId ?? '').trim();
+      if (!providerId) continue;
+      const driver = String(rec.provider ?? rec.driver ?? '').trim() || 'other';
+      const label = String(rec.label ?? rec.displayName ?? providerId).trim();
+      const shortCode = typeof rec.shortCode === 'string' && rec.shortCode.trim()
+        ? rec.shortCode.trim()
+        : typeof rec.shortBadge === 'string' && rec.shortBadge.trim()
+          ? rec.shortBadge.trim()
+          : undefined;
+      const accentColor =
+        typeof rec.accentColor === 'string' && rec.accentColor.trim()
+          ? rec.accentColor.trim()
+          : '#6366f1';
+      const rawStatus = String(rec.status ?? 'unknown');
+      const status =
+        rawStatus === 'ok' || rawStatus === 'limited' || rawStatus === 'signed_out' || rawStatus === 'unknown'
+          ? rawStatus
+          : 'unknown';
+      const rawModels = Array.isArray(rec.models) ? rec.models : [];
+      const models = rawModels
+        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+        .map((m) => {
+          const rawOpts = Array.isArray(m.options) ? m.options : [];
+          const options = rawOpts
+            .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+            .map((o) => {
+              const rawChoices = Array.isArray(o.choices)
+                ? o.choices
+                : Array.isArray(o.values)
+                  ? o.values
+                  : [];
+              const choices = rawChoices
+                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+                .map((c) => ({
+                  value: String(c.value ?? ''),
+                  label: String(c.label ?? c.value ?? ''),
+                  description: typeof c.description === 'string' ? c.description : undefined,
+                }))
+                .filter((c) => c.value.length > 0);
+              return {
+                id: String(o.id ?? 'effort'),
+                label: String(o.label ?? 'Effort'),
+                defaultValue: typeof o.defaultValue === 'string' ? o.defaultValue : undefined,
+                choices,
+              };
+            })
+            .filter((o) => o.choices.length > 0);
+          return {
+            id: String(m.id ?? ''),
+            label: typeof m.label === 'string' ? m.label : undefined,
+            description: typeof m.description === 'string' ? m.description : undefined,
+            options,
+          };
+        })
+        .filter((m) => m.id.length > 0);
+      out.push({
+        providerId,
+        label,
+        provider: driver,
+        shortCode,
+        accentColor,
+        status,
+        models,
+        defaultModel: typeof rec.defaultModel === 'string' ? rec.defaultModel : null,
+        fiveHourPct: typeof rec.fiveHourPct === 'number' ? rec.fiveHourPct : null,
+        sevenDayPct: typeof rec.sevenDayPct === 'number' ? rec.sevenDayPct : null,
+        fiveHourResetsAt: typeof rec.fiveHourResetsAt === 'string' ? rec.fiveHourResetsAt : null,
+        sevenDayResetsAt: typeof rec.sevenDayResetsAt === 'string' ? rec.sevenDayResetsAt : null,
+      });
+    }
+    return out;
+  },
+
+  /** Configures a thread's provider, model, and optional thinking level / effort. */
+  configureThreadWithEffort: (
+    threadId: string,
+    provider: string,
+    model: string,
+    opts: { effort?: string | null; effortOptionId?: string | null; skipSync?: boolean } = {}
+  ) =>
+    pr11Fetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
+      `/api/threads/${encodeURIComponent(threadId)}/configure`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          provider,
+          model,
+          ...(opts.effort ? { effort: opts.effort } : {}),
+          ...(opts.effort && opts.effortOptionId
+            ? { options: { [opts.effortOptionId]: opts.effort } }
+            : {}),
+          skipSync: opts.skipSync ?? false,
+        }),
+      }
+    ),
+
+  /** Starts a new T3 thread with optional effort/thinking level. */
+  startThreadWithEffort: (payload: {
+    projectId: string;
+    message: string;
+    title?: string;
+    provider?: string;
+    model?: string;
+    effort?: string | null;
+    effortOptionId?: string | null;
+    worktree?: string;
+    branch?: string;
+  }) =>
+    pr11Fetch<{
+      ok: boolean;
+      threadId: string | null;
+      threadLink: string | null;
+      snapshot: DashboardSnapshot;
+    }>('/api/threads/start', {
+      method: 'POST',
+      body: JSON.stringify({
+        projectId: payload.projectId,
+        message: payload.message,
+        title: payload.title,
+        provider: payload.provider,
+        model: payload.model,
+        ...(payload.effort ? { effort: payload.effort } : {}),
+        ...(payload.effort && payload.effortOptionId
+          ? { options: { [payload.effortOptionId]: payload.effort } }
+          : {}),
+        worktree: payload.worktree,
+        branch: payload.branch,
+      }),
+    }),
+
+  getAutomationSettings: async (): Promise<AutomationSettingsState> => {
+    const raw = await pr11Fetch<unknown>('/api/automation/settings');
+    return normalizeAutomationSettings(raw);
+  },
+
+  updateAutomationSettings: async (
+    patch: AutomationSettingsPatch
+  ): Promise<AutomationSettingsState> => {
+    const raw = await pr11Fetch<unknown>('/api/automation/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return normalizeAutomationSettings(raw);
+  },
+
+  runAutomationTask: (taskId: string): Promise<AutomationRunResult> =>
+    pr11Fetch<AutomationRunResult>('/api/automation/run', {
+      method: 'POST',
+      body: JSON.stringify({ taskId }),
+    }),
+
+  runAllAutomation: (): Promise<AutomationRunResult> =>
+    pr11Fetch<AutomationRunResult>('/api/automation/run', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+};

@@ -47,11 +47,18 @@ function operatorMatchRank(
   name: string,
   email: string
 ): 0 | 1 | 2 {
-  const lowEmail = email.toLowerCase();
+  const lowEmail = email.trim().toLowerCase();
   const lowName = name.trim().toLowerCase();
-  // Email match has highest precedence (rank 2)
-  if (config.operatorEmail && lowEmail.includes(config.operatorEmail.toLowerCase())) {
-    return 2;
+  const configEmail = (config.operatorEmail ?? '').trim().toLowerCase();
+  if (configEmail) {
+    // Support either an exact email (`operator@example.com`) or a local-part prefix (`operator@`).
+    // Never match suffix/substring emails like `other.operator@example.com`, and never fall back
+    // to a name token when a member carries a conflicting email address.
+    const matchesEmail = configEmail.endsWith('@')
+      ? lowEmail.startsWith(configEmail)
+      : lowEmail === configEmail;
+    if (matchesEmail) return 2;
+    if (lowEmail) return 0;
   }
   // Exact or whole-word match against non-generic configured operator names (rank 1)
   const matchedName = config.operatorNames.some((n) => {
@@ -77,47 +84,69 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
     config.workspaces[1]?.id ??
     'workspace-b';
 
-  const query = `
+  const issueFields = `
+    id
+    identifier
+    title
+    dueDate
+    priority
+    url
+    updatedAt
+    state { name type }
+    assignee { id name }
+    project { name }
+  `;
+
+  const initialQuery = `
     query CommandInboxIssues {
       viewer { id name }
       myIssues: issues(
-        first: 60
+        first: 100
         filter: { assignee: { isMe: { eq: true } }, state: { type: { nin: ["completed", "canceled"] } } }
         orderBy: updatedAt
       ) {
-        nodes {
-          id
-          identifier
-          title
-          dueDate
-          priority
-          url
-          updatedAt
-          state { name type }
-          assignee { id name }
-          project { name }
-        }
+        nodes { ${issueFields} }
+        pageInfo { hasNextPage endCursor }
       }
       teamIssues: issues(
-        first: 60
+        first: 100
         filter: { state: { type: { nin: ["completed", "canceled"] } } }
         orderBy: updatedAt
       ) {
-        nodes {
-          id
-          identifier
-          title
-          dueDate
-          priority
-          url
-          updatedAt
-          state { name type }
-          assignee { id name }
-          project { name }
-        }
+        nodes { ${issueFields} }
+        pageInfo { hasNextPage endCursor }
       }
     }
   `;
+
+  const nextMyIssuesQuery = `
+    query CommandInboxMyIssuesPage($after: String!) {
+      myIssues: issues(
+        first: 100
+        after: $after
+        filter: { assignee: { isMe: { eq: true } }, state: { type: { nin: ["completed", "canceled"] } } }
+        orderBy: updatedAt
+      ) {
+        nodes { ${issueFields} }
+        pageInfo { hasNextPage endCursor }
+      }
+    }
+  `;
+
+  type LinearNode = {
+    id: string;
+    identifier: string;
+    title: string;
+    dueDate: string | null;
+    priority: number;
+    url: string;
+    updatedAt: string;
+    state: { name: string; type: string };
+    assignee: { id: string; name: string } | null;
+    project: { name: string } | null;
+  };
+  type LinearPageInfo = { hasNextPage?: boolean; endCursor?: string | null };
+  type LinearConnection = { nodes?: LinearNode[]; pageInfo?: LinearPageInfo };
 
   try {
     const res = await fetch('https://api.linear.app/graphql', {
@@ -126,29 +155,18 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
         'Content-Type': 'application/json',
         Authorization: apiKey,
       },
-      body: JSON.stringify({ query }),
+      body: JSON.stringify({ query: initialQuery }),
+      redirect: 'error',
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) {
       return { items: [], error: `Linear HTTP ${res.status}` };
     }
-    type LinearNode = {
-      id: string;
-      identifier: string;
-      title: string;
-      dueDate: string | null;
-      priority: number;
-      url: string;
-      updatedAt: string;
-      state: { name: string; type: string };
-      assignee: { id: string; name: string } | null;
-      project: { name: string } | null;
-    };
     const json = (await res.json()) as {
       data?: {
-        viewer?: { id: string; name: string };
-        myIssues?: { nodes: LinearNode[] };
-        teamIssues?: { nodes: LinearNode[] };
+        viewer?: { id?: string; name?: string } | null;
+        myIssues?: LinearConnection;
+        teamIssues?: LinearConnection;
       };
       errors?: { message: string }[];
     };
@@ -156,9 +174,84 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
       return { items: [], error: json.errors[0].message };
     }
 
-    const viewerId = json.data?.viewer?.id ?? '';
+    const viewerId = json.data?.viewer?.id?.trim() ?? '';
+    if (!viewerId) {
+      return { items: [], error: 'Linear viewer missing from GraphQL response' };
+    }
+
     const mergedMap = new Map<string, LinearNode>();
-    for (const n of json.data?.myIssues?.nodes ?? []) mergedMap.set(n.id, n);
+    const rawMyNodes = json.data?.myIssues?.nodes;
+    if (!Array.isArray(rawMyNodes)) {
+      return { items: [], error: 'Linear assigned issues response malformed (missing nodes)' };
+    }
+    if (json.data?.teamIssues !== undefined && !Array.isArray(json.data.teamIssues.nodes)) {
+      return { items: [], error: 'Linear team issues response malformed (missing nodes)' };
+    }
+    const firstMyNodes = rawMyNodes;
+    for (const n of firstMyNodes) mergedMap.set(n.id, n);
+
+    let myPageInfo = json.data?.myIssues?.pageInfo;
+    if (!myPageInfo && firstMyNodes.length >= 60) {
+      return {
+        items: [],
+        error: 'Linear assigned issues reached page cap without pagination metadata',
+      };
+    }
+
+    let cursor = myPageInfo?.endCursor ?? null;
+    let hasNext = Boolean(myPageInfo?.hasNextPage);
+    let pages = 1;
+    const seenCursors = new Set<string>();
+    while (hasNext && pages < 10) {
+      if (!cursor || seenCursors.has(cursor)) {
+        return { items: [], error: 'Linear assigned issues pagination incomplete' };
+      }
+      seenCursors.add(cursor);
+      pages++;
+      const pageRes = await fetch('https://api.linear.app/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: apiKey,
+        },
+        body: JSON.stringify({ query: nextMyIssuesQuery, variables: { after: cursor } }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!pageRes.ok) {
+        return { items: [], error: `Linear pagination HTTP ${pageRes.status}` };
+      }
+      const pageJson = (await pageRes.json()) as {
+        data?: { myIssues?: LinearConnection };
+        errors?: { message: string }[];
+      };
+      if (pageJson.errors && pageJson.errors.length > 0) {
+        return { items: [], error: pageJson.errors[0].message };
+      }
+      const rawNextNodes = pageJson.data?.myIssues?.nodes;
+      if (!Array.isArray(rawNextNodes)) {
+        return { items: [], error: 'Linear assigned issues pagination response malformed' };
+      }
+      const nextNodes = rawNextNodes;
+      let added = 0;
+      for (const n of nextNodes) {
+        if (!mergedMap.has(n.id)) added++;
+        mergedMap.set(n.id, n);
+      }
+      myPageInfo = pageJson.data?.myIssues?.pageInfo;
+      if (!myPageInfo || typeof myPageInfo.hasNextPage !== 'boolean') {
+        return { items: [], error: 'Linear assigned issues pagination metadata missing on subsequent page' };
+      }
+      hasNext = myPageInfo.hasNextPage;
+      cursor = myPageInfo.endCursor ?? null;
+      if (hasNext && added === 0) {
+        return { items: [], error: 'Linear assigned issues pagination did not advance' };
+      }
+    }
+    if (hasNext) {
+      return { items: [], error: 'Linear assigned issues truncated after 10 pages' };
+    }
+
     for (const n of json.data?.teamIssues?.nodes ?? []) {
       if (!mergedMap.has(n.id)) mergedMap.set(n.id, n);
     }
@@ -227,32 +320,81 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
   const base = `${config.planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${config.planeWorkspaceSlug}`;
 
   try {
-    const projRes = await fetch(`${base}/projects/`, {
-      headers,
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!projRes.ok) {
-      return { items: [], error: `Plane projects HTTP ${projRes.status}` };
+    type PlaneProjectRaw = { id: string; name: string; identifier: string };
+    const projects: PlaneProjectRaw[] = [];
+    let projCursor: string | null = null;
+    let projPages = 0;
+    const seenProjCursors = new Set<string>();
+    while (projPages < 10) {
+      projPages++;
+      const projUrl = projCursor
+        ? `${base}/projects/?per_page=100&cursor=${encodeURIComponent(projCursor)}`
+        : `${base}/projects/`;
+      const projRes = await fetch(projUrl, {
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!projRes.ok) {
+        return { items: [], error: `Plane projects HTTP ${projRes.status}` };
+      }
+      const projData = (await projRes.json()) as {
+        results?: PlaneProjectRaw[];
+        next_page_results?: boolean;
+        next_cursor?: string | null;
+      };
+      if (!Array.isArray(projData?.results)) {
+        return { items: [], error: 'Plane projects response malformed (missing results)' };
+      }
+      projects.push(...projData.results);
+      if (projData.next_page_results) {
+        if (!projData.next_cursor || seenProjCursors.has(projData.next_cursor) || projPages >= 10) {
+          return { items: [], error: 'Plane projects pagination incomplete' };
+        }
+        seenProjCursors.add(projData.next_cursor);
+        projCursor = projData.next_cursor;
+      } else {
+        break;
+      }
     }
-    const projData = (await projRes.json()) as {
-      results?: { id: string; name: string; identifier: string }[];
-    };
-    const projects = (projData.results ?? []).slice(0, 30);
 
-    // Resolve members from either raw array or paginated { results: [...] }
+    // Resolve workspace members across all pages. An empty, truncated, failed, or unmatched
+    // membership read makes operator ownership impossible to determine safely, so abort the
+    // Plane replacement and report the error rather than wiping due items.
     const membersMap = new Map<string, string>();
     let myMemberId: string | null = null;
     let myMemberMatchRank: 0 | 1 | 2 = 0;
+    let myMemberCandidates: string[] = [];
     try {
-      const memRes = await fetch(`${base}/members/`, {
-        headers,
-        signal: AbortSignal.timeout(8000),
-      });
-      if (memRes.ok) {
+      let memUrl: string | null = `${base}/members/`;
+      let memPages = 0;
+      const seenMemUrls = new Set<string>();
+      while (memUrl && memPages < 10) {
+        if (seenMemUrls.has(memUrl)) {
+          return { items: [], error: 'Plane members pagination did not advance' };
+        }
+        seenMemUrls.add(memUrl);
+        memPages++;
+        const memRes = await fetch(memUrl, {
+          headers,
+          redirect: 'error',
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!memRes.ok) {
+          return { items: [], error: `Plane members HTTP ${memRes.status}` };
+        }
         const memJson = (await memRes.json()) as
           | PlaneMemberRaw[]
-          | { results?: PlaneMemberRaw[] };
-        const arr = Array.isArray(memJson) ? memJson : (memJson.results ?? []);
+          | {
+              results?: PlaneMemberRaw[];
+              next_page_results?: boolean;
+              next_cursor?: string | null;
+              next?: string | null;
+            };
+        if (!Array.isArray(memJson) && !Array.isArray(memJson?.results)) {
+          return { items: [], error: 'Plane members response malformed (missing results)' };
+        }
+        const arr = Array.isArray(memJson) ? memJson : memJson.results!;
         for (const m of arr) {
           const id = m.member?.id ?? m.id ?? '';
           const name =
@@ -266,14 +408,55 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
             membersMap.set(id, name);
             const rank = operatorMatchRank(config, name, email);
             if (rank > myMemberMatchRank) {
-              myMemberId = id;
               myMemberMatchRank = rank;
+              myMemberCandidates = [id];
+            } else if (rank > 0 && rank === myMemberMatchRank && !myMemberCandidates.includes(id)) {
+              myMemberCandidates.push(id);
             }
           }
         }
+        if (!Array.isArray(memJson) && (memJson.next_page_results || memJson.next)) {
+          if (memPages >= 10) {
+            return { items: [], error: 'Plane members pagination truncated' };
+          }
+          if (memJson.next && typeof memJson.next === 'string') {
+            let parsedNext: URL;
+            let parsedBase: URL;
+            try {
+              parsedBase = new URL(base);
+              parsedNext = new URL(memJson.next, parsedBase);
+            } catch {
+              return { items: [], error: 'Plane members pagination returned invalid URL' };
+            }
+            const basePath = parsedBase.pathname.replace(/\/+$/, '');
+            if (
+              parsedNext.origin !== parsedBase.origin ||
+              !(parsedNext.pathname === basePath || parsedNext.pathname.startsWith(`${basePath}/`))
+            ) {
+              return { items: [], error: 'Plane members pagination returned off-origin URL' };
+            }
+            memUrl = parsedNext.toString();
+          } else if (memJson.next_cursor) {
+            memUrl = `${base}/members/?cursor=${encodeURIComponent(memJson.next_cursor)}`;
+          } else {
+            return { items: [], error: 'Plane members pagination incomplete' };
+          }
+        } else {
+          memUrl = null;
+        }
       }
-    } catch {
-      // optional
+      if (membersMap.size === 0) {
+        return { items: [], error: 'Plane members list empty' };
+      }
+      if (myMemberCandidates.length > 1) {
+        return { items: [], error: 'Plane operator match is ambiguous across multiple members' };
+      }
+      myMemberId = myMemberCandidates[0] ?? null;
+      if (!myMemberId) {
+        return { items: [], error: 'Plane operator could not be matched in members' };
+      }
+    } catch (err) {
+      return { items: [], error: `Plane members fetch error: ${(err as Error).message}` };
     }
 
     const items: TrackerItem[] = [];
@@ -284,6 +467,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       try {
         const stRes = await fetch(`${base}/projects/${proj.id}/states/`, {
           headers,
+          redirect: 'error',
           signal: AbortSignal.timeout(8000),
         });
         if (!stRes.ok) {
@@ -292,8 +476,17 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         }
         const stJson = (await stRes.json()) as {
           results?: { id: string; name: string; group: string }[];
+          next_page_results?: boolean;
         };
-        for (const st of stJson.results ?? []) {
+        if (!Array.isArray(stJson?.results)) {
+          failedProjects.push(`${proj.identifier} states response malformed`);
+          continue;
+        }
+        if (stJson.next_page_results) {
+          failedProjects.push(`${proj.identifier} states pagination incomplete`);
+          continue;
+        }
+        for (const st of stJson.results) {
           statesMap.set(st.id, { name: st.name, group: st.group });
         }
       } catch (err) {
@@ -301,7 +494,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         continue;
       }
 
-      // Paginate through project issues (up to 5 pages x 100 items) and report errors instead of dropping silently
+      // Paginate through project issues (up to 10 pages x 100 items) and report truncation or errors
       type PlaneIssueRaw = {
         id: string;
         sequence_id: number;
@@ -314,7 +507,8 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       };
       let cursor: string | null = null;
       let pages = 0;
-      while (pages < 5) {
+      const seenIssueCursors = new Set<string>();
+      while (pages < 10) {
         pages++;
         const url = cursor
           ? `${base}/projects/${proj.id}/issues/?per_page=100&cursor=${encodeURIComponent(cursor)}`
@@ -323,6 +517,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         try {
           issRes = await fetch(url, {
             headers,
+            redirect: 'error',
             signal: AbortSignal.timeout(10000),
           });
         } catch (err) {
@@ -338,8 +533,12 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           next_page_results?: boolean;
           next_cursor?: string | null;
         };
+        if (!Array.isArray(issJson?.results)) {
+          failedProjects.push(`${proj.identifier} issues response malformed`);
+          break;
+        }
 
-        for (const iss of issJson.results ?? []) {
+        for (const iss of issJson.results) {
           const stInfo = statesMap.get(iss.state) ?? { name: 'Open', group: 'started' };
           if (stInfo.group === 'completed' || stInfo.group === 'cancelled') continue;
 
@@ -372,7 +571,12 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           });
         }
 
-        if (issJson.next_page_results && issJson.next_cursor) {
+        if (issJson.next_page_results) {
+          if (!issJson.next_cursor || seenIssueCursors.has(issJson.next_cursor) || pages >= 10) {
+            failedProjects.push(`${proj.identifier} issues pagination incomplete`);
+            break;
+          }
+          seenIssueCursors.add(issJson.next_cursor);
           cursor = issJson.next_cursor;
         } else {
           break;
@@ -411,6 +615,7 @@ export async function mutateLinearIssue(
         query: `query($id: String!) { issue(id: $id) { team { states { nodes { id type } } } } }`,
         variables: { id: rawId },
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(8000),
     });
     const lookup = (await lookupRes.json()) as {
@@ -431,6 +636,7 @@ export async function mutateLinearIssue(
       query: `mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`,
       variables: { id: rawId, input },
     }),
+    redirect: 'error',
     signal: AbortSignal.timeout(8000),
   });
   const out = (await res.json()) as { data?: { issueUpdate?: { success: boolean } } };
@@ -463,7 +669,11 @@ export async function mutatePlaneIssue(
   if (mutation.dueDate) patch.target_date = mutation.dueDate;
 
   if (mutation.close) {
-    const stRes = await fetch(`${base}/states/`, { headers, signal: AbortSignal.timeout(8000) });
+    const stRes = await fetch(`${base}/states/`, {
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    });
     if (stRes.ok) {
       const stJson = (await stRes.json()) as {
         results?: { id: string; group: string }[];
@@ -478,6 +688,7 @@ export async function mutatePlaneIssue(
     method: 'PATCH',
     headers,
     body: JSON.stringify(patch),
+    redirect: 'error',
     signal: AbortSignal.timeout(8000),
   });
   return {

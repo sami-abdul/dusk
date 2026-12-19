@@ -1090,9 +1090,9 @@ Can we review the milestone schedule?
 
     // Operator display name with email still matches when operatorEmail is unset (never drops to needs_reply)
     const operatorNoEmailConfig = extractLastMessages(
-      `---\nsource: zoho-mail\ntitle: Update\n---\n- Sender: Alex Rivera <alex@company.example>\n\nSent the deck.`,
+      `---\nsource: zoho-mail\ntitle: Update\n---\n- Sender: Test Operator <inbox@example.invalid>\n\nSent the deck.`,
       'Email',
-      ['Alex'],
+      ['Test Operator'],
       ''
     );
     expect(operatorNoEmailConfig).not.toBeNull();

@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { SectionLabel } from '@/components/SectionLabel';
+import { T3CoverageBanner } from '@/components/T3CoverageBanner';
+import { Button } from '@/components/ui/button';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { api, formatRelativeTime } from '@/lib/api';
 import { getActionableHealthSummary, isActionableHealthCheck } from '@/lib/badges';
@@ -26,9 +28,10 @@ interface HealthViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   onSnapshot: (snap: DashboardSnapshot) => void;
+  onOpenSettings?: () => void;
 }
 
-export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
+export function HealthView({ snapshot, onSnapshot, onOpenSettings }: HealthViewProps) {
   const [passingOpen, setPassingOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -64,7 +67,7 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
       reauthAlerts: summary.reauthChecks,
       uncoveredSignedOutSubs: summary.signedOutSubscriptions,
       okConnectors: okList,
-      nonOkConnectors: nonOkList,
+      nonOkConnectors: summary.nonOkConnectors,
       fleetNotes: notes,
       signedOutSubs: signedOut,
     };
@@ -89,9 +92,22 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
   return (
     <div className="ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8">
       <div className="mx-auto max-w-4xl space-y-6 pb-8">
-        <div className="border-b border-[var(--hairline)] pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-4">
           <h1 className="font-display text-[22px] text-[var(--ink)]">Health</h1>
+          {onOpenSettings && (
+            <Button
+              type="button"
+              size="compact"
+              variant="tertiary"
+              data-open-automation-settings
+              onClick={onOpenSettings}
+            >
+              Automation settings
+            </Button>
+          )}
         </div>
+
+        <T3CoverageBanner coverage={snapshot.t3Coverage} />
 
         {/* Calm Hero when zero connectors are faulty/degraded and zero accounts need re-authentication */}
         {totalActionable === 0 && nonOkConnectors.length === 0 ? (
@@ -182,6 +198,20 @@ export function HealthView({ snapshot, onSnapshot }: HealthViewProps) {
                 </div>
               ))}
             </div>
+            {nonOkConnectors.length > 0 && (
+              <div className="flex items-center gap-3.5 rounded-2xl border border-[var(--u-high)]/30 bg-[var(--u-high-soft)] px-5 py-3.5">
+                <AlertTriangle className="size-4 shrink-0 text-[var(--u-high-ink)]" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-[var(--ink)]">
+                    Plus {nonOkConnectors.length} degraded or unchecked connector
+                    {nonOkConnectors.length === 1 ? '' : 's'}
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                    Expand checked connectors below for details, or configure automatic triage in Settings.
+                  </p>
+                </div>
+              </div>
+            )}
           </section>
         )}
 

@@ -18,6 +18,16 @@ interface ActiveTake {
   stream: MediaStream;
   chunks: BlobPart[];
   discard: boolean;
+  targetKey?: string;
+}
+
+export interface VoiceRecorderOptions {
+  /** Scope identifier (e.g. cardId + askMessageId) captured when recording starts so a delayed transcript never lands in a newer ask. */
+  targetKey?: string;
+  /** Called if a transcript finishes after the component unmounted or its targetKey changed. */
+  onBackgroundTranscript?: (text: string, capturedTargetKey?: string) => void;
+  /** Called if an active microphone recording had to be discarded because the component unmounted. */
+  onDiscardedOnUnmount?: () => void;
 }
 
 /**
@@ -26,7 +36,10 @@ interface ActiveTake {
  * (`elapsedMs`). `stop` ends the take and transcribes it; `cancel` ends it and throws it away.
  * Nothing here sends a message: the transcript goes to `onTranscript` and stays a draft.
  */
-export function useVoiceRecorder(onTranscript: (text: string) => void) {
+export function useVoiceRecorder(
+  onTranscript: (text: string) => void,
+  options: VoiceRecorderOptions = {}
+) {
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +56,12 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
   const meterRef = useRef<number | null>(null);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
+  const onBackgroundTranscriptRef = useRef(options.onBackgroundTranscript);
+  onBackgroundTranscriptRef.current = options.onBackgroundTranscript;
+  const onDiscardedOnUnmountRef = useRef(options.onDiscardedOnUnmount);
+  onDiscardedOnUnmountRef.current = options.onDiscardedOnUnmount;
+  const targetKeyRef = useRef(options.targetKey);
+  targetKeyRef.current = options.targetKey;
 
   const stopMeter = useCallback(() => {
     if (meterRef.current !== null) {
@@ -123,6 +142,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
             // ignore
           }
         }
+        onDiscardedOnUnmountRef.current?.();
       }
       stopAllStreams();
     };
@@ -135,10 +155,15 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
     setError(null);
 
     let stream: MediaStream | null = null;
+    const startedTargetKey = targetKeyRef.current;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       liveStreamsRef.current.add(stream);
-      if (cancelStartRef.current || unmountedRef.current) {
+      if (
+        cancelStartRef.current ||
+        unmountedRef.current ||
+        (startedTargetKey !== undefined && targetKeyRef.current !== startedTargetKey)
+      ) {
         stopStream(stream);
         return;
       }
@@ -155,6 +180,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
         stream,
         chunks: [],
         discard: false,
+        targetKey: startedTargetKey,
       };
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) take.chunks.push(ev.data);
@@ -175,9 +201,13 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
         setTranscribing(true);
         try {
           const res = await api.transcribeAudio(blob);
-          if (unmountedRef.current) return;
-          if (res.text.trim()) {
-            onTranscriptRef.current(res.text.trim());
+          const clean = res.text.trim();
+          if (unmountedRef.current || (take.targetKey !== undefined && take.targetKey !== targetKeyRef.current)) {
+            if (clean) onBackgroundTranscriptRef.current?.(clean, take.targetKey);
+            return;
+          }
+          if (clean) {
+            onTranscriptRef.current(clean);
           } else {
             setError('No speech detected.');
           }

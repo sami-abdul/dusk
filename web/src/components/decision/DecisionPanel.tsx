@@ -282,6 +282,7 @@ export function DecisionPanel({
             multi={multi}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
+            sending={sending}
             onChoice={(choice) => choose(row, choice)}
             onText={(text) => setText(row.index, text)}
             onReopen={() => {

@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { AlertCircle, Check, Copy } from 'lucide-react';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 /** Copy text and report it for a moment. Falls back to a hidden field where the API is denied. */
-export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<boolean>] {
+export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<boolean>, boolean] {
   const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(
@@ -19,9 +21,14 @@ export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<b
     async (text: string) => {
       let ok = false;
       try {
-        await navigator.clipboard.writeText(text);
-        ok = true;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        }
       } catch {
+        ok = false;
+      }
+      if (!ok) {
         const field = document.createElement('textarea');
         field.value = text;
         field.setAttribute('readonly', '');
@@ -38,19 +45,26 @@ export function useCopied(resetMs = 1600): [boolean, (text: string) => Promise<b
         field.remove();
       }
       if (ok) {
+        setFailed(false);
         setCopied(true);
         if (timer.current) clearTimeout(timer.current);
         timer.current = setTimeout(() => setCopied(false), resetMs);
+      } else {
+        setCopied(false);
+        setFailed(true);
+        toast.error('Clipboard access blocked', {
+          description: 'Copy manually from the text box or grant clipboard permission.',
+        });
       }
       return ok;
     },
     [resetMs]
   );
 
-  return [copied, copy];
+  return [copied, copy, failed];
 }
 
-/** A quiet text button that copies and swaps its icon for a tick. */
+/** A quiet text button that copies and swaps its icon for a tick, with visible recovery on denial. */
 export function CopyAction({
   label,
   getText,
@@ -60,17 +74,48 @@ export function CopyAction({
   getText: () => string;
   copiedLabel?: string;
 }) {
-  const [copied, copy] = useCopied();
+  const [copied, copy, failed] = useCopied();
+  const [manualText, setManualText] = useState<string | null>(null);
   return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="compact"
-      onClick={() => void copy(getText())}
-      leadingIcon={copied ? Check : Copy}
-      className={cn('px-2', copied && '[&_svg]:text-[var(--ok-ink)]')}
-    >
-      <span aria-live="polite">{copied ? copiedLabel : label}</span>
-    </Button>
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <Button
+        type="button"
+        variant="ghost"
+        size="compact"
+        onClick={async () => {
+          const text = getText();
+          const ok = await copy(text);
+          setManualText(ok ? null : text);
+        }}
+        leadingIcon={copied ? Check : failed ? AlertCircle : Copy}
+        className={cn(
+          'px-2',
+          copied && '[&_svg]:text-[var(--ok-ink)]',
+          failed && 'text-[var(--u-urgent-ink)] [&_svg]:text-[var(--u-urgent-ink)]'
+        )}
+      >
+        <span aria-live="polite">{copied ? copiedLabel : failed ? 'Copy blocked' : label}</span>
+      </Button>
+      {manualText !== null && (
+        <span role="alert" data-copy-fallback className="inline-flex items-center gap-1.5">
+          <textarea
+            readOnly
+            aria-label="Manual copy text"
+            value={manualText}
+            onFocus={(e) => e.currentTarget.select()}
+            onClick={(e) => e.currentTarget.select()}
+            rows={1}
+            className="h-7 w-44 resize-none rounded border border-[var(--u-urgent-edge)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+          />
+          <button
+            type="button"
+            onClick={() => setManualText(null)}
+            className="text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+          >
+            Close
+          </button>
+        </span>
+      )}
+    </span>
   );
 }

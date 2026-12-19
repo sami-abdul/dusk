@@ -14,15 +14,42 @@ import {
   isNoOpAsk,
   parseDeadlineToIso,
 } from './collectors/t3.js';
+import {
+  collectT3RuntimeRequests,
+  resolveFinishedRuntimeRequests,
+  runtimeCardForStorage,
+  type RuntimeCard,
+  withLiveRequest,
+} from './collectors/t3-runtime-requests.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import type { Store } from './db.js';
+import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
+import { reconcileCards } from './services/card-dedup.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
-import type { DashboardSnapshot, HealthCheck, InboxCard, RuntimeConfig } from './types.js';
+import type { DashboardSnapshot, HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from './types.js';
 
 const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
+
+function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
+  const raw = store.getMeta('automation_settings');
+  if (!raw) return true;
+  try {
+    const parsed = JSON.parse(raw) as {
+      enabled?: boolean;
+      tasks?: { id?: string; enabled?: boolean }[];
+    };
+    if (parsed.enabled === false) return false;
+    const taskRow = Array.isArray(parsed.tasks)
+      ? parsed.tasks.find((t) => t?.id === taskId)
+      : undefined;
+    return taskRow?.enabled !== false;
+  } catch {
+    return true;
+  }
+}
 
 export class SyncEngine {
   private lastSyncedAt = new Date(0).toISOString();
@@ -32,6 +59,7 @@ export class SyncEngine {
   private queuedResync = false;
   private queuedNotifyPush = false;
   private trackerFailureSince = new Map<string, number>();
+  private liveRequests = new Map<string, RuntimeCard>();
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
 
   constructor(
@@ -104,7 +132,14 @@ export class SyncEngine {
     for (const list of dispatchedReplies.values()) {
       for (const r of list) initialDispatchIds.add(r.id);
     }
-    const t3Res = await collectFromT3(this.config, dispatchedReplies);
+    const runtime = await collectT3RuntimeRequests(this.config);
+    const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+    const t3Res = await collectFromT3(
+      this.config, dispatchedReplies, new Set(runtime.cards.map((card) => card.threadId)),
+      this.store.listOpenT3ThreadIds(),
+      { reconcileCards: autoReconcileEnabled }
+    );
+    this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultCommsRes = collectVaultComms(this.config);
     const vaultComms = vaultCommsRes.items;
@@ -167,6 +202,25 @@ export class SyncEngine {
       metadata: { checkId: id },
     });
 
+    // A missing row can mean collection failed. Only explicit successful probes retire prior alerts.
+    const reportRecovery = (id: string, name: string, category: HealthCheck['category']) => {
+      if (!this.store.getCardById('auto-health:' + id)) return;
+      extraHealth.push({
+        id, category, name, state: 'ok', summary: 'Read succeeded.', detail: null,
+        repairHint: null, lastCheckedAt: nowIso, lastSuccessAt: nowIso,
+      });
+    };
+    if (runtime.error) {
+      extraHealth.push({
+        id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
+        summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
+        lastCheckedAt: nowIso, lastSuccessAt: null,
+      });
+    } else {
+      reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
+      await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
+    }
+
     if (t3Res.t3Error) {
       extraHealth.push({
         id: 't3:history-reader',
@@ -188,6 +242,8 @@ export class SyncEngine {
           'T3 History'
         )
       );
+    } else {
+      reportRecovery('t3:history-reader', 'T3 History Connector', 'connector');
     }
 
     const evaluateTrackerHealth = (
@@ -279,9 +335,177 @@ export class SyncEngine {
       'Verify Plane API key and workspace slug in local runtime settings.'
     );
 
-    // Replace health and subscriptions; resolve T3 cards before upserting fresh candidates
-    this.store.replaceHealthChecks([...healthRes.health, ...extraHealth]);
-    this.store.replaceSubscriptions(healthRes.subscriptions);
+    // Preserve previously signed-out subscriptions until the SAME account has a newer positive
+    // authenticated reading (can_serve or an explicit quota-limited state with real quota data),
+    // and symmetrically reject stale older readings so an older outage never overwrites a newer
+    // recovered reading.
+    const existingSubs = this.store.listSubscriptions();
+    const freshSubById = new Map(healthRes.subscriptions.map((s) => [s.id, s]));
+    const verifiedLimitedSubIds = healthRes.verifiedLimitedSubIds ?? new Set<string>();
+    const syntheticRunsOnlySubIds = healthRes.syntheticRunsOnlySubIds ?? new Set<string>();
+    let prevSyntheticSubIds = new Set<string>();
+    try {
+      const rawPrevSynthetic = this.store.getMeta('synthetic_sub_ids');
+      if (rawPrevSynthetic) {
+        const parsed = JSON.parse(rawPrevSynthetic);
+        if (Array.isArray(parsed)) prevSyntheticSubIds = new Set(parsed.map(String));
+      }
+    } catch {
+      // ignore malformed meta
+    }
+    const freshSyntheticByProviderId = new Map<string, SubscriptionStatus>();
+    for (const s of healthRes.subscriptions) {
+      if (syntheticRunsOnlySubIds.has(s.id)) {
+        freshSyntheticByProviderId.set(s.providerId, s);
+      }
+    }
+    const retainedSignedOutNames = new Set<string>();
+    const ignoredStaleSignedOutNames = new Set<string>();
+    const retainedRealSubIds = new Set<string>();
+    const nextSyntheticSubIds = new Set<string>();
+    const mergedSubsRaw = healthRes.preserveSubscriptions
+      ? [
+          ...existingSubs.map((prev) => {
+            const fresh = freshSubById.get(prev.id) ?? freshSyntheticByProviderId.get(prev.providerId);
+            if (!fresh) {
+              if (prev.state === 'signed_out') retainedSignedOutNames.add(prev.name);
+              if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
+              else retainedRealSubIds.add(prev.id);
+              return prev;
+            }
+            freshSubById.delete(fresh.id);
+            if (prev.state === 'signed_out') {
+              retainedSignedOutNames.add(prev.name);
+            }
+            // When usage readings are missing/empty, never let a synthetic runs.jsonl row overwrite
+            // a stored subscription's state or advance its updatedAt past real readings.
+            if (prev.state === 'signed_out' || syntheticRunsOnlySubIds.has(fresh.id)) {
+              if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
+              else retainedRealSubIds.add(prev.id);
+              return { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h };
+            }
+            retainedRealSubIds.add(fresh.id);
+            return fresh;
+          }),
+          ...Array.from(freshSubById.values()),
+        ]
+      : [
+          ...existingSubs.flatMap((prev) => {
+            const fresh = freshSubById.get(prev.id) ?? freshSyntheticByProviderId.get(prev.providerId);
+            const prevMs = Date.parse(prev.updatedAt);
+            const freshMs = fresh ? Date.parse(fresh.updatedAt) : NaN;
+            if (prev.state !== 'signed_out') {
+              if (!fresh) return [];
+              freshSubById.delete(fresh.id);
+              if (syntheticRunsOnlySubIds.has(fresh.id)) {
+                if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
+                else retainedRealSubIds.add(prev.id);
+                return [{ ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }];
+              }
+              // Reject stale older readings (and same-timestamp outages) so an older signed_out
+              // sample can never reopen an already-recovered account, EXCEPT when prev was
+              // explicitly recorded as a synthetic runs.jsonl placeholder.
+              const isStaleReading =
+                !prevSyntheticSubIds.has(prev.id) &&
+                Number.isFinite(prevMs) &&
+                Number.isFinite(freshMs) &&
+                (freshMs < prevMs || (fresh.state === 'signed_out' && freshMs <= prevMs));
+              if (isStaleReading) {
+                if (fresh.state === 'signed_out') {
+                  ignoredStaleSignedOutNames.add(prev.name);
+                }
+                retainedRealSubIds.add(prev.id);
+                return [{ ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }];
+              }
+              retainedRealSubIds.add(fresh.id);
+              return [fresh];
+            }
+            // Both `can_serve` AND an explicit quota-limited reading (never unknown/error/empty
+            // coerced to limited, and never a synthetic runs.jsonl fallback with null quota fields)
+            // prove the account is signed in.
+            const hasRealQuotaData = Boolean(
+              fresh &&
+                (fresh.fiveHourPct !== null ||
+                  fresh.sevenDayPct !== null ||
+                  fresh.fiveHourResetsAt !== null ||
+                  fresh.sevenDayResetsAt !== null)
+            );
+            const isAuthenticatedReading = Boolean(
+              fresh &&
+                ((fresh.state === 'can_serve' && fresh.canServe === true) ||
+                  (fresh.state === 'limited' &&
+                    verifiedLimitedSubIds.has(fresh.id) &&
+                    hasRealQuotaData))
+            );
+            const hasNewerPositiveRecovery = Boolean(
+              isAuthenticatedReading &&
+                Number.isFinite(prevMs) &&
+                Number.isFinite(freshMs) &&
+                freshMs > prevMs
+            );
+            if (fresh) freshSubById.delete(fresh.id);
+            if (hasNewerPositiveRecovery && fresh) {
+              retainedRealSubIds.add(fresh.id);
+              return [fresh];
+            }
+            retainedSignedOutNames.add(prev.name);
+            retainedRealSubIds.add(prev.id);
+            const nextUpdatedAt =
+              fresh &&
+              fresh.state === 'signed_out' &&
+              Number.isFinite(freshMs) &&
+              (!Number.isFinite(prevMs) || freshMs > prevMs)
+                ? fresh.updatedAt
+                : prev.updatedAt;
+            return [
+              fresh
+                ? {
+                    ...prev,
+                    updatedAt: nextUpdatedAt,
+                    runs24h: fresh.runs24h,
+                    failedRuns24h: fresh.failedRuns24h,
+                  }
+                : prev,
+            ];
+          }),
+          ...Array.from(freshSubById.values()),
+        ];
+    const seenMergedProviderIds = new Set<string>();
+    const mergedSubs: SubscriptionStatus[] = [];
+    for (const sub of mergedSubsRaw) {
+      if (syntheticRunsOnlySubIds.has(sub.id) && !retainedRealSubIds.has(sub.id)) {
+        if (seenMergedProviderIds.has(sub.providerId)) continue;
+        nextSyntheticSubIds.add(sub.id);
+      }
+      seenMergedProviderIds.add(sub.providerId);
+      mergedSubs.push(sub);
+    }
+    this.store.setMeta('synthetic_sub_ids', JSON.stringify(Array.from(nextSyntheticSubIds)));
+
+    // Preserve existing stored health checks for any status source whose file was unreadable/corrupt
+    // AND for any signed-out subscription that has not yet shown newer positive recovery evidence.
+    const freshHealth = [...healthRes.health, ...extraHealth].filter(
+      (h) =>
+        !(
+          h.id.startsWith('sub-auth:') &&
+          ignoredStaleSignedOutNames.has(h.id.slice('sub-auth:'.length))
+        )
+    );
+    const freshHealthIds = new Set(freshHealth.map((h) => h.id));
+    const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
+    const storedHealth = this.store.listHealthChecks();
+    const preservedHealth = storedHealth.filter((h) => {
+      if (freshHealthIds.has(h.id)) return false;
+      if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
+      if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
+        return true;
+      }
+      return false;
+    });
+    const mergedHealth = [...freshHealth, ...preservedHealth];
+    const preservedSubAuthSources = Array.from(retainedSignedOutNames).map((name) => `health:sub-auth:${name}`);
+    this.store.replaceHealthChecks(mergedHealth);
+    this.store.replaceSubscriptions(mergedSubs);
     if (!t3Res.t3Error) {
       if (t3Res.projectsOk) {
         this.store.replaceProjects(t3Res.projects);
@@ -323,7 +547,16 @@ export class SyncEngine {
         }
         verifiedHumanReplies.set(tid, createdAt);
       }
-      this.store.resolveAnsweredT3Cards(verifiedHumanReplies, t3Res.latestDoneAtByThread);
+      const verifiedAuthConfirms = new Map<string, string>();
+      for (const [tid, createdAt] of t3Res.latestAuthConfirmByThread.entries()) {
+        verifiedAuthConfirms.set(tid, createdAt);
+      }
+      this.store.resolveAnsweredT3Cards(
+        verifiedHumanReplies,
+        t3Res.latestDoneAtByThread,
+        verifiedAuthConfirms,
+        t3Res.latestProgressAfterReplyByThread
+      );
     }
 
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
@@ -335,7 +568,8 @@ export class SyncEngine {
       // Rows the scan no longer reaches keep the state an older build gave them. Apply the same
       // attention rules to what is stored so only a waiting person keeps the Comms badge lit.
       this.store.reclassifyStoredVaultComms(new Set(vaultComms.map((c) => c.id)), (item) =>
-        classifyStoredCommsItem(item, this.config.operatorNames)
+        classifyStoredCommsItem(item, this.config.operatorNames,
+          this.config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames)
       );
     }
     if (!t3Res.t3Error) {
@@ -361,6 +595,14 @@ export class SyncEngine {
       }
       for (const [ws, list] of byWorkspace.entries()) {
         const overdueCount = list.filter((x) => x.isOverdue).length;
+        const hasUrgent = list.some((x) => x.priority === 'urgent');
+        const hasHigh = list.some((x) => x.priority === 'high');
+        const trackerPriority = hasUrgent
+          ? ('urgent' as const)
+          : overdueCount > 0 || hasHigh
+            ? ('high' as const)
+            : ('normal' as const);
+        const trackerScore = hasUrgent ? 88 : overdueCount > 0 || hasHigh ? 68 : 55;
         const summary = list
           .slice(0, 3)
           .map((x) => `${x.issueKey}: ${x.title}`)
@@ -374,9 +616,9 @@ export class SyncEngine {
           fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
           kind: 'tracker_triage' as const,
           workspace: ws,
-          priority: overdueCount > 0 ? ('high' as const) : ('normal' as const),
-          basePriority: overdueCount > 0 ? ('high' as const) : ('normal' as const),
-          score: 55,
+          priority: trackerPriority,
+          basePriority: trackerPriority,
+          score: trackerScore,
           status: 'open' as const,
           title: `${list.length} tracker item${list.length === 1 ? '' : 's'} due (${overdueCount} overdue)`,
           summary,
@@ -391,7 +633,7 @@ export class SyncEngine {
           dueAt: earliestDueIso,
           askMessageId: null,
           reversibleDefault: false,
-          items: list.slice(0, 6).map((x) => ({
+          items: list.map((x) => ({
             ask: `${x.issueKey}: ${x.title} (${x.stateName})`,
             defaultAction: '',
             hasDefault: false,
@@ -417,17 +659,51 @@ export class SyncEngine {
     }
 
     // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
-    const allAlertCards = [...healthRes.alertCards, ...extraAlertCards];
-    const activeConnectorFingerprints = new Set(allAlertCards.map((c) => c.fingerprint));
-    this.store.resolveStaleConnectorAlerts(
-      activeConnectorFingerprints,
-      healthRes.failedSourcePrefixes
-    );
-
-    if (!linearRes.error && !planeRes.error) {
-      const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
-      this.store.resolveStaleTrackerCards(activeTrackerFingerprints);
+    const autoHealthTriageEnabled = isAutomationTaskEnabled(this.store, 'triage_degraded_health');
+    if (autoHealthTriageEnabled) {
+      resolveRecoveredHealth(this.store);
     }
+    const freshAlertCards = healthRes.alertCards.filter(
+      (c) =>
+        !(
+          c.sourceRef?.startsWith('health:sub-auth:') &&
+          ignoredStaleSignedOutNames.has(c.sourceRef.slice('health:sub-auth:'.length))
+        )
+    );
+    const allAlertCards = autoHealthTriageEnabled
+      ? immediateHealthCards(this.config, mergedHealth, [
+          ...freshAlertCards,
+          ...extraAlertCards,
+        ])
+      : [];
+    const activeConnectorFingerprints = new Set(allAlertCards.map((c) => c.fingerprint));
+    if (autoHealthTriageEnabled) {
+      this.store.resolveStaleConnectorAlerts(
+        activeConnectorFingerprints,
+        [...healthRes.failedSourcePrefixes, ...preservedSubAuthSources]
+      );
+    }
+
+    const skipTrackerWorkspaces = new Set<string>();
+    const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
+    if (isRealTrackerError(linearRes.error)) {
+      const linearWs = this.config.workspaces
+        .filter((w) => w.trackerSources.includes('linear'))
+        .map((w) => w.id);
+      for (const ws of linearWs.length > 0 ? linearWs : [this.config.workspaces[1]?.id ?? 'workspace-b']) {
+        skipTrackerWorkspaces.add(ws);
+      }
+    }
+    if (isRealTrackerError(planeRes.error)) {
+      const planeWs = this.config.workspaces
+        .filter((w) => w.trackerSources.includes('plane'))
+        .map((w) => w.id);
+      for (const ws of planeWs.length > 0 ? planeWs : [this.config.workspaces[0]?.id ?? 'workspace-a']) {
+        skipTrackerWorkspaces.add(ws);
+      }
+    }
+    const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
+    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, skipTrackerWorkspaces);
 
     // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
     const nowMs = Date.now();
@@ -443,7 +719,12 @@ export class SyncEngine {
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
-    const candidateCards = [...t3Res.cards, ...allAlertCards, ...trackerCards];
+    this.liveRequests = new Map(runtime.cards
+      .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
+      .map((card) => [card.fingerprint, card]));
+    const candidateCards = [
+      ...t3Res.cards, ...runtime.cards.map(runtimeCardForStorage), ...allAlertCards, ...trackerCards,
+    ];
     const newOpenCards = [];
 
     for (const rawCard of candidateCards) {
@@ -459,6 +740,10 @@ export class SyncEngine {
       if (isNew && card.status === 'open') {
         newOpenCards.push(card);
       }
+    }
+
+    if (!t3Res.t3Error && isAutomationTaskEnabled(this.store, 'reconcile_cards')) {
+      reconcileCards(this.store, t3Res.pullRequestsByThread);
     }
 
     // Re-evaluate all existing open cards against rules (preserving explicit one-off manual priority overrides)
@@ -515,6 +800,42 @@ export class SyncEngine {
           blockedOnMeSummary: blockedSummary,
         };
       });
+      // Keep Workstreams consistent with Needs You even for older (>14d) threads with open runtime requests.
+      const seenWsThreads = new Set(reconciledWorkstreams.map((w) => w.threadId));
+      for (const [threadId, openCards] of openByThread.entries()) {
+        if (seenWsThreads.has(threadId) || openCards.length === 0) continue;
+        const primary = openCards[0];
+        const hasFailed = openCards.some((c) => c.kind === 'failed_run');
+        const activeProvider =
+          typeof primary.metadata.activeProvider === 'string'
+            ? primary.metadata.activeProvider
+            : 'unknown';
+        const activeModel =
+          typeof primary.metadata.activeModel === 'string'
+            ? primary.metadata.activeModel
+            : 'unknown';
+        reconciledWorkstreams.push({
+          id: threadId,
+          workspace: primary.workspace,
+          title: primary.threadTitle ?? primary.title,
+          threadId,
+          threadLink: primary.threadLink ?? `t3-thread://v2/thread/${threadId}`,
+          status: hasFailed ? 'failed' : 'needs_you',
+          activeProvider,
+          activeModel,
+          lane: 'unknown',
+          blockedOnMeCount: openCards.length,
+          blockedOnMeSummary: openCards.map((c) => c.summary),
+          waitingOnOthersCount: 0,
+          waitingOnOthersSummary: [],
+          runningWorkersCount: 0,
+          runningSummary: [],
+          openPrs: [],
+          compactionRisk: false,
+          lastActivityAt: primary.askCreatedAt,
+          itemCount: openCards.length,
+        });
+      }
       this.store.replaceWorkstreams(reconciledWorkstreams);
     }
 
@@ -578,7 +899,7 @@ export class SyncEngine {
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = this.store.listSnapshotCards(60).map((card) =>
       card.items.length === 0
-        ? card
+        ? withLiveRequest(card, this.liveRequests)
         : {
             ...card,
             items: card.items.map((item) => ({
@@ -607,7 +928,9 @@ export class SyncEngine {
     const healthIssues = health.filter(isActionableHealthIssue).length;
     const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace();
 
+    const coverage = this.store.getMeta('t3_coverage');
     return {
+      ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
       syncedAt: this.lastSyncedAt,
       snapshotSeq: ++this.snapshotSeq,
       serverBootId: this.serverBootId,

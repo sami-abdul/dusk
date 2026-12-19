@@ -1,13 +1,58 @@
+import { pr11Api } from './pr11-api';
 import type { CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+export function notifyUnauthorized(): void {
+  unauthorizedHandler?.();
+}
+
 export class ApiError extends Error {
+  readonly dispatchFailedBeforeDelivery: boolean;
+  readonly uncertainConfirmation: boolean;
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    readonly isServerJsonError = true,
+    dispatchFailedBeforeDelivery = false,
+    uncertainConfirmation = false
   ) {
     super(message);
     this.name = 'ApiError';
+    this.dispatchFailedBeforeDelivery = dispatchFailedBeforeDelivery;
+    this.uncertainConfirmation = uncertainConfirmation;
   }
+}
+
+function isValidSnapshot(value: unknown): value is DashboardSnapshot {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      Array.isArray((value as DashboardSnapshot).cards) &&
+      Array.isArray((value as DashboardSnapshot).comms)
+  );
+}
+
+function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot?: unknown }>(
+  data: T
+): T {
+  if (!data || typeof data !== 'object') {
+    throw new ApiError('Incomplete or malformed response from server', 200, false, false);
+  }
+  if (data.ok === false) {
+    throw new ApiError(
+      typeof data.error === 'string' && data.error.trim() ? data.error : 'Request rejected',
+      200,
+      true,
+      false
+    );
+  }
+  if (data.ok !== true || !isValidSnapshot(data.snapshot)) {
+    throw new ApiError('Incomplete or malformed response from server', 200, false, false);
+  }
+  return data;
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -19,17 +64,39 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
-    let msg = `HTTP ${res.status}`;
-    try {
-      const err = (await res.json()) as { error?: string };
-      if (err.error) msg = err.error;
-    } catch {
-      // ignore
+    if (res.status === 401 && !url.startsWith('/api/auth/session')) {
+      notifyUnauthorized();
     }
-    throw new ApiError(msg, res.status);
+    let msg = `HTTP ${res.status}`;
+    let isServerJsonError = false;
+    let dispatchFailedBeforeDelivery = false;
+    let uncertainConfirmation = false;
+    if (contentType.includes('application/json')) {
+      try {
+        const err = (await res.json()) as {
+          error?: string;
+          dispatchFailedBeforeDelivery?: boolean;
+          uncertainConfirmation?: boolean;
+        };
+        if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
+          msg = err.error;
+          isServerJsonError = res.status !== 504;
+          dispatchFailedBeforeDelivery = err.dispatchFailedBeforeDelivery === true;
+          uncertainConfirmation = err.uncertainConfirmation === true;
+        }
+      } catch {
+        isServerJsonError = false;
+      }
+    }
+    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation);
   }
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
+  }
 }
 
 export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
@@ -49,6 +116,7 @@ export interface ReplyAttachment {
 export interface CardReplyResult {
   ok: boolean;
   askSuperseded: boolean;
+  keptOpen?: boolean;
   dispatchedMessage: string;
   snapshot: DashboardSnapshot;
 }
@@ -113,8 +181,10 @@ export const api = {
       expectedAskMessageId: string | null;
       markDone?: boolean;
       confirmSent?: boolean;
+      confirmNotDelivered?: boolean;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
+      clientRequestId?: string;
     }
   ) =>
     apiFetch<CardReplyResult>(`/api/cards/${id}/reply`, {
@@ -123,17 +193,19 @@ export const api = {
         message,
         markDone: opts.markDone ?? true,
         confirmSent: opts.confirmSent ?? false,
+        ...(opts.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         attachments: opts.attachments ?? [],
+        ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
-    }),
+    }).then(assertMutationResult),
 
   takeDefault: (id: string, expectedAskMessageId: string | null) =>
     apiFetch<CardReplyResult>(`/api/cards/${id}/take-default`, {
       method: 'POST',
       body: JSON.stringify({ expectedAskMessageId }),
-    }),
+    }).then(assertMutationResult),
 
   /** Per-item answers plus an optional note, sent as one message to the card's thread. */
   decideCard: (
@@ -145,6 +217,7 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       markDone?: boolean;
+      clientRequestId?: string;
     }
   ) =>
     apiFetch<CardDecideResult>(`/api/cards/${id}/decide`, {
@@ -156,8 +229,9 @@ export const api = {
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],
         markDone: payload.markDone,
+        clientRequestId: payload.clientRequestId,
       }),
-    }),
+    }).then(assertMutationResult),
 
   uploadFile: (file: File, signal?: AbortSignal) => {
     const fd = new FormData();
@@ -174,10 +248,12 @@ export const api = {
     opts?: {
       snoozedUntil?: string | null;
       note?: string | null;
+      expectedAskMessageId?: string | null;
       rememberRule?: {
         matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
         matchValue: string;
         reason: string;
+        workspace?: string;
       };
     }
   ) =>
@@ -276,12 +352,29 @@ export const api = {
   confirmComms: (
     id: string,
     action: 'approved_sent' | 'archive' | 'request_revision',
-    revisionNote?: string
+    revisionNote?: string,
+    opts?: {
+      expectedBodyHash?: string;
+      expectedEventId?: string | null;
+      expectedLastInboundAt?: string | null;
+      clientRequestId?: string;
+      confirmNotDelivered?: boolean;
+    }
   ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/comms/${id}/confirm`, {
       method: 'POST',
-      body: JSON.stringify({ action, revisionNote }),
-    }),
+      body: JSON.stringify({
+        action,
+        revisionNote,
+        ...(opts?.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
+        ...(opts?.expectedEventId !== undefined ? { expectedEventId: opts.expectedEventId } : {}),
+        ...(opts?.expectedLastInboundAt !== undefined
+          ? { expectedLastInboundAt: opts.expectedLastInboundAt }
+          : {}),
+        ...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+        ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
+      }),
+    }).then(assertMutationResult),
 
   mutateTracker: (id: string, mutation: { close?: boolean; dueDate?: string }) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
@@ -323,6 +416,8 @@ export const api = {
       { method: 'POST', body: fd }
     );
   },
+
+  ...pr11Api,
 };
 
 export function formatRelativeTime(iso: string | null | undefined): string {

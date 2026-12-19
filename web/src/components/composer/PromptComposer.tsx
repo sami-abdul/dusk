@@ -1,7 +1,12 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, type ClipboardEvent } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ClipboardEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Check, ChevronDown, Cpu, Gauge, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
-import { toast } from '@/components/liquid-glass/glass-toast';
+import { Check, ChevronDown, Gauge, Info, Loader2, Mic, Paperclip, RotateCw, X } from 'lucide-react';
+import { ComposerEdgeBanners } from '@/components/composer/ComposerEdgeBanners';
+import {
+  buildFallbackProviderCatalog,
+  ModelEffortPicker,
+  resolveWorkstreamEffort,
+} from '@/components/composer/ModelEffortPicker';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
@@ -9,14 +14,16 @@ import { InputMessage } from '@/components/ui/input-message';
 import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
-import { api } from '@/lib/api';
+import { cardToast, cardToastRef } from '@/lib/cardToast';
+import { appendVoiceTranscriptToStoredCardDraft } from '@/lib/draft-store';
 import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import { pr11Api } from '@/lib/pr11-api';
+import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
-import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER, splitModelId } from '@/lib/subscriptions';
 import type { DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { formatElapsed } from '@/lib/voice-levels';
-import { COMPOSER_ACCEPT, fileKey, type CardReplyState } from './useCardReply';
+import { fileKey, MAX_REPLY_CHARS, type CardReplyState } from './useCardReply';
 
 const PILL =
   'inline-flex h-7 max-w-[168px] min-w-11 shrink items-center gap-1 rounded-full border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-[12px] leading-[16px] text-[var(--ink-secondary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)] disabled:pointer-events-none disabled:opacity-50';
@@ -100,6 +107,10 @@ export interface PromptComposerProps {
   /** False while another surface owns the keyboard (batch select, the palette). */
   keysEnabled: boolean;
   placeholder?: string;
+  sseDisconnected?: boolean;
+  providerCatalog?: ProviderCatalogEntry[];
+  onOpenHealth?: () => void;
+  onRetryConnection?: () => void;
 }
 
 /**
@@ -108,7 +119,18 @@ export interface PromptComposerProps {
  * and Cmd+Enter sends from anywhere on the card, the override fields included.
  */
 export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerProps>(function PromptComposer(
-  { card, reply, snapshot, onSnapshot, keysEnabled, placeholder },
+  {
+    card,
+    reply,
+    snapshot,
+    onSnapshot,
+    keysEnabled,
+    placeholder,
+    sseDisconnected = false,
+    providerCatalog = [],
+    onOpenHealth,
+    onRetryConnection,
+  },
   ref
 ) {
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -117,6 +139,9 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   noteRef.current = reply.note;
   const submitRef = useRef(reply.submit);
   submitRef.current = reply.submit;
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [savingModel, setSavingModel] = useState(false);
+  const toastLink = useMemo(() => cardToastRef(card), [card]);
 
   const textarea = useCallback(() => rootRef.current?.querySelector('textarea') ?? null, []);
   const focus = useCallback(() => {
@@ -150,14 +175,57 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     },
     [reply, textarea]
   );
-  const voice = useVoiceRecorder(insertTranscript);
+  const voiceCardSnapshotRef = useRef({
+    cardId: card.id,
+    askMessageId: card.askMessageId ?? null,
+    title: card.title,
+    summary: card.summary,
+  });
+  voiceCardSnapshotRef.current = {
+    cardId: card.id,
+    askMessageId: card.askMessageId ?? null,
+    title: card.title,
+    summary: card.summary,
+  };
+  const voiceTargetKey = `${card.id}::${card.askMessageId ?? ''}`;
+  const voice = useVoiceRecorder(insertTranscript, {
+    targetKey: voiceTargetKey,
+    onBackgroundTranscript: (text, capturedTargetKey) => {
+      const snap = voiceCardSnapshotRef.current;
+      const [capturedCardId, capturedAskRaw] = capturedTargetKey ? capturedTargetKey.split('::') : [snap.cardId, snap.askMessageId ?? ''];
+      const capturedAsk = capturedAskRaw ? capturedAskRaw : null;
+      // If still mounted on the same card after an ask change, do not overwrite ask B's draft.
+      if (capturedCardId === snap.cardId && capturedAsk !== snap.askMessageId) {
+        cardToast.warning('Voice note not applied to newer ask', {
+          cardId: snap.cardId,
+          cardTitle: snap.title || snap.summary,
+          description: 'This card updated with a newer ask while transcription finished.',
+        });
+        return;
+      }
+      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text);
+      cardToast.success('Voice note saved to draft', {
+        cardId: capturedCardId,
+        cardTitle: snap.title || snap.summary,
+        description: text.slice(0, 80),
+      });
+    },
+    onDiscardedOnUnmount: () => {
+      const snap = voiceCardSnapshotRef.current;
+      cardToast.warning('Voice recording stopped', {
+        cardId: snap.cardId,
+        cardTitle: snap.title || snap.summary,
+        description: 'Switching cards ended the live microphone take before transcription.',
+      });
+    },
+  });
   const voiceAvailable = snapshot.voiceStatus.available;
 
   useEffect(() => {
     if (!voice.error) return;
-    toast.error('Voice note not captured', { description: voice.error });
+    cardToast.error('Voice note not captured', { ...toastLink, description: voice.error });
     voice.clearError();
-  }, [voice]);
+  }, [voice, toastLink]);
 
   // R or / puts the caret in the reply. Cmd+Enter sends from anywhere on the card.
   useEffect(() => {
@@ -227,14 +295,29 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
 
   const onPaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
-      const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
-      if (images.length === 0) return;
+      const pastedFiles = Array.from(event.clipboardData.files);
+      if (pastedFiles.length === 0) return;
+      // When copying rich cells/text from spreadsheets or docs, the clipboard contains BOTH
+      // plain text AND a synthetic raster image preview. Let normal text paste win in that case,
+      // while standalone screenshots (no plain text) and real file objects (.txt, .csv, .pdf) attach.
+      const plainText = event.clipboardData.getData('text/plain');
+      const allSyntheticImages = pastedFiles.every(
+        (file) => file.type.startsWith('image/') && (!file.name || /^image\.\w+$/i.test(file.name))
+      );
+      if (plainText && plainText.trim().length > 0 && allSyntheticImages) return;
       event.preventDefault();
       const stamp = Date.now();
       reply.addFiles(
-        images.map((file, i) => {
-          const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg');
-          return new File([file], `pasted-${stamp}-${i + 1}.${ext}`, { type: file.type, lastModified: stamp + i });
+        pastedFiles.map((file, i) => {
+          // Give unnamed clipboard screenshots a clean filename while keeping real filenames (e.g. .txt, .csv).
+          if (file.type.startsWith('image/') && (!file.name || /^image\.\w+$/i.test(file.name))) {
+            const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg');
+            return new File([file], `pasted-${stamp}-${i + 1}.${ext}`, {
+              type: file.type,
+              lastModified: stamp + i,
+            });
+          }
+          return file;
         })
       );
     },
@@ -245,43 +328,87 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     () => (card.threadId ? (snapshot.workstreams.find((w) => w.threadId === card.threadId) ?? null) : null),
     [card.threadId, snapshot.workstreams]
   );
-  const models = useMemo(() => {
-    if (!workstream) return [];
-    const presets = MODEL_PRESETS_BY_PROVIDER[inferProviderFamily(workstream.activeProvider)] ?? [];
-    return presets.includes(workstream.activeModel) || !workstream.activeModel
-      ? presets
-      : [workstream.activeModel, ...presets];
-  }, [workstream]);
 
-  const applyModel = useCallback(
-    async (model: string) => {
-      if (!workstream || model === workstream.activeModel) return;
-      const previous = workstream.activeModel;
-      const { threadId, activeProvider } = workstream;
+  const catalogEntries = useMemo(
+    () =>
+      providerCatalog.length > 0
+        ? providerCatalog
+        : buildFallbackProviderCatalog(snapshot.subscriptions, {
+            activeProviderId: workstream?.activeProvider,
+            activeModel: workstream?.activeModel,
+          }),
+    [providerCatalog, snapshot.subscriptions, workstream?.activeProvider, workstream?.activeModel]
+  );
+
+  const activeSub = useMemo(() => {
+    if (!workstream) return null;
+    return (
+      catalogEntries.find((e) => e.providerId === workstream.activeProvider) ??
+      snapshot.subscriptions.find((s) => s.providerId === workstream.activeProvider) ??
+      null
+    );
+  }, [workstream, catalogEntries, snapshot.subscriptions]);
+
+  const resolvedWorkstreamEffort = useMemo(
+    () => resolveWorkstreamEffort(workstream, catalogEntries),
+    [workstream, catalogEntries]
+  );
+
+  const applyModelEffort = useCallback(
+    async (sel: ModelEffortSelection) => {
+      if (!workstream || savingModel) return;
+      const prevProvider = workstream.activeProvider;
+      const prevModel = workstream.activeModel;
+      const prevEffort = resolvedWorkstreamEffort.effort;
+      const prevEffortOptionId = resolvedWorkstreamEffort.effortOptionId;
+      const unchanged =
+        sel.providerId === prevProvider &&
+        sel.model === prevModel &&
+        (sel.effort ?? null) === (prevEffort ?? null);
+      if (unchanged) {
+        setPickerOpen(false);
+        return;
+      }
+      const { threadId } = workstream;
+      setSavingModel(true);
       try {
-        const res = await api.configureThread(threadId, activeProvider, model);
+        const res = await pr11Api.configureThreadWithEffort(threadId, sel.providerId, sel.model, {
+          effort: sel.effort,
+          effortOptionId: sel.effortOptionId,
+        });
         onSnapshot(res.snapshot);
-        toast.success(`Model set to ${model}`, {
+        setPickerOpen(false);
+        const label = sel.effort ? `${sel.model} (${sel.effort})` : sel.model;
+        cardToast.success(`Model set to ${label}`, {
+          ...toastLink,
           description: 'Applies from the next turn.',
-          action: previous
+          action: prevModel
             ? {
                 label: 'Undo',
                 onAction: async () => {
                   try {
-                    const back = await api.configureThread(threadId, activeProvider, previous);
+                    const back = await pr11Api.configureThreadWithEffort(threadId, prevProvider, prevModel, {
+                      effort: prevEffort,
+                      effortOptionId: prevEffortOptionId,
+                    });
                     onSnapshot(back.snapshot);
                   } catch (err) {
-                    toast.error('Could not restore the model', { description: (err as Error).message });
+                    cardToast.error('Could not restore the model', {
+                      ...toastLink,
+                      description: (err as Error).message,
+                    });
                   }
                 },
               }
             : undefined,
         });
       } catch (err) {
-        toast.error('Model not changed', { description: (err as Error).message });
+        cardToast.error('Model not changed', { ...toastLink, description: (err as Error).message });
+      } finally {
+        setSavingModel(false);
       }
     },
-    [workstream, onSnapshot]
+    [workstream, resolvedWorkstreamEffort, savingModel, onSnapshot, toastLink]
   );
 
   const currentLane = workstream && workstream.lane !== 'unknown' ? workstream.lane : null;
@@ -293,15 +420,37 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     [reply, currentLane]
   );
   const shownLane = reply.lane ?? currentLane;
-  const modelLabel = splitModelId(workstream?.activeModel ?? '');
 
   const waiting = reply.files.filter((file) => reply.uploads[fileKey(file)]?.status !== 'ready');
+  const noteTooLong = reply.note.length > MAX_REPLY_CHARS;
+  const showCharCounter = reply.note.length >= MAX_REPLY_CHARS - 500;
   const resolvedPlaceholder =
     placeholder ??
-    (!reply.open ? 'Reopen this card to reply' : card.threadId ? 'Reply to the agent' : 'Add a note to this card');
+    (!reply.open
+      ? 'Reopen this card to reply'
+      : reply.destinationUnavailable
+        ? 'No T3 thread linked to this card'
+        : card.threadId
+          ? 'Reply to the agent'
+          : 'Add a note to this card');
 
   return (
     <div data-prompt-composer data-sending={reply.sending ? 'true' : undefined} className="@container/composer min-w-0">
+      <ComposerEdgeBanners
+        sseDisconnected={sseDisconnected}
+        activeSub={activeSub}
+        onSwitchProvider={workstream ? () => setPickerOpen(true) : undefined}
+        onOpenHealth={onOpenHealth}
+        onRetryConnection={onRetryConnection}
+      />
+      {reply.destinationUnavailable && reply.open && (
+        <Banner status="info" size="compact" icon={Info} className="mb-2" data-missing-destination>
+          <BannerTitle>No T3 thread is linked to this item</BannerTitle>
+          <BannerDescription>
+            Follow-ups cannot be dispatched to an agent from here. Complete the sign-in directly, then confirm completion or click Done.
+          </BannerDescription>
+        </Banner>
+      )}
       <AnimatePresence initial={false}>
         {reply.unconfirmed && (
           <motion.div
@@ -407,12 +556,12 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         placeholder={resolvedPlaceholder}
         disabled={!reply.open || Boolean(reply.unconfirmed)}
         minRows={1}
-        maxRows={8}
+        maxRows={6}
         sendLabel="Send reply"
         files={reply.files}
         onFilesChange={reply.setFiles}
-        accept={COMPOSER_ACCEPT}
-        maxFiles={8}
+        accept=""
+        maxFiles={100}
         filePreviewSize={64}
         history={reply.history}
         textareaProps={{
@@ -457,33 +606,21 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                 </Button>
               </Tooltip>
 
-              {workstream && models.length > 0 && (
-                <DropdownMenu size="compact">
-                  <DropdownTrigger
-                    render={
-                      <button type="button" className={PILL} aria-label={`Model: ${workstream.activeModel || 'not set'}`} data-model-pill>
-                        <Cpu size={12} className="shrink-0" aria-hidden />
-                        <span className="truncate">
-                          {modelLabel.prefix && <span className={WIDE_ONLY}>{modelLabel.prefix}</span>}
-                          {modelLabel.name || 'Model'}
-                        </span>
-                        <ChevronDown size={11} className="shrink-0 opacity-70" aria-hidden />
-                      </button>
-                    }
-                  />
-                  <DropdownContent side="top" align="start" checkedIndex={models.indexOf(workstream.activeModel)}>
-                    <DropdownLabel>Model for this thread</DropdownLabel>
-                    {models.map((model, index) => (
-                      <MenuItem
-                        key={model}
-                        index={index}
-                        label={model}
-                        checked={model === workstream.activeModel}
-                        onSelect={() => void applyModel(model)}
-                      />
-                    ))}
-                  </DropdownContent>
-                </DropdownMenu>
+              {workstream && catalogEntries.length > 0 && (
+                <ModelEffortPicker
+                  entries={catalogEntries}
+                  providerId={workstream.activeProvider}
+                  model={workstream.activeModel}
+                  effort={resolvedWorkstreamEffort.effort}
+                  mode="popover"
+                  triggerVariant="pill"
+                  side="top"
+                  align="start"
+                  open={pickerOpen}
+                  onOpenChange={setPickerOpen}
+                  saving={savingModel}
+                  onSelect={(sel) => void applyModelEffort(sel)}
+                />
               )}
 
               {workstream && (
@@ -493,7 +630,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                       <button
                         type="button"
                         className={cn(PILL, reply.lane && 'border-[var(--brand)]/45 bg-[var(--brand-soft)] text-[var(--brand-ink)]')}
-                        aria-label={reply.lane ? `Lane: ${reply.lane} on send` : `Lane: ${currentLane ?? 'not set'}`}
+                        title={reply.lane ? `Lane: ${reply.lane} on send` : `Lane: ${currentLane ?? 'not set'}`}
                         data-lane-pill={reply.lane ?? 'current'}
                       >
                         <Gauge size={12} className="shrink-0" aria-hidden />
@@ -523,6 +660,18 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           </TooltipGroup>
         )}
       />
+      {showCharCounter && (
+        <p
+          data-char-limit
+          className={cn(
+            'mt-1 px-1 text-right font-mono text-[11px] tabular-nums',
+            noteTooLong ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'
+          )}
+        >
+          {reply.note.length.toLocaleString()} / {MAX_REPLY_CHARS.toLocaleString()} characters
+          {noteTooLong ? ' (too long to send)' : ''}
+        </p>
+      )}
     </div>
   );
 });

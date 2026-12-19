@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCheck,
@@ -12,6 +12,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { formatPktTime, formatRelativeTime } from '@/lib/api';
 import { spring } from '@/lib/springs';
 import type { AuditEntry } from '@/lib/types';
@@ -36,6 +37,8 @@ export function ActivityDrawer({
   onClose: () => void;
   entries: AuditEntry[];
 }) {
+  const drawerRef = useRef<HTMLElement>(null);
+  useFocusTrap(open, drawerRef);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -60,9 +63,11 @@ export function ActivityDrawer({
           className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[1.5px]"
         >
           <motion.aside
+            ref={drawerRef}
             role="dialog"
             aria-modal="true"
             aria-label="Recent activity"
+            tabIndex={-1}
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%', transition: spring.fast.exit }}

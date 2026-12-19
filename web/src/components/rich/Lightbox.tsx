@@ -232,7 +232,7 @@ export default function Lightbox({
           <button
             type="button"
             data-lightbox-zoom
-            aria-label={`Zoom ${percent} percent. Show actual size`}
+            aria-label={`${percent}% zoom, show actual size`}
             title="Actual size (1)"
             onClick={() => zoomTo(actualScale)}
             className="h-7 min-w-[52px] cursor-pointer rounded-md px-1.5 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)] transition-colors duration-80 hover:bg-[var(--hover)] hover:text-[var(--ink)]"

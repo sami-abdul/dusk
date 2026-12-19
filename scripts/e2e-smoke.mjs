@@ -287,7 +287,19 @@ async function main() {
       await cdp.press('Enter');
       const revisionPath = `/api/comms/${FIXTURE.looseDraftId}/confirm`;
       await waitRequest(revisionPath);
-      equal(requestsTo(revisionPath).map((r) => r.body), [{ action: 'request_revision', revisionNote: 'Make it one line shorter.' }], 'the revision request names the note');
+      const revisionReqs = requestsTo(revisionPath);
+      equal(
+        revisionReqs.map((r) => ({ action: r.body?.action, revisionNote: r.body?.revisionNote })),
+        [{ action: 'request_revision', revisionNote: 'Make it one line shorter.' }],
+        'the revision request names the note'
+      );
+      check(
+        typeof revisionReqs[0]?.body?.expectedBodyHash === 'string' &&
+          revisionReqs[0].body.expectedBodyHash.length >= 64 &&
+          typeof revisionReqs[0]?.body?.clientRequestId === 'string' &&
+          revisionReqs[0].body.clientRequestId.length > 0,
+        'the revision request binds expectedBodyHash and clientRequestId'
+      );
       await cdp.waitFor(`document.querySelector('[data-revision-composer] textarea').value === ''`, 'revision field cleared');
       equal(
         synthetic.sentMessages().map((m) => [m.threadId, m.text]),
@@ -445,7 +457,7 @@ async function main() {
       ], 'each row carries the exact ask');
       check(rows[0].proposal.startsWith('Agent will, once you approve: Run the production cutover at 22:00 PKT'), 'an irreversible default waits for approval');
       check(rows[1].proposal.startsWith('Agent will: Show "Scheduled maintenance, back by 22:30 PKT"'), 'a safe default is quoted exactly');
-      check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then remove it'), 'the third default is quoted exactly');
+      check(rows[2].proposal.startsWith('Agent will: Keep it for 7 days, then review retention'), 'the third default is quoted exactly');
       equal(rows[3].proposal, 'No default. Agent waits.', 'an item with no default says so');
       equal(rows.map((r) => r.choices), [
         ['approve', 'override', 'hold'],
@@ -474,7 +486,7 @@ async function main() {
       await cdp.click('[data-preview-toggle]', 'preview toggle');
       await cdp.waitFor(`Boolean(document.querySelector('[data-reply-preview]'))`, 'reply preview');
       const preview = await text('[data-reply-preview]');
-      for (const line of ['2. Default: Show "Scheduled maintenance, back by 22:30 PKT"', '3. Default: Keep it for 7 days, then remove it', '4. Override: Contact A is on call']) {
+      for (const line of ['2. Default: Show "Scheduled maintenance, back by 22:30 PKT"', '3. Default: Keep it for 7 days, then review retention', '4. Override: Contact A is on call']) {
         check(preview.includes(line), `the preview carries "${line}"`);
       }
       check(/1\. Approve/.test(preview), 'the preview carries the approval');

@@ -28,10 +28,14 @@ export function ruleMatchesCard(
   rule: PreferenceRule,
   card: Pick<
     InboxCard,
-    'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
+    'workspace' | 'threadId' | 'threadTitle' | 'sourceRef' | 'sender' | 'channel' | 'title' | 'summary' | 'kind'
   >
 ): boolean {
   if (!rule.active) return false;
+  if (rule.workspace != null && rule.workspace !== card.workspace) return false;
+  if (rule.ruleType === 'suppress' && (card.kind === 'auth_grant' || card.kind === 'connector_alert')) {
+    return false;
+  }
   const target = rule.matchValue.trim().toLowerCase();
   if (!target) return false;
 
@@ -60,6 +64,7 @@ export function evaluateCardWithRules(
   card: Pick<
     InboxCard,
     | 'kind'
+    | 'workspace'
     | 'basePriority'
     | 'priority'
     | 'status'

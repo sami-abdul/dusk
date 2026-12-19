@@ -9,7 +9,8 @@ import {
   extractVaultFileDate,
 } from './collectors/comms.js';
 import { classifyDefaultAction } from './collectors/t3.js';
-import { extractValidAnsweredDecisions } from './services/decisions.js';
+import { evaluateCardWithRules } from './services/preferences.js';
+import { extractValidAnsweredDecisions, remainingDecisionSummary } from './services/decisions.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -24,6 +25,28 @@ import type {
   TrackerItem,
   Workstream,
 } from './types.js';
+
+function normalizeContact(value: unknown): string {
+  return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
+}
+
+// File timestamps change when a snapshot is copied. Use the source event, including repeated text.
+export function commsEventKey(item: CommsItem): string {
+  const message = item.messages?.findLast((m) => !m.isOperator);
+  const id = item.sourceMessageId || message?.id;
+  // An appended transcript can be newer than the envelope copied from the previous snapshot.
+  const latestId = message?.id && message.id !== id ? message.id : null;
+  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  // Legacy rows have no source clock. Keep their source body and attention state independent
+  // of the display preview and archive flag.
+  const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
+  return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+function suppressionKey(item: CommsItem): string {
+  const key = JSON.stringify([item.workspace, item.channel, item.conversationKey || item.id]);
+  return 'comms_suppression:' + crypto.createHash('sha256').update(key).digest('hex');
+}
 
 export function normalizeCommsChannel(raw: string): string {
   const trimmed = raw.trim();
@@ -60,6 +83,7 @@ export interface CardStateSnapshot {
 
 export class Store {
   readonly db: DatabaseSync;
+  private txDepth = 0;
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -86,19 +110,31 @@ export class Store {
     }
   }
 
-  private runInTransaction(fn: () => void): void {
-    this.db.exec('BEGIN IMMEDIATE');
+  transaction<T>(fn: () => T): T {
+    const nested = this.txDepth > 0;
+    const savepoint = nested ? `sp_${this.txDepth}` : null;
+    this.db.exec(nested ? `SAVEPOINT ${savepoint}` : 'BEGIN IMMEDIATE');
+    this.txDepth++;
     try {
-      fn();
-      this.db.exec('COMMIT');
+      const result = fn();
+      this.db.exec(nested ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT');
+      return result;
     } catch (err) {
       try {
-        this.db.exec('ROLLBACK');
+        this.db.exec(
+          nested ? `ROLLBACK TO SAVEPOINT ${savepoint}; RELEASE SAVEPOINT ${savepoint}` : 'ROLLBACK'
+        );
       } catch {
         // ignore rollback error
       }
       throw err;
+    } finally {
+      this.txDepth = Math.max(0, this.txDepth - 1);
     }
+  }
+
+  private runInTransaction(fn: () => void): void {
+    this.transaction(fn);
   }
 
   private migrate(): void {
@@ -147,6 +183,7 @@ export class Store {
         status TEXT NOT NULL,
         active_provider TEXT NOT NULL,
         active_model TEXT NOT NULL,
+        active_options_json TEXT,
         lane TEXT NOT NULL,
         blocked_on_me_count INTEGER NOT NULL DEFAULT 0,
         waiting_on_others_count INTEGER NOT NULL DEFAULT 0,
@@ -280,6 +317,12 @@ export class Store {
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
 
+      CREATE TABLE IF NOT EXISTS t3_confirm_receipts (
+        receipt_key TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'confirmed',
+        created_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS kv_meta (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -287,6 +330,14 @@ export class Store {
     `);
 
     // Backfill newer columns on existing SQLite files
+    const receiptCols = this.db.prepare('PRAGMA table_info(t3_confirm_receipts)').all() as { name: string }[];
+    if (!receiptCols.some((c) => c.name === 'status')) {
+      this.db.exec(`ALTER TABLE t3_confirm_receipts ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'`);
+    }
+    const wsCols = this.db.prepare('PRAGMA table_info(workstreams)').all() as { name: string }[];
+    if (!wsCols.some((c) => c.name === 'active_options_json')) {
+      this.db.exec('ALTER TABLE workstreams ADD COLUMN active_options_json TEXT');
+    }
     const cols = this.db.prepare('PRAGMA table_info(cards)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'manual_priority_override')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN manual_priority_override INTEGER NOT NULL DEFAULT 0');
@@ -298,6 +349,15 @@ export class Store {
       this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
+    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'event_key']) {
+      if (!commsCols.some((c) => c.name === column)) {
+        this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
+      }
+    }
+    const ruleCols = this.db.prepare('PRAGMA table_info(preference_rules)').all() as { name: string }[];
+    if (!ruleCols.some((c) => c.name === 'workspace')) {
+      this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
+    }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
     }
@@ -491,7 +551,8 @@ export class Store {
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft') AND status = 'open'`
+        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft')
+          AND status = 'open' AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL`
       )
       .all() as { id: string; summary: string }[];
     let cleared = 0;
@@ -564,12 +625,27 @@ export class Store {
     return pruned;
   }
 
+  private refreshDecisionSummary(card: InboxCard): InboxCard {
+    if (card.status !== 'open' || !card.metadata.answeredDecisions) return card;
+    const fields = remainingDecisionSummary(card);
+    if (!fields) return card;
+    const evaluated = evaluateCardWithRules({ ...card, ...fields }, this.listRules());
+    this.db.prepare(`UPDATE cards SET title = ?, summary = ?, due_at = ?, default_deadline_pkt = ?,
+      recommended_default = ?, base_priority = ?, priority = ?, score = ?, metadata_json = ? WHERE id = ?`)
+      .run(fields.title, fields.summary, fields.dueAt, fields.defaultDeadlinePkt,
+        fields.recommendedDefault, fields.basePriority, card.manualPriorityOverride ? card.priority : evaluated.priority,
+        card.manualPriorityOverride ? card.score : evaluated.score,
+        JSON.stringify({ ...card.metadata, remainingCount: fields.remainingCount }), card.id);
+    return this.getCardById(card.id)!;
+  }
+
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
     const now = new Date().toISOString();
     this.db
       .prepare(`UPDATE cards SET metadata_json = ?, updated_at = ? WHERE id = ?`)
       .run(JSON.stringify(metadata), now, id);
-    return this.getCardById(id);
+    const card = this.getCardById(id);
+    return card ? this.refreshDecisionSummary(card) : null;
   }
 
   upsertCard(
@@ -578,12 +654,13 @@ export class Store {
     const now = new Date().toISOString();
     const nowMs = Date.now();
     let existing = this.getCardRowByFingerprint(input.fingerprint);
-    if (!existing && input.threadId) {
+    if (!existing && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
       const migratedRow = this.db
         .prepare(
-          `SELECT * FROM cards WHERE thread_id = ? AND ask_created_at = ? AND summary = ? LIMIT 1`
+          `SELECT * FROM cards WHERE thread_id = ? AND ask_created_at = ? AND summary = ?
+             AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL LIMIT 1`
         )
         .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
       if (migratedRow) {
@@ -600,7 +677,7 @@ export class Store {
     if (existing) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
-        input.kind === 'connector_alert' &&
+        (input.kind === 'connector_alert' || input.id?.startsWith('auto-health:')) &&
         input.status === 'open' &&
         existing.status === 'done' &&
         existing.resolutionNote === 'recovered_automatically';
@@ -609,6 +686,7 @@ export class Store {
       const existingAskMs = Date.parse(existing.askCreatedAt);
       const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
       const isFreshT3AskEpisode =
+        !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
         existing.status === 'done' &&
         Boolean(input.threadId) &&
@@ -617,7 +695,26 @@ export class Store {
         inputAskMs > resolvedMs &&
         (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs);
 
-      const isReopenedEpisode = isRecurringConnectorAlert || isFreshT3AskEpisode;
+      const isFreshTrackerEpisode =
+        input.kind === 'tracker_triage' &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        (existing.resolutionNote === 'recovered_automatically' ||
+          existing.resolutionNote === 'all_due_items_cleared' ||
+          (() => {
+            const prevIds = new Set(
+              Array.isArray(existing.metadata.trackerItemIds)
+                ? existing.metadata.trackerItemIds.map(String)
+                : []
+            );
+            const nextIds = Array.isArray(input.metadata.trackerItemIds)
+              ? input.metadata.trackerItemIds.map(String)
+              : [];
+            return nextIds.some((id) => !prevIds.has(id));
+          })());
+
+      const isReopenedEpisode =
+        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode;
 
       const snoozeExpired =
         existing.status === 'snoozed' &&
@@ -641,7 +738,7 @@ export class Store {
       // Preserve resolution_note for BOTH done and hidden cards (e.g. 'suppressed_by_rule')
       const nextResolutionNote =
         nextStatus === 'done' || nextStatus === 'hidden'
-          ? existing.resolutionNote ?? input.resolutionNote
+          ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : input.resolutionNote
           : null;
       const nextResolvedAt =
         nextStatus === 'done' ? existing.resolvedAt ?? now : null;
@@ -671,7 +768,9 @@ export class Store {
 
       const nextAskCreatedAt = isReopenedEpisode
         ? isRecurringConnectorAlert
-          ? now
+          ? input.askCreatedAt && Number.isFinite(Date.parse(input.askCreatedAt))
+            ? input.askCreatedAt
+            : now
           : input.askCreatedAt
         : existing.askCreatedAt;
 
@@ -718,7 +817,7 @@ export class Store {
           now,
           existing.id
         );
-      return { card: this.getCardById(existing.id)!, isNew: isReopenedEpisode };
+      return { card: this.refreshDecisionSummary(this.getCardById(existing.id)!), isNew: isReopenedEpisode };
     }
 
     const id = input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
@@ -765,7 +864,7 @@ export class Store {
         JSON.stringify(input.metadata),
         now
       );
-    return { card: this.getCardById(id)!, isNew: true };
+    return { card: this.refreshDecisionSummary(this.getCardById(id)!), isNew: true };
   }
 
   updateCardStatus(
@@ -971,7 +1070,8 @@ export class Store {
       source_ref: string | null;
     }[];
     for (const row of rows) {
-      if (activeFingerprints.has(row.fingerprint)) continue;
+      // Automation requires a positive recovery signal. A missing or degraded check is insufficient.
+      if (row.id.startsWith('auto-health:') || activeFingerprints.has(row.fingerprint)) continue;
       const src = row.source_ref ?? '';
       if (failedSourcePrefixes.some((p) => src.startsWith(p))) continue;
       if (row.status === 'open' || row.resolution_note !== 'recovered_automatically') {
@@ -984,71 +1084,749 @@ export class Store {
     }
   }
 
-  resolveOutboundDraftCardsForThread(threadId: string, resolutionNote: string): void {
-    const now = new Date().toISOString();
-    this.db
+  hasUnscopedPendingDraftComms(
+    threadId: string,
+    contact: string | null,
+    channel: string | null,
+    expectedBody: string | null
+  ): boolean {
+    const recipient = normalizeContact(contact);
+    if (!threadId || !recipient) return false;
+    const expectedChannel = channel ? normalizeCommsChannel(channel).toLowerCase() : null;
+    const expectedNorm = expectedBody ? expectedBody.trim().replace(/\s+/g, ' ') : null;
+    const rows = this.db
       .prepare(
-        `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?, updated_at = ?
-         WHERE thread_id = ? AND kind = 'outbound_draft' AND status IN ('open', 'snoozed')`
+        `SELECT contact, channel, full_text FROM comms_items
+         WHERE thread_id = ? AND direction = 'outbound_draft'
+           AND state = 'pending_review' AND source_message_id IS NULL`
       )
-      .run(now, resolutionNote, now, threadId);
+      .all(threadId) as { contact: string; channel: string; full_text: string }[];
+    for (const row of rows) {
+      if (normalizeContact(row.contact) !== recipient) continue;
+      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) {
+        continue;
+      }
+      if (expectedNorm && String(row.full_text ?? '').trim().replace(/\s+/g, ' ') !== expectedNorm) {
+        continue;
+      }
+      return true;
+    }
+    return false;
   }
 
-  approvePendingDraftCommsForThread(threadId: string, contact?: string | null): void {
-    if (contact && contact.trim()) {
-      this.db
-        .prepare(
-          `UPDATE comms_items SET state = 'approved'
-           WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review' AND LOWER(contact) = LOWER(?)`
-        )
-        .run(threadId, contact.trim());
-      return;
+  hasPendingDraftCommsForCard(card: InboxCard): boolean {
+    if (!card.threadId || card.kind !== 'outbound_draft') return false;
+    const draftId =
+      typeof card.metadata.draftId === 'string' && card.metadata.draftId
+        ? card.metadata.draftId
+        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
+          ? card.metadata.commsId
+          : null;
+    if (draftId) {
+      const row = this.db
+        .prepare(`SELECT state FROM comms_items WHERE id = ? LIMIT 1`)
+        .get(draftId) as { state?: string } | undefined;
+      return row?.state === 'pending_review';
     }
-    this.db
+    const contact =
+      typeof card.metadata.draftContact === 'string'
+        ? card.metadata.draftContact
+        : typeof card.metadata.recipient === 'string'
+          ? card.metadata.recipient
+          : typeof card.metadata.contact === 'string'
+            ? card.metadata.contact
+            : null;
+    const channel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : null;
+    const body =
+      typeof card.metadata.draftBody === 'string'
+        ? card.metadata.draftBody
+        : typeof card.metadata.draftText === 'string'
+          ? card.metadata.draftText
+          : null;
+    const recipient = normalizeContact(contact);
+    if (!recipient) return false;
+    const expectedChannel = channel ? normalizeCommsChannel(channel).toLowerCase() : null;
+    const expectedNorm = body ? body.trim().replace(/\s+/g, ' ') : null;
+    const rows = this.db
       .prepare(
-        `UPDATE comms_items SET state = 'approved'
+        `SELECT contact, channel, full_text, source_message_id FROM comms_items
          WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review'`
       )
-      .run(threadId);
+      .all(card.threadId) as {
+      contact: string;
+      channel: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
+    for (const row of rows) {
+      if (normalizeContact(row.contact) !== recipient) continue;
+      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) {
+        continue;
+      }
+      if (card.askMessageId && row.source_message_id && String(row.source_message_id) !== card.askMessageId) {
+        continue;
+      }
+      if (expectedNorm && String(row.full_text ?? '').trim().replace(/\s+/g, ' ') !== expectedNorm) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  hasLegacyOutboundDraftCard(item: CommsItem): boolean {
+    if (!item.threadId || item.direction !== 'outbound_draft') return false;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE thread_id = ? AND kind = 'outbound_draft'
+         AND workspace = ? AND status IN ('open', 'snoozed')`
+      )
+      .all(item.threadId, item.workspace);
+    const itemContact = normalizeContact(item.contact);
+    const itemChannel = normalizeCommsChannel(item.channel).toLowerCase();
+    const itemBodyNorm = item.fullText.trim().replace(/\s+/g, ' ');
+    for (const row of rows) {
+      const card = this.rowToCard(row);
+      const linkedId = card.metadata.commsId ?? card.metadata.draftId;
+      if (linkedId) continue;
+      const recipient = normalizeContact(
+        card.metadata.draftContact ?? card.metadata.recipient ?? card.metadata.contact
+      );
+      if (!recipient || recipient !== itemContact) continue;
+      const cardChannelRaw =
+        typeof card.metadata.draftChannel === 'string'
+          ? normalizeCommsChannel(card.metadata.draftChannel).toLowerCase()
+          : null;
+      if (cardChannelRaw && cardChannelRaw !== itemChannel) continue;
+      const cardBodyRaw =
+        typeof card.metadata.draftBody === 'string'
+          ? card.metadata.draftBody
+          : typeof card.metadata.draftText === 'string'
+            ? card.metadata.draftText
+            : null;
+      if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
+      return true;
+    }
+    return false;
+  }
+
+  resolveConfirmedDraft(item: CommsItem): void {
+    if (!item.threadId || item.direction !== 'outbound_draft') return;
+    const rows = this.db.prepare(
+      `SELECT * FROM cards WHERE thread_id = ? AND kind = 'outbound_draft'
+       AND workspace = ? AND status IN ('open', 'snoozed')`
+    ).all(item.threadId, item.workspace);
+    const itemBodyNorm = item.fullText.trim().replace(/\s+/g, ' ');
+    const itemChannelNorm = item.channel.trim().toLowerCase();
+    for (const row of rows) {
+      const card = this.rowToCard(row);
+      const linkedId = card.metadata.commsId ?? card.metadata.draftId;
+      const recipient = normalizeContact(card.metadata.draftContact ?? card.metadata.recipient ?? card.metadata.contact);
+      const cardBodyRaw =
+        typeof card.metadata.draftBody === 'string'
+          ? card.metadata.draftBody
+          : typeof card.metadata.draftText === 'string'
+            ? card.metadata.draftText
+            : null;
+      const cardChannelRaw =
+        typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel.trim().toLowerCase() : null;
+      if (linkedId) {
+        if (linkedId !== item.id) continue;
+        if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
+        if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
+      } else {
+        if (!recipient || recipient !== normalizeContact(item.contact)) continue;
+        if (cardChannelRaw && cardChannelRaw !== itemChannelNorm) continue;
+        if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
+        if (item.sourceMessageId && card.askMessageId && item.sourceMessageId !== card.askMessageId) continue;
+      }
+      this.updateCardStatus(card.id, 'done', { resolutionNote: 'confirmed_sent_in_comms' });
+    }
+    this.reconcileWorkstreamsFromOpenCards();
+  }
+
+  findPairedOutboundDraftCardIds(item: {
+    id: string;
+    threadId: string | null;
+    contact: string;
+    channel: string;
+    fullText: string;
+    sourceMessageId?: string | null;
+  }): string[] {
+    if (!item.threadId) return [];
+    const targetContact = normalizeContact(item.contact);
+    const targetChannel = normalizeCommsChannel(item.channel).toLowerCase();
+    const targetBody = item.fullText.trim().replace(/\s+/g, ' ');
+    const rows = this.db
+      .prepare(
+        `SELECT id, ask_message_id, metadata_json FROM cards
+         WHERE thread_id = ? AND kind = 'outbound_draft'`
+      )
+      .all(item.threadId) as { id: string; ask_message_id: string | null; metadata_json: string }[];
+    const ids: string[] = [];
+    for (const row of rows) {
+      let meta: Record<string, unknown> = {};
+      try {
+        meta = JSON.parse(row.metadata_json || '{}');
+      } catch {
+        meta = {};
+      }
+      const metaDraftId =
+        typeof meta.draftId === 'string' && meta.draftId
+          ? meta.draftId
+          : typeof meta.commsId === 'string' && meta.commsId
+            ? meta.commsId
+            : null;
+      if (metaDraftId === item.id) {
+        ids.push(row.id);
+        continue;
+      }
+      if (metaDraftId && metaDraftId !== item.id) continue;
+      if (item.sourceMessageId && row.ask_message_id && row.ask_message_id !== item.sourceMessageId) continue;
+      const metaContact =
+        typeof meta.draftContact === 'string'
+          ? meta.draftContact
+          : typeof meta.recipient === 'string'
+            ? meta.recipient
+            : typeof meta.contact === 'string'
+              ? meta.contact
+              : '';
+      const metaChannel = typeof meta.draftChannel === 'string' ? meta.draftChannel : '';
+      const metaBody =
+        typeof meta.draftBody === 'string'
+          ? meta.draftBody
+          : typeof meta.draftText === 'string'
+            ? meta.draftText
+            : '';
+      if (
+        normalizeContact(metaContact) === targetContact &&
+        (!metaChannel || normalizeCommsChannel(metaChannel).toLowerCase() === targetChannel) &&
+        metaBody.trim().replace(/\s+/g, ' ') === targetBody &&
+        ((item.sourceMessageId && row.ask_message_id === item.sourceMessageId) ||
+          (!item.sourceMessageId && !row.ask_message_id))
+      ) {
+        ids.push(row.id);
+      }
+    }
+    return ids;
+  }
+
+  findPairedOutboundDraftCommsIds(card: {
+    threadId: string | null;
+    askMessageId?: string | null;
+    metadata: Record<string, unknown>;
+  }): string[] {
+    if (!card.threadId) return [];
+    const metaDraftId =
+      typeof card.metadata.draftId === 'string' && card.metadata.draftId
+        ? card.metadata.draftId
+        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
+          ? card.metadata.commsId
+          : null;
+    if (metaDraftId) return [metaDraftId];
+    const metaContact =
+      typeof card.metadata.draftContact === 'string'
+        ? card.metadata.draftContact
+        : typeof card.metadata.recipient === 'string'
+          ? card.metadata.recipient
+          : typeof card.metadata.contact === 'string'
+            ? card.metadata.contact
+            : '';
+    const metaChannel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : '';
+    const metaBody =
+      typeof card.metadata.draftBody === 'string'
+        ? card.metadata.draftBody
+        : typeof card.metadata.draftText === 'string'
+          ? card.metadata.draftText
+          : '';
+    const targetContact = normalizeContact(metaContact);
+    const targetChannel = metaChannel ? normalizeCommsChannel(metaChannel).toLowerCase() : null;
+    const targetBody = metaBody.trim().replace(/\s+/g, ' ');
+    if (!targetContact || !targetBody) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT id, contact, channel, full_text, source_message_id FROM comms_items
+         WHERE thread_id = ? AND direction = 'outbound_draft'`
+      )
+      .all(card.threadId) as {
+      id: string;
+      contact: string;
+      channel: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
+    const ids: string[] = [];
+    for (const row of rows) {
+      if (card.askMessageId && row.source_message_id && row.source_message_id !== card.askMessageId) continue;
+      if (normalizeContact(row.contact) !== targetContact) continue;
+      if (targetChannel && normalizeCommsChannel(row.channel).toLowerCase() !== targetChannel) continue;
+      if (row.full_text.trim().replace(/\s+/g, ' ') !== targetBody) continue;
+      if (
+        (card.askMessageId && row.source_message_id === card.askMessageId) ||
+        (!card.askMessageId && !row.source_message_id)
+      ) {
+        ids.push(row.id);
+      }
+    }
+    return ids;
+  }
+
+  isMessageDispatchedByOtherCard(
+    threadId: string,
+    messageId: string,
+    excludeCardIds: readonly string[],
+    opts?: {
+      messageHash?: string;
+      minTimestampMs?: number;
+      echoMs?: number;
+      priorMatchingEchoes?: readonly { id: string; ms: number }[];
+    }
+  ): boolean {
+    const excluded = new Set(excludeCardIds.filter(Boolean));
+    if (messageId) {
+      const byId = this.db
+        .prepare(`SELECT card_id FROM dispatched_replies WHERE thread_id = ? AND message_id = ?`)
+        .all(threadId, messageId) as { card_id: string | null }[];
+      if (byId.some((r) => !r.card_id || !excluded.has(r.card_id))) {
+        return true;
+      }
+    }
+    if (opts?.messageHash) {
+      const byHash = this.db
+        .prepare(
+          `SELECT card_id, created_at FROM dispatched_replies
+           WHERE thread_id = ? AND message_id IS NULL AND message_hash = ?`
+        )
+        .all(threadId, opts.messageHash) as { card_id: string | null; created_at: string }[];
+      const otherDispTimes: number[] = [];
+      for (const r of byHash) {
+        if (r.card_id && excluded.has(r.card_id)) continue;
+        const ms = Date.parse(r.created_at);
+        if (!Number.isFinite(ms)) continue;
+        const ceilOk =
+          opts.echoMs === undefined ||
+          !Number.isFinite(opts.echoMs) ||
+          ms <= opts.echoMs + 5_000;
+        if (ceilOk) otherDispTimes.push(ms);
+      }
+      if (otherDispTimes.length > 0) {
+        otherDispTimes.sort((a, b) => a - b);
+        const knownIdRows = this.db
+          .prepare(
+            `SELECT message_id FROM dispatched_replies
+             WHERE thread_id = ? AND message_id IS NOT NULL`
+          )
+          .all(threadId) as { message_id: string }[];
+        const knownMessageIds = new Set(knownIdRows.map((r) => r.message_id));
+        // Never allow an echo already owned by an exact message_id dispatch to consume a separate null-ID dispatch.
+        const priorEchoes = [...(opts.priorMatchingEchoes ?? [])]
+          .filter((e) => Number.isFinite(e.ms) && (!e.id || !knownMessageIds.has(e.id)))
+          .map((e) => e.ms)
+          .sort((a, b) => a - b);
+        let echoCursor = 0;
+        for (const dispMs of otherDispTimes) {
+          while (echoCursor < priorEchoes.length && priorEchoes[echoCursor] < dispMs - 5_000) {
+            echoCursor++;
+          }
+          if (echoCursor < priorEchoes.length) {
+            // This older null-ID dispatch already appeared as an earlier echo in the timeline.
+            echoCursor++;
+          } else {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  hasOtherConfirmActivityOnThread(
+    threadId: string,
+    excludeCardIds: readonly string[],
+    excludeCommsIds: readonly string[],
+    sinceIso: string,
+    excludeReceiptKeys: readonly string[] = []
+  ): boolean {
+    const sinceMs = Date.parse(sinceIso);
+    if (!Number.isFinite(sinceMs)) return true;
+    const excludedCards = new Set(excludeCardIds.filter(Boolean));
+    const excludedComms = new Set(excludeCommsIds.filter(Boolean));
+    try {
+      // Count only outbound-draft confirmation dispatches so answering an unrelated decision card
+      // on the same thread never blocks reconciling a draft confirmation.
+      const dispatches = this.db
+        .prepare(
+          `SELECT d.card_id, d.created_at, c.kind FROM dispatched_replies d
+           LEFT JOIN cards c ON c.id = d.card_id
+           WHERE d.thread_id = ?`
+        )
+        .all(threadId) as { card_id: string | null; created_at: string; kind: string | null }[];
+      for (const r of dispatches) {
+        if (r.kind && r.kind !== 'outbound_draft') continue;
+        if (r.card_id && excludedCards.has(r.card_id)) continue;
+        const ms = Date.parse(r.created_at);
+        if (Number.isFinite(ms) && ms >= sinceMs) return true;
+      }
+      const threadComms = this.db
+        .prepare(
+          `SELECT id, state, updated_at FROM comms_items
+           WHERE thread_id = ? AND direction = 'outbound_draft'`
+        )
+        .all(threadId) as { id: string; state: string; updated_at: string }[];
+      const siblingCommsIds = new Set<string>();
+      for (const r of threadComms) {
+        if (excludedComms.has(r.id)) continue;
+        siblingCommsIds.add(r.id);
+        if (r.state === 'approved') {
+          const ms = Date.parse(r.updated_at);
+          if (Number.isFinite(ms) && ms >= sinceMs) return true;
+        }
+      }
+      const threadCards = this.db
+        .prepare(
+          `SELECT id, status, resolved_at, updated_at FROM cards
+           WHERE thread_id = ? AND kind = 'outbound_draft'`
+        )
+        .all(threadId) as { id: string; status: string; resolved_at: string | null; updated_at: string }[];
+      const siblingCardIds = new Set<string>();
+      for (const r of threadCards) {
+        if (excludedCards.has(r.id)) continue;
+        siblingCardIds.add(r.id);
+        if (r.status === 'done') {
+          const ms = Date.parse(r.resolved_at ?? r.updated_at);
+          if (Number.isFinite(ms) && ms >= sinceMs) return true;
+        }
+      }
+      const excludedKeys = new Set(excludeReceiptKeys);
+      const receipts = this.db
+        .prepare(`SELECT receipt_key, created_at FROM t3_confirm_receipts`)
+        .all() as { receipt_key: string; created_at: string }[];
+      for (const r of receipts) {
+        if (excludedKeys.has(r.receipt_key)) continue;
+        const ms = Date.parse(r.created_at);
+        if (!Number.isFinite(ms) || ms < sinceMs) continue;
+        if (
+          r.receipt_key.startsWith(`draft-src:${threadId}::`) ||
+          r.receipt_key.startsWith(`legacy-draft-content:${threadId}::`)
+        ) {
+          return true;
+        }
+        if (r.receipt_key.startsWith('draft-id:')) {
+          const draftId = r.receipt_key.slice('draft-id:'.length).split('::')[0];
+          if (siblingCommsIds.has(draftId)) return true;
+        }
+        if (r.receipt_key.startsWith('card-confirm:')) {
+          const cardId = r.receipt_key.slice('card-confirm:'.length).split('::')[0];
+          if (siblingCardIds.has(cardId)) return true;
+        }
+      }
+    } catch {
+      return true;
+    }
+    return false;
+  }
+
+  getThreadDraftAmbiguity(
+    threadId: string,
+    target: {
+      excludeCardIds: readonly string[];
+      excludeCommsIds: readonly string[];
+      sinceIso: string;
+      sourceMessageId: string | null;
+      contact: string | null;
+      channel: string | null;
+      fullText: string | null;
+    }
+  ): { hasAnySibling: boolean; hasSameContactSibling: boolean } {
+    const sinceMs = Date.parse(target.sinceIso);
+    const excludedCards = new Set(target.excludeCardIds.filter(Boolean));
+    const excludedComms = new Set(target.excludeCommsIds.filter(Boolean));
+    const targetContact = normalizeContact(target.contact);
+    const targetChannel = target.channel ? normalizeCommsChannel(target.channel).toLowerCase() : null;
+    const targetBody = target.fullText?.trim().replace(/\s+/g, ' ') ?? null;
+    let hasAnySibling = false;
+    let hasSameContactSibling = false;
+
+    const isSameDraft = (candidate: {
+      contact: string | null;
+      channel: string | null;
+      body: string | null;
+      sourceMessageId: string | null;
+    }): boolean => {
+      if (target.sourceMessageId && candidate.sourceMessageId) {
+        if (target.sourceMessageId !== candidate.sourceMessageId) return false;
+      }
+      const candContact = normalizeContact(candidate.contact);
+      if (targetContact && candContact && targetContact !== candContact) return false;
+      const candChannel = candidate.channel ? normalizeCommsChannel(candidate.channel).toLowerCase() : null;
+      if (targetChannel && candChannel && targetChannel !== candChannel) return false;
+      const candBody = candidate.body?.trim().replace(/\s+/g, ' ') ?? null;
+      if (targetBody && candBody && targetBody !== candBody) return false;
+      return Boolean(
+        (target.sourceMessageId && candidate.sourceMessageId === target.sourceMessageId) ||
+          (targetContact && candContact === targetContact && targetBody && candBody === targetBody)
+      );
+    };
+
+    try {
+      const commsRows = this.db
+        .prepare(
+          `SELECT id, state, updated_at, contact, channel, full_text, source_message_id FROM comms_items
+           WHERE thread_id = ? AND direction = 'outbound_draft'`
+        )
+        .all(threadId) as {
+        id: string;
+        state: string;
+        updated_at: string;
+        contact: string;
+        channel: string;
+        full_text: string;
+        source_message_id: string | null;
+      }[];
+      for (const row of commsRows) {
+        if (excludedComms.has(row.id)) continue;
+        // Ignore historical drafts already resolved before the current reservation timestamp.
+        const rowUpdatedMs = Date.parse(row.updated_at);
+        if (row.state !== 'pending_review' && Number.isFinite(sinceMs) && Number.isFinite(rowUpdatedMs) && rowUpdatedMs < sinceMs) {
+          continue;
+        }
+        if (
+          isSameDraft({
+            contact: row.contact,
+            channel: row.channel,
+            body: row.full_text,
+            sourceMessageId: row.source_message_id,
+          })
+        ) {
+          continue;
+        }
+        hasAnySibling = true;
+        if (targetContact && normalizeContact(row.contact) === targetContact) {
+          hasSameContactSibling = true;
+        }
+      }
+
+      const cardRows = this.db
+        .prepare(
+          `SELECT id, status, resolved_at, updated_at, ask_message_id, metadata_json FROM cards
+           WHERE thread_id = ? AND kind = 'outbound_draft' AND status != 'hidden'`
+        )
+        .all(threadId) as {
+        id: string;
+        status: string;
+        resolved_at: string | null;
+        updated_at: string;
+        ask_message_id: string | null;
+        metadata_json: string;
+      }[];
+      for (const row of cardRows) {
+        if (excludedCards.has(row.id)) continue;
+        // Ignore historical draft cards already closed before the current reservation timestamp.
+        const rowActivityMs = Date.parse(row.resolved_at ?? row.updated_at);
+        if (
+          row.status !== 'open' &&
+          row.status !== 'snoozed' &&
+          Number.isFinite(sinceMs) &&
+          Number.isFinite(rowActivityMs) &&
+          rowActivityMs < sinceMs
+        ) {
+          continue;
+        }
+        let meta: Record<string, unknown> = {};
+        try {
+          meta = JSON.parse(row.metadata_json || '{}');
+        } catch {
+          meta = {};
+        }
+        const metaDraftId =
+          typeof meta.draftId === 'string' && meta.draftId
+            ? meta.draftId
+            : typeof meta.commsId === 'string' && meta.commsId
+              ? meta.commsId
+              : null;
+        if (metaDraftId && excludedComms.has(metaDraftId)) continue;
+        const metaContact =
+          typeof meta.draftContact === 'string'
+            ? meta.draftContact
+            : typeof meta.recipient === 'string'
+              ? meta.recipient
+              : typeof meta.contact === 'string'
+                ? meta.contact
+                : null;
+        const metaChannel = typeof meta.draftChannel === 'string' ? meta.draftChannel : null;
+        const metaBody =
+          typeof meta.draftBody === 'string'
+            ? meta.draftBody
+            : typeof meta.draftText === 'string'
+              ? meta.draftText
+              : null;
+        if (
+          isSameDraft({
+            contact: metaContact,
+            channel: metaChannel,
+            body: metaBody,
+            sourceMessageId: row.ask_message_id,
+          })
+        ) {
+          continue;
+        }
+        hasAnySibling = true;
+        if (targetContact && normalizeContact(metaContact) === targetContact) {
+          hasSameContactSibling = true;
+        }
+      }
+    } catch {
+      return { hasAnySibling: true, hasSameContactSibling: true };
+    }
+    return { hasAnySibling, hasSameContactSibling };
+  }
+
+  approvePendingDraftCommsForThread(
+    threadId: string,
+    contact?: string | null,
+    opts?: {
+      draftId?: string | null;
+      channel?: string | null;
+      createdAtCeiling?: string | null;
+      expectedBody?: string | null;
+      sourceMessageId?: string | null;
+    }
+  ): void {
+    const recipient = normalizeContact(contact);
+    if (!recipient) return;
+    const ceilingMs = opts?.createdAtCeiling ? Date.parse(opts.createdAtCeiling) : NaN;
+    const expectedNorm = opts?.expectedBody?.trim().replace(/\s+/g, ' ') ?? null;
+    const expectedChannel = opts?.channel ? normalizeCommsChannel(opts.channel).toLowerCase() : null;
+    const pending = this.db.prepare(
+      `SELECT id, contact, channel, created_at, full_text, source_message_id FROM comms_items WHERE thread_id = ?
+       AND direction = 'outbound_draft' AND state = 'pending_review'`
+    ).all(threadId) as {
+      id: string;
+      contact: string;
+      channel: string;
+      created_at: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
+    const candidates = pending.filter((row) => {
+      if (normalizeContact(row.contact) !== recipient) return false;
+      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) {
+        return false;
+      }
+      if (opts?.draftId && String(row.id) !== opts.draftId) return false;
+      if (opts?.sourceMessageId && row.source_message_id && String(row.source_message_id) !== opts.sourceMessageId) {
+        return false;
+      }
+      if (expectedNorm) {
+        const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
+        if (rowNorm !== expectedNorm) return false;
+      } else if (!opts?.draftId && Number.isFinite(ceilingMs)) {
+        const rowMs = Date.parse(row.created_at);
+        if (Number.isFinite(rowMs) && rowMs > ceilingMs) return false;
+      }
+      return true;
+    });
+    // When sourceMessageId is provided and at least one candidate carries that exact source_message_id,
+    // approve ONLY the exact source-matched row(s) so an unrelated unscoped (null) identical-body row
+    // is never approved alongside it.
+    const exactSourceMatches =
+      opts?.sourceMessageId && !opts?.draftId
+        ? candidates.filter((r) => r.source_message_id === opts.sourceMessageId)
+        : [];
+    const targets = exactSourceMatches.length > 0 ? exactSourceMatches : candidates;
+    for (const row of targets) {
+      this.updateCommsState(String(row.id), 'approved');
+    }
   }
 
   retireSupersededThreadDrafts(
-    activeDrafts: { id: string; threadId: string | null; contact: string }[],
+    activeDrafts: {
+      id: string;
+      threadId: string | null;
+      contact: string;
+      channel?: string;
+      createdAt?: string;
+      fullText?: string;
+      sourceMessageId?: string | null;
+    }[],
     latestDoneAtByThread: Map<string, string>
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
-    const activeKeys = new Set(
-      activeDrafts
-        .filter((d) => d.threadId)
-        .map((d) => `${d.threadId}::${d.contact.toLowerCase()}`)
-    );
+    const latestActiveMsByKey = new Map<string, number>();
+    const activeBodyKeys = new Set<string>();
+    const activeSourceKeys = new Set<string>();
+    for (const d of activeDrafts) {
+      if (!d.threadId) continue;
+      const ch = d.channel ? normalizeCommsChannel(d.channel).toLowerCase() : '*';
+      const contactLow = normalizeContact(d.contact);
+      const key = `${d.threadId}::${contactLow}::${ch}`;
+      const ms = d.createdAt ? Date.parse(d.createdAt) : NaN;
+      const prev = latestActiveMsByKey.get(key) ?? -Infinity;
+      if (!Number.isFinite(ms)) {
+        if (!latestActiveMsByKey.has(key)) latestActiveMsByKey.set(key, Infinity);
+      } else if (ms > prev) {
+        latestActiveMsByKey.set(key, ms);
+      }
+      if (d.fullText) {
+        const normBody = d.fullText.trim().replace(/\s+/g, ' ');
+        activeBodyKeys.add(`${d.threadId}::${contactLow}::${ch}::${normBody}`);
+      }
+      if (d.sourceMessageId) {
+        activeSourceKeys.add(`${d.threadId}::${contactLow}::${ch}::${d.sourceMessageId}`);
+      }
+    }
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, contact, created_at FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+        `SELECT id, thread_id, contact, channel, created_at, full_text, source_message_id
+         FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
       )
-      .all() as { id: string; thread_id: string; contact: string; created_at: string }[];
+      .all() as {
+      id: string;
+      thread_id: string;
+      contact: string;
+      channel: string;
+      created_at: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
     for (const row of rows) {
       if (activeIds.has(row.id)) continue;
-      const key = `${row.thread_id}::${row.contact.toLowerCase()}`;
-      const supersededByNewRevision = activeKeys.has(key);
+      const contactLow = normalizeContact(row.contact);
+      const chLow = normalizeCommsChannel(String(row.channel ?? '')).toLowerCase();
+      const exactKey = `${row.thread_id}::${contactLow}::${chLow}`;
+      const wildcardKey = `${row.thread_id}::${contactLow}::*`;
+      const newestMs = latestActiveMsByKey.get(exactKey) ?? latestActiveMsByKey.get(wildcardKey);
+      const rowMs = Date.parse(row.created_at);
+      const supersededByNewRevision =
+        newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs));
+      const rowBodyNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
+      // Only match legacy unscoped rows (source_message_id IS NULL) by identical body so a
+      // distinct newer ask with its own source_message_id is never archived during a temporary gap.
+      const duplicatesActiveDraft =
+        (!row.source_message_id && activeBodyKeys.has(`${exactKey}::${rowBodyNorm}`)) ||
+        Boolean(row.source_message_id && activeSourceKeys.has(`${exactKey}::${row.source_message_id}`));
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const threadFinishedAfterDraft =
         Boolean(doneAt) &&
         Number.isFinite(Date.parse(doneAt!)) &&
-        Number.isFinite(Date.parse(row.created_at)) &&
-        Date.parse(doneAt!) > Date.parse(row.created_at);
-      if (supersededByNewRevision || threadFinishedAfterDraft) {
+        Number.isFinite(rowMs) &&
+        Date.parse(doneAt!) > rowMs;
+      if (supersededByNewRevision || duplicatesActiveDraft || threadFinishedAfterDraft) {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       }
     }
   }
 
-  resolveStaleTrackerCards(activeFingerprints: Set<string>): void {
+  resolveStaleTrackerCards(
+    activeFingerprints: Set<string>,
+    skipWorkspaces: Set<string> = new Set()
+  ): void {
     const now = new Date().toISOString();
     const rows = this.db
-      .prepare(`SELECT id, fingerprint FROM cards WHERE kind = 'tracker_triage' AND status = 'open'`)
-      .all() as { id: string; fingerprint: string }[];
+      .prepare(`SELECT id, fingerprint, workspace FROM cards WHERE kind = 'tracker_triage' AND status = 'open'`)
+      .all() as { id: string; fingerprint: string; workspace: string }[];
     for (const row of rows) {
+      if (skipWorkspaces.has(row.workspace)) continue;
       if (!activeFingerprints.has(row.fingerprint)) {
         this.db
           .prepare(
@@ -1061,17 +1839,25 @@ export class Store {
 
   resolveAnsweredT3Cards(
     latestHumanReplyByThread: Map<string, string>,
-    latestDoneAtByThread: Map<string, string> = new Map()
+    latestDoneAtByThread: Map<string, string> = new Map(),
+    latestAuthConfirmByThread: Map<string, string> = new Map(),
+    latestProgressAfterReplyByThread: Map<string, string> = new Map()
   ): void {
-    if (latestHumanReplyByThread.size === 0 && latestDoneAtByThread.size === 0) {
+    if (
+      latestHumanReplyByThread.size === 0 &&
+      latestDoneAtByThread.size === 0 &&
+      latestAuthConfirmByThread.size === 0 &&
+      latestProgressAfterReplyByThread.size === 0
+    ) {
       return;
     }
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, ask_created_at FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
+        `SELECT id, kind, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime
+         FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
-      .all() as { id: string; thread_id: string; ask_created_at: string }[];
+      .all() as { id: string; kind: string; thread_id: string; ask_created_at: string; runtime: string | null }[];
 
     const openCountByThread = new Map<string, number>();
     for (const r of rows) {
@@ -1079,10 +1865,10 @@ export class Store {
     }
 
     for (const row of rows) {
+      if (row.runtime) continue;
       const askMs = Date.parse(row.ask_created_at);
       if (!Number.isFinite(askMs)) continue;
 
-      const replyAt = latestHumanReplyByThread.get(row.thread_id);
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const openCount = openCountByThread.get(row.thread_id) ?? 1;
 
@@ -1097,10 +1883,26 @@ export class Store {
         continue;
       }
 
-      // On single-card threads, a direct human reply in T3 resolves the open card immediately
-      // (multi-card threads keep sibling asks open until individually answered or DONE)
+      // Sign-in / auth_grant cards require an explicit affirmative completion reply OR proof that
+      // the agent already moved past the operator's reply into a later closing block (e.g. RUNNING).
+      let replyAt: string | undefined;
+      let authProgressedPastAsk = false;
+      if (row.kind === 'auth_grant') {
+        const confirmAt = latestAuthConfirmByThread.get(row.thread_id);
+        const progressAt = latestProgressAfterReplyByThread.get(row.thread_id);
+        if (progressAt && Number.isFinite(Date.parse(progressAt)) && Date.parse(progressAt) > askMs) {
+          authProgressedPastAsk = true;
+        }
+        if (confirmAt && progressAt) {
+          replyAt = Date.parse(confirmAt) >= Date.parse(progressAt) ? confirmAt : progressAt;
+        } else {
+          replyAt = confirmAt ?? progressAt;
+        }
+      } else {
+        replyAt = latestHumanReplyByThread.get(row.thread_id);
+      }
       const replyMs = replyAt ? Date.parse(replyAt) : NaN;
-      if (openCount === 1 && Number.isFinite(replyMs) && replyMs > askMs) {
+      if ((openCount === 1 || authProgressedPastAsk) && Number.isFinite(replyMs) && replyMs > askMs) {
         // Stamp resolved_at with replyAt (not wall-clock sync time) so any quick repeat ask after replyAt still reopens
         this.db
           .prepare(
@@ -1124,6 +1926,7 @@ export class Store {
               ...it,
               itemNumber: it.itemNumber ?? idx + 1,
               defaultAction: String(it.defaultAction ?? '').trim(),
+              hasDefault: it.hasDefault && classified.hasDefault,
               reversible:
                 Boolean(it.reversible) &&
                 it.hasDefault &&
@@ -1143,6 +1946,9 @@ export class Store {
           };
         })
       : [];
+    const metadata = JSON.parse(String(r.metadata_json || '{}'));
+    const resolutionNote = r.resolution_note ? String(r.resolution_note) : null;
+    const reason = ['superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically'].find((value) => value === resolutionNote);
     const recommendedDefault = r.recommended_default ? String(r.recommended_default) : null;
     const rawReversibleDefault = Boolean(r.reversible_default);
     const effectiveReversibleDefault =
@@ -1179,9 +1985,13 @@ export class Store {
       askCreatedAt: String(r.ask_created_at),
       snoozedUntil: r.snoozed_until ? String(r.snoozed_until) : null,
       resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
-      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      resolutionNote,
+      ...(reason ? { resolutionReason: reason as InboxCard['resolutionReason'] } : {}),
+      ...(String(r.source_ref).startsWith('health:') ? { source: 'health' as const }
+        : r.thread_id ? { source: 't3' as const } : {}),
+      ...(typeof metadata.remainingCount === 'number' ? { remainingCount: metadata.remainingCount } : {}),
       appliedRuleIds: JSON.parse(String(r.applied_rule_ids_json || '[]')),
-      metadata: JSON.parse(String(r.metadata_json || '{}')),
+      metadata,
       updatedAt: String(r.updated_at),
     };
   }
@@ -1193,10 +2003,10 @@ export class Store {
       this.db.exec('DELETE FROM workstreams');
       const stmt = this.db.prepare(
         `INSERT INTO workstreams (
-          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, lane,
+          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, active_options_json, lane,
           blocked_on_me_count, waiting_on_others_count, running_workers_count, item_count, compaction_risk,
           open_prs_json, blocked_on_me_summary_json, waiting_on_others_summary_json, running_summary_json, last_activity_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const w of items) {
         stmt.run(
@@ -1208,6 +2018,7 @@ export class Store {
           w.status,
           w.activeProvider,
           w.activeModel,
+          w.activeOptions ? JSON.stringify(w.activeOptions) : null,
           w.lane,
           w.blockedOnMeCount,
           w.waitingOnOthersCount,
@@ -1237,6 +2048,7 @@ export class Store {
       status: r.status as Workstream['status'],
       activeProvider: String(r.active_provider),
       activeModel: String(r.active_model),
+      activeOptions: r.active_options_json ? JSON.parse(String(r.active_options_json)) : undefined,
       lane: r.lane as Workstream['lane'],
       blockedOnMeCount: Number(r.blocked_on_me_count),
       waitingOnOthersCount: Number(r.waiting_on_others_count),
@@ -1251,10 +2063,12 @@ export class Store {
     }));
   }
 
-  updateWorkstreamProvider(threadId: string, provider: string, model: string): void {
+  updateWorkstreamProvider(
+    threadId: string, provider: string, model: string, options?: Record<string, string>
+  ): void {
     this.db
-      .prepare('UPDATE workstreams SET active_provider = ?, active_model = ? WHERE thread_id = ?')
-      .run(provider, model, threadId);
+      .prepare('UPDATE workstreams SET active_provider = ?, active_model = ?, active_options_json = ? WHERE thread_id = ?')
+      .run(provider, model, options ? JSON.stringify(options) : null, threadId);
   }
 
   // ---- T3 Projects ----
@@ -1296,23 +2110,21 @@ export class Store {
 
   upsertCommsItem(item: CommsItem): void {
     const normalizedChannel = normalizeCommsChannel(item.channel);
-    type Prior = { state: string; updated_at: string; preview: string; full_text: string };
-    let existing = this.db
-      .prepare('SELECT state, updated_at, preview, full_text FROM comms_items WHERE id = ?')
-      .get(item.id) as Prior | undefined;
+    type Prior = { id: string; event_key: string | null };
+    let prior = this.db.prepare('SELECT id, event_key FROM comms_items WHERE id = ?').get(item.id) as Prior | undefined;
 
     const isVaultItem = Boolean(item.sourceFile) && !item.threadId;
     const conversationKey = isVaultItem
       ? (item.conversationKey ?? deriveStoredConversationKey(normalizedChannel, item.sourceFile!))
-      : null;
+      : item.conversationKey ?? null;
 
     // Seamless upgrade migration: when a vault item's ID changed (hourly snapshot dedup, then
     // conversation identity), inherit archived/approved state ONLY from a prior row matching the
     // exact file, the same conversation, or the exact logical dedupe key.
-    if (!existing && isVaultItem) {
+    if (!prior && isVaultItem) {
       const byFile = this.db
         .prepare(
-          `SELECT state, updated_at, preview, full_text FROM comms_items
+          `SELECT id, event_key FROM comms_items
            WHERE source_file = ? AND thread_id IS NULL LIMIT 1`
         )
         .get(item.sourceFile!) as Prior | undefined;
@@ -1320,23 +2132,23 @@ export class Store {
         !byFile && conversationKey
           ? (this.db
               .prepare(
-                `SELECT state, updated_at, preview, full_text FROM comms_items
+                `SELECT id, event_key FROM comms_items
                  WHERE conversation_key = ? AND thread_id IS NULL AND id != ?
                  ORDER BY updated_at DESC LIMIT 1`
               )
               .get(conversationKey, item.id) as Prior | undefined)
           : undefined;
       if (byFile) {
-        existing = byFile;
+        prior = byFile;
       } else if (byConversation) {
-        existing = byConversation;
+        prior = byConversation;
       } else {
         const targetKey = dedupeKeyForVaultFilename(item.sourceFile!);
         if (targetKey !== item.sourceFile!.toLowerCase()) {
           const escapedPrefix = `${targetKey}-`.replace(/[\\%_]/g, (m) => `\\${m}`);
           const candidates = this.db
             .prepare(
-              `SELECT source_file, state, updated_at, preview, full_text FROM comms_items
+              `SELECT source_file, id, event_key FROM comms_items
                WHERE thread_id IS NULL AND LOWER(source_file) LIKE ? ESCAPE '\\'
                ORDER BY updated_at DESC`
             )
@@ -1345,39 +2157,49 @@ export class Store {
             (c) => dedupeKeyForVaultFilename(c.source_file) === targetKey
           );
           if (exactMatch) {
-            existing = exactMatch;
+            prior = exactMatch;
           }
         }
       }
     }
 
-    // Reopen an archived vault conversation ONLY when a person is waiting again: the latest message
-    // preview changed and the collector judged it a real request (never on full_text truncation
-    // changes, identical hourly snapshots, mtime touches, static Call summaries, bot mail, or a
-    // closing "thanks").
-    const latestMessageChanged = Boolean(existing && item.preview !== existing.preview);
-    const hasNewInboundActivity =
-      existing &&
-      existing.state === 'archived' &&
-      item.direction === 'inbound' &&
-      item.state === 'needs_reply' &&
-      normalizedChannel !== 'Calls' &&
-      latestMessageChanged;
+    const existing = prior && this.getCommsById(prior.id);
+    const eventKey = commsEventKey(item);
+    const inbound = item.direction === 'inbound' && item.state === 'needs_reply' && normalizedChannel !== 'Calls';
+    const changed = existing && (prior?.event_key ?? commsEventKey(existing)) !== eventKey;
+    const priorAt = existing?.lastInboundAt ?? existing?.lastActivityAt;
+    const incomingAt = item.lastInboundAt ?? item.lastActivityAt;
+    if (changed && priorAt && incomingAt && Date.parse(incomingAt) < Date.parse(priorAt)) return;
 
-    const state =
+    const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
+    const suppressed = inbound && this.getMeta(suppression) === eventKey;
+    if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
+
+    const revisedDraft = item.direction === 'outbound_draft' && existing && existing.fullText !== item.fullText;
+    const state = existing && !revisedDraft && (existing.state === 'approved' ||
+      (existing.state === 'archived' && !(inbound && changed)))
+      ? existing.state
+      : suppressed ? 'waiting' : item.state;
+    const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
+      : suppressed ? 'resolved_by_reconciler' : item.waitReason ?? null;
+    const effectiveUpdatedAt =
       existing &&
-      !hasNewInboundActivity &&
-      (existing.state === 'approved' || existing.state === 'archived')
-        ? existing.state
-        : item.state;
-    const waitReason: CommsWaitReason | null = state === 'waiting' ? (item.waitReason ?? null) : null;
+      !revisedDraft &&
+      (existing.state === 'approved' || existing.state === 'archived') &&
+      state === existing.state &&
+      Number.isFinite(Date.parse(existing.updatedAt)) &&
+      (!Number.isFinite(Date.parse(item.updatedAt)) ||
+        Date.parse(existing.updatedAt) > Date.parse(item.updatedAt))
+        ? existing.updatedAt
+        : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
     this.db
       .prepare(
         `INSERT INTO comms_items (
           id, workspace, channel, direction, state, contact, subject, preview, full_text, messages_json,
-          source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason,
+          source_message_id, last_inbound_at, last_activity_at, event_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           workspace = excluded.workspace,
           channel = excluded.channel,
@@ -1393,6 +2215,10 @@ export class Store {
           thread_link = excluded.thread_link,
           updated_at = excluded.updated_at,
           conversation_key = excluded.conversation_key,
+          event_key = excluded.event_key,
+          source_message_id = excluded.source_message_id,
+          last_inbound_at = excluded.last_inbound_at,
+          last_activity_at = excluded.last_activity_at,
           wait_reason = excluded.wait_reason`
       )
       .run(
@@ -1410,19 +2236,41 @@ export class Store {
         item.threadId,
         item.threadLink,
         item.createdAt,
-        item.updatedAt,
+        effectiveUpdatedAt,
         conversationKey,
-        waitReason
+        waitReason,
+        item.sourceMessageId ?? null,
+        item.lastInboundAt ?? null,
+        item.lastActivityAt ?? null,
+        eventKey
       );
   }
 
+  resolveCommsEvent(item: CommsItem, reason: CommsWaitReason): boolean {
+    const current = this.getCommsById(item.id);
+    if (!current || current.direction !== 'inbound' || current.state !== 'needs_reply' ||
+        current.workspace !== item.workspace || commsEventKey(current) !== commsEventKey(item)) return false;
+    this.runInTransaction(() => {
+      if (reason === 'resolved_by_reconciler') {
+        this.setMeta(suppressionKey(current), commsEventKey(current));
+      }
+      this.db.prepare("UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?")
+        .run(reason, item.id);
+    });
+    return true;
+  }
+
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
+    const now = new Date().toISOString();
     this.db
       .prepare(
-        `UPDATE comms_items SET state = ?, wait_reason = CASE WHEN ? = 'waiting' THEN wait_reason ELSE NULL END
+        `UPDATE comms_items
+         SET state = ?,
+             wait_reason = CASE WHEN ? = 'waiting' THEN wait_reason ELSE NULL END,
+             updated_at = CASE WHEN ? IN ('approved', 'archived') THEN ? ELSE updated_at END
          WHERE id = ?`
       )
-      .run(state, state, id);
+      .run(state, state, state, now, id);
     return this.getCommsById(id);
   }
 
@@ -1599,6 +2447,9 @@ export class Store {
       preview: String(r.preview),
       fullText: String(r.full_text),
       messages: parsedMessages,
+      sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
+      lastInboundAt: r.last_inbound_at ? String(r.last_inbound_at) : null,
+      lastActivityAt: r.last_activity_at ? String(r.last_activity_at) : null,
       conversationKey: r.conversation_key ? String(r.conversation_key) : null,
       waitReason: r.wait_reason ? (String(r.wait_reason) as CommsWaitReason) : null,
       sourceFile: r.source_file ? String(r.source_file) : null,
@@ -1618,17 +2469,18 @@ export class Store {
         `INSERT OR REPLACE INTO health_checks (id, category, name, state, summary, detail, repair_hint, last_checked_at, last_success_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
+      const nowIso = new Date().toISOString();
       for (const h of items) {
         stmt.run(
-          h.id,
-          h.category,
-          h.name,
-          h.state,
-          h.summary,
-          h.detail,
-          h.repairHint,
-          h.lastCheckedAt,
-          h.lastSuccessAt
+          String(h.id ?? ''),
+          String(h.category ?? 'host'),
+          String(h.name ?? h.id ?? 'Check'),
+          String(h.state ?? 'unknown'),
+          typeof h.summary === 'string' ? h.summary : '',
+          typeof h.detail === 'string' ? h.detail : null,
+          typeof h.repairHint === 'string' ? h.repairHint : null,
+          typeof h.lastCheckedAt === 'string' && h.lastCheckedAt ? h.lastCheckedAt : nowIso,
+          typeof h.lastSuccessAt === 'string' && h.lastSuccessAt ? h.lastSuccessAt : null
         );
       }
     });
@@ -1670,15 +2522,15 @@ export class Store {
           s.providerId,
           s.state,
           s.canServe ? 1 : 0,
-          s.fiveHourPct,
-          s.sevenDayPct,
-          s.fiveHourResetsAt,
-          s.sevenDayResetsAt,
-          s.runs24h,
-          s.failedRuns24h,
-          s.routingOrder,
+          s.fiveHourPct ?? null,
+          s.sevenDayPct ?? null,
+          s.fiveHourResetsAt ?? null,
+          s.sevenDayResetsAt ?? null,
+          s.runs24h ?? 0,
+          s.failedRuns24h ?? 0,
+          s.routingOrder ?? null,
           s.isLastResort ? 1 : 0,
-          s.updatedAt
+          s.updatedAt ?? new Date().toISOString()
         );
       }
     });
@@ -1785,8 +2637,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -1796,7 +2648,8 @@ export class Store {
         input.priorityOverride,
         input.reason,
         input.active ? 1 : 0,
-        now
+        now,
+        input.workspace ?? null
       );
     return { ...input, id, createdAt: now };
   }
@@ -1807,6 +2660,7 @@ export class Store {
       .all() as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
+      workspace: r.workspace == null ? null : String(r.workspace),
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),
@@ -1884,6 +2738,139 @@ export class Store {
         'INSERT OR IGNORE INTO push_sent_log (dedupe_key, card_id, sent_at) VALUES (?, ?, ?)'
       )
       .run(dedupeKey, cardId, new Date().toISOString());
+  }
+
+  // ---- Persistent T3 Confirmation Receipts ----
+
+  assertWritable(): void {
+    this.db
+      .prepare(`INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('__write_probe', ?)`)
+      .run(new Date(Date.now()).toISOString());
+  }
+
+  isMessageLocallyResolvedBefore(
+    threadId: string,
+    messageId: string,
+    beforeIso: string
+  ): boolean {
+    const beforeMs = Date.parse(beforeIso);
+    if (!Number.isFinite(beforeMs) || !messageId) return false;
+    try {
+      const commsRows = this.db
+        .prepare(
+          `SELECT state, updated_at FROM comms_items
+           WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+        )
+        .all(threadId, messageId) as { state: string; updated_at: string }[];
+      const cardRows = this.db
+        .prepare(
+          `SELECT status, resolved_at, updated_at FROM cards
+           WHERE thread_id = ? AND ask_message_id = ? AND kind = 'outbound_draft'`
+        )
+        .all(threadId, messageId) as { status: string; resolved_at: string | null; updated_at: string }[];
+      if (commsRows.length === 0 && cardRows.length === 0) return false;
+      const commsClosed = commsRows.every((r) => {
+        if (r.state !== 'approved' && r.state !== 'archived') return false;
+        const ms = Date.parse(r.updated_at);
+        return Number.isFinite(ms) && ms < beforeMs;
+      });
+      const cardsClosed = cardRows.every((r) => {
+        if (r.status !== 'done' && r.status !== 'hidden') return false;
+        const ms = Date.parse(r.resolved_at ?? r.updated_at);
+        return Number.isFinite(ms) && ms < beforeMs;
+      });
+      return commsClosed && cardsClosed;
+    } catch {
+      return false;
+    }
+  }
+
+  getT3ConfirmReceiptInfo(
+    keys: readonly string[]
+  ): { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null {
+    if (keys.length === 0) return null;
+    let earliestUncertain: number | null = null;
+    // Do NOT swallow SQLite read failures here: callers fail closed (503) rather than treating
+    // a transient storage lookup failure after restart as "no prior receipt" and double-sending.
+    const stmt = this.db.prepare(
+      'SELECT status, created_at FROM t3_confirm_receipts WHERE receipt_key = ? LIMIT 1'
+    );
+    for (const key of keys) {
+      const row = stmt.get(key) as { status?: string; created_at?: string } | undefined;
+      if (!row) continue;
+      const createdMs = row.created_at ? Date.parse(row.created_at) : Date.now();
+      const safeMs = Number.isFinite(createdMs) ? createdMs : Date.now();
+      if (row.status === 'confirmed' || !row.status) {
+        return { status: 'confirmed', createdAtMs: safeMs };
+      }
+      if (row.status === 'uncertain') {
+        earliestUncertain =
+          earliestUncertain === null ? safeMs : Math.min(earliestUncertain, safeMs);
+      }
+    }
+    return earliestUncertain !== null ? { status: 'uncertain', createdAtMs: earliestUncertain } : null;
+  }
+
+  getT3ConfirmReceiptStatus(keys: readonly string[]): 'confirmed' | 'uncertain' | null {
+    try {
+      return this.getT3ConfirmReceiptInfo(keys)?.status ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  hasT3ConfirmReceipt(keys: readonly string[]): boolean {
+    return this.getT3ConfirmReceiptStatus(keys) === 'confirmed';
+  }
+
+  recordT3ConfirmReceipts(
+    keys: readonly string[],
+    status: 'confirmed' | 'uncertain' = 'confirmed'
+  ): boolean {
+    if (keys.length === 0) return true;
+    const now = new Date(Date.now()).toISOString();
+    try {
+      this.transaction(() => {
+        const stmt = this.db.prepare(
+          `INSERT INTO t3_confirm_receipts (receipt_key, status, created_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(receipt_key) DO UPDATE SET
+             status = CASE WHEN excluded.status = 'confirmed' THEN 'confirmed' ELSE t3_confirm_receipts.status END,
+             created_at = CASE
+               WHEN t3_confirm_receipts.status = 'confirmed' THEN t3_confirm_receipts.created_at
+               WHEN t3_confirm_receipts.status = 'uncertain' AND excluded.status = 'uncertain'
+                 THEN MIN(t3_confirm_receipts.created_at, excluded.created_at)
+               ELSE excluded.created_at
+             END`
+        );
+        for (const key of keys) {
+          stmt.run(key, status, now);
+        }
+        // Prune only uncertain rows at the 4096 cap so outstanding confirmed receipts waiting
+        // to complete local persistence can never be evicted by newer uncertain entries.
+        this.db.exec(
+          `DELETE FROM t3_confirm_receipts
+           WHERE status != 'confirmed'
+             AND receipt_key NOT IN (
+               SELECT receipt_key FROM t3_confirm_receipts
+               WHERE status != 'confirmed'
+               ORDER BY created_at DESC LIMIT 4096
+             )`
+        );
+      });
+      return true;
+    } catch {
+      // best-effort persistence; in-memory receipts still protect active process
+      return false;
+    }
+  }
+
+  clearT3ConfirmReceipts(keys: readonly string[]): void {
+    if (keys.length === 0) return;
+    const stmt = this.db.prepare('DELETE FROM t3_confirm_receipts WHERE receipt_key = ?');
+    for (const key of keys) {
+      stmt.run(key);
+    }
   }
 
   // ---- Audit ----

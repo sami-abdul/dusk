@@ -6,6 +6,7 @@ import {
   rememberSentForScope,
   replyNeedle,
   sentHistoryScopeKey,
+  shouldKeepCardOpenOnReply,
 } from '../useCardReply';
 
 describe('unconfirmed send verification matching', () => {
@@ -66,5 +67,120 @@ describe('unconfirmed send verification matching', () => {
 
     clearAllSentHistory();
     expect(getScopedSentHistory(alphaScope)).toEqual([]);
+  });
+
+  it('matches server auth completion and negation rules on sign-in cards', () => {
+    const authCard = { kind: 'auth_grant' as const, items: [] };
+    for (const keepOpen of [
+      'not renewed yet',
+      'I have not renewed it yet',
+      'It will be renewed tomorrow',
+      'I have not granted it yet',
+      'the grant is not renewed',
+      'never approved it',
+      'nobody approved it',
+      'I never did it',
+      'granted it to the wrong role',
+      'The design is approved',
+      'I am not signed in yet. Please continue checking locally.',
+      'Use the staging profile instead',
+      'ok thanks',
+      'Ok, thank you',
+      'okay thanks for the link',
+      'OK, thanks for sending the link',
+      'ok thanks, will look after lunch',
+      'I will be all done by 4',
+      'tell me when all done',
+      'all done except the MFA step',
+      'ping me when all done',
+      'let me know when all done',
+      "I don't think it's done",
+      "I'll continue after I'm signed in",
+      "I'm done for today",
+      "Wait until I'm signed in",
+      'who approved it',
+      'granted it to staging instead of prod',
+      'Hold on this for now.',
+      'Proceed once signed in',
+      'Continue once signed in',
+      'Let me know once signed in',
+      'Let you know once signed in',
+      'Deploy when signed in',
+      'carry on once approved',
+      'ping you once done',
+      'Back to you when ready',
+      'On it, back when done',
+      'wait till I am signed in',
+      'signed in, then it logged me out',
+      'Proceed once I have signed in',
+      "Continue once I've signed in",
+      "Deploy when I've signed in",
+      'signed in but got logged out',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(authCard, 0, keepOpen), keepOpen).toBe(true);
+    }
+    for (const closeNow of [
+      'Done, try again',
+      'Done - try again',
+      'done, thanks',
+      'all done',
+      'I am all done',
+      'All done now',
+      'all done here',
+      'all done thanks',
+      'Granted, try again',
+      'ok try now',
+      'added the key',
+      'renewed',
+      'I approved it',
+      'It is done. I signed in.',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(authCard, 0, closeNow), closeNow).toBe(false);
+    }
+    const decisionCard = { kind: 'decision' as const, items: [] };
+    for (const deferral of [
+      'Not yet',
+      'I will decide tomorrow',
+      'Hold off',
+      'wait until Monday',
+      'ask me again tomorrow',
+      "I'll think about it",
+      'Not sure yet',
+      'Later today',
+      'Let me sleep on it',
+      'Give me a day',
+      'Not decided yet',
+      'Decide later',
+      'Park this for now',
+      'Ask me again tomorrow at 9:30',
+      'I will decide tomorrow whether to merge',
+      'Hold off on the deploy',
+      "Not yet, don't merge",
+      'Not yet: waiting on legal',
+      'Defer the deploy until Monday',
+      'Decision 1: Not yet.',
+      'Decision 1: **Not decided yet**.',
+      'Decision 1: **Still thinking about it.**',
+      'Not ready to approve yet',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, deferral), deferral).toBe(true);
+    }
+    for (const decAnswer of [
+      'Use Postgres instead of MySQL',
+      "Go with A, B doesn't scale",
+      "Don't deploy, merge only",
+      'Everything except the migration',
+      'Deploy tomorrow at 9am',
+      'Merge now, wait until Monday to deploy',
+      'Not yet A, go with B',
+      'We should decide on Postgres',
+      'Wait until the tests pass, then merge',
+      'I want to decide this: B',
+      'I need to decide between A and B: A',
+      'Decision 1: B. Wait until Monday to start.',
+      'Decision 1: **B**. Wait until Monday to start.',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, decAnswer), decAnswer).toBe(false);
+    }
   });
 });

@@ -1,8 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Keyboard, X } from 'lucide-react';
 import { Kbd } from '@/components/FluidLabel';
 import { SectionLabel } from '@/components/SectionLabel';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { spring } from '@/lib/springs';
 
 interface ShortcutGroup {
@@ -19,7 +20,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     column: 0,
     items: [
       { keys: ['⌘K'], label: 'Search and commands' },
-      { keys: ['1', '2', '3', '4'], label: 'Needs you, Workstreams, Comms, Health' },
+      { keys: ['1', '2', '3', '4', '5'], label: 'Needs you, Workstreams, Comms, Health, Settings' },
       { keys: ['?'], label: 'Show or hide this list' },
       { keys: ['Esc'], label: 'Close a dialog, or leave Select mode' },
     ],
@@ -71,6 +72,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 ];
 
 export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, dialogRef);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -95,9 +98,11 @@ export function ShortcutsModal({ open, onClose }: { open: boolean; onClose: () =
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
         >
           <motion.div
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-label="Keyboard shortcuts"
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.98, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.98, y: 4, transition: spring.fast.exit }}

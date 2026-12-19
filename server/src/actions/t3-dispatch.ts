@@ -8,6 +8,39 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,127}$/;
 const IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+const OPTION_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const OPTION_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_OPTIONS = 24;
+
+function validPair(id: unknown, value: unknown): boolean {
+  return typeof id === 'string' && OPTION_ID_RE.test(id) &&
+    id !== 'prototype' && !Object.hasOwn(Object.prototype, id) &&
+    typeof value === 'string' && OPTION_VALUE_RE.test(value) && !value.includes('..');
+}
+
+export function isValidT3Options(raw: unknown): raw is Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const pairs = Object.entries(raw);
+  return pairs.length <= MAX_OPTIONS && pairs.every(([id, value]) => validPair(id, value));
+}
+
+/** Ignore unsupported values in older projections. Reject an invalid write as a whole. */
+export function readT3Options(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const options: Record<string, string> = {};
+  const entries = Array.isArray(raw) ? raw : Object.entries(raw).map(([id, value]) => ({ id, value }));
+  for (const item of entries) {
+    if (item && validPair(item.id, item.value)) options[item.id] = item.value;
+  }
+  const count = Object.keys(options).length;
+  return count > 0 && count <= MAX_OPTIONS ? options : undefined;
+}
+
+function optionFlags(options?: Record<string, string>): string[] {
+  return Object.entries(options ?? {}).flatMap(([id, value]) => ['--option', `${id}=${value}`]);
+}
 
 export function isValidThreadId(threadId: string): boolean {
   return THREAD_ID_RE.test(threadId);
@@ -40,9 +73,21 @@ export async function dispatchToT3Thread(
   config: RuntimeConfig,
   threadId: string,
   message: string
-): Promise<{ ok: boolean; stdout: string; stderr: string; timedOut?: boolean }> {
+): Promise<{
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  timedOut?: boolean;
+  /** True ONLY when dispatch failed before the CLI process could start (e.g. invalid ID or spawn ENOENT). */
+  failedBeforeDelivery?: boolean;
+}> {
   if (!isValidThreadId(threadId)) {
-    return { ok: false, stdout: '', stderr: 'Invalid thread identifier' };
+    return {
+      ok: false,
+      stdout: '',
+      stderr: 'Invalid thread identifier',
+      failedBeforeDelivery: true,
+    };
   }
 
   return new Promise((resolve) => {
@@ -51,23 +96,46 @@ export async function dispatchToT3Thread(
     });
 
     let settled = false;
+    let spawned = false;
     let stdout = '';
     let stderr = '';
     let killTimer: NodeJS.Timeout | null = null;
 
-    const finish = (result: { ok: boolean; stdout: string; stderr: string; timedOut?: boolean }) => {
+    const finish = (result: {
+      ok: boolean;
+      stdout: string;
+      stderr: string;
+      timedOut?: boolean;
+      failedBeforeDelivery?: boolean;
+    }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve(result);
     };
 
+    child.once('spawn', () => {
+      spawned = true;
+    });
     child.once('exit', () => {
       if (killTimer) clearTimeout(killTimer);
     });
 
     const timer = setTimeout(() => {
-      child.kill('SIGTERM');
+      // Settle as timedOut BEFORE killing so any post-spawn kill error (e.g. EPERM)
+      // can never race ahead and report failedBeforeDelivery: true.
+      finish({
+        ok: false,
+        timedOut: true,
+        stdout,
+        stderr:
+          'T3 send timed out after 60s; check the thread in T3 before retrying to avoid sending twice.',
+      });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
       killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
@@ -76,13 +144,6 @@ export async function dispatchToT3Thread(
         }
       }, 2000);
       killTimer.unref?.();
-      finish({
-        ok: false,
-        timedOut: true,
-        stdout,
-        stderr:
-          'T3 send timed out after 60s; check the thread in T3 before retrying to avoid sending twice.',
-      });
     }, 60000);
 
     child.stdout.on('data', (chunk) => {
@@ -99,10 +160,19 @@ export async function dispatchToT3Thread(
       // Prevent uncaught EPIPE if child exits before stdin finishes writing
     });
     child.on('error', (err) => {
-      finish({ ok: false, stdout, stderr: err.message });
+      // Only treat errors that occurred before the child process ever spawned (no spawn event
+      // and no pid assigned) as certain pre-delivery failures. Post-spawn errors (e.g. kill EPERM)
+      // leave delivery uncertain and must NOT release idempotency reservations.
+      const preSpawn = !spawned && child.pid === undefined;
+      finish({ ok: false, stdout, stderr: err.message, failedBeforeDelivery: preSpawn });
     });
     child.on('close', (code) => {
-      finish({ ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() });
+      finish({
+        ok: code === 0,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+        failedBeforeDelivery: false,
+      });
     });
 
     try {
@@ -118,8 +188,12 @@ export async function configureT3Thread(
   config: RuntimeConfig,
   threadId: string,
   providerInstanceId: string,
-  model: string
+  model: string,
+  options?: Record<string, string>
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  if (options !== undefined && !isValidT3Options(options)) {
+    return { ok: false, stdout: '', stderr: 'Invalid model options' };
+  }
   if (
     !isValidThreadId(threadId) ||
     !isValidProviderOrModel(providerInstanceId) ||
@@ -140,6 +214,7 @@ export async function configureT3Thread(
         providerInstanceId,
         '--model',
         model,
+        ...optionFlags(options),
       ],
       { timeout: 15000, maxBuffer: MAX_OUTPUT_BYTES }
     );
@@ -221,6 +296,7 @@ export async function startT3Thread(
     title?: string;
     providerInstanceId?: string;
     model?: string;
+    options?: Record<string, string>;
     worktree?: string;
     branch?: string;
   }
@@ -230,6 +306,10 @@ export async function startT3Thread(
   }
   const hasProvider = Boolean(opts.providerInstanceId?.trim());
   const hasModel = Boolean(opts.model?.trim());
+  if (opts.options !== undefined && (!isValidT3Options(opts.options) ||
+      (Object.keys(opts.options).length > 0 && !(hasProvider && hasModel)))) {
+    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid model options or missing provider and model' };
+  }
   if (hasProvider !== hasModel) {
     return {
       ok: false,
@@ -267,6 +347,7 @@ export async function startT3Thread(
   }
   if (hasProvider && hasModel) {
     args.push('--provider', opts.providerInstanceId!.trim(), '--model', opts.model!.trim());
+    args.push(...optionFlags(opts.options));
   }
   if (opts.worktree) {
     args.push('--worktree', opts.worktree.trim());

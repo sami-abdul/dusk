@@ -1,0 +1,352 @@
+import { classifyWorkspace } from '../config.js';
+import type { Store } from '../db.js';
+import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
+import { buildSqlExclusionClauses, runT3Sql } from './t3.js';
+import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
+
+export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
+
+type CardInput = Omit<InboxCard, 'id' | 'updatedAt'>;
+type RequestType = 'secret_request' | 'user_input_request' | 'approval_request';
+type RequestStatus = 'waiting' | 'pending' | 'in_progress';
+
+interface RuntimeRow {
+  thread_id: string;
+  run_id: string | null;
+  thread_title: string;
+  turn_item_id: string;
+  type: RequestType;
+  status: RequestStatus;
+  created_at: string;
+  label: string | null;
+  reason: string | null;
+  url: string | null;
+  placeholder: string | null;
+  prompt: string | null;
+  request_kind: string | null;
+  questions_json: string | null;
+}
+
+interface Question {
+  id: string;
+  header: string;
+  question: string;
+  options: { label: string; description: string }[];
+  multiSelect: boolean;
+}
+
+type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
+  | { type: 'secret_request'; label: string; reason: string; url: string | null;
+      deviceCode: string | null; placeholder: string | null }
+  | { type: 'user_input_request'; questions: Question[] }
+  | { type: 'approval_request'; prompt: string; reason: string; requestKind: string | null }
+);
+
+export type RuntimeCard = CardInput & {
+  threadId: string;
+  metadata: { t3RuntimeRequest: RuntimeRequest };
+};
+
+export interface RuntimeCollection {
+  cards: RuntimeCard[];
+  activeRuntimeRequestIds: Set<string>;
+  error: string | null;
+}
+
+const PAGE_SIZE = 200;
+const REQUEST_TYPES = "('secret_request', 'user_input_request', 'approval_request')";
+const ACTIVE_STATES = "('waiting', 'pending', 'in_progress')";
+
+function text(value: unknown, limit = 4000): string {
+  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
+
+function questionsFrom(raw: string | null): Question[] {
+  let value: unknown;
+  try {
+    value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry, index) => {
+    const item = record(entry);
+    const question = text(item.question ?? item.title ?? entry);
+    if (!question) return [];
+    const options = (Array.isArray(item.options) ? item.options : []).flatMap((raw) => {
+      const option = record(raw);
+      const label = text(option.label ?? raw, 500);
+      return label ? [{ label, description: text(option.description, 1000) }] : [];
+    });
+    return [{
+      id: text(item.id, 200) || String(index + 1),
+      header: text(item.header, 200),
+      question,
+      options,
+      multiSelect: item.multiSelect === true,
+    }];
+  });
+}
+
+function toItem(question: Question, index: number): NeedsOperatorItem {
+  const context = [
+    question.header,
+    ...question.options.map(({ label, description }) => description ? `${label} - ${description}` : label),
+  ].filter(Boolean).join('\n');
+  return {
+    itemNumber: index + 1, ask: question.question, context: context || null,
+    defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null,
+  };
+}
+
+const DEVICE_CODE_STOP_WORDS = new Set([
+  'HTTP-ONLY', 'READ-ONLY', 'FULL-AUTO', 'REAL-TIME', 'AUTO-SAVE', 'SIGN-IN', 'LOG-IN',
+  'ONE-TIME', 'USER-ID', 'AUTH-CODE', 'SELF-HOST', 'LONG-TERM', 'HIGH-RISK', 'ZERO-DOWN',
+  'OPEN-AUTH', 'WORK-TREE', 'TEST-ONLY', 'PROD-ONLY', 'NONE-LEFT', 'FULL-TIME', 'PART-TIME',
+  'USER-NAME', 'REAL-NAME', 'FIRST-NAME', 'LAST-NAME', 'HARD-CODE', 'SAFE-MODE', 'DARK-MODE',
+]);
+
+function extractDeviceCode(input: string): string | null {
+  // Match uppercase XXXX-XXXX codes even across newlines or parentheticals after a cue keyword
+  // (e.g. "Then enter the code:\n\nQCFK-NWBX", "Code (expires in 10 minutes): QCFK-NWBX")
+  // while NEVER matching lowercase hyphenated English words like "full-time" or "user-name".
+  const cueRe = /\b(?:code|enter|use|type|input|verify|device|pair|pin)\b/gi;
+  let cueMatch: RegExpExecArray | null;
+  while ((cueMatch = cueRe.exec(input)) !== null) {
+    const windowStr = input.slice(cueMatch.index + cueMatch[0].length, cueMatch.index + cueMatch[0].length + 64);
+    for (const m of windowStr.matchAll(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g)) {
+      const candidate = m[1];
+      if (!DEVICE_CODE_STOP_WORDS.has(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  for (const m of input.matchAll(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g)) {
+    const candidate = m[1];
+    if (DEVICE_CODE_STOP_WORDS.has(candidate)) continue;
+    // Standalone codes without explicit context should include a digit so hyphenated headings
+    // like HTTP-ONLY or READ-ONLY never false-match as device codes.
+    if (/\d/.test(candidate)) return candidate;
+  }
+  return null;
+}
+
+function redactSecretLabel(input: string, deviceCode?: string | null, url?: string | null): string {
+  // Always strip full URLs via regex FIRST so a prefix `url` never leaves query parameters behind.
+  let out = input.replace(/https?:\/\/[^\s)]+/gi, '[sign-in link]');
+  if (url) out = out.split(url).join('[sign-in link]');
+  if (deviceCode) {
+    const escaped = deviceCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escaped, 'gi'), '[code redacted]');
+  }
+  return out
+    .replace(/(?:(?:device|user|verification)?\s*(?:code|enter|use|pair|pin)\s*[:=]?\s*)\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/gi, (m, code) =>
+      DEVICE_CODE_STOP_WORDS.has(String(code).toUpperCase()) ? m : '[code redacted]'
+    )
+    .replace(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/g, (code) =>
+      DEVICE_CODE_STOP_WORDS.has(code) ? code : '[code redacted]'
+    )
+    .replace(/\s+/g, ' ')
+    .trim() || 'Sign-in requested';
+}
+
+function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
+  const { thread_id: threadId, thread_title: threadTitle, turn_item_id: turnItemId, type, status } = row;
+  const reason = text(row.reason, 12000);
+  let request: RuntimeRequest;
+  let summary: string;
+  let body: string;
+  let items: NeedsOperatorItem[] = [];
+  if (type === 'secret_request') {
+    const label = text(row.label, 300) || 'Sign-in requested';
+    const url = safeRequestUrl(row.url);
+    const deviceCode = extractDeviceCode(`${reason}\n${label}`);
+    request = { turnItemId, type, label, reason, url, deviceCode, placeholder: text(row.placeholder, 300) || null, status };
+    summary = label;
+    body = [reason, url].filter(Boolean).join('\n\n') || label;
+  } else if (type === 'user_input_request') {
+    const questions = questionsFrom(row.questions_json);
+    request = { turnItemId, type, questions, status };
+    items = questions.map(toItem);
+    summary = items[0]?.ask ?? 'Input requested in T3';
+    body = items.map((item) => [item.ask, item.context].filter(Boolean).join('\n')).join('\n\n') || summary;
+  } else {
+    const prompt = text(row.prompt, 8000);
+    const requestKind = text(row.request_kind, 200) || null;
+    request = { turnItemId, type, prompt, reason, requestKind, status };
+    summary = text(prompt || reason || requestKind, 300) || 'Approval requested';
+    body = [prompt, reason].filter(Boolean).join('\n\n') || summary;
+  }
+
+  const decision = type === 'user_input_request';
+  const priority = decision ? 'high' : 'urgent';
+  return {
+    fingerprint: `t3-request:${turnItemId}`,
+    kind: decision ? 'decision' : 'auth_grant',
+    workspace: classifyWorkspace(config, threadTitle),
+    priority, basePriority: priority, score: decision ? 85 : 116, status: 'open',
+    title: `${threadTitle}: ${summary}`, summary, body,
+    recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null,
+    askMessageId: null, reversibleDefault: false, items, threadId, threadTitle,
+    threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${threadId}`,
+    sourceRef: `t3:${threadId}:request:${turnItemId}`, sender: threadTitle, channel: 'T3 Thread',
+    buriedTurns: 0, askCreatedAt: row.created_at, snoozedUntil: null,
+    resolvedAt: null, resolutionNote: null, appliedRuleIds: [],
+    metadata: { t3RuntimeRequest: request },
+  };
+}
+
+export function activeRuntimeRequestIds(cards: readonly RuntimeCard[]): Set<string> {
+  return new Set(cards.map((card) => card.metadata.t3RuntimeRequest.turnItemId));
+}
+
+async function restoreRequestLinks(config: RuntimeConfig, rows: RuntimeRow[]): Promise<void> {
+  const grouped = new Map<string, RuntimeRow[]>();
+  for (const row of rows) {
+    if (row.type !== 'secret_request' || !safeRequestUrl(row.url)?.includes('[masked:')) continue;
+    const group = grouped.get(row.thread_id) ?? [];
+    group.push(row);
+    grouped.set(row.thread_id, group);
+  }
+  const groups = [...grouped.entries()];
+  // Bound simultaneous CLI processes, even if many accounts need a fresh sign-in at once.
+  for (let i = 0; i < groups.length; i += 3) {
+    await Promise.all(groups.slice(i, i + 3).map(async ([threadId, group]) => {
+      const urls = await restoreThreadLinks(
+        config, threadId, group.map((row) => row.url!), group.map((row) => row.run_id)
+      );
+      group.forEach((row, index) => { row.url = urls[index]; });
+    }));
+  }
+}
+
+export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<RuntimeCollection> {
+  const rows = new Map<string, RuntimeRow>();
+  const exclusions = buildSqlExclusionClauses(config, 't.title');
+  let previousLastId: string | undefined;
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    // Keep the query independent of the normal thread age and message limits.
+    const result = await runT3Sql<RuntimeRow>(config, `SELECT
+        t.thread_id, t.title AS thread_title, i.turn_item_id, i.type, i.status,
+        json_extract(i.payload_json, '$.runId') AS run_id,
+        COALESCE(json_extract(i.payload_json, '$.createdAt'), i.updated_at) AS created_at,
+        json_extract(i.payload_json, '$.label') AS label,
+        json_extract(i.payload_json, '$.reason') AS reason,
+        json_extract(i.payload_json, '$.url') AS url,
+        json_extract(i.payload_json, '$.placeholder') AS placeholder,
+        json_extract(i.payload_json, '$.prompt') AS prompt,
+        json_extract(i.payload_json, '$.requestKind') AS request_kind,
+        json_extract(i.payload_json, '$.questions') AS questions_json
+      FROM orchestration_v2_projection_threads t
+      JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
+      WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+        AND json_extract(t.payload_json, '$.createdBy') = 'user'
+        AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
+        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+        AND t.thread_id NOT LIKE 'thread:project:%'
+        AND t.thread_id NOT LIKE 'thread:delegated-task:%'
+        AND t.thread_id NOT LIKE 'thread:subagent:%'
+        ${exclusions}
+        AND i.type IN ${REQUEST_TYPES}
+        AND i.status IN ${ACTIVE_STATES}
+      ORDER BY t.thread_id, i.turn_item_id
+      LIMIT ${PAGE_SIZE} OFFSET ${offset}`);
+    const lastId = result.rows.at(-1)?.turn_item_id;
+    if (result.error || result.rows.length > PAGE_SIZE ||
+        (result.rows.length === PAGE_SIZE && (!lastId || lastId === previousLastId))) {
+      return { cards: [], activeRuntimeRequestIds: new Set(), error: 'Could not read pending T3 requests' };
+    }
+    previousLastId = lastId;
+    for (const row of result.rows) {
+      if (!row || typeof row.thread_id !== 'string' || typeof row.thread_title !== 'string' ||
+          !eligibleThread(config, row.thread_id, row.thread_title) ||
+          !validItemId(row.turn_item_id) || !Number.isFinite(Date.parse(row.created_at)) ||
+          !['secret_request', 'user_input_request', 'approval_request'].includes(row.type) ||
+          !['waiting', 'pending', 'in_progress'].includes(row.status)) continue;
+      rows.set(row.turn_item_id, row);
+    }
+    if (result.rows.length < PAGE_SIZE) break;
+  }
+  const active = [...rows.values()];
+  await restoreRequestLinks(config, active);
+  const cards = active.map((row) => toCard(config, row));
+  return { cards, activeRuntimeRequestIds: activeRuntimeRequestIds(cards), error: null };
+}
+
+function validItemId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 1024 &&
+    !/[\u0000-\u001f\u007f]/.test(id) && !id.includes('[masked:');
+}
+
+/** Keep device codes, sign-in URLs and secret request details on live cards only (never SQLite, archives, or push). */
+export function runtimeCardForStorage(card: RuntimeCard): CardInput {
+  const request = card.metadata.t3RuntimeRequest;
+  if (request.type !== 'secret_request') return card;
+  const { turnItemId, type, status } = request;
+  const safeLabel = redactSecretLabel(request.label, request.deviceCode, request.url);
+  const safeThreadTitle = redactSecretLabel(card.threadTitle ?? 'T3 Thread', request.deviceCode, request.url);
+  const safeTitle = `${safeThreadTitle}: ${safeLabel}`;
+  return {
+    ...card,
+    threadTitle: safeThreadTitle,
+    sender: safeThreadTitle,
+    title: safeTitle,
+    summary: safeLabel,
+    body: safeLabel,
+    metadata: { t3RuntimeRequest: { turnItemId, type, label: safeLabel, status } },
+  };
+}
+
+export function withLiveRequest(card: InboxCard, live: ReadonlyMap<string, RuntimeCard>): InboxCard {
+  const current = live.get(card.fingerprint);
+  if (card.status !== 'open' || !current || current.threadId !== card.threadId) return card;
+  return { ...card, body: current.body, metadata: { ...card.metadata, ...current.metadata } };
+}
+
+const TERMINAL_RUNTIME_STATES = new Set([
+  'completed', 'cancelled', 'canceled', 'interrupted', 'approved', 'denied', 'rejected', 'dismissed', 'expired', 'failed',
+]);
+
+/** Absence can mean a failed read or a pagination race. Confirm a terminal status by ID first. */
+export async function resolveFinishedRuntimeRequests(
+  config: RuntimeConfig, store: Store, activeIds: ReadonlySet<string>
+): Promise<void> {
+  const pending = new Map<string, InboxCard>();
+  for (const card of [...store.listCards('open'), ...store.listCards('snoozed')]) {
+    const id = record(card.metadata.t3RuntimeRequest).turnItemId;
+    if (card.threadId && validItemId(id) && !activeIds.has(id)) pending.set(id, card);
+  }
+
+  const ids = [...pending.keys()];
+  const terminalSql = [...TERMINAL_RUNTIME_STATES].map((s) => `'${s}'`).join(', ');
+  for (let start = 0; start < ids.length; start += 40) {
+    const quoted = ids.slice(start, start + 40).map((id) => `'${id.replaceAll("'", "''")}'`);
+    const result = await runT3Sql<{
+      turn_item_id: string; thread_id: string; status: string; archived: number;
+    }>(config, `SELECT i.turn_item_id, i.thread_id, i.status,
+        (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
+      FROM orchestration_v2_projection_turn_items i
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      WHERE i.turn_item_id IN (${quoted.join(',')}) AND i.type IN ${REQUEST_TYPES}
+        AND (i.status IN (${terminalSql}) OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL)`);
+    if (result.error) continue;
+    for (const row of result.rows) {
+      const card = pending.get(row.turn_item_id);
+      if (!card || row.thread_id !== card.threadId ||
+          !(row.archived || TERMINAL_RUNTIME_STATES.has(row.status))) continue;
+      const fresh = store.getCardById(card.id);
+      if (!fresh || (fresh.status !== 'open' && fresh.status !== 'snoozed') ||
+          record(fresh.metadata.t3RuntimeRequest).turnItemId !== row.turn_item_id) continue;
+      const status = row.archived ? 'archived' : row.status;
+      store.updateCardMetadata(card.id, {
+        ...fresh.metadata,
+        t3RuntimeRequest: { ...record(fresh.metadata.t3RuntimeRequest), status },
+      });
+      store.updateCardStatus(card.id, 'done', { resolutionNote: `t3_request_${status}` });
+    }
+  }
+}

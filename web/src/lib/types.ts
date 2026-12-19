@@ -1,3 +1,5 @@
+export * from './pr11-types';
+
 export type Priority = 'urgent' | 'high' | 'normal' | 'low';
 export type CardStatus = 'open' | 'snoozed' | 'done' | 'hidden';
 export type CardKind =
@@ -90,6 +92,8 @@ export interface Workstream {
   status: 'needs_you' | 'running' | 'waiting_others' | 'idle' | 'failed';
   activeProvider: string;
   activeModel: string;
+  activeEffort?: string | null;
+  activeOptions?: Record<string, string>;
   lane: 'min' | 'max' | 'unknown';
   blockedOnMeCount: number;
   waitingOnOthersCount: number;
@@ -112,7 +116,16 @@ export interface CommsMessage {
 }
 
 /** Why an inbound conversation is not waiting on the operator. */
-export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed';
+export type CommsWaitReason =
+  | 'operator_replied'
+  | 'automated'
+  | 'acknowledged'
+  | 'call'
+  | 'unparsed'
+  | 'archive_backfill'
+  | 'bridge_stub'
+  | 'handled_by_team'
+  | 'resolved_by_reconciler';
 
 export interface CommsItem {
   id: string;
@@ -121,6 +134,9 @@ export interface CommsItem {
   direction: 'inbound' | 'outbound_draft' | 'waiting_external';
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
   conversationKey?: string | null;
+  sourceMessageId?: string | null;
+  lastInboundAt?: string | null;
+  lastActivityAt?: string | null;
   waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;
@@ -221,7 +237,16 @@ export interface T3Project {
   defaultModel: string | null;
 }
 
+export interface T3Coverage {
+  incomplete: boolean;
+  threadsScanned: number;
+  threadsOmitted: number;
+  messageWindowsTruncated: number;
+  asksOmitted: number;
+}
+
 export interface DashboardSnapshot {
+  t3Coverage?: T3Coverage;
   syncedAt: string;
   snapshotSeq?: number;
   serverBootId?: string;
