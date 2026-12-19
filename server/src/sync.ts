@@ -361,6 +361,7 @@ export class SyncEngine {
     }
     const retainedSignedOutNames = new Set<string>();
     const ignoredStaleSignedOutNames = new Set<string>();
+    const retainedRealSubIds = new Set<string>();
     const nextSyntheticSubIds = new Set<string>();
     const mergedSubsRaw = healthRes.preserveSubscriptions
       ? [
@@ -369,6 +370,7 @@ export class SyncEngine {
             if (!fresh) {
               if (prev.state === 'signed_out') retainedSignedOutNames.add(prev.name);
               if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
+              else retainedRealSubIds.add(prev.id);
               return prev;
             }
             freshSubById.delete(fresh.id);
@@ -379,8 +381,10 @@ export class SyncEngine {
             // a stored subscription's state or advance its updatedAt past real readings.
             if (prev.state === 'signed_out' || syntheticRunsOnlySubIds.has(fresh.id)) {
               if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
+              else retainedRealSubIds.add(prev.id);
               return { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h };
             }
+            retainedRealSubIds.add(fresh.id);
             return fresh;
           }),
           ...Array.from(freshSubById.values()),
@@ -395,6 +399,7 @@ export class SyncEngine {
               freshSubById.delete(fresh.id);
               if (syntheticRunsOnlySubIds.has(fresh.id)) {
                 if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
+                else retainedRealSubIds.add(prev.id);
                 return [{ ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }];
               }
               // Reject stale older readings (and same-timestamp outages) so an older signed_out
@@ -409,8 +414,10 @@ export class SyncEngine {
                 if (fresh.state === 'signed_out') {
                   ignoredStaleSignedOutNames.add(prev.name);
                 }
+                retainedRealSubIds.add(prev.id);
                 return [{ ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }];
               }
+              retainedRealSubIds.add(fresh.id);
               return [fresh];
             }
             // Both `can_serve` AND an explicit quota-limited reading (never unknown/error/empty
@@ -438,9 +445,11 @@ export class SyncEngine {
             );
             if (fresh) freshSubById.delete(fresh.id);
             if (hasNewerPositiveRecovery && fresh) {
+              retainedRealSubIds.add(fresh.id);
               return [fresh];
             }
             retainedSignedOutNames.add(prev.name);
+            retainedRealSubIds.add(prev.id);
             const nextUpdatedAt =
               fresh &&
               fresh.state === 'signed_out' &&
@@ -464,7 +473,7 @@ export class SyncEngine {
     const seenMergedProviderIds = new Set<string>();
     const mergedSubs: SubscriptionStatus[] = [];
     for (const sub of mergedSubsRaw) {
-      if (syntheticRunsOnlySubIds.has(sub.id)) {
+      if (syntheticRunsOnlySubIds.has(sub.id) && !retainedRealSubIds.has(sub.id)) {
         if (seenMergedProviderIds.has(sub.providerId)) continue;
         nextSyntheticSubIds.add(sub.id);
       }

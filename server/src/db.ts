@@ -1245,6 +1245,209 @@ export class Store {
     this.reconcileWorkstreamsFromOpenCards();
   }
 
+  hasOtherConfirmActivityOnThread(
+    threadId: string,
+    excludeCardId: string | null,
+    excludeCommsId: string | null,
+    sinceIso: string,
+    excludeReceiptKeys: readonly string[] = []
+  ): boolean {
+    const sinceMs = Date.parse(sinceIso);
+    if (!Number.isFinite(sinceMs)) return true;
+    try {
+      const dispatches = this.db
+        .prepare(`SELECT card_id, created_at FROM dispatched_replies WHERE thread_id = ?`)
+        .all(threadId) as { card_id: string | null; created_at: string }[];
+      for (const r of dispatches) {
+        if (excludeCardId && r.card_id === excludeCardId) continue;
+        const ms = Date.parse(r.created_at);
+        if (Number.isFinite(ms) && ms >= sinceMs) return true;
+      }
+      const threadComms = this.db
+        .prepare(
+          `SELECT id, state, updated_at FROM comms_items
+           WHERE thread_id = ? AND direction = 'outbound_draft'`
+        )
+        .all(threadId) as { id: string; state: string; updated_at: string }[];
+      const siblingCommsIds = new Set<string>();
+      for (const r of threadComms) {
+        if (excludeCommsId && r.id === excludeCommsId) continue;
+        siblingCommsIds.add(r.id);
+        if (r.state === 'approved') {
+          const ms = Date.parse(r.updated_at);
+          if (Number.isFinite(ms) && ms >= sinceMs) return true;
+        }
+      }
+      const threadCards = this.db
+        .prepare(
+          `SELECT id, status, resolved_at, updated_at FROM cards
+           WHERE thread_id = ? AND kind = 'outbound_draft'`
+        )
+        .all(threadId) as { id: string; status: string; resolved_at: string | null; updated_at: string }[];
+      const siblingCardIds = new Set<string>();
+      for (const r of threadCards) {
+        if (excludeCardId && r.id === excludeCardId) continue;
+        siblingCardIds.add(r.id);
+        if (r.status === 'done') {
+          const ms = Date.parse(r.resolved_at ?? r.updated_at);
+          if (Number.isFinite(ms) && ms >= sinceMs) return true;
+        }
+      }
+      const excludedKeys = new Set(excludeReceiptKeys);
+      const receipts = this.db
+        .prepare(`SELECT receipt_key, created_at FROM t3_confirm_receipts`)
+        .all() as { receipt_key: string; created_at: string }[];
+      for (const r of receipts) {
+        if (excludedKeys.has(r.receipt_key)) continue;
+        const ms = Date.parse(r.created_at);
+        if (!Number.isFinite(ms) || ms < sinceMs) continue;
+        if (
+          r.receipt_key.startsWith(`draft-src:${threadId}::`) ||
+          r.receipt_key.startsWith(`legacy-draft-content:${threadId}::`)
+        ) {
+          return true;
+        }
+        if (r.receipt_key.startsWith('draft-id:')) {
+          const draftId = r.receipt_key.slice('draft-id:'.length).split('::')[0];
+          if (siblingCommsIds.has(draftId)) return true;
+        }
+        if (r.receipt_key.startsWith('card-confirm:')) {
+          const cardId = r.receipt_key.slice('card-confirm:'.length).split('::')[0];
+          if (siblingCardIds.has(cardId)) return true;
+        }
+      }
+    } catch {
+      return true;
+    }
+    return false;
+  }
+
+  getThreadDraftAmbiguity(
+    threadId: string,
+    target: {
+      excludeCardId: string | null;
+      excludeCommsId: string | null;
+      sourceMessageId: string | null;
+      contact: string | null;
+      channel: string | null;
+      fullText: string | null;
+    }
+  ): { hasAnySibling: boolean; hasSameContactSibling: boolean } {
+    const targetContact = normalizeContact(target.contact);
+    const targetChannel = target.channel ? normalizeCommsChannel(target.channel).toLowerCase() : null;
+    const targetBody = target.fullText?.trim().replace(/\s+/g, ' ') ?? null;
+    let hasAnySibling = false;
+    let hasSameContactSibling = false;
+
+    const isSameDraft = (candidate: {
+      contact: string | null;
+      channel: string | null;
+      body: string | null;
+      sourceMessageId: string | null;
+    }): boolean => {
+      if (target.sourceMessageId && candidate.sourceMessageId) {
+        if (target.sourceMessageId !== candidate.sourceMessageId) return false;
+      }
+      const candContact = normalizeContact(candidate.contact);
+      if (targetContact && candContact && targetContact !== candContact) return false;
+      const candChannel = candidate.channel ? normalizeCommsChannel(candidate.channel).toLowerCase() : null;
+      if (targetChannel && candChannel && targetChannel !== candChannel) return false;
+      const candBody = candidate.body?.trim().replace(/\s+/g, ' ') ?? null;
+      if (targetBody && candBody && targetBody !== candBody) return false;
+      return Boolean(
+        (target.sourceMessageId && candidate.sourceMessageId === target.sourceMessageId) ||
+          (targetContact && candContact === targetContact && targetBody && candBody === targetBody)
+      );
+    };
+
+    try {
+      const commsRows = this.db
+        .prepare(
+          `SELECT id, contact, channel, full_text, source_message_id FROM comms_items
+           WHERE thread_id = ? AND direction = 'outbound_draft' AND state != 'archived'`
+        )
+        .all(threadId) as {
+        id: string;
+        contact: string;
+        channel: string;
+        full_text: string;
+        source_message_id: string | null;
+      }[];
+      for (const row of commsRows) {
+        if (target.excludeCommsId && row.id === target.excludeCommsId) continue;
+        if (
+          isSameDraft({
+            contact: row.contact,
+            channel: row.channel,
+            body: row.full_text,
+            sourceMessageId: row.source_message_id,
+          })
+        ) {
+          continue;
+        }
+        hasAnySibling = true;
+        if (targetContact && normalizeContact(row.contact) === targetContact) {
+          hasSameContactSibling = true;
+        }
+      }
+
+      const cardRows = this.db
+        .prepare(
+          `SELECT id, ask_message_id, metadata_json FROM cards
+           WHERE thread_id = ? AND kind = 'outbound_draft' AND status != 'hidden'`
+        )
+        .all(threadId) as { id: string; ask_message_id: string | null; metadata_json: string }[];
+      for (const row of cardRows) {
+        if (target.excludeCardId && row.id === target.excludeCardId) continue;
+        let meta: Record<string, unknown> = {};
+        try {
+          meta = JSON.parse(row.metadata_json || '{}');
+        } catch {
+          meta = {};
+        }
+        const metaDraftId =
+          typeof meta.draftId === 'string' && meta.draftId
+            ? meta.draftId
+            : typeof meta.commsId === 'string' && meta.commsId
+              ? meta.commsId
+              : null;
+        if (target.excludeCommsId && metaDraftId === target.excludeCommsId) continue;
+        const metaContact =
+          typeof meta.draftContact === 'string'
+            ? meta.draftContact
+            : typeof meta.recipient === 'string'
+              ? meta.recipient
+              : typeof meta.contact === 'string'
+                ? meta.contact
+                : null;
+        const metaChannel = typeof meta.draftChannel === 'string' ? meta.draftChannel : null;
+        const metaBody =
+          typeof meta.draftBody === 'string'
+            ? meta.draftBody
+            : typeof meta.draftText === 'string'
+              ? meta.draftText
+              : null;
+        if (
+          isSameDraft({
+            contact: metaContact,
+            channel: metaChannel,
+            body: metaBody,
+            sourceMessageId: row.ask_message_id,
+          })
+        ) {
+          continue;
+        }
+        hasAnySibling = true;
+        if (targetContact && normalizeContact(metaContact) === targetContact) {
+          hasSameContactSibling = true;
+        }
+      }
+    } catch {
+      return { hasAnySibling: true, hasSameContactSibling: true };
+    }
+    return { hasAnySibling, hasSameContactSibling };
+  }
+
   approvePendingDraftCommsForThread(
     threadId: string,
     contact?: string | null,
@@ -1272,34 +1475,58 @@ export class Store {
       full_text: string;
       source_message_id: string | null;
     }[];
-    for (const row of pending) {
-      if (normalizeContact(row.contact) !== recipient) continue;
-      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) continue;
-      if (opts?.draftId && String(row.id) !== opts.draftId) continue;
+    const candidates = pending.filter((row) => {
+      if (normalizeContact(row.contact) !== recipient) return false;
+      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) {
+        return false;
+      }
+      if (opts?.draftId && String(row.id) !== opts.draftId) return false;
       if (opts?.sourceMessageId && row.source_message_id && String(row.source_message_id) !== opts.sourceMessageId) {
-        continue;
+        return false;
       }
       if (expectedNorm) {
         const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
-        if (rowNorm !== expectedNorm) continue;
+        if (rowNorm !== expectedNorm) return false;
       } else if (!opts?.draftId && Number.isFinite(ceilingMs)) {
         const rowMs = Date.parse(row.created_at);
-        if (Number.isFinite(rowMs) && rowMs > ceilingMs) continue;
+        if (Number.isFinite(rowMs) && rowMs > ceilingMs) return false;
       }
+      return true;
+    });
+    // When sourceMessageId is provided and at least one candidate carries that exact source_message_id,
+    // approve ONLY the exact source-matched row(s) so an unrelated unscoped (null) identical-body row
+    // is never approved alongside it.
+    const exactSourceMatches =
+      opts?.sourceMessageId && !opts?.draftId
+        ? candidates.filter((r) => r.source_message_id === opts.sourceMessageId)
+        : [];
+    const targets = exactSourceMatches.length > 0 ? exactSourceMatches : candidates;
+    for (const row of targets) {
       this.updateCommsState(String(row.id), 'approved');
     }
   }
 
   retireSupersededThreadDrafts(
-    activeDrafts: { id: string; threadId: string | null; contact: string; channel?: string; createdAt?: string }[],
+    activeDrafts: {
+      id: string;
+      threadId: string | null;
+      contact: string;
+      channel?: string;
+      createdAt?: string;
+      fullText?: string;
+      sourceMessageId?: string | null;
+    }[],
     latestDoneAtByThread: Map<string, string>
   ): void {
     const activeIds = new Set(activeDrafts.map((d) => d.id));
     const latestActiveMsByKey = new Map<string, number>();
+    const activeBodyKeys = new Set<string>();
+    const activeSourceKeys = new Set<string>();
     for (const d of activeDrafts) {
       if (!d.threadId) continue;
-      const ch = d.channel ? d.channel.trim().toLowerCase() : '*';
-      const key = `${d.threadId}::${d.contact.toLowerCase()}::${ch}`;
+      const ch = d.channel ? normalizeCommsChannel(d.channel).toLowerCase() : '*';
+      const contactLow = normalizeContact(d.contact);
+      const key = `${d.threadId}::${contactLow}::${ch}`;
       const ms = d.createdAt ? Date.parse(d.createdAt) : NaN;
       const prev = latestActiveMsByKey.get(key) ?? -Infinity;
       if (!Number.isFinite(ms)) {
@@ -1307,27 +1534,49 @@ export class Store {
       } else if (ms > prev) {
         latestActiveMsByKey.set(key, ms);
       }
+      if (d.fullText) {
+        const normBody = d.fullText.trim().replace(/\s+/g, ' ');
+        activeBodyKeys.add(`${d.threadId}::${contactLow}::${ch}::${normBody}`);
+      }
+      if (d.sourceMessageId) {
+        activeSourceKeys.add(`${d.threadId}::${contactLow}::${ch}::${d.sourceMessageId}`);
+      }
     }
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, contact, channel, created_at FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
+        `SELECT id, thread_id, contact, channel, created_at, full_text, source_message_id
+         FROM comms_items WHERE direction = 'outbound_draft' AND state = 'pending_review' AND thread_id IS NOT NULL`
       )
-      .all() as { id: string; thread_id: string; contact: string; channel: string; created_at: string }[];
+      .all() as {
+      id: string;
+      thread_id: string;
+      contact: string;
+      channel: string;
+      created_at: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
     for (const row of rows) {
       if (activeIds.has(row.id)) continue;
-      const exactKey = `${row.thread_id}::${row.contact.toLowerCase()}::${String(row.channel ?? '').trim().toLowerCase()}`;
-      const wildcardKey = `${row.thread_id}::${row.contact.toLowerCase()}::*`;
+      const contactLow = normalizeContact(row.contact);
+      const chLow = normalizeCommsChannel(String(row.channel ?? '')).toLowerCase();
+      const exactKey = `${row.thread_id}::${contactLow}::${chLow}`;
+      const wildcardKey = `${row.thread_id}::${contactLow}::*`;
       const newestMs = latestActiveMsByKey.get(exactKey) ?? latestActiveMsByKey.get(wildcardKey);
       const rowMs = Date.parse(row.created_at);
       const supersededByNewRevision =
         newestMs !== undefined && (newestMs === Infinity || (Number.isFinite(rowMs) && rowMs < newestMs));
+      const rowBodyNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
+      const duplicatesActiveDraft =
+        activeBodyKeys.has(`${exactKey}::${rowBodyNorm}`) ||
+        Boolean(row.source_message_id && activeSourceKeys.has(`${exactKey}::${row.source_message_id}`));
       const doneAt = latestDoneAtByThread.get(row.thread_id);
       const threadFinishedAfterDraft =
         Boolean(doneAt) &&
         Number.isFinite(Date.parse(doneAt!)) &&
         Number.isFinite(rowMs) &&
         Date.parse(doneAt!) > rowMs;
-      if (supersededByNewRevision || threadFinishedAfterDraft) {
+      if (supersededByNewRevision || duplicatesActiveDraft || threadFinishedAfterDraft) {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       }
     }

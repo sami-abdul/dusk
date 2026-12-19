@@ -19,8 +19,20 @@ function asks(card: Candidate): string[] {
   return card.items.length ? card.items.map((item) => item.ask) : [card.summary];
 }
 
-const PR_DEADLINE_SUFFIX_RE =
-  /\s*(?:by|before)\s+(?:(?:today|tomorrow|tonight|eod|end\s+of\s+day|noon|midnight|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)(?:\s+(?:at\s+)?)?)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?(?:\s*(?:pkt|utc|est|edt|pst|pdt|cst|cdt|gmt|bst|ist|cet|cest))?|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|(?:today|tomorrow|tonight|eod|end\s+of\s+day|noon|midnight|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?))(?:\s*(?:pkt|utc|est|edt|pst|pdt|cst|cdt|gmt|bst|ist|cet|cest))?\s*[.!)]*$/i;
+const PR_DEADLINE_TZ = '(?:pkt|utc|gmt|est|edt|pst|pdt|cst|cdt|bst|ist|cet|cest)';
+const PR_DEADLINE_WEEKDAY =
+  '(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)';
+const PR_DEADLINE_MONTH =
+  '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+const PR_DEADLINE_DAY = `(?:today|tomorrow|tonight|eod|eow|end\\s+of\\s+(?:the\\s+)?(?:day|week|business)|noon|midnight|(?:(?:this|next)\\s+)?${PR_DEADLINE_WEEKDAY}|(?:this|next)\\s+week)`;
+const PR_DEADLINE_PART = '(?:morning|afternoon|evening|night|noon|midnight|eod|end\\s+of\\s+day)';
+const PR_DEADLINE_TIME = `(?:\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)|\\d{1,2}:\\d{2})(?:\\s*${PR_DEADLINE_TZ})?`;
+const PR_DEADLINE_DATE = `(?:\\d{1,2}(?:st|nd|rd|th)?\\s+${PR_DEADLINE_MONTH}|${PR_DEADLINE_MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?|\\d{4}-\\d{2}-\\d{2})`;
+const PR_DEADLINE_UNIT = `(?:${PR_DEADLINE_TIME}|${PR_DEADLINE_DATE}|${PR_DEADLINE_DAY}(?:\\s+${PR_DEADLINE_PART})?)`;
+const PR_DEADLINE_SUFFIX_RE = new RegExp(
+  `\\s*(?:by|before)\\s+${PR_DEADLINE_UNIT}(?:(?:,?\\s+|\\s+at\\s+|\\s+on\\s+)${PR_DEADLINE_UNIT}){0,2}(?:\\s*${PR_DEADLINE_TZ})?\\s*[.!)]*$`,
+  'i'
+);
 
 function normalizeGithubPrLinks(text: string): string | null {
   let mismatch = false;
@@ -36,6 +48,13 @@ function normalizeGithubPrLinks(text: string): string | null {
       }
       const repo = gh[1].toLowerCase();
       const num = gh[2];
+      const labelRepos = [...label.matchAll(/\b([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/gi)];
+      for (const [, lblRepo] of labelRepos) {
+        if (lblRepo.toLowerCase() !== repo) {
+          mismatch = true;
+          return full;
+        }
+      }
       const labelRefs = [...label.matchAll(/(?:\b([\w.-]+\/[\w.-]+))?#(\d+)\b/g)];
       for (const [, lblRepo, lblNum] of labelRefs) {
         if (lblNum !== num || (lblRepo && lblRepo.toLowerCase() !== repo)) {
@@ -43,10 +62,12 @@ function normalizeGithubPrLinks(text: string): string | null {
           return full;
         }
       }
-      const labelBareNum = label.match(/\bpr\s+(\d+)\b/i);
-      if (labelBareNum && labelBareNum[1] !== num) {
-        mismatch = true;
-        return full;
+      const labelBareNums = [...label.matchAll(/\bpr\s+#?(\d+)\b/gi)];
+      for (const [, bareNum] of labelBareNums) {
+        if (bareNum !== num) {
+          mismatch = true;
+          return full;
+        }
       }
       return `${gh[1]}#${num}`;
     }
@@ -135,18 +156,39 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
 const LOGIN_URL_IDENTITY_PARAMS =
   /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id|profile|role|access|permission|permissions|env|environment|region)$/;
 
+const STABLE_LOGIN_SEGMENTS = new Set([
+  'prod', 'production', 'live', 'staging', 'stage', 'dev', 'development', 'qa', 'uat',
+  'sandbox', 'test', 'testing', 'preview', 'local', 'admin', 'administrator', 'readonly',
+  'read-only', 'reader', 'writer', 'editor', 'viewer', 'owner', 'member', 'billing',
+  'ops', 'infra', 'root', 'north', 'south', 'east', 'west', 'central', 'eu', 'us', 'uk',
+  'ap', 'apac', 'emea', 'latam', 'default', 'primary', 'secondary', 'personal', 'work',
+  'team', 'org', 'enterprise', 'sso', 'oauth', 'oidc', 'saml', 'callback', 'device',
+]);
+
+function isStableLoginSegment(seg: string): boolean {
+  const lower = seg.toLowerCase();
+  if (STABLE_LOGIN_SEGMENTS.has(lower)) return true;
+  const parts = lower.split(/[-_]+/).filter(Boolean);
+  return parts.length > 1 && parts.every((p) => STABLE_LOGIN_SEGMENTS.has(p));
+}
+
 function canonicalLoginUrlIdentity(raw: string): string {
+  const cleaned = raw.replace(/[.,!?;:)'"`*\]>]+$/g, '');
   try {
-    const url = new URL(raw);
+    const url = new URL(cleaned);
     const identity = [...url.searchParams]
       .filter(([key]) => LOGIN_URL_IDENTITY_PARAMS.test(key))
       .map(([key, val]) => `${key}=${val}`)
       .sort()
       .join(' ');
-    const basePath = url.pathname.replace(/\/(?:device|activate|login|verify|authorize|auth|link)\/[^/]+$/, '');
+    let basePath = url.pathname.replace(/\/+$/, '');
+    const m = basePath.match(/^(.*\/(?:device|activate|login|verify|authorize|auth|link|a))\/([^/]+)$/i);
+    if (m && !isStableLoginSegment(m[2])) {
+      basePath = m[1];
+    }
     return `${url.host.toLowerCase()}${basePath}${identity ? ' ' + identity : ''}`.trim();
   } catch {
-    return raw.toLowerCase();
+    return cleaned.toLowerCase();
   }
 }
 

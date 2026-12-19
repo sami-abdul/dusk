@@ -12,6 +12,7 @@ import {
   collectFromT3,
   inferCardKindAndPriority,
   isExplicitAuthCompletion,
+  isGeneralFollowUp,
   parseClosingBlock,
   parseDeadlineToIso,
 } from '../collectors/t3.js';
@@ -1989,7 +1990,7 @@ else console.log('[]');
       },
     }).state).toBe('needs_reply');
 
-    // 10. Real-host usage error no_token / token_expired with state=unknown classifies as signed_out
+    // 10. Real-host usage error no_token with state=unknown classifies as signed_out, while transient token_expired does NOT fire false urgent re-auth alerts
     const usageErrDir = path.join(directory, 'usage-r6-err');
     fs.mkdirSync(path.join(usageErrDir, 'usage'), { recursive: true });
     fs.writeFileSync(
@@ -2007,7 +2008,317 @@ else console.log('[]');
       new Map()
     );
     expect(hErr.subscriptions.find((s) => s.name === 'tok-miss')?.state).toBe('signed_out');
-    expect(hErr.subscriptions.find((s) => s.name === 'tok-exp')?.state).toBe('signed_out');
-    expect(hErr.health.filter((h) => h.id.startsWith('sub-auth:'))).toHaveLength(2);
+    expect(hErr.subscriptions.find((s) => s.name === 'tok-exp')?.state).not.toBe('signed_out');
+    expect(hErr.health.filter((h) => h.id.startsWith('sub-auth:'))).toHaveLength(1);
+    expect(hErr.health.find((h) => h.id === 'sub-auth:tok-miss')).toBeTruthy();
+  });
+
+  it('closes Round 7 review and browser QA edge cases across reconciliation, receipts, auth, dedup, subscriptions, and comms', async () => {
+    const t0 = '2026-12-19T08:00:00.000Z';
+    const t1 = '2026-12-19T09:00:00.000Z';
+    const t2 = '2026-12-19T10:00:00.000Z';
+
+    // 1. Sibling confirmation echo on same thread must NEVER auto-reconcile an earlier uncertain draft
+    const echoNow = new Date(Date.now() + 2_000).toISOString();
+    const siblingReader = file('reader-r7-sibling.cjs');
+    fs.writeFileSync(
+      siblingReader,
+      `#!/usr/bin/env node
+console.log(JSON.stringify([
+  { message_id: 'sib-echo-1', thread_id: 'th-r7-sib', role: 'user', created_by: 'user', created_at: ${JSON.stringify(echoNow)}, text: 'Sent message to Partner.' },
+  { message_id: 'sib-echo-2', thread_id: 'th-r7-sib', role: 'user', created_by: 'user', created_at: ${JSON.stringify(echoNow)}, text: 'Confirmed sent.' }
+]));
+`,
+      { mode: 0o755 }
+    );
+    const r7App = await createApp({
+      disableTimer: true,
+      dbPath: ':memory:',
+      uploadsDir: file('uploads'),
+      configOverride: {
+        t3DataDir: directory,
+        t3HistoryBin: siblingReader,
+        t3CliBin: file('dispatch.cjs'),
+        vaultDir: directory,
+        apiToken: null,
+        workspaces,
+        operatorNames: ['Operator'],
+        excludeThreadTitlePatterns: [],
+        metaThreadTitlePatterns: [],
+      },
+    });
+    const spy = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    try {
+      const bodyA = 'Draft A: Monday schedule for Partner.';
+      const bodyB = 'Draft B: Thursday invoice for Partner.';
+      r7App.store.upsertCommsItem({
+        id: 'r7_draft_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner', subject: 'A', preview: bodyA, fullText: bodyA, sourceFile: null,
+        sourceMessageId: 'ask-r7-a', threadId: 'th-r7-sib', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      r7App.store.upsertCommsItem({
+        id: 'r7_draft_b', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner', subject: 'B', preview: bodyB, fullText: bodyB, sourceFile: null,
+        sourceMessageId: 'ask-r7-b', threadId: 'th-r7-sib', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      // Draft A times out -> uncertain receipt recorded
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r7App.app.inject({
+        url: '/api/comms/r7_draft_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r7-a-1' },
+      })).statusCode).toBe(504);
+      // Draft B succeeds on same thread for same contact -> echo lands in T3
+      spy.mockResolvedValueOnce({ ok: true, stdout: JSON.stringify({ messageId: 'sib-echo-1' }), stderr: '' });
+      expect((await r7App.app.inject({
+        url: '/api/comms/r7_draft_b/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r7-b-1' },
+      })).statusCode).toBe(200);
+      // Retrying Draft A without confirmNotDelivered MUST return 409 (must NOT falsely reconcile from Draft B's echo)
+      const rRetryA = await r7App.app.inject({
+        url: '/api/comms/r7_draft_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r7-a-2' },
+      });
+      expect(rRetryA.statusCode).toBe(409);
+      expect(rRetryA.json().uncertainConfirmation).toBe(true);
+      expect(r7App.store.getCommsById('r7_draft_a')?.state).toBe('pending_review');
+
+      // 2. Rejected confirmNotDelivered with stale expectedBodyHash returns 409 AND preserves the uncertain receipt
+      const rStaleOverride = await r7App.app.inject({
+        url: '/api/comms/r7_draft_a/confirm', method: 'POST',
+        payload: {
+          action: 'approved_sent',
+          expectedBodyHash: '0'.repeat(64),
+          confirmNotDelivered: true,
+          clientRequestId: 'r7-a-stale',
+        },
+      });
+      expect(rStaleOverride.statusCode).toBe(409);
+      const dispatchesBefore = spy.mock.calls.length;
+      const rBlindAfterStale = await r7App.app.inject({
+        url: '/api/comms/r7_draft_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r7-a-blind' },
+      });
+      expect(rBlindAfterStale.statusCode).toBe(409);
+      expect(rBlindAfterStale.json().uncertainConfirmation).toBe(true);
+      expect(spy.mock.calls.length).toBe(dispatchesBefore);
+
+      // 3. Legacy draft ID retired when active draft for same message syncs; mixed scoped + unscoped identical-body drafts only approve exact sourceMessageId
+      const sameTxt = 'Shared text for legacy pairing check.';
+      r7App.store.upsertCommsItem({
+        id: 'draft_legacy_old', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Client X', subject: 'Old', preview: sameTxt, fullText: sameTxt, sourceFile: null,
+        sourceMessageId: null, threadId: 'th-r7-leg', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      r7App.store.upsertCommsItem({
+        id: 'draft_new_id', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Client X', subject: 'New', preview: sameTxt, fullText: sameTxt, sourceFile: null,
+        sourceMessageId: 'ask-new-1', threadId: 'th-r7-leg', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      r7App.store.approvePendingDraftCommsForThread('th-r7-leg', 'Client X', {
+        channel: 'Email',
+        expectedBody: sameTxt,
+        sourceMessageId: 'ask-new-1',
+      });
+      expect(r7App.store.getCommsById('draft_new_id')?.state).toBe('approved');
+      expect(r7App.store.getCommsById('draft_legacy_old')?.state).toBe('pending_review');
+      r7App.store.retireSupersededThreadDrafts(
+        [{ id: 'draft_new_id', threadId: 'th-r7-leg', contact: 'Client X', channel: 'Email', sourceMessageId: 'ask-new-1', fullText: sameTxt }],
+        new Map()
+      );
+      expect(r7App.store.getCommsById('draft_legacy_old')?.state).toBe('archived');
+
+      // 4. POST /api/threads/start returns 503 with dispatchFailedBeforeDelivery=true under PRAGMA query_only without starting a thread
+      const startSpy = vi.spyOn(dispatch, 'startT3Thread');
+      try {
+        (r7App.store as unknown as { db: DatabaseSync }).db.exec('PRAGMA query_only = ON;');
+        const rStart = await r7App.app.inject({
+          url: '/api/threads/start',
+          method: 'POST',
+          payload: { projectId: 'proj-test', title: 'Readonly Guard', message: 'Hello' },
+        });
+        expect(rStart.statusCode).toBe(503);
+        expect(rStart.json().dispatchFailedBeforeDelivery).toBe(true);
+        expect(startSpy).not.toHaveBeenCalled();
+      } finally {
+        (r7App.store as unknown as { db: DatabaseSync }).db.exec('PRAGMA query_only = OFF;');
+        startSpy.mockRestore();
+      }
+    } finally {
+      spy.mockRestore();
+      await r7App.app.close();
+    }
+
+    // 5. Retained real limited subscription stays non-synthetic and rejects older stale signed_out on next sync
+    const subRow = (name: string, state: SubscriptionStatus['state'], at: string, canServe = false): SubscriptionStatus => ({
+      id: `sub_${name}`, name, provider: 'codex', providerId: name, state, canServe,
+      fiveHourPct: state === 'limited' ? 100 : null, sevenDayPct: state === 'limited' ? 40 : null,
+      fiveHourResetsAt: null, sevenDayResetsAt: null,
+      runs24h: 10, failedRuns24h: 0, routingOrder: 1, isLastResort: false, updatedAt: at,
+    });
+    const healthSpy = vi.spyOn(healthCollector, 'collectHealthAndUsage');
+    try {
+      // Seed real limited subscription at t2
+      healthSpy.mockResolvedValueOnce({
+        health: [],
+        subscriptions: [subRow('acct-real', 'limited', t2, false)],
+        alertCards: [],
+        failedSourcePrefixes: [],
+        preserveSubscriptions: false,
+        verifiedLimitedSubIds: new Set(['sub_acct-real']),
+        syntheticRunsOnlySubIds: new Set(),
+      });
+      await server.sync.syncNow(false);
+      // Cycle 2: acct-real missing from readings.jsonl, only synthetic runs24h slot appears
+      healthSpy.mockResolvedValueOnce({
+        health: [],
+        subscriptions: [subRow('acct-real', 'can_serve', t2, true)],
+        alertCards: [],
+        failedSourcePrefixes: [],
+        preserveSubscriptions: false,
+        verifiedLimitedSubIds: new Set(),
+        syntheticRunsOnlySubIds: new Set(['sub_acct-real']),
+      });
+      await server.sync.syncNow(false);
+      expect(server.store.listSubscriptions().find((s) => s.id === 'sub_acct-real')?.state).toBe('limited');
+      // Cycle 3: stale older signed_out reading at t0 (< t2) must be rejected because acct-real remained real
+      healthSpy.mockResolvedValueOnce({
+        health: [{
+          id: 'sub-auth:acct-real', category: 't3', name: 'Subscription Auth: acct-real',
+          state: 'broken', summary: 'acct-real signed out', detail: null, repairHint: null,
+          lastCheckedAt: t0, lastSuccessAt: null,
+        }],
+        subscriptions: [subRow('acct-real', 'signed_out', t0, false)],
+        alertCards: [],
+        failedSourcePrefixes: [],
+        preserveSubscriptions: false,
+        verifiedLimitedSubIds: new Set(),
+        syntheticRunsOnlySubIds: new Set(),
+      });
+      await server.sync.syncNow(false);
+      expect(server.store.listSubscriptions().find((s) => s.id === 'sub_acct-real')?.state).toBe('limited');
+    } finally {
+      healthSpy.mockRestore();
+    }
+
+    // 6. Auth perfect-tense & logged-out phrases + decision deferral phrases
+    for (const unresolved of [
+      'Proceed once I have signed in',
+      "Continue once I've signed in",
+      "Deploy when I've signed in",
+      'signed in but got logged out',
+    ]) {
+      expect(isExplicitAuthCompletion(unresolved), unresolved).toBe(false);
+    }
+    for (const deferral of [
+      'Not yet',
+      'I will decide tomorrow',
+      'Hold off',
+      'wait until Monday',
+      'ask me again tomorrow',
+    ]) {
+      expect(isGeneralFollowUp(deferral), deferral).toBe(true);
+    }
+    for (const realAnswer of [
+      'Use Postgres instead of MySQL',
+      "Go with A, B doesn't scale",
+      "Don't deploy, merge only",
+      'Everything except the migration',
+      'Deploy tomorrow at 9am',
+    ]) {
+      expect(isGeneralFollowUp(realAnswer), realAnswer).toBe(false);
+    }
+
+    // 7. RUNNING block saying "AWS sign-in required." or "Blocked until you are signed in." keeps auth_grant open
+    const authRunReader = file('reader-r7-auth-running.cjs');
+    const arThreads = [
+      { thread_id: 'th-ar-1', project_id: 'p1', title: 'Auth Req 1', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 2, msg_count: 3 },
+      { thread_id: 'th-ar-2', project_id: 'p1', title: 'Auth Req 2', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 2, msg_count: 3 },
+    ];
+    const arMsgs = [
+      { message_id: 'ar1-ask', thread_id: 'th-ar-1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS via https://login.example.invalid/device/A1\nDefault: none' },
+      { message_id: 'ar1-u', thread_id: 'th-ar-1', role: 'user', created_by: 'user', created_at: t1, text: 'Keep checking the config.' },
+      { message_id: 'ar1-run', thread_id: 'th-ar-1', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'AWS sign-in required. Checking local config meanwhile.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+      { message_id: 'ar2-ask', thread_id: 'th-ar-2', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS via https://login.example.invalid/device/A2\nDefault: none' },
+      { message_id: 'ar2-u', thread_id: 'th-ar-2', role: 'user', created_by: 'user', created_at: t1, text: 'Check tests locally.' },
+      { message_id: 'ar2-run', thread_id: 'th-ar-2', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Blocked until you are signed in.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+    ];
+    fs.writeFileSync(
+      authRunReader,
+      `#!/usr/bin/env node
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) console.log(JSON.stringify([{ project_id: 'p1', title: 'Test', default_model_selection_json: null }]));
+else if (sql.includes('FROM orchestration_v2_projection_threads')) console.log(JSON.stringify(${JSON.stringify(arThreads)}));
+else if (sql.includes('FROM orchestration_v2_projection_messages')) console.log(JSON.stringify(${JSON.stringify(arMsgs)}));
+else console.log('[]');
+`,
+      { mode: 0o755 }
+    );
+    const arRes = await collectFromT3({
+      ...server.config,
+      t3HistoryBin: authRunReader,
+      t3DataDir: directory,
+    });
+    expect(arRes.cards.map((c) => c.threadId).sort()).toEqual(['th-ar-1', 'th-ar-2']);
+
+    // 8. Card dedup: mismatched Markdown PR repo stays open, multi-atom deadlines resolve, login URL edge cases
+    const { cardResolutions } = await import('../services/card-dedup.js');
+    const mkCard = (fp: string, ask: string, body = ask, createdAt = t0, kind: InboxCard['kind'] = 'decision') => ({
+      fingerprint: fp, kind, workspace: 'test', priority: 'normal' as const, basePriority: 'normal' as const,
+      score: 50, status: 'open' as const, title: ask, summary: ask, body,
+      recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: fp,
+      reversibleDefault: false, items: [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      threadId: 'th-r7-dedup', threadTitle: 'Dedup', threadLink: null, sourceRef: 't3:th-r7-dedup',
+      sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: createdAt, snoozedUntil: null,
+      resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+    });
+    const mergedPrMap = new Map([['th-r7-dedup', [{ repository: 'org/fake', number: 42, state: 'MERGED' }]]]);
+    const prBadRepo = mkCard('pr-bad-repo', 'Please merge [other/repo PR #42](https://github.com/org/fake/pull/42)');
+    const prD1 = mkCard('pr-d1', 'Please merge org/fake#42 by 5pm today');
+    const prD2 = mkCard('pr-d2', 'Please merge org/fake#42 by Dec 19');
+    const prD3 = mkCard('pr-d3', 'Please merge org/fake#42 by tomorrow morning');
+    const prD4 = mkCard('pr-d4', 'Please merge org/fake#42 by end of week');
+    const prD5 = mkCard('pr-d5', 'Please merge org/fake#42 by next Monday');
+    const prExtra = mkCard('pr-extra', 'Please merge org/fake#42 by 5pm today and deploy the site.');
+    const prChecks = cardResolutions([prBadRepo, prD1, prD2, prD3, prD4, prD5, prExtra], mergedPrMap);
+    expect(prChecks.get(prBadRepo)).toBeUndefined();
+    expect(prChecks.get(prExtra)).toBeUndefined();
+    for (const c of [prD1, prD2, prD3, prD4, prD5]) {
+      expect(prChecks.get(c), c.fingerprint).toBe('pr_merged');
+    }
+    const envProd = mkCard('env-prod', 'Sign in via https://app.example.invalid/login/prod', 'Sign in via https://app.example.invalid/login/prod', t0, 'auth_grant');
+    const envStg = mkCard('env-stg', 'Sign in via https://app.example.invalid/login/staging', 'Sign in via https://app.example.invalid/login/staging', t1, 'auth_grant');
+    const dotOld = mkCard('dot-old', 'Sign in to Vercel via https://vercel.com/oauth/device.', 'Sign in to Vercel via https://vercel.com/oauth/device.', t0, 'auth_grant');
+    const dotNew = mkCard('dot-new', 'Sign in to Vercel via https://vercel.com/oauth/device', 'Sign in to Vercel via https://vercel.com/oauth/device', t1, 'auth_grant');
+    const tsOld = mkCard('ts-old', 'Sign in to Tailscale via https://login.tailscale.com/a/OLD123', 'Sign in to Tailscale via https://login.tailscale.com/a/OLD123', t0, 'auth_grant');
+    const tsNew = mkCard('ts-new', 'Sign in to Tailscale via https://login.tailscale.com/a/NEW456', 'Sign in to Tailscale via https://login.tailscale.com/a/NEW456', t1, 'auth_grant');
+    const loginChecks = cardResolutions([envProd, envStg, dotOld, dotNew, tsOld, tsNew]);
+    expect(loginChecks.get(envProd)).toBeUndefined();
+    expect(loginChecks.get(envStg)).toBeUndefined();
+    expect(loginChecks.get(dotOld)).toBe('superseded_duplicate');
+    expect(loginChecks.get(dotNew)).toBeUndefined();
+    expect(loginChecks.get(tsOld)).toBe('superseded_duplicate');
+    expect(loginChecks.get(tsNew)).toBeUndefined();
+
+    // 9. Comms: mid-sentence/contracted when questions + schedule confirmation vs budget approval
+    const commsTeam = (ask: string, reply: string) =>
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames: ['Teammate'],
+        parsed: {
+          messages: [
+            { id: '1', sender: 'Client', text: ask, isOperator: false, sentAt: t0 },
+            { id: '2', sender: 'Teammate', text: reply, isOperator: false, sentAt: t1 },
+          ],
+          lastSender: 'Teammate',
+          lastLine: reply,
+          isOperatorLast: false,
+          tailBlock: `Client: ${ask}\nTeammate: ${reply}`,
+        },
+      });
+    expect(commsTeam('Hi, when is the call?', '3pm PKT on Zoom').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Hi, when is the call?', 'Yes').state).toBe('needs_reply');
+    expect(commsTeam("When's the call?", '3pm PKT on Zoom').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the budget when you get a chance?', 'Confirmed for 5pm').state).toBe('needs_reply');
   });
 });

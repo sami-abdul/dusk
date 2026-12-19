@@ -13,7 +13,7 @@ import { useCardReply } from '@/components/composer/useCardReply';
 import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
@@ -23,7 +23,7 @@ import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@
 import { MenuItem } from '@/components/ui/menu-item';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { ApiError, api, formatPktTime, safeHttpUrl, tomorrowMorningPktIso, tomorrowPktDate } from '@/lib/api';
+import { ApiError, api, formatPktTime, tomorrowMorningPktIso, tomorrowPktDate } from '@/lib/api';
 import { cardSource, KIND_META, URGENCY_TONE } from '@/lib/card-kinds';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
@@ -697,7 +697,7 @@ export function CardDetail({
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
-  const threadUrl = safeHttpUrl(card.threadLink);
+  const threadUrl = safeT3Link(card.threadLink);
   const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
   const showDecisions = open && !isDraftCard && !isRedundantTrackerDecisions && decision.rows.length > 0;
   const meta = [KIND_META[card.kind].label, workspaceLabel, formatPktTime(card.askCreatedAt)].filter(Boolean).join(' · ');
@@ -1078,28 +1078,37 @@ export function CardDetail({
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>
-                A previous confirmation for this draft had an uncertain outcome. Check the thread first before retrying.
+                A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
               </span>
-              <Button
-                type="button"
-                size="compact"
-                variant="secondary"
-                loading={retryingUncertainConfirm}
-                disabled={retryingUncertainConfirm || reply.sending}
-                onClick={async () => {
-                  if (retryingUncertainConfirm) return;
-                  setRetryingUncertainConfirm(true);
-                  try {
-                    await confirmDraftSent(true);
-                  } catch (err) {
-                    cardToast.error('Not confirmed', { ...toastLink, description: (err as Error).message });
-                  } finally {
-                    setRetryingUncertainConfirm(false);
-                  }
-                }}
-              >
-                Checked thread, retry send
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {threadUrl && (
+                  <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
+                    <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                      Open thread
+                    </a>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  loading={retryingUncertainConfirm}
+                  disabled={retryingUncertainConfirm || reply.sending}
+                  onClick={async () => {
+                    if (retryingUncertainConfirm) return;
+                    setRetryingUncertainConfirm(true);
+                    try {
+                      await confirmDraftSent(true);
+                    } catch (err) {
+                      cardToast.error('Not confirmed', { ...toastLink, description: (err as Error).message });
+                    } finally {
+                      setRetryingUncertainConfirm(false);
+                    }
+                  }}
+                >
+                  Retry T3 confirmation
+                </Button>
+              </div>
             </div>
           )}
           {open && isDraftCard && (

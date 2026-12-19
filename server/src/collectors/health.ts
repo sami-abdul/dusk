@@ -212,10 +212,15 @@ export async function collectHealthAndUsage(
           const canServe = acc.can_serve === true;
           const lowAccState = typeof acc.state === 'string' ? acc.state.trim().toLowerCase() : '';
           const lowAccError = typeof acc.error === 'string' ? acc.error.trim().toLowerCase() : '';
-          const authErrorRe =
-            /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out|no[_ -]?token|token[_ -]?expired|invalid[_ -]?grant)/i;
+          const stateAuthRe =
+            /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i;
+          // On usage errors with state="unknown", only hard sign-out codes (no_token, unauthorized,
+          // invalid_grant) raise urgent sign-out alerts. Routine `token_expired` self-refreshes on
+          // the next session and must not trigger quiet-hours urgent notifications.
+          const hardErrorAuthRe =
+            /(?:no[_ -]?token|unauth|invalid[_ -]?grant|signed[_ -]?out|reauth|login|auth_?required|logged[_ -]?out)/i;
           const needsReauth =
-            !canServe && (authErrorRe.test(lowAccState) || (Boolean(lowAccError) && authErrorRe.test(lowAccError)));
+            !canServe && (stateAuthRe.test(lowAccState) || (Boolean(lowAccError) && hardErrorAuthRe.test(lowAccError)));
           const isExplicitLimited =
             !canServe &&
             !needsReauth &&

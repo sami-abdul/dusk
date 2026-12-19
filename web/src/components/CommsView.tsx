@@ -17,6 +17,7 @@ import { DraftEditor } from '@/components/chat/DraftEditor';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -26,7 +27,7 @@ import { InputMessage } from '@/components/ui/input-message';
 import { MessageScroller, MessageScrollerContent } from '@/components/ui/message-scroller';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { ApiError, api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import { ApiError, api, formatPktTime, formatRelativeTime } from '@/lib/api';
 import {
   commsPreviewLine,
   commsSubjectLine,
@@ -390,7 +391,7 @@ export function CommsView({
 
   const chat = useMemo(() => (active ? buildCommsChat(active, activePendingDraft ? editableDraft : null) : []), [active, activePendingDraft, editableDraft]);
   const attention = active ? describeCommsAttention(active) : null;
-  const sourceUrl = active ? safeHttpUrl(active.threadLink) : null;
+  const sourceUrl = active ? safeT3Link(active.threadLink) : null;
   const ActiveIcon = active ? channelIcon(active.channel) : MessageSquare;
 
   const readOrCreateCommsRequestId = (storageKey: string, prefix: string): string => {
@@ -729,40 +730,49 @@ export function CommsView({
                         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
                       >
                         <span>
-                          A previous confirmation for this draft had an uncertain outcome. Check the thread first before retrying.
+                          A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
                         </span>
-                        <Button
-                          type="button"
-                          size="compact"
-                          variant="secondary"
-                          loading={confirmingId === active.id}
-                          disabled={confirmingId === active.id}
-                          onClick={async () => {
-                            if (confirmingId === active.id) return;
-                            setConfirmingId(active.id);
-                            const storageKey = `ci.commsConfirm.${active.id}.${activeBodyHash}`;
-                            const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
-                            try {
-                              const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
-                                expectedBodyHash: activeBodyHash,
-                                clientRequestId,
-                                confirmNotDelivered: true,
-                              });
-                              clearCommsRequestId(storageKey);
-                              setUncertainConfirmId(null);
-                              if (draftStorageKey) clearScopedDraft(draftStorageKey);
-                              if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
-                              onSnapshot(res.snapshot);
-                              toast.success(`Marked sent for ${active.contact}`);
-                            } catch (err) {
-                              toast.error('Not confirmed', { description: (err as Error).message });
-                            } finally {
-                              setConfirmingId((cur) => (cur === active.id ? null : cur));
-                            }
-                          }}
-                        >
-                          Checked thread, retry send
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {sourceUrl && (
+                            <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
+                              <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
+                                Open thread
+                              </a>
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="compact"
+                            variant="secondary"
+                            loading={confirmingId === active.id}
+                            disabled={confirmingId === active.id}
+                            onClick={async () => {
+                              if (confirmingId === active.id) return;
+                              setConfirmingId(active.id);
+                              const storageKey = `ci.commsConfirm.${active.id}.${activeBodyHash}`;
+                              const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
+                              try {
+                                const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
+                                  expectedBodyHash: activeBodyHash,
+                                  clientRequestId,
+                                  confirmNotDelivered: true,
+                                });
+                                clearCommsRequestId(storageKey);
+                                setUncertainConfirmId(null);
+                                if (draftStorageKey) clearScopedDraft(draftStorageKey);
+                                if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
+                                onSnapshot(res.snapshot);
+                                toast.success(`Marked sent for ${active.contact}`);
+                              } catch (err) {
+                                toast.error('Not confirmed', { description: (err as Error).message });
+                              } finally {
+                                setConfirmingId((cur) => (cur === active.id ? null : cur));
+                              }
+                            }}
+                          >
+                            Retry T3 confirmation
+                          </Button>
+                        </div>
                       </div>
                     )}
                     <DraftConfirmBar

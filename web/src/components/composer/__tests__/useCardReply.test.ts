@@ -112,6 +112,10 @@ describe('unconfirmed send verification matching', () => {
       'On it, back when done',
       'wait till I am signed in',
       'signed in, then it logged me out',
+      'Proceed once I have signed in',
+      "Continue once I've signed in",
+      "Deploy when I've signed in",
+      'signed in but got logged out',
     ]) {
       expect(shouldKeepCardOpenOnReply(authCard, 0, keepOpen), keepOpen).toBe(true);
     }
@@ -134,11 +138,21 @@ describe('unconfirmed send verification matching', () => {
       expect(shouldKeepCardOpenOnReply(authCard, 0, closeNow), closeNow).toBe(false);
     }
     const decisionCard = { kind: 'decision' as const, items: [] };
+    for (const deferral of [
+      'Not yet',
+      'I will decide tomorrow',
+      'Hold off',
+      'wait until Monday',
+      'ask me again tomorrow',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, deferral), deferral).toBe(true);
+    }
     for (const decAnswer of [
       'Use Postgres instead of MySQL',
       "Go with A, B doesn't scale",
       "Don't deploy, merge only",
       'Everything except the migration',
+      'Deploy tomorrow at 9am',
     ]) {
       expect(shouldKeepCardOpenOnReply(decisionCard, 1, decAnswer), decAnswer).toBe(false);
     }

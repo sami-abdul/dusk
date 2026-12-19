@@ -586,7 +586,7 @@ export function classifyCommsAttention(input: {
   const externalAsksWhen = Boolean(
     lastExternalMsg &&
       !externalAsksApproval &&
-      /(?:^|[.!?]\s*)when\s+(?:is|are|will|does|do|can|should|was|were)\b|\b(?:what\s+time\b|which\s+day\b|what\s+date\b)/i.test(
+      /\bwhen(?:['’]?s|\s+(?:is|are|will|does|do|can|should|was|were))\b|\b(?:what\s+time\b|which\s+day\b|what\s+date\b)/i.test(
         lastExternalMsg.text
       )
   );
@@ -636,7 +636,8 @@ export function classifyCommsAttention(input: {
     !lastExternalMsg ||
     (!topicMismatch &&
       (externalAsksApproval
-        ? teamGivesApprovalOrClosure
+        ? teamGivesApprovalOrClosure &&
+          !(teamMentionsSchedule && !sharesTopicWithAsk(lastExternalMsg.text, newest))
         : externalAsksWhen
           ? teamMentionsSchedule || sharesTopicWithAsk(lastExternalMsg.text, newest)
           : TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(lastExternalMsg.text, newest)));
