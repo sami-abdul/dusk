@@ -3444,6 +3444,8 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
     expect(commsTeam('Can you approve the PO?', 'I had already approved the PO. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'I had it approved this morning.').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'The PO had already been approved. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the PO?', 'The PO had  already been approved. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
+    expect(commsTeam('Can you approve the PO?', 'The PO had since been approved. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
 
     // 7b. Delayed (121s+) null-ID other-card echo and "Draft for Alpha (Email):" revision reconciliation
     const r12App = await createApp({
