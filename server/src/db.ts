@@ -2113,6 +2113,15 @@ export class Store {
       : suppressed ? 'waiting' : item.state;
     const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
       : suppressed ? 'resolved_by_reconciler' : item.waitReason ?? null;
+    const effectiveUpdatedAt =
+      existing &&
+      !revisedDraft &&
+      existing.state === 'approved' &&
+      Number.isFinite(Date.parse(existing.updatedAt)) &&
+      (!Number.isFinite(Date.parse(item.updatedAt)) ||
+        Date.parse(existing.updatedAt) > Date.parse(item.updatedAt))
+        ? existing.updatedAt
+        : item.updatedAt;
     const messagesJson = JSON.stringify(item.messages ?? []);
     this.db
       .prepare(
@@ -2157,7 +2166,7 @@ export class Store {
         item.threadId,
         item.threadLink,
         item.createdAt,
-        item.updatedAt,
+        effectiveUpdatedAt,
         conversationKey,
         waitReason,
         item.sourceMessageId ?? null,
@@ -2669,36 +2678,75 @@ export class Store {
       .run(new Date(Date.now()).toISOString());
   }
 
+  isMessageLocallyResolvedBefore(
+    threadId: string,
+    messageId: string,
+    beforeIso: string
+  ): boolean {
+    const beforeMs = Date.parse(beforeIso);
+    if (!Number.isFinite(beforeMs) || !messageId) return false;
+    try {
+      const commsRows = this.db
+        .prepare(
+          `SELECT state, updated_at FROM comms_items
+           WHERE thread_id = ? AND source_message_id = ? AND direction = 'outbound_draft'`
+        )
+        .all(threadId, messageId) as { state: string; updated_at: string }[];
+      const cardRows = this.db
+        .prepare(
+          `SELECT status, resolved_at, updated_at FROM cards
+           WHERE thread_id = ? AND ask_message_id = ? AND kind = 'outbound_draft'`
+        )
+        .all(threadId, messageId) as { status: string; resolved_at: string | null; updated_at: string }[];
+      if (commsRows.length === 0 && cardRows.length === 0) return false;
+      const commsClosed = commsRows.every((r) => {
+        if (r.state !== 'approved' && r.state !== 'archived') return false;
+        const ms = Date.parse(r.updated_at);
+        return Number.isFinite(ms) && ms < beforeMs;
+      });
+      const cardsClosed = cardRows.every((r) => {
+        if (r.status !== 'done' && r.status !== 'hidden') return false;
+        const ms = Date.parse(r.resolved_at ?? r.updated_at);
+        return Number.isFinite(ms) && ms < beforeMs;
+      });
+      return commsClosed && cardsClosed;
+    } catch {
+      return false;
+    }
+  }
+
   getT3ConfirmReceiptInfo(
     keys: readonly string[]
   ): { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null {
     if (keys.length === 0) return null;
     let earliestUncertain: number | null = null;
-    try {
-      const stmt = this.db.prepare(
-        'SELECT status, created_at FROM t3_confirm_receipts WHERE receipt_key = ? LIMIT 1'
-      );
-      for (const key of keys) {
-        const row = stmt.get(key) as { status?: string; created_at?: string } | undefined;
-        if (!row) continue;
-        const createdMs = row.created_at ? Date.parse(row.created_at) : Date.now();
-        const safeMs = Number.isFinite(createdMs) ? createdMs : Date.now();
-        if (row.status === 'confirmed' || !row.status) {
-          return { status: 'confirmed', createdAtMs: safeMs };
-        }
-        if (row.status === 'uncertain') {
-          earliestUncertain =
-            earliestUncertain === null ? safeMs : Math.min(earliestUncertain, safeMs);
-        }
+    // Do NOT swallow SQLite read failures here: callers fail closed (503) rather than treating
+    // a transient storage lookup failure after restart as "no prior receipt" and double-sending.
+    const stmt = this.db.prepare(
+      'SELECT status, created_at FROM t3_confirm_receipts WHERE receipt_key = ? LIMIT 1'
+    );
+    for (const key of keys) {
+      const row = stmt.get(key) as { status?: string; created_at?: string } | undefined;
+      if (!row) continue;
+      const createdMs = row.created_at ? Date.parse(row.created_at) : Date.now();
+      const safeMs = Number.isFinite(createdMs) ? createdMs : Date.now();
+      if (row.status === 'confirmed' || !row.status) {
+        return { status: 'confirmed', createdAtMs: safeMs };
       }
-    } catch {
-      // ignore read failure; caller also consults in-memory map
+      if (row.status === 'uncertain') {
+        earliestUncertain =
+          earliestUncertain === null ? safeMs : Math.min(earliestUncertain, safeMs);
+      }
     }
     return earliestUncertain !== null ? { status: 'uncertain', createdAtMs: earliestUncertain } : null;
   }
 
   getT3ConfirmReceiptStatus(keys: readonly string[]): 'confirmed' | 'uncertain' | null {
-    return this.getT3ConfirmReceiptInfo(keys)?.status ?? null;
+    try {
+      return this.getT3ConfirmReceiptInfo(keys)?.status ?? null;
+    } catch {
+      return null;
+    }
   }
 
   hasT3ConfirmReceipt(keys: readonly string[]): boolean {

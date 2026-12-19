@@ -19,6 +19,7 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import {
+  checkThreadExclusionStatus,
   getThreadSingleMessage,
   getThreadTimelineMessages,
   hashReplyText,
@@ -28,6 +29,7 @@ import {
   isThreadExcludedById,
   isValidMessageId,
   lookupActiveT3Project,
+  parseClosingBlock,
 } from './collectors/t3.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
@@ -427,6 +429,7 @@ export async function createApp(opts?: {
       excludeCommsIds: readonly string[];
       excludeReceiptKeys: readonly string[];
       sourceMessageId: string | null;
+      askFloorMs: number;
       contact: string | null;
       channel: string | null;
       fullText: string | null;
@@ -467,19 +470,33 @@ export async function createApp(opts?: {
     });
     if (filteredExpected.length === 0) return false;
     try {
-      const timeline = await getThreadTimelineMessages(config, threadId, 20);
+      const TIMELINE_LIMIT = 20;
+      const timeline = await getThreadTimelineMessages(config, threadId, TIMELINE_LIMIT);
       if (!timeline || timeline.length === 0) return false;
       const expectedNorms = new Set(
         filteredExpected.map((m) => m.trim().replace(/\s+/g, ' ').toLowerCase()).filter(Boolean)
       );
-      const isDraftLikeAssistant = (text: string): boolean =>
-        /\b(?:draft(?:\s+(?:for|to|message|email|reply|whatsapp))?|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
-          text
-        ) || /^---\s*draft\b/im.test(text);
+      const isDraftLikeAssistant = (text: string): boolean => {
+        const parsed = parseClosingBlock(text);
+        if (parsed && parsed.state === 'NEEDS YOU') {
+          return /\b(?:draft|outbound|copy\s+and\s+send|ready\s+to\s+send|confirm\s+send(?:ing)?|send\s+(?:this|the|a|an)?\s*(?:message|email|whatsapp|reply|note|draft)|(?:email|whatsapp|message)\s+to\s+[a-z])\b/i.test(
+            text
+          );
+        }
+        return (
+          /^---\s*draft\b/im.test(text) ||
+          /^\s*draft(?:\s+(?:for|to|message|email|reply|whatsapp))?\s*:/im.test(text) ||
+          /\b(?:draft\s+(?:for|to)\s+[^:\n]{1,60}:|outbound\s+draft\b|copy\s+and\s+send\b|ready\s+to\s+send\b)/i.test(
+            text
+          )
+        );
+      };
       const isConfirmEchoText = (text: string): boolean => {
         const norm = text.trim().replace(/\s+/g, ' ').toLowerCase();
         return norm === 'confirmed sent.' || /^sent message to .+\.$/.test(norm);
       };
+      const isRevisionRequestText = (text: string): boolean =>
+        /^revise the draft\b|\brevise\s+(?:the\s+|that\s+|this\s+)?draft\b/i.test(text.trim());
       const targetSnippet = (scope.fullText ?? '').trim().replace(/\s+/g, ' ').toLowerCase().slice(0, 60);
 
       // Detect any unsynced sibling draft ask directly in the live T3 timeline so a draft created
@@ -495,6 +512,21 @@ export async function createApp(opts?: {
           }
           return a.idx - b.idx;
         });
+
+      // If the 20-message page was truncated after the reservation (or after the original ask
+      // without including the ask itself), earlier intervening drafts could have been dropped.
+      if (timeline.length >= TIMELINE_LIMIT) {
+        const oldestMs = ordered[0]?.ms ?? NaN;
+        if (!Number.isFinite(oldestMs) || oldestMs >= minTimestampMs) return false;
+        if (
+          scope.sourceMessageId &&
+          !ordered.some((o) => o.msg.id === scope.sourceMessageId) &&
+          Number.isFinite(scope.askFloorMs) &&
+          oldestMs > scope.askFloorMs
+        ) {
+          return false;
+        }
+      }
 
       for (let i = 0; i < ordered.length; i++) {
         const { msg, ms: echoMs } = ordered[i];
@@ -531,12 +563,20 @@ export async function createApp(opts?: {
           ) {
             continue;
           }
-          // Ignore historical drafts already followed by a confirmation or DONE before reservation.
+          // Ignore historical drafts already locally completed/archived before reservation.
+          if (store.isMessageLocallyResolvedBefore(threadId, prior.msg.id, sinceIso)) {
+            continue;
+          }
+          // Ignore historical drafts already followed by a confirmation, revision request, or DONE
+          // before reservation.
           let resolvedBeforeReserve = false;
           for (let k = j + 1; k < i; k++) {
             const between = ordered[k];
             if (!Number.isFinite(between.ms) || between.ms >= minTimestampMs) break;
-            if (between.msg.role === 'user' && isConfirmEchoText(between.msg.text ?? '')) {
+            if (
+              between.msg.role === 'user' &&
+              (isConfirmEchoText(between.msg.text ?? '') || isRevisionRequestText(between.msg.text ?? ''))
+            ) {
               resolvedBeforeReserve = true;
               break;
             }
@@ -833,9 +873,9 @@ export async function createApp(opts?: {
         : [];
       // Validate exclusion policy and live card state BEFORE touching or clearing any uncertain
       // confirmation receipt so a rejected 403/409/503 request can never delete duplicate protection.
-      let cardThreadExcluded = false;
+      let cardExclusionStatus: 'allowed' | 'excluded' | 'unavailable' = 'allowed';
       try {
-        cardThreadExcluded = await isThreadExcludedById(config, card.threadId);
+        cardExclusionStatus = await checkThreadExclusionStatus(config, card.threadId);
       } catch (err) {
         return reply.code(503).send({
           error:
@@ -844,7 +884,14 @@ export async function createApp(opts?: {
           detail: err instanceof Error ? err.message : String(err),
         });
       }
-      if (cardThreadExcluded) {
+      if (cardExclusionStatus === 'unavailable') {
+        return reply.code(503).send({
+          error:
+            'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+          dispatchFailedBeforeDelivery: true,
+        });
+      }
+      if (cardExclusionStatus === 'excluded') {
         return reply.code(403).send({ error: 'Thread is excluded by policy' });
       }
       const preDispatchCard = store.getCardById(id);
@@ -856,7 +903,19 @@ export async function createApp(opts?: {
         return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
       }
       const pairedCommsIds = store.findPairedOutboundDraftCommsIds(card);
-      let confirmReceiptInfo = body.confirmSent ? getConfirmReceiptInfo(confirmReceiptKeys) : null;
+      let confirmReceiptInfo: { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null = null;
+      if (body.confirmSent) {
+        try {
+          confirmReceiptInfo = getConfirmReceiptInfo(confirmReceiptKeys);
+        } catch (err) {
+          return reply.code(503).send({
+            error:
+              'Could not verify prior confirmation status right now. Nothing was sent to T3; retry once storage recovers.',
+            dispatchFailedBeforeDelivery: true,
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       let hadPriorUncertainReceipt = false;
       if (confirmReceiptInfo?.status === 'uncertain') {
         if (body.confirmNotDelivered) {
@@ -893,6 +952,7 @@ export async function createApp(opts?: {
               excludeCommsIds: pairedCommsIds,
               excludeReceiptKeys: confirmReceiptKeys,
               sourceMessageId: card.askMessageId ?? null,
+              askFloorMs,
               contact: cardDraftContact,
               channel: cardDraftChannel,
               fullText: cardDraftBody,
@@ -1965,9 +2025,9 @@ export async function createApp(opts?: {
       // Enforce exclusion policy BEFORE inspecting or touching any uncertain confirmation receipt
       // so an excluded thread or policy lookup failure can never clear duplicate protection.
       if (body.action === 'approved_sent' && item.threadId) {
-        let threadExcluded = false;
+        let exclusionStatus: 'allowed' | 'excluded' | 'unavailable' = 'allowed';
         try {
-          threadExcluded = await isThreadExcludedById(config, item.threadId);
+          exclusionStatus = await checkThreadExclusionStatus(config, item.threadId);
         } catch (err) {
           return reply.code(503).send({
             error:
@@ -1976,7 +2036,14 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        if (threadExcluded) {
+        if (exclusionStatus === 'unavailable') {
+          return reply.code(503).send({
+            error:
+              'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        if (exclusionStatus === 'excluded') {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
       }
@@ -1994,8 +2061,19 @@ export async function createApp(opts?: {
           : [];
       const pairedCardIds =
         body.action === 'approved_sent' ? store.findPairedOutboundDraftCardIds(item) : [];
-      let confirmReceiptInfo =
-        body.action === 'approved_sent' ? getConfirmReceiptInfo(confirmReceiptKeys) : null;
+      let confirmReceiptInfo: { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null = null;
+      if (body.action === 'approved_sent') {
+        try {
+          confirmReceiptInfo = getConfirmReceiptInfo(confirmReceiptKeys);
+        } catch (err) {
+          return reply.code(503).send({
+            error:
+              'Could not verify prior confirmation status right now. Nothing was sent to T3; retry once storage recovers.',
+            dispatchFailedBeforeDelivery: true,
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
       let hadPriorUncertainReceipt = false;
       if (confirmReceiptInfo?.status === 'uncertain') {
         if (body.confirmNotDelivered) {
@@ -2031,6 +2109,7 @@ export async function createApp(opts?: {
               excludeCommsIds: [item.id],
               excludeReceiptKeys: confirmReceiptKeys,
               sourceMessageId: item.sourceMessageId ?? null,
+              askFloorMs: itemFloorMs,
               contact: item.contact,
               channel: item.channel,
               fullText: item.fullText,
@@ -2079,7 +2158,15 @@ export async function createApp(opts?: {
             .code(400)
             .send({ error: 'Revision requests require a linked T3 thread and a non-empty note' });
         }
-        if (await isThreadExcludedById(config, item.threadId)) {
+        const revExclusion = await checkThreadExclusionStatus(config, item.threadId);
+        if (revExclusion === 'unavailable') {
+          return reply.code(503).send({
+            error:
+              'Could not verify thread policy right now because T3 history is unavailable. Nothing was sent to T3; retry shortly.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
+        if (revExclusion === 'excluded') {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });

@@ -152,6 +152,8 @@ describe('unconfirmed send verification matching', () => {
       'Not decided yet',
       'Decide later',
       'Park this for now',
+      'Ask me again tomorrow at 9:30',
+      'I will decide tomorrow whether to merge',
     ]) {
       expect(shouldKeepCardOpenOnReply(decisionCard, 1, deferral), deferral).toBe(true);
     }

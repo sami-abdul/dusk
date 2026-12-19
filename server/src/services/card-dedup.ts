@@ -60,10 +60,16 @@ function normalizeGithubPrLinks(text: string): string | null {
         }
         return `${gh[1]}#${num}`;
       }
+      const bareRepoOnly = trimmedLabel.match(/^([a-z0-9_.-]+\/[a-z0-9_.-]+)$/i);
+      if (bareRepoOnly && bareRepoOnly[1].toLowerCase() !== repo) {
+        mismatch = true;
+        return full;
+      }
       const labelRepos = [
         ...trimmedLabel.matchAll(
-          /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?=\s*(?:pr|pull(?:\s+request)?)?\s*#?\d+\b|\s*$)/gi
+          /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?=\s*[:,-]?\s*(?:pr|pull(?:\s+request)?)?\s*#?\d+\b)/gi
         ),
+        ...trimmedLabel.matchAll(/\b(?:in|repo|repository)\s+([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/gi),
       ];
       for (const [, lblRepo] of labelRepos) {
         if (lblRepo.toLowerCase() !== repo) {

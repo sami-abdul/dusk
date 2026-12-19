@@ -2696,4 +2696,251 @@ else console.log('[]');
     expect(commsTeam('When did you send the invoice?', 'Yes').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the budget before the call?', 'Call confirmed for 5pm').state).toBe('needs_reply');
   });
+
+  it('closes Round 9 review findings across sync approved timestamps, clipped 20-msg timeline, fail-closed receipt reads, draft revisions, and regex edge cases', async () => {
+    const t0 = '2026-12-19T08:00:00.000Z';
+    const t1 = '2026-12-19T09:00:00.000Z';
+    const t2 = '2026-12-19T10:00:00.000Z';
+    const tOld = '2026-12-18T08:00:00.000Z';
+
+    const tlFile = file('r9-timeline.json');
+    const errFlag = file('r9-err.flag');
+    const r9Reader = file('reader-r9.cjs');
+    fs.writeFileSync(
+      r9Reader,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const sql = process.argv[process.argv.length - 1] || '';
+if (fs.existsSync(${JSON.stringify(errFlag)})) {
+  process.stderr.write('t3-history offline');
+  process.exit(1);
+}
+if (sql.includes('FROM orchestration_v2_projection_threads')) {
+  console.log(JSON.stringify([{ title: 'Normal Thread' }]));
+} else {
+  const data = JSON.parse(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
+  console.log(JSON.stringify(data));
+}
+`,
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(tlFile, '[]');
+    const r9App = await createApp({
+      disableTimer: true,
+      dbPath: ':memory:',
+      uploadsDir: file('uploads'),
+      configOverride: {
+        t3DataDir: directory,
+        t3HistoryBin: r9Reader,
+        t3CliBin: file('dispatch.cjs'),
+        vaultDir: directory,
+        apiToken: null,
+        workspaces,
+        operatorNames: ['Operator'],
+        excludeThreadTitlePatterns: ['secret excluded'],
+        metaThreadTitlePatterns: [],
+      },
+    });
+    const spy = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    try {
+      // 1. Two channels (Email A + WhatsApp B) for same contact: A times out, B succeeds, sync re-upserts B with old timestamp -> A STILL returns 409!
+      r9App.store.upsertCommsItem({
+        id: 'r9_ch_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Multi', subject: 'A', preview: 'Email body A', fullText: 'Email body A', sourceFile: null,
+        sourceMessageId: 'ask-ch-same', threadId: 'th-r9-ch', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      r9App.store.upsertCommsItem({
+        id: 'r9_ch_b', workspace: 'test', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Multi', subject: 'B', preview: 'WhatsApp body B', fullText: 'WhatsApp body B', sourceFile: null,
+        sourceMessageId: 'ask-ch-same', threadId: 'th-r9-ch', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r9App.app.inject({
+        url: '/api/comms/r9_ch_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r9-ch-a1' },
+      })).statusCode).toBe(504);
+      spy.mockResolvedValueOnce({ ok: true, stdout: JSON.stringify({ messageId: 'b-sent' }), stderr: '' });
+      expect((await r9App.app.inject({
+        url: '/api/comms/r9_ch_b/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r9-ch-b1' },
+      })).statusCode).toBe(200);
+      // Simulate sync re-upserting B with its original draft timestamp t0 -> must NOT rewind updated_at!
+      r9App.store.upsertCommsItem({
+        id: 'r9_ch_b', workspace: 'test', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Multi', subject: 'B', preview: 'WhatsApp body B', fullText: 'WhatsApp body B', sourceFile: null,
+        sourceMessageId: 'ask-ch-same', threadId: 'th-r9-ch', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      const echoAfter = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'echo-b', thread_id: 'th-r9-ch', role: 'user', created_by: 'user', created_at: echoAfter, text: 'Sent message to Partner Multi.' },
+      ]));
+      const rChRetry = await r9App.app.inject({
+        url: '/api/comms/r9_ch_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r9-ch-a2' },
+      });
+      expect(rChRetry.statusCode).toBe(409);
+      expect(r9App.store.getCommsById('r9_ch_a')?.state).toBe('pending_review');
+
+      // 2. Clipped 20-message timeline (echo + 19 progress notes hiding unsynced draft B) -> 409!
+      r9App.store.upsertCommsItem({
+        id: 'r9_clip_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Clip', subject: 'Clip', preview: 'Clip draft A', fullText: 'Clip draft A', sourceFile: null,
+        sourceMessageId: 'ask-clip-a', threadId: 'th-r9-clip', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r9App.app.inject({
+        url: '/api/comms/r9_clip_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r9-clip-1' },
+      })).statusCode).toBe(504);
+      const baseMs = Date.now() + 1_000;
+      const clippedMsgs = [
+        { message_id: 'clip-echo', thread_id: 'th-r9-clip', role: 'user', created_by: 'user', created_at: new Date(baseMs).toISOString(), text: 'Confirmed sent.' },
+        ...Array.from({ length: 19 }, (_, idx) => ({
+          message_id: `prog-${idx}`, thread_id: 'th-r9-clip', role: 'assistant', created_by: 'assistant',
+          created_at: new Date(baseMs + (idx + 1) * 100).toISOString(), text: `Progress update ${idx}`,
+        })),
+      ];
+      fs.writeFileSync(tlFile, JSON.stringify(clippedMsgs));
+      const rClipRetry = await r9App.app.inject({
+        url: '/api/comms/r9_clip_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r9-clip-2' },
+      });
+      expect(rClipRetry.statusCode).toBe(409);
+      expect(r9App.store.getCommsById('r9_clip_a')?.state).toBe('pending_review');
+
+      // 3. Genuine echoes STILL reconcile (200) after: (a) "I will draft the reply now.", (b) a draft revision, and (c) an earlier locally completed draft with no T3 echo
+      r9App.store.upsertCommsItem({
+        id: 'r9_local_old', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'archived',
+        contact: 'Partner Clean', subject: 'Old Local', preview: 'Old local draft', fullText: 'Old local draft', sourceFile: null,
+        sourceMessageId: 'ask-local-old', threadId: 'th-r9-clean', threadLink: null, createdAt: tOld, updatedAt: tOld,
+      });
+      r9App.store.upsertCommsItem({
+        id: 'r9_clean_v2', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Clean', subject: 'V2', preview: 'Revised draft body v2', fullText: 'Revised draft body v2', sourceFile: null,
+        sourceMessageId: 'ask-clean-v2', threadId: 'th-r9-clean', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r9App.app.inject({
+        url: '/api/comms/r9_clean_v2/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r9-clean-1' },
+      })).statusCode).toBe(504);
+      const cleanEchoAt = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-local-old', thread_id: 'th-r9-clean', role: 'assistant', created_by: 'assistant', created_at: tOld, text: 'Draft for Partner Clean: Old local draft' },
+        { message_id: 'preface-1', thread_id: 'th-r9-clean', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'I will draft the reply now.' },
+        { message_id: 'ask-clean-v1', thread_id: 'th-r9-clean', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'Draft for Partner Clean: Draft v1' },
+        { message_id: 'rev-req-1', thread_id: 'th-r9-clean', role: 'user', created_by: 'user', created_at: t0, text: 'Revise the draft for Partner Clean: make it shorter' },
+        { message_id: 'ask-clean-v2', thread_id: 'th-r9-clean', role: 'assistant', created_by: 'assistant', created_at: t1, text: 'Draft for Partner Clean: Revised draft body v2' },
+        { message_id: 'echo-clean-v2', thread_id: 'th-r9-clean', role: 'user', created_by: 'user', created_at: cleanEchoAt, text: 'Sent message to Partner Clean.' },
+      ]));
+      const dispatchesBeforeClean = spy.mock.calls.length;
+      const rCleanReconcile = await r9App.app.inject({
+        url: '/api/comms/r9_clean_v2/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r9-clean-2' },
+      });
+      expect(rCleanReconcile.statusCode).toBe(200);
+      expect(spy.mock.calls.length).toBe(dispatchesBeforeClean);
+      expect(r9App.store.getCommsById('r9_clean_v2')?.state).toBe('approved');
+
+      // 4. Transient DB error during getT3ConfirmReceiptInfo fails closed with 503 (zero dispatch)
+      r9App.store.upsertCommsItem({
+        id: 'r9_read_err', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner Err', subject: 'Err', preview: 'Err body', fullText: 'Err body', sourceFile: null,
+        sourceMessageId: 'ask-err', threadId: 'th-r9-err', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      const recSpy = vi.spyOn(r9App.store, 'getT3ConfirmReceiptInfo').mockImplementationOnce(() => {
+        throw new Error('SQLITE_BUSY');
+      });
+      const dispatchesBeforeErr = spy.mock.calls.length;
+      try {
+        const rReadErr = await r9App.app.inject({
+          url: '/api/comms/r9_read_err/confirm', method: 'POST',
+          payload: { action: 'approved_sent', clientRequestId: 'r9-err-1' },
+        });
+        expect(rReadErr.statusCode).toBe(503);
+        expect(rReadErr.json().dispatchFailedBeforeDelivery).toBe(true);
+        expect(spy.mock.calls.length).toBe(dispatchesBeforeErr);
+      } finally {
+        recSpy.mockRestore();
+      }
+
+      // 5. Offline T3 history reader returns 503 outage message (NOT 403 "Thread is excluded by policy")
+      fs.writeFileSync(errFlag, '1');
+      try {
+        const rOffline = await r9App.app.inject({
+          url: '/api/comms/r9_read_err/confirm', method: 'POST',
+          payload: { action: 'approved_sent', clientRequestId: 'r9-off-1' },
+        });
+        expect(rOffline.statusCode).toBe(503);
+        expect(rOffline.json().error).not.toMatch(/excluded by policy/i);
+        expect(rOffline.json().dispatchFailedBeforeDelivery).toBe(true);
+      } finally {
+        fs.rmSync(errFlag, { force: true });
+      }
+    } finally {
+      spy.mockRestore();
+      await r9App.app.close();
+    }
+
+    // 6. Extended decision deferrals ("Ask me again tomorrow at 9:30", "I will decide tomorrow whether to merge")
+    expect(isGeneralFollowUp('Ask me again tomorrow at 9:30')).toBe(true);
+    expect(isGeneralFollowUp('I will decide tomorrow whether to merge')).toBe(true);
+
+    // 7. RUNNING auth: "AWS login completed, waiting for tests" resolves
+    const r9AuthReader = file('reader-r9-auth.cjs');
+    fs.writeFileSync(
+      r9AuthReader,
+      `#!/usr/bin/env node
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) console.log(JSON.stringify([{ project_id: 'p1', title: 'Test', default_model_selection_json: null }]));
+else if (sql.includes('FROM orchestration_v2_projection_threads')) console.log(JSON.stringify([{ thread_id: 'th-r9-aw', project_id: 'p1', title: 'AW', provider_instance_id: 'slot', default_provider: 'codex', updated_at: ${JSON.stringify(t2)}, payload_json: '{"createdBy":"user"}', total_threads: 1, msg_count: 3 }]));
+else if (sql.includes('FROM orchestration_v2_projection_messages')) console.log(JSON.stringify([
+  { message_id: 'aw-1', thread_id: 'th-r9-aw', role: 'assistant', created_by: 'assistant', created_at: ${JSON.stringify(t0)}, text: 'NEEDS YOU\\nNeeds operator: Sign in to AWS\\nDefault: none' },
+  { message_id: 'aw-2', thread_id: 'th-r9-aw', role: 'user', created_by: 'user', created_at: ${JSON.stringify(t1)}, text: 'Keep checking the config.' },
+  { message_id: 'aw-3', thread_id: 'th-r9-aw', role: 'assistant', created_by: 'assistant', created_at: ${JSON.stringify(t2)}, text: 'AWS login completed, waiting for tests.\\n\\nRUNNING\\nNeeds operator: none\\nDefault: none' }
+]));
+else console.log('[]');
+`,
+      { mode: 0o755 }
+    );
+    const r9AuthRes = await collectFromT3({ ...server.config, t3HistoryBin: r9AuthReader, t3DataDir: directory });
+    expect(r9AuthRes.cards).toHaveLength(0);
+
+    // 8. PR label edge cases: [other/repo: PR #42] stays open; trailing feat/new-ui and login/logout resolve
+    const { cardResolutions } = await import('../services/card-dedup.js');
+    const mk = (fp: string, ask: string) => ({
+      fingerprint: fp, kind: 'decision' as const, workspace: 'test', priority: 'normal' as const,
+      basePriority: 'normal' as const, score: 50, status: 'open' as const, title: ask, summary: ask, body: ask,
+      recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: fp,
+      reversibleDefault: false, items: [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      threadId: 'th-r9-pr', threadTitle: 'PR', threadLink: null, sourceRef: 't3:th-r9-pr',
+      sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null,
+      resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+    });
+    const merged = new Map([['th-r9-pr', [{ repository: 'org/fake', number: 42, state: 'MERGED' }]]]);
+    const prColonWrong = mk('pr-cw', 'Please merge [other/repo: PR #42](https://github.com/org/fake/pull/42)');
+    const prTrailBranch = mk('pr-tb', 'Please merge [PR #42 feat/new-ui](https://github.com/org/fake/pull/42)');
+    const prTrailProse = mk('pr-tp', 'Please merge [PR #42: fix login/logout](https://github.com/org/fake/pull/42)');
+    const prCheck = cardResolutions([prColonWrong, prTrailBranch, prTrailProse], merged);
+    expect(prCheck.get(prColonWrong)).toBeUndefined();
+    expect(prCheck.get(prTrailBranch)).toBe('pr_merged');
+    expect(prCheck.get(prTrailProse)).toBe('pr_merged');
+
+    // 9. Comms future passive approval stays needs_reply
+    expect(
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames: ['Teammate'],
+        parsed: {
+          messages: [
+            { id: '1', sender: 'Client', text: 'Can you approve the budget?', isOperator: false, sentAt: t0 },
+            { id: '2', sender: 'Teammate', text: 'It will be approved at 5pm', isOperator: false, sentAt: t1 },
+          ],
+          lastSender: 'Teammate', lastLine: 'It will be approved at 5pm', isOperatorLast: false,
+          tailBlock: 'Client: Can you approve the budget?\nTeammate: It will be approved at 5pm',
+        },
+      }).state
+    ).toBe('needs_reply');
+  });
 });
