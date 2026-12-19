@@ -20,6 +20,10 @@ export const WAIT_REASON_LABELS: Record<CommsWaitReason, string> = {
   acknowledged: 'Closed with thanks',
   call: 'Call record',
   unparsed: 'Summary note',
+  archive_backfill: 'Historical archive',
+  bridge_stub: 'System notice',
+  handled_by_team: 'Handled by team',
+  resolved_by_reconciler: 'Reconciled',
 };
 
 export type CommsAttention =

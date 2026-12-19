@@ -8,6 +8,39 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{1,127}$/;
 const IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+const OPTION_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const OPTION_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MAX_OPTIONS = 24;
+
+function validPair(id: unknown, value: unknown): boolean {
+  return typeof id === 'string' && OPTION_ID_RE.test(id) &&
+    id !== 'prototype' && !Object.hasOwn(Object.prototype, id) &&
+    typeof value === 'string' && OPTION_VALUE_RE.test(value) && !value.includes('..');
+}
+
+export function isValidT3Options(raw: unknown): raw is Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const pairs = Object.entries(raw);
+  return pairs.length <= MAX_OPTIONS && pairs.every(([id, value]) => validPair(id, value));
+}
+
+/** Ignore unsupported values in older projections. Reject an invalid write as a whole. */
+export function readT3Options(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const options: Record<string, string> = {};
+  const entries = Array.isArray(raw) ? raw : Object.entries(raw).map(([id, value]) => ({ id, value }));
+  for (const item of entries) {
+    if (item && validPair(item.id, item.value)) options[item.id] = item.value;
+  }
+  const count = Object.keys(options).length;
+  return count > 0 && count <= MAX_OPTIONS ? options : undefined;
+}
+
+function optionFlags(options?: Record<string, string>): string[] {
+  return Object.entries(options ?? {}).flatMap(([id, value]) => ['--option', `${id}=${value}`]);
+}
 
 export function isValidThreadId(threadId: string): boolean {
   return THREAD_ID_RE.test(threadId);
@@ -118,8 +151,12 @@ export async function configureT3Thread(
   config: RuntimeConfig,
   threadId: string,
   providerInstanceId: string,
-  model: string
+  model: string,
+  options?: Record<string, string>
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  if (options !== undefined && !isValidT3Options(options)) {
+    return { ok: false, stdout: '', stderr: 'Invalid model options' };
+  }
   if (
     !isValidThreadId(threadId) ||
     !isValidProviderOrModel(providerInstanceId) ||
@@ -140,6 +177,7 @@ export async function configureT3Thread(
         providerInstanceId,
         '--model',
         model,
+        ...optionFlags(options),
       ],
       { timeout: 15000, maxBuffer: MAX_OUTPUT_BYTES }
     );
@@ -221,6 +259,7 @@ export async function startT3Thread(
     title?: string;
     providerInstanceId?: string;
     model?: string;
+    options?: Record<string, string>;
     worktree?: string;
     branch?: string;
   }
@@ -230,6 +269,10 @@ export async function startT3Thread(
   }
   const hasProvider = Boolean(opts.providerInstanceId?.trim());
   const hasModel = Boolean(opts.model?.trim());
+  if (opts.options !== undefined && (!isValidT3Options(opts.options) ||
+      (Object.keys(opts.options).length > 0 && !(hasProvider && hasModel)))) {
+    return { ok: false, threadId: null, stdout: '', stderr: 'Invalid model options or missing provider and model' };
+  }
   if (hasProvider !== hasModel) {
     return {
       ok: false,
@@ -267,6 +310,7 @@ export async function startT3Thread(
   }
   if (hasProvider && hasModel) {
     args.push('--provider', opts.providerInstanceId!.trim(), '--model', opts.model!.trim());
+    args.push(...optionFlags(opts.options));
   }
   if (opts.worktree) {
     args.push('--worktree', opts.worktree.trim());

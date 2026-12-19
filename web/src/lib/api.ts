@@ -1,4 +1,13 @@
+import { pr11Api } from './pr11-api';
 import type { CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
+
+let unauthorizedHandler: (() => void) | null = null;
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+export function notifyUnauthorized(): void {
+  unauthorizedHandler?.();
+}
 
 export class ApiError extends Error {
   constructor(
@@ -20,6 +29,9 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!res.ok) {
+    if (res.status === 401 && !url.startsWith('/api/auth/session')) {
+      notifyUnauthorized();
+    }
     let msg = `HTTP ${res.status}`;
     try {
       const err = (await res.json()) as { error?: string };
@@ -49,6 +61,7 @@ export interface ReplyAttachment {
 export interface CardReplyResult {
   ok: boolean;
   askSuperseded: boolean;
+  keptOpen?: boolean;
   dispatchedMessage: string;
   snapshot: DashboardSnapshot;
 }
@@ -115,6 +128,7 @@ export const api = {
       confirmSent?: boolean;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
+      clientRequestId?: string;
     }
   ) =>
     apiFetch<CardReplyResult>(`/api/cards/${id}/reply`, {
@@ -126,6 +140,7 @@ export const api = {
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         attachments: opts.attachments ?? [],
+        ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
     }),
 
@@ -145,6 +160,7 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       markDone?: boolean;
+      clientRequestId?: string;
     }
   ) =>
     apiFetch<CardDecideResult>(`/api/cards/${id}/decide`, {
@@ -156,6 +172,7 @@ export const api = {
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],
         markDone: payload.markDone,
+        clientRequestId: payload.clientRequestId,
       }),
     }),
 
@@ -174,10 +191,12 @@ export const api = {
     opts?: {
       snoozedUntil?: string | null;
       note?: string | null;
+      expectedAskMessageId?: string | null;
       rememberRule?: {
         matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
         matchValue: string;
         reason: string;
+        workspace?: string;
       };
     }
   ) =>
@@ -276,11 +295,16 @@ export const api = {
   confirmComms: (
     id: string,
     action: 'approved_sent' | 'archive' | 'request_revision',
-    revisionNote?: string
+    revisionNote?: string,
+    opts?: { expectedBodyHash?: string }
   ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/comms/${id}/confirm`, {
       method: 'POST',
-      body: JSON.stringify({ action, revisionNote }),
+      body: JSON.stringify({
+        action,
+        revisionNote,
+        ...(opts?.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
+      }),
     }),
 
   mutateTracker: (id: string, mutation: { close?: boolean; dueDate?: string }) =>
@@ -323,6 +347,8 @@ export const api = {
       { method: 'POST', body: fd }
     );
   },
+
+  ...pr11Api,
 };
 
 export function formatRelativeTime(iso: string | null | undefined): string {

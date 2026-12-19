@@ -818,6 +818,13 @@ function threadRows(nowMs, mediaPath) {
         agent('msg-rep-2', 25 * HOUR - 2 * MINUTE, 'Will do. The first report lands this Friday.'),
         agent('msg-rep-ask', 34 * MINUTE, reportAsk),
       ],
+      'thread-e2e-deploy': [
+        agent(
+          'msg-dep-ask',
+          95 * MINUTE,
+          'The package registry sign-in expired during the nightly build. I cannot publish until it is renewed.\n\nNEEDS YOU\nNeeds operator: Sign in to the package registry again.\nDefault: none, I wait for you.'
+        ),
+      ],
     },
     cutoverAsk,
     reportAsk,
@@ -982,6 +989,7 @@ function seedCards(store, nowMs, threads) {
   // A grant only the operator can make
   store.upsertCard({
     ...base,
+    ...thread('thread-e2e-deploy', 'Deploy Thread'),
     fingerprint: 'e2e_open_grant',
     kind: 'auth_grant',
     workspace: 'ws-alpha',
@@ -992,8 +1000,7 @@ function seedCards(store, nowMs, threads) {
     title: 'Deploy Thread: Registry sign-in expired',
     summary: 'Sign in to the package registry again',
     body: 'The package registry sign-in expired during the nightly build. I cannot publish until it is renewed.\n\nNEEDS YOU\nNeeds operator: Sign in to the package registry again.\nDefault: none, I wait for you.',
-    sourceRef: 't3:deploy',
-    sender: 'Deploy Thread',
+    askMessageId: 'msg-dep-ask',
     askCreatedAt: iso(95 * MINUTE),
     items: [
       {

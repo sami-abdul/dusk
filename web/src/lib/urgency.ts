@@ -32,13 +32,47 @@ export interface OpenCardSection {
   cards: InboxCard[];
 }
 
-export function getNearestDueMs(card: Pick<InboxCard, 'dueAt' | 'items'>): number | null {
+/** Extracts the answered decision index map whether stored under `{ askMessageId, items }` or flat. */
+export function getAnsweredDecisionMap(
+  card: Pick<InboxCard, 'askMessageId' | 'metadata'>
+): Record<string, unknown> {
+  const raw = card.metadata?.answeredDecisions;
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  if ('items' in obj && obj.items && typeof obj.items === 'object') {
+    const storedAskId = typeof obj.askMessageId === 'string' ? obj.askMessageId : null;
+    const currentAskId = card.askMessageId ?? null;
+    if (storedAskId !== currentAskId) return {};
+    return obj.items as Record<string, unknown>;
+  }
+  return obj;
+}
+
+/** Returns only the decision items that have not yet been answered on the current ask. */
+export function getRemainingDecisionItems(
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+): InboxCard['items'] {
+  const items = card.items ?? [];
+  if (items.length === 0) return [];
+  const answered = getAnsweredDecisionMap(card);
+  if (Object.keys(answered).length === 0) return items;
+  return items.filter((_, idx) => !(String(idx) in answered));
+}
+
+export function getNearestDueMs(
+  card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>> & Pick<InboxCard, 'dueAt' | 'items'>
+): number | null {
   const candidates: number[] = [];
   if (card.dueAt) {
     const ms = Date.parse(card.dueAt);
     if (Number.isFinite(ms)) candidates.push(ms);
   }
-  for (const it of card.items ?? []) {
+  const activeItems = getRemainingDecisionItems({
+    askMessageId: card.askMessageId ?? null,
+    items: card.items ?? [],
+    metadata: card.metadata ?? {},
+  });
+  for (const it of activeItems) {
     if (it.deadlineAt) {
       const ms = Date.parse(it.deadlineAt);
       if (Number.isFinite(ms)) candidates.push(ms);
@@ -49,7 +83,7 @@ export function getNearestDueMs(card: Pick<InboxCard, 'dueAt' | 'items'>): numbe
 }
 
 export function getUrgencyLevel(
-  card: Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>,
+  card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>> & Pick<InboxCard, 'priority' | 'kind' | 'dueAt' | 'items'>,
   nowMs = Date.now()
 ): UrgencyLevel {
   if (card.priority === 'urgent') {
@@ -128,7 +162,7 @@ function formatDurationCompact(absMs: number): string {
 }
 
 export function formatDueChip(
-  card: Pick<InboxCard, 'dueAt' | 'items'>,
+  card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>> & Pick<InboxCard, 'dueAt' | 'items'>,
   nowMs = Date.now()
 ): DueChipInfo | null {
   const dueMs = getNearestDueMs(card);

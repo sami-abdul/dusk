@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { isValidProjectId, isValidThreadId } from '../actions/t3-dispatch.js';
+import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
+import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { normalizeCommsChannel } from '../db.js';
 import type {
   CardKind,
@@ -12,6 +13,7 @@ import type {
   OpenPullRequest,
   Priority,
   RuntimeConfig,
+  T3Coverage,
   T3Project,
   ThreadMessageItem,
   Workstream,
@@ -74,13 +76,6 @@ const WEEKDAY_INDEX: Record<string, number> = {
 
 const PKT_OFFSET_MS = 5 * 3600 * 1000;
 
-function pktWallToUtcIso(year: number, month0: number, day: number, hour: number, minute: number): string | null {
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
-  const utcMs = Date.UTC(year, month0, day, hour, minute, 0, 0) - PKT_OFFSET_MS;
-  if (!Number.isFinite(utcMs)) return null;
-  return new Date(utcMs).toISOString();
-}
-
 function isValidExplicitCalendarDate(year: number, month0: number, day: number): boolean {
   if (day < 1 || day > 31 || month0 < 0 || month0 > 11) return false;
   const dt = new Date(Date.UTC(year, month0, day));
@@ -91,28 +86,28 @@ export function extractDeadlineLabel(text: string): string | null {
   if (!text) return null;
   // 1. Explicit ISO date + optional time
   const isoM = text.match(
-    /\b(?:(?:due|by|before|until)\s+)?(\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2}\s*PKT)?)\b/i
+    /\b(?:(?:due|by|before|until)\s+)?(\d{4}-\d{2}-\d{2}(?:\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC))?)\b/i
   );
   if (isoM && (isoM[0].toLowerCase() !== isoM[1].toLowerCase() || isoM[1].includes(':') || /^\d{4}-\d{2}-\d{2}$/.test(text.trim()))) {
     return isoM[1].trim();
   }
   // 2. Relative day + time or cue
   const relM = text.match(
-    /\b((?:today|tomorrow)\s+(?:at\s+)?\d{1,2}:\d{2}\s*PKT|(?:due|by|before|until)\s+(?:today|tomorrow)(?:\s+(?:at\s+)?\d{1,2}:\d{2}(?:\s*PKT)?)?)\b/i
+    /\b((?:today|tomorrow)\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC)|(?:due|by|before|until)\s+(?:today|tomorrow)(?:\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])(?:\s*(?:PKT|UTC))?)?)\b/i
   );
   if (relM) return relM[1].trim();
   // 3. Weekday + time (case-sensitive on 3-letter abbreviations to avoid matching "sat on staging")
   const dowTimeM = text.match(
-    /\b((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:'s)?\s+(?:at\s+)?\d{1,2}:\d{2}\s*PKT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:'s)?\s+(?:at\s+)?\d{1,2}:\d{2})\b/
+    /\b((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:'s)?\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC)|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:'s)?\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm]))\b/
   );
   if (dowTimeM) return dowTimeM[1].trim();
   // 4. Day + capitalized Month (+ optional time)
   const dmM = text.match(
-    /\b(\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?(?:[,\s]+(?:at\s+)?\d{1,2}:\d{2}\s*PKT)?)\b/
+    /\b(\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?(?:[,\s]+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC))?)\b/
   );
   if (dmM) return dmM[1].trim();
   // 5. Bare HH:MM PKT
-  const pktM = text.match(/\b(\d{1,2}:\d{2}\s*PKT)\b/i);
+  const pktM = text.match(/\b(\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC))\b/i);
   if (pktM) return pktM[1].trim();
   // 6. Cue + full weekday name
   const cueDowM = text.match(
@@ -127,18 +122,30 @@ export function parseDeadlineToIso(
   anchorIso?: string
 ): string | null {
   if (!text || !text.trim()) return null;
-  const trimmed = text.trim();
+  // Interpret the date, weekday and rollover in the same timezone as the clock.
+  const utc = /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*UTC\b/i.test(text);
+  const offset = utc ? 0 : PKT_OFFSET_MS;
+  const wallToUtcIso = (year: number, month: number, day: number, hour: number, minute: number) => {
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+    return new Date(Date.UTC(year, month, day, hour, minute) - offset).toISOString();
+  };
+  const trimmed = text.trim().replace(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi,
+    (_, hour, minutes, period) => {
+      const h = Number(hour);
+      const hour24 = h < 1 || h > 12 ? 99 : h % 12 + (period.toLowerCase() === 'pm' ? 12 : 0);
+      return String(hour24) + ':' + (minutes ?? '00');
+    });
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
-  const anchorPkt = new Date(anchorMs + PKT_OFFSET_MS);
-  const aYear = anchorPkt.getUTCFullYear();
-  const aMonth = anchorPkt.getUTCMonth();
-  const aDay = anchorPkt.getUTCDate();
-  const aDow = anchorPkt.getUTCDay();
+  const anchorDate = new Date(anchorMs + offset);
+  const aYear = anchorDate.getUTCFullYear();
+  const aMonth = anchorDate.getUTCMonth();
+  const aDay = anchorDate.getUTCDate();
+  const aDow = anchorDate.getUTCDay();
 
   // 1. Explicit ISO date YYYY-MM-DD (+ optional HH:MM PKT), requiring a deadline cue, time, or bare date string
   const isoMatch = trimmed.match(
-    /(?:^|\b(?:due|by|before|until|deadline(?:\s*:)?|at)\s+)(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
-  ) ?? trimmed.match(/\b(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{1,2}):(\d{2})\s*PKT\b/i);
+    /(?:^|\b(?:due|by|before|until|deadline(?:\s*:)?|at)\s+)(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/i
+  ) ?? trimmed.match(/\b(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{1,2}):(\d{2})\s*(?:PKT|UTC)\b/i);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
     const mo = Number(isoMatch[2]) - 1;
@@ -146,7 +153,7 @@ export function parseDeadlineToIso(
     if (isValidExplicitCalendarDate(y, mo, d)) {
       const h = isoMatch[4] !== undefined ? Number(isoMatch[4]) : 23;
       const mi = isoMatch[5] !== undefined ? Number(isoMatch[5]) : 59;
-      return pktWallToUtcIso(y, mo, d, h, mi);
+      return wallToUtcIso(y, mo, d, h, mi);
     }
   }
 
@@ -154,7 +161,7 @@ export function parseDeadlineToIso(
   //    Require explicit time, year+cue, or an adjacent deadline cue ("by 19 Dec", "due 19 Dec")
   //    so phrases like "Reviewed by Alex, merged 12 Dec" or "3 may be 4" never become due dates.
   const dmMatch = trimmed.match(
-    /(?:(\b(?:due|by|before|until|deadline(?:\s*:)?)\s+(?:on\s+)?))?\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/
+    /(?:(\b(?:due|by|before|until|deadline(?:\s*:)?)\s+(?:on\s+)?))?\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/
   );
   if (dmMatch) {
     const adjacentCue = Boolean(dmMatch[1]);
@@ -165,10 +172,10 @@ export function parseDeadlineToIso(
     if (month0 !== undefined && (adjacentCue || hasTime) && isValidExplicitCalendarDate(year, month0, day)) {
       const hour = hasTime ? Number(dmMatch[5]) : 23;
       const minute = hasTime ? Number(dmMatch[6]) : 59;
-      let candidate = pktWallToUtcIso(year, month0, day, hour, minute);
+      let candidate = wallToUtcIso(year, month0, day, hour, minute);
       if (candidate && !dmMatch[4] && Date.parse(candidate) < anchorMs - 180 * 24 * 3600 * 1000) {
         year += 1;
-        candidate = pktWallToUtcIso(year, month0, day, hour, minute);
+        candidate = wallToUtcIso(year, month0, day, hour, minute);
       }
       return candidate;
     }
@@ -176,7 +183,7 @@ export function parseDeadlineToIso(
 
   // 3. Relative day (today / tomorrow) + optional HH:MM PKT (checked BEFORE bare HH:MM PKT)
   const relDayMatch = trimmed.match(
-    /\b(today|tomorrow)(?:\s+(?:at|by|before)?\s*(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/i
+    /\b(today|tomorrow)(?:\s+(?:at|by|before)?\s*(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/i
   );
   if (
     relDayMatch &&
@@ -186,12 +193,12 @@ export function parseDeadlineToIso(
     const offsetDays = relDayMatch[1].toLowerCase() === 'tomorrow' ? 1 : 0;
     const hour = relDayMatch[2] !== undefined ? Number(relDayMatch[2]) : 23;
     const minute = relDayMatch[3] !== undefined ? Number(relDayMatch[3]) : 59;
-    return pktWallToUtcIso(aYear, aMonth, aDay + offsetDays, hour, minute);
+    return wallToUtcIso(aYear, aMonth, aDay + offsetDays, hour, minute);
   }
 
   // 4. Weekday + optional HH:MM PKT (case-sensitive for 3-letter forms so "sat on staging" never matches)
   const dowMatch = trimmed.match(
-    /\b(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?:'s)?(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*PKT)?)?\b/
+    /\b(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?:'s)?(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/
   );
   if (dowMatch) {
     const matchedWord = dowMatch[1];
@@ -204,10 +211,10 @@ export function parseDeadlineToIso(
         const hour = hasTime ? Number(dowMatch[2]) : 18;
         const minute = hasTime ? Number(dowMatch[3]) : 0;
         let deltaDays = (targetDow - aDow + 7) % 7;
-        let iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
+        let iso = wallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
         if (iso && deltaDays === 0 && Date.parse(iso) < anchorMs - 30 * 60_000) {
           deltaDays = 7;
-          iso = pktWallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
+          iso = wallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
         }
         return iso;
       }
@@ -215,13 +222,13 @@ export function parseDeadlineToIso(
   }
 
   // 5. Bare HH:MM PKT (rolls over calendar day cleanly across month/year boundaries)
-  const timeMatch = trimmed.match(/\b(\d{1,2}):(\d{2})\s*PKT\b/i);
+  const timeMatch = trimmed.match(/\b(\d{1,2}):(\d{2})\s*(?:PKT|UTC)\b/i);
   if (timeMatch) {
     const hour = Number(timeMatch[1]);
     const minute = Number(timeMatch[2]);
-    let iso = pktWallToUtcIso(aYear, aMonth, aDay, hour, minute);
+    let iso = wallToUtcIso(aYear, aMonth, aDay, hour, minute);
     if (iso && Date.parse(iso) < anchorMs - 30 * 60_000) {
-      iso = pktWallToUtcIso(aYear, aMonth, aDay + 1, hour, minute);
+      iso = wallToUtcIso(aYear, aMonth, aDay + 1, hour, minute);
     }
     return iso;
   }
@@ -241,7 +248,7 @@ export function classifyDefaultAction(
   const lowerDef = defText.toLowerCase();
   if (
     !defText ||
-    /^(?:none(?:\s+needed|\s+proposed)?|n\/a|no\s+default)\.?$/i.test(lowerDef)
+    /^(?:none(?:\s+needed|\s+proposed)?|n\/a|no\s+default|(?:use|take|follow|apply|do|go\s+with|pick|choose|select)\s+(?:the\s+)?(?:stated\s+|listed\s+|recommended\s+|proposed\s+)?(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|options?\s+above|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+above|\s+below)?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i.test(lowerDef)
   ) {
     return { hasDefault: false, defaultAction: '', reversible: false };
   }
@@ -274,7 +281,10 @@ export function classifyDefaultAction(
   };
 
   const lowerHint = (contextHint ?? '').toLowerCase();
+  const compoundIrreversibleRe =
+    /\b(?:(?:and|then|or)\s+(?:delete|drop|wipe|purge|erase|destroy|overwrite|truncate|send|post|publish|release|ship|deploy|merge|push|email|message|whatsapp|notify|tell|pay|buy|purchase|charge|refund|cancel|revoke|rotate|grant)\b|(?:and|or)\s+remove\b|(?:delete|erase|wipe|purge|destroy|remove|overwrite)\s+(?:the\s+|all\s+|every\s+|this\s+|that\s+|old\s+|previous\s+|existing\s+)?original\b|(?:add|provision|enable)\b.{0,32}\bpaid\s+seats?\b)/i;
   let reversible =
+    !compoundIrreversibleRe.test(lowerDef) &&
     !nonReversibleRe.test(lowerDef) &&
     !nonReversibleRe.test(strippedLead) &&
     !isIrreversibleDeploy(lowerDef, lowerHint);
@@ -296,6 +306,7 @@ export function classifyDefaultAction(
       )
       .trim();
     reversible =
+      !compoundIrreversibleRe.test(lowerHint) &&
       !nonReversibleRe.test(lowerHint) &&
       !nonReversibleRe.test(strippedHint) &&
       !isIrreversibleDeploy(lowerHint, lowerDef);
@@ -318,7 +329,7 @@ function splitInlineNumbered(text: string): string[] | null {
   ) {
     return null;
   }
-  const matches = [...trimmed.matchAll(/(?:^|[;\s])(?:\((\d{1,2})\)|(\d{1,2})\))\s+/g)];
+  const matches = [...trimmed.matchAll(/(?:^|[;\s])(?:\((\d{1,2})\)|(\d{1,2})[.)])\s+/g)];
   if (matches.length < 2) return null;
   // Require sequential 1, 2, ...
   for (let i = 0; i < matches.length; i++) {
@@ -425,12 +436,16 @@ function extractBodyNumberedDecisions(
       const firstContext = boldLead ? boldLead[2].trim() : '';
 
       let rawDefault: string | null = null;
+      let readingWrappedDefault = false;
       const ctxParts: string[] = [];
       if (firstContext) ctxParts.push(firstContext);
 
       for (const subLine of blk.bodyLines) {
         const trimmedSub = subLine.trim();
-        if (!trimmedSub) continue;
+        if (!trimmedSub) {
+          readingWrappedDefault = false;
+          continue;
+        }
         // Require an explicit colon after Default (or Default action) so ordinary prose like
         // "Default settings are unchanged." is NEVER misparsed as a proposed default.
         const defLineMatch = trimmedSub.match(
@@ -442,8 +457,18 @@ function extractBodyNumberedDecisions(
         if (defLineMatch && rawDefault === null && defLineMatch[1].trim().length > 0) {
           rawDefault = defLineMatch[1].replace(/^\*+|\*+$/g, '').trim();
           explicitDefaultCount++;
+          readingWrappedDefault = true;
           continue;
         }
+        if (
+          readingWrappedDefault &&
+          rawDefault !== null &&
+          !/^(?:[-*]\s+|#{1,3}\s+|(?:Deadline|Context|Note|Why|Risk|Impact|Option)\s*:)/i.test(trimmedSub)
+        ) {
+          rawDefault = `${rawDefault} ${trimmedSub.replace(/^\*+|\*+$/g, '').trim()}`.trim();
+          continue;
+        }
+        readingWrappedDefault = false;
         ctxParts.push(trimmedSub);
       }
 
@@ -501,6 +526,30 @@ export function isNoOpAsk(ask: string): boolean {
   return true;
 }
 
+const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
+  /\b(?:not\s+(?:yet\s+)?(?:signed|logged|done|approved|completed|finished|working|ready|able)|never\s+(?:signed|logged|done)|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user)|will\s+(?:tell|let|update|ping|reply|confirm|sign|log|do)\b|(?:tell|let)\s+you\s+(?:know\s+)?when\b|(?:once|when)\s+(?:it(?:'s|\s+is)\s+)?(?:done|signed|logged|ready)\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|not\s+yet|not\s+now|not\s+done|wait(?:ing)?\s+for|hold\s+off|before\s+(?:approving|signing|logging))\b/i;
+
+const EXPLICIT_AUTH_COMPLETION_RE =
+  /\b(?:signed\s+in|logged\s+in|done|completed|renewed|re-?authenticated|approved|carry\s+on|all\s+set|resolved|fixed)\b/i;
+
+export function isExplicitAuthCompletion(message: string): boolean {
+  const text = message.trim().replace(/\s+/g, ' ');
+  if (!text || /^see the attached files\.?$/i.test(text)) return false;
+  if (isAuthFollowUp(text)) return false;
+  return EXPLICIT_AUTH_COMPLETION_RE.test(text);
+}
+
+export function isAuthFollowUp(message: string): boolean {
+  const text = message.trim().replace(/\s+/g, ' ');
+  if (/^(?:status|updates?)[.!]*$/i.test(text)) return true;
+  if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
+  if (/\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don't) mark|any updates?|status update)\b/i.test(text)) return true;
+  if (/[?？]|\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
+  if (/^(?:how|when|where|which|what|why|is|are|does|did|(?:can|could|would|will)\s+(?:you|we|i|they|it)|do\s+(?:you|we|i|they))\b/i.test(text)) return true;
+  const asksForLink = /\b(?:new|latest|updated|fresh|another|replacement|refresh(?:ed)?|renew|regenerate|resend|reissue|re-send|send|share|generate|retry)\b/i;
+  return asksForLink.test(text) && /\b(?:links?|urls?|codes?|sign[ -]?in|log[ -]?in)\b/i.test(text);
+}
+
 export function hashReplyText(text: string): string {
   return crypto.createHash('sha1').update(text.trim().replace(/\s+/g, ' ')).digest('hex').slice(0, 20);
 }
@@ -514,7 +563,9 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
   const cleaned = stripFencedCodeBlocks(text);
   const tailOffset = Math.max(0, cleaned.length - 3500);
   const tail = cleaned.slice(tailOffset);
-  const lines = tail.split(/\r?\n/).map((l) => l.trim());
+  const lines = tail.split(/\r?\n/).map((l) => l.trim()
+    .replace(/^\*\*(NEEDS YOU|DONE|RUNNING|FAILED)\*\*$/, '$1')
+    .replace(/^\*\*(Needs operator|Default)(?::\*\*|\*\*:)\s*/i, '$1: '));
   let stateIdx = -1;
   let state: ParsedClosingBlock['state'] | null = null;
 
@@ -530,6 +581,7 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
 
   const items: NeedsOperatorItem[] = [];
   let currentAsk: string | null = null;
+  let currentDef: string | null = null;
   let hadExplicitAskLine = false;
 
   const pushAskWithDefault = (ask: string, rawDef: string | null) => {
@@ -548,32 +600,50 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
     });
   };
 
+  const flushCurrent = () => {
+    if (currentAsk && !isNoOpAsk(currentAsk)) {
+      pushAskWithDefault(currentAsk, currentDef);
+    }
+    currentAsk = null;
+    currentDef = null;
+  };
+
   for (let i = stateIdx + 1; i < lines.length; i++) {
     const line = lines[i];
-    if (!line) continue;
+    if (!line) {
+      if (currentDef !== null) flushCurrent();
+      continue;
+    }
+    if (/^---+$/.test(line) || line === 'NEEDS YOU' || line === 'DONE' || line === 'RUNNING' || line === 'FAILED') {
+      flushCurrent();
+      continue;
+    }
     const askMatch = line.match(/^Needs operator:\s*(.+)$/i);
     if (askMatch) {
       hadExplicitAskLine = true;
-      if (currentAsk && !isNoOpAsk(currentAsk)) {
-        pushAskWithDefault(currentAsk, null);
-      }
+      flushCurrent();
       currentAsk = askMatch[1].trim();
       continue;
     }
     const defMatch = line.match(/^Default:\s*(.+)$/i);
     if (defMatch) {
       const defText = defMatch[1].trim();
-      if (currentAsk && !isNoOpAsk(currentAsk)) {
-        pushAskWithDefault(currentAsk, defText);
-        currentAsk = null;
-      } else if (currentAsk) {
-        currentAsk = null;
+      if (currentAsk) {
+        currentDef = currentDef ? `${currentDef} ${defText}` : defText;
       }
+      continue;
+    }
+    if (currentDef !== null) {
+      // Preserve wrapped continuation lines of Default: (e.g. "Default: Save a draft\nand email the team when ready").
+      currentDef = `${currentDef} ${line}`.trim();
+      continue;
+    }
+    if (currentAsk) {
+      currentAsk = `${currentAsk} ${line}`.trim();
+      continue;
     }
   }
-  if (currentAsk && !isNoOpAsk(currentAsk)) {
-    pushAskWithDefault(currentAsk, null);
-  }
+  flushCurrent();
 
   // Upgrade single-summary closing block into granular per-decision items when body or inline text enumerates them
   if (state === 'NEEDS YOU' && items.length <= 1 && !(hadExplicitAskLine && items.length === 0)) {
@@ -602,8 +672,8 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
             defaultAction: defInfo.defaultAction,
             hasDefault: defInfo.hasDefault,
             reversible: defInfo.reversible,
-            deadlinePkt: ownPkt ?? (defInfo.hasDefault ? closingDeadlinePkt : null),
-            deadlineAt: ownIso ?? (defInfo.hasDefault ? closingDeadlineAt : null),
+            deadlinePkt: ownPkt ?? (!inlineDefs && defInfo.hasDefault ? closingDeadlinePkt : null),
+            deadlineAt: ownIso ?? (!inlineDefs && defInfo.hasDefault ? closingDeadlineAt : null),
           });
         }
         if (expanded.length >= 2) {
@@ -637,7 +707,7 @@ export function extractDraftBlocks(text: string): {
 }[] {
   const results: { contact: string; channel: string; body: string }[] = [];
   const regex =
-    /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|NEEDS YOU|DONE|\*\*Draft for)|$)/g;
+    /\*\*Draft for ([^,\n*]+),\s*([^*\n]+)\*\*\s*\n+([\s\S]*?)(?=\n(?:Used:|Assumed:|(?:\*\*)?(?:NEEDS YOU|DONE)|\*\*Draft for)|$)/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
     const body = m[3].trim();
@@ -684,7 +754,7 @@ export function inferCardKindAndPriority(
     return { kind: 'outbound_draft', priority: 'high' };
   }
   if (
-    /\b(sign ?in|login|grant|sso|aws|oauth|token|credential|api key|revoke|reauth|search console|2fa|otp)\b/.test(
+    /\b(sign[ -]?in|log[ -]?in|grant|sso|aws|oauth|token|credential|api key|revoke|reauth|search console|2fa|otp)\b/.test(
       low
     )
   ) {
@@ -704,7 +774,7 @@ export function fingerprintAsk(threadId: string, kind: string, keyText: string):
   return crypto.createHash('sha1').update(`${threadId}|${kind}|${norm}`).digest('hex').slice(0, 20);
 }
 
-function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: string): string {
+export function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: string): string {
   const clauses: string[] = [];
   for (const rawPat of config.excludeThreadTitlePatterns) {
     const trimmed = rawPat.trim();
@@ -730,7 +800,7 @@ function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: string): st
   return clauses.join('\n      ');
 }
 
-async function runT3Sql<T>(
+export async function runT3Sql<T>(
   config: RuntimeConfig,
   query: string
 ): Promise<{ rows: T[]; error: string | null }> {
@@ -738,10 +808,12 @@ async function runT3Sql<T>(
     const { stdout } = await execFileAsync(
       config.t3HistoryBin,
       ['sql', '--json', '--max-rows', '400', '--timeout', '15', query],
-      { maxBuffer: 12 * 1024 * 1024 }
+      { maxBuffer: 12 * 1024 * 1024, timeout: 20000 }
     );
     const parsed = JSON.parse(stdout);
-    return { rows: Array.isArray(parsed) ? (parsed as T[]) : [], error: null };
+    return Array.isArray(parsed)
+      ? { rows: parsed as T[], error: null }
+      : { rows: [], error: 'Invalid T3 history response' };
   } catch (err: unknown) {
     const e = err as { code?: number; stderr?: string; stdout?: string; message?: string };
     const stderr = (e.stderr ?? '').trim();
@@ -750,9 +822,8 @@ async function runT3Sql<T>(
     if (e.code === 1 && !stderr && (!stdout || stdout === '[]')) {
       return { rows: [], error: null };
     }
-    const msg = stderr || e.message || 't3-history sql failed';
-    console.warn('[t3-collector] t3-history sql failed:', msg);
-    return { rows: [], error: msg };
+    // Errors can include a CLI command or a fragment of the response.
+    return { rows: [], error: 't3-history sql failed' };
   }
 }
 
@@ -782,6 +853,7 @@ interface RawThreadRow {
   updated_at: string;
   payload_json: string;
   msg_count: number;
+  total_threads: number;
 }
 
 interface RawMsgRow {
@@ -828,6 +900,7 @@ export function isValidMessageId(id: string): boolean {
 }
 
 interface RawTimelineMsgRow extends RawMsgRow {
+  run_id?: string | null;
   is_truncated?: number;
 }
 
@@ -849,6 +922,7 @@ export async function getThreadTimelineMessages(
     `SELECT
       message_id,
       thread_id,
+      json_extract(payload_json, '$.runId') AS run_id,
       role,
       json_extract(payload_json, '$.createdBy') AS created_by,
       created_at,
@@ -874,6 +948,7 @@ export async function getThreadTimelineMessages(
     .reverse()
     .map((m) => ({
       id: m.message_id,
+      runId: m.run_id,
       role: m.role === 'user' || m.role === 'assistant' ? m.role : 'system',
       createdBy: m.created_by,
       createdAt: m.created_at,
@@ -895,6 +970,7 @@ export async function getThreadSingleMessage(
     `SELECT
       message_id,
       thread_id,
+      json_extract(payload_json, '$.runId') AS run_id,
       role,
       json_extract(payload_json, '$.createdBy') AS created_by,
       created_at,
@@ -912,6 +988,7 @@ export async function getThreadSingleMessage(
   const m = res.rows[0];
   return {
     id: m.message_id,
+    runId: m.run_id,
     role: m.role === 'user' || m.role === 'assistant' ? m.role : 'system',
     createdBy: m.created_by,
     createdAt: m.created_at,
@@ -980,6 +1057,8 @@ export interface LatestHumanMessageInfo {
 }
 
 export interface T3CollectionResult {
+  coverage: T3Coverage;
+  pullRequestsByThread: Map<string, PullRequestState[]>;
   cards: Omit<InboxCard, 'id' | 'updatedAt'>[];
   workstreams: Workstream[];
   projects: T3Project[];
@@ -1003,11 +1082,12 @@ export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
 
 const DISPATCH_MATCH_BACKWARD_MS = 15_000;
 const DISPATCH_MATCH_FORWARD_MS = 10 * 60_000;
-const THREAD_MSG_WINDOW_SIZE = 30;
+const THREAD_MSG_WINDOW_SIZE = 60;
 
 export function findDispatchedMessageIndices(
   messages: { message_id: string; role: string; created_by: string | null; created_at: string; text: string | null }[],
-  dispatched: DispatchedReplyRecord[] | undefined
+  dispatched: DispatchedReplyRecord[] | undefined,
+  windowFull = messages.length >= 30 // Older callers supplied 30-message windows.
 ): Set<number> {
   const matched = new Set<number>();
   if (!dispatched || dispatched.length === 0) return matched;
@@ -1027,10 +1107,10 @@ export function findDispatchedMessageIndices(
     }
   }
 
-  // If the fetched window is full (>=30 rows), any dispatch older than the earliest message in the window
+  // If the fetched window is full, any dispatch older than the earliest message in the window
   // already scrolled off; skip it in Pass 2 so a later direct T3 message with identical text is never swallowed.
   const earliestWindowMs =
-    messages.length >= THREAD_MSG_WINDOW_SIZE ? Date.parse(messages[0]?.created_at ?? '') : NaN;
+    windowFull ? Date.parse(messages[0]?.created_at ?? '') : NaN;
 
   // Pass 2: chronological 1-to-1 hash + time-window matching [-15s, +10m]
   // Chronological order ensures an inbox echo consumes its dispatch before any later direct human reply with the same text.
@@ -1155,12 +1235,21 @@ export function normalizeOpenPullRequests(
 
 export async function collectFromT3(
   config: RuntimeConfig,
-  dispatchedRepliesByThread: DispatchedRepliesByThread = new Map()
+  dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
+  runtimeThreadIds: ReadonlySet<string> = new Set(),
+  openThreadIds: readonly string[] = []
 ): Promise<T3CollectionResult> {
   const since14d = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
   const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
   const titleExclSql = buildSqlExclusionClauses(config, 't.title');
   const parentTitleExclSql = buildSqlExclusionClauses(config, 'pt.title');
+
+  const coverage: T3Coverage = {
+    incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0,
+  };
+  const pullRequestsByThread = new Map<string, PullRequestState[]>();
+  const priorityIds = [...new Set([...openThreadIds, ...runtimeThreadIds])].filter(isValidThreadId)
+    .slice(0, 200).map((id) => "'" + id + "'").join(',') || 'NULL';
 
   // 1. Active operator-opened root threads from last 14 days (never agent-opened or scheduled project threads)
   const threadsRes = await runT3Sql<RawThreadRow>(
@@ -1173,6 +1262,7 @@ export async function collectFromT3(
       t.default_provider,
       t.updated_at,
       t.payload_json,
+      COUNT(*) OVER () AS total_threads,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
@@ -1185,8 +1275,15 @@ export async function collectFromT3(
       AND t.thread_id NOT LIKE 'thread:subagent:%'
       AND t.updated_at >= '${since14d}'
       ${titleExclSql}
-    ORDER BY t.updated_at DESC
-    LIMIT 100`
+    ORDER BY CASE
+      WHEN t.thread_id IN (${priorityIds}) OR json_extract(t.payload_json, '$.pendingRequestCount') > 0 THEN 0
+      WHEN EXISTS (SELECT 1 FROM (
+          SELECT m.payload_json FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT ${THREAD_MSG_WINDOW_SIZE}
+        ) WHERE payload_json LIKE '%NEEDS YOU%') THEN 1
+      WHEN json_extract(t.payload_json, '$.pinned') OR json_extract(t.payload_json, '$.openPullRequestCount') > 0 THEN 2
+      ELSE 3 END, t.updated_at DESC, t.thread_id
+    LIMIT 200`
   );
 
   if (threadsRes.error) {
@@ -1200,7 +1297,7 @@ export async function collectFromT3(
       latestHumanReplyByThread: new Map(),
       latestHumanMessageByThread: new Map(),
       latestDoneAtByThread: new Map(),
-      t3Error: threadsRes.error,
+      coverage, pullRequestsByThread, t3Error: threadsRes.error,
     };
   }
 
@@ -1302,9 +1399,10 @@ export async function collectFromT3(
     providerRuns24h.set(r.acct, { runs: Number(r.runs), failed: Number(r.failed) });
   }
 
-  // 4. For the top 40 most active user-opened threads, inspect recent messages in batches of 10
-  //    (at most 300 rows per batch, safely under t3-history --max-rows 400 so zero threads are ever dropped).
-  const topThreads = activeThreads.slice(0, 40).filter((t) => isValidThreadId(t.thread_id));
+  // Six threads of 60 messages fit under the history reader's 400-row cap.
+  const topThreads = activeThreads.filter((t) => isValidThreadId(t.thread_id));
+  coverage.threadsOmitted = Math.max(0, Number(threadsRes.rows[0]?.total_threads ?? 0) - threadsRes.rows.length);
+  coverage.messageWindowsTruncated = topThreads.filter((t) => t.msg_count > THREAD_MSG_WINDOW_SIZE).length;
   const cards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const workstreams: Workstream[] = [];
   const draftComms: CommsItem[] = [];
@@ -1313,6 +1411,7 @@ export async function collectFromT3(
   const latestDoneAtByThread = new Map<string, string>();
 
   if (topThreads.length === 0) {
+    coverage.incomplete = coverage.threadsOmitted > 0;
     return {
       cards,
       workstreams,
@@ -1323,14 +1422,15 @@ export async function collectFromT3(
       latestHumanReplyByThread,
       latestHumanMessageByThread,
       latestDoneAtByThread,
-      t3Error: null,
+      coverage, pullRequestsByThread, t3Error: null,
     };
   }
 
   const msgsByThread = new Map<string, RawMsgRow[]>();
-  const THREAD_BATCH_SIZE = 10;
-  for (let b = 0; b < topThreads.length; b += THREAD_BATCH_SIZE) {
-    const batch = topThreads.slice(b, b + THREAD_BATCH_SIZE);
+  const THREAD_BATCH_SIZE = Math.floor(400 / THREAD_MSG_WINDOW_SIZE);
+  const withMessages = topThreads.filter((thread) => thread.msg_count !== 0);
+  for (let b = 0; b < withMessages.length; b += THREAD_BATCH_SIZE) {
+    const batch = withMessages.slice(b, b + THREAD_BATCH_SIZE);
     const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
     const batchRes = await runT3Sql<RawMsgRow>(
       config,
@@ -1352,7 +1452,7 @@ export async function collectFromT3(
       )
       SELECT message_id, thread_id, role, created_by, created_at, text
       FROM ranked
-      WHERE rn <= 30
+      WHERE rn <= ${THREAD_MSG_WINDOW_SIZE}
       ORDER BY thread_id, created_at ASC`
     );
 
@@ -1367,7 +1467,7 @@ export async function collectFromT3(
         latestHumanReplyByThread,
         latestHumanMessageByThread,
         latestDoneAtByThread,
-        t3Error: batchRes.error,
+        coverage, pullRequestsByThread, t3Error: batchRes.error,
       };
     }
 
@@ -1394,12 +1494,16 @@ export async function collectFromT3(
       th.provider_instance_id ?? modelSelection.instanceId ?? th.default_provider ?? 'unknown'
     );
     const activeModel = String(modelSelection.model ?? 'unknown');
+    const activeOptions = readT3Options(modelSelection.options);
 
     // Open PRs from thread payload (T3 stores state and CI/review details under pr.snapshot)
     const rawPrs = Array.isArray(payload.pullRequests)
       ? (payload.pullRequests as Record<string, unknown>[])
       : [];
     const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
+    const tracked = trackedPullRequests(rawPrs);
+    pullRequestsByThread.set(th.thread_id, tracked);
+    coverage.threadsScanned++;
 
     // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';
@@ -1419,11 +1523,13 @@ export async function collectFromT3(
     // Find newest substantive human reply directly in T3 (ignoring housekeeping and matched single-card inbox dispatches)
     const dispatchedIndices = findDispatchedMessageIndices(
       threadMsgs,
-      dispatchedRepliesByThread.get(th.thread_id)
+      dispatchedRepliesByThread.get(th.thread_id),
+      threadMsgs.length >= THREAD_MSG_WINDOW_SIZE
     );
     const isHousekeepingText = (txt: string): boolean => {
       const trimmed = txt.trim();
       return (
+        isAuthFollowUp(trimmed) ||
         /^(?:min|max)\s+lane$/i.test(trimmed) ||
         /^Sent message to .+\.$/i.test(trimmed) ||
         /^Revise the draft for /i.test(trimmed) ||
@@ -1469,6 +1575,9 @@ export async function collectFromT3(
     const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
     let latestAsstBlock: ParsedClosingBlock | null = null;
     const latestDraftByContact = new Map<string, CommsItem>();
+    const draftId = (contact: string, body: string) => 'draft_' + fingerprintAsk(
+      th.thread_id, 'draft', contact + '|' + body.slice(0, 80)
+    );
 
     for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
@@ -1496,7 +1605,7 @@ export async function collectFromT3(
         const drafts = extractDraftBlocks(msg.text);
         for (const dr of drafts) {
           const contactKey = dr.contact.toLowerCase();
-          const commId = `draft_${fingerprintAsk(th.thread_id, 'draft', `${dr.contact}|${dr.body.slice(0, 80)}`)}`;
+          const commId = draftId(dr.contact, dr.body);
           latestDraftByContact.set(contactKey, {
             id: commId,
             workspace,
@@ -1525,8 +1634,9 @@ export async function collectFromT3(
     const runningSummary: string[] = [];
     const seenFingerprints = new Set<string>();
 
-    // Emit cards for distinct unresolved asks (newest first, up to 3 per thread)
-    for (const entry of unresolvedAsks.slice(-3).reverse()) {
+    // Count distinct actionable asks after resolving duplicates and terminal PRs.
+    const candidates: T3CollectionResult['cards'] = [];
+    for (const entry of unresolvedAsks.reverse()) {
       const askMsg = threadMsgs[entry.idx];
       let buriedTurns = 0;
       for (let j = entry.idx + 1; j < threadMsgs.length; j++) {
@@ -1613,18 +1723,13 @@ export async function collectFromT3(
         items.length > 0 &&
         items.every((it) => Boolean(it.hasDefault) && Boolean(it.reversible) && it.defaultAction.trim().length > 0);
 
-      const fp = fingerprintAsk(th.thread_id, kind, primaryAsk);
+      const key = items.length > 1 ? items.map((item) => item.ask).join('\n') : primaryAsk;
+      const fp = fingerprintAsk(th.thread_id, kind,
+        key.length > 140 ? crypto.createHash('sha256').update(key).digest('hex') : key);
       if (seenFingerprints.has(fp)) continue;
       seenFingerprints.add(fp);
 
-      for (const it of items) {
-        if (!blockedOnMeSummary.includes(it.ask)) blockedOnMeSummary.push(it.ask);
-      }
-      if (items.length === 0 && !blockedOnMeSummary.includes(primaryAsk)) {
-        blockedOnMeSummary.push(primaryAsk);
-      }
-
-      cards.push({
+      candidates.push({
         fingerprint: fp,
         kind,
         workspace,
@@ -1659,8 +1764,10 @@ export async function collectFromT3(
           lane,
           closingState: entry.block.state,
           openPrCount: openPrs.length,
+          pullRequests: tracked,
           ...(primaryDraft
             ? {
+                draftId: draftId(primaryDraft.contact, primaryDraft.body),
                 draftBody: primaryDraft.body,
                 draftContact: primaryDraft.contact,
                 draftChannel: primaryDraft.channel,
@@ -1668,6 +1775,26 @@ export async function collectFromT3(
             : {}),
         },
       });
+    }
+
+    const closures = cardResolutions(candidates, pullRequestsByThread);
+    let outstanding = 0;
+    for (const card of candidates) {
+      const reason = closures.get(card);
+      if (reason) {
+        cards.push({ ...card, status: 'done', resolutionNote: reason, resolutionReason: reason,
+          resolvedAt: new Date().toISOString() });
+        continue;
+      }
+      if (outstanding >= 10) {
+        coverage.asksOmitted++;
+        continue;
+      }
+      outstanding++;
+      cards.push(card);
+      for (const ask of card.items.length ? card.items.map((it) => it.ask) : [card.summary]) {
+        if (!blockedOnMeSummary.includes(ask)) blockedOnMeSummary.push(ask);
+      }
     }
 
     const childWorkers = workersByParent.get(th.thread_id) ?? [];
@@ -1698,6 +1825,7 @@ export async function collectFromT3(
             : 'idle';
 
     const isImportant =
+      runtimeThreadIds.has(th.thread_id) ||
       payload.pinned === true ||
       blockedOnMeSummary.length > 0 ||
       openPrs.length > 0 ||
@@ -1714,6 +1842,7 @@ export async function collectFromT3(
         status: wsStatus,
         activeProvider,
         activeModel,
+        activeOptions,
         lane,
         blockedOnMeCount: blockedOnMeSummary.length,
         waitingOnOthersCount: waitingOnOthersSummary.length,
@@ -1729,6 +1858,7 @@ export async function collectFromT3(
     }
   }
 
+  coverage.incomplete = coverage.threadsOmitted > 0 || coverage.messageWindowsTruncated > 0 || coverage.asksOmitted > 0;
   return {
     cards,
     workstreams,
@@ -1739,6 +1869,6 @@ export async function collectFromT3(
     latestHumanReplyByThread,
     latestHumanMessageByThread,
     latestDoneAtByThread,
-    t3Error: null,
+    coverage, pullRequestsByThread, t3Error: null,
   };
 }

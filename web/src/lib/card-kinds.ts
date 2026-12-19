@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { InboxCard } from '@/lib/types';
 import type { Tone } from '@/components/ToneBadge';
-import type { UrgencyLevel } from '@/lib/urgency';
+import { getRemainingDecisionItems, type UrgencyLevel } from '@/lib/urgency';
 
 export const KIND_META: Record<InboxCard['kind'], { label: string; icon: LucideIcon }> = {
   decision: { label: 'Decision', icon: Sparkles },
@@ -22,9 +22,24 @@ export const KIND_META: Record<InboxCard['kind'], { label: string; icon: LucideI
   failed_run: { label: 'Failed run', icon: AlertTriangle },
 };
 
-/** The line a card is known by: the ask's summary, or the title for cards the system wrote. */
-export function cardHeadline(card: Pick<InboxCard, 'kind' | 'title' | 'summary'>): string {
-  return card.kind === 'connector_alert' || card.kind === 'tracker_triage' ? card.title : card.summary;
+/** The line a card is known by: the ask's summary (preferring remaining open items after partial answers), or the title for system cards. */
+export function cardHeadline(
+  card: Pick<InboxCard, 'kind' | 'title' | 'summary'> &
+    Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>>
+): string {
+  if (card.kind === 'connector_alert' || card.kind === 'tracker_triage') return card.title;
+  const total = card.items?.length ?? 0;
+  if (total > 1) {
+    const remaining = getRemainingDecisionItems({
+      askMessageId: card.askMessageId ?? null,
+      items: card.items ?? [],
+      metadata: card.metadata ?? {},
+    });
+    if (remaining.length > 0 && remaining.length < total) {
+      return remaining[0].ask;
+    }
+  }
+  return card.summary;
 }
 
 /** Who the card is from, as the queue and the detail header show it. */

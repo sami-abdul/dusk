@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
-import type { InboxCard, NeedsOperatorItem } from '../types.js';
+import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
@@ -102,6 +102,34 @@ export function isDecisionItemSensitive(
   return classified.kind === 'auth_grant' || classified.kind === 'outbound_draft';
 }
 
+// Keep the original item indices for subsequent decisions and stale-ask checks.
+export function remainingDecisionSummary(card: InboxCard) {
+  const answered = extractValidAnsweredDecisions(card);
+  if (Object.keys(answered).length === 0) return null;
+  const remaining = card.items.filter((_, i) => !answered[String(i)]);
+  const first = remaining[0];
+  const earliest = remaining.filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
+    .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
+  const priorities = remaining.map((item) => inferCardKindAndPriority(
+    'NEEDS YOU', [item.ask, item.context, item.defaultAction].join(' '), false
+  ).priority);
+  const priority: Priority = priorities.includes('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now())
+    ? 'urgent' : priorities.includes('high') ? 'high' : 'normal';
+  const defaults = remaining.filter((item) => item.hasDefault).map((item) =>
+    remaining.length === 1 ? item.defaultAction : item.itemNumber + '. ' + item.defaultAction);
+  const summary = first?.ask ?? 'All decisions answered';
+  return {
+    title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
+    summary,
+    recommendedDefault: defaults.join(' | ') || null,
+    dueAt: earliest?.deadlineAt ?? null,
+    defaultDeadlinePkt: earliest ? earliest.deadlinePkt : first?.deadlinePkt ?? null,
+    remainingCount: remaining.length,
+    priority,
+    basePriority: priority,
+  };
+}
+
 export function validateAndComposeDecisions(
   card: InboxCard,
   payload: DecisionRequestPayload,
@@ -158,14 +186,14 @@ export function validateAndComposeDecisions(
 
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
-    const hasRealDefault = Boolean(item.hasDefault && item.defaultAction.trim().length > 0);
+    const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
+    const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     const sensitiveItem = isDecisionItemSensitive(item);
-    const effectiveReversible =
-      Boolean(item.reversible) &&
-      classifyDefaultAction(item.defaultAction, `${item.ask} ${item.context ?? ''}`).reversible;
+    const effectiveReversible = Boolean(item.reversible) && defaultInfo.reversible;
 
     if (d.choice === 'default' || d.choice === 'approve') {
-      if (card.kind === 'outbound_draft' || card.kind === 'auth_grant' || sensitiveItem) {
+      const sensitiveCard = card.kind === 'outbound_draft' || card.kind === 'auth_grant';
+      if (sensitiveItem || (sensitiveCard && !card.items.some(isDecisionItemSensitive))) {
         return {
           ok: false,
           status: 400,

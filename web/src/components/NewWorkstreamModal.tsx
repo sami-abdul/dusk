@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { GitBranch, Loader2, Mic, MicOff, Plus, Send, X } from 'lucide-react';
+import { buildFallbackProviderCatalog, ModelEffortPicker } from '@/components/composer/ModelEffortPicker';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
-import { api } from '@/lib/api';
+import { pr11Api } from '@/lib/pr11-api';
+import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
-import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
 import type { DashboardSnapshot } from '@/lib/types';
 
 export function NewWorkstreamModal({
@@ -13,6 +15,7 @@ export function NewWorkstreamModal({
   onClose,
   snapshot,
   workspaceFilter,
+  providerCatalog = [],
   onSnapshot,
   onStarted,
 }: {
@@ -20,31 +23,33 @@ export function NewWorkstreamModal({
   onClose: () => void;
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
+  providerCatalog?: ProviderCatalogEntry[];
   onSnapshot: (snap: DashboardSnapshot) => void;
   onStarted?: () => void;
 }) {
   const projects = snapshot.projects ?? [];
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(open, dialogRef, { autoFocus: false });
   const wsLabelMap = useMemo(() => {
     const m = new Map<string, string>();
     for (const w of snapshot.workspaces) m.set(w.id, w.label);
     return m;
   }, [snapshot.workspaces]);
 
-  const sortedSubs = useMemo(() => {
-    return snapshot.subscriptions.slice().sort((a, b) => {
-      if (a.canServe !== b.canServe) return a.canServe ? -1 : 1;
-      const ao = a.routingOrder ?? 99;
-      const bo = b.routingOrder ?? 99;
-      if (ao !== bo) return ao - bo;
-      return (a.sevenDayPct ?? 0) - (b.sevenDayPct ?? 0);
-    });
-  }, [snapshot.subscriptions]);
+  const catalogEntries = useMemo(
+    () =>
+      providerCatalog.length > 0
+        ? providerCatalog
+        : buildFallbackProviderCatalog(snapshot.subscriptions),
+    [providerCatalog, snapshot.subscriptions]
+  );
 
+  // Never silently preselect a different workspace's project when a specific workspace is filtered.
   const defaultProjectId = useMemo(() => {
     if (projects.length === 0) return '';
     if (workspaceFilter !== 'all') {
       const wsMatch = projects.find((p) => p.workspace === workspaceFilter);
-      if (wsMatch) return wsMatch.id;
+      return wsMatch?.id ?? '';
     }
     const nonEmpty = projects.find((p) => p.title.toLowerCase() !== 'no project');
     return nonEmpty?.id ?? projects[0].id;
@@ -54,6 +59,8 @@ export function NewWorkstreamModal({
   const [title, setTitle] = useState('');
   const [selectedSub, setSelectedSub] = useState<string>('default');
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState<string | null>(null);
+  const [effortOptionId, setEffortOptionId] = useState<string | null>(null);
   const [useWorktree, setUseWorktree] = useState(false);
   const [worktreeRef, setWorktreeRef] = useState('main');
   const [branchName, setBranchName] = useState('');
@@ -78,6 +85,8 @@ export function NewWorkstreamModal({
       setTitle('');
       setSelectedSub('default');
       setModel('');
+      setEffort(null);
+      setEffortOptionId(null);
       setUseWorktree(false);
       setWorktreeRef('main');
       setBranchName('');
@@ -108,29 +117,6 @@ export function NewWorkstreamModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  const selectedSubObj = useMemo(
-    () => sortedSubs.find((s) => s.providerId === selectedSub) ?? null,
-    [sortedSubs, selectedSub]
-  );
-
-  const modelPresets = useMemo(() => {
-    if (!selectedSubObj) return [];
-    const family = inferProviderFamily(selectedSubObj.provider || selectedSubObj.providerId);
-    return MODEL_PRESETS_BY_PROVIDER[family] ?? [];
-  }, [selectedSubObj]);
-
-  const handleSelectSub = (nextVal: string) => {
-    setSelectedSub(nextVal);
-    if (nextVal === 'default') {
-      setModel('');
-      return;
-    }
-    const sub = sortedSubs.find((s) => s.providerId === nextVal);
-    const family = inferProviderFamily(sub?.provider || nextVal);
-    const presets = MODEL_PRESETS_BY_PROVIDER[family] ?? [];
-    setModel(presets[0] ?? '');
-  };
-
   const canSubmit =
     !submitting &&
     Boolean(projectId) &&
@@ -143,12 +129,14 @@ export function NewWorkstreamModal({
     if (!canSubmit) return;
     setSubmitting(true);
     try {
-      const res = await api.startThread({
+      const res = await pr11Api.startThreadWithEffort({
         projectId,
         message: message.trim(),
         title: title.trim() || undefined,
         provider: selectedSub !== 'default' ? selectedSub : undefined,
         model: selectedSub !== 'default' ? model.trim() : undefined,
+        effort: selectedSub !== 'default' ? effort : undefined,
+        effortOptionId: selectedSub !== 'default' ? effortOptionId : undefined,
         worktree: useWorktree ? worktreeRef.trim() : undefined,
         branch: useWorktree && branchName.trim() ? branchName.trim() : undefined,
       });
@@ -179,15 +167,17 @@ export function NewWorkstreamModal({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
         >
           <motion.div
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-label="Start new workstream"
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.98, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.98, y: 4, transition: spring.fast.exit }}
             transition={spring.moderate}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+            className="w-full max-w-xl overflow-visible rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
               <div className="flex items-center gap-2">
@@ -225,6 +215,13 @@ export function NewWorkstreamModal({
                         onChange={(e) => setProjectId(e.target.value)}
                         className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
                       >
+                        {!projectId && (
+                          <option value="">
+                            {workspaceFilter !== 'all'
+                              ? `Select a project (none in ${wsLabelMap.get(workspaceFilter) ?? workspaceFilter})`
+                              : 'Select a T3 project...'}
+                          </option>
+                        )}
                         {projects.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.title} ({wsLabelMap.get(p.workspace) ?? p.workspace})
@@ -234,63 +231,35 @@ export function NewWorkstreamModal({
                     </div>
 
                     <div>
-                      <label
-                        htmlFor="nw-sub"
-                        className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
-                      >
-                        Subscription slot
-                      </label>
-                      <select
-                        id="nw-sub"
-                        value={selectedSub}
-                        onChange={(e) => handleSelectSub(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
-                      >
-                        <option value="default">Project default</option>
-                        {sortedSubs.map((s) => (
-                          <option key={s.id} value={s.providerId}>
-                            {s.name} ({s.provider}) -{' '}
-                            {s.canServe ? `${s.sevenDayPct ?? '?'}% wk` : s.state.replace('_', ' ')}
-                          </option>
-                        ))}
-                      </select>
+                      <span className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
+                        Provider, model &amp; effort
+                      </span>
+                      <ModelEffortPicker
+                        entries={catalogEntries}
+                        providerId={selectedSub === 'default' ? '' : selectedSub}
+                        model={model}
+                        effort={effort}
+                        mode="popover"
+                        triggerVariant="field"
+                        side="bottom"
+                        align="end"
+                        allowProjectDefault
+                        projectDefaultSelected={selectedSub === 'default'}
+                        onSelectProjectDefault={() => {
+                          setSelectedSub('default');
+                          setModel('');
+                          setEffort(null);
+                          setEffortOptionId(null);
+                        }}
+                        onSelect={(sel) => {
+                          setSelectedSub(sel.providerId);
+                          setModel(sel.model);
+                          setEffort(sel.effort);
+                          setEffortOptionId(sel.effortOptionId ?? null);
+                        }}
+                      />
                     </div>
                   </div>
-
-                  {selectedSub !== 'default' && (
-                    <div>
-                      <label
-                        htmlFor="nw-model"
-                        className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
-                      >
-                        Model
-                      </label>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {modelPresets.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => setModel(preset)}
-                            className={`rounded-md px-2 py-1 font-mono text-[11px] transition-colors ${
-                              model === preset
-                                ? 'bg-[var(--ink)] text-[var(--surface)]'
-                                : 'border border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
-                            }`}
-                          >
-                            {preset}
-                          </button>
-                        ))}
-                        <input
-                          id="nw-model"
-                          type="text"
-                          value={model}
-                          onChange={(e) => setModel(e.target.value)}
-                          placeholder="Model identifier"
-                          className="h-8 min-w-[160px] flex-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 font-mono text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  )}
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   ArrowLeft,
   ExternalLink,
@@ -36,8 +37,23 @@ import {
   normalizeChannelGroup,
   type CommsChannelGroup,
 } from '@/lib/comms';
+import {
+  clearScopedDraft,
+  readScopedDraft,
+  scopedDraftKey,
+  sha256Hex,
+  writeScopedDraft,
+} from '@/lib/draft-store';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
+
+function normalizeDraftContact(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function draftLinkKey(threadId: string, contact: string | null | undefined): string {
+  return `${threadId}::${normalizeDraftContact(contact)}`;
+}
 
 interface CommsViewProps {
   snapshot: DashboardSnapshot;
@@ -190,21 +206,37 @@ export function CommsView({
     onSelectId?.(id);
   };
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [revisionNote, setRevisionNote] = useState('');
+  const [missingJumpId, setMissingJumpId] = useState<string | null>(null);
+  const [revisionNote, setRevisionNoteState] = useState('');
   const [revising, setRevising] = useState(false);
-  const [editableDraft, setEditableDraft] = useState('');
+  const [archivingId, setArchivingId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>({
+    text: '',
+    sourceChanged: false,
+  });
+  const editableDraft = draftState.text;
+  const draftSourceChanged = draftState.sourceChanged;
   const handledJumpNonceRef = useRef<number | null>(null);
 
   // An explicit jump from outside (the command palette) widens the view once, so the target
-  // conversation is listed whatever tab was open.
+  // conversation is listed whatever tab was open. Missing or archived targets show an explicit notice.
   useEffect(() => {
     if (!jumpRequest || handledJumpNonceRef.current === jumpRequest.nonce) return;
     const match = snapshot.comms.find((c) => c.id === jumpRequest.commsId);
     handledJumpNonceRef.current = jumpRequest.nonce;
     if (!match || match.state === 'archived') {
+      setMissingJumpId(jumpRequest.commsId);
+      setMobileDetailOpen(true);
+      toast.warning('Conversation unavailable', {
+        description: match?.state === 'archived'
+          ? 'That conversation was archived.'
+          : 'That conversation is no longer available.',
+      });
       onJumpHandled?.();
       return;
     }
+    setMissingJumpId(null);
     setTab('all');
     setChannelFilter('all');
     setQuery('');
@@ -213,14 +245,23 @@ export function CommsView({
     onJumpHandled?.();
   }, [jumpRequest, snapshot.comms, onJumpHandled]);
 
-  const openDraftThreadIds = useMemo(
-    () =>
-      new Set(
-        snapshot.cards
-          .filter((c) => c.status === 'open' && c.kind === 'outbound_draft' && c.threadId)
-          .map((c) => c.threadId!)
-      ),
-    [snapshot.cards]
+  // Match open outbound-draft cards by (threadId, normalized contact) — NEVER threadId alone,
+  // so two drafts for different contacts in the same thread stay distinct.
+  const openDraftCardKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const c of snapshot.cards) {
+      if (c.status !== 'open' || c.kind !== 'outbound_draft' || !c.threadId) continue;
+      const contact =
+        typeof c.metadata?.draftContact === 'string' ? c.metadata.draftContact : c.sender;
+      keys.add(draftLinkKey(c.threadId, contact));
+    }
+    return keys;
+  }, [snapshot.cards]);
+
+  const isHandledInInbox = useCallback(
+    (c: CommsItem): boolean =>
+      Boolean(isPendingDraft(c) && c.threadId && openDraftCardKeys.has(draftLinkKey(c.threadId, c.contact))),
+    [openDraftCardKeys]
   );
 
   const scoped = useMemo(
@@ -237,10 +278,10 @@ export function CommsView({
   const tabScopedItems = useMemo(() => {
     if (tab === 'waiting_on_you') return scoped.filter(isWaitingOnOperator);
     if (tab === 'drafts') {
-      return scoped.filter((c) => isPendingDraft(c) && (!c.threadId || !openDraftThreadIds.has(c.threadId)));
+      return scoped.filter((c) => isPendingDraft(c) && !isHandledInInbox(c));
     }
     return scoped;
-  }, [scoped, tab, openDraftThreadIds]);
+  }, [scoped, tab, isHandledInInbox]);
 
   const channelCounts = useMemo(() => {
     const counts: Record<ChannelFilter, number> = { all: tabScopedItems.length, WhatsApp: 0, Missive: 0, Email: 0, Calls: 0 };
@@ -260,14 +301,51 @@ export function CommsView({
     });
   }, [tabScopedItems, channelFilter, query]);
 
-  const active = items.find((i) => i.id === selectedId) ?? items[0] ?? null;
+  const active = missingJumpId ? null : (items.find((i) => i.id === selectedId) ?? items[0] ?? null);
   const activeId = active?.id ?? null;
+  const activeWorkspace = active?.workspace ?? '';
   const activeFullText = active?.fullText ?? '';
+  const activeBodyHash = useMemo(() => sha256Hex(activeFullText), [activeFullText]);
   const activePendingDraft = active ? isPendingDraft(active) : false;
+
+  const draftStorageKey = activeId ? scopedDraftKey(activeWorkspace, 'comms-draft', activeId) : null;
+  const revisionStorageKey = activeId ? scopedDraftKey(activeWorkspace, 'comms-revision', activeId) : null;
+
   useEffect(() => {
-    setEditableDraft(activeFullText);
-    setRevisionNote('');
-  }, [activeId, activeFullText]);
+    if (!draftStorageKey || !revisionStorageKey) {
+      setDraftState({ text: '', sourceChanged: false });
+      setRevisionNoteState('');
+      return;
+    }
+    const savedDraft = readScopedDraft(draftStorageKey, activeBodyHash);
+    if (savedDraft) {
+      setDraftState({ text: savedDraft.value, sourceChanged: savedDraft.sourceChanged });
+    } else {
+      setDraftState({ text: activeFullText, sourceChanged: false });
+    }
+    const savedRev = readScopedDraft(revisionStorageKey, activeBodyHash);
+    setRevisionNoteState(savedRev ? savedRev.value : '');
+  }, [draftStorageKey, revisionStorageKey, activeBodyHash, activeFullText]);
+
+  const setEditableDraft = useCallback(
+    (next: string) => {
+      setDraftState({ text: next, sourceChanged: false });
+      if (draftStorageKey) {
+        writeScopedDraft(draftStorageKey, next, activeBodyHash, activeFullText);
+      }
+    },
+    [draftStorageKey, activeBodyHash, activeFullText]
+  );
+
+  const setRevisionNote = useCallback(
+    (next: string) => {
+      setRevisionNoteState(next);
+      if (revisionStorageKey) {
+        writeScopedDraft(revisionStorageKey, next, activeBodyHash, '');
+      }
+    },
+    [revisionStorageKey, activeBodyHash]
+  );
 
   const hasUnsavedEdits = (activePendingDraft && editableDraft !== activeFullText) || revisionNote.trim().length > 0;
   useEffect(() => {
@@ -284,12 +362,16 @@ export function CommsView({
   const ActiveIcon = active ? channelIcon(active.channel) : MessageSquare;
 
   const archive = async (item: CommsItem) => {
+    if (archivingId === item.id) return;
+    setArchivingId(item.id);
     try {
       const res = await api.confirmComms(item.id, 'archive');
       onSnapshot(res.snapshot);
       toast('Conversation archived from feed');
     } catch (err) {
       toast.error('Archive failed', { description: (err as Error).message });
+    } finally {
+      setArchivingId((cur) => (cur === item.id ? null : cur));
     }
   };
 
@@ -300,7 +382,9 @@ export function CommsView({
     try {
       const res = await api.confirmComms(item.id, 'request_revision', text);
       onSnapshot(res.snapshot);
-      setRevisionNote('');
+      const revKey = scopedDraftKey(item.workspace, 'comms-revision', item.id);
+      clearScopedDraft(revKey);
+      setRevisionNoteState('');
       toast.success('Revision request sent to thread');
     } catch (err) {
       toast.error('Revision request failed', { description: (err as Error).message });
@@ -336,7 +420,10 @@ export function CommsView({
             aria-label="Conversations to show"
             idPrefix="comms-tab"
             selectedIndex={TAB_ORDER.indexOf(tab)}
-            onSelect={(index) => setTab(TAB_ORDER[index] ?? 'waiting_on_you')}
+            onSelect={(index) => {
+              setMissingJumpId(null);
+              setTab(TAB_ORDER[index] ?? 'waiting_on_you');
+            }}
           >
             {TAB_ORDER.map((key, index) => (
               <TabsItem key={key} index={index} label={TAB_LABELS[key]} />
@@ -388,7 +475,12 @@ export function CommsView({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+        <div
+          id={`comms-tab-panel-${TAB_ORDER.indexOf(tab)}`}
+          role="tabpanel"
+          aria-labelledby={`comms-tab-tab-${TAB_ORDER.indexOf(tab)}`}
+          className="min-h-0 flex-1 overflow-y-auto px-2 pb-3"
+        >
           {items.length === 0 ? (
             <p data-comms-empty className="px-4 py-10 text-center text-[13px] leading-[19px] text-[var(--ink-tertiary)]">
               {empty.title}
@@ -402,9 +494,10 @@ export function CommsView({
                   item={item}
                   index={i}
                   selected={item.id === active?.id}
-                  handledInInbox={Boolean(isPendingDraft(item) && item.threadId && openDraftThreadIds.has(item.threadId))}
+                  handledInInbox={isHandledInInbox(item)}
                   registerItem={hover.registerItem}
                   onSelect={() => {
+                    setMissingJumpId(null);
                     setSelectedId(item.id);
                     setMobileDetailOpen(true);
                   }}
@@ -413,13 +506,49 @@ export function CommsView({
             </div>
           )}
         </div>
+        {TAB_ORDER.map((key, idx) =>
+          key === tab ? null : (
+            <div
+              key={`comms-panel-placeholder-${key}`}
+              id={`comms-tab-panel-${idx}`}
+              role="tabpanel"
+              aria-labelledby={`comms-tab-tab-${idx}`}
+              hidden
+            />
+          )
+        )}
       </aside>
 
       <section
         aria-label="Conversation"
         className={cn(mobileDetailOpen ? 'flex' : 'hidden lg:flex', 'relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden')}
       >
-        {!active ? (
+        {missingJumpId ? (
+          <div data-comms-missing className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+            <div className="mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl bg-[var(--u-high-soft)] text-[var(--u-high-ink)]">
+              <AlertCircle className="size-5" aria-hidden />
+            </div>
+            <h2 className="text-[19px] leading-[26px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+              Conversation unavailable
+            </h2>
+            <p className="mt-1 max-w-sm text-[13px] leading-[19px] text-[var(--ink-secondary)]">
+              That conversation was archived or is no longer present. No other thread was selected automatically.
+            </p>
+            <div className="mt-4">
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                onClick={() => {
+                  setMissingJumpId(null);
+                  setMobileDetailOpen(false);
+                }}
+              >
+                Show conversations
+              </Button>
+            </div>
+          </div>
+        ) : !active ? (
           <div data-comms-detail-empty className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
             {mobileDetailOpen && (
               <button
@@ -466,7 +595,16 @@ export function CommsView({
                   </a>
                 </Button>
               )}
-              <Button type="button" size="compact" variant="ghost" leadingIcon={Archive} data-archive onClick={() => void archive(active)}>
+              <Button
+                type="button"
+                size="compact"
+                variant="ghost"
+                leadingIcon={Archive}
+                loading={archivingId === active.id}
+                disabled={archivingId === active.id}
+                data-archive
+                onClick={() => void archive(active)}
+              >
                 Archive
               </Button>
             </header>
@@ -478,12 +616,32 @@ export function CommsView({
                   channelIcon={ActiveIcon}
                   renderBody={(message) =>
                     message.variant === 'draft' ? (
-                      <DraftEditor
-                        value={editableDraft}
-                        original={active.fullText}
-                        onChange={setEditableDraft}
-                        label="Editable draft message"
-                      />
+                      <div className="space-y-1.5">
+                        {draftSourceChanged && (
+                          <div
+                            data-draft-source-changed
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--u-high)]/35 bg-[var(--u-high-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--u-high-ink)]"
+                          >
+                            <span>This draft was updated upstream. Your unsaved edits are kept.</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (draftStorageKey) clearScopedDraft(draftStorageKey);
+                                setDraftState({ text: active.fullText, sourceChanged: false });
+                              }}
+                              className="font-medium underline underline-offset-2"
+                            >
+                              Load latest
+                            </button>
+                          </div>
+                        )}
+                        <DraftEditor
+                          value={editableDraft}
+                          original={active.fullText}
+                          onChange={setEditableDraft}
+                          label="Editable draft message"
+                        />
+                      </div>
                     ) : undefined
                   }
                 />
@@ -498,11 +656,22 @@ export function CommsView({
                     <DraftConfirmBar
                       channel={active.channel}
                       contact={active.contact}
-                      draftText={editableDraft.trim().length > 0 ? editableDraft : active.fullText}
+                      draftText={editableDraft}
+                      disabled={confirmingId === active.id}
                       onConfirm={async () => {
-                        const res = await api.confirmComms(active.id, 'approved_sent');
-                        onSnapshot(res.snapshot);
-                        toast.success(`Marked sent for ${active.contact}`);
+                        if (confirmingId === active.id) return;
+                        setConfirmingId(active.id);
+                        try {
+                          const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
+                            expectedBodyHash: activeBodyHash,
+                          });
+                          if (draftStorageKey) clearScopedDraft(draftStorageKey);
+                          if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
+                          onSnapshot(res.snapshot);
+                          toast.success(`Marked sent for ${active.contact}`);
+                        } finally {
+                          setConfirmingId((cur) => (cur === active.id ? null : cur));
+                        }
                       }}
                     />
                     {active.threadId && (

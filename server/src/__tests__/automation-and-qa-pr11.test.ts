@@ -1,0 +1,875 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import * as dispatch from '../actions/t3-dispatch.js';
+import { classifyCommsAttention, collectVaultComms, extractLastMessages } from '../collectors/comms.js';
+import { classifyDefaultAction, collectFromT3, parseClosingBlock, parseDeadlineToIso } from '../collectors/t3.js';
+import * as healthCollector from '../collectors/health.js';
+import * as runtimeCollector from '../collectors/t3-runtime-requests.js';
+import * as trackers from '../collectors/trackers.js';
+import { createApp } from '../index.js';
+import * as llm from '../services/automation-llm.js';
+import { immediateHealthCards } from '../services/automation.js';
+import { SyncEngine } from '../sync.js';
+import type { CommsItem, HealthCheck, InboxCard, SubscriptionStatus } from '../types.js';
+
+const first = '2026-12-18T06:00:00.000Z';
+const second = '2026-12-18T07:00:00.000Z';
+const manual = '/api/automation/run';
+const preferences = '/api/automation/settings';
+const model = { provider: 'slot', model: 'model-a', effort: 'high' };
+const workspaces = [{
+  id: 'test', label: 'Test', commsFilePatterns: [], threadTitlePatterns: [],
+  trackerSources: [], teamMemberNames: ['Teammate'],
+}];
+let directory: string;
+let server: Awaited<ReturnType<typeof createApp>>;
+const file = (name: string) => path.join(directory, name);
+const start = (disableTimer = true, dbPath = ':memory:') => createApp({
+  disableTimer, dbPath, uploadsDir: file('uploads'),
+  configOverride: {
+    t3DataDir: directory, t3HistoryBin: file('reader.cjs'), t3CliBin: file('dispatch.cjs'),
+    vaultDir: directory, apiToken: null, workspaces, operatorNames: ['Operator'],
+    excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [],
+  },
+});
+const post = (url: string, payload: Record<string, unknown> = {}) =>
+  server.app.inject({ url, method: 'POST', payload });
+const patch = (payload: Record<string, unknown>) => server.app.inject({ url: preferences, method: 'PATCH', payload });
+const settings = async () => (await server.app.inject({ url: preferences })).json().settings;
+const run = async (taskId?: string) => (await post(manual, taskId ? { taskId } : {})).json();
+
+beforeEach(async () => {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-qa-'));
+  vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));
+  fs.writeFileSync(file('fixture.json'), JSON.stringify({ t3EnvironmentId: 'fixture' }));
+  server = await start();
+});
+
+afterEach(async () => {
+  await server.app.close();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+function seed(id: string, summary: string, overrides: Partial<InboxCard> = {}) {
+  return server.store.upsertCard({
+    id, fingerprint: id, kind: 'decision', workspace: 'test', priority: 'normal', basePriority: 'normal',
+    score: 60, status: 'open', title: summary, summary, body: summary, recommendedDefault: null,
+    defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-' + id, reversibleDefault: false,
+    items: [], threadId: 'test-thread', threadTitle: 'Test', threadLink: null, sourceRef: 't3:test-thread',
+    sender: 'Inbox', channel: 'T3 Thread', buriedTurns: 0, askCreatedAt: first, snoozedUntil: null,
+    resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {}, ...overrides,
+  }).card;
+}
+
+function comm(overrides: Partial<CommsItem> = {}): CommsItem {
+  return {
+    id: 'conversation', workspace: 'test', channel: 'WhatsApp', direction: 'inbound', state: 'needs_reply',
+    contact: 'Contact', subject: 'Status', preview: 'Contact: Any update?', fullText: 'Any update?',
+    messages: [{ id: 'event-1', isOperator: false, sender: 'Contact', sentAt: first, text: 'Any update?' }],
+    sourceFile: 'test-whatsapp.md', threadId: null, threadLink: null, createdAt: first, updatedAt: first,
+    ...overrides,
+  };
+}
+
+function health(id: string, state: HealthCheck['state'], summary: string): HealthCheck {
+  return { id, category: 'connector', name: id, state, summary, detail: null,
+    repairHint: null, lastCheckedAt: second, lastSuccessAt: first };
+}
+
+function subscription(state: SubscriptionStatus['state']): SubscriptionStatus {
+  return { id: 'sub', providerId: 'slot', name: 'Slot', provider: 'codex', state,
+    canServe: state === 'can_serve', fiveHourPct: null, sevenDayPct: null, fiveHourResetsAt: null,
+    sevenDayResetsAt: null, runs24h: 0, failedRuns24h: 0, routingOrder: null, isLastResort: false, updatedAt: first };
+}
+
+describe('Automation API and schedule', () => {
+  it('persists settings, runs enabled tasks in order, emits snapshots and caps history across restarts', async () => {
+    await server.app.close();
+    server = await start(true, file('data.db'));
+    expect(await settings()).toMatchObject({ enabled: true, provider: '', model: '', effort: null,
+      intervalMinutes: 15, updatedAt: null, recentRuns: [],
+      tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
+        id, enabled: true, lastRunAt: null, lastStatus: 'idle', lastDurationMs: null,
+      })) });
+    const result = await patch({ intervalMinutes: 0, tasks: { reconcile_comms: false }, effort: '' });
+    expect(result.json()).toMatchObject({ ok: true, settings: { intervalMinutes: 0, effort: null } });
+    const emit = vi.fn();
+    server.sync.subscribe(emit);
+    const all = await run();
+    expect(all.ok).toBe(true);
+    expect(all.runs.map((r: { taskId: string }) => r.taskId)).toEqual(['reconcile_cards', 'triage_degraded_health']);
+    expect(all.run.trigger).toBe('run_all');
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ snapshotSeq: all.snapshot.snapshotSeq }));
+    const direct = await run('reconcile_comms');
+    expect(direct.run).toMatchObject({ trigger: 'manual', status: 'ok', taskId: 'reconcile_comms', durationMs: expect.any(Number) });
+    for (let i = 0; i < 10; i++) await run();
+    const saved = JSON.parse(server.store.getMeta('automation_settings')!);
+    expect(saved.recentRuns).toHaveLength(20);
+    expect(saved.tasks[1]).toMatchObject({ enabled: false, lastStatus: 'ok' });
+    await server.app.close();
+    server = await start(true, file('data.db'));
+    expect(await settings()).toEqual(saved);
+  });
+
+  it('rejects unknown tasks, invalid effort, model flags and out-of-range intervals', async () => {
+    expect((await post(manual, { taskId: 'absent' })).statusCode).toBe(400);
+    for (const invalid of [
+      { intervalMinutes: -1 }, { intervalMinutes: 1441 }, { intervalMinutes: 2.5 },
+      { tasks: { unknown: false } }, { effort: 'very high' }, { effort: 'a'.repeat(33) }, { model: '--flag' },
+    ]) expect((await patch(invalid)).statusCode).toBe(400);
+    expect((await patch({ ...model, intervalMinutes: 1440 })).statusCode).toBe(200);
+    expect(await settings()).toMatchObject(model);
+  });
+
+  it('replaces timers on patch, honors both disable switches and stops on close', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    await patch({ intervalMinutes: 1 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await settings()).recentRuns).toHaveLength(0);
+    await server.app.close();
+    vi.spyOn(SyncEngine.prototype, 'syncNow').mockImplementation(async function (this: SyncEngine) {
+      return this.buildSnapshot();
+    });
+    server = await start(false);
+    await patch({ intervalMinutes: 1, tasks: { reconcile_cards: false, reconcile_comms: false } });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await settings()).recentRuns).toMatchObject([{ taskId: 'triage_degraded_health', trigger: 'scheduled' }]);
+    await patch({ intervalMinutes: 0 });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await patch({ intervalMinutes: 1, enabled: false });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect((await settings()).recentRuns).toHaveLength(1);
+    await patch({ enabled: true });
+    await server.app.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('guards in-flight tasks and ignores delayed decisions about a newer inbound event', async () => {
+    const multi = comm({
+      messages: [
+        { id: 'event-1', isOperator: false, sender: 'Contact', sentAt: first, text: 'Any update?' },
+        { id: 'event-2', isOperator: false, sender: 'Helper', sentAt: second, text: 'Sent the file.' },
+      ],
+    });
+    server.store.upsertCommsItem(multi);
+    await patch(model);
+    const pending = Promise.withResolvers<llm.LlmResult<{ resolvedIds: string[] }>>();
+    const assist = vi.spyOn(llm, 'runStructuredLlm').mockReturnValue(pending.promise);
+    const active = run('reconcile_comms');
+    await vi.waitFor(() => expect(assist).toHaveBeenCalledOnce());
+    const duplicate = await run('reconcile_comms');
+    expect(duplicate.run.status).toBe('skipped');
+    expect(duplicate.settings.tasks[1].lastStatus).toBe('running');
+    await patch({ intervalMinutes: 30 });
+    server.store.upsertCommsItem(comm({ sourceMessageId: 'event-3', lastInboundAt: second }));
+    pending.resolve({ ok: true, data: { resolvedIds: ['conversation'] } });
+    expect((await active).settings.intervalMinutes).toBe(30);
+    expect(assist).toHaveBeenCalledOnce();
+    expect(server.store.getCommsById('conversation')?.state).toBe('needs_reply');
+  });
+});
+
+describe('Card reconciliation', () => {
+  it('collapses refreshed links for one account and keeps different accounts, providers and workspaces', async () => {
+    const account = (service: string, region: string, code: string) =>
+      'Sign in to ' + service + ' for QA ' + region + ' via https://login.example.invalid/device/' + code + '. The link expires in 10 minutes.';
+    const grant = { kind: 'auth_grant' } as const;
+    seed('old', account('AWS', 'south', 'A'), grant);
+    seed('other', account('AWS', 'north', 'B'), grant);
+    seed('provider', account('GitHub', 'south', 'C'), grant);
+    seed('workspace', account('AWS', 'south', 'D'), { ...grant, workspace: 'second' });
+    seed('fresh', account('AWS', 'south', 'E'), { ...grant, askCreatedAt: second });
+    await run('reconcile_cards');
+    expect(server.store.getCardById('old')).toMatchObject({ status: 'done', resolutionReason: 'superseded_duplicate' });
+    expect(server.store.listCards('open').map((card) => card.id).sort()).toEqual(['fresh', 'other', 'provider', 'workspace']);
+  });
+
+  it('retires only subsumed asks and keeps active requests, unrelated asks and outbound drafts', async () => {
+    const ask = 'Review QA-12 and grant access to test queue';
+    seed('prior', ask);
+    seed('different', 'Review QA-13 and grant access to test queue');
+    seed('unrelated', 'Which font should I use?');
+    seed('draft', ask, { kind: 'outbound_draft', askCreatedAt: '2026-12-18T06:02:00Z' });
+    seed('runtime', ask, { metadata: { t3RuntimeRequest: { status: 'pending' } } });
+    seed('heartbeat', 'Still need you to review QA-12 and grant access to test queue, then choose a colour.', { askCreatedAt: second });
+    await run('reconcile_cards');
+    expect(server.store.getCardById('prior')?.status).toBe('done');
+    for (const id of ['different', 'unrelated', 'draft', 'runtime', 'heartbeat']) {
+      expect(server.store.getCardById(id)?.status, id).toBe('open');
+    }
+  });
+
+  it('requires a unique matching terminal PR and a review or merge ask', async () => {
+    const metadata = { pullRequests: [
+      { repository: 'org/repo', number: 1, snapshot: { state: 'OPEN' } },
+      { repository: 'org/repo', number: 2, snapshot: { state: 'MERGED' } },
+      { repository: 'org/repo', number: 3, snapshot: { state: 'CLOSED' } },
+      { repository: 'org/other', number: 2, snapshot: { state: 'OPEN' } },
+    ] };
+    for (const [id, ask] of Object.entries({
+      open: 'Please review org/repo#1.', merged: 'Please review and merge org/repo#2.',
+      closed: 'Merge PR #3', other: 'Review org/other#2', ambiguous: 'Review #2',
+      unrelated: 'Update the runbook after org/repo#2.', extra: 'Merge #3 then update the runbook.',
+    })) seed(id, ask, { kind: 'pr_review', metadata });
+    await run('reconcile_cards');
+    expect(server.store.getCardById('merged')?.resolutionReason).toBe('pr_merged');
+    expect(server.store.getCardById('closed')?.resolutionReason).toBe('pr_closed');
+    expect(server.store.listCards('open').map((card) => card.id).sort()).toEqual(['ambiguous', 'extra', 'open', 'other', 'unrelated']);
+  });
+});
+
+describe('Comms attention and event identity', () => {
+  it.each([
+    ['[WhatsApp message type 59, not shown by the bridge]', 'bridge_stub'],
+    ['[one-time code omitted]', 'bridge_stub'], ["I replied 'done'", 'operator_replied'],
+    ['Operator replied "done"', 'operator_replied'], ['Already replied.', 'operator_replied'],
+    ['No reply needed', 'acknowledged'], ['No response needed', 'acknowledged'],
+    ['Never mind, found them.', 'acknowledged'], ['Nevermind', 'acknowledged'],
+    ['Found them.', 'acknowledged'], ['All sorted', 'acknowledged'], ['Please disregard.', 'acknowledged'],
+  ])('classifies %s', (text, waitReason) => {
+    const parsed = extractLastMessages('**Contact**: ' + text, 'WhatsApp', ['Operator'])!;
+    expect(classifyCommsAttention({ channel: 'WhatsApp', parsed })).toMatchObject({ state: 'waiting', waitReason });
+  });
+
+  it('matches complete identities, preserves requests before thanks, and checks who answered a group', () => {
+    function classify(sender: string, response: string) {
+      const parsed = extractLastMessages('**Contact**: When is the demo?\n**' + sender + '**: ' + response, 'WhatsApp', ['Operator'])!;
+      return classifyCommsAttention({ channel: 'WhatsApp', parsed, teamMemberNames: ['Teammate'] });
+    }
+    expect(classify('Operator Support', 'Please confirm the time?').state).toBe('needs_reply');
+    expect(classify('operator', 'At noon').waitReason).toBe('operator_replied');
+    expect(classify('Contact', 'Thanks!').state).toBe('needs_reply');
+    expect(classify('Teammate', 'Thanks!').state).toBe('needs_reply');
+    expect(classify('Teammate', 'At noon').waitReason).toBe('handled_by_team');
+    expect(classify('Teammate', 'Operator, can you confirm?').state).toBe('needs_reply');
+    const parsed = extractLastMessages('From: Operator Support <support@example.invalid>\nHi', 'Email', ['Operator'])!;
+    expect(parsed.isOperatorLast).toBe(false);
+  });
+
+  it('uses workspace teammates, historical file markers, and latest received dates on backfills', async () => {
+    fs.mkdirSync(file('meetings'));
+    fs.writeFileSync(file('meetings/group-whatsapp.md'), '---\nchannel: whatsapp\n---\n**Contact**: When?\n**Teammate**: Noon.');
+    const collected = collectVaultComms(server.config);
+    expect(collected.items[0]?.waitReason).toBe('handled_by_team');
+    for (const suffix of ['backlog-one', 'quoted-reply', 'archive', 'backfill']) {
+      server.store.upsertCommsItem(comm({ id: suffix, sourceFile: 'mail-' + suffix + '.md',
+        fullText: 'Received: 2001-01-01\nReceived: 2002-01-01\nAny update?' }));
+    }
+    await run('reconcile_comms');
+    expect(server.store.listComms().map((row) => row.waitReason)).toEqual(Array(4).fill('archive_backfill'));
+  });
+
+  it('ignores preview-only changes on legacy rows that have no event ID', () => {
+    const original = comm({ messages: [] });
+    server.store.upsertCommsItem(original);
+    server.store.updateCommsState(original.id, 'archived');
+    server.store.upsertCommsItem({ ...original, preview: 'New formatting', updatedAt: second });
+    expect(server.store.getCommsById(original.id)?.state).toBe('archived');
+  });
+
+  it('recognises an appended event even if the source envelope still describes the previous message', () => {
+    const original = comm({ sourceMessageId: 'event-1', lastInboundAt: first });
+    server.store.upsertCommsItem(original);
+    server.store.updateCommsState(original.id, 'archived');
+    const reminder = { ...original.messages![0], id: 'event-2', sentAt: second };
+    server.store.upsertCommsItem({ ...original, messages: [...original.messages!, reminder] });
+    expect(server.store.getCommsById(original.id)?.state).toBe('needs_reply');
+  });
+
+  it('reopens only for new inbound events, even if a reminder repeats the same text', () => {
+    const { store } = server;
+    const original = comm();
+    store.upsertCommsItem(original);
+    store.updateCommsState(original.id, 'archived');
+    store.upsertCommsItem({ ...original, preview: 'Reformatted preview', updatedAt: second });
+    expect(store.getCommsById(original.id)?.state).toBe('archived');
+    store.upsertCommsItem({ ...original, messages: [...original.messages!, { ...original.messages![0], id: 'event-2', sentAt: second }] });
+    expect(store.getCommsById(original.id)?.state).toBe('needs_reply');
+    for (const changed of [{ sourceMessageId: 'event-3' }, { lastInboundAt: first }, { lastActivityAt: second }]) {
+      store.updateCommsState(original.id, 'archived');
+      store.upsertCommsItem({ ...original, ...changed });
+      expect(store.getCommsById(original.id)?.state).toBe('needs_reply');
+    }
+  });
+});
+
+describe('Health triage', () => {
+  it('retains a single alert across failed syncs, then resolves it on a successful history read', async () => {
+    vi.spyOn(healthCollector, 'collectHealthAndUsage').mockResolvedValue({
+      health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [],
+    });
+    vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [], error: null });
+    vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: null });
+    vi.spyOn(runtimeCollector, 'collectT3RuntimeRequests').mockResolvedValue({
+      cards: [], activeRuntimeRequestIds: new Set(), error: null,
+    });
+    const failed = await server.sync.syncNow(false);
+    expect(failed.t3Coverage?.incomplete).toBe(true);
+    const id = 'auto-health:t3:history-reader';
+    expect(failed.cards).toMatchObject([{ id, status: 'open', priority: 'urgent' }]);
+    await run('triage_degraded_health');
+    expect((await server.sync.syncNow(false)).counts.needsYou).toBe(1);
+    fs.writeFileSync(file('reader.cjs'), '#!/usr/bin/env node\nconsole.log("[]");', { mode: 0o700 });
+    const recovered = await server.sync.syncNow(false);
+    expect(recovered.counts.needsYou).toBe(0);
+    expect(recovered.cards).toMatchObject([{ id, status: 'done', resolutionReason: 'recovered_automatically' }]);
+    expect(recovered.t3Coverage?.incomplete).toBe(false);
+    expect(JSON.parse(server.store.getMeta('t3_coverage')!)).toEqual(recovered.t3Coverage);
+  });
+
+  it('distinguishes transient limits and sign-outs, requires evidence of recovery and reopens recurrences', async () => {
+    const { store, config } = server;
+    const checks = [health('login', 'degraded', 'HTTP 401 session expired'), health('bridge', 'broken', 'Unavailable'),
+      health('rate', 'broken', 'HTTP 429 token rate limit'), health('unknown', 'unknown', 'No data')];
+    store.replaceHealthChecks(checks);
+    store.replaceSubscriptions([subscription('signed_out')]);
+    const alert = seed('placeholder', 'Bridge', { kind: 'connector_alert', threadId: null, metadata: { checkId: 'bridge' } });
+    const immediate = immediateHealthCards(config, checks, [alert]);
+    expect(immediate[0].id).toBe('auto-health:bridge');
+    store.upsertCard(immediate[0]);
+    store.resolveStaleConnectorAlerts(new Set());
+    for (let i = 0; i < 2; i++) await run('triage_degraded_health');
+    expect(store.listCards('open')).toHaveLength(3);
+    expect(store.getCardById('auto-health:login')).toMatchObject({ kind: 'auth_grant', priority: 'urgent', source: 'health' });
+    expect(store.getCardById('auto-health:bridge')).toMatchObject({ kind: 'connector_alert', priority: 'urgent' });
+    expect(store.getCardById('auto-health:sub-auth:Slot')?.kind).toBe('auth_grant');
+    store.replaceHealthChecks([]);
+    store.replaceSubscriptions([]);
+    await run('triage_degraded_health');
+    expect(store.listCards('open')).toHaveLength(3);
+    store.replaceHealthChecks(checks.map((c) => ({ ...c, state: 'ok' })));
+    store.replaceSubscriptions([subscription('can_serve')]);
+    await run('triage_degraded_health');
+    expect(store.listCards('open')).toHaveLength(0);
+    store.replaceSubscriptions([subscription('signed_out')]);
+    store.replaceHealthChecks(checks);
+    await run('triage_degraded_health');
+    expect(store.listCards('open')).toHaveLength(3);
+  });
+});
+
+describe('Guarding writes from stale tabs', () => {
+  const mockSend = () => vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '{}', stderr: '' });
+
+  it('rejects closed or local cards before dispatch and names the message length limit', async () => {
+    const send = mockSend();
+    seed('closed', 'Answer', { status: 'done' });
+    seed('local', 'Sign in', { threadId: null, kind: 'auth_grant' });
+    expect((await post('/api/cards/closed/reply', { message: 'Done' })).statusCode).toBe(409);
+    const local = await post('/api/cards/local/reply', { message: 'Done' });
+    expect(local.statusCode).toBe(400);
+    expect(local.json().error).toBe('No T3 thread is linked to this card');
+    expect(server.store.getCardById('local')?.status).toBe('open');
+    const tooLong = await post('/api/cards/local/reply', { message: 'a'.repeat(8001) });
+    expect(tooLong.statusCode).toBe(400);
+    expect(tooLong.json().error).toBe('Message exceeds the 8,000 character limit');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects replayed request IDs while a clarification keeps the ask open and closes an explicit answer', async () => {
+    const send = mockSend();
+    seed('open', 'Choose a colour', { items: [{
+      ask: 'Choose a colour', defaultAction: 'Use blue', hasDefault: true, deadlinePkt: null, reversible: true,
+    }] });
+    const url = '/api/cards/open/reply';
+    const message = { clientRequestId: 'retry', message: 'Please clarify' };
+    const responses = await Promise.all([post(url, message), post(url, message)]);
+    expect(responses.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(responses.find((r) => r.statusCode === 200)?.json().keptOpen).toBe(true);
+    expect((await post(url, message)).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledOnce();
+    expect((await post(url, { message: 'Use green', markDone: true })).json().keptOpen).toBe(false);
+    expect((await post(url, { message: 'Use green' })).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps drafts, grants, and partially answered asks open during clarification', async () => {
+    mockSend();
+    seed('outbound', 'Confirm draft', { kind: 'outbound_draft' });
+    seed('login', 'Sign in', { kind: 'auth_grant' });
+    for (const [id, message] of [['outbound', 'Revise without approval'], ['login', 'Send a fresh link'], ['outbound', 'What changed?']]) {
+      expect((await post('/api/cards/' + id + '/reply', { message, markDone: true })).json().keptOpen).toBe(true);
+    }
+    expect((await post('/api/cards/login/reply', { message: 'Done', markDone: false })).json().keptOpen).toBe(true);
+  });
+
+  it('checks stale versions before any batch or rule mutation and limits learned suppression by workspace and kind', async () => {
+    seed('target', 'Initial');
+    seed('sibling', 'Sibling');
+    seed('outside', 'Other', { workspace: 'other' });
+    seed('auth', 'Grant', { kind: 'auth_grant' });
+    seed('alert', 'Alert', { kind: 'connector_alert' });
+    const hide = { status: 'hidden', rememberRule: { matchField: 'sender', matchValue: 'Inbox', reason: 'test' } };
+    const url = '/api/cards/target/status';
+    expect((await post(url, { ...hide, expectedAskMessageId: 'old' })).statusCode).toBe(409);
+    const batch = { status: 'done', ids: ['target', 'sibling'] };
+    expect((await post('/api/cards/batch-status', { ...batch, expectedAskMessageId: 'ask-target' })).statusCode).toBe(409);
+    expect((await post('/api/cards/batch-status', { ...batch, expectedAskMessageIds: {
+      target: 'ask-target', sibling: null,
+    } })).statusCode).toBe(409);
+    expect(server.store.listCards('open')).toHaveLength(5);
+    expect(server.store.listRules()).toHaveLength(0);
+    expect((await post(url, { ...hide, expectedAskMessageId: 'ask-target' })).statusCode).toBe(200);
+    expect(server.store.listRules()[0].workspace).toBe('test');
+    expect(server.store.listCards('open').map((card) => card.id).sort()).toEqual(['alert', 'auth', 'outside']);
+  });
+
+  it('checks the full draft hash and closes only the matching contact in this thread', async () => {
+    const send = mockSend();
+    for (const [id, draftContact] of [['one', 'Partner One'], ['two', 'partner   two '], ['different', 'Partner Two']]) {
+      seed(id, 'Draft ' + id, { kind: 'outbound_draft', metadata: { draftContact },
+        threadId: id === 'different' ? 'other-thread' : 'test-thread' });
+    }
+    const item = comm({ id: 'two-draft', direction: 'outbound_draft', state: 'pending_review', contact: 'Partner Two',
+      fullText: 'The latest body.', sourceFile: null, threadId: 'test-thread' });
+    server.store.upsertCommsItem(item);
+    const confirm = (text: string) => post('/api/comms/two-draft/confirm', {
+      action: 'approved_sent', expectedBodyHash: createHash('sha256').update(text).digest('hex'),
+    });
+    expect((await confirm('Earlier version')).statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    expect(server.store.getCommsById('two-draft')?.state).toBe('pending_review');
+    expect((await confirm(item.fullText)).statusCode).toBe(200);
+    expect(server.store.getCardById('two')?.status).toBe('done');
+    expect(server.store.listCards('open').map((card) => card.id).sort()).toEqual(['different', 'one']);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('ranks the remaining ask by its own urgency and date without renumbering or losing it on refresh', async () => {
+    const early = '2001-01-01T00:00:00.000Z';
+    const later = '2099-01-01T00:00:00.000Z';
+    const items = ['Urgent approval', 'Choose a font'].map((ask, index) => ({
+      itemNumber: index + 1, ask, defaultAction: index ? 'Regular' : 'Use blue', hasDefault: true,
+      reversible: true, deadlineAt: index ? later : early, deadlinePkt: index ? 'later' : 'early',
+    }));
+    const source = seed('partial', items[0].ask, {
+      items, threadId: null, dueAt: early, basePriority: 'urgent', priority: 'urgent', score: 110,
+    });
+    seed('next', 'Other request', { dueAt: '2098-12-31T00:00:00.000Z' });
+    const result = await post('/api/cards/partial/decide', {
+      decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: 'Use blue' }],
+    });
+    expect(result.json().allResolved).toBe(false);
+    expect(result.json().snapshot.cards.map((card: InboxCard) => card.id)).toEqual(['next', 'partial']);
+    const expected = { summary: 'Choose a font', title: 'Test: Choose a font', priority: 'normal',
+      basePriority: 'normal', score: 60, dueAt: later, defaultDeadlinePkt: 'later', remainingCount: 1,
+      recommendedDefault: 'Regular', metadata: { remainingCount: 1 }, status: 'open' };
+    expect(server.store.getCardById('partial')).toMatchObject(expected);
+    expect(server.store.upsertCard(source).card).toMatchObject(expected);
+    expect((await post('/api/cards/partial/decide', { decisions: [{ index: 1, choice: 'default' }] })).json().allResolved).toBe(true);
+  });
+});
+
+describe('T3 parsing and coverage', () => {
+  it.each([
+    ['by 5:00 PM PKT', '2026-12-18T12:00:00.000Z'],
+    ['by 9 AM PKT', '2026-12-19T04:00:00.000Z'],
+    ['tomorrow at 12:00 AM PKT', '2026-12-18T19:00:00.000Z'],
+    ['by 12:15 pm PKT', '2026-12-18T07:15:00.000Z'],
+    ['by 14:00 UTC', '2026-12-18T14:00:00.000Z'],
+    ['by 2026-12-22 at 14:00 UTC', '2026-12-22T14:00:00.000Z'],
+    ['by Sunday 5:00 PM PKT', '2026-12-20T12:00:00.000Z'],
+  ])('parses %s', (text, expected) => {
+    expect(parseDeadlineToIso(text, first)).toBe(expected);
+  });
+
+  it('splits bold inline asks and refuses non-proposals and irreversible actions', () => {
+    const block = parseClosingBlock('**NEEDS YOU**\n**Needs operator:** 1. Colour? 2. Font? 3. Region?\n**Default:** 1. Blue. 2. Regular. 3. East.');
+    expect(block?.items.map((item) => [item.ask, item.defaultAction])).toEqual([
+      ['Colour?', 'Blue.'], ['Font?', 'Regular.'], ['Region?', 'East.'],
+    ]);
+    for (const text of ['see above', 'Use the defaults above.']) {
+      expect(classifyDefaultAction(text)).toMatchObject({ hasDefault: false, reversible: false });
+    }
+    for (const text of ['Draft the note and send it to QA', 'I will post the update in the customer channel', 'Add a new paid seat']) {
+      expect(classifyDefaultAction(text).reversible).toBe(false);
+    }
+    expect(classifyDefaultAction('Create the draft but do not send anything').reversible).toBe(true);
+  });
+
+  it('scans actionable threads before idle work, retains buried asks across check-ins and reports truncation', async () => {
+    const db = new DatabaseSync(file('sample.db'));
+    db.exec('CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, ' +
+      'provider_instance_id TEXT, default_provider TEXT, updated_at TEXT, payload_json TEXT, deleted_at TEXT, archived_at TEXT);' +
+      'CREATE TABLE orchestration_v2_projection_messages(message_id TEXT, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);' +
+      'CREATE TABLE projection_projects(project_id TEXT,title TEXT, default_model_selection_json TEXT,deleted_at TEXT,archived_at TEXT);' +
+      'CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,payload_json TEXT,subagent_id TEXT,status TEXT,updated_at TEXT);' +
+      'CREATE TABLE orchestration_v2_projection_runs(provider_instance_id TEXT,provider TEXT,status TEXT,requested_at TEXT);');
+    const thread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES(?, 'test', ?, 'slot', 'codex', ?, ?, NULL, NULL)");
+    const message = db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)');
+    const now = Date.now();
+    function add(id: string, index: number, text: string, role = 'assistant') {
+      message.run(id + '-' + index, id, role, new Date(now - 3600_000 + index * 1000).toISOString(),
+        JSON.stringify({ text, createdBy: role === 'user' ? 'user' : 'agent' }));
+    }
+    const ask = (action: string) => 'NEEDS YOU\nNeeds operator: ' + action + '\nDefault: Wait.';
+    db.exec('BEGIN');
+    for (let i = 0; i < 205; i++) {
+      const id = 'thread-' + i;
+      thread.run(id, id, new Date(now - i * 3000).toISOString(), JSON.stringify({
+        createdBy: 'user', pullRequests: [{ repository: 'org/repo', number: 4, snapshot: { state: 'MERGED' } }],
+      }));
+    }
+    for (let i = 0; i < 11; i++) add('thread-201', i, ask('Pick release candidate ' + i));
+    add('thread-202', 0, ask('Choose a time'));
+    for (let i = 1; i <= 32; i++) add('thread-202', i, 'Progress ' + i);
+    for (const [index, text] of ['status?', 'any update?', 'What is the current status?'].entries()) {
+      add('thread-202', 33 + index, text, 'user');
+    }
+    add('thread-200', 0, ask('Use blue?'));
+    add('thread-200', 1, 'Do it', 'user');
+    add('thread-203', 0, '**NEEDS YOU**\nNeeds operator: Sign in to test.\nDefault: Wait.\nNeeds operator: Choose a theme.\nDefault: Switch theme to light.');
+    add('thread-204', 0, ask('Please review and merge org/repo#4.'));
+    for (let i = 0; i < 61; i++) add('thread-1', i, 'Progress');
+    db.exec('COMMIT');
+    db.close();
+    fs.writeFileSync(file('reader.cjs'), [
+      '#!/usr/bin/env node', "const { DatabaseSync } = require('node:sqlite');",
+      "const db = new DatabaseSync(__dirname + '/sample.db', { readOnly: true });",
+      'console.log(JSON.stringify(db.prepare(process.argv.at(-1)).all().slice(0, 400)));',
+    ].join('\n'), { mode: 0o700 });
+    const result = await collectFromT3(server.config);
+    expect(result.t3Error).toBeNull();
+    expect(result.coverage).toEqual({ incomplete: true, threadsScanned: 200, threadsOmitted: 5,
+      messageWindowsTruncated: 1, asksOmitted: 1 });
+    expect(result.cards.filter((c) => c.threadId === 'thread-201')).toHaveLength(10);
+    expect(result.cards.find((c) => c.threadId === 'thread-202')).toMatchObject({ status: 'open', buriedTurns: 32 });
+    expect(result.latestHumanReplyByThread.has('thread-202')).toBe(false);
+    expect(result.latestHumanReplyByThread.has('thread-200')).toBe(true);
+    expect(result.cards.some((c) => c.threadId === 'thread-200')).toBe(false);
+    const mixed = result.cards.find((c) => c.threadId === 'thread-203')!;
+    expect(mixed).toMatchObject({ kind: 'auth_grant', reversibleDefault: false });
+    expect(mixed.items.map((i) => i.reversible)).toEqual([false, true]);
+    const { card } = server.store.upsertCard(mixed);
+    expect((await post('/api/cards/' + card.id + '/take-default')).statusCode).toBe(400);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '{}', stderr: '' });
+    const partial = await post('/api/cards/' + card.id + '/decide', { decisions: [{ index: 1, choice: 'default' }] });
+    expect(partial.statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+    expect(result.cards.find((c) => c.threadId === 'thread-204')).toMatchObject({ status: 'done', resolutionReason: 'pr_merged' });
+    expect(result.workstreams.find((ws) => ws.threadId === 'thread-204')?.status).not.toBe('needs_you');
+  }, 20_000);
+});
+
+describe('Structured provider checks', () => {
+  function fixture(driver: 'codex' | 'claudeAgent', response: unknown) {
+    const binaryPath = file('provider.cjs');
+    fs.writeFileSync(file('settings.json'), JSON.stringify({ providerInstances: {
+      slot: { driver, config: { homePath: file('profile'), binaryPath } },
+    } }));
+    fs.writeFileSync(file('output'), JSON.stringify(response));
+    fs.writeFileSync(binaryPath, [
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      'const args = process.argv.slice(2);',
+      "const prompt = fs.readFileSync(0, 'utf8');",
+      "const schemaPath = args.includes('--output-schema') ? args[args.indexOf('--output-schema') + 1] : null;",
+      "const schema = schemaPath ? fs.readFileSync(schemaPath, 'utf8') : args[args.indexOf('--json-schema') + 1];",
+      "fs.writeFileSync(__dirname + '/invocation', JSON.stringify({ args, schemaPath, schema, prompt,",
+      '  home: process.env.CODEX_HOME || process.env.CLAUDE_CONFIG_DIR }));',
+      "process.stdout.write(fs.readFileSync(__dirname + '/output'));",
+    ].join('\n'), { mode: 0o700 });
+  }
+  const invocation = () => JSON.parse(fs.readFileSync(file('invocation'), 'utf8'));
+
+  it.each(['codex', 'claudeAgent'] as const)('uses the selected %s profile, passes the prompt through stdin and cleans the schema', async (driver) => {
+    const data = { ids: ['a'] };
+    fixture(driver, driver === 'codex' ? data : { structured_output: data });
+    const prompt = 'Inspect this data $variable "quoted".';
+    const schema = { type: 'object' };
+    const validator = z.object({ ids: z.array(z.string()) }).strict();
+    expect(await llm.runStructuredLlm(server.config, model, prompt, schema, validator)).toEqual({ ok: true, data });
+    const call = invocation();
+    expect(call).toMatchObject({ home: file('profile'), prompt, schema: JSON.stringify(schema) });
+    if (driver === 'codex') {
+      expect(call.args).toEqual(['exec', '--ephemeral', '--sandbox', 'read-only', '--model', model.model,
+        '-c', 'model_reasoning_effort=high', '--output-schema', call.schemaPath, '-']);
+      expect(fs.existsSync(call.schemaPath)).toBe(false);
+    } else {
+      expect(call.args).toEqual(['--print', '--output-format', 'json', '--json-schema', JSON.stringify(schema),
+        '--tools', '', '--model', model.model, '--effort', 'high']);
+    }
+    fs.writeFileSync(file('output'), 'untrusted bad output');
+    const invalid = await llm.runStructuredLlm(server.config, model, prompt, schema, validator);
+    expect(invalid.ok).toBe(false);
+    expect(JSON.stringify(invalid)).not.toContain('untrusted');
+    if (driver === 'codex') expect(fs.existsSync(invocation().schemaPath)).toBe(false);
+  });
+
+  it('validates membership, requires a newer card, and excludes active requests and drafts from model input', async () => {
+    seed('old', 'Select the initial colour.');
+    seed('new', 'Pick a starting hue.', { askCreatedAt: second });
+    seed('live', 'Runtime prompt', { metadata: { t3RuntimeRequest: { status: 'pending' } } });
+    seed('draft', 'Draft prompt', { kind: 'outbound_draft' });
+    seed('prior', 'Review QA-55 in staging.');
+    seed('latest', 'Please review QA-55 in staging and choose a colour.', { askCreatedAt: second });
+    await patch(model);
+    fixture('codex', { duplicates: [{ olderId: 'old', newerId: 'absent' }] });
+    const failed = await run('reconcile_cards');
+    expect(failed.run.status).toBe('error');
+    expect(server.store.getCardById('prior')?.status).toBe('done');
+    expect(server.store.getCardById('old')?.status).toBe('open');
+    expect(invocation().prompt).not.toMatch(/Runtime prompt|Draft prompt/);
+    fixture('codex', { duplicates: [
+      { olderId: 'new', newerId: 'new' }, { olderId: 'new', newerId: 'old' }, { olderId: 'old', newerId: 'new' },
+    ] });
+    expect((await run('reconcile_cards')).ok).toBe(true);
+    expect(server.store.getCardById('old')?.resolutionReason).toBe('superseded_duplicate');
+    for (const id of ['new', 'live', 'draft']) expect(server.store.getCardById(id)?.status).toBe('open');
+  });
+
+  it('suppresses only the verified multi-speaker comms event across refresh and reopens the next reminder', async () => {
+    const original = comm({
+      messages: [
+        { id: 'event-1', isOperator: false, sender: 'Contact', sentAt: first, text: 'Any update?' },
+        { id: 'event-2', isOperator: false, sender: 'Helper', sentAt: second, text: 'Sent the report over.' },
+      ],
+    });
+    const { store } = server;
+    store.upsertCommsItem(original);
+    fixture('claudeAgent', { structured_output: { resolvedIds: [original.id] } });
+    await patch(model);
+    expect((await run('reconcile_comms')).ok).toBe(true);
+    const resolved = { waitReason: 'resolved_by_reconciler', state: 'waiting' };
+    expect(store.getCommsById(original.id)).toMatchObject(resolved);
+    store.upsertCommsItem({ ...original, updatedAt: second, preview: 'New formatting' });
+    expect(store.getCommsById(original.id)).toMatchObject(resolved);
+    store.upsertCommsItem({ ...original, messages: [{ ...original.messages![0], id: 'reminder' }] });
+    expect(store.getCommsById(original.id)).toMatchObject({ state: 'needs_reply', waitReason: null });
+  });
+
+  it('never lets an LLM clear a solitary unanswered direct question', async () => {
+    const solo = comm();
+    server.store.upsertCommsItem(solo);
+    fixture('claudeAgent', { structured_output: { resolvedIds: [solo.id] } });
+    await patch(model);
+    expect((await run('reconcile_comms')).ok).toBe(true);
+    expect(server.store.getCommsById(solo.id)?.state).toBe('needs_reply');
+  });
+
+  it('ignores in-flight model advice after the operator disables automation', async () => {
+    server.store.upsertCommsItem(comm({
+      messages: [
+        { id: 'event-1', isOperator: false, sender: 'Contact', sentAt: first, text: 'Any update?' },
+        { id: 'event-2', isOperator: false, sender: 'Helper', sentAt: second, text: 'Sent over.' },
+      ],
+    }));
+    await patch(model);
+    const pending = Promise.withResolvers<llm.LlmResult<{ resolvedIds: string[] }>>();
+    const assist = vi.spyOn(llm, 'runStructuredLlm').mockReturnValue(pending.promise);
+    const active = run('reconcile_comms');
+    await vi.waitFor(() => expect(assist).toHaveBeenCalledOnce());
+    await patch({ enabled: false });
+    expect(assist.mock.calls[0][5]?.aborted).toBe(true);
+    pending.resolve({ ok: true, data: { resolvedIds: ['conversation'] } });
+    expect((await active).run.status).toBe('error');
+    expect(server.store.getCommsById('conversation')?.state).toBe('needs_reply');
+  });
+
+  it('enriches ambiguous health issues only when enabled and omits rate limits from the evidence', async () => {
+    const { store } = server;
+    store.replaceHealthChecks([health('unclear', 'unknown', 'Check required'), health('slow', 'degraded', 'HTTP 429')]);
+    fixture('codex', { alerts: [{ id: 'unclear', kind: 'connector_alert' }] });
+    await patch({ ...model, enabled: false });
+    await run('triage_degraded_health');
+    expect(fs.existsSync(file('invocation'))).toBe(false);
+    await patch({ enabled: true });
+    expect((await run('triage_degraded_health')).ok).toBe(true);
+    expect(invocation().prompt).not.toContain('429');
+    expect(store.listCards('open').map((card) => card.id)).toEqual(['auto-health:unclear']);
+  });
+});
+
+describe('Final QA hardening regressions', () => {
+  it('preserves directional, environment-distinct, and compound PR cards during deduplication', async () => {
+    seed('dir-a', 'Send the report from Finance to Billing.', { askCreatedAt: first });
+    seed('dir-b', 'Send the report from Billing to Finance.', { askCreatedAt: second });
+    seed('env-a', 'Confirm QA-777 staging change today.', { askCreatedAt: first });
+    seed('env-b', 'Confirm QA-777 production change today.', { askCreatedAt: second });
+    seed('pr-compound', 'Review org/repo#47, publish results.', { askCreatedAt: first });
+    seed('pr-prereq', 'Get signoff from staff, then merge org/repo#47.', { askCreatedAt: first });
+    const { reconcileCards } = await import('../services/card-dedup.js');
+    const prs = new Map([
+      ['test-thread', [{ number: 47, repository: 'org/repo', title: 'Release 47', url: null, state: 'MERGED' as const }]],
+    ]);
+    reconcileCards(server.store, prs);
+    for (const id of ['dir-a', 'dir-b', 'env-a', 'env-b', 'pr-compound', 'pr-prereq']) {
+      expect(server.store.getCardById(id)?.status).toBe('open');
+    }
+  });
+
+  it('keeps active asks open across mixed closure phrases, operator escalations, OOO notes, and trailing bridge stubs', () => {
+    const check = (
+      messages: Array<{ id: string; sender: string; text: string; isOperator: boolean; sentAt: string }>,
+      teamMemberNames: string[] = ['Teammate']
+    ) =>
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames,
+        parsed: {
+          messages,
+          lastSender: messages[messages.length - 1].sender,
+          lastLine: messages[messages.length - 1].text,
+          isOperatorLast: messages[messages.length - 1].isOperator,
+          tailBlock: messages.map((m) => `${m.sender}: ${m.text}`).join('\n'),
+        },
+      });
+
+    expect(check([
+      { id: '1', sender: 'Client', text: 'Please confirm the new date. No reply needed on the other ticket.', isOperator: false, sentAt: first },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'Never mind the photos. I still need the spec.', isOperator: false, sentAt: first },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'Need sign-off on budget.', isOperator: false, sentAt: first },
+      { id: '2', sender: 'Teammate', text: 'Operator, this needs your approval today', isOperator: false, sentAt: second },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'Can someone check this build?', isOperator: false, sentAt: first },
+      { id: '2', sender: 'Teammate', text: 'I am on leave today', isOperator: false, sentAt: second },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'Can you approve the change?', isOperator: false, sentAt: first },
+      { id: '2', sender: 'Teammate', text: 'That is for you to decide.', isOperator: false, sentAt: second },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'When is the customer demo?', isOperator: false, sentAt: first },
+      { id: '2', sender: 'Teammate', text: 'I do not know.', isOperator: false, sentAt: second },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'When is the customer demo?', isOperator: false, sentAt: first },
+      { id: '2', sender: 'Teammate', text: 'The nightly database backup is ready.', isOperator: false, sentAt: second },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'Can you review this picture?', isOperator: false, sentAt: first },
+      { id: '2', sender: 'Client', text: '[WhatsApp message type 3, not shown by the bridge]', isOperator: false, sentAt: second },
+    ]).state).toBe('needs_reply');
+    expect(check([
+      { id: '1', sender: 'Client', text: 'Can someone send the staging credentials?', isOperator: false, sentAt: first },
+      { id: '2', sender: 'Teammate', text: 'Sent them over in the portal.', isOperator: false, sentAt: second },
+    ])).toMatchObject({ state: 'waiting', waitReason: 'handled_by_team' });
+  });
+
+  it('rejects incomplete Linear and Plane tracker reads and reopens auto-cleared tracker cards on recovery', async () => {
+    const linearKeyFile = file('linear.env');
+    const planeKeyFile = file('plane.env');
+    fs.writeFileSync(linearKeyFile, 'LINEAR_API_KEY=lin_test\n');
+    fs.writeFileSync(planeKeyFile, 'PLANE_API_KEY=plane_test\n');
+    const cfg = {
+      ...server.config,
+      linearEnvFile: linearKeyFile,
+      planeEnvFile: planeKeyFile,
+      planeBaseUrl: 'https://plane.example.test',
+      planeWorkspaceSlug: 'demo',
+      operatorEmail: 'operator@example.com',
+      operatorNames: ['Operator', 'Sam'],
+    };
+
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    // Linear missing viewer must fail instead of returning empty ownerBucket=me items.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { viewer: null, myIssues: { nodes: [] }, teamIssues: { nodes: [] } } }), { status: 200 })
+    );
+    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/viewer/i);
+
+    // Linear 60+ issues without pageInfo must report incomplete rather than silently dropping older due items.
+    const sixtyNodes = Array.from({ length: 60 }, (_, idx) => ({
+      id: `i-${idx}`, identifier: `TST-${idx}`, title: `Issue ${idx}`, dueDate: null, priority: 3,
+      url: 'https://linear.app/t/i', updatedAt: second, state: { name: 'Todo', type: 'unstarted' },
+      assignee: { id: 'v1', name: 'Operator' }, project: null,
+    }));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: { viewer: { id: 'v1', name: 'Operator' }, myIssues: { nodes: sixtyNodes }, teamIssues: { nodes: [] } } }), { status: 200 })
+    );
+    expect((await trackers.collectLinearTrackers(cfg)).error).toMatch(/pagination/i);
+
+    // Plane empty members list must fail rather than wiping due items.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }));
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/empty/i);
+
+    // Plane member with matching name token but conflicting email must NOT match operator.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify([{ id: 'm-other', display_name: 'Sam Other', email: 'other.sam@example.com' }]), { status: 200 })
+    );
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/operator/i);
+
+    // Plane ambiguous name-only match across two members without email must fail rather than pick the first one.
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ results: [{ id: 'p1', name: 'Demo', identifier: 'DM' }] }), { status: 200 }));
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify([
+        { id: 'm-a', display_name: 'Sam Alpha' },
+        { id: 'm-b', display_name: 'Sam Beta' },
+      ]), { status: 200 })
+    );
+    expect((await trackers.collectPlaneTrackers(cfg)).error).toMatch(/ambiguous/i);
+
+    // Tracker card auto-cleared during a transient empty window must reopen when due items return.
+    const trackerCard = seed('tracker-card', '1 tracker item due', {
+      kind: 'tracker_triage',
+      threadId: null,
+      status: 'open',
+      metadata: { trackerItemIds: ['linear:1'] },
+    });
+    server.store.resolveStaleTrackerCards(new Set());
+    expect(server.store.getCardById(trackerCard.id)?.status).toBe('done');
+    server.store.upsertCard({
+      ...trackerCard,
+      status: 'open',
+      resolvedAt: null,
+      resolutionNote: null,
+    });
+    expect(server.store.getCardById(trackerCard.id)?.status).toBe('open');
+  });
+
+  it('tolerates missing reset timestamps in SQLite subscriptions and preserves health on corrupt files', () => {
+    server.store.replaceSubscriptions([
+      {
+        id: 'sub-partial',
+        providerId: 'slot',
+        name: 'Slot',
+        provider: 'codex',
+        state: 'signed_out',
+        canServe: false,
+        fiveHourPct: null,
+        sevenDayPct: null,
+        fiveHourResetsAt: undefined as unknown as null,
+        sevenDayResetsAt: undefined as unknown as null,
+        runs24h: 0,
+        failedRuns24h: 0,
+        routingOrder: null,
+        isLastResort: false,
+        updatedAt: first,
+      },
+    ]);
+    expect(server.store.listSubscriptions()[0].state).toBe('signed_out');
+  });
+
+  it('keeps wrapped Default continuations, rejects compound destructive and non-concrete defaults', () => {
+    expect(classifyDefaultAction('Save a copy and delete the original', 'Archive files').reversible).toBe(false);
+    expect(classifyDefaultAction('See the table above', 'Pick option')).toMatchObject({ hasDefault: false, reversible: false });
+    expect(classifyDefaultAction('Apply both', 'Choose actions')).toMatchObject({ hasDefault: false, reversible: false });
+    expect(classifyDefaultAction('Go with option B from above.', 'Choose option')).toMatchObject({ hasDefault: false, reversible: false });
+
+    const wrapped = parseClosingBlock([
+      'NEEDS YOU',
+      'Needs operator: Report handling',
+      'Default: Save a draft',
+      'and email the team when ready',
+    ].join('\n'));
+    expect(wrapped?.items).toHaveLength(1);
+    expect(wrapped?.items[0].defaultAction).toBe('Save a draft and email the team when ready');
+    expect(wrapped?.items[0].reversible).toBe(false);
+  });
+});

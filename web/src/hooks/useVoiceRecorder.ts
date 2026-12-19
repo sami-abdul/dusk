@@ -20,13 +20,23 @@ interface ActiveTake {
   discard: boolean;
 }
 
+export interface VoiceRecorderOptions {
+  /** Called if a transcript finishes after the component unmounted (e.g. user switched cards). */
+  onBackgroundTranscript?: (text: string) => void;
+  /** Called if an active microphone recording had to be discarded because the component unmounted. */
+  onDiscardedOnUnmount?: () => void;
+}
+
 /**
  * Records the microphone and hands back a transcript. While it records it also measures the
  * signal, so the composer can draw a live meter (`levels`, newest on the right) and a clock
  * (`elapsedMs`). `stop` ends the take and transcribes it; `cancel` ends it and throws it away.
  * Nothing here sends a message: the transcript goes to `onTranscript` and stays a draft.
  */
-export function useVoiceRecorder(onTranscript: (text: string) => void) {
+export function useVoiceRecorder(
+  onTranscript: (text: string) => void,
+  options: VoiceRecorderOptions = {}
+) {
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +53,10 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
   const meterRef = useRef<number | null>(null);
   const onTranscriptRef = useRef(onTranscript);
   onTranscriptRef.current = onTranscript;
+  const onBackgroundTranscriptRef = useRef(options.onBackgroundTranscript);
+  onBackgroundTranscriptRef.current = options.onBackgroundTranscript;
+  const onDiscardedOnUnmountRef = useRef(options.onDiscardedOnUnmount);
+  onDiscardedOnUnmountRef.current = options.onDiscardedOnUnmount;
 
   const stopMeter = useCallback(() => {
     if (meterRef.current !== null) {
@@ -123,6 +137,7 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
             // ignore
           }
         }
+        onDiscardedOnUnmountRef.current?.();
       }
       stopAllStreams();
     };
@@ -175,9 +190,13 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
         setTranscribing(true);
         try {
           const res = await api.transcribeAudio(blob);
-          if (unmountedRef.current) return;
-          if (res.text.trim()) {
-            onTranscriptRef.current(res.text.trim());
+          const clean = res.text.trim();
+          if (unmountedRef.current) {
+            if (clean) onBackgroundTranscriptRef.current?.(clean);
+            return;
+          }
+          if (clean) {
+            onTranscriptRef.current(clean);
           } else {
             setError('No speech detected.');
           }

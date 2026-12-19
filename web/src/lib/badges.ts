@@ -16,11 +16,34 @@ export interface RailBadges {
   health: RailBadge;
 }
 
+export type HealthSeverity = 'urgent' | 'high' | 'ok';
+
 export interface ActionableHealthSummary {
+  /** Connectors in `broken` state (critical). */
   faultyConnectors: HealthCheck[];
+  /** Connectors in `degraded` state (warning). */
+  degradedConnectors: HealthCheck[];
+  /** Connectors in `unknown` / unchecked state (warning). */
+  unknownConnectors: HealthCheck[];
+  /** Combined degraded + unknown connectors. */
+  nonOkConnectors: HealthCheck[];
+  /** Broken subscription auth health checks (`sub-auth:*` or aggregate `wattson:logins`). */
   reauthChecks: HealthCheck[];
+  /** Signed-out subscriptions not already represented by a specific `sub-auth:*` check. */
   signedOutSubscriptions: SubscriptionStatus[];
+  /** Severe issue count: broken connectors + re-auth checks + uncovered signed-out accounts. */
+  criticalCount: number;
+  /** Warning issue count: degraded connectors + unknown connectors. */
+  warningCount: number;
+  /** Exact total count of issues visible on the Health view banner and Health left-rail badge. */
   count: number;
+  /** Severity matching the Health banner: 'urgent' (crimson), 'high' (amber), or 'ok' (hidden). */
+  severity: HealthSeverity;
+  /** Left-rail badge tone: 'crimson' for urgent, 'amber' for high/ok. */
+  tone: BadgeTone;
+  /** Labels for critical alerts only (broken connectors + signed-out accounts). */
+  criticalLabels: string[];
+  /** Labels for every issue counted on the Health view (critical first, then degraded/unknown). */
   labels: string[];
 }
 
@@ -33,28 +56,64 @@ export function isActionableHealthCheck(
   return false;
 }
 
+export function isNonOkConnectorCheck(
+  check: Pick<HealthCheck, 'category' | 'state'>
+): boolean {
+  return (
+    check.category === 'connector' &&
+    (check.state === 'degraded' || check.state === 'unknown')
+  );
+}
+
+/**
+ * Single source of truth shared by the Health view banner and the Health left-rail badge:
+ * - Critical (`urgent` / crimson): broken connectors + signed-out accounts (deduplicated against
+ *   `sub-auth:*` and aggregate `wattson:logins`).
+ * - Warning (`high` / amber): degraded connectors + unknown/unchecked connectors.
+ * - Quota-limited subscriptions (`state === 'limited'`) and host/fleet notes never raise Health.
+ * - Count is 0 (badge hidden) only when every connector is confirmed `ok` and all accounts signed in.
+ */
 export function getActionableHealthSummary(
   snapshot: Pick<DashboardSnapshot, 'health' | 'subscriptions'> | null
 ): ActionableHealthSummary {
   if (!snapshot) {
     return {
       faultyConnectors: [],
+      degradedConnectors: [],
+      unknownConnectors: [],
+      nonOkConnectors: [],
       reauthChecks: [],
       signedOutSubscriptions: [],
+      criticalCount: 0,
+      warningCount: 0,
       count: 0,
+      severity: 'ok',
+      tone: 'amber',
+      criticalLabels: [],
       labels: [],
     };
   }
+
   const faultyConnectors: HealthCheck[] = [];
+  const degradedConnectors: HealthCheck[] = [];
+  const unknownConnectors: HealthCheck[] = [];
   const rawReauthChecks: HealthCheck[] = [];
+
   for (const h of snapshot.health) {
-    if (!isActionableHealthCheck(h)) continue;
-    if (h.id.startsWith('sub-auth:') || h.id === 'wattson:logins') {
-      rawReauthChecks.push(h);
-    } else {
-      faultyConnectors.push(h);
+    if (isActionableHealthCheck(h)) {
+      if (h.id.startsWith('sub-auth:') || h.id === 'wattson:logins') {
+        rawReauthChecks.push(h);
+      } else {
+        faultyConnectors.push(h);
+      }
+      continue;
+    }
+    if (h.category === 'connector') {
+      if (h.state === 'degraded') degradedConnectors.push(h);
+      else if (h.state === 'unknown') unknownConnectors.push(h);
     }
   }
+
   const hasSpecificSubAuth = rawReauthChecks.some((h) => h.id.startsWith('sub-auth:'));
   const reauthChecks = hasSpecificSubAuth
     ? rawReauthChecks.filter((h) => h.id !== 'wattson:logins')
@@ -70,16 +129,40 @@ export function getActionableHealthSummary(
       ? reauthChecks.filter((h) => h.id !== 'wattson:logins')
       : reauthChecks;
   const signedOutSubscriptions = identifiedSignedOut;
-  const labels = [
+
+  const nonOkConnectors = [...degradedConnectors, ...unknownConnectors];
+  const criticalCount =
+    effectiveReauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length;
+  const warningCount = nonOkConnectors.length;
+  const count = criticalCount + warningCount;
+  const severity: HealthSeverity =
+    criticalCount > 0 ? 'urgent' : warningCount > 0 ? 'high' : 'ok';
+  const tone: BadgeTone = criticalCount > 0 ? 'crimson' : 'amber';
+
+  const criticalLabels = [
     ...effectiveReauthChecks.map((h) => h.name),
     ...faultyConnectors.map((h) => h.name),
     ...signedOutSubscriptions.map((s) => `${s.name} needs sign-in`),
   ];
+  const labels = [
+    ...criticalLabels,
+    ...degradedConnectors.map((h) => `${h.name} (degraded)`),
+    ...unknownConnectors.map((h) => `${h.name} (unchecked)`),
+  ];
+
   return {
     faultyConnectors,
+    degradedConnectors,
+    unknownConnectors,
+    nonOkConnectors,
     reauthChecks: effectiveReauthChecks,
     signedOutSubscriptions,
-    count: effectiveReauthChecks.length + faultyConnectors.length + signedOutSubscriptions.length,
+    criticalCount,
+    warningCount,
+    count,
+    severity,
+    tone,
+    criticalLabels,
     labels,
   };
 }
@@ -101,9 +184,9 @@ export function isSnapshotStale(
  * - inbox: open cards in workspace (crimson if any urgent priority, amber if any due < 24h, else cobalt)
  * - workstreams: streams in workspace with status needs_you or failed (crimson if failed, else amber)
  * - comms: people waiting on a reply, and nothing else: inbound conversations in state needs_reply.
- *   Bots, bulk mail, closing acknowledgments, calls, drafts and conversations where the operator
- *   spoke last never count. The server count, this fallback and the default Comms tab share the rule.
- * - health: global faulty connectors + signed-out subscriptions only (never quota low/exhausted)
+ * - health: exact count of issues visible on the Health banner: broken connectors + signed-out
+ *   accounts + degraded connectors + unknown connectors (crimson when any broken/signed-out,
+ *   amber when only degraded/unknown, 0 when all confirmed ok & signed in).
  */
 export function computeRailBadges(
   snapshot: DashboardSnapshot | null,
@@ -115,7 +198,7 @@ export function computeRailBadges(
       inbox: { count: 0, tone: 'cobalt' },
       workstreams: { count: 0, tone: 'amber' },
       comms: { count: 0, tone: 'cobalt' },
-      health: { count: 0, tone: 'crimson' },
+      health: { count: 0, tone: 'amber' },
     };
   }
 
@@ -148,13 +231,16 @@ export function computeRailBadges(
     commsCount = countWaitingOnOperator(snapshot.comms, workspaceFilter);
   }
 
-  // 4. Health (global: faulty connectors + re-auth-needed subscriptions ONLY)
+  // 4. Health (global: exact parity with Health view banner)
   const healthSummary = getActionableHealthSummary(snapshot);
 
   return {
     inbox: { count: openCards.length, tone: inboxTone },
     workstreams: { count: attentionStreams.length, tone: wsTone },
     comms: { count: commsCount, tone: 'cobalt' },
-    health: { count: healthSummary.count, tone: 'crimson' },
+    health: { count: healthSummary.count, tone: healthSummary.tone },
   };
 }
+
+/** Alias kept for callers referencing view badges by name. */
+export const computeViewBadges = computeRailBadges;

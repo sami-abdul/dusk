@@ -15,6 +15,7 @@ export interface WorkspaceDefinition {
   description?: string;
   threadTitlePatterns: string[];
   commsFilePatterns: string[];
+  teamMemberNames?: string[];
   trackerSources: ('linear' | 'plane')[];
   isolated?: boolean;
 }
@@ -30,6 +31,7 @@ export interface RuntimeConfig {
   tailscaleUrl: string;
   apiToken: string | null;
   t3EnvironmentId: string;
+  t3DataDir?: string;
   t3HistoryBin: string;
   t3CliBin: string;
   t3WatchEntry: string;
@@ -96,6 +98,9 @@ export interface InboxCard {
   snoozedUntil: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
+  resolutionReason?: 'superseded_duplicate' | 'pr_merged' | 'pr_closed' | 'recovered_automatically';
+  source?: 'health' | 't3';
+  remainingCount?: number;
   appliedRuleIds: string[];
   metadata: Record<string, unknown>;
   updatedAt: string;
@@ -128,6 +133,7 @@ export interface Workstream {
   status: 'needs_you' | 'running' | 'waiting_others' | 'idle' | 'failed';
   activeProvider: string;
   activeModel: string;
+  activeOptions?: Record<string, string>;
   lane: 'min' | 'max' | 'unknown';
   blockedOnMeCount: number;
   waitingOnOthersCount: number;
@@ -157,7 +163,9 @@ export interface CommsMessage {
  * Why an item is not waiting on the operator. `null` on items that need a reply and on
  * outbound drafts. Stored so the UI can explain why something is not counted.
  */
-export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed';
+export type CommsWaitReason =
+  | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
 
 export interface CommsItem {
   id: string;
@@ -167,6 +175,9 @@ export interface CommsItem {
   state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
   /** Stable identity of the conversation across dated snapshot files. */
   conversationKey?: string | null;
+  sourceMessageId?: string | null;
+  lastInboundAt?: string | null;
+  lastActivityAt?: string | null;
   waitReason?: CommsWaitReason | null;
   contact: string;
   subject: string;
@@ -231,6 +242,7 @@ export interface TrackerItem {
 
 export interface PreferenceRule {
   id: string;
+  workspace?: string | null;
   ruleType: 'boost' | 'demote' | 'suppress';
   matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
   matchValue: string;
@@ -252,6 +264,7 @@ export interface AuditEntry {
 
 export interface ThreadMessageItem {
   id: string;
+  runId?: string | null;
   role: 'user' | 'assistant' | 'system';
   createdBy: string | null;
   createdAt: string;
@@ -267,7 +280,57 @@ export interface T3Project {
   defaultModel: string | null;
 }
 
+export type AutomationRunStatus = 'ok' | 'running' | 'error' | 'skipped' | 'idle';
+
+export interface AutomationTaskConfig {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  lastRunAt: string | null;
+  lastStatus: AutomationRunStatus;
+  lastSummary: string | null;
+  lastError: string | null;
+  lastDurationMs: number | null;
+}
+
+export interface AutomationRunRecord {
+  id: string;
+  taskId: string;
+  taskLabel: string;
+  trigger: 'manual' | 'scheduled' | 'run_all';
+  startedAt: string;
+  finishedAt: string | null;
+  status: AutomationRunStatus;
+  summary: string | null;
+  error: string | null;
+  durationMs: number | null;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
+export interface AutomationSettingsState {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  effort: string | null;
+  intervalMinutes: number;
+  tasks: AutomationTaskConfig[];
+  recentRuns: AutomationRunRecord[];
+  updatedAt: string | null;
+}
+
+export interface T3Coverage {
+  incomplete: boolean;
+  threadsScanned: number;
+  threadsOmitted: number;
+  messageWindowsTruncated: number;
+  asksOmitted: number;
+}
+
 export interface DashboardSnapshot {
+  t3Coverage?: T3Coverage;
   syncedAt: string;
   /** Monotonic per-process sequence number so late HTTP responses never overwrite newer SSE state. */
   snapshotSeq?: number;

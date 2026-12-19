@@ -14,8 +14,17 @@ import {
   isNoOpAsk,
   parseDeadlineToIso,
 } from './collectors/t3.js';
+import {
+  collectT3RuntimeRequests,
+  resolveFinishedRuntimeRequests,
+  runtimeCardForStorage,
+  type RuntimeCard,
+  withLiveRequest,
+} from './collectors/t3-runtime-requests.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import type { Store } from './db.js';
+import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
+import { reconcileCards } from './services/card-dedup.js';
 import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
@@ -32,6 +41,7 @@ export class SyncEngine {
   private queuedResync = false;
   private queuedNotifyPush = false;
   private trackerFailureSince = new Map<string, number>();
+  private liveRequests = new Map<string, RuntimeCard>();
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
 
   constructor(
@@ -104,7 +114,12 @@ export class SyncEngine {
     for (const list of dispatchedReplies.values()) {
       for (const r of list) initialDispatchIds.add(r.id);
     }
-    const t3Res = await collectFromT3(this.config, dispatchedReplies);
+    const runtime = await collectT3RuntimeRequests(this.config);
+    const t3Res = await collectFromT3(
+      this.config, dispatchedReplies, new Set(runtime.cards.map((card) => card.threadId)),
+      this.store.listOpenT3ThreadIds()
+    );
+    this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultCommsRes = collectVaultComms(this.config);
     const vaultComms = vaultCommsRes.items;
@@ -167,6 +182,25 @@ export class SyncEngine {
       metadata: { checkId: id },
     });
 
+    // A missing row can mean collection failed. Only explicit successful probes retire prior alerts.
+    const reportRecovery = (id: string, name: string, category: HealthCheck['category']) => {
+      if (!this.store.getCardById('auto-health:' + id)) return;
+      extraHealth.push({
+        id, category, name, state: 'ok', summary: 'Read succeeded.', detail: null,
+        repairHint: null, lastCheckedAt: nowIso, lastSuccessAt: nowIso,
+      });
+    };
+    if (runtime.error) {
+      extraHealth.push({
+        id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
+        summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
+        lastCheckedAt: nowIso, lastSuccessAt: null,
+      });
+    } else {
+      reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
+      await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
+    }
+
     if (t3Res.t3Error) {
       extraHealth.push({
         id: 't3:history-reader',
@@ -188,6 +222,8 @@ export class SyncEngine {
           'T3 History'
         )
       );
+    } else {
+      reportRecovery('t3:history-reader', 'T3 History Connector', 'connector');
     }
 
     const evaluateTrackerHealth = (
@@ -279,9 +315,42 @@ export class SyncEngine {
       'Verify Plane API key and workspace slug in local runtime settings.'
     );
 
-    // Replace health and subscriptions; resolve T3 cards before upserting fresh candidates
-    this.store.replaceHealthChecks([...healthRes.health, ...extraHealth]);
-    this.store.replaceSubscriptions(healthRes.subscriptions);
+    // Preserve existing stored health checks & subscriptions for any status source whose file was
+    // unreadable, corrupt, or empty so failed reads never wipe active alerts to Health 0.
+    const freshHealth = [...healthRes.health, ...extraHealth];
+    const freshHealthIds = new Set(freshHealth.map((h) => h.id));
+    const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
+    const preservedHealth =
+      preservePrefixes.length > 0
+        ? this.store
+            .listHealthChecks()
+            .filter(
+              (h) =>
+                !freshHealthIds.has(h.id) &&
+                preservePrefixes.some((prefix) => h.id.startsWith(prefix))
+            )
+        : [];
+    const mergedHealth = [...freshHealth, ...preservedHealth];
+    this.store.replaceHealthChecks(mergedHealth);
+
+    if (healthRes.preserveSubscriptions) {
+      const existingSubs = this.store.listSubscriptions();
+      const freshById = new Map(healthRes.subscriptions.map((s) => [s.id, s]));
+      const mergedSubs = [
+        ...existingSubs.map((prev) => {
+          const fresh = freshById.get(prev.id);
+          if (!fresh) return prev;
+          freshById.delete(prev.id);
+          // Keep previously signed-out status intact when usage readings were unreadable/empty
+          if (prev.state === 'signed_out') return { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h };
+          return fresh;
+        }),
+        ...Array.from(freshById.values()),
+      ];
+      this.store.replaceSubscriptions(mergedSubs);
+    } else {
+      this.store.replaceSubscriptions(healthRes.subscriptions);
+    }
     if (!t3Res.t3Error) {
       if (t3Res.projectsOk) {
         this.store.replaceProjects(t3Res.projects);
@@ -335,7 +404,8 @@ export class SyncEngine {
       // Rows the scan no longer reaches keep the state an older build gave them. Apply the same
       // attention rules to what is stored so only a waiting person keeps the Comms badge lit.
       this.store.reclassifyStoredVaultComms(new Set(vaultComms.map((c) => c.id)), (item) =>
-        classifyStoredCommsItem(item, this.config.operatorNames)
+        classifyStoredCommsItem(item, this.config.operatorNames,
+          this.config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames)
       );
     }
     if (!t3Res.t3Error) {
@@ -361,6 +431,14 @@ export class SyncEngine {
       }
       for (const [ws, list] of byWorkspace.entries()) {
         const overdueCount = list.filter((x) => x.isOverdue).length;
+        const hasUrgent = list.some((x) => x.priority === 'urgent');
+        const hasHigh = list.some((x) => x.priority === 'high');
+        const trackerPriority = hasUrgent
+          ? ('urgent' as const)
+          : overdueCount > 0 || hasHigh
+            ? ('high' as const)
+            : ('normal' as const);
+        const trackerScore = hasUrgent ? 88 : overdueCount > 0 || hasHigh ? 68 : 55;
         const summary = list
           .slice(0, 3)
           .map((x) => `${x.issueKey}: ${x.title}`)
@@ -374,9 +452,9 @@ export class SyncEngine {
           fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
           kind: 'tracker_triage' as const,
           workspace: ws,
-          priority: overdueCount > 0 ? ('high' as const) : ('normal' as const),
-          basePriority: overdueCount > 0 ? ('high' as const) : ('normal' as const),
-          score: 55,
+          priority: trackerPriority,
+          basePriority: trackerPriority,
+          score: trackerScore,
           status: 'open' as const,
           title: `${list.length} tracker item${list.length === 1 ? '' : 's'} due (${overdueCount} overdue)`,
           summary,
@@ -391,7 +469,7 @@ export class SyncEngine {
           dueAt: earliestDueIso,
           askMessageId: null,
           reversibleDefault: false,
-          items: list.slice(0, 6).map((x) => ({
+          items: list.slice(0, 50).map((x) => ({
             ask: `${x.issueKey}: ${x.title} (${x.stateName})`,
             defaultAction: '',
             hasDefault: false,
@@ -417,17 +495,37 @@ export class SyncEngine {
     }
 
     // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
-    const allAlertCards = [...healthRes.alertCards, ...extraAlertCards];
+    resolveRecoveredHealth(this.store);
+    const allAlertCards = immediateHealthCards(this.config, mergedHealth, [
+      ...healthRes.alertCards,
+      ...extraAlertCards,
+    ]);
     const activeConnectorFingerprints = new Set(allAlertCards.map((c) => c.fingerprint));
     this.store.resolveStaleConnectorAlerts(
       activeConnectorFingerprints,
       healthRes.failedSourcePrefixes
     );
 
-    if (!linearRes.error && !planeRes.error) {
-      const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
-      this.store.resolveStaleTrackerCards(activeTrackerFingerprints);
+    const skipTrackerWorkspaces = new Set<string>();
+    const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
+    if (isRealTrackerError(linearRes.error)) {
+      const linearWs = this.config.workspaces
+        .filter((w) => w.trackerSources.includes('linear'))
+        .map((w) => w.id);
+      for (const ws of linearWs.length > 0 ? linearWs : [this.config.workspaces[1]?.id ?? 'workspace-b']) {
+        skipTrackerWorkspaces.add(ws);
+      }
     }
+    if (isRealTrackerError(planeRes.error)) {
+      const planeWs = this.config.workspaces
+        .filter((w) => w.trackerSources.includes('plane'))
+        .map((w) => w.id);
+      for (const ws of planeWs.length > 0 ? planeWs : [this.config.workspaces[0]?.id ?? 'workspace-a']) {
+        skipTrackerWorkspaces.add(ws);
+      }
+    }
+    const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
+    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, skipTrackerWorkspaces);
 
     // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
     const nowMs = Date.now();
@@ -443,7 +541,12 @@ export class SyncEngine {
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
-    const candidateCards = [...t3Res.cards, ...allAlertCards, ...trackerCards];
+    this.liveRequests = new Map(runtime.cards
+      .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
+      .map((card) => [card.fingerprint, card]));
+    const candidateCards = [
+      ...t3Res.cards, ...runtime.cards.map(runtimeCardForStorage), ...allAlertCards, ...trackerCards,
+    ];
     const newOpenCards = [];
 
     for (const rawCard of candidateCards) {
@@ -460,6 +563,8 @@ export class SyncEngine {
         newOpenCards.push(card);
       }
     }
+
+    if (!t3Res.t3Error) reconcileCards(this.store, t3Res.pullRequestsByThread);
 
     // Re-evaluate all existing open cards against rules (preserving explicit one-off manual priority overrides)
     for (const existing of this.store.listCards('open')) {
@@ -515,6 +620,42 @@ export class SyncEngine {
           blockedOnMeSummary: blockedSummary,
         };
       });
+      // Keep Workstreams consistent with Needs You even for older (>14d) threads with open runtime requests.
+      const seenWsThreads = new Set(reconciledWorkstreams.map((w) => w.threadId));
+      for (const [threadId, openCards] of openByThread.entries()) {
+        if (seenWsThreads.has(threadId) || openCards.length === 0) continue;
+        const primary = openCards[0];
+        const hasFailed = openCards.some((c) => c.kind === 'failed_run');
+        const activeProvider =
+          typeof primary.metadata.activeProvider === 'string'
+            ? primary.metadata.activeProvider
+            : 'unknown';
+        const activeModel =
+          typeof primary.metadata.activeModel === 'string'
+            ? primary.metadata.activeModel
+            : 'unknown';
+        reconciledWorkstreams.push({
+          id: threadId,
+          workspace: primary.workspace,
+          title: primary.threadTitle ?? primary.title,
+          threadId,
+          threadLink: primary.threadLink ?? `t3-thread://v2/thread/${threadId}`,
+          status: hasFailed ? 'failed' : 'needs_you',
+          activeProvider,
+          activeModel,
+          lane: 'unknown',
+          blockedOnMeCount: openCards.length,
+          blockedOnMeSummary: openCards.map((c) => c.summary),
+          waitingOnOthersCount: 0,
+          waitingOnOthersSummary: [],
+          runningWorkersCount: 0,
+          runningSummary: [],
+          openPrs: [],
+          compactionRisk: false,
+          lastActivityAt: primary.askCreatedAt,
+          itemCount: openCards.length,
+        });
+      }
       this.store.replaceWorkstreams(reconciledWorkstreams);
     }
 
@@ -578,7 +719,7 @@ export class SyncEngine {
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
     const cards = this.store.listSnapshotCards(60).map((card) =>
       card.items.length === 0
-        ? card
+        ? withLiveRequest(card, this.liveRequests)
         : {
             ...card,
             items: card.items.map((item) => ({
@@ -607,7 +748,9 @@ export class SyncEngine {
     const healthIssues = health.filter(isActionableHealthIssue).length;
     const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace();
 
+    const coverage = this.store.getMeta('t3_coverage');
     return {
+      ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
       syncedAt: this.lastSyncedAt,
       snapshotSeq: ++this.snapshotSeq,
       serverBootId: this.serverBootId,

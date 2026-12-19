@@ -1,0 +1,233 @@
+import type { Store } from '../db.js';
+import type { InboxCard } from '../types.js';
+
+type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
+type Reason = NonNullable<InboxCard['resolutionReason']>;
+export type PullRequestState = { repository: string; number: number; state: string };
+
+export function trackedPullRequests(raw: unknown): PullRequestState[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((pr) => {
+    if (!pr || typeof pr.repository !== 'string' || !Number.isSafeInteger(pr.number) || pr.number <= 0) return [];
+    return [{ repository: pr.repository.toLowerCase(), number: pr.number,
+      state: String(pr.snapshot?.state ?? pr.state ?? '').toUpperCase() }];
+  });
+}
+
+function asks(card: Candidate): string[] {
+  return card.items.length ? card.items.map((item) => item.ask) : [card.summary];
+}
+
+function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason | undefined {
+  if (!prs.length || card.kind === 'auth_grant') return;
+  let reason: Reason | undefined;
+  for (const ask of asks(card)) {
+    // Require a review/merge request for the reference itself. Incidental PR mentions are not proof.
+    const plain = ask.replace(/[*\x60]/g, '');
+    const matches = [...plain.matchAll(/(?:\b([\w.-]+\/[\w.-]+))?#(\d+)\b/g)];
+    if (matches.length !== 1) return;
+    const [ref, repository, number] = matches[0];
+    const [before, after] = plain.split(ref);
+    const matchesBeforeVerb =
+      /\b(?:review|merge|approve)(?:\s+(?:the|this|pr|pull request|changes in|and|then|review|merge|approve))*\s*$/i.test(before);
+    const matchesAfterVerb =
+      /^\s*(?:needs?|awaits?|for)\s+(?:your\s+)?(?:review|merge|approval)\b/i.test(after);
+    if (!matchesBeforeVerb && !matchesAfterVerb) return;
+    if (/\b(?:do not|don't|never|after)\b/i.test(before)) return;
+    // Reject compound prerequisites before the PR action (e.g. "Get signoff from staff, then merge org/repo#47").
+    const beforeResidual = (
+      matchesBeforeVerb
+        ? before.replace(
+            /\b(?:review|merge|approve)(?:\s+(?:the|this|pr|pull request|changes in|and|then|review|merge|approve))*\s*$/i,
+            ''
+          )
+        : before
+    )
+      .replace(/^(?:\s*(?:please|can you|could you|need(?:s|ed)?(?:\s+you)?\s+to|ready\s+to|the|this|pr|pull\s+request))+/i, '')
+      .replace(/^[\s:,-]+|[\s:,-]+$/g, '')
+      .trim();
+    if (beforeResidual.length > 0) return;
+    // Reject compound asks with remaining actions after the PR reference (e.g. ", publish results", "and deploy").
+    const trailingAfter = after
+      .replace(/^\s*(?:needs?|awaits?|for)\s+(?:your\s+)?(?:review|merge|approval)\b/i, '')
+      .replace(/\s*(?:by|before)\s+[^,;!?]+$/i, '')
+      .replace(/[\s.!)]*$/, '')
+      .trim();
+    if (trailingAfter.length > 0) return;
+    const tracked = prs.filter((pr) => pr.number === Number(number) &&
+      (!repository || pr.repository === repository.toLowerCase()));
+    if (tracked.length !== 1) return;
+    const state = tracked[0].state;
+    if (state !== 'MERGED' && state !== 'CLOSED') return;
+    const next = state === 'MERGED' ? 'pr_merged' : 'pr_closed';
+    if (reason && reason !== next) return;
+    reason = next;
+  }
+  return reason;
+}
+
+function loginIdentity(card: Candidate): string | null {
+  const text = asks(card).join('\n');
+  if (!/\b(?:log[ -]?in|sign[ -]?in|reauth|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
+  // Keep account names, email addresses, scopes and service domains. Only volatile link material changes.
+  const normalize = (value: string) => value.toLowerCase()
+    .replace(/\b(?:please|again|still|now)\b/g, '')
+    .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
+    .replace(/https?:\/\/[^\s)]+/gi, (raw) => {
+      try {
+        const url = new URL(raw);
+        const identity = [...url.searchParams].filter(([key]) =>
+          /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id)$/.test(key));
+        return ' ' + url.host + url.pathname.replace(/\/(?:device|activate|login|verify|authorize|auth|link)\/[^/]+$/, '') +
+          ' ' + identity.sort().join(' ');
+      } catch { return raw; }
+    })
+    .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:sign[ -]?in |login )?(?:link|url|code)\b)/g, '')
+    .replace(/\b(?:the )?(?:link )?expires? (?:in|at|by) [\d:]+(?:\s*(?:seconds?|minutes?|mins?|hours?|pkt|utc))?/g, '')
+    .replace(/\b(?:device |user )?code\s*[:=]\s*[\w-]+/g, '')
+    .replace(/[^\p{L}\p{N}@._+-]+/gu, ' ').replace(/\.(?=\s|$)/g, '').trim();
+  const scope = ['provider', 'account', 'service', 'accountId', 'accountEmail', 'providerId', 'tenant']
+    .map((field) => card.metadata[field] ?? null);
+  const domains = [...card.body.matchAll(/https?:\/\/([^/?#\s]+)/gi)].map((m) => m[1].toLowerCase());
+  return JSON.stringify([scope, normalize(text), [...new Set(domains)].sort()]);
+}
+
+function tokens(text: string): Set<string> {
+  return new Set((text.toLowerCase().match(/[\p{L}\p{N}]+(?:[._@/-][\p{L}\p{N}]+)*/gu) ?? [])
+    .filter((word) => !/^(?:a|an|the|your|you|i|this|that|please|to|of|for|in|on|and|or|can|need|needs|operator|default|wait|still|again)$/.test(word)));
+}
+
+function envBuckets(text: string): Set<string> {
+  const low = text.toLowerCase();
+  const out = new Set<string>();
+  if (/\b(?:prod|production|live)\b/.test(low)) out.add('prod');
+  if (/\b(?:staging|stage|preview|sandbox|qa|dev|development|local|test)\b/.test(low)) out.add('nonprod');
+  return out;
+}
+
+function orderedWords(text: string): string[] {
+  return (text.toLowerCase().match(/[\p{L}\p{N}]+(?:[._@/-][\p{L}\p{N}]+)*/gu) ?? []);
+}
+
+function directionalPairs(text: string): string[] {
+  const pairs: string[] = [];
+  const low = text.toLowerCase();
+  for (const m of low.matchAll(/\bfrom\s+([\p{L}\p{N}._-]+)\s+to\s+([\p{L}\p{N}._-]+)/gu)) {
+    pairs.push(`${m[1]}->${m[2]}`);
+  }
+  for (const m of low.matchAll(/\b([\p{L}\p{N}._-]+)\s*(?:->|→)\s*([\p{L}\p{N}._-]+)/gu)) {
+    pairs.push(`${m[1]}->${m[2]}`);
+  }
+  return pairs;
+}
+
+// A shared workstream is insufficient when the source names different issues, environments, or accounts.
+export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
+  const olderText = asks(older).join(' ');
+  const newerText = asks(newer).join(' ');
+  const olderEnvs = envBuckets(olderText);
+  const newerEnvs = envBuckets(newerText);
+  if (olderEnvs.size > 0 && newerEnvs.size > 0) {
+    for (const env of olderEnvs) {
+      if (!newerEnvs.has(env)) return false;
+    }
+  }
+  const olderDirs = directionalPairs(olderText);
+  if (olderDirs.length > 0) {
+    const newerDirs = new Set(directionalPairs(newerText));
+    if (olderDirs.some((pair) => !newerDirs.has(pair))) return false;
+  }
+  const references = (text: string) => new Set(text.toLowerCase()
+    .match(/(?:[\w.-]+\/[\w.-]+)?#\d+|\b[a-z]+-\d+\b|[\w.+-]+@[\w.-]+/g) ?? []);
+  const current = references(newerText);
+  return [...references(olderText)].every((key) => current.has(key));
+}
+
+function subsumes(older: Candidate, newer: Candidate): boolean {
+  if (!compatibleTargets(older, newer)) return false;
+  const priorText = asks(older).join(' ');
+  const currentText = asks(newer).join(' ');
+  const negative = /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i;
+  if (negative.test(priorText) !== negative.test(currentText)) return false;
+  if (older.kind === 'auth_grant') {
+    if (older.kind !== newer.kind) return false;
+    const prior = loginIdentity(older);
+    if (prior) return prior === loginIdentity(newer);
+    // Grant lists may grow, but a login is never evidence for a different grant.
+    if (loginIdentity(newer)) return false;
+  }
+  if (older.kind === 'failed_run' || newer.kind === 'failed_run') return false;
+  const current = tokens(currentText);
+  const currentSeq = orderedWords(currentText);
+  const currentBigrams = new Set<string>();
+  for (let i = 0; i + 1 < currentSeq.length; i++) {
+    currentBigrams.add(`${currentSeq[i]} ${currentSeq[i + 1]}`);
+  }
+  return asks(older).every((ask) => {
+    const prior = tokens(ask);
+    if (prior.size === 0) return false;
+    const missing = [...prior].filter((word) => !current.has(word));
+    if (missing.some((word) => /[\d@/._-]/.test(word) ||
+        /^(?:approve|decide|merge|reject|review|delete|pay|grant|sign|deploy|send|revoke|confirm|staging|stage|prod|production|live|dev|preview|sandbox|qa|test)$/.test(word))) return false;
+    if (older.kind === 'auth_grant' && missing.length) return false;
+    const priorSeq = orderedWords(ask);
+    if (priorSeq.length >= 3) {
+      let matchedBigrams = 0;
+      const totalBigrams = priorSeq.length - 1;
+      for (let i = 0; i < totalBigrams; i++) {
+        if (currentBigrams.has(`${priorSeq[i]} ${priorSeq[i + 1]}`)) matchedBigrams++;
+      }
+      if (matchedBigrams / totalBigrams < 0.6) return false;
+    }
+    const sharedKey = [...prior].some((word) => /[a-z]+-\d+/.test(word) && current.has(word));
+    if (sharedKey && prior.size >= 2 && missing.length / prior.size <= 0.25) return true;
+    return prior.size >= 3 && missing.length === 0;
+  });
+}
+
+export function eligibleCard(card: Candidate): boolean {
+  return card.status === 'open' && Boolean(card.threadId) && !card.metadata.t3RuntimeRequest &&
+    card.kind !== 'outbound_draft' && card.kind !== 'connector_alert' && card.kind !== 'tracker_triage';
+}
+
+export function groupedCards<T extends Candidate>(cards: T[]): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const card of cards.filter(eligibleCard)) {
+    const key = JSON.stringify([card.workspace, card.threadId]);
+    const group = groups.get(key) ?? [];
+    group.push(card);
+    groups.set(key, group);
+  }
+  return [...groups.values()].map((group) =>
+    group.sort((a, b) => Date.parse(b.askCreatedAt) - Date.parse(a.askCreatedAt)));
+}
+
+// Both a fresh collector batch and a persisted queue use the same conservative rules.
+export function cardResolutions<T extends Candidate>(
+  cards: T[], snapshots: ReadonlyMap<string, PullRequestState[]> = new Map()
+): Map<T, Reason> {
+  const result = new Map<T, Reason>();
+  for (const group of groupedCards(cards)) {
+    const prs = snapshots.get(group[0].threadId!) ??
+      trackedPullRequests(group.find((c) => Array.isArray(c.metadata.pullRequests))?.metadata.pullRequests);
+    const retained: T[] = [];
+    for (const card of group) {
+      const reason = resolvedPullRequest(card, prs);
+      if (reason) result.set(card, reason);
+      else if (!card.metadata.answeredDecisions && retained.some((newer) =>
+        Date.parse(newer.askCreatedAt) > Date.parse(card.askCreatedAt) && subsumes(card, newer))) {
+        result.set(card, 'superseded_duplicate');
+      } else retained.push(card);
+    }
+  }
+  return result;
+}
+
+export function reconcileCards(store: Store, snapshots?: ReadonlyMap<string, PullRequestState[]>): number {
+  const decisions = cardResolutions(store.listCards('open'), snapshots);
+  for (const [card, reason] of decisions) {
+    store.updateCardStatus(card.id, 'done', { resolutionNote: reason });
+  }
+  if (decisions.size) store.reconcileWorkstreamsFromOpenCards();
+  return decisions.size;
+}

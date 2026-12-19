@@ -39,11 +39,9 @@ function isOperatorSender(
     .trim()
     .toLowerCase();
   if (!displayName) return false;
-  const tokens = displayName.split(/\s+/).filter(Boolean);
-  return operatorNames.some((name) => {
-    const n = name.trim().toLowerCase();
-    return n.length > 0 && (displayName === n || tokens.includes(n));
-  });
+  const normalize = (name: string) => name.normalize('NFKC').replace(/^["']|["']$/g, '')
+    .trim().toLowerCase().replace(/\s+/g, ' ');
+  return operatorNames.some((name) => normalize(name) === normalize(displayName));
 }
 
 // ---------------------------------------------------------------------------
@@ -453,7 +451,67 @@ function stripLeadingEmailHeaders(text: string): string {
 
 const GENERIC_UNPARSED_SENDER_RE = /^(?:email|missive|whatsapp|unknown|system)$/i;
 
+function archiveBackfill(file: string, text: string): boolean {
+  if (/(?:^|-)(?:backlog|quoted-reply|archive)(?:-|\.|$)/i.test(path.basename(file))) return true;
+  if (!/\bbackfill(?:ed)?\b/i.test(file + ' ' + text)) return false;
+  const received = [...text.matchAll(/^(?:-\s*)?(?:\*\*)?Received(?:\*\*)?:\s*(.+)$/gim)]
+    .map((m) => Date.parse(m[1].replace(/[\x60*]/g, '').trim())).filter(Number.isFinite);
+  return received.length > 0 && Math.max(...received) < Date.now() - 7 * 86400_000;
+}
+
+const BRIDGE_STUB_RE =
+  /^\[(?:WhatsApp message type \d+, not shown by the bridge|one-time code omitted|(?:image|photo|picture|video|audio|voice(?: note)?|sticker|document|file|media|attachment|contact|location)(?:\s+omitted)?)\]$|^<Media omitted>$/i;
+
+function isBridgeStubText(text: string): boolean {
+  return BRIDGE_STUB_RE.test(text.trim());
+}
+
+function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {
+  const generic = new Set(['me', 'you', 'i', 'myself']);
+  const tokens = new Set<string>();
+  for (const name of operatorNames) {
+    const clean = name.trim().toLowerCase();
+    if (clean.length >= 3 && !generic.has(clean)) {
+      tokens.add(clean);
+      for (const part of clean.split(/\s+/)) {
+        if (part.length >= 3 && !generic.has(part)) tokens.add(part);
+      }
+    }
+  }
+  for (const token of tokens) {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?:^|[^\\p{L}\\p{N}])@?${escaped}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(text)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const TEAM_DIRECT_ANSWER_RE =
+  /\b(?:done|sent|shared|fixed|handled|resolved|updated|pushed|deployed|confirmed|scheduled|booked|approved|replied|answered|completed|taken\s+care|on\s+it|sorted|merged|uploaded|attached|emailed|messaged|called|yes|yep|yeah|here(?:'s| is)|noon|midnight|morning|afternoon|evening|tonight|today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next\s+week|this\s+week|\d{1,2}(?::\d{2})?\s*(?:am|pm|pkt|utc|gmt|est|pst|cet))\b/i;
+
+const LEXICAL_STOP_WORDS = new Set([
+  'that', 'this', 'with', 'from', 'have', 'been', 'will', 'were', 'what', 'when', 'where',
+  'which', 'about', 'there', 'their', 'they', 'them', 'then', 'than', 'just', 'also', 'some',
+  'into', 'your', 'ours', 'here', 'very', 'more', 'most', 'only', 'over', 'such', 'ready',
+]);
+
+function sharesTopicWithAsk(askText: string, replyText: string): boolean {
+  const words = (s: string) =>
+    new Set(
+      (s.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).filter((w) => !LEXICAL_STOP_WORDS.has(w))
+    );
+  const askWords = words(askText);
+  if (askWords.size === 0) return false;
+  for (const w of words(replyText)) {
+    if (askWords.has(w)) return true;
+  }
+  return false;
+}
+
 export function classifyCommsAttention(input: {
+  sourceFile?: string | null;
+  teamMemberNames?: string[];
   channel: string;
   parsed: ParsedMessageBlock;
   operatorNames?: string[];
@@ -462,12 +520,78 @@ export function classifyCommsAttention(input: {
   if (channel === 'Calls') {
     return { direction: 'inbound', state: 'waiting', waitReason: 'call' };
   }
-  if (parsed.isOperatorLast) {
+  if (parsed.archiveBackfill || archiveBackfill(input.sourceFile ?? '', parsed.tailBlock)) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'archive_backfill' };
+  }
+  const last = parsed.messages.at(-1);
+  const newestRaw = (parsed.attentionText || last?.text || parsed.lastLine).trim();
+
+  // Compute the inbound run since the operator last spoke so a trailing media/bridge stub
+  // (e.g. "Can you review this picture?" followed by "[WhatsApp message type 3, not shown by the bridge]")
+  // never clears a preceding unanswered ask.
+  let runStart = parsed.messages.length;
+  while (runStart > 0 && !parsed.messages[runStart - 1].isOperator) runStart--;
+  const inboundRun = parsed.messages.slice(runStart);
+  const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
+
+  if (channel === 'WhatsApp' && isBridgeStubText(newestRaw)) {
+    if (parsed.messages.length === 0 || substantiveRun.length === 0) {
+      return { direction: 'inbound', state: 'waiting', waitReason: 'bridge_stub' };
+    }
+  }
+
+  const effectiveLast =
+    isBridgeStubText(newestRaw) && substantiveRun.length > 0
+      ? substantiveRun[substantiveRun.length - 1]
+      : last;
+  const newest = (
+    isBridgeStubText(newestRaw) && substantiveRun.length > 0
+      ? effectiveLast?.text ?? newestRaw
+      : newestRaw
+  ).trim();
+  const effectiveLastSender = (
+    isBridgeStubText(newestRaw) && substantiveRun.length > 0
+      ? effectiveLast?.sender ?? parsed.lastSender
+      : parsed.lastSender
+  );
+
+  if (parsed.isOperatorLast ||
+      (/\b(?:already replied|replied\s+['"“‘]done[.!]?['"”’])/i.test(newest) && !/[?？]/.test(newest))) {
     return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
   }
 
+  const team = input.teamMemberNames ?? [];
+  const teamEscalatesToOperator =
+    mentionsOperatorDirectly(newest, input.operatorNames) ||
+    /\b(?:needs? your|your (?:approval|sign-?off|review|input|decision|call|ok|okay)|waiting (?:on|for) (?:you|your)|over to you|need you|for you to (?:decide|approve|review|confirm|handle)|up to you|defer(?:ring)? to you|you(?:'ll| will) (?:need to|have to)|for your (?:review|approval)|please (?:approve|review|confirm))\b/i.test(newest);
+  const teamUnavailable =
+    /\b(?:on leave|out of office|\booo\b|away today|off today|day off|sick leave|unavailable|not available|can['’]?t (?:handle|take|cover|join|make it|say|confirm)|cannot (?:handle|take|cover|join|make it|say|confirm)|won['’]?t be able|on vacation|on holiday|do(?:n't| not) know|not sure|unsure|no idea|haven['’]?t heard|let me check|will check|checking on)\b/i.test(newest);
+  const lastExternalMsg = [...parsed.messages]
+    .reverse()
+    .find((m) => !m.isOperator && !isOperatorSender(m.sender, team) && !isBridgeStubText(m.text));
+  const teamAddressesAsk =
+    !lastExternalMsg ||
+    TEAM_DIRECT_ANSWER_RE.test(newest) ||
+    sharesTopicWithAsk(lastExternalMsg.text, newest);
+  if (team.length && isOperatorSender(effectiveLastSender, team)
+      && Boolean(lastExternalMsg)
+      && !isBridgeStubText(newest)
+      && !isClosingAcknowledgment(newest, input.operatorNames)
+      && !teamEscalatesToOperator
+      && !teamUnavailable
+      && teamAddressesAsk
+      && !/[?？]|\b(?:can you|could you|please|need you to)\b/i.test(newest)) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team' };
+  }
+  const closureRe = /\b(?:no (?:reply|response|action) (?:needed|required)|never\s?mind|found them|all sorted|disregard)\b/i;
+  const activeAskRe =
+    /[?？]|\b(?:please\s+(?!disregard\b|ignore\b)|confirm|need|still need|can you|could you|would you|send|share|let me know|waiting|approve|review|check|update me)\b/i;
+  if (closureRe.test(newest) && !activeAskRe.test(newest)) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
+  }
+
   if (
-    isAutomatedSender(parsed.lastSender) ||
+    isAutomatedSender(effectiveLastSender) ||
     isAutomatedSender(parsed.lastSenderAddress ?? '') ||
     isAutomatedContent({ subject: parsed.subjectOverride }) ||
     parsed.bodyLooksAutomated === true
@@ -476,17 +600,15 @@ export function classifyCommsAttention(input: {
   }
 
   // An unparsed summary/container note with no real person sender must never raise the Comms badge.
-  const cleanSender = parsed.lastSender.trim();
+  const cleanSender = effectiveLastSender.trim();
   if (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender)) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'unparsed' };
   }
 
-  // Every inbound message since the operator last spoke must be an acknowledgment, so an
-  // unanswered question followed by "thanks" still counts as waiting.
-  let runStart = parsed.messages.length;
-  while (runStart > 0 && !parsed.messages[runStart - 1].isOperator) runStart--;
-  const run = parsed.messages.slice(runStart);
-  const nameFillers = [...(input.operatorNames ?? []), parsed.lastSender.replace(/<[^>]*>/g, ' ')];
+  // Every substantive inbound message since the operator last spoke must be an acknowledgment, so an
+  // unanswered question followed by "thanks" or a media stub still counts as waiting.
+  const run = substantiveRun.length > 0 ? substantiveRun : inboundRun;
+  const nameFillers = [...(input.operatorNames ?? []), effectiveLastSender.replace(/<[^>]*>/g, ' ')];
   const runTexts =
     channel === 'Email'
       ? run.map((m, idx) =>
@@ -701,6 +823,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
 }
 
 export interface ParsedMessageBlock {
+  archiveBackfill?: boolean;
   lastSender: string;
   lastLine: string;
   tailBlock: string;
@@ -863,12 +986,14 @@ function parseMissiveBody(
           author?: { name?: string };
         }[];
         external_messages?: {
+          id?: string;
           preview?: string;
           body?: string;
           delivered_at?: number;
           from_field?: { name?: string; address?: string };
         }[];
         messages?: {
+          id?: string;
           preview?: string;
           body?: string;
           delivered_at?: number;
@@ -877,6 +1002,7 @@ function parseMissiveBody(
       };
 
       const entries: {
+        sourceId?: string;
         ts: number;
         sender: string;
         text: string;
@@ -916,6 +1042,7 @@ function parseMissiveBody(
         const bodyText = bodyClean || previewClean;
         if (!text) continue;
         entries.push({
+          sourceId: typeof m.id === 'string' ? m.id : undefined,
           ts: Number(m.delivered_at ?? 0),
           sender: m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact',
           text,
@@ -945,9 +1072,9 @@ function parseMissiveBody(
           const sentAt = e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null;
           const boundedText = e.text.slice(0, MAX_COMMS_MSG_CHARS);
           return {
-            id: makeStableCommsMsgId('missive', e.sender, sentAt, boundedText),
+            id: e.sourceId || makeStableCommsMsgId('missive', e.sender, sentAt, boundedText),
             sender: e.sender,
-            isOperator: isOperatorSender(e.sender, operatorNames, operatorEmail),
+            isOperator: isOperatorSender(e.address && operatorEmail ? e.address : e.sender, operatorNames, operatorEmail),
             sentAt,
             text: boundedText,
             external: e.external,
@@ -958,7 +1085,7 @@ function parseMissiveBody(
           lastSender: last.sender,
           lastLine: last.text.slice(0, 260),
           tailBlock: fullBlock.slice(0, 2400),
-          isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
+          isOperatorLast: structuredMessages.at(-1)!.isOperator,
           messages: structuredMessages,
           attentionText: last.text,
           // Only an external email can be bulk mail. Inspect both preview and full stripped body.
@@ -1131,6 +1258,7 @@ function parseEmailBody(
 
   const resolvedSender = sender || 'Email';
   const isOp = isOperatorSender(resolvedSender, operatorNames, operatorEmail);
+  const sourceId = topSection.match(/^(?:-\s*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:\s*(.+)$/im)?.[1].trim();
   const receivedMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:\s*(.+)$/im);
   const parsedReceived =
     receivedMatch && Number.isFinite(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim()))
@@ -1147,7 +1275,7 @@ function parseEmailBody(
     bodyLooksAutomated: AUTOMATED_BODY_RE.test(combined),
     messages: [
       {
-        id: makeStableCommsMsgId('email', resolvedSender, parsedReceived, combined),
+        id: sourceId || makeStableCommsMsgId('email', resolvedSender, parsedReceived, combined),
         sender: resolvedSender,
         isOperator: isOp,
         sentAt: parsedReceived,
@@ -1350,11 +1478,13 @@ function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
  * Used for rows the current scan did not refresh, so older bot mail and closing
  * acknowledgments stop counting without a second read of the vault.
  */
-export function classifyStoredCommsItem(item: CommsItem, operatorNames: string[] = []): CommsAttention {
+export function classifyStoredCommsItem(
+  item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
+): CommsAttention {
   const messages = item.messages ?? [];
   const last = messages[messages.length - 1];
   const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
-  const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? '';
+  const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? item.contact;
   const lastText = last?.text ?? previewSplit?.[2] ?? item.preview;
   // On Missive, only external emails can be automated bulk mail; internal teammate comments are
   // never flagged by body keywords like "do not reply".
@@ -1362,6 +1492,8 @@ export function classifyStoredCommsItem(item: CommsItem, operatorNames: string[]
     item.channel === 'Email' || (item.channel === 'Missive' && last?.external === true);
   return classifyCommsAttention({
     channel: item.channel,
+    sourceFile: item.sourceFile,
+    teamMemberNames,
     operatorNames,
     parsed: {
       lastSender,
@@ -1441,7 +1573,10 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const fm = parseFrontmatter(content, entry.f);
       if (!fm.internal && fm.channel) {
         const parsed = extractLastMessages(content, fm.channel, config.operatorNames, config.operatorEmail);
-        if (parsed) result = { fm, parsed };
+        if (parsed) {
+          parsed.archiveBackfill = archiveBackfill(entry.f, content);
+          result = { fm, parsed };
+        }
       }
     } catch {
       // File may have been renamed or deleted by a concurrent vault sync; skip cleanly
@@ -1542,12 +1677,6 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         }
       }
 
-      const attention = classifyCommsAttention({
-        channel,
-        parsed: { ...parsed, messages },
-        operatorNames: config.operatorNames,
-      });
-
       for (let i = 0; i < group.length; i++) {
         if (i !== winnerIndex) supersededFiles.push(group[i].f);
       }
@@ -1584,10 +1713,21 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         matchWorkspaceExplicit(trustedWorkspaceHint) ??
         classifyWorkspace(config, fallbackWorkspaceHint, 'comms');
 
+      const attention = classifyCommsAttention({
+        channel,
+        parsed: { ...parsed, messages },
+        sourceFile: entry.f,
+        operatorNames: config.operatorNames,
+        teamMemberNames: config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames,
+      });
+      const inbound = parsed.messages.findLast((message) => !message.isOperator);
       items.push({
         id,
         workspace,
         channel,
+        sourceMessageId: inbound?.id ?? null,
+        lastInboundAt: inbound?.sentAt ?? null,
+        lastActivityAt: parsed.messages.at(-1)?.sentAt ?? null,
         direction: attention.direction,
         state: attention.state,
         conversationKey,

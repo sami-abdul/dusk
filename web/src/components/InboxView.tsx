@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCheck } from 'lucide-react';
+import { AlertCircle, CheckCheck } from 'lucide-react';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { T3CoverageBanner } from '@/components/T3CoverageBanner';
+import { Button } from '@/components/ui/button';
 import { api, type CardStateSnapshot, formatPktTime } from '@/lib/api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { groupOpenCards, sortOpenCards } from '@/lib/urgency';
 
@@ -19,6 +22,9 @@ interface InboxViewProps {
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth: () => void;
   onBusyChange?: (busy: boolean) => void;
+  sseDisconnected?: boolean;
+  providerCatalog?: ProviderCatalogEntry[];
+  onRetryConnection?: () => void;
 }
 
 const BATCH_CHUNK = 200;
@@ -44,6 +50,9 @@ export function InboxView({
   onSnapshot,
   onOpenHealth,
   onBusyChange,
+  sseDisconnected = false,
+  providerCatalog = [],
+  onRetryConnection,
 }: InboxViewProps) {
   const [statusTab, setStatusTab] = useState<QueueStatusTab>('open');
   const [queueQuery, setQueueQuery] = useState('');
@@ -52,8 +61,20 @@ export function InboxView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [missingJumpCardId, setMissingJumpCardId] = useState<string | null>(null);
+  const [isLargeViewport, setIsLargeViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+  );
   const [detailBusy, setDetailBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setIsLargeViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   // Due chips and urgency are read against the clock, so the clock has to move.
   useEffect(() => {
@@ -228,9 +249,17 @@ export function InboxView({
     handledJumpNonceRef.current = jumpRequest.nonce;
     const match = snapshot.cards.find((c) => c.id === jumpRequest.cardId);
     if (!match) {
+      pendingJumpCardIdRef.current = null;
+      setMissingJumpCardId(jumpRequest.cardId);
+      setMobileDetailOpen(true);
+      onSelectCard(null);
+      toast.warning('Card not found', {
+        description: 'That link points to a card that was removed or is no longer available.',
+      });
       onJumpHandled?.();
       return;
     }
+    setMissingJumpCardId(null);
     const targetTab: QueueStatusTab = match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed';
     const alreadyVisible =
       targetTab === statusTab && !queueQuery && !threadFilter && filteredCards.some((c) => c.id === match.id);
@@ -246,15 +275,17 @@ export function InboxView({
   }, [jumpRequest, snapshot.cards, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
 
   const activeCard: InboxCard | null = useMemo(() => {
+    if (missingJumpCardId) return null;
     if (filteredCards.length === 0) return null;
     if (pendingJumpCardIdRef.current) {
       const pendingMatch = filteredCards.find((c) => c.id === pendingJumpCardIdRef.current);
       if (pendingMatch) return pendingMatch;
     }
     return filteredCards.find((c) => c.id === selectedCardId) ?? filteredCards[0];
-  }, [filteredCards, selectedCardId]);
+  }, [filteredCards, selectedCardId, missingJumpCardId]);
 
   useEffect(() => {
+    if (missingJumpCardId) return;
     const pendingId = pendingJumpCardIdRef.current;
     if (pendingId) {
       if (filteredCards.some((c) => c.id === pendingId)) {
@@ -271,7 +302,7 @@ export function InboxView({
     } else if (!activeCard && selectedCardId !== null) {
       onSelectCard(null);
     }
-  }, [activeCard, filteredCards, selectedCardId, snapshot.cards, onSelectCard]);
+  }, [activeCard, filteredCards, selectedCardId, snapshot.cards, onSelectCard, missingJumpCardId]);
 
   // Leaving the view would drop a batch selection, attached files or an edited draft.
   const busy = selectMode || detailBusy;
@@ -308,6 +339,7 @@ export function InboxView({
       const index = filteredCards.findIndex((c) => c.id === activeCard?.id);
       const next = filteredCards[(index + step + filteredCards.length) % filteredCards.length];
       pendingJumpCardIdRef.current = null;
+      setMissingJumpCardId(null);
       onSelectCard(next.id);
     };
     window.addEventListener('keydown', onKeyDown);
@@ -320,11 +352,18 @@ export function InboxView({
     : EMPTY_COPY[statusTab];
 
   return (
-    <div data-inbox-view className="flex h-full min-h-0 flex-col lg:flex-row">
+    <div data-inbox-view className="flex h-full min-h-0 flex-col">
+      {snapshot.t3Coverage?.incomplete && (
+        <div className="shrink-0 border-b border-[var(--hairline)] px-3 py-2 sm:px-4">
+          <T3CoverageBanner coverage={snapshot.t3Coverage} />
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
       <InboxQueue
         hiddenOnMobile={mobileDetailOpen}
         statusTab={statusTab}
         onStatusTab={(tab) => {
+          setMissingJumpCardId(null);
           setStatusTab(tab);
           onSelectCard(null);
         }}
@@ -350,6 +389,7 @@ export function InboxView({
         onBatch={(status, opts) => void handleBatchStatus(status, opts)}
         onOpenCard={(id) => {
           pendingJumpCardIdRef.current = null;
+          setMissingJumpCardId(null);
           onSelectCard(id);
           setMobileDetailOpen(true);
         }}
@@ -359,7 +399,32 @@ export function InboxView({
         aria-label="Card"
         className={`${mobileDetailOpen ? 'flex' : 'hidden lg:flex'} relative min-h-0 min-w-0 flex-1 flex-col overflow-hidden`}
       >
-        {activeCard ? (
+        {missingJumpCardId ? (
+          <div data-missing-card className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+            <div className="mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl bg-[var(--u-high-soft)] text-[var(--u-high-ink)]">
+              <AlertCircle className="size-5" aria-hidden />
+            </div>
+            <h2 className="text-[19px] leading-[26px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
+              Card not found
+            </h2>
+            <p className="mt-1 max-w-sm text-[13px] leading-[19px] text-[var(--ink-secondary)]">
+              This link points to a card that is no longer available or has been removed. No other card was opened automatically.
+            </p>
+            <div className="mt-4">
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                onClick={() => {
+                  setMissingJumpCardId(null);
+                  setMobileDetailOpen(false);
+                }}
+              >
+                Show open queue
+              </Button>
+            </div>
+          </div>
+        ) : activeCard ? (
           <CardDetail
             key={activeCard.id}
             card={activeCard}
@@ -375,11 +440,14 @@ export function InboxView({
                 current?.threadId === threadId ? null : { threadId, title: activeCard.threadTitle ?? 'Thread' }
               );
             }}
-            keysEnabled={!paletteOpen && !selectMode}
+            keysEnabled={!paletteOpen && !selectMode && (isLargeViewport || mobileDetailOpen)}
             onSnapshot={onSnapshot}
             onOpenHealth={onOpenHealth}
             onBusyChange={setDetailBusy}
             onBack={() => setMobileDetailOpen(false)}
+            sseDisconnected={sseDisconnected}
+            providerCatalog={providerCatalog}
+            onRetryConnection={onRetryConnection}
           />
         ) : (
           <div data-inbox-empty className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
@@ -402,6 +470,7 @@ export function InboxView({
           </div>
         )}
       </section>
+      </div>
     </div>
   );
 }

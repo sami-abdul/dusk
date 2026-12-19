@@ -9,7 +9,8 @@ import {
   extractVaultFileDate,
 } from './collectors/comms.js';
 import { classifyDefaultAction } from './collectors/t3.js';
-import { extractValidAnsweredDecisions } from './services/decisions.js';
+import { evaluateCardWithRules } from './services/preferences.js';
+import { extractValidAnsweredDecisions, remainingDecisionSummary } from './services/decisions.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -24,6 +25,28 @@ import type {
   TrackerItem,
   Workstream,
 } from './types.js';
+
+function normalizeContact(value: unknown): string {
+  return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
+}
+
+// File timestamps change when a snapshot is copied. Use the source event, including repeated text.
+export function commsEventKey(item: CommsItem): string {
+  const message = item.messages?.findLast((m) => !m.isOperator);
+  const id = item.sourceMessageId || message?.id;
+  // An appended transcript can be newer than the envelope copied from the previous snapshot.
+  const latestId = message?.id && message.id !== id ? message.id : null;
+  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  // Legacy rows have no source clock. Keep their source body and attention state independent
+  // of the display preview and archive flag.
+  const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
+  return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+function suppressionKey(item: CommsItem): string {
+  const key = JSON.stringify([item.workspace, item.channel, item.conversationKey || item.id]);
+  return 'comms_suppression:' + crypto.createHash('sha256').update(key).digest('hex');
+}
 
 export function normalizeCommsChannel(raw: string): string {
   const trimmed = raw.trim();
@@ -147,6 +170,7 @@ export class Store {
         status TEXT NOT NULL,
         active_provider TEXT NOT NULL,
         active_model TEXT NOT NULL,
+        active_options_json TEXT,
         lane TEXT NOT NULL,
         blocked_on_me_count INTEGER NOT NULL DEFAULT 0,
         waiting_on_others_count INTEGER NOT NULL DEFAULT 0,
@@ -287,6 +311,10 @@ export class Store {
     `);
 
     // Backfill newer columns on existing SQLite files
+    const wsCols = this.db.prepare('PRAGMA table_info(workstreams)').all() as { name: string }[];
+    if (!wsCols.some((c) => c.name === 'active_options_json')) {
+      this.db.exec('ALTER TABLE workstreams ADD COLUMN active_options_json TEXT');
+    }
     const cols = this.db.prepare('PRAGMA table_info(cards)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'manual_priority_override')) {
       this.db.exec('ALTER TABLE cards ADD COLUMN manual_priority_override INTEGER NOT NULL DEFAULT 0');
@@ -298,6 +326,15 @@ export class Store {
       this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
+    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'event_key']) {
+      if (!commsCols.some((c) => c.name === column)) {
+        this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
+      }
+    }
+    const ruleCols = this.db.prepare('PRAGMA table_info(preference_rules)').all() as { name: string }[];
+    if (!ruleCols.some((c) => c.name === 'workspace')) {
+      this.db.exec('ALTER TABLE preference_rules ADD COLUMN workspace TEXT');
+    }
     if (!commsCols.some((c) => c.name === 'messages_json')) {
       this.db.exec(`ALTER TABLE comms_items ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'`);
     }
@@ -491,7 +528,8 @@ export class Store {
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft') AND status = 'open'`
+        `SELECT id, summary FROM cards WHERE thread_id IS NOT NULL AND kind NOT IN ('failed_run', 'auth_grant', 'outbound_draft')
+          AND status = 'open' AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL`
       )
       .all() as { id: string; summary: string }[];
     let cleared = 0;
@@ -564,12 +602,27 @@ export class Store {
     return pruned;
   }
 
+  private refreshDecisionSummary(card: InboxCard): InboxCard {
+    if (card.status !== 'open' || !card.metadata.answeredDecisions) return card;
+    const fields = remainingDecisionSummary(card);
+    if (!fields) return card;
+    const evaluated = evaluateCardWithRules({ ...card, ...fields }, this.listRules());
+    this.db.prepare(`UPDATE cards SET title = ?, summary = ?, due_at = ?, default_deadline_pkt = ?,
+      recommended_default = ?, base_priority = ?, priority = ?, score = ?, metadata_json = ? WHERE id = ?`)
+      .run(fields.title, fields.summary, fields.dueAt, fields.defaultDeadlinePkt,
+        fields.recommendedDefault, fields.basePriority, card.manualPriorityOverride ? card.priority : evaluated.priority,
+        card.manualPriorityOverride ? card.score : evaluated.score,
+        JSON.stringify({ ...card.metadata, remainingCount: fields.remainingCount }), card.id);
+    return this.getCardById(card.id)!;
+  }
+
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
     const now = new Date().toISOString();
     this.db
       .prepare(`UPDATE cards SET metadata_json = ?, updated_at = ? WHERE id = ?`)
       .run(JSON.stringify(metadata), now, id);
-    return this.getCardById(id);
+    const card = this.getCardById(id);
+    return card ? this.refreshDecisionSummary(card) : null;
   }
 
   upsertCard(
@@ -578,12 +631,13 @@ export class Store {
     const now = new Date().toISOString();
     const nowMs = Date.now();
     let existing = this.getCardRowByFingerprint(input.fingerprint);
-    if (!existing && input.threadId) {
+    if (!existing && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
       const migratedRow = this.db
         .prepare(
-          `SELECT * FROM cards WHERE thread_id = ? AND ask_created_at = ? AND summary = ? LIMIT 1`
+          `SELECT * FROM cards WHERE thread_id = ? AND ask_created_at = ? AND summary = ?
+             AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL LIMIT 1`
         )
         .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
       if (migratedRow) {
@@ -600,7 +654,7 @@ export class Store {
     if (existing) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
-        input.kind === 'connector_alert' &&
+        (input.kind === 'connector_alert' || input.id?.startsWith('auto-health:')) &&
         input.status === 'open' &&
         existing.status === 'done' &&
         existing.resolutionNote === 'recovered_automatically';
@@ -609,6 +663,7 @@ export class Store {
       const existingAskMs = Date.parse(existing.askCreatedAt);
       const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
       const isFreshT3AskEpisode =
+        !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
         existing.status === 'done' &&
         Boolean(input.threadId) &&
@@ -617,7 +672,26 @@ export class Store {
         inputAskMs > resolvedMs &&
         (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs);
 
-      const isReopenedEpisode = isRecurringConnectorAlert || isFreshT3AskEpisode;
+      const isFreshTrackerEpisode =
+        input.kind === 'tracker_triage' &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        (existing.resolutionNote === 'recovered_automatically' ||
+          existing.resolutionNote === 'all_due_items_cleared' ||
+          (() => {
+            const prevIds = new Set(
+              Array.isArray(existing.metadata.trackerItemIds)
+                ? existing.metadata.trackerItemIds.map(String)
+                : []
+            );
+            const nextIds = Array.isArray(input.metadata.trackerItemIds)
+              ? input.metadata.trackerItemIds.map(String)
+              : [];
+            return nextIds.some((id) => !prevIds.has(id));
+          })());
+
+      const isReopenedEpisode =
+        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode;
 
       const snoozeExpired =
         existing.status === 'snoozed' &&
@@ -641,7 +715,7 @@ export class Store {
       // Preserve resolution_note for BOTH done and hidden cards (e.g. 'suppressed_by_rule')
       const nextResolutionNote =
         nextStatus === 'done' || nextStatus === 'hidden'
-          ? existing.resolutionNote ?? input.resolutionNote
+          ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : input.resolutionNote
           : null;
       const nextResolvedAt =
         nextStatus === 'done' ? existing.resolvedAt ?? now : null;
@@ -718,7 +792,7 @@ export class Store {
           now,
           existing.id
         );
-      return { card: this.getCardById(existing.id)!, isNew: isReopenedEpisode };
+      return { card: this.refreshDecisionSummary(this.getCardById(existing.id)!), isNew: isReopenedEpisode };
     }
 
     const id = input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
@@ -765,7 +839,7 @@ export class Store {
         JSON.stringify(input.metadata),
         now
       );
-    return { card: this.getCardById(id)!, isNew: true };
+    return { card: this.refreshDecisionSummary(this.getCardById(id)!), isNew: true };
   }
 
   updateCardStatus(
@@ -971,7 +1045,8 @@ export class Store {
       source_ref: string | null;
     }[];
     for (const row of rows) {
-      if (activeFingerprints.has(row.fingerprint)) continue;
+      // Automation requires a positive recovery signal. A missing or degraded check is insufficient.
+      if (row.id.startsWith('auto-health:') || activeFingerprints.has(row.fingerprint)) continue;
       const src = row.source_ref ?? '';
       if (failedSourcePrefixes.some((p) => src.startsWith(p))) continue;
       if (row.status === 'open' || row.resolution_note !== 'recovered_automatically') {
@@ -984,32 +1059,32 @@ export class Store {
     }
   }
 
-  resolveOutboundDraftCardsForThread(threadId: string, resolutionNote: string): void {
-    const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?, updated_at = ?
-         WHERE thread_id = ? AND kind = 'outbound_draft' AND status IN ('open', 'snoozed')`
-      )
-      .run(now, resolutionNote, now, threadId);
+  resolveConfirmedDraft(item: CommsItem): void {
+    if (!item.threadId || item.direction !== 'outbound_draft') return;
+    const rows = this.db.prepare(
+      `SELECT * FROM cards WHERE thread_id = ? AND kind = 'outbound_draft'
+       AND workspace = ? AND status IN ('open', 'snoozed')`
+    ).all(item.threadId, item.workspace);
+    for (const row of rows) {
+      const card = this.rowToCard(row);
+      const linkedId = card.metadata.commsId ?? card.metadata.draftId;
+      const recipient = normalizeContact(card.metadata.draftContact ?? card.metadata.recipient ?? card.metadata.contact);
+      if (linkedId ? linkedId !== item.id : !recipient || recipient !== normalizeContact(item.contact)) continue;
+      this.updateCardStatus(card.id, 'done', { resolutionNote: 'confirmed_sent_in_comms' });
+    }
+    this.reconcileWorkstreamsFromOpenCards();
   }
 
   approvePendingDraftCommsForThread(threadId: string, contact?: string | null): void {
-    if (contact && contact.trim()) {
-      this.db
-        .prepare(
-          `UPDATE comms_items SET state = 'approved'
-           WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review' AND LOWER(contact) = LOWER(?)`
-        )
-        .run(threadId, contact.trim());
-      return;
+    const recipient = normalizeContact(contact);
+    if (!recipient) return;
+    const pending = this.db.prepare(
+      `SELECT id, contact FROM comms_items WHERE thread_id = ?
+       AND direction = 'outbound_draft' AND state = 'pending_review'`
+    ).all(threadId);
+    for (const row of pending) {
+      if (normalizeContact(row.contact) === recipient) this.updateCommsState(String(row.id), 'approved');
     }
-    this.db
-      .prepare(
-        `UPDATE comms_items SET state = 'approved'
-         WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review'`
-      )
-      .run(threadId);
   }
 
   retireSupersededThreadDrafts(
@@ -1043,12 +1118,16 @@ export class Store {
     }
   }
 
-  resolveStaleTrackerCards(activeFingerprints: Set<string>): void {
+  resolveStaleTrackerCards(
+    activeFingerprints: Set<string>,
+    skipWorkspaces: Set<string> = new Set()
+  ): void {
     const now = new Date().toISOString();
     const rows = this.db
-      .prepare(`SELECT id, fingerprint FROM cards WHERE kind = 'tracker_triage' AND status = 'open'`)
-      .all() as { id: string; fingerprint: string }[];
+      .prepare(`SELECT id, fingerprint, workspace FROM cards WHERE kind = 'tracker_triage' AND status = 'open'`)
+      .all() as { id: string; fingerprint: string; workspace: string }[];
     for (const row of rows) {
+      if (skipWorkspaces.has(row.workspace)) continue;
       if (!activeFingerprints.has(row.fingerprint)) {
         this.db
           .prepare(
@@ -1069,9 +1148,10 @@ export class Store {
     const now = new Date().toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, ask_created_at FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
+        `SELECT id, thread_id, ask_created_at, json_type(metadata_json, '$.t3RuntimeRequest') AS runtime
+         FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
       )
-      .all() as { id: string; thread_id: string; ask_created_at: string }[];
+      .all() as { id: string; thread_id: string; ask_created_at: string; runtime: string | null }[];
 
     const openCountByThread = new Map<string, number>();
     for (const r of rows) {
@@ -1079,6 +1159,7 @@ export class Store {
     }
 
     for (const row of rows) {
+      if (row.runtime) continue;
       const askMs = Date.parse(row.ask_created_at);
       if (!Number.isFinite(askMs)) continue;
 
@@ -1124,6 +1205,7 @@ export class Store {
               ...it,
               itemNumber: it.itemNumber ?? idx + 1,
               defaultAction: String(it.defaultAction ?? '').trim(),
+              hasDefault: it.hasDefault && classified.hasDefault,
               reversible:
                 Boolean(it.reversible) &&
                 it.hasDefault &&
@@ -1143,6 +1225,9 @@ export class Store {
           };
         })
       : [];
+    const metadata = JSON.parse(String(r.metadata_json || '{}'));
+    const resolutionNote = r.resolution_note ? String(r.resolution_note) : null;
+    const reason = ['superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically'].find((value) => value === resolutionNote);
     const recommendedDefault = r.recommended_default ? String(r.recommended_default) : null;
     const rawReversibleDefault = Boolean(r.reversible_default);
     const effectiveReversibleDefault =
@@ -1179,9 +1264,13 @@ export class Store {
       askCreatedAt: String(r.ask_created_at),
       snoozedUntil: r.snoozed_until ? String(r.snoozed_until) : null,
       resolvedAt: r.resolved_at ? String(r.resolved_at) : null,
-      resolutionNote: r.resolution_note ? String(r.resolution_note) : null,
+      resolutionNote,
+      ...(reason ? { resolutionReason: reason as InboxCard['resolutionReason'] } : {}),
+      ...(String(r.source_ref).startsWith('health:') ? { source: 'health' as const }
+        : r.thread_id ? { source: 't3' as const } : {}),
+      ...(typeof metadata.remainingCount === 'number' ? { remainingCount: metadata.remainingCount } : {}),
       appliedRuleIds: JSON.parse(String(r.applied_rule_ids_json || '[]')),
-      metadata: JSON.parse(String(r.metadata_json || '{}')),
+      metadata,
       updatedAt: String(r.updated_at),
     };
   }
@@ -1193,10 +1282,10 @@ export class Store {
       this.db.exec('DELETE FROM workstreams');
       const stmt = this.db.prepare(
         `INSERT INTO workstreams (
-          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, lane,
+          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, active_options_json, lane,
           blocked_on_me_count, waiting_on_others_count, running_workers_count, item_count, compaction_risk,
           open_prs_json, blocked_on_me_summary_json, waiting_on_others_summary_json, running_summary_json, last_activity_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const w of items) {
         stmt.run(
@@ -1208,6 +1297,7 @@ export class Store {
           w.status,
           w.activeProvider,
           w.activeModel,
+          w.activeOptions ? JSON.stringify(w.activeOptions) : null,
           w.lane,
           w.blockedOnMeCount,
           w.waitingOnOthersCount,
@@ -1237,6 +1327,7 @@ export class Store {
       status: r.status as Workstream['status'],
       activeProvider: String(r.active_provider),
       activeModel: String(r.active_model),
+      activeOptions: r.active_options_json ? JSON.parse(String(r.active_options_json)) : undefined,
       lane: r.lane as Workstream['lane'],
       blockedOnMeCount: Number(r.blocked_on_me_count),
       waitingOnOthersCount: Number(r.waiting_on_others_count),
@@ -1251,10 +1342,12 @@ export class Store {
     }));
   }
 
-  updateWorkstreamProvider(threadId: string, provider: string, model: string): void {
+  updateWorkstreamProvider(
+    threadId: string, provider: string, model: string, options?: Record<string, string>
+  ): void {
     this.db
-      .prepare('UPDATE workstreams SET active_provider = ?, active_model = ? WHERE thread_id = ?')
-      .run(provider, model, threadId);
+      .prepare('UPDATE workstreams SET active_provider = ?, active_model = ?, active_options_json = ? WHERE thread_id = ?')
+      .run(provider, model, options ? JSON.stringify(options) : null, threadId);
   }
 
   // ---- T3 Projects ----
@@ -1296,23 +1389,21 @@ export class Store {
 
   upsertCommsItem(item: CommsItem): void {
     const normalizedChannel = normalizeCommsChannel(item.channel);
-    type Prior = { state: string; updated_at: string; preview: string; full_text: string };
-    let existing = this.db
-      .prepare('SELECT state, updated_at, preview, full_text FROM comms_items WHERE id = ?')
-      .get(item.id) as Prior | undefined;
+    type Prior = { id: string; event_key: string | null };
+    let prior = this.db.prepare('SELECT id, event_key FROM comms_items WHERE id = ?').get(item.id) as Prior | undefined;
 
     const isVaultItem = Boolean(item.sourceFile) && !item.threadId;
     const conversationKey = isVaultItem
       ? (item.conversationKey ?? deriveStoredConversationKey(normalizedChannel, item.sourceFile!))
-      : null;
+      : item.conversationKey ?? null;
 
     // Seamless upgrade migration: when a vault item's ID changed (hourly snapshot dedup, then
     // conversation identity), inherit archived/approved state ONLY from a prior row matching the
     // exact file, the same conversation, or the exact logical dedupe key.
-    if (!existing && isVaultItem) {
+    if (!prior && isVaultItem) {
       const byFile = this.db
         .prepare(
-          `SELECT state, updated_at, preview, full_text FROM comms_items
+          `SELECT id, event_key FROM comms_items
            WHERE source_file = ? AND thread_id IS NULL LIMIT 1`
         )
         .get(item.sourceFile!) as Prior | undefined;
@@ -1320,23 +1411,23 @@ export class Store {
         !byFile && conversationKey
           ? (this.db
               .prepare(
-                `SELECT state, updated_at, preview, full_text FROM comms_items
+                `SELECT id, event_key FROM comms_items
                  WHERE conversation_key = ? AND thread_id IS NULL AND id != ?
                  ORDER BY updated_at DESC LIMIT 1`
               )
               .get(conversationKey, item.id) as Prior | undefined)
           : undefined;
       if (byFile) {
-        existing = byFile;
+        prior = byFile;
       } else if (byConversation) {
-        existing = byConversation;
+        prior = byConversation;
       } else {
         const targetKey = dedupeKeyForVaultFilename(item.sourceFile!);
         if (targetKey !== item.sourceFile!.toLowerCase()) {
           const escapedPrefix = `${targetKey}-`.replace(/[\\%_]/g, (m) => `\\${m}`);
           const candidates = this.db
             .prepare(
-              `SELECT source_file, state, updated_at, preview, full_text FROM comms_items
+              `SELECT source_file, id, event_key FROM comms_items
                WHERE thread_id IS NULL AND LOWER(source_file) LIKE ? ESCAPE '\\'
                ORDER BY updated_at DESC`
             )
@@ -1345,39 +1436,39 @@ export class Store {
             (c) => dedupeKeyForVaultFilename(c.source_file) === targetKey
           );
           if (exactMatch) {
-            existing = exactMatch;
+            prior = exactMatch;
           }
         }
       }
     }
 
-    // Reopen an archived vault conversation ONLY when a person is waiting again: the latest message
-    // preview changed and the collector judged it a real request (never on full_text truncation
-    // changes, identical hourly snapshots, mtime touches, static Call summaries, bot mail, or a
-    // closing "thanks").
-    const latestMessageChanged = Boolean(existing && item.preview !== existing.preview);
-    const hasNewInboundActivity =
-      existing &&
-      existing.state === 'archived' &&
-      item.direction === 'inbound' &&
-      item.state === 'needs_reply' &&
-      normalizedChannel !== 'Calls' &&
-      latestMessageChanged;
+    const existing = prior && this.getCommsById(prior.id);
+    const eventKey = commsEventKey(item);
+    const inbound = item.direction === 'inbound' && item.state === 'needs_reply' && normalizedChannel !== 'Calls';
+    const changed = existing && (prior?.event_key ?? commsEventKey(existing)) !== eventKey;
+    const priorAt = existing?.lastInboundAt ?? existing?.lastActivityAt;
+    const incomingAt = item.lastInboundAt ?? item.lastActivityAt;
+    if (changed && priorAt && incomingAt && Date.parse(incomingAt) < Date.parse(priorAt)) return;
 
-    const state =
-      existing &&
-      !hasNewInboundActivity &&
-      (existing.state === 'approved' || existing.state === 'archived')
-        ? existing.state
-        : item.state;
-    const waitReason: CommsWaitReason | null = state === 'waiting' ? (item.waitReason ?? null) : null;
+    const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
+    const suppressed = inbound && this.getMeta(suppression) === eventKey;
+    if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
+
+    const revisedDraft = item.direction === 'outbound_draft' && existing && existing.fullText !== item.fullText;
+    const state = existing && !revisedDraft && (existing.state === 'approved' ||
+      (existing.state === 'archived' && !(inbound && changed)))
+      ? existing.state
+      : suppressed ? 'waiting' : item.state;
+    const waitReason: CommsWaitReason | null = state !== 'waiting' ? null
+      : suppressed ? 'resolved_by_reconciler' : item.waitReason ?? null;
     const messagesJson = JSON.stringify(item.messages ?? []);
     this.db
       .prepare(
         `INSERT INTO comms_items (
           id, workspace, channel, direction, state, contact, subject, preview, full_text, messages_json,
-          source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason,
+          source_message_id, last_inbound_at, last_activity_at, event_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           workspace = excluded.workspace,
           channel = excluded.channel,
@@ -1393,6 +1484,10 @@ export class Store {
           thread_link = excluded.thread_link,
           updated_at = excluded.updated_at,
           conversation_key = excluded.conversation_key,
+          event_key = excluded.event_key,
+          source_message_id = excluded.source_message_id,
+          last_inbound_at = excluded.last_inbound_at,
+          last_activity_at = excluded.last_activity_at,
           wait_reason = excluded.wait_reason`
       )
       .run(
@@ -1412,8 +1507,26 @@ export class Store {
         item.createdAt,
         item.updatedAt,
         conversationKey,
-        waitReason
+        waitReason,
+        item.sourceMessageId ?? null,
+        item.lastInboundAt ?? null,
+        item.lastActivityAt ?? null,
+        eventKey
       );
+  }
+
+  resolveCommsEvent(item: CommsItem, reason: CommsWaitReason): boolean {
+    const current = this.getCommsById(item.id);
+    if (!current || current.direction !== 'inbound' || current.state !== 'needs_reply' ||
+        current.workspace !== item.workspace || commsEventKey(current) !== commsEventKey(item)) return false;
+    this.runInTransaction(() => {
+      if (reason === 'resolved_by_reconciler') {
+        this.setMeta(suppressionKey(current), commsEventKey(current));
+      }
+      this.db.prepare("UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?")
+        .run(reason, item.id);
+    });
+    return true;
   }
 
   updateCommsState(id: string, state: CommsItem['state']): CommsItem | null {
@@ -1599,6 +1712,9 @@ export class Store {
       preview: String(r.preview),
       fullText: String(r.full_text),
       messages: parsedMessages,
+      sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
+      lastInboundAt: r.last_inbound_at ? String(r.last_inbound_at) : null,
+      lastActivityAt: r.last_activity_at ? String(r.last_activity_at) : null,
       conversationKey: r.conversation_key ? String(r.conversation_key) : null,
       waitReason: r.wait_reason ? (String(r.wait_reason) as CommsWaitReason) : null,
       sourceFile: r.source_file ? String(r.source_file) : null,
@@ -1670,15 +1786,15 @@ export class Store {
           s.providerId,
           s.state,
           s.canServe ? 1 : 0,
-          s.fiveHourPct,
-          s.sevenDayPct,
-          s.fiveHourResetsAt,
-          s.sevenDayResetsAt,
-          s.runs24h,
-          s.failedRuns24h,
-          s.routingOrder,
+          s.fiveHourPct ?? null,
+          s.sevenDayPct ?? null,
+          s.fiveHourResetsAt ?? null,
+          s.sevenDayResetsAt ?? null,
+          s.runs24h ?? 0,
+          s.failedRuns24h ?? 0,
+          s.routingOrder ?? null,
           s.isLastResort ? 1 : 0,
-          s.updatedAt
+          s.updatedAt ?? new Date().toISOString()
         );
       }
     });
@@ -1785,8 +1901,8 @@ export class Store {
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO preference_rules (id, rule_type, match_field, match_value, priority_override, reason, active, created_at, workspace)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -1796,7 +1912,8 @@ export class Store {
         input.priorityOverride,
         input.reason,
         input.active ? 1 : 0,
-        now
+        now,
+        input.workspace ?? null
       );
     return { ...input, id, createdAt: now };
   }
@@ -1807,6 +1924,7 @@ export class Store {
       .all() as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
+      workspace: r.workspace == null ? null : String(r.workspace),
       ruleType: r.rule_type as PreferenceRule['ruleType'],
       matchField: r.match_field as PreferenceRule['matchField'],
       matchValue: String(r.match_value),

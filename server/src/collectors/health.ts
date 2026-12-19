@@ -39,6 +39,10 @@ export interface HealthAndUsageResult {
   subscriptions: SubscriptionStatus[];
   alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[];
   failedSourcePrefixes: string[];
+  /** Health check ID prefixes whose stored rows should be preserved because the source file was unreadable or empty. */
+  preserveHealthPrefixes?: string[];
+  /** True when usage readings were unreadable, corrupt, or empty without positive account evidence. */
+  preserveSubscriptions?: boolean;
 }
 
 export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
@@ -153,6 +157,8 @@ export async function collectHealthAndUsage(
   const subscriptions: SubscriptionStatus[] = [];
   const alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const failedSourcePrefixes: string[] = [];
+  const preserveHealthPrefixes: string[] = [];
+  let preserveSubscriptions = false;
 
   // 0. Subscriptions & Usage FIRST so signed-out re-auth checks are authoritative
   //    (quota low / exhausted is managed by agents and NEVER triggers Health alerts or inbox cards).
@@ -174,75 +180,92 @@ export async function collectHealthAndUsage(
   try {
     const lastLine = readLastLineTail(readingsPath);
     if (!lastLine) {
-      // Without a readable usage reading, preserve existing re-auth alerts until recovery is confirmed
+      // Without a readable usage reading, preserve existing re-auth alerts and subscriptions until recovery is confirmed
       failedSourcePrefixes.push('health:sub-auth:');
+      preserveHealthPrefixes.push('sub-auth:');
+      preserveSubscriptions = true;
     } else {
       const parsed = JSON.parse(lastLine) as WattsonUsageLine;
-      const updatedAt = parsed.at ?? now;
-      for (const acc of parsed.accounts ?? []) {
-        seenProviders.add(acc.provider_id);
-        const stats = providerRuns24h.get(acc.provider_id) ?? { runs: 0, failed: 0 };
-        const lowAccState = (acc.state ?? '').toLowerCase();
-        const needsReauth =
-          !acc.can_serve &&
-          /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i.test(
-            lowAccState
-          );
-        const state: SubscriptionStatus['state'] = acc.can_serve
-          ? 'can_serve'
-          : needsReauth
-            ? 'signed_out'
-            : 'limited';
-        const orderIdx = orderList.indexOf(acc.name);
-        subscriptions.push({
-          id: `sub_${acc.name}`,
-          name: acc.name,
-          provider: acc.provider,
-          providerId: acc.provider_id,
-          state,
-          canServe: Boolean(acc.can_serve),
-          fiveHourPct: acc.five_hour,
-          sevenDayPct: acc.seven_day,
-          fiveHourResetsAt: acc.five_hour_resets,
-          sevenDayResetsAt: acc.seven_day_resets,
-          runs24h: stats.runs,
-          failedRuns24h: stats.failed,
-          routingOrder: orderIdx >= 0 ? orderIdx + 1 : null,
-          isLastResort: lastResort.has(acc.name),
-          updatedAt,
-        });
-        if (state === 'signed_out') {
-          signedOutSubs.push({ name: acc.name, provider: acc.provider, updatedAt });
-          const checkId = `sub-auth:${acc.name}`;
-          health.push({
-            id: checkId,
-            category: 't3',
-            name: `Subscription Auth: ${acc.name}`,
-            state: 'broken',
-            summary: `${acc.name} (${acc.provider}) is signed out and needs re-authentication`,
-            detail: `Reported state: ${acc.state}`,
-            repairHint: `Re-authenticate ${acc.name} on ${hostName} so agents can use it again.`,
-            lastCheckedAt: updatedAt,
-            lastSuccessAt: null,
+      const accounts = Array.isArray(parsed?.accounts) ? parsed.accounts : [];
+      if (accounts.length === 0) {
+        // Valid JSON with an empty accounts list gives no positive evidence of restored logins
+        failedSourcePrefixes.push('health:sub-auth:');
+        preserveHealthPrefixes.push('sub-auth:');
+        preserveSubscriptions = true;
+      } else {
+        const updatedAt = typeof parsed.at === 'string' && parsed.at ? parsed.at : now;
+        for (const acc of accounts) {
+          if (!acc || typeof acc !== 'object') continue;
+          const accName = typeof acc.name === 'string' && acc.name ? acc.name : String(acc.provider_id ?? 'unknown');
+          const accProvider = typeof acc.provider === 'string' && acc.provider ? acc.provider : 'other';
+          const accProviderId =
+            typeof acc.provider_id === 'string' && acc.provider_id ? acc.provider_id : accName;
+          seenProviders.add(accProviderId);
+          const stats = providerRuns24h.get(accProviderId) ?? { runs: 0, failed: 0 };
+          const lowAccState = (acc.state ?? '').toLowerCase();
+          const needsReauth =
+            !acc.can_serve &&
+            /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i.test(
+              lowAccState
+            );
+          const state: SubscriptionStatus['state'] = acc.can_serve
+            ? 'can_serve'
+            : needsReauth
+              ? 'signed_out'
+              : 'limited';
+          const orderIdx = orderList.indexOf(accName);
+          subscriptions.push({
+            id: `sub_${accName}`,
+            name: accName,
+            provider: accProvider,
+            providerId: accProviderId,
+            state,
+            canServe: Boolean(acc.can_serve),
+            fiveHourPct: typeof acc.five_hour === 'number' ? acc.five_hour : null,
+            sevenDayPct: typeof acc.seven_day === 'number' ? acc.seven_day : null,
+            fiveHourResetsAt: typeof acc.five_hour_resets === 'string' ? acc.five_hour_resets : null,
+            sevenDayResetsAt: typeof acc.seven_day_resets === 'string' ? acc.seven_day_resets : null,
+            runs24h: stats.runs,
+            failedRuns24h: stats.failed,
+            routingOrder: orderIdx >= 0 ? orderIdx + 1 : null,
+            isLastResort: lastResort.has(accName),
+            updatedAt,
           });
-          alertCards.push(
-            makeBrokenAlertCard(config, {
+          if (state === 'signed_out') {
+            signedOutSubs.push({ name: accName, provider: accProvider, updatedAt });
+            const checkId = `sub-auth:${accName}`;
+            health.push({
               id: checkId,
-              title: `Re-authenticate subscription: ${acc.name}`,
-              summary: `${acc.name} (${acc.provider}) is signed out and needs re-authentication.`,
-              body: `Subscription **${acc.name}** (${acc.provider}) reported state \`${acc.state}\` at ${updatedAt}.\n\nRe-authenticate this account so agents can resume serving from it.`,
-              ask: `Re-authenticate ${acc.name} (${acc.provider})`,
-              sender: 'Subscription Auth',
-              channel: 'Auth Monitor',
-              checkedAt: updatedAt,
-              score: 118,
-            })
-          );
+              category: 't3',
+              name: `Subscription Auth: ${accName}`,
+              state: 'broken',
+              summary: `${accName} (${accProvider}) is signed out and needs re-authentication`,
+              detail: `Reported state: ${acc.state ?? 'signed_out'}`,
+              repairHint: `Re-authenticate ${accName} on ${hostName} so agents can use it again.`,
+              lastCheckedAt: updatedAt,
+              lastSuccessAt: null,
+            });
+            alertCards.push(
+              makeBrokenAlertCard(config, {
+                id: checkId,
+                title: `Re-authenticate subscription: ${accName}`,
+                summary: `${accName} (${accProvider}) is signed out and needs re-authentication.`,
+                body: `Subscription **${accName}** (${accProvider}) reported state \`${acc.state ?? 'signed_out'}\` at ${updatedAt}.\n\nRe-authenticate this account so agents can resume serving from it.`,
+                ask: `Re-authenticate ${accName} (${accProvider})`,
+                sender: 'Subscription Auth',
+                channel: 'Auth Monitor',
+                checkedAt: updatedAt,
+                score: 118,
+              })
+            );
+          }
         }
       }
     }
   } catch (err) {
     failedSourcePrefixes.push('health:sub-auth:');
+    preserveHealthPrefixes.push('sub-auth:');
+    preserveSubscriptions = true;
     console.warn('[usage] readings.jsonl parse failed:', (err as Error).message);
   }
 
@@ -298,6 +321,10 @@ export async function collectHealthAndUsage(
           lastCheckedAt: now,
           lastSuccessAt: checkedAt,
         });
+      }
+      if (!Array.isArray(data.checks) || data.checks.length === 0) {
+        failedSourcePrefixes.push('health:wattson:');
+        preserveHealthPrefixes.push('wattson:');
       }
       for (const chk of data.checks ?? []) {
         const isUpdaterConnector = chk.name === 'updater';
@@ -379,9 +406,13 @@ export async function collectHealthAndUsage(
           );
         }
       }
+    } else {
+      failedSourcePrefixes.push('health:wattson:');
+      preserveHealthPrefixes.push('wattson:');
     }
   } catch (err) {
     failedSourcePrefixes.push('health:wattson:');
+    preserveHealthPrefixes.push('wattson:');
     health.push({
       id: 'wattson:reader',
       category: 'host',
@@ -453,7 +484,12 @@ export async function collectHealthAndUsage(
         { state: HealthCheck['state']; summary: string; lastSuccess: string | null; lastAttempt: string | null }
       >();
 
-      for (const [key, val] of Object.entries(raw.sources ?? {})) {
+      const sourceEntries = Object.entries(raw.sources ?? {});
+      if (sourceEntries.length === 0) {
+        failedSourcePrefixes.push('health:vault-connector:');
+        preserveHealthPrefixes.push('vault-connector:');
+      }
+      for (const [key, val] of sourceEntries) {
         const prefix = key.split(':')[0];
         if (EXCLUDED_VAULT_SOURCES.has(prefix)) continue;
         if (val.active_scope === false) continue;
@@ -562,9 +598,13 @@ export async function collectHealthAndUsage(
           );
         }
       }
+    } else {
+      failedSourcePrefixes.push('health:vault-connector:');
+      preserveHealthPrefixes.push('vault-connector:');
     }
   } catch (err) {
     failedSourcePrefixes.push('health:vault-connector:');
+    preserveHealthPrefixes.push('vault-connector:');
     console.warn('[health] source-sync-state read failed:', (err as Error).message);
   }
 
@@ -646,5 +686,12 @@ export async function collectHealthAndUsage(
     lastSuccessAt: now,
   });
 
-  return { health, subscriptions, alertCards, failedSourcePrefixes };
+  return {
+    health,
+    subscriptions,
+    alertCards,
+    failedSourcePrefixes,
+    preserveHealthPrefixes,
+    preserveSubscriptions,
+  };
 }

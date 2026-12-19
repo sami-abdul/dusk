@@ -9,13 +9,15 @@ import {
   RefreshCw,
   Search,
   Server,
+  Settings,
 } from 'lucide-react';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { spring } from '@/lib/springs';
-import type { DashboardSnapshot } from '@/lib/types';
+import type { DashboardSnapshot, Workstream } from '@/lib/types';
 
 interface PaletteResult {
   id: string;
@@ -67,6 +69,7 @@ export function CommandPalette({
   snapshot,
   onNavigate,
   onSelectCard,
+  onSelectWorkstream,
   onSelectComms,
   onSyncNow,
   onOpenActivity,
@@ -75,8 +78,9 @@ export function CommandPalette({
   open: boolean;
   onClose: () => void;
   snapshot: DashboardSnapshot;
-  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health') => void;
+  onNavigate: (view: 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings') => void;
   onSelectCard: (id: string) => void;
+  onSelectWorkstream?: (ws: Workstream) => void;
   onSelectComms: (id: string) => void;
   onSyncNow: () => void;
   onOpenActivity?: () => void;
@@ -85,8 +89,10 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(listRef, { axis: 'y' });
+  useFocusTrap(open, dialogRef, { autoFocus: false });
 
   useEffect(() => {
     if (open) {
@@ -143,6 +149,20 @@ export function CommandPalette({
       });
     }
 
+    if (!q || 'settings automation cleanup reconcile schedule'.includes(q)) {
+      out.push({
+        id: 'act_settings',
+        group: 'Navigation',
+        label: 'Automation & cleanup settings',
+        sublabel: 'Configure subscription, model, effort, schedule, and background maintenance tasks',
+        icon: Settings,
+        onSelect: () => {
+          onNavigate('settings');
+          onClose();
+        },
+      });
+    }
+
     for (const c of snapshot.cards.filter((x) => x.status === 'open')) {
       if (!q || `${c.title} ${c.summary} ${c.sender ?? ''}`.toLowerCase().includes(q)) {
         out.push({
@@ -152,7 +172,6 @@ export function CommandPalette({
           sublabel: c.sender ?? c.threadTitle ?? c.kind,
           icon: Inbox,
           onSelect: () => {
-            onNavigate('inbox');
             onSelectCard(c.id);
             onClose();
           },
@@ -169,14 +188,18 @@ export function CommandPalette({
           sublabel: `${w.activeProvider} · ${w.blockedOnMeCount} blocked · ${w.runningWorkersCount} running`,
           icon: Activity,
           onSelect: () => {
-            onNavigate('workstreams');
+            if (onSelectWorkstream) {
+              onSelectWorkstream(w);
+            } else {
+              onNavigate('workstreams');
+            }
             onClose();
           },
         });
       }
     }
 
-    for (const cm of snapshot.comms.slice(0, 15)) {
+    for (const cm of snapshot.comms.filter((x) => x.state !== 'archived').slice(0, 20)) {
       if (!q || `${cm.contact} ${cm.preview} ${cm.channel}`.toLowerCase().includes(q)) {
         out.push({
           id: cm.id,
@@ -209,7 +232,7 @@ export function CommandPalette({
     }
 
     return out.slice(0, 14);
-  }, [query, snapshot, onNavigate, onSelectCard, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
+  }, [query, snapshot, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
   useEffect(() => {
     if (!open) return;
@@ -244,9 +267,11 @@ export function CommandPalette({
           className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 px-4 pt-[12vh] backdrop-blur-[2px]"
         >
           <motion.div
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-label="Command palette"
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.98, y: -6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.98, y: -4, transition: spring.fast.exit }}

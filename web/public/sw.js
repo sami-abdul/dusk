@@ -33,19 +33,13 @@ self.addEventListener('notificationclick', (event) => {
         if (client.url.startsWith(self.location.origin) && 'focus' in client) {
           await client.focus();
           try {
+            // Route in-place without calling client.navigate(), which would hard-reload an
+            // already responsive app and interrupt in-flight sends or queued replies.
             client.postMessage({ type: 'OPEN_CARD_URL', url: targetUrl });
+            return;
           } catch {
-            // ignore
+            // Fall through to openWindow if the client could not receive the message.
           }
-          if ('navigate' in client) {
-            try {
-              await client.navigate(targetUrl);
-              return;
-            } catch {
-              // fall back to postMessage / openWindow below
-            }
-          }
-          return;
         }
       }
       return self.clients.openWindow(targetUrl);

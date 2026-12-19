@@ -76,6 +76,7 @@ export interface DecisionRowProps {
   /** The row the keyboard is on. */
   active: boolean;
   disabled: boolean;
+  sending?: boolean;
   onChoice: (choice: DecisionChoice) => void;
   onText: (text: string) => void;
   onReopen: () => void;
@@ -90,7 +91,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, multi, active, disabled, onChoice, onText, onReopen, onKeepAnswer, onActivate, registerInput },
+  { row, draft, pending, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onActivate, registerInput },
   ref
 ) {
   if (!pending && row.answered) {
@@ -203,7 +204,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   variant={selected ? 'primary' : 'tertiary'}
                   aria-pressed={selected}
                   data-choice-button={choice}
-                  disabled={disabled}
+                  loading={sending && selected}
+                  disabled={disabled || sending}
                   onClick={() => onChoice(choice)}
                 >
                   {CHOICE_LABELS[choice]}
