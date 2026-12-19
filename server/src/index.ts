@@ -494,14 +494,15 @@ export async function createApp(opts?: {
         );
       };
       const extractDraftContacts = (text: string): string[] => {
-        const blocks = extractDraftBlocks(text);
-        if (blocks.length > 0) {
-          return blocks
-            .map((blk) => blk.contact.trim().toLowerCase())
-            .filter(Boolean);
-        }
         const contacts: string[] = [];
-        const plain = text.replace(/[*_>#`]/g, '');
+        for (const blk of extractDraftBlocks(text)) {
+          const c = blk.contact.trim().toLowerCase();
+          if (c) contacts.push(c);
+        }
+        // Strip structured headers already counted above so mixed structured + plain-text messages
+        // count every draft without double-counting structured ones.
+        const withoutStructuredHeaders = text.replace(/\*\*Draft for [^,\n*]+,\s*[^*\n]+\*\*/g, '');
+        const plain = withoutStructuredHeaders.replace(/[*_>#`]/g, '');
         for (const m of plain.matchAll(
           /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=\s*\((?:via\s+)?(?:email|whatsapp|slack|missive|sms|linkedin|teams|message|chat)\)|[,\n:]|$)/gi
         )) {
@@ -589,12 +590,12 @@ export async function createApp(opts?: {
         const norm = (msg.text ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
         if (!expectedNorms.has(norm)) continue;
         const echoHash = hashReplyText(msg.text ?? '');
-        const priorMatchingEchoTimes: number[] = [];
+        const priorMatchingEchoes: { id: string; ms: number }[] = [];
         for (let p = 0; p < i; p++) {
           const pm = ordered[p];
           if (pm.msg.role !== 'user' || !Number.isFinite(pm.ms)) continue;
           if (hashReplyText(pm.msg.text ?? '') === echoHash) {
-            priorMatchingEchoTimes.push(pm.ms);
+            priorMatchingEchoes.push({ id: pm.msg.id, ms: pm.ms });
           }
         }
         if (
@@ -602,7 +603,7 @@ export async function createApp(opts?: {
             messageHash: echoHash,
             minTimestampMs,
             echoMs,
-            priorMatchingEchoTimes,
+            priorMatchingEchoes,
           })
         ) {
           continue;

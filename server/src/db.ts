@@ -1379,7 +1379,7 @@ export class Store {
       messageHash?: string;
       minTimestampMs?: number;
       echoMs?: number;
-      priorMatchingEchoTimes?: readonly number[];
+      priorMatchingEchoes?: readonly { id: string; ms: number }[];
     }
   ): boolean {
     const excluded = new Set(excludeCardIds.filter(Boolean));
@@ -1411,8 +1411,17 @@ export class Store {
       }
       if (otherDispTimes.length > 0) {
         otherDispTimes.sort((a, b) => a - b);
-        const priorEchoes = [...(opts.priorMatchingEchoTimes ?? [])]
-          .filter((ms) => Number.isFinite(ms))
+        const knownIdRows = this.db
+          .prepare(
+            `SELECT message_id FROM dispatched_replies
+             WHERE thread_id = ? AND message_id IS NOT NULL`
+          )
+          .all(threadId) as { message_id: string }[];
+        const knownMessageIds = new Set(knownIdRows.map((r) => r.message_id));
+        // Never allow an echo already owned by an exact message_id dispatch to consume a separate null-ID dispatch.
+        const priorEchoes = [...(opts.priorMatchingEchoes ?? [])]
+          .filter((e) => Number.isFinite(e.ms) && (!e.id || !knownMessageIds.has(e.id)))
+          .map((e) => e.ms)
           .sort((a, b) => a - b);
         let echoCursor = 0;
         for (const dispMs of otherDispTimes) {

@@ -3437,6 +3437,7 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
     expect(commsTeam('Can you approve the PO?', 'The PO will be sent once finance has approved it').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', "It will be sent once I've approved it").state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', "It isn't approved yet, the PO will be sent at 5pm").state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'Had the PO been approved, we would have sent it').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'I had already approved the PO. It will be sent at 5pm.').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the PO?', 'I had it approved this morning.').waitReason).toBe('handled_by_team');
@@ -3572,6 +3573,51 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
       });
       expect(rOldOk.statusCode).toBe(200);
       expect(spy12.mock.calls.length).toBe(dispatchesBeforeOld);
+
+      // Exact-ID echo must NOT consume a separate null-ID dispatch from another card
+      r12App.store.recordDispatchedReply('th-r14-mixid', decOld.id, hashReplyText('Confirmed sent.'), t0, 'echo-known-id');
+      r12App.store.recordDispatchedReply('th-r14-mixid', decOld.id, hashReplyText('Confirmed sent.'), t0, null);
+      r12App.store.upsertCommsItem({
+        id: 'r14_mixid_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'MixId Partner', subject: 'M', preview: 'MixId body', fullText: 'MixId body', sourceFile: null,
+        sourceMessageId: 'ask-mixid-a', threadId: 'th-r14-mixid', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy12.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r12App.app.inject({
+        url: '/api/comms/r14_mixid_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r14-mid-1' },
+      })).statusCode).toBe(504);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'echo-known-id', thread_id: 'th-r14-mixid', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
+        { message_id: 'ask-mixid-a', thread_id: 'th-r14-mixid', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for MixId Partner, Email**\nMixId body' },
+        { message_id: 'echo-delayed-null', thread_id: 'th-r14-mixid', role: 'user', created_by: 'user', created_at: laterEchoAt, text: 'Confirmed sent.' },
+      ]));
+      expect((await r12App.app.inject({
+        url: '/api/comms/r14_mixid_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r14-mid-2' },
+      })).statusCode).toBe(409);
+
+      // Mixed structured + plain-text drafts in one assistant message must count both contacts
+      r12App.store.upsertCommsItem({
+        id: 'r14_mixfmt_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Gamma Co', subject: 'G', preview: 'Gamma body', fullText: 'Gamma body', sourceFile: null,
+        sourceMessageId: 'ask-mixfmt-a', threadId: 'th-r14-mixfmt', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy12.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r12App.app.inject({
+        url: '/api/comms/r14_mixfmt_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r14-mf-1' },
+      })).statusCode).toBe(504);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-mixfmt-prior', thread_id: 'th-r14-mixfmt', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha, Email**\nHello Alpha body.\n\nDraft for Beta (WhatsApp): Hello Beta body.' },
+        { message_id: 'confirm-mixfmt-one', thread_id: 'th-r14-mixfmt', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
+        { message_id: 'ask-mixfmt-a', thread_id: 'th-r14-mixfmt', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Gamma Co, Email**\nGamma body' },
+        { message_id: 'echo-mixfmt-a', thread_id: 'th-r14-mixfmt', role: 'user', created_by: 'user', created_at: laterEchoAt, text: 'Sent message to Gamma Co.' },
+      ]));
+      expect((await r12App.app.inject({
+        url: '/api/comms/r14_mixfmt_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r14-mf-2' },
+      })).statusCode).toBe(409);
     } finally {
       spy12.mockRestore();
       await r12App.app.close();
