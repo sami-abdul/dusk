@@ -70,7 +70,7 @@ function normalizeGithubPrLinks(text: string): string | null {
           /\b([a-z0-9_.-]+\/[a-z0-9_.-]+)(?=\s*[:,\-(]?\s*(?:pr|pull(?:\s+request)?)?\s*#?\d+\b)/gi
         ),
         ...trimmedLabel.matchAll(
-          /\b(?:in|from|on|repo(?:sitory)?\s*:?)\s+([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/gi
+          /\b(?:(?:in|from|on|repo(?:sitory)?)\s+|repo(?:sitory)?\s*:\s*)([a-z0-9_.-]+\/[a-z0-9_.-]+)\b/gi
         ),
       ];
       for (const [, lblRepo] of labelRepos) {

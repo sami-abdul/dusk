@@ -3233,4 +3233,222 @@ else console.log('[]');
     expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
     expect(commsTeam('Can you approve the budget?', 'It will get approved at 5pm').state).toBe('needs_reply');
   });
+
+  it('closes Round 11 review findings across multi-contact drafts, email revision targets, archived shared-source siblings, delayed null-ID echoes, conditional approvals, Decision 1 deferrals, compact repo labels, and preserved uncertain timestamps', async () => {
+    const t0 = '2026-12-19T08:00:00.000Z';
+    const t1 = '2026-12-19T09:00:00.000Z';
+
+    const tlFile = file('r11-timeline.json');
+    const r11Reader = file('reader-r11.cjs');
+    fs.writeFileSync(
+      r11Reader,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM orchestration_v2_projection_threads')) {
+  console.log(JSON.stringify([{ title: 'Normal Thread' }]));
+} else {
+  console.log(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
+}
+`,
+      { mode: 0o755 }
+    );
+    fs.writeFileSync(tlFile, '[]');
+    const r11App = await createApp({
+      disableTimer: true,
+      dbPath: ':memory:',
+      uploadsDir: file('uploads'),
+      configOverride: {
+        t3DataDir: directory,
+        t3HistoryBin: r11Reader,
+        t3CliBin: file('dispatch.cjs'),
+        vaultDir: directory,
+        apiToken: null,
+        workspaces,
+        operatorNames: ['Operator'],
+        excludeThreadTitlePatterns: ['secret excluded'],
+        metaThreadTitlePatterns: [],
+      },
+    });
+    const spy = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    try {
+      // 1. Unscoped "Confirmed sent." before reserve does NOT resolve a multi-contact draft message
+      r11App.store.upsertCommsItem({
+        id: 'r11_mc_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Alpha Client', subject: 'A', preview: 'Alpha multi', fullText: 'Alpha multi', sourceFile: null,
+        sourceMessageId: 'ask-mc-a', threadId: 'th-r11-mc', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_mc_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-mc-1' },
+      })).statusCode).toBe(504);
+      const echoAfter = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-mc-multi', thread_id: 'th-r11-mc', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for One, Email**\nBody one here.\n\n**Draft for Two, WhatsApp**\nBody two here.' },
+        { message_id: 'confirm-one', thread_id: 'th-r11-mc', role: 'user', created_by: 'user', created_at: t0, text: 'Confirmed sent.' },
+        { message_id: 'ask-mc-a', thread_id: 'th-r11-mc', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Alpha Client, Email**\nAlpha multi' },
+        { message_id: 'echo-mc', thread_id: 'th-r11-mc', role: 'user', created_by: 'user', created_at: echoAfter, text: 'Sent message to Alpha Client.' },
+      ]));
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_mc_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-mc-2' },
+      })).statusCode).toBe(409);
+
+      // 2. Revision targeting alpha.billing@example.com does NOT resolve draft for Alpha
+      r11App.store.upsertCommsItem({
+        id: 'r11_email_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Beta Partner', subject: 'B', preview: 'Beta body', fullText: 'Beta body', sourceFile: null,
+        sourceMessageId: 'ask-em-a', threadId: 'th-r11-em', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_email_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-em-1' },
+      })).statusCode).toBe(504);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-em-alpha', thread_id: 'th-r11-em', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Alpha, Email**\nHello Alpha team.' },
+        { message_id: 'rev-em-other', thread_id: 'th-r11-em', role: 'user', created_by: 'user', created_at: t0, text: 'Revise the draft for alpha.billing@example.com: shorten it' },
+        { message_id: 'ask-em-a', thread_id: 'th-r11-em', role: 'assistant', created_by: 'assistant', created_at: t1, text: '**Draft for Beta Partner, Email**\nBeta body' },
+        { message_id: 'echo-em', thread_id: 'th-r11-em', role: 'user', created_by: 'user', created_at: echoAfter, text: 'Sent message to Beta Partner.' },
+      ]));
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_email_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-em-2' },
+      })).statusCode).toBe(409);
+
+      // 3. Shared source message: A and B share one sourceMessageId; archiving B AFTER A times out keeps A at 409
+      r11App.store.upsertCommsItem({
+        id: 'r11_sh_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Shared Alpha', subject: 'A', preview: 'Shared A body', fullText: 'Shared A body', sourceFile: null,
+        sourceMessageId: 'ask-shared', threadId: 'th-r11-shared', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      r11App.store.upsertCommsItem({
+        id: 'r11_sh_b', workspace: 'test', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Shared Beta', subject: 'B', preview: 'Shared B body', fullText: 'Shared B body', sourceFile: null,
+        sourceMessageId: 'ask-shared', threadId: 'th-r11-shared', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_sh_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-sh-1' },
+      })).statusCode).toBe(504);
+      r11App.store.updateCommsState('r11_sh_b', 'archived');
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-shared', thread_id: 'th-r11-shared', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Shared Alpha, Email**\nShared A body\n\n**Draft for Shared Beta, WhatsApp**\nShared B body' },
+        { message_id: 'echo-shared', thread_id: 'th-r11-shared', role: 'user', created_by: 'user', created_at: echoAfter, text: 'Confirmed sent.' },
+      ]));
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_sh_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-sh-2' },
+      })).statusCode).toBe(409);
+
+      // 4. Null-ID decision dispatch 6s before reservation whose echo lands 1s after still blocks false approval of A
+      const { card: decNullCard } = r11App.store.upsertCard({
+        fingerprint: 'r11-null-dec', kind: 'decision', workspace: 'test', priority: 'normal', basePriority: 'normal',
+        score: 50, status: 'open', title: 'Decision Null', summary: 'Decision Null', body: 'Decision Null',
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-null-dec',
+        reversibleDefault: false, items: [{ ask: 'Confirm?', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-r11-null', threadTitle: 'Null Thread', threadLink: null, sourceRef: 't3:th-r11-null',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null,
+        resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+      });
+      r11App.store.upsertCommsItem({
+        id: 'r11_null_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Null Partner', subject: 'N', preview: 'Null body', fullText: 'Null body', sourceFile: null,
+        sourceMessageId: 'ask-null-a', threadId: 'th-r11-null', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      const sixSecBefore = new Date(Date.now() - 6_000).toISOString();
+      r11App.store.recordDispatchedReply('th-r11-null', decNullCard.id, hashReplyText('Confirmed sent.'), sixSecBefore, null);
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_null_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-null-1' },
+      })).statusCode).toBe(504);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-null-a', thread_id: 'th-r11-null', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Null Partner, Email**\nNull body' },
+        { message_id: 'delayed-null-echo', thread_id: 'th-r11-null', role: 'user', created_by: 'user', created_at: echoAfter, text: 'Confirmed sent.' },
+      ]));
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_null_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-null-2' },
+      })).statusCode).toBe(409);
+
+      // 5. Failed forced retry preserves original uncertain receipt timestamp so delayed original echo still reconciles
+      r11App.store.upsertCommsItem({
+        id: 'r11_ts_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Timestamp Partner', subject: 'T', preview: 'TS body', fullText: 'TS body', sourceFile: null,
+        sourceMessageId: 'ask-ts-a', threadId: 'th-r11-ts', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      fs.writeFileSync(tlFile, '[]');
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_ts_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-ts-1' },
+      })).statusCode).toBe(504);
+      const originalEchoAt = new Date(Date.now() + 10).toISOString();
+      await new Promise((r) => setTimeout(r, 60));
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'spawn ENOENT', timedOut: false, failedBeforeDelivery: true });
+      expect((await r11App.app.inject({
+        url: '/api/comms/r11_ts_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', confirmNotDelivered: true, clientRequestId: 'r11-ts-2' },
+      })).statusCode).toBe(502);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-ts-a', thread_id: 'th-r11-ts', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Timestamp Partner, Email**\nTS body' },
+        { message_id: 'echo-ts-orig', thread_id: 'th-r11-ts', role: 'user', created_by: 'user', created_at: originalEchoAt, text: 'Sent message to Timestamp Partner.' },
+      ]));
+      const dispatchesBeforeTs = spy.mock.calls.length;
+      const rTsReconcile = await r11App.app.inject({
+        url: '/api/comms/r11_ts_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r11-ts-3' },
+      });
+      expect(rTsReconcile.statusCode).toBe(200);
+      expect(spy.mock.calls.length).toBe(dispatchesBeforeTs);
+    } finally {
+      spy.mockRestore();
+      await r11App.app.close();
+    }
+
+    // 6. Decision deferrals: "Decision 1: Not yet." and "Not ready to approve yet" stay open
+    expect(isGeneralFollowUp('Decision 1: Not yet.')).toBe(true);
+    expect(isGeneralFollowUp('Not ready to approve yet')).toBe(true);
+    expect(isGeneralFollowUp('Decision 1: B. Wait until Monday to start.')).toBe(false);
+
+    // 7. Conditional approvals stay needs_reply while real approval + future send resolves
+    const commsTeam = (ask: string, reply: string) =>
+      classifyCommsAttention({
+        channel: 'WhatsApp',
+        operatorNames: ['Operator'],
+        teamMemberNames: ['Teammate'],
+        parsed: {
+          messages: [
+            { id: '1', sender: 'Client', text: ask, isOperator: false, sentAt: t0 },
+            { id: '2', sender: 'Teammate', text: reply, isOperator: false, sentAt: t1 },
+          ],
+          lastSender: 'Teammate', lastLine: reply, isOperatorLast: false,
+          tailBlock: `Client: ${ask}\nTeammate: ${reply}`,
+        },
+      });
+    expect(commsTeam('Can you approve the PO?', 'If approved, the PO will be sent at 5pm').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'The PO will be sent once approved').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
+
+    // 8. Compact repo:other/repo label stays open
+    const { cardResolutions } = await import('../services/card-dedup.js');
+    const prCompact = {
+      fingerprint: 'pr-compact', kind: 'decision' as const, workspace: 'test', priority: 'normal' as const,
+      basePriority: 'normal' as const, score: 50, status: 'open' as const,
+      title: 'Please merge [PR #42 repo:other/repo](https://github.com/org/fake/pull/42)',
+      summary: 'Please merge [PR #42 repo:other/repo](https://github.com/org/fake/pull/42)',
+      body: 'Please merge [PR #42 repo:other/repo](https://github.com/org/fake/pull/42)',
+      recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'pr-compact',
+      reversibleDefault: false,
+      items: [{ ask: 'Please merge [PR #42 repo:other/repo](https://github.com/org/fake/pull/42)', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      threadId: 'th-r11-pr', threadTitle: 'PR', threadLink: null, sourceRef: 't3:th-r11-pr',
+      sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null,
+      resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+    };
+    const merged = new Map([['th-r11-pr', [{ repository: 'org/fake', number: 42, state: 'MERGED' }]]]);
+    expect(cardResolutions([prCompact], merged).get(prCompact)).toBeUndefined();
+  });
 });

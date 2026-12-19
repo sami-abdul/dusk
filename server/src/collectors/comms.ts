@@ -592,11 +592,17 @@ export function classifyCommsAttention(input: {
         lastExternalMsg.text
       )
   );
-  const teamExplicitlyApproves = /\b(?:approved|signed\s+off)\b/i.test(newest);
+  const newestWithoutConditionalApproval = newest.replace(
+    /\b(?:if|once|when|after|until|before|unless|provided(?:\s+that)?|assuming|as\s+soon\s+as)\s+(?:(?:it|this|that|they|we|you|the\s+\w+)(?:['’]?(?:s|re|ve)|\s+(?:is|are|was|were|get|gets|has|have|been))?\s+){0,3}(?:been\s+)?(?:approved|signed\s+off)\b/gi,
+    ' '
+  );
+  const teamExplicitlyApproves = /\b(?:approved|signed\s+off)\b/i.test(newestWithoutConditionalApproval);
   const teamNegatedOrPending =
     teamNegatedOrPendingCore || (teamFutureSendOnly && !(externalAsksApproval && teamExplicitlyApproves));
   const teamGivesApprovalOrClosure =
-    /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
+    /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(
+      newestWithoutConditionalApproval
+    );
   const teamMentionsSchedule =
     /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|at\s+\d{1,2}\b|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i.test(newest);
   const TOPIC_STOP = new Set([

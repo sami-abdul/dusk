@@ -1398,9 +1398,11 @@ export class Store {
         const ms = Date.parse(r.created_at);
         if (!Number.isFinite(ms)) continue;
         const floorOk =
-          opts.minTimestampMs === undefined ||
-          !Number.isFinite(opts.minTimestampMs) ||
-          ms >= opts.minTimestampMs - 5_000;
+          opts.echoMs !== undefined && Number.isFinite(opts.echoMs)
+            ? ms >= opts.echoMs - 120_000
+            : opts.minTimestampMs === undefined ||
+              !Number.isFinite(opts.minTimestampMs) ||
+              ms >= opts.minTimestampMs - 120_000;
         const ceilOk =
           opts.echoMs === undefined ||
           !Number.isFinite(opts.echoMs) ||
@@ -1543,7 +1545,7 @@ export class Store {
       const commsRows = this.db
         .prepare(
           `SELECT id, state, updated_at, contact, channel, full_text, source_message_id FROM comms_items
-           WHERE thread_id = ? AND direction = 'outbound_draft' AND state != 'archived'`
+           WHERE thread_id = ? AND direction = 'outbound_draft'`
         )
         .all(threadId) as {
         id: string;
@@ -2807,7 +2809,12 @@ export class Store {
            VALUES (?, ?, ?)
            ON CONFLICT(receipt_key) DO UPDATE SET
              status = CASE WHEN excluded.status = 'confirmed' THEN 'confirmed' ELSE t3_confirm_receipts.status END,
-             created_at = CASE WHEN t3_confirm_receipts.status = 'confirmed' THEN t3_confirm_receipts.created_at ELSE excluded.created_at END`
+             created_at = CASE
+               WHEN t3_confirm_receipts.status = 'confirmed' THEN t3_confirm_receipts.created_at
+               WHEN t3_confirm_receipts.status = 'uncertain' AND excluded.status = 'uncertain'
+                 THEN MIN(t3_confirm_receipts.created_at, excluded.created_at)
+               ELSE excluded.created_at
+             END`
         );
         for (const key of keys) {
           stmt.run(key, status, now);

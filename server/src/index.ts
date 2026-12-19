@@ -412,7 +412,7 @@ export async function createApp(opts?: {
       }
       t3NotifiedReceipts.set(k, {
         status,
-        createdAtMs: prev?.status === 'confirmed' ? prev.createdAtMs : nowMs,
+        createdAtMs: prev ? Math.min(prev.createdAtMs, nowMs) : nowMs,
       });
     }
     return store.recordT3ConfirmReceipts(keys, status);
@@ -500,11 +500,17 @@ export async function createApp(opts?: {
           if (c) contacts.add(c);
         }
         const plain = text.replace(/[*_>#`]/g, '');
-        for (const m of plain.matchAll(/\bdraft\s+(?:for|to)\s+([^,\n:()]{2,60}?)(?=[,\n:()]|$)/gi)) {
+        for (const m of plain.matchAll(
+          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=[,\n:]|$)/gi
+        )) {
           const c = m[1].trim().toLowerCase();
           if (c) contacts.add(c);
         }
         return [...contacts];
+      };
+      const matchesContactBoundary = (haystack: string, needle: string): boolean => {
+        const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?<![a-z0-9@._-])${escaped}(?![a-z0-9@._-])`, 'i').test(haystack);
       };
       const doesUserMessageResolvePriorDraft = (
         betweenText: string,
@@ -512,8 +518,11 @@ export async function createApp(opts?: {
       ): boolean => {
         const norm = betweenText.trim().replace(/\s+/g, ' ').toLowerCase();
         if (!norm) return false;
-        if (norm === 'confirmed sent.') return true;
         const priorContacts = extractDraftContacts(priorDraftText);
+        if (norm === 'confirmed sent.') {
+          // A single unscoped confirmation cannot resolve a multi-contact draft message.
+          return priorContacts.length <= 1;
+        }
         const priorNorm = priorDraftText.replace(/[*_>#`]/g, '').toLowerCase();
         const sentTo = norm.match(/^sent message to (.+)\.$/);
         if (sentTo) {
@@ -522,11 +531,11 @@ export async function createApp(opts?: {
           if (priorContacts.length > 0) {
             return priorContacts.length === 1 && priorContacts[0] === target;
           }
-          return priorNorm.includes(target);
+          return matchesContactBoundary(priorNorm, target);
         }
         if (/^revise the draft\b|\brevise\s+(?:the\s+|that\s+|this\s+)?draft\b/i.test(norm)) {
           const revTarget = norm.match(
-            /\brevise\s+(?:the\s+|that\s+|this\s+)?draft\s+(?:for|to)\s+([^:.\n,]{2,60})/i
+            /\brevise\s+(?:the\s+|that\s+|this\s+)?draft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^:\n,]+?)(?=(?:\s*[:,\n]|\.\s|\.$|$))/i
           );
           if (revTarget) {
             const target = revTarget[1].trim();
@@ -534,9 +543,9 @@ export async function createApp(opts?: {
             if (priorContacts.length > 0) {
               return priorContacts.length === 1 && priorContacts[0] === target;
             }
-            return priorNorm.includes(target);
+            return matchesContactBoundary(priorNorm, target);
           }
-          return true;
+          return priorContacts.length <= 1;
         }
         return false;
       };
