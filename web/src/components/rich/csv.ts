@@ -128,7 +128,7 @@ export function sniffDelimiter(text: string, sampleLines = 12): Delimiter {
   let best: Delimiter = ',';
   let bestScore = -1;
   for (const candidate of CANDIDATE_DELIMITERS) {
-    const sample = parseRecordsBounded(text, candidate, sampleLines).records;
+    const sample = parseRecordsBounded(text, candidate, sampleLines, MAX_CSV_COLS).records;
     if (sample.length === 0) continue;
     const width = sample[0].length;
     if (width < 2) continue;
