@@ -585,7 +585,10 @@ export function classifyCommsAttention(input: {
   );
   const externalAsksWhen = Boolean(
     lastExternalMsg &&
-      /\b(?:when\b|what\s+time\b|which\s+day\b|what\s+date\b)/i.test(lastExternalMsg.text)
+      !externalAsksApproval &&
+      /(?:^|[.!?]\s*)when\s+(?:is|are|will|does|do|can|should|was|were)\b|\b(?:what\s+time\b|which\s+day\b|what\s+date\b)/i.test(
+        lastExternalMsg.text
+      )
   );
   const teamGivesApprovalOrClosure =
     /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);

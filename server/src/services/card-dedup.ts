@@ -19,12 +19,55 @@ function asks(card: Candidate): string[] {
   return card.items.length ? card.items.map((item) => item.ask) : [card.summary];
 }
 
+const PR_DEADLINE_SUFFIX_RE =
+  /\s*(?:by|before)\s+(?:(?:today|tomorrow|tonight|eod|end\s+of\s+day|noon|midnight|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)(?:\s+(?:at\s+)?)?)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?(?:\s*(?:pkt|utc|est|edt|pst|pdt|cst|cdt|gmt|bst|ist|cet|cest))?|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|(?:today|tomorrow|tonight|eod|end\s+of\s+day|noon|midnight|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?))(?:\s*(?:pkt|utc|est|edt|pst|pdt|cst|cdt|gmt|bst|ist|cet|cest))?\s*[.!)]*$/i;
+
+function normalizeGithubPrLinks(text: string): string | null {
+  let mismatch = false;
+  // Normalize Markdown PR links [label](https://github.com/owner/repo/pull/123) only when any
+  // repo or #num named in the label agrees with the target URL.
+  const afterMd = text.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi,
+    (full, label: string, url: string) => {
+      const gh = url.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s)]*)?$/i);
+      if (!gh) {
+        mismatch = true;
+        return full;
+      }
+      const repo = gh[1].toLowerCase();
+      const num = gh[2];
+      const labelRefs = [...label.matchAll(/(?:\b([\w.-]+\/[\w.-]+))?#(\d+)\b/g)];
+      for (const [, lblRepo, lblNum] of labelRefs) {
+        if (lblNum !== num || (lblRepo && lblRepo.toLowerCase() !== repo)) {
+          mismatch = true;
+          return full;
+        }
+      }
+      const labelBareNum = label.match(/\bpr\s+(\d+)\b/i);
+      if (labelBareNum && labelBareNum[1] !== num) {
+        mismatch = true;
+        return full;
+      }
+      return `${gh[1]}#${num}`;
+    }
+  );
+  if (mismatch) return null;
+  // Normalize bare GitHub PR URLs; reject any remaining non-GitHub or non-PR URLs.
+  const afterBare = afterMd.replace(
+    /https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:\/(?:files|commits)?)?(?:[?#][^\s),.;!?]*)?/gi,
+    (_m, repo: string, num: string) => `${repo}#${num}`
+  );
+  if (/https?:\/\//i.test(afterBare)) return null;
+  return afterBare;
+}
+
 function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason | undefined {
   if (!prs.length || card.kind === 'auth_grant') return;
   let reason: Reason | undefined;
   for (const ask of asks(card)) {
     // Require a review/merge request for the reference itself. Incidental PR mentions are not proof.
-    const plain = ask.replace(/[*\x60]/g, '');
+    const plain = normalizeGithubPrLinks(ask.replace(/[*\x60]/g, ''));
+    if (plain === null) return;
     const matches = [...plain.matchAll(/(?:\b([\w.-]+\/[\w.-]+))?#(\d+)\b/g)];
     if (matches.length !== 1) return;
     const [ref, repository, number] = matches[0];
@@ -48,10 +91,11 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
       .replace(/^[\s:,-]+|[\s:,-]+$/g, '')
       .trim();
     if (beforeResidual.length > 0) return;
-    // Reject compound asks with remaining actions after the PR reference (e.g. ", publish results", "and deploy").
+    // Reject compound asks with remaining actions after the PR reference (e.g. ", publish results",
+    // "by 5pm and deploy the site", "before deploying the site"). Strip ONLY a pure time/date deadline.
     const trailingAfter = after
       .replace(/^\s*(?:needs?|awaits?|for)\s+(?:your\s+)?(?:review|merge|approval)\b/i, '')
-      .replace(/\s*(?:by|before)\s+[^,;!?]+$/i, '')
+      .replace(PR_DEADLINE_SUFFIX_RE, '')
       .replace(/[\s.!)]*$/, '')
       .trim();
     if (trailingAfter.length > 0) return;
@@ -88,6 +132,24 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
   return reason;
 }
 
+const LOGIN_URL_IDENTITY_PARAMS =
+  /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id|profile|role|access|permission|permissions|env|environment|region)$/;
+
+function canonicalLoginUrlIdentity(raw: string): string {
+  try {
+    const url = new URL(raw);
+    const identity = [...url.searchParams]
+      .filter(([key]) => LOGIN_URL_IDENTITY_PARAMS.test(key))
+      .map(([key, val]) => `${key}=${val}`)
+      .sort()
+      .join(' ');
+    const basePath = url.pathname.replace(/\/(?:device|activate|login|verify|authorize|auth|link)\/[^/]+$/, '');
+    return `${url.host.toLowerCase()}${basePath}${identity ? ' ' + identity : ''}`.trim();
+  } catch {
+    return raw.toLowerCase();
+  }
+}
+
 function loginIdentity(card: Candidate): string | null {
   const text = asks(card).join('\n');
   if (!/\b(?:log[ -]?in|sign[ -]?in|reauth|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
@@ -96,32 +158,28 @@ function loginIdentity(card: Candidate): string | null {
   const normalize = (value: string) => value.toLowerCase()
     .replace(/\b(?:please|again|still|now)\b/g, '')
     .replace(
-      /^\s*(?:use|open|visit|follow|click)\s+(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?(?:link|url|page)\s+(?:to\s+)?/i,
+      /^\s*(?:use|open|visit|follow|click)\s+(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)\s+(?:to\s+)?/i,
       ''
     )
     .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
     .replace(
-      /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?(?:link|url|page)(?=\s*(?:https?:\/\/|[:=.,!?;)]|$))/gi,
+      /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)(?=\s*(?:https?:\/\/|[:=.,!?;)]|$))/gi,
       ' '
     )
     .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+(?=https?:\/\/)/gi, ' ')
-    .replace(/https?:\/\/[^\s)]+/gi, (raw) => {
-      try {
-        const url = new URL(raw);
-        const identity = [...url.searchParams].filter(([key]) =>
-          /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id|profile|role|access|permission|permissions|env|environment|region)$/.test(key));
-        return ' ' + url.host + url.pathname.replace(/\/(?:device|activate|login|verify|authorize|auth|link)\/[^/]+$/, '') +
-          ' ' + identity.sort().join(' ');
-      } catch { return raw; }
-    })
+    .replace(/https?:\/\/[^\s)]+/gi, (raw) => ' ' + canonicalLoginUrlIdentity(raw))
     .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:login )?(?:link|url|code)\b)/g, '')
     .replace(/\b(?:the )?(?:link )?expires? (?:in|at|by) [\d:]+(?:\s*(?:seconds?|minutes?|mins?|hours?|pkt|utc))?/g, '')
     .replace(/\b(?:device |user )?code\s*[:=]\s*[\w-]+/g, '')
     .replace(/[^\p{L}\p{N}@._+-]+/gu, ' ').replace(/\.(?=\s|$)/g, '').trim();
   const scope = ['provider', 'account', 'service', 'accountId', 'accountEmail', 'providerId', 'tenant']
     .map((field) => card.metadata[field] ?? null);
-  const domains = [...card.body.matchAll(/https?:\/\/([^/?#\s]+)/gi)].map((m) => m[1].toLowerCase());
-  return JSON.stringify([scope, normalize(text), [...new Set(domains)].sort()]);
+  // Preserve host + normalized path + identity query params (role, profile, access, etc.)
+  // for URLs appearing anywhere in card.body, not only the hostname.
+  const bodyUrlIdentities = [...card.body.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
+    canonicalLoginUrlIdentity(m[0])
+  );
+  return JSON.stringify([scope, normalize(text), [...new Set(bodyUrlIdentities)].sort()]);
 }
 
 function tokens(text: string): Set<string> {

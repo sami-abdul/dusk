@@ -101,6 +101,17 @@ describe('unconfirmed send verification matching', () => {
       'who approved it',
       'granted it to staging instead of prod',
       'Hold on this for now.',
+      'Proceed once signed in',
+      'Continue once signed in',
+      'Let me know once signed in',
+      'Let you know once signed in',
+      'Deploy when signed in',
+      'carry on once approved',
+      'ping you once done',
+      'Back to you when ready',
+      'On it, back when done',
+      'wait till I am signed in',
+      'signed in, then it logged me out',
     ]) {
       expect(shouldKeepCardOpenOnReply(authCard, 0, keepOpen), keepOpen).toBe(true);
     }
@@ -109,6 +120,10 @@ describe('unconfirmed send verification matching', () => {
       'Done - try again',
       'done, thanks',
       'all done',
+      'I am all done',
+      'All done now',
+      'all done here',
+      'all done thanks',
       'Granted, try again',
       'ok try now',
       'added the key',
@@ -117,6 +132,15 @@ describe('unconfirmed send verification matching', () => {
       'It is done. I signed in.',
     ]) {
       expect(shouldKeepCardOpenOnReply(authCard, 0, closeNow), closeNow).toBe(false);
+    }
+    const decisionCard = { kind: 'decision' as const, items: [] };
+    for (const decAnswer of [
+      'Use Postgres instead of MySQL',
+      "Go with A, B doesn't scale",
+      "Don't deploy, merge only",
+      'Everything except the migration',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, decAnswer), decAnswer).toBe(false);
     }
   });
 });

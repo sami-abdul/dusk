@@ -1542,14 +1542,23 @@ else console.log('[]');
       expect(r2.statusCode).toBe(409);
       expect(sends).toBe(1);
 
-      // After 11 minutes, operator has checked thread and retry is no longer locked out for 24h
+      // Even after 4 hours, a blind retry without confirming non-delivery must NOT double-send (409)
       const realNow = Date.now();
-      vi.spyOn(Date, 'now').mockReturnValue(realNow + 11 * 60_000);
-      const r3 = await uApp.app.inject({
+      vi.spyOn(Date, 'now').mockReturnValue(realNow + 4 * 3600_000);
+      const r3Blind = await uApp.app.inject({
         url: '/api/comms/draft_u1/confirm', method: 'POST',
-        payload: { action: 'approved_sent', clientRequestId: 'u-comms-2' },
+        payload: { action: 'approved_sent', clientRequestId: 'u-comms-4h-fresh' },
       });
-      expect(r3.statusCode).toBe(200);
+      expect(r3Blind.statusCode).toBe(409);
+      expect(r3Blind.json().uncertainConfirmation).toBe(true);
+      expect(sends).toBe(1);
+
+      // Once operator confirms non-delivery after checking the thread, retry proceeds cleanly (no dead end)
+      const r3Explicit = await uApp.app.inject({
+        url: '/api/comms/draft_u1/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'u-comms-2', confirmNotDelivered: true },
+      });
+      expect(r3Explicit.statusCode).toBe(200);
       expect(sends).toBe(2);
     } finally {
       vi.restoreAllMocks();
@@ -1684,5 +1693,321 @@ else console.log('[]');
     await server.sync.syncNow(false);
     expect(server.store.listSubscriptions().find((s) => s.name === 'runs-slot')?.state).toBe('signed_out');
     expect(server.store.listHealthChecks().some((h) => h.id === 'sub-auth:runs-slot')).toBe(true);
+  });
+
+  it('covers Round 6 decision isolation, snooze confirmation, legacy pairing, durable pre-dispatch receipts, PR links, and real-host auth errors', async () => {
+    const t0 = '2026-12-19T10:00:00.000Z';
+    const t1 = '2026-12-19T10:01:00.000Z';
+    const t2 = '2026-12-19T10:02:00.000Z';
+    const t3 = '2026-12-19T10:03:00.000Z';
+
+    // 1. Ordinary decision answers using "instead of", "doesn't", "Don't", "except" close decision cards
+    const spy = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+      ok: true, stdout: JSON.stringify({ messageId: 'dec-msg-1' }), stderr: '',
+    });
+    const decAnswers = [
+      'Use Postgres instead of MySQL',
+      "Go with A, B doesn't scale",
+      "Don't deploy, merge only",
+      'Everything except the migration',
+    ];
+    for (let idx = 0; idx < decAnswers.length; idx++) {
+      const answer = decAnswers[idx];
+      const decCard = seed(`dec-r6-${idx}`, 'Pick database option', {
+        kind: 'decision',
+        threadId: `th-dec-r6-${idx}`,
+        items: [{ ask: 'Pick database', defaultAction: 'Use SQLite', hasDefault: true, reversible: true, deadlinePkt: null }],
+      });
+      const res = await post(`/api/cards/${decCard.id}/reply`, {
+        message: answer, markDone: true, expectedAskMessageId: decCard.askMessageId,
+      });
+      expect(res.statusCode, `${answer} -> ${res.body}`).toBe(200);
+      expect(res.json().keptOpen, answer).toBe(false);
+      expect(server.store.getCardById(decCard.id)?.status, answer).toBe('done');
+    }
+
+    // 2. Prospective subjectless auth phrases stay open; "I am all done" / "All done now" close
+    for (const keepOpen of [
+      'Proceed once signed in',
+      'Continue once signed in',
+      'Let me know once signed in',
+      'Let you know once signed in',
+      'Deploy when signed in',
+      'carry on once approved',
+      'ping you once done',
+      'Back to you when ready',
+      'On it, back when done',
+      'wait till I am signed in',
+      'signed in, then it logged me out',
+    ]) {
+      expect(isExplicitAuthCompletion(keepOpen), keepOpen).toBe(false);
+    }
+    for (const closeAuth of ['I am all done', 'All done now', 'all done here', 'all done thanks']) {
+      expect(isExplicitAuthCompletion(closeAuth), closeAuth).toBe(true);
+    }
+
+    // 3. Snoozing during confirmSent dispatch still completes atomically without deleting receipt
+    let confirmDispatches = 0;
+    const snoozeDb = file('snooze-confirm.sqlite');
+    const sApp = await start(true, snoozeDb);
+    try {
+      const body = 'Hi Partner, confirming snooze race test.';
+      sApp.store.upsertCommsItem({
+        id: 'draft_snooze', workspace: 'test', channel: 'WhatsApp', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner', subject: 'Snooze', preview: body, fullText: body, sourceFile: null,
+        sourceMessageId: 'ask-snz', threadId: 'th-snz', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      const { card } = sApp.store.upsertCard({
+        fingerprint: 'fp-snz', kind: 'outbound_draft', workspace: 'test', priority: 'high', basePriority: 'high',
+        score: 85, status: 'open', title: 'Draft snz', summary: 'Send draft', body,
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-snz',
+        reversibleDefault: false, items: [{ ask: 'Send draft', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-snz', threadTitle: 'Snooze Thread', threadLink: null, sourceRef: 't3:th-snz',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null, resolvedAt: null,
+        resolutionNote: null, appliedRuleIds: [],
+        metadata: { draftId: 'draft_snooze', draftBody: body, draftContact: 'Partner', draftChannel: 'WhatsApp' },
+      });
+      spy.mockImplementationOnce(async () => {
+        confirmDispatches++;
+        sApp.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: t3 });
+        return { ok: true, stdout: JSON.stringify({ messageId: 'snz-sent' }), stderr: '' };
+      });
+      const rSnz = await sApp.app.inject({
+        url: `/api/cards/${card.id}/reply`, method: 'POST',
+        payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'snz-1' },
+      });
+      expect(rSnz.statusCode).toBe(200);
+      expect(confirmDispatches).toBe(1);
+      expect(sApp.store.getCardById(card.id)?.status).toBe('done');
+      expect(sApp.store.getCommsById('draft_snooze')?.state).toBe('approved');
+
+      // 4. Legacy card (no draftId) with askMessageId pairs strictly with matching sourceMessageId and leaves other identical-body draft pending
+      const dupBody = 'Hi Partner, identical body check.';
+      sApp.store.upsertCommsItem({
+        id: 'draft_leg_1', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner', subject: 'Leg 1', preview: dupBody, fullText: dupBody, sourceFile: null,
+        sourceMessageId: 'ask-leg-1', threadId: 'th-leg', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      sApp.store.upsertCommsItem({
+        id: 'draft_leg_2', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Partner', subject: 'Leg 2', preview: dupBody, fullText: dupBody, sourceFile: null,
+        sourceMessageId: 'ask-leg-2', threadId: 'th-leg', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      const { card: legCard } = sApp.store.upsertCard({
+        fingerprint: 'fp-leg-1', kind: 'outbound_draft', workspace: 'test', priority: 'high', basePriority: 'high',
+        score: 85, status: 'open', title: 'Legacy 1', summary: 'Send leg 1', body: dupBody,
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-leg-1',
+        reversibleDefault: false, items: [{ ask: 'Send leg 1', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-leg', threadTitle: 'Legacy Thread', threadLink: null, sourceRef: 't3:th-leg',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null, resolvedAt: null,
+        resolutionNote: null, appliedRuleIds: [],
+        metadata: { draftBody: dupBody, draftContact: 'Partner', draftChannel: 'Email' },
+      });
+      // First simulate uncertain failure -> cross-view Comms leg_1 must return 409, while leg_2 stays distinct
+      spy.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await sApp.app.inject({
+        url: `/api/cards/${legCard.id}/reply`, method: 'POST',
+        payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, clientRequestId: 'leg-1-try' },
+      })).statusCode).toBe(504);
+      expect((await sApp.app.inject({
+        url: '/api/comms/draft_leg_1/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'leg-1-comms' },
+      })).statusCode).toBe(409);
+      // Confirming legCard after checking must approve ONLY draft_leg_1 and leave draft_leg_2 pending_review
+      spy.mockResolvedValueOnce({ ok: true, stdout: JSON.stringify({ messageId: 'leg-1-ok' }), stderr: '' });
+      expect((await sApp.app.inject({
+        url: `/api/cards/${legCard.id}/reply`, method: 'POST',
+        payload: { message: 'Confirmed sent.', confirmSent: true, markDone: true, confirmNotDelivered: true, clientRequestId: 'leg-1-ok' },
+      })).statusCode).toBe(200);
+      expect(sApp.store.getCommsById('draft_leg_1')?.state).toBe('approved');
+      expect(sApp.store.getCommsById('draft_leg_2')?.state).toBe('pending_review');
+
+      // 5. Durable pre-dispatch reservation survives mid-dispatch PRAGMA query_only across restart,
+      // AND an earlier "Sent message to Partner." echo from BEFORE the reservation never falsely closes it
+      const midRoDb = file('mid-ro-restart.sqlite');
+      const earlierEchoMs = Date.now() - 5_000;
+      const earlierEchoReader = file('reader-earlier-echo.cjs');
+      fs.writeFileSync(
+        earlierEchoReader,
+        `#!/usr/bin/env node
+console.log(JSON.stringify([
+  { message_id: 'old-echo', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: ${JSON.stringify(new Date(earlierEchoMs).toISOString())}, text: 'Sent message to Partner.' },
+  { message_id: 'bad-ts', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: 'not-a-date', text: 'Confirmed sent.' }
+]));
+`,
+        { mode: 0o755 }
+      );
+      let mApp = await createApp({
+        disableTimer: true, dbPath: midRoDb, uploadsDir: file('uploads'),
+        configOverride: {
+          t3DataDir: directory, t3HistoryBin: earlierEchoReader, t3CliBin: file('dispatch.cjs'),
+          vaultDir: directory, apiToken: null, workspaces, operatorNames: ['Operator'],
+          excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [],
+        },
+      });
+      try {
+        mApp.store.upsertCommsItem({
+          id: 'draft_mro', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+          contact: 'Partner', subject: 'MidRO', preview: body, fullText: body, sourceFile: null,
+          sourceMessageId: 'ask-mro', threadId: 'th-mro', threadLink: null, createdAt: t0, updatedAt: t0,
+        });
+        spy.mockImplementationOnce(async () => {
+          mApp.store.db.exec('PRAGMA query_only = ON;');
+          return { ok: false, stdout: '', stderr: 'lost connection', failedBeforeDelivery: false };
+        });
+        expect((await mApp.app.inject({
+          url: '/api/comms/draft_mro/confirm', method: 'POST',
+          payload: { action: 'approved_sent', clientRequestId: 'mro-1' },
+        })).statusCode).toBe(502);
+        await mApp.app.close();
+        // Restart app against same DB -> pre-dispatch durable 'uncertain' reservation still blocks blind resend
+        // and rejects both the 5s-older echo and invalid timestamp
+        mApp = await createApp({
+          disableTimer: true, dbPath: midRoDb, uploadsDir: file('uploads'),
+          configOverride: {
+            t3DataDir: directory, t3HistoryBin: earlierEchoReader, t3CliBin: file('dispatch.cjs'),
+            vaultDir: directory, apiToken: null, workspaces, operatorNames: ['Operator'],
+            excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [],
+          },
+        });
+        const mroRetry = await mApp.app.inject({
+          url: '/api/comms/draft_mro/confirm', method: 'POST',
+          payload: { action: 'approved_sent', clientRequestId: 'mro-fresh-tab' },
+        });
+        expect(mroRetry.statusCode).toBe(409);
+        expect(mApp.store.getCommsById('draft_mro')?.state).toBe('pending_review');
+      } finally {
+        await mApp.app.close();
+      }
+    } finally {
+      await sApp.app.close();
+    }
+
+    // 6. Confirmed receipts are never evicted by 4096 newer uncertain entries
+    server.store.recordT3ConfirmReceipts(['confirmed-keep-me'], 'confirmed');
+    const manyUncertain = Array.from({ length: 4105 }, (_, i) => `uncertain-flood-${i}`);
+    server.store.recordT3ConfirmReceipts(manyUncertain, 'uncertain');
+    expect(server.store.getT3ConfirmReceiptStatus(['confirmed-keep-me'])).toBe('confirmed');
+
+    // 7. Per-RUNNING progress window, bare holds/acks, "Do not mark", and "Awaiting your AWS sign-in" / "Blocked until you sign in."
+    const reader6 = file('reader-auth-r6.cjs');
+    const r6Threads = [
+      { thread_id: 'th-later-q', project_id: 'p1', title: 'Later Q After Run', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t3, payload_json: '{"createdBy":"user"}', total_threads: 5, msg_count: 4 },
+      { thread_id: 'th-ok-thx', project_id: 'p1', title: 'Ok Thanks', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 5, msg_count: 3 },
+      { thread_id: 'th-bare-hold', project_id: 'p1', title: 'Bare Hold', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 5, msg_count: 3 },
+      { thread_id: 'th-dont-mark', project_id: 'p1', title: 'Dont Mark', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 5, msg_count: 3 },
+      { thread_id: 'th-await-aws', project_id: 'p1', title: 'Await AWS', provider_instance_id: 'slot', default_provider: 'codex', updated_at: t2, payload_json: '{"createdBy":"user"}', total_threads: 5, msg_count: 3 },
+    ];
+    const r6Msgs = [
+      { thread_id: 'th-later-q', message_id: 'q1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS.\nDefault: none' },
+      { thread_id: 'th-later-q', message_id: 'q2', role: 'user', created_by: 'user', created_at: t1, text: 'Use the staging profile instead' },
+      { thread_id: 'th-later-q', message_id: 'q3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Switching to staging profile.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+      { thread_id: 'th-later-q', message_id: 'q4', role: 'user', created_by: 'user', created_at: t3, text: 'how long will this take?' },
+      { thread_id: 'th-ok-thx', message_id: 'o1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS.\nDefault: none' },
+      { thread_id: 'th-ok-thx', message_id: 'o2', role: 'user', created_by: 'user', created_at: t1, text: 'ok thanks' },
+      { thread_id: 'th-ok-thx', message_id: 'o3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Standing by.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+      { thread_id: 'th-bare-hold', message_id: 'h1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS.\nDefault: none' },
+      { thread_id: 'th-bare-hold', message_id: 'h2', role: 'user', created_by: 'user', created_at: t1, text: 'Hold on.' },
+      { thread_id: 'th-bare-hold', message_id: 'h3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Checking local cache.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+      { thread_id: 'th-dont-mark', message_id: 'm1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS.\nDefault: none' },
+      { thread_id: 'th-dont-mark', message_id: 'm2', role: 'user', created_by: 'user', created_at: t1, text: 'Do not mark this done yet' },
+      { thread_id: 'th-dont-mark', message_id: 'm3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Checking local cache.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+      { thread_id: 'th-await-aws', message_id: 'w1', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'NEEDS YOU\nNeeds operator: Sign in to AWS.\nDefault: none' },
+      { thread_id: 'th-await-aws', message_id: 'w2', role: 'user', created_by: 'user', created_at: t1, text: 'Use the staging profile instead' },
+      { thread_id: 'th-await-aws', message_id: 'w3', role: 'assistant', created_by: 'assistant', created_at: t2, text: 'Awaiting your AWS sign-in. Blocked until you sign in.\n\nRUNNING\nNeeds operator: none\nDefault: none' },
+    ];
+    fs.writeFileSync(
+      reader6,
+      `#!/usr/bin/env node
+const sql = process.argv[process.argv.length - 1] || '';
+if (sql.includes('FROM projection_projects')) console.log(JSON.stringify([{ project_id: 'p1', title: 'Test', default_model_selection_json: null }]));
+else if (sql.includes('FROM orchestration_v2_projection_threads')) console.log(JSON.stringify(${JSON.stringify(r6Threads)}));
+else if (sql.includes('FROM orchestration_v2_projection_messages')) console.log(JSON.stringify(${JSON.stringify(r6Msgs)}));
+else console.log('[]');
+`,
+      { mode: 0o755 }
+    );
+    const col6 = await collectFromT3({ ...server.config, t3HistoryBin: reader6 });
+    expect(col6.cards.filter((c) => c.threadId === 'th-later-q')).toHaveLength(0);
+    for (const tid of ['th-ok-thx', 'th-bare-hold', 'th-dont-mark', 'th-await-aws']) {
+      expect(col6.cards.filter((c) => c.threadId === tid && c.kind === 'auth_grant'), tid).toHaveLength(1);
+    }
+
+    // 8. PR links, strict deadline-only suffix, body URL role distinction, and literal devlink preservation
+    const { cardResolutions } = await import('../services/card-dedup.js');
+    const mergedPrs = new Map([['th-pr', [{ repository: 'org/fake', number: 42, state: 'MERGED' }]]]);
+    const prCard = (id: string, ask: string, body = ask) => ({
+      fingerprint: id, kind: 'pr_review' as const, workspace: 'test', priority: 'high' as const,
+      basePriority: 'high' as const, score: 80, status: 'open' as const, title: ask, summary: ask, body,
+      recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: id, reversibleDefault: false,
+      items: [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      threadId: 'th-pr', threadTitle: 'PR Thread', threadLink: null, sourceRef: `t3:${id}`,
+      sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null, resolvedAt: null,
+      resolutionNote: null, appliedRuleIds: [], metadata: {},
+    });
+    const prKeep1 = prCard('pr-k1', 'Please merge org/fake#42 by 5pm and deploy the site.');
+    const prKeep2 = prCard('pr-k2', 'Please merge org/fake#42 by 5pm. Notify the team.');
+    const prKeep3 = prCard('pr-k3', 'Please merge org/fake#42 before deploying the site.');
+    const prKeep4 = prCard('pr-k4', 'Please merge [#99](https://github.com/org/fake/pull/42)');
+    const prKeep5 = prCard('pr-k5', 'Please review https://gitlab.com/org/fake/pull/42');
+    const prClose1 = prCard('pr-c1', 'Please merge org/fake#42 by 5pm');
+    const prClose2 = prCard('pr-c2', 'Please review https://github.com/org/fake/pull/42');
+    const prClose3 = prCard('pr-c3', 'Please merge [#42](https://github.com/org/fake/pull/42)');
+    const prRes = cardResolutions([prKeep1, prKeep2, prKeep3, prKeep4, prKeep5, prClose1, prClose2, prClose3], mergedPrs);
+    for (const k of [prKeep1, prKeep2, prKeep3, prKeep4, prKeep5]) expect(prRes.has(k), k.fingerprint).toBe(false);
+    for (const c of [prClose1, prClose2, prClose3]) expect(prRes.get(c), c.fingerprint).toBe('pr_merged');
+
+    const bodyRoleA = {
+      ...prCard('br-a', 'Sign in to AWS now', 'Open https://sso.example.test/device/A?role=reader'),
+      kind: 'auth_grant' as const, threadId: 'th-br', askCreatedAt: t0,
+    };
+    const bodyRoleB = {
+      ...prCard('br-b', 'Sign in to AWS now', 'Open https://sso.example.test/device/B?role=admin'),
+      kind: 'auth_grant' as const, threadId: 'th-br', askCreatedAt: t1,
+    };
+    expect(cardResolutions([bodyRoleA, bodyRoleB]).size).toBe(0);
+    const devlinkA = {
+      ...prCard('dl-a', 'Sign in to AWS for profile=devlink'),
+      kind: 'auth_grant' as const, threadId: 'th-dl', askCreatedAt: t0,
+    };
+    const devlinkB = {
+      ...prCard('dl-b', 'Sign in to AWS for profile=dev'),
+      kind: 'auth_grant' as const, threadId: 'th-dl', askCreatedAt: t1,
+    };
+    expect(cardResolutions([devlinkA, devlinkB]).size).toBe(0);
+
+    // 9. Comms: casual "when you get a chance" on approval ask must not allow "The call is confirmed" to clear
+    expect(classifyCommsAttention({
+      channel: 'WhatsApp', operatorNames: ['Operator'], teamMemberNames: ['Teammate'],
+      parsed: {
+        messages: [
+          { id: '1', sender: 'Client', text: 'Can you approve the budget when you get a chance?', isOperator: false, sentAt: t0 },
+          { id: '2', sender: 'Teammate', text: 'The call is confirmed', isOperator: false, sentAt: t1 },
+        ],
+        lastSender: 'Teammate', lastLine: 'The call is confirmed', isOperatorLast: false,
+        tailBlock: 'Client: Can you approve the budget when you get a chance?\nTeammate: The call is confirmed',
+      },
+    }).state).toBe('needs_reply');
+
+    // 10. Real-host usage error no_token / token_expired with state=unknown classifies as signed_out
+    const usageErrDir = path.join(directory, 'usage-r6-err');
+    fs.mkdirSync(path.join(usageErrDir, 'usage'), { recursive: true });
+    fs.writeFileSync(
+      path.join(usageErrDir, 'usage', 'readings.jsonl'),
+      JSON.stringify({
+        at: t2,
+        accounts: [
+          { name: 'tok-miss', provider: 'codex', provider_id: 'codex_miss', state: 'unknown', error: 'no_token', can_serve: false, five_hour: null, seven_day: null, five_hour_resets: null, seven_day_resets: null },
+          { name: 'tok-exp', provider: 'claude', provider_id: 'claude_exp', state: 'unknown', error: 'token_expired', can_serve: false, five_hour: null, seven_day: null, five_hour_resets: null, seven_day_resets: null },
+        ],
+      }) + '\n'
+    );
+    const hErr = await healthCollector.collectHealthAndUsage(
+      { ...server.config, wattsonDir: usageErrDir, vaultDir: directory },
+      new Map()
+    );
+    expect(hErr.subscriptions.find((s) => s.name === 'tok-miss')?.state).toBe('signed_out');
+    expect(hErr.subscriptions.find((s) => s.name === 'tok-exp')?.state).toBe('signed_out');
+    expect(hErr.health.filter((h) => h.id.startsWith('sub-auth:'))).toHaveLength(2);
   });
 });

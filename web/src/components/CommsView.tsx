@@ -211,6 +211,7 @@ export function CommsView({
   const [revising, setRevising] = useState(false);
   const [archivingId, setArchivingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [uncertainConfirmId, setUncertainConfirmId] = useState<string | null>(null);
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>({
     text: '',
     sourceChanged: false,
@@ -721,6 +722,49 @@ export function CommsView({
               <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5">
                 {activePendingDraft ? (
                   <>
+                    {uncertainConfirmId === active.id && (
+                      <div
+                        role="alert"
+                        data-uncertain-confirm
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+                      >
+                        <span>
+                          A previous confirmation for this draft had an uncertain outcome. Check the thread first before retrying.
+                        </span>
+                        <Button
+                          type="button"
+                          size="compact"
+                          variant="secondary"
+                          loading={confirmingId === active.id}
+                          disabled={confirmingId === active.id}
+                          onClick={async () => {
+                            if (confirmingId === active.id) return;
+                            setConfirmingId(active.id);
+                            const storageKey = `ci.commsConfirm.${active.id}.${activeBodyHash}`;
+                            const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
+                            try {
+                              const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
+                                expectedBodyHash: activeBodyHash,
+                                clientRequestId,
+                                confirmNotDelivered: true,
+                              });
+                              clearCommsRequestId(storageKey);
+                              setUncertainConfirmId(null);
+                              if (draftStorageKey) clearScopedDraft(draftStorageKey);
+                              if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
+                              onSnapshot(res.snapshot);
+                              toast.success(`Marked sent for ${active.contact}`);
+                            } catch (err) {
+                              toast.error('Not confirmed', { description: (err as Error).message });
+                            } finally {
+                              setConfirmingId((cur) => (cur === active.id ? null : cur));
+                            }
+                          }}
+                        >
+                          Checked thread, retry send
+                        </Button>
+                      </div>
+                    )}
                     <DraftConfirmBar
                       channel={active.channel}
                       contact={active.contact}
@@ -737,11 +781,15 @@ export function CommsView({
                             clientRequestId,
                           });
                           clearCommsRequestId(storageKey);
+                          setUncertainConfirmId(null);
                           if (draftStorageKey) clearScopedDraft(draftStorageKey);
                           if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
                           onSnapshot(res.snapshot);
                           toast.success(`Marked sent for ${active.contact}`);
                         } catch (err) {
+                          if (err instanceof ApiError && err.uncertainConfirmation) {
+                            setUncertainConfirmId(active.id);
+                          }
                           if (
                             err instanceof ApiError &&
                             (err.dispatchFailedBeforeDelivery ||

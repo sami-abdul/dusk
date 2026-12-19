@@ -343,30 +343,42 @@ export class SyncEngine {
     const freshSubById = new Map(healthRes.subscriptions.map((s) => [s.id, s]));
     const verifiedLimitedSubIds = healthRes.verifiedLimitedSubIds ?? new Set<string>();
     const syntheticRunsOnlySubIds = healthRes.syntheticRunsOnlySubIds ?? new Set<string>();
+    let prevSyntheticSubIds = new Set<string>();
+    try {
+      const rawPrevSynthetic = this.store.getMeta('synthetic_sub_ids');
+      if (rawPrevSynthetic) {
+        const parsed = JSON.parse(rawPrevSynthetic);
+        if (Array.isArray(parsed)) prevSyntheticSubIds = new Set(parsed.map(String));
+      }
+    } catch {
+      // ignore malformed meta
+    }
+    const freshSyntheticByProviderId = new Map<string, SubscriptionStatus>();
+    for (const s of healthRes.subscriptions) {
+      if (syntheticRunsOnlySubIds.has(s.id)) {
+        freshSyntheticByProviderId.set(s.providerId, s);
+      }
+    }
     const retainedSignedOutNames = new Set<string>();
     const ignoredStaleSignedOutNames = new Set<string>();
-    const isSyntheticRunsOnlyRow = (sub: SubscriptionStatus): boolean =>
-      sub.state === 'limited' &&
-      !sub.canServe &&
-      sub.fiveHourPct === null &&
-      sub.sevenDayPct === null &&
-      sub.fiveHourResetsAt === null &&
-      sub.sevenDayResetsAt === null;
-    const mergedSubs = healthRes.preserveSubscriptions
+    const nextSyntheticSubIds = new Set<string>();
+    const mergedSubsRaw = healthRes.preserveSubscriptions
       ? [
           ...existingSubs.map((prev) => {
-            const fresh = freshSubById.get(prev.id);
+            const fresh = freshSubById.get(prev.id) ?? freshSyntheticByProviderId.get(prev.providerId);
             if (!fresh) {
               if (prev.state === 'signed_out') retainedSignedOutNames.add(prev.name);
+              if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
               return prev;
             }
-            freshSubById.delete(prev.id);
+            freshSubById.delete(fresh.id);
             if (prev.state === 'signed_out') {
               retainedSignedOutNames.add(prev.name);
             }
             // When usage readings are missing/empty, never let a synthetic runs.jsonl row overwrite
             // a stored subscription's state or advance its updatedAt past real readings.
             if (prev.state === 'signed_out' || syntheticRunsOnlySubIds.has(fresh.id)) {
+              if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
               return { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h };
             }
             return fresh;
@@ -375,20 +387,21 @@ export class SyncEngine {
         ]
       : [
           ...existingSubs.flatMap((prev) => {
-            const fresh = freshSubById.get(prev.id);
+            const fresh = freshSubById.get(prev.id) ?? freshSyntheticByProviderId.get(prev.providerId);
             const prevMs = Date.parse(prev.updatedAt);
             const freshMs = fresh ? Date.parse(fresh.updatedAt) : NaN;
             if (prev.state !== 'signed_out') {
               if (!fresh) return [];
-              freshSubById.delete(prev.id);
+              freshSubById.delete(fresh.id);
               if (syntheticRunsOnlySubIds.has(fresh.id)) {
+                if (prevSyntheticSubIds.has(prev.id)) nextSyntheticSubIds.add(prev.id);
                 return [{ ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }];
               }
               // Reject stale older readings (and same-timestamp outages) so an older signed_out
-              // sample can never reopen an already-recovered account, EXCEPT when prev was only a
-              // synthetic runs.jsonl placeholder without any real readings.jsonl timestamp.
+              // sample can never reopen an already-recovered account, EXCEPT when prev was
+              // explicitly recorded as a synthetic runs.jsonl placeholder.
               const isStaleReading =
-                !isSyntheticRunsOnlyRow(prev) &&
+                !prevSyntheticSubIds.has(prev.id) &&
                 Number.isFinite(prevMs) &&
                 Number.isFinite(freshMs) &&
                 (freshMs < prevMs || (fresh.state === 'signed_out' && freshMs <= prevMs));
@@ -423,7 +436,7 @@ export class SyncEngine {
                 Number.isFinite(freshMs) &&
                 freshMs > prevMs
             );
-            if (fresh) freshSubById.delete(prev.id);
+            if (fresh) freshSubById.delete(fresh.id);
             if (hasNewerPositiveRecovery && fresh) {
               return [fresh];
             }
@@ -448,6 +461,17 @@ export class SyncEngine {
           }),
           ...Array.from(freshSubById.values()),
         ];
+    const seenMergedProviderIds = new Set<string>();
+    const mergedSubs: SubscriptionStatus[] = [];
+    for (const sub of mergedSubsRaw) {
+      if (syntheticRunsOnlySubIds.has(sub.id)) {
+        if (seenMergedProviderIds.has(sub.providerId)) continue;
+        nextSyntheticSubIds.add(sub.id);
+      }
+      seenMergedProviderIds.add(sub.providerId);
+      mergedSubs.push(sub);
+    }
+    this.store.setMeta('synthetic_sub_ids', JSON.stringify(Array.from(nextSyntheticSubIds)));
 
     // Preserve existing stored health checks for any status source whose file was unreadable/corrupt
     // AND for any signed-out subscription that has not yet shown newer positive recovery evidence.

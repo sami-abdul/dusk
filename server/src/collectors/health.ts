@@ -21,6 +21,7 @@ interface WattsonUsageLine {
     provider: string;
     provider_id: string;
     state: string;
+    error?: string | null;
     can_serve: boolean;
     five_hour: number | null;
     seven_day: number | null;
@@ -210,11 +211,11 @@ export async function collectHealthAndUsage(
           const stats = providerRuns24h.get(accProviderId) ?? { runs: 0, failed: 0 };
           const canServe = acc.can_serve === true;
           const lowAccState = typeof acc.state === 'string' ? acc.state.trim().toLowerCase() : '';
+          const lowAccError = typeof acc.error === 'string' ? acc.error.trim().toLowerCase() : '';
+          const authErrorRe =
+            /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out|no[_ -]?token|token[_ -]?expired|invalid[_ -]?grant)/i;
           const needsReauth =
-            !canServe &&
-            /(?:signed[_ -]?out|unauth|reauth|expired|login|auth_?required|logged[_ -]?out)/i.test(
-              lowAccState
-            );
+            !canServe && (authErrorRe.test(lowAccState) || (Boolean(lowAccError) && authErrorRe.test(lowAccError)));
           const isExplicitLimited =
             !canServe &&
             !needsReauth &&

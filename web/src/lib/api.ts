@@ -11,15 +11,18 @@ export function notifyUnauthorized(): void {
 
 export class ApiError extends Error {
   readonly dispatchFailedBeforeDelivery: boolean;
+  readonly uncertainConfirmation: boolean;
   constructor(
     message: string,
     readonly status: number,
     readonly isServerJsonError = true,
-    dispatchFailedBeforeDelivery = false
+    dispatchFailedBeforeDelivery = false,
+    uncertainConfirmation = false
   ) {
     super(message);
     this.name = 'ApiError';
     this.dispatchFailedBeforeDelivery = dispatchFailedBeforeDelivery;
+    this.uncertainConfirmation = uncertainConfirmation;
   }
 }
 
@@ -69,22 +72,25 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let msg = `HTTP ${res.status}`;
     let isServerJsonError = false;
     let dispatchFailedBeforeDelivery = false;
+    let uncertainConfirmation = false;
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
           error?: string;
           dispatchFailedBeforeDelivery?: boolean;
+          uncertainConfirmation?: boolean;
         };
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
           isServerJsonError = res.status !== 504;
           dispatchFailedBeforeDelivery = err.dispatchFailedBeforeDelivery === true;
+          uncertainConfirmation = err.uncertainConfirmation === true;
         }
       } catch {
         isServerJsonError = false;
       }
     }
-    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery);
+    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation);
   }
   try {
     return (await res.json()) as T;
@@ -175,6 +181,7 @@ export const api = {
       expectedAskMessageId: string | null;
       markDone?: boolean;
       confirmSent?: boolean;
+      confirmNotDelivered?: boolean;
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       clientRequestId?: string;
@@ -186,6 +193,7 @@ export const api = {
         message,
         markDone: opts.markDone ?? true,
         confirmSent: opts.confirmSent ?? false,
+        ...(opts.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
         attachments: opts.attachments ?? [],
@@ -350,6 +358,7 @@ export const api = {
       expectedEventId?: string | null;
       expectedLastInboundAt?: string | null;
       clientRequestId?: string;
+      confirmNotDelivered?: boolean;
     }
   ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/comms/${id}/confirm`, {
@@ -363,6 +372,7 @@ export const api = {
           ? { expectedLastInboundAt: opts.expectedLastInboundAt }
           : {}),
         ...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+        ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
       }),
     }).then(assertMutationResult),
 

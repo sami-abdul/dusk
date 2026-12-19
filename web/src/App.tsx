@@ -462,13 +462,14 @@ export function App() {
     return () => setUnauthorizedHandler(null);
   }, []);
 
-  // Clear any pending overlays whenever authentication lock activates.
+  // Clear any pending overlays and toasts whenever authentication lock activates.
   useEffect(() => {
     if (!authRequired) return;
     setPaletteOpen(false);
     setActivityOpen(false);
     setShortcutsOpen(false);
     setNewWorkstreamOpen(false);
+    toast.dismiss();
   }, [authRequired]);
 
   // Fetch dynamic T3 provider + model + effort catalog once authenticated.
@@ -486,8 +487,10 @@ export function App() {
     };
   }, [authRequired, authNonce]);
 
-  // Initial load + live SSE subscription with automatic reconnect even after HTTP 503 closures
+  // Initial load + live SSE subscription with automatic reconnect even after HTTP 503 closures.
+  // Never keep an existing SSE stream open while locked on 401.
   useEffect(() => {
+    if (authRequired) return;
     let active = true;
     let receivedSse = false;
     let es: EventSource | null = null;
@@ -561,7 +564,7 @@ export function App() {
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       es?.close();
     };
-  }, [authNonce, setSnapshot]);
+  }, [authNonce, authRequired, setSnapshot]);
 
   // Listen for service-worker notification click deep-links
   useEffect(() => {
@@ -745,10 +748,14 @@ export function App() {
     [sseDisconnected, snapshot?.syncedAt, clockMs]
   );
 
-  // The open count rides in the browser tab title.
+  // The open count rides in the browser tab title only when unlocked.
   useEffect(() => {
+    if (authRequired) {
+      document.title = 'Command Inbox';
+      return;
+    }
     document.title = railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
-  }, [railBadges.inbox.count]);
+  }, [authRequired, railBadges.inbox.count]);
 
   const actionableHealthAlerts = useMemo(
     () => getActionableHealthSummary(snapshot).criticalLabels,
@@ -841,12 +848,14 @@ export function App() {
     <FluidProvider>
       <div data-shell className="ha-shell h-dvh flex-col overflow-hidden text-[var(--ink)] md:flex-row">
         {/* Toasts stay clear of the card's action group in the top right corner and of the reply
-            field: bottom left on a desktop, over the title bar on a phone. */}
-        <CardGlassToaster
-          side={isDesktop ? 'bottom' : 'top'}
-          align={isDesktop ? 'start' : 'center'}
-          onJumpToCard={handleJumpToCard}
-        />
+            field: bottom left on a desktop, over the title bar on a phone. Hidden while locked. */}
+        {!authRequired && (
+          <CardGlassToaster
+            side={isDesktop ? 'bottom' : 'top'}
+            align={isDesktop ? 'start' : 'center'}
+            onJumpToCard={handleJumpToCard}
+          />
+        )}
 
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */

@@ -1084,6 +1084,96 @@ export class Store {
     }
   }
 
+  hasUnscopedPendingDraftComms(
+    threadId: string,
+    contact: string | null,
+    channel: string | null,
+    expectedBody: string | null
+  ): boolean {
+    const recipient = normalizeContact(contact);
+    if (!threadId || !recipient) return false;
+    const expectedChannel = channel ? normalizeCommsChannel(channel).toLowerCase() : null;
+    const expectedNorm = expectedBody ? expectedBody.trim().replace(/\s+/g, ' ') : null;
+    const rows = this.db
+      .prepare(
+        `SELECT contact, channel, full_text FROM comms_items
+         WHERE thread_id = ? AND direction = 'outbound_draft'
+           AND state = 'pending_review' AND source_message_id IS NULL`
+      )
+      .all(threadId) as { contact: string; channel: string; full_text: string }[];
+    for (const row of rows) {
+      if (normalizeContact(row.contact) !== recipient) continue;
+      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) {
+        continue;
+      }
+      if (expectedNorm && String(row.full_text ?? '').trim().replace(/\s+/g, ' ') !== expectedNorm) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  hasPendingDraftCommsForCard(card: InboxCard): boolean {
+    if (!card.threadId || card.kind !== 'outbound_draft') return false;
+    const draftId =
+      typeof card.metadata.draftId === 'string' && card.metadata.draftId
+        ? card.metadata.draftId
+        : typeof card.metadata.commsId === 'string' && card.metadata.commsId
+          ? card.metadata.commsId
+          : null;
+    if (draftId) {
+      const row = this.db
+        .prepare(`SELECT state FROM comms_items WHERE id = ? LIMIT 1`)
+        .get(draftId) as { state?: string } | undefined;
+      return row?.state === 'pending_review';
+    }
+    const contact =
+      typeof card.metadata.draftContact === 'string'
+        ? card.metadata.draftContact
+        : typeof card.metadata.recipient === 'string'
+          ? card.metadata.recipient
+          : typeof card.metadata.contact === 'string'
+            ? card.metadata.contact
+            : null;
+    const channel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : null;
+    const body =
+      typeof card.metadata.draftBody === 'string'
+        ? card.metadata.draftBody
+        : typeof card.metadata.draftText === 'string'
+          ? card.metadata.draftText
+          : null;
+    const recipient = normalizeContact(contact);
+    if (!recipient) return false;
+    const expectedChannel = channel ? normalizeCommsChannel(channel).toLowerCase() : null;
+    const expectedNorm = body ? body.trim().replace(/\s+/g, ' ') : null;
+    const rows = this.db
+      .prepare(
+        `SELECT contact, channel, full_text, source_message_id FROM comms_items
+         WHERE thread_id = ? AND direction = 'outbound_draft' AND state = 'pending_review'`
+      )
+      .all(card.threadId) as {
+      contact: string;
+      channel: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
+    for (const row of rows) {
+      if (normalizeContact(row.contact) !== recipient) continue;
+      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) {
+        continue;
+      }
+      if (card.askMessageId && row.source_message_id && String(row.source_message_id) !== card.askMessageId) {
+        continue;
+      }
+      if (expectedNorm && String(row.full_text ?? '').trim().replace(/\s+/g, ' ') !== expectedNorm) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
   hasLegacyOutboundDraftCard(item: CommsItem): boolean {
     if (!item.threadId || item.direction !== 'outbound_draft') return false;
     const rows = this.db
@@ -1163,21 +1253,32 @@ export class Store {
       channel?: string | null;
       createdAtCeiling?: string | null;
       expectedBody?: string | null;
+      sourceMessageId?: string | null;
     }
   ): void {
     const recipient = normalizeContact(contact);
     if (!recipient) return;
     const ceilingMs = opts?.createdAtCeiling ? Date.parse(opts.createdAtCeiling) : NaN;
     const expectedNorm = opts?.expectedBody?.trim().replace(/\s+/g, ' ') ?? null;
-    const expectedChannel = opts?.channel?.trim().toLowerCase() ?? null;
+    const expectedChannel = opts?.channel ? normalizeCommsChannel(opts.channel).toLowerCase() : null;
     const pending = this.db.prepare(
-      `SELECT id, contact, channel, created_at, full_text FROM comms_items WHERE thread_id = ?
+      `SELECT id, contact, channel, created_at, full_text, source_message_id FROM comms_items WHERE thread_id = ?
        AND direction = 'outbound_draft' AND state = 'pending_review'`
-    ).all(threadId) as { id: string; contact: string; channel: string; created_at: string; full_text: string }[];
+    ).all(threadId) as {
+      id: string;
+      contact: string;
+      channel: string;
+      created_at: string;
+      full_text: string;
+      source_message_id: string | null;
+    }[];
     for (const row of pending) {
       if (normalizeContact(row.contact) !== recipient) continue;
-      if (expectedChannel && String(row.channel ?? '').trim().toLowerCase() !== expectedChannel) continue;
+      if (expectedChannel && normalizeCommsChannel(String(row.channel ?? '')).toLowerCase() !== expectedChannel) continue;
       if (opts?.draftId && String(row.id) !== opts.draftId) continue;
+      if (opts?.sourceMessageId && row.source_message_id && String(row.source_message_id) !== opts.sourceMessageId) {
+        continue;
+      }
       if (expectedNorm) {
         const rowNorm = String(row.full_text ?? '').trim().replace(/\s+/g, ' ');
         if (rowNorm !== expectedNorm) continue;
@@ -2149,13 +2250,11 @@ export class Store {
       .run(new Date(Date.now()).toISOString());
   }
 
-  getT3ConfirmReceiptStatus(
-    keys: readonly string[],
-    uncertainTtlMs = 10 * 60_000
-  ): 'confirmed' | 'uncertain' | null {
+  getT3ConfirmReceiptInfo(
+    keys: readonly string[]
+  ): { status: 'confirmed' | 'uncertain'; createdAtMs: number } | null {
     if (keys.length === 0) return null;
-    let foundUncertain = false;
-    const nowMs = Date.now();
+    let earliestUncertain: number | null = null;
     try {
       const stmt = this.db.prepare(
         'SELECT status, created_at FROM t3_confirm_receipts WHERE receipt_key = ? LIMIT 1'
@@ -2163,18 +2262,24 @@ export class Store {
       for (const key of keys) {
         const row = stmt.get(key) as { status?: string; created_at?: string } | undefined;
         if (!row) continue;
-        if (row.status === 'confirmed' || !row.status) return 'confirmed';
+        const createdMs = row.created_at ? Date.parse(row.created_at) : Date.now();
+        const safeMs = Number.isFinite(createdMs) ? createdMs : Date.now();
+        if (row.status === 'confirmed' || !row.status) {
+          return { status: 'confirmed', createdAtMs: safeMs };
+        }
         if (row.status === 'uncertain') {
-          const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
-          if (!Number.isFinite(createdMs) || nowMs - createdMs < uncertainTtlMs) {
-            foundUncertain = true;
-          }
+          earliestUncertain =
+            earliestUncertain === null ? safeMs : Math.min(earliestUncertain, safeMs);
         }
       }
     } catch {
       // ignore read failure; caller also consults in-memory map
     }
-    return foundUncertain ? 'uncertain' : null;
+    return earliestUncertain !== null ? { status: 'uncertain', createdAtMs: earliestUncertain } : null;
+  }
+
+  getT3ConfirmReceiptStatus(keys: readonly string[]): 'confirmed' | 'uncertain' | null {
+    return this.getT3ConfirmReceiptInfo(keys)?.status ?? null;
   }
 
   hasT3ConfirmReceipt(keys: readonly string[]): boolean {
@@ -2194,15 +2299,21 @@ export class Store {
            VALUES (?, ?, ?)
            ON CONFLICT(receipt_key) DO UPDATE SET
              status = CASE WHEN excluded.status = 'confirmed' THEN 'confirmed' ELSE t3_confirm_receipts.status END,
-             created_at = excluded.created_at`
+             created_at = CASE WHEN t3_confirm_receipts.status = 'confirmed' THEN t3_confirm_receipts.created_at ELSE excluded.created_at END`
         );
         for (const key of keys) {
           stmt.run(key, status, now);
         }
+        // Prune only uncertain rows at the 4096 cap so outstanding confirmed receipts waiting
+        // to complete local persistence can never be evicted by newer uncertain entries.
         this.db.exec(
-          `DELETE FROM t3_confirm_receipts WHERE receipt_key NOT IN (
-             SELECT receipt_key FROM t3_confirm_receipts ORDER BY created_at DESC LIMIT 4096
-           )`
+          `DELETE FROM t3_confirm_receipts
+           WHERE status != 'confirmed'
+             AND receipt_key NOT IN (
+               SELECT receipt_key FROM t3_confirm_receipts
+               WHERE status != 'confirmed'
+               ORDER BY created_at DESC LIMIT 4096
+             )`
         );
       });
       return true;

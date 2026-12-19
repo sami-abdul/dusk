@@ -571,7 +571,10 @@ export function CardDetail({
     );
   };
 
-  const confirmDraftSent = async () => {
+  const [uncertainConfirmKey, setUncertainConfirmKey] = useState<string | null>(null);
+  const [retryingUncertainConfirm, setRetryingUncertainConfirm] = useState(false);
+
+  const confirmDraftSent = async (confirmNotDelivered = false) => {
     const storageKey = `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}`;
     let clientRequestId: string;
     try {
@@ -590,6 +593,7 @@ export function CardDetail({
         expectedAskMessageId: card.askMessageId ?? null,
         markDone: true,
         confirmSent: true,
+        confirmNotDelivered,
         clientRequestId,
       });
       try {
@@ -597,10 +601,14 @@ export function CardDetail({
       } catch {
         // ignore
       }
+      setUncertainConfirmKey(null);
       clearScopedDraft(draftStorageKey);
       onSnapshot(res.snapshot);
       cardToast.success('Marked sent and notified thread', toastLink);
     } catch (err) {
+      if (err instanceof ApiError && err.uncertainConfirmation) {
+        setUncertainConfirmKey(storageKey);
+      }
       if (
         err instanceof ApiError &&
         (err.dispatchFailedBeforeDelivery ||
@@ -1063,13 +1071,44 @@ export function CardDetail({
               </Button>
             </div>
           )}
+          {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}` && (
+            <div
+              role="alert"
+              data-uncertain-confirm
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+            >
+              <span>
+                A previous confirmation for this draft had an uncertain outcome. Check the thread first before retrying.
+              </span>
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                loading={retryingUncertainConfirm}
+                disabled={retryingUncertainConfirm || reply.sending}
+                onClick={async () => {
+                  if (retryingUncertainConfirm) return;
+                  setRetryingUncertainConfirm(true);
+                  try {
+                    await confirmDraftSent(true);
+                  } catch (err) {
+                    cardToast.error('Not confirmed', { ...toastLink, description: (err as Error).message });
+                  } finally {
+                    setRetryingUncertainConfirm(false);
+                  }
+                }}
+              >
+                Checked thread, retry send
+              </Button>
+            </div>
+          )}
           {open && isDraftCard && (
             <DraftConfirmBar
               channel={draftChannel}
               contact={draftContact}
               draftText={draftText}
-              onConfirm={confirmDraftSent}
-              disabled={reply.sending}
+              onConfirm={() => confirmDraftSent(false)}
+              disabled={reply.sending || retryingUncertainConfirm}
             />
           )}
           {askItem?.truncated && askFull?.id !== askItem.id && askFullFailedId === askItem.id && (
