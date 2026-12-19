@@ -180,26 +180,39 @@ const CSP_BASE =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 /**
- * The document handed to the preview iframe. A Content-Security-Policy goes in first, so the
- * preview can never call out: no network, no remote images or fonts, no form posts. Scripts are
- * allowed only when the operator turns them on, and then only inline ones.
+ * The document handed to the preview iframe. A Content-Security-Policy goes first inside a real
+ * `<head>` element, so the browser always enforces it and the preview can never call out: no
+ * network, no remote images or fonts, no form posts. Scripts are allowed only when the operator
+ * turns them on, and then only inline ones.
  */
 export function buildPreviewDocument(code: string, allowScripts: boolean): string {
   const policy = allowScripts ? `${CSP_BASE}; script-src 'unsafe-inline'` : `${CSP_BASE}; script-src 'none'`;
   const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
-  const head = code.match(/<head[^>]*>/i);
-  if (head && head.index !== undefined) {
-    const at = head.index + head[0].length;
-    return `${code.slice(0, at)}${meta}${code.slice(at)}`;
+
+  // Match only genuine leading document tags (never `<header>`, comments, or script strings).
+  const leadingMetaRe = /^(?:\s|<!--[\s\S]*?-->)*(?:<!doctype\b[^>]*>(?:\s|<!--[\s\S]*?-->)*)?/i;
+  const lead = code.match(leadingMetaRe)?.[0] ?? '';
+  const afterLead = code.slice(lead.length);
+
+  const htmlOpen = afterLead.match(/^<html(?:\s[^>]*)?>/i);
+  if (htmlOpen) {
+    const htmlTag = htmlOpen[0];
+    const afterHtml = afterLead.slice(htmlTag.length);
+    const beforeHeadWs = afterHtml.match(/^(?:\s|<!--[\s\S]*?-->)*/)?.[0] ?? '';
+    const afterWs = afterHtml.slice(beforeHeadWs.length);
+    const headOpen = afterWs.match(/^<head(?:\s[^>]*)?>/i);
+    if (headOpen) {
+      const rest = afterWs.slice(headOpen[0].length);
+      return `${lead}${htmlTag}${beforeHeadWs}${headOpen[0]}${meta}${rest}`;
+    }
+    return `${lead}${htmlTag}<head>${meta}</head>${afterHtml}`;
   }
-  const html = code.match(/<html[^>]*>/i);
-  if (html && html.index !== undefined) {
-    const at = html.index + html[0].length;
-    return `${code.slice(0, at)}<head>${meta}</head>${code.slice(at)}`;
+
+  const headOpen = afterLead.match(/^<head(?:\s[^>]*)?>/i);
+  if (headOpen) {
+    const rest = afterLead.slice(headOpen[0].length);
+    return `<!doctype html><html>${headOpen[0]}${meta}${rest}</html>`;
   }
-  const doctype = code.match(/^\s*<!doctype[^>]*>/i);
-  if (doctype) {
-    return `${doctype[0]}${meta}${code.slice(doctype[0].length)}`;
-  }
-  return `<!doctype html>${meta}${code}`;
+
+  return `<!doctype html><html><head>${meta}</head><body>${afterLead}</body></html>`;
 }

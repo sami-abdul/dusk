@@ -12,6 +12,14 @@ function audioContextCtor(): AudioContextCtor | null {
   return w.AudioContext ?? w.webkitAudioContext ?? null;
 }
 
+interface ActiveTake {
+  id: number;
+  recorder: MediaRecorder;
+  stream: MediaStream;
+  chunks: BlobPart[];
+  discard: boolean;
+}
+
 /**
  * Records the microphone and hands back a transcript. While it records it also measures the
  * signal, so the composer can draw a live meter (`levels`, newest on the right) and a clock
@@ -25,12 +33,11 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
   const [levels, setLevels] = useState<number[]>(() => emptyLevels());
   const [elapsedMs, setElapsedMs] = useState(0);
 
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<BlobPart[]>([]);
+  const activeTakeRef = useRef<ActiveTake | null>(null);
+  const liveStreamsRef = useRef<Set<MediaStream>>(new Set());
+  const nextTakeIdRef = useRef(1);
   const startingRef = useRef(false);
-  const cancelledRef = useRef(false);
-  const discardRef = useRef(false);
+  const cancelStartRef = useRef(false);
   const unmountedRef = useRef(false);
   const audioRef = useRef<AudioContext | null>(null);
   const meterRef = useRef<number | null>(null);
@@ -47,79 +54,94 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
     if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => undefined);
   }, []);
 
-  const stopTracks = useCallback(() => {
-    stopMeter();
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
+  const stopStream = useCallback((stream: MediaStream | null | undefined) => {
+    if (!stream) return;
+    liveStreamsRef.current.delete(stream);
+    try {
+      stream.getTracks().forEach((t) => t.stop());
+    } catch {
+      // ignore
     }
-  }, [stopMeter]);
+  }, []);
+
+  const stopAllStreams = useCallback(() => {
+    stopMeter();
+    for (const stream of Array.from(liveStreamsRef.current)) {
+      stopStream(stream);
+    }
+  }, [stopMeter, stopStream]);
 
   /** The meter is a nicety: if the browser has no audio graph, recording still works. */
-  const startMeter = useCallback((stream: MediaStream) => {
-    setLevels(emptyLevels());
-    setElapsedMs(0);
-    const startedAt = performance.now();
-    let analyser: AnalyserNode | null = null;
-    let buffer: Uint8Array<ArrayBuffer> | null = null;
-    try {
-      const Ctor = audioContextCtor();
-      if (Ctor) {
-        const ctx = new Ctor();
-        audioRef.current = ctx;
-        analyser = ctx.createAnalyser();
-        analyser.fftSize = 1024;
-        analyser.smoothingTimeConstant = 0.6;
-        ctx.createMediaStreamSource(stream).connect(analyser);
-        buffer = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+  const startMeter = useCallback(
+    (stream: MediaStream) => {
+      stopMeter();
+      setLevels(emptyLevels());
+      setElapsedMs(0);
+      const startedAt = performance.now();
+      let analyser: AnalyserNode | null = null;
+      let buffer: Uint8Array<ArrayBuffer> | null = null;
+      try {
+        const Ctor = audioContextCtor();
+        if (Ctor) {
+          const ctx = new Ctor();
+          audioRef.current = ctx;
+          analyser = ctx.createAnalyser();
+          analyser.fftSize = 1024;
+          analyser.smoothingTimeConstant = 0.6;
+          ctx.createMediaStreamSource(stream).connect(analyser);
+          buffer = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+        }
+      } catch {
+        analyser = null;
       }
-    } catch {
-      analyser = null;
-    }
-    meterRef.current = window.setInterval(() => {
-      if (unmountedRef.current) return;
-      setElapsedMs(performance.now() - startedAt);
-      if (analyser && buffer) {
-        analyser.getByteTimeDomainData(buffer);
-        const level = rmsLevel(buffer);
-        setLevels((current) => pushLevel(current, level));
-      }
-    }, METER_INTERVAL_MS);
-  }, []);
+      meterRef.current = window.setInterval(() => {
+        if (unmountedRef.current) return;
+        setElapsedMs(performance.now() - startedAt);
+        if (analyser && buffer) {
+          analyser.getByteTimeDomainData(buffer);
+          const level = rmsLevel(buffer);
+          setLevels((current) => pushLevel(current, level));
+        }
+      }, METER_INTERVAL_MS);
+    },
+    [stopMeter]
+  );
 
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
       unmountedRef.current = true;
-      cancelledRef.current = true;
-      discardRef.current = true;
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          // ignore
+      cancelStartRef.current = true;
+      const current = activeTakeRef.current;
+      activeTakeRef.current = null;
+      if (current) {
+        current.discard = true;
+        if (current.recorder.state !== 'inactive') {
+          try {
+            current.recorder.stop();
+          } catch {
+            // ignore
+          }
         }
       }
-      recorderRef.current = null;
-      stopTracks();
+      stopAllStreams();
     };
-  }, [stopTracks]);
+  }, [stopAllStreams]);
 
   const start = useCallback(async () => {
-    if (startingRef.current || recorderRef.current || transcribing) return;
+    if (startingRef.current || activeTakeRef.current || transcribing) return;
     startingRef.current = true;
-    cancelledRef.current = false;
-    discardRef.current = false;
+    cancelStartRef.current = false;
     setError(null);
 
     let stream: MediaStream | null = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (cancelledRef.current || unmountedRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
+      liveStreamsRef.current.add(stream);
+      if (cancelStartRef.current || unmountedRef.current) {
+        stopStream(stream);
         return;
       }
-      streamRef.current = stream;
 
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
@@ -127,18 +149,29 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
           ? 'audio/webm'
           : '';
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      chunksRef.current = [];
+      const take: ActiveTake = {
+        id: nextTakeIdRef.current++,
+        recorder,
+        stream,
+        chunks: [],
+        discard: false,
+      };
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+        if (ev.data.size > 0) take.chunks.push(ev.data);
       };
       recorder.onstop = async () => {
-        stopTracks();
-        if (unmountedRef.current) return;
-        const discard = discardRef.current;
-        discardRef.current = false;
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        chunksRef.current = [];
-        if (discard || blob.size < 256) return;
+        // Release ONLY this take's own stream and meter; never disturb a newer take's stream.
+        if (activeTakeRef.current?.id === take.id) {
+          activeTakeRef.current = null;
+          stopMeter();
+          if (!unmountedRef.current) setRecording(false);
+        }
+        stopStream(take.stream);
+        const chunks = take.chunks;
+        take.chunks = [];
+        if (unmountedRef.current || take.discard) return;
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 256) return;
         setTranscribing(true);
         try {
           const res = await api.transcribeAudio(blob);
@@ -156,44 +189,44 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
           if (!unmountedRef.current) setTranscribing(false);
         }
       };
-      recorderRef.current = recorder;
+      activeTakeRef.current = take;
       recorder.start();
       startMeter(stream);
       setRecording(true);
     } catch (err) {
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop());
-      }
-      stopTracks();
+      stopStream(stream);
+      stopMeter();
       if (!unmountedRef.current) {
         setError((err as Error).message || 'Microphone permission denied');
       }
     } finally {
       startingRef.current = false;
     }
-  }, [transcribing, stopTracks, startMeter]);
+  }, [transcribing, stopMeter, stopStream, startMeter]);
 
   const finish = useCallback(
     (discard: boolean) => {
-      cancelledRef.current = true;
-      discardRef.current = discard;
+      cancelStartRef.current = true;
       stopMeter();
-      const rec = recorderRef.current;
-      if (!rec) {
-        stopTracks();
+      const take = activeTakeRef.current;
+      if (!take) {
         setRecording(false);
         return;
       }
-      recorderRef.current = null;
+      take.discard = discard;
+      activeTakeRef.current = null;
       setRecording(false);
       try {
-        if (rec.state !== 'inactive') rec.stop();
-        else stopTracks();
+        if (take.recorder.state !== 'inactive') {
+          take.recorder.stop();
+        } else {
+          stopStream(take.stream);
+        }
       } catch {
-        stopTracks();
+        stopStream(take.stream);
       }
     },
-    [stopMeter, stopTracks]
+    [stopMeter, stopStream]
   );
 
   /** End the take and transcribe it. */

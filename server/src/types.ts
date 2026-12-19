@@ -147,6 +147,8 @@ export interface CommsMessage {
   isOperator: boolean;
   sentAt: string | null;
   text: string;
+  /** For Missive rows: true on external emails, false on internal teammate comments. */
+  external?: boolean;
 }
 
 /**

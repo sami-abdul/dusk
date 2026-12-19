@@ -229,7 +229,10 @@ export function parseDeadlineToIso(
   return null;
 }
 
-export function classifyDefaultAction(rawDef: string | null | undefined): {
+export function classifyDefaultAction(
+  rawDef: string | null | undefined,
+  contextHint?: string | null
+): {
   hasDefault: boolean;
   defaultAction: string;
   reversible: boolean;
@@ -249,12 +252,49 @@ export function classifyDefaultAction(rawDef: string | null | undefined): {
   if (/^(?:wait\b|hold\b|pause\b|stop\b|do\s+nothing\b|none\b)/i.test(lowerDef)) {
     return { hasDefault: false, defaultAction: defText, reversible: false };
   }
+  // Strip optional leading agent subject/modal ("I will ", "I'll ", "We will ", "Auto-")
+  // before testing leading irreversible action verbs.
+  const strippedLead = lowerDef
+    .replace(/^(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will|auto[- ]?)\s+/i, '')
+    .trim();
+
   const nonReversibleRe =
-    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|delete\b|drop\b|wipe\b|purge\b|pay\b|charge\b|purchase\b|revoke\b|rotate\b|grant\b|publish\b|release\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|reset\s+--hard|delete\s+(?:the\s+)?(?:db|database|table|branch|repo|production|prod|records?)|drop\s+table|deploy\s+(?:to\s+)?prod(?:uction)?|merge\s+(?:into|to)\s+(?:main|master|prod(?:uction)?))\b|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
+    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|revoke\b|rotate\b|grant\b|publish\b|release\b|merge\b|force[- ]push\b|overwrite\b|truncate\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|reset\s+--hard|drop\s+table|truncate\s+table|prod(?:uction)?\s+cutover|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:all\s+|the\s+|every\s+|old\s+)?(?:db|database|table|branch|repo|production|prod|records?|backups?|data)|merge\b.{0,50}\b(?:pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?)))\b|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
+
+  const isIrreversibleDeploy = (text: string, hint: string): boolean => {
+    if (!/\bdeploy(?:ing|ment)?\b/i.test(text)) return false;
+    const combined = `${text} ${hint}`;
+    // Any production / live / release deploy is always irreversible even if staging is also mentioned
+    if (/\b(?:prod(?:uction)?|live|release)\b/i.test(combined)) return true;
+    // Only explicitly scoped non-production deploys (staging/preview/sandbox/dev/local/qa) are reversible
+    return !/\b(?:staging|preview|sandbox|dev(?:elopment)?|local|qa)\b/i.test(combined);
+  };
+
+  const lowerHint = (contextHint ?? '').toLowerCase();
+  let reversible =
+    !nonReversibleRe.test(lowerDef) &&
+    !nonReversibleRe.test(strippedLead) &&
+    !isIrreversibleDeploy(lowerDef, lowerHint);
+
+  if (
+    reversible &&
+    lowerHint &&
+    /^(?:proceed|go\s+ahead|execute|run\s+it|do\s+it|apply(?:\s+it|\s+changes)?|continue|yes|confirm|as\s+proposed)(?:\b|$)/i.test(
+      strippedLead
+    )
+  ) {
+    const strippedHint = lowerHint
+      .replace(/^(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will|auto[- ]?)\s+/i, '')
+      .trim();
+    reversible =
+      !nonReversibleRe.test(lowerHint) &&
+      !nonReversibleRe.test(strippedHint) &&
+      !isIrreversibleDeploy(lowerHint, lowerDef);
+  }
   return {
     hasDefault: true,
     defaultAction: defText,
-    reversible: !nonReversibleRe.test(lowerDef),
+    reversible,
   };
 }
 
@@ -399,7 +439,7 @@ function extractBodyNumberedDecisions(
       }
 
       if (!askRaw || isNoOpAsk(askRaw)) continue;
-      const defInfo = classifyDefaultAction(rawDefault);
+      const defInfo = classifyDefaultAction(rawDefault, `${askRaw} ${ctxParts.join(' ')}`);
       const itemFullText = `${defInfo.defaultAction} ${askRaw} ${ctxParts.join(' ')}`;
       const ownDeadlineAt = parseDeadlineToIso(itemFullText, anchorIso);
       const ownDeadlinePkt = extractDeadlineLabel(itemFullText);
@@ -484,7 +524,7 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
   let hadExplicitAskLine = false;
 
   const pushAskWithDefault = (ask: string, rawDef: string | null) => {
-    const defInfo = classifyDefaultAction(rawDef);
+    const defInfo = classifyDefaultAction(rawDef, ask);
     const combined = `${defInfo.defaultAction} ${ask}`;
     const deadlineAt = parseDeadlineToIso(combined, anchorIso);
     const deadlinePkt = extractDeadlineLabel(combined);
@@ -543,7 +583,7 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
           const subAsk = inlineAsks[i];
           if (isNoOpAsk(subAsk)) continue;
           const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
-          const defInfo = classifyDefaultAction(subRawDef);
+          const defInfo = classifyDefaultAction(subRawDef, subAsk);
           const subCombined = `${defInfo.defaultAction} ${subAsk}`;
           const ownIso = parseDeadlineToIso(subCombined, anchorIso);
           const ownPkt = extractDeadlineLabel(subCombined);

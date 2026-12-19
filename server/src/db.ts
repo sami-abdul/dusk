@@ -1115,16 +1115,24 @@ export class Store {
     const rawItems = JSON.parse(String(r.items_json || '[]')) as InboxCard['items'];
     const normalizedItems = Array.isArray(rawItems)
       ? rawItems.map((it, idx) => {
+          const classified = classifyDefaultAction(
+            String(it.defaultAction ?? ''),
+            `${it.ask ?? ''} ${it.context ?? ''}`
+          );
           if (typeof it.hasDefault === 'boolean') {
             return {
               ...it,
               itemNumber: it.itemNumber ?? idx + 1,
               defaultAction: String(it.defaultAction ?? '').trim(),
+              reversible:
+                Boolean(it.reversible) &&
+                it.hasDefault &&
+                classified.hasDefault &&
+                classified.reversible,
               deadlineAt: it.deadlineAt ?? null,
             };
           }
           // Share the exact current default classifier for legacy SQLite rows lacking hasDefault
-          const classified = classifyDefaultAction(String(it.defaultAction ?? ''));
           return {
             ...it,
             itemNumber: it.itemNumber ?? idx + 1,
@@ -1135,6 +1143,13 @@ export class Store {
           };
         })
       : [];
+    const recommendedDefault = r.recommended_default ? String(r.recommended_default) : null;
+    const rawReversibleDefault = Boolean(r.reversible_default);
+    const effectiveReversibleDefault =
+      rawReversibleDefault &&
+      (normalizedItems.length > 0
+        ? normalizedItems.every((i) => i.hasDefault && i.reversible)
+        : classifyDefaultAction(recommendedDefault).reversible);
     return {
       id: String(r.id),
       fingerprint: String(r.fingerprint),
@@ -1148,11 +1163,11 @@ export class Store {
       title: String(r.title),
       summary: String(r.summary),
       body: String(r.body),
-      recommendedDefault: r.recommended_default ? String(r.recommended_default) : null,
+      recommendedDefault,
       defaultDeadlinePkt: r.default_deadline_pkt ? String(r.default_deadline_pkt) : null,
       dueAt: r.due_at ? String(r.due_at) : null,
       askMessageId: r.ask_message_id ? String(r.ask_message_id) : null,
-      reversibleDefault: Boolean(r.reversible_default),
+      reversibleDefault: effectiveReversibleDefault,
       items: normalizedItems,
       threadId: r.thread_id ? String(r.thread_id) : null,
       threadTitle: r.thread_title ? String(r.thread_title) : null,
@@ -1459,7 +1474,7 @@ export class Store {
       if (
         superseded.has(file) ||
         activeFiles.has(file) ||
-        activeLegacyKeys.has(dedupeKeyForVaultFilename(row.source_file)) ||
+        (row.key === null && activeLegacyKeys.has(dedupeKeyForVaultFilename(row.source_file))) ||
         (row.key !== null && activeConversationKeys.has(row.key))
       ) {
         remove.run(row.id);

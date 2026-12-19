@@ -714,21 +714,21 @@ async function main() {
       // The glass button also carries its label for screen readers, so its text reads twice
       const takeDefault = `Array.from(document.querySelectorAll('[data-decision-panel] button')).some((b) => b.innerText.includes('Take default'))`;
       await until(takeDefault, 'a card with one safe default offers Take default');
-      check((await text('[data-decision-default]')).includes('Agent will: Publish it to the shared folder at 17:00 PKT'), 'the default it takes is spelled out');
+      check((await text('[data-decision-default]')).includes('Agent will: Save it to the shared folder at 17:00 PKT'), 'the default it takes is spelled out');
       await cdp.clickText('Take default', '[data-decision-panel]');
       const path = `/api/cards/${CARD.artifacts}/decide`;
       await waitRequest(path);
       const body = requestsTo(path)[0].body;
       equal(
         body.decisions.map((d) => [d.index, d.choice, d.expectedDefaultAction]),
-        [[0, 'default', 'Publish it to the shared folder at 17:00 PKT']],
+        [[0, 'default', 'Save it to the shared folder at 17:00 PKT']],
         'the request accepts the default it showed'
       );
       equal(body.expectedAskMessageId, ASK.artifacts, 'the request names the ask it answers');
       await waitBadge('inbox', FIXTURE.openCardCount - 4);
       const sent = synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-4');
       equal(sent.length, 1, 'the reporting thread received one message');
-      check(sent[0].text.includes('Publish it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
+      check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

@@ -3,12 +3,18 @@ const CANDIDATE_DELIMITERS = [',', '\t', ';', '|'] as const;
 
 export type Delimiter = (typeof CANDIDATE_DELIMITERS)[number];
 
+export const MAX_CSV_ROWS = 20_000;
+export const MAX_CSV_COLS = 200;
+
 export interface ParsedTable {
   delimiter: Delimiter;
   header: string[];
   rows: string[][];
   /** True for a column whose every filled cell reads as a number. */
   numeric: boolean[];
+  /** Total data rows present before capping at MAX_CSV_ROWS. */
+  totalRows?: number;
+  truncated?: boolean;
 }
 
 /**
@@ -135,12 +141,37 @@ export function detectNumericColumns(rows: string[][], width: number): boolean[]
 export function parseDelimited(text: string, forced?: Delimiter): ParsedTable {
   const delimiter = forced ?? sniffDelimiter(text);
   const records = parseRecords(text, delimiter);
-  if (records.length === 0) return { delimiter, header: [], rows: [], numeric: [] };
-  const width = Math.max(...records.map((r) => r.length));
-  const pad = (r: string[]) => (r.length === width ? r : [...r, ...Array(width - r.length).fill('')]);
-  const header = pad(records[0]).map((h, i) => h.trim() || `Column ${i + 1}`);
-  const rows = records.slice(1).map(pad);
-  return { delimiter, header, rows, numeric: detectNumericColumns(rows, width) };
+  if (records.length === 0) return { delimiter, header: [], rows: [], numeric: [], totalRows: 0, truncated: false };
+
+  const totalRows = Math.max(0, records.length - 1);
+  const truncated = totalRows > MAX_CSV_ROWS;
+  const boundedRecords = truncated ? records.slice(0, MAX_CSV_ROWS + 1) : records;
+
+  let width = 0;
+  for (let i = 0; i < boundedRecords.length; i++) {
+    const len = boundedRecords[i].length;
+    if (len > width) width = len;
+  }
+  width = Math.min(width, MAX_CSV_COLS);
+
+  const normalizeRow = (r: string[]): string[] => {
+    if (r.length === width) return r;
+    if (r.length > width) return r.slice(0, width);
+    const padded = r.slice();
+    while (padded.length < width) padded.push('');
+    return padded;
+  };
+
+  const header = normalizeRow(boundedRecords[0]).map((h, i) => h.trim() || `Column ${i + 1}`);
+  const rows = boundedRecords.slice(1).map(normalizeRow);
+  return {
+    delimiter,
+    header,
+    rows,
+    numeric: detectNumericColumns(rows, width),
+    totalRows,
+    truncated,
+  };
 }
 
 function escapeField(value: string, delimiter: string): string {

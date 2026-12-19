@@ -706,7 +706,7 @@ export function CardDetail({
           {showDecisions && (
             <DecisionPanel
               state={decision}
-              disabled={reply.sending}
+              disabled={reply.sending || Boolean(reply.unconfirmed)}
               sending={reply.sending}
               hasNote={reply.hasNote}
               fileCount={reply.files.length}

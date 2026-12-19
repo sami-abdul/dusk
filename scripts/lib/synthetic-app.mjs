@@ -785,8 +785,8 @@ function threadRows(nowMs, mediaPath) {
     '```',
     '',
     'NEEDS YOU',
-    'Needs operator: Publish the weekly report as drafted?',
-    'Default: I publish it to the shared folder at 17:00 PKT.',
+    'Needs operator: Save the weekly report to the shared folder?',
+    'Default: Save it to the shared folder at 17:00 PKT.',
   ].join('\n');
 
   const draftAsk = [
@@ -961,16 +961,16 @@ function seedCards(store, nowMs, threads) {
     score: 55,
     status: 'open',
     title: 'Reporting Thread: Weekly report',
-    summary: 'Publish the weekly report as drafted?',
+    summary: 'Save the weekly report to the shared folder?',
     body: threads.reportAsk,
-    recommendedDefault: 'Publish it to the shared folder at 17:00 PKT',
+    recommendedDefault: 'Save it to the shared folder at 17:00 PKT',
     reversibleDefault: true,
     askMessageId: 'msg-rep-ask',
     askCreatedAt: iso(34 * MINUTE),
     items: [
       {
-        ask: 'Publish the weekly report as drafted?',
-        defaultAction: 'Publish it to the shared folder at 17:00 PKT',
+        ask: 'Save the weekly report to the shared folder?',
+        defaultAction: 'Save it to the shared folder at 17:00 PKT',
         hasDefault: true,
         reversible: true,
         deadlinePkt: null,

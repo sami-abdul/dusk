@@ -130,6 +130,17 @@ describe('RFC 4180 delimited parser', () => {
       '| name | note |\n| --- | ---: |\n| Partner One | said "yes", then left |\n| Contact A | two lines \\| piped |'
     );
   });
+
+  it('handles very large CSVs without blowing the call stack and bounds rows safely', () => {
+    const lines = ['a,b'];
+    for (let i = 0; i < 150_000; i++) lines.push(`${i},v`);
+    const parsed = parseDelimited(lines.join('\n'));
+    expect(parsed.header).toEqual(['a', 'b']);
+    expect(parsed.rows.length).toBe(20_000);
+    expect(parsed.totalRows).toBe(150_000);
+    expect(parsed.truncated).toBe(true);
+    expect(parsed.numeric).toEqual([true, false]);
+  });
 });
 
 describe('agent message text helpers', () => {
@@ -268,8 +279,17 @@ describe('agent message text helpers', () => {
     expect(on).toMatch(/^<html><head><meta/);
 
     const doctypeOnly = buildPreviewDocument('<!doctype html><p>Hi</p>', false);
-    expect(doctypeOnly.startsWith('<!doctype html><meta http-equiv')).toBe(true);
+    expect(doctypeOnly).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
+
     const fragment = buildPreviewDocument('<p>Hi</p>', false);
-    expect(fragment.startsWith('<!doctype html><meta http-equiv')).toBe(true);
+    expect(fragment).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
+
+    // Must NEVER confuse <header> with <head>, which would place CSP inside <body>
+    const withHeader = buildPreviewDocument('<!doctype html><header><h1>Banner</h1></header><main>Body</main>', true);
+    expect(withHeader).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
+    expect(withHeader.indexOf('</head>')).toBeLessThan(withHeader.indexOf('<header>'));
+
+    const htmlWithHeader = buildPreviewDocument('<html><header>Top</header><body>Ok</body></html>', false);
+    expect(htmlWithHeader).toMatch(/^<html><head><meta http-equiv="Content-Security-Policy"[^>]*><\/head><header>/);
   });
 });

@@ -29,11 +29,15 @@ interface PendingSend {
   note: string;
   lane: 'min' | 'max' | null;
   attachments: string[];
+  /** Ask version bound when the operator originally submitted this payload. */
+  expectedAskMessageId: string | null;
 }
 
 /** A send T3 did not confirm in time. It may or may not have reached the thread. */
 export interface UnconfirmedSend extends PendingSend {
   startedAt: number;
+  /** Exact outgoing message built for the original send. */
+  outgoing: string;
   /** A distinctive line of the message, used to look for it in the thread. */
   needle: string;
   /** `missing` once a check of the thread did not find it. */
@@ -61,6 +65,35 @@ export function replyNeedle(message: string): string {
     .filter((line) => line && !/^(min|max) lane$/.test(line) && line !== 'Attached files:');
   const longest = lines.reduce((best, line) => (line.length > best.length ? line : best), '');
   return longest.slice(0, 120);
+}
+
+/**
+ * Verifies whether a user turn in the thread matches a timed-out outgoing send.
+ * Short replies (< 24 chars, e.g. "yes") require an exact full-message or whole-line match
+ * so they never match unrelated words like "yesterday was fine".
+ */
+export function matchesOutgoingMessage(
+  threadMessageText: string,
+  outgoingText: string,
+  needle: string
+): boolean {
+  const msgSq = squash(threadMessageText);
+  const outSq = squash(outgoingText);
+  if (!msgSq || !outSq) return false;
+  if (msgSq === outSq) return true;
+
+  const msgLines = threadMessageText.split('\n').map(squash).filter(Boolean);
+  if (outSq.length < 24) {
+    return msgLines.some((line) => line === outSq);
+  }
+  if (msgSq.includes(outSq)) return true;
+
+  const trimmedNeedle = squash(needle);
+  if (!trimmedNeedle) return false;
+  if (trimmedNeedle.length < 24) {
+    return msgLines.some((line) => line === trimmedNeedle);
+  }
+  return msgSq.includes(trimmedNeedle);
 }
 
 interface UseCardReplyArgs {
@@ -163,6 +196,35 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
     setUploads({});
   }, []);
 
+  // Bind pending timeouts, staged attachments, and lane switches strictly to the ask they were
+  // created against. When a newer ask arrives on the same card, clear stale state so a retry can
+  // never answer ask B with ask A's reply.
+  const boundAskRef = useRef<{ cardId: string; askMessageId: string | null }>({
+    cardId: card.id,
+    askMessageId: card.askMessageId ?? null,
+  });
+  useEffect(() => {
+    const nextAsk = card.askMessageId ?? null;
+    if (boundAskRef.current.cardId === card.id && boundAskRef.current.askMessageId !== nextAsk) {
+      boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
+      clearFiles();
+      setLane(null);
+      setUnconfirmed((prev) => {
+        if (prev) {
+          toast.warning('This card updated with a newer ask', {
+            description: 'Cleared the previous unconfirmed reply. Review the new ask before responding.',
+          });
+        }
+        return null;
+      });
+    } else if (boundAskRef.current.cardId !== card.id) {
+      boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
+      clearFiles();
+      setLane(null);
+      setUnconfirmed(null);
+    }
+  }, [card.id, card.askMessageId, clearFiles]);
+
   const addFiles = useCallback(
     (incoming: File[]) => {
       if (incoming.length === 0) return;
@@ -223,7 +285,7 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
       inFlight.current = true;
       setSending(true);
       const startedAt = Date.now();
-      const expectedAskMessageId = card.askMessageId ?? null;
+      const expectedAskMessageId = payload.expectedAskMessageId;
       const attachments = payload.attachments.map((path) => ({ path }));
       const outgoing =
         payload.selections.length > 0
@@ -283,9 +345,16 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
         const message = err instanceof Error && err.message ? err.message : 'Request failed';
         if (status === 504 && card.threadId) {
           if (mounted.current) {
-            setUnconfirmed({ ...payload, startedAt, needle: replyNeedle(outgoing), checked: 'not_yet' });
+            setUnconfirmed({
+              ...payload,
+              startedAt,
+              outgoing,
+              needle: replyNeedle(outgoing),
+              checked: 'not_yet',
+            });
           }
         } else if (status === 409) {
+          if (mounted.current) setUnconfirmed(null);
           toast.error('This card changed', { description: message });
           void refresh();
         } else {
@@ -297,7 +366,7 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
         if (mounted.current) setSending(false);
       }
     },
-    [card.id, card.askMessageId, card.threadId, decision, onSnapshot, onSent, refresh, clearFiles]
+    [card.id, card.threadId, decision, onSnapshot, onSent, refresh, clearFiles]
   );
 
   /**
@@ -307,6 +376,12 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
   const submit = useCallback(
     async (only?: DecisionSelection[]): Promise<boolean> => {
       if (inFlight.current || !open) return false;
+      if (unconfirmed !== null) {
+        toast.warning('Previous reply was not confirmed in time', {
+          description: 'Click Verify, Retry, or Dismiss in the banner before sending again.',
+        });
+        return false;
+      }
       if (!only && decision.problems.length > 0) {
         toast.warning(decision.problems[0].message);
         return false;
@@ -322,9 +397,27 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
       const selections = only ?? decision.selections;
       const text = note.trim();
       if (selections.length === 0 && !text && readyPaths.length === 0) return false;
-      return dispatch({ selections, note: text, lane, attachments: readyPaths });
+      return dispatch({
+        selections,
+        note: text,
+        lane,
+        attachments: readyPaths,
+        expectedAskMessageId: card.askMessageId ?? null,
+      });
     },
-    [open, decision.problems, decision.selections, uploadingCount, failedFiles.length, note, readyPaths, lane, dispatch]
+    [
+      open,
+      unconfirmed,
+      decision.problems,
+      decision.selections,
+      uploadingCount,
+      failedFiles.length,
+      note,
+      readyPaths,
+      lane,
+      card.askMessageId,
+      dispatch,
+    ]
   );
 
   /** After a timeout: look in the thread before offering to send again. */
@@ -338,8 +431,7 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
         (message) =>
           message.role === 'user' &&
           Date.parse(message.createdAt) >= pending.startedAt - 20_000 &&
-          pending.needle.length > 0 &&
-          squash(message.text).includes(pending.needle)
+          matchesOutgoingMessage(message.text, pending.outgoing, pending.needle)
       );
       if (!mounted.current) return;
       if (landed) {
@@ -371,12 +463,21 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
   const retryUnconfirmed = useCallback(async () => {
     const pending = unconfirmed;
     if (!pending) return;
+    if ((card.askMessageId ?? null) !== pending.expectedAskMessageId) {
+      setUnconfirmed(null);
+      toast.error('This card changed', {
+        description: 'A newer ask arrived before retrying. Review the card before sending.',
+      });
+      void refresh();
+      return;
+    }
     await dispatch(pending);
-  }, [unconfirmed, dispatch]);
+  }, [unconfirmed, card.askMessageId, dispatch, refresh]);
 
   const dismissUnconfirmed = useCallback(() => setUnconfirmed(null), []);
 
-  const canSendText = open && !sending && (hasNote || files.length > 0 || decision.selections.length > 0);
+  const canSendText =
+    open && !sending && unconfirmed === null && (hasNote || files.length > 0 || decision.selections.length > 0);
 
   return {
     note,

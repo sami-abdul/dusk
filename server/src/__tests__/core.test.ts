@@ -21,6 +21,7 @@ import {
   isTrackerAuthError,
 } from '../collectors/health.js';
 import {
+  classifyDefaultAction,
   extractDraftBlocks,
   findDispatchedMessageIndices,
   hashReplyText,
@@ -33,6 +34,7 @@ import {
 import { loadConfig } from '../config.js';
 import { normalizeCommsChannel, Store } from '../db.js';
 import { createApp } from '../index.js';
+import { validateAndComposeDecisions } from '../services/decisions.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { isTier1PushWorthy, isValidPushEndpoint } from '../services/push.js';
 import { VoiceService } from '../services/voice.js';
@@ -3401,6 +3403,277 @@ describe('Human-waiting Comms attention filter', () => {
       storedRow({ id: 'comm_archived', contact: 'Contact F', preview: 'Contact F: One more thing, can you add the export?', sourceFile: '2026-12-06-contact-f-whatsapp.md' })
     );
     expect(store.getCommsById('comm_archived')!.state).toBe('needs_reply');
+    store.close();
+  });
+
+  it('blocks irreversible merge/deploy/erase defaults, separates email feeds, preserves archived emails, and avoids Missive/client misclassification', () => {
+    // 1. Irreversible actions are never marked reversible or accepted via default choice
+    for (const action of [
+      'Merge PR #42 into main',
+      'Deploy the release to production',
+      'Permanently erase all backups',
+    ]) {
+      const classified = classifyDefaultAction(action);
+      expect(classified.hasDefault, action).toBe(true);
+      expect(classified.reversible, action).toBe(false);
+    }
+
+    const store = new Store(':memory:');
+    const cardRes = store.upsertCard({
+      fingerprint: 'fp_irrev_guard',
+      kind: 'decision',
+      workspace: 'ws-alpha',
+      priority: 'normal',
+      basePriority: 'normal',
+      score: 50,
+      status: 'open',
+      title: 'Release Guard',
+      summary: 'Merge PR #42 into main',
+      body: 'Merge PR #42 into main',
+      recommendedDefault: 'Merge PR #42 into main',
+      defaultDeadlinePkt: null,
+      reversibleDefault: true,
+      items: [
+        {
+          ask: 'Merge PR #42?',
+          defaultAction: 'Merge PR #42 into main',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+      threadId: 'thread-irrev',
+      threadTitle: 'Release Guard',
+      threadLink: 't3-thread://v2/env/thread-irrev',
+      sourceRef: 't3:thread-irrev',
+      sender: 'Release Guard',
+      channel: 'T3 Thread',
+      buriedTurns: 0,
+      askCreatedAt: new Date().toISOString(),
+      snoozedUntil: null,
+      resolvedAt: null,
+      resolutionNote: null,
+      appliedRuleIds: [],
+      metadata: {},
+    });
+    const reloaded = store.getCardById(cardRes.card.id)!;
+    expect(reloaded.items[0].reversible).toBe(false);
+    expect(reloaded.reversibleDefault).toBe(false);
+    const rejected = validateAndComposeDecisions(
+      {
+        ...reloaded,
+        items: [{ ...reloaded.items[0], reversible: true }],
+      },
+      { decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'Merge PR #42 into main' }] },
+      os.tmpdir()
+    );
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) expect(rejected.status).toBe(400);
+
+    // 2. Separate email feeds in different workspaces never collapse onto one conversation key
+    const sameThread = {
+      subjectOverride: 'Contract review',
+      lastSender: 'Partner One <partner.one@client.example>',
+      isOperatorLast: false,
+    };
+    const keyWsA = conversationKeyForVaultFile('2026-12-18-ws-a-zoho-inbox-120000.md', 'Email', sameThread);
+    const keyWsB = conversationKeyForVaultFile('2026-12-18-ws-b-gmail-inbox-120000.md', 'Email', sameThread);
+    expect(keyWsA).not.toBe(keyWsB);
+
+    // 3. Archiving a noon email survives a 13:00 snapshot of the same feed carrying a different subject
+    store.upsertCommsItem({
+      id: 'comm_email_noon',
+      workspace: 'ws-alpha',
+      channel: 'Email',
+      direction: 'inbound',
+      state: 'needs_reply',
+      conversationKey: 'email:ws-a-zoho:invoice:partner.one@client.example',
+      waitReason: null,
+      contact: 'Partner One',
+      subject: 'Invoice · 2026-12-18',
+      preview: 'Partner One: Attached invoice',
+      fullText: 'Attached invoice',
+      sourceFile: '2026-12-18-ws-a-zoho-1200.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T12:00:00.000Z',
+      updatedAt: '2026-12-18T12:00:00.000Z',
+    });
+    store.updateCommsState('comm_email_noon', 'archived');
+    store.upsertCommsItem({
+      id: 'comm_email_1300',
+      workspace: 'ws-alpha',
+      channel: 'Email',
+      direction: 'inbound',
+      state: 'needs_reply',
+      conversationKey: 'email:ws-a-zoho:roadmap:contact.b@client.example',
+      waitReason: null,
+      contact: 'Contact B',
+      subject: 'Roadmap · 2026-12-18',
+      preview: 'Contact B: Quick roadmap question?',
+      fullText: 'Quick roadmap question?',
+      sourceFile: '2026-12-18-ws-a-zoho-1300.md',
+      threadId: null,
+      threadLink: null,
+      createdAt: '2026-12-18T13:00:00.000Z',
+      updatedAt: '2026-12-18T13:00:00.000Z',
+    });
+    expect(
+      store.pruneSupersededVaultSnapshots([{ id: 'comm_email_1300', sourceFile: '2026-12-18-ws-a-zoho-1300.md' }])
+    ).toBe(0);
+    expect(store.getCommsById('comm_email_noon')).not.toBeNull();
+    expect(store.getCommsById('comm_email_noon')!.state).toBe('archived');
+
+    // 4. Successive email snapshots in one feed preserve an unanswered question followed by "Thanks"
+    const tmpVault = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-email-burst-'));
+    try {
+      const meetingsDir = path.join(tmpVault, 'meetings');
+      fs.mkdirSync(meetingsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-ws-a-zoho-1200.md'),
+        [
+          '---',
+          'source: zoho-mail',
+          'title: Partner One',
+          '---',
+          '- **Sender:** Partner One <partner.one@client.example>',
+          '- **Subject:** Launch scope',
+          '',
+          'Can you confirm whether the export API ships this week?',
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, '2026-12-18-ws-a-zoho-1300.md'),
+        [
+          '---',
+          'source: zoho-mail',
+          'title: Partner One',
+          '---',
+          '- **Sender:** Partner One <partner.one@client.example>',
+          '- **Subject:** Re: Launch scope',
+          '',
+          'Thanks!',
+        ].join('\n')
+      );
+      const scanned = collectVaultComms({
+        ...loadConfig(),
+        vaultDir: tmpVault,
+        operatorNames: ['Operator'],
+        operatorEmail: 'operator@team.example',
+        workspaces: [{ id: 'ws-a', label: 'Alpha', threadTitlePatterns: [], commsFilePatterns: ['ws-a'], trackerSources: [] }],
+      });
+      expect(scanned.items.length).toBe(1);
+      expect(scanned.items[0].state).toBe('needs_reply');
+      expect(scanned.items[0].messages?.length).toBe(2);
+    } finally {
+      fs.rmSync(tmpVault, { recursive: true, force: true });
+    }
+
+    // 5. Real client questions about password reset links or unsubscribe buttons are NEVER dropped as automated
+    const pwClient = extractLastMessages(
+      [
+        '---',
+        'source: zoho-mail',
+        'title: Partner One',
+        '---',
+        '- **Sender:** Partner One <partner.one@client.example>',
+        '- **Subject:** Password reset link expired',
+        '',
+        'Hey, the password reset link expired when I tried signing in. Can you resend?',
+      ].join('\n'),
+      'Email',
+      ['Operator'],
+      'operator@team.example'
+    )!;
+    expect(classifyCommsAttention({ channel: 'Email', parsed: pwClient }).state).toBe('needs_reply');
+
+    const unsubClient = extractLastMessages(
+      [
+        '---',
+        'source: zoho-mail',
+        'title: Partner One',
+        '---',
+        '- **Sender:** Partner One <partner.one@client.example>',
+        '- **Subject:** Footer bug',
+        '',
+        'Can you fix the unsubscribe button on the account settings page?',
+      ].join('\n'),
+      'Email',
+      ['Operator'],
+      'operator@team.example'
+    )!;
+    expect(classifyCommsAttention({ channel: 'Email', parsed: unsubClient }).state).toBe('needs_reply');
+
+    // 6. Missive teammate quoting "do not reply" stays needs_reply on stored reclassification;
+    //    Missive external newsletter whose unsubscribe footer lives only in body is automated
+    const missiveTeammate = extractLastMessages(
+      [
+        '---',
+        'channel: missive',
+        'title: Client Tech',
+        '---',
+        '```json',
+        JSON.stringify({
+          internal_comments: [
+            { created_at: 1797480715, author: { name: 'Teammate One' }, body: 'Careful, the client wrote do not reply on the old thread — should we escalate?' },
+          ],
+          external_messages: [],
+        }),
+        '```',
+      ].join('\n'),
+      'Missive',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Missive', parsed: missiveTeammate }).state).toBe('needs_reply');
+    expect(
+      classifyStoredCommsItem({
+        id: 'comm_m_team',
+        workspace: 'ws-a',
+        channel: 'Missive',
+        direction: 'inbound',
+        state: 'needs_reply',
+        contact: 'Client Tech',
+        subject: 'Client Tech · 2026-12-18',
+        preview: `Teammate One: ${missiveTeammate.lastLine}`,
+        fullText: missiveTeammate.tailBlock,
+        messages: missiveTeammate.messages,
+        sourceFile: '2026-12-18-client-missive-1200.md',
+        threadId: null,
+        threadLink: null,
+        createdAt: '2026-12-18T12:00:00.000Z',
+        updatedAt: '2026-12-18T12:00:00.000Z',
+      }).state
+    ).toBe('needs_reply');
+
+    const missiveNewsletter = extractLastMessages(
+      [
+        '---',
+        'channel: missive',
+        'title: Digest',
+        '---',
+        '```json',
+        JSON.stringify({
+          internal_comments: [],
+          external_messages: [
+            {
+              delivered_at: 1797480715,
+              preview: 'Top engineering updates this week',
+              body: '<p>Top engineering updates this week.</p><p><a href="https://example.com">Click here to unsubscribe from these emails</a></p>',
+              from_field: { name: 'Weekly News', address: 'editor@news.example' },
+            },
+          ],
+        }),
+        '```',
+      ].join('\n'),
+      'Missive',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Missive', parsed: missiveNewsletter })).toEqual({
+      direction: 'inbound',
+      state: 'waiting',
+      waitReason: 'automated',
+    });
+
     store.close();
   });
 });

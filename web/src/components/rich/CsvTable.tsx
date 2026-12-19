@@ -155,7 +155,12 @@ export default function CsvTable({
           </span>
           <span className={cn(TABLE_CAPTION, 'shrink-0')}>
             {query.trim() ? `${visible.length} of ${table.rows.length}` : table.rows.length}{' '}
-            {table.rows.length === 1 ? 'row' : 'rows'} · {columns} {columns === 1 ? 'column' : 'columns'}
+            {table.rows.length === 1 ? 'row' : 'rows'}
+            {table.truncated && typeof table.totalRows === 'number'
+              ? ` (showing first ${table.rows.length.toLocaleString()} of ${table.totalRows.toLocaleString()})`
+              : ''}
+            {' · '}
+            {columns} {columns === 1 ? 'column' : 'columns'}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1">

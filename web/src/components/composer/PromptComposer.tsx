@@ -405,7 +405,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           }
         }}
         placeholder={resolvedPlaceholder}
-        disabled={!reply.open}
+        disabled={!reply.open || Boolean(reply.unconfirmed)}
         minRows={1}
         maxRows={8}
         sendLabel="Send reply"

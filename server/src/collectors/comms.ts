@@ -110,7 +110,7 @@ const AUTOMATED_SUBJECT_RE = new RegExp(
     String.raw`\bsign[- ]in attempt\b`,
     String.raw`\b(?:unusual|suspicious) (?:sign[- ]in|login|activity)\b`,
     String.raw`\breset your password\b`,
-    String.raw`\bpassword reset (?:request|link|code|instructions)\b`,
+    String.raw`^\s*(?:your\s+)?password\s+reset\s+(?:request|link|code|instructions)\s*$|(?:\bhere\s+is\s+your|\byour)\s+password\s+reset\s+(?:link|code|instructions)\b`,
     String.raw`\b(?:daily|weekly|monthly|activity|notification|alert) digest\b`,
     String.raw`^\s*(?:updated invitation|invitation|accepted|declined|tentatively accepted)\s*:.*\s@\s`,
     String.raw`^\s*cancell?ed event\b`,
@@ -120,7 +120,7 @@ const AUTOMATED_SUBJECT_RE = new RegExp(
 
 /** Bulk-mail and do-not-reply footers. Checked on email bodies only, never on chat messages. */
 const AUTOMATED_BODY_RE =
-  /\bunsubscribe\b|manage (?:your )?(?:email |notification |subscription )?preferences|\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/i;
+  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences|\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/i;
 
 /** True when the sender is a machine mailbox or a notification service, never a person. */
 export function isAutomatedSender(sender: string): boolean {
@@ -459,7 +459,11 @@ export function classifyCommsAttention(input: {
   const nameFillers = [...(input.operatorNames ?? []), parsed.lastSender.replace(/<[^>]*>/g, ' ')];
   const runTexts =
     channel === 'Email'
-      ? [stripEmailSignOff(parsed.attentionText ?? run[run.length - 1]?.text ?? '')]
+      ? run.map((m, idx) =>
+          stripEmailSignOff(
+            idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+          )
+        )
       : run.map((m) => m.text);
   if (runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
@@ -513,6 +517,10 @@ export function extractVaultFileDate(filename: string): number {
  * - Email: one thread per subject and counterparty (the sender, or the recipient of an operator reply).
  * - Calls and everything else: the filename key, so each call stays its own row.
  */
+function emailAccountSlug(filename: string): string {
+  return vaultFileSlug(filename).replace(/-(?:inbox|sent|outbox|backlog|drafts|archive)$/i, '');
+}
+
 export function conversationKeyForVaultFile(
   filename: string,
   channel: string,
@@ -521,14 +529,14 @@ export function conversationKeyForVaultFile(
   if (channel === 'WhatsApp') return `whatsapp:${vaultFileSlug(filename)}`;
   if (channel === 'Missive') return `missive:${vaultFileSlug(filename)}`;
   if (channel === 'Email') {
-    const slug = vaultFileSlug(filename);
+    const account = emailAccountSlug(filename);
     const subject = normalizeEmailSubject(parsed?.subjectOverride ?? '');
     const counterpartyRaw = parsed?.isOperatorLast ? (parsed.recipient ?? '') : (parsed?.lastSender ?? '');
     const counterparty = counterpartyRaw && counterpartyRaw !== 'Email' ? senderIdentity(counterpartyRaw) : '';
-    if (subject && counterparty) return `email:${subject}:${counterparty}`;
-    if (subject) return `email:${slug}:${subject}`;
-    if (counterparty) return `email:${slug}:from:${counterparty}`;
-    return `email:${slug}`;
+    if (subject && counterparty) return `email:${account}:${subject}:${counterparty}`;
+    if (subject) return `email:${account}:${subject}`;
+    if (counterparty) return `email:${account}:from:${counterparty}`;
+    return `email:${account}`;
   }
   return dedupeKeyForVaultFilename(filename);
 }
@@ -820,7 +828,14 @@ function parseMissiveBody(
         }[];
       };
 
-      const entries: { ts: number; sender: string; text: string; external: boolean; address?: string }[] = [];
+      const entries: {
+        ts: number;
+        sender: string;
+        text: string;
+        bodyText: string;
+        external: boolean;
+        address?: string;
+      }[] = [];
       for (const c of payload.internal_comments ?? []) {
         const text = String(c.body ?? '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
@@ -828,19 +843,27 @@ function parseMissiveBody(
           ts: Number(c.created_at ?? 0),
           sender: c.author?.name?.trim() || 'Teammate',
           text,
+          bodyText: text,
           external: false,
         });
       }
       for (const m of payload.external_messages ?? []) {
-        const rawText = String(m.preview ?? m.body ?? '');
-        const text = (looksLikeHtml(rawText) ? stripHtmlToText(rawText) : rawText)
+        const rawPreview = String(m.preview ?? '');
+        const rawBody = String(m.body ?? '');
+        const previewClean = (looksLikeHtml(rawPreview) ? stripHtmlToText(rawPreview) : rawPreview)
           .replace(/\s+/g, ' ')
           .trim();
+        const bodyClean = (looksLikeHtml(rawBody) ? stripHtmlToText(rawBody) : rawBody)
+          .replace(/\s+/g, ' ')
+          .trim();
+        const text = previewClean || bodyClean;
+        const bodyText = bodyClean || previewClean;
         if (!text) continue;
         entries.push({
           ts: Number(m.delivered_at ?? 0),
           sender: m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact',
           text,
+          bodyText,
           external: true,
           address: m.from_field?.address?.trim() || undefined,
         });
@@ -866,6 +889,7 @@ function parseMissiveBody(
             isOperator: isOperatorSender(e.sender, operatorNames, operatorEmail),
             sentAt,
             text: boundedText,
+            external: e.external,
           };
         });
         return {
@@ -875,8 +899,10 @@ function parseMissiveBody(
           isOperatorLast: isOperatorSender(last.sender, operatorNames, operatorEmail),
           messages: structuredMessages,
           attentionText: last.text,
-          // Only an external email can be bulk mail. A teammate's comment is always a person.
-          bodyLooksAutomated: last.external && AUTOMATED_BODY_RE.test(last.text),
+          // Only an external email can be bulk mail. Inspect both preview and full stripped body.
+          bodyLooksAutomated:
+            last.external &&
+            (AUTOMATED_BODY_RE.test(last.bodyText) || AUTOMATED_BODY_RE.test(last.text)),
           lastSenderAddress: last.address,
         };
       }
@@ -1234,7 +1260,10 @@ export function classifyStoredCommsItem(item: CommsItem, operatorNames: string[]
   const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
   const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? '';
   const lastText = last?.text ?? previewSplit?.[2] ?? item.preview;
-  const scansBody = item.channel === 'Email' || item.channel === 'Missive';
+  // On Missive, only external emails can be automated bulk mail; internal teammate comments are
+  // never flagged by body keywords like "do not reply".
+  const scansBody =
+    item.channel === 'Email' || (item.channel === 'Missive' && last?.external === true);
   return classifyCommsAttention({
     channel: item.channel,
     operatorNames,
@@ -1250,7 +1279,11 @@ export function classifyStoredCommsItem(item: CommsItem, operatorNames: string[]
           ? messages
           : [{ id: 'stored', sender: lastSender, isOperator: false, sentAt: null, text: lastText }],
       attentionText: lastText,
-      bodyLooksAutomated: scansBody && (AUTOMATED_BODY_RE.test(item.fullText) || AUTOMATED_BODY_RE.test(lastText)),
+      bodyLooksAutomated:
+        scansBody &&
+        (item.channel === 'Email'
+          ? AUTOMATED_BODY_RE.test(item.fullText) || AUTOMATED_BODY_RE.test(lastText)
+          : AUTOMATED_BODY_RE.test(lastText)),
     },
   });
 }
@@ -1379,18 +1412,25 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const { fm, parsed } = load(entry)!;
       const channel = fm.channel ?? entry.channel;
 
-      // A WhatsApp chat is one log file per day. Prepend the days before the newest one so the
-      // thread, and the question of who spoke last, both read across midnight.
+      // Merge earlier files of the same WhatsApp chat or Email thread so the full conversation
+      // and unanswered-question burst stay intact across snapshots and days.
       let messages = parsed.messages.map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(entry.mtimeMs).toISOString() }));
-      if (channel === 'WhatsApp') {
+      if (channel === 'WhatsApp' || channel === 'Email') {
         const older = group.slice(winnerIndex + 1, winnerIndex + 1 + MAX_WHATSAPP_MERGE_FILES);
         for (const prev of older) {
           if (messages.length >= MAX_MERGED_MESSAGES) break;
           const prevLoaded = load(prev);
           if (!prevLoaded) continue;
           const seen = new Set(messages.map((m) => m.id));
+          const seenBodies = new Set(
+            messages.map((m) => `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`)
+          );
           const prevMessages = prevLoaded.parsed.messages
-            .filter((m) => !seen.has(m.id))
+            .filter((m) => {
+              if (seen.has(m.id)) return false;
+              const bodyKey = `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`;
+              return !seenBodies.has(bodyKey);
+            })
             .map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(prev.mtimeMs).toISOString() }));
           messages = [...prevMessages, ...messages].slice(-MAX_MERGED_MESSAGES);
         }
