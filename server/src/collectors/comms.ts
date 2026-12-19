@@ -908,12 +908,10 @@ function parseMissiveBody(
       for (const m of messageList) {
         const rawPreview = String(m.preview ?? '');
         const rawBody = String(m.body ?? '');
-        const previewClean = (looksLikeHtml(rawPreview) ? stripHtmlToText(rawPreview) : rawPreview)
-          .replace(/\s+/g, ' ')
-          .trim();
-        const bodyClean = (looksLikeHtml(rawBody) ? stripHtmlToText(rawBody) : rawBody)
-          .replace(/\s+/g, ' ')
-          .trim();
+        const previewLines = (looksLikeHtml(rawPreview) ? stripHtmlToText(rawPreview) : rawPreview).trim();
+        const bodyLines = (looksLikeHtml(rawBody) ? stripHtmlToText(rawBody) : rawBody).trim();
+        const previewClean = previewLines.replace(/\s+/g, ' ').trim();
+        const bodyClean = bodyLines.replace(/\s+/g, ' ').trim();
         const text = previewClean || bodyClean;
         const bodyText = bodyClean || previewClean;
         if (!text) continue;
@@ -923,7 +921,11 @@ function parseMissiveBody(
           text,
           bodyText,
           external: true,
-          automatedEvidence: AUTOMATED_BODY_RE.test(bodyText) || AUTOMATED_BODY_RE.test(text),
+          automatedEvidence:
+            AUTOMATED_BODY_RE.test(bodyLines) ||
+            AUTOMATED_BODY_RE.test(previewLines) ||
+            AUTOMATED_BODY_RE.test(bodyText) ||
+            AUTOMATED_BODY_RE.test(text),
           address: m.from_field?.address?.trim() || undefined,
         });
       }

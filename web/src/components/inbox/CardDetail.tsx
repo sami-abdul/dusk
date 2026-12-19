@@ -159,7 +159,14 @@ export function CardDetail({
   const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null);
   const decision = useDecisionDraft(card);
   const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
-  const reply = useCardReply({ card, decision, onSnapshot, onSent: timeline.refresh, knownMessageIds });
+  const reply = useCardReply({
+    card,
+    decision,
+    onSnapshot,
+    onSent: timeline.refresh,
+    knownMessageIds,
+    timelineReady: timeline.state === 'ready',
+  });
   const composerRef = useRef<PromptComposerHandle | null>(null);
 
   // ── Outbound draft: edited here, copied by the operator, never sent by the app ──

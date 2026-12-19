@@ -42,6 +42,8 @@ export interface UnconfirmedSend extends PendingSend {
   needle: string;
   /** Thread message IDs already present BEFORE this send was dispatched, so older identical replies never false-match Verify. */
   preSendMessageIds: string[];
+  /** True only when the thread timeline was loaded before send; without a baseline, Verify rejects pre-send timestamps strictly. */
+  hasPreSendBaseline?: boolean;
   /** `missing` once a check of the thread did not find it. */
   checked: 'not_yet' | 'missing';
 }
@@ -67,8 +69,35 @@ export function rememberSentForScope(scopeKey: string, text: string): void {
   sentHistoryByScope.set(scopeKey, list);
 }
 
+const UNCONFIRMED_KEY = (cardId: string) => `ci.unconfirmed.${cardId}`;
+const unconfirmedMemory = new Map<string, UnconfirmedSend>();
+const inFlightCardSends = new Set<string>();
+const unconfirmedListeners = new Set<(cardId: string, value: UnconfirmedSend | null) => void>();
+
+function notifyUnconfirmed(cardId: string, value: UnconfirmedSend | null): void {
+  for (const fn of unconfirmedListeners) {
+    try {
+      fn(cardId, value);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
 export function clearAllSentHistory(): void {
   sentHistoryByScope.clear();
+  for (const cardId of Array.from(unconfirmedMemory.keys())) {
+    unconfirmedMemory.delete(cardId);
+    notifyUnconfirmed(cardId, null);
+  }
+  try {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.startsWith('ci.unconfirmed.')) window.sessionStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage restrictions
+  }
 }
 
 const squash = (value: string): string => value.replace(/\s+/g, ' ').trim();
@@ -82,9 +111,6 @@ export function replyNeedle(message: string): string {
   const longest = lines.reduce((best, line) => (line.length > best.length ? line : best), '');
   return longest.slice(0, 120);
 }
-
-const UNCONFIRMED_KEY = (cardId: string) => `ci.unconfirmed.${cardId}`;
-const unconfirmedMemory = new Map<string, UnconfirmedSend>();
 
 function readUnconfirmed(cardId: string, askMessageId: string | null): UnconfirmedSend | null {
   const mem = unconfirmedMemory.get(cardId);
@@ -116,6 +142,7 @@ function writeUnconfirmed(cardId: string, value: UnconfirmedSend | null): void {
     } catch {
       // ignore storage restrictions
     }
+    notifyUnconfirmed(cardId, null);
     return;
   }
   unconfirmedMemory.set(cardId, value);
@@ -124,6 +151,7 @@ function writeUnconfirmed(cardId: string, value: UnconfirmedSend | null): void {
   } catch {
     // ignore storage restrictions
   }
+  notifyUnconfirmed(cardId, value);
 }
 
 function basenameOf(filePath: string): string {
@@ -162,7 +190,7 @@ function stripEnvelopeForMatch(message: string): string {
 export function matchesOutgoingMessage(
   threadMessageText: string,
   outgoingText: string,
-  needle: string,
+  _needle: string,
   attachments: string[] = []
 ): boolean {
   const msgSq = squash(threadMessageText);
@@ -178,31 +206,12 @@ export function matchesOutgoingMessage(
 
   if (msgSq === outSq) return true;
 
-  const msgLines = threadMessageText.split('\n').map(squash).filter(Boolean);
-  const coreOut = stripEnvelopeForMatch(outgoingText);
-  const coreSq = squash(coreOut);
-
-  if (!coreSq) {
-    // Attachments-only match already verified every basename above.
-    return attachments.length > 0;
+  const coreMsgSq = squash(stripEnvelopeForMatch(threadMessageText));
+  const coreOutSq = squash(stripEnvelopeForMatch(outgoingText));
+  if (!coreOutSq) {
+    return attachments.length > 0 && coreMsgSq === '';
   }
-
-  if (coreSq.length < 24) {
-    return msgLines.some((line) => line === coreSq);
-  }
-  if (msgSq.includes(coreSq)) return true;
-
-  const coreLines = coreOut.split('\n').map(squash).filter(Boolean);
-  if (coreLines.length > 1 && coreLines.every((cl) => msgLines.some((ml) => ml === cl || (cl.length >= 24 && ml.includes(cl))))) {
-    return true;
-  }
-
-  const trimmedNeedle = squash(needle);
-  if (!trimmedNeedle) return false;
-  if (trimmedNeedle.length < 24) {
-    return msgLines.some((line) => line === trimmedNeedle);
-  }
-  return msgSq.includes(trimmedNeedle);
+  return coreMsgSq === coreOutSq;
 }
 
 interface UseCardReplyArgs {
@@ -213,6 +222,8 @@ interface UseCardReplyArgs {
   onSent?: () => void;
   /** Known thread message IDs loaded before dispatch, used as a pre-send cursor for 504 Verify. */
   knownMessageIds?: string[];
+  /** True when the thread timeline successfully loaded before send. */
+  timelineReady?: boolean;
 }
 
 /**
@@ -221,7 +232,14 @@ interface UseCardReplyArgs {
  * decide endpoint, a reply with no answers to the reply endpoint, and both carry the ask the
  * operator was looking at, so the server refuses a reply to an ask that has since changed.
  */
-export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageIds = [] }: UseCardReplyArgs) {
+export function useCardReply({
+  card,
+  decision,
+  onSnapshot,
+  onSent,
+  knownMessageIds = [],
+  timelineReady = false,
+}: UseCardReplyArgs) {
   const [files, setFilesState] = useState<File[]>([]);
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   const [lane, setLane] = useState<'min' | 'max' | null>(null);
@@ -248,13 +266,24 @@ export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageI
   const filesRef = useRef<File[]>([]);
   const knownMessageIdsRef = useRef<string[]>(knownMessageIds);
   knownMessageIdsRef.current = knownMessageIds;
+  const timelineReadyRef = useRef<boolean>(timelineReady);
+  timelineReadyRef.current = timelineReady;
   const controllers = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     const live = controllers.current;
+    const onUnconfirmed = (changedCardId: string, value: UnconfirmedSend | null) => {
+      if (changedCardId !== boundAskRef.current.cardId) return;
+      if (value && (value.expectedAskMessageId ?? null) !== (boundAskRef.current.askMessageId ?? null)) {
+        return;
+      }
+      setUnconfirmedState(value);
+    };
+    unconfirmedListeners.add(onUnconfirmed);
     return () => {
       mounted.current = false;
+      unconfirmedListeners.delete(onUnconfirmed);
       for (const controller of live.values()) controller.abort();
       live.clear();
     };
@@ -409,11 +438,13 @@ export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageI
 
   const dispatch = useCallback(
     async (payload: PendingSend): Promise<boolean> => {
-      if (inFlight.current) return false;
+      if (inFlight.current || inFlightCardSends.has(card.id)) return false;
       inFlight.current = true;
+      inFlightCardSends.add(card.id);
       setSending(true);
       const startedAt = Date.now();
       const preSendMessageIds = knownMessageIdsRef.current.slice(-60);
+      const hasPreSendBaseline = timelineReadyRef.current;
       const expectedAskMessageId = payload.expectedAskMessageId;
       const attachments = payload.attachments.map((path) => ({ path }));
       const outgoing =
@@ -488,6 +519,7 @@ export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageI
             outgoing,
             needle: replyNeedle(outgoing),
             preSendMessageIds,
+            hasPreSendBaseline,
             checked: 'not_yet',
           };
           writeUnconfirmed(card.id, record);
@@ -509,6 +541,7 @@ export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageI
         return false;
       } finally {
         inFlight.current = false;
+        inFlightCardSends.delete(card.id);
         if (mounted.current) setSending(false);
       }
     },
@@ -521,8 +554,10 @@ export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageI
    */
   const submit = useCallback(
     async (only?: DecisionSelection[]): Promise<boolean> => {
-      if (inFlight.current || !open) return false;
-      if (unconfirmed !== null) {
+      if (inFlight.current || inFlightCardSends.has(card.id) || !open) return false;
+      const liveUnconfirmed = unconfirmed ?? readUnconfirmed(card.id, card.askMessageId ?? null);
+      if (liveUnconfirmed !== null) {
+        if (!unconfirmed) setUnconfirmedState(liveUnconfirmed);
         toast.warning('Previous reply was not confirmed in time', {
           description: 'Click Verify, Retry, or Dismiss in the banner before sending again.',
         });
@@ -583,11 +618,12 @@ export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageI
         return;
       }
       const preSendSet = new Set(pending.preSendMessageIds ?? []);
+      const minCreatedAt = pending.hasPreSendBaseline ? pending.startedAt - 10_000 : pending.startedAt;
       const landed = res.messages.some(
         (message) =>
           message.role === 'user' &&
           !preSendSet.has(message.id) &&
-          Date.parse(message.createdAt) >= pending.startedAt - 10_000 &&
+          Date.parse(message.createdAt) >= minCreatedAt &&
           matchesOutgoingMessage(message.text, pending.outgoing, pending.needle, pending.attachments)
       );
       if (landed) {

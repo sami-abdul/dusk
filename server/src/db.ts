@@ -1539,19 +1539,25 @@ export class Store {
    * are never cut off, so the list always holds exactly what the Comms badge counts.
    */
   listComms(): CommsItem[] {
-    const waiting = this.db
+    const active = this.db
       .prepare(
-        `SELECT * FROM comms_items WHERE direction = 'inbound' AND state = 'needs_reply'
+        `SELECT * FROM comms_items
+         WHERE (direction = 'inbound' AND state = 'needs_reply')
+            OR (direction = 'outbound_draft' AND state = 'pending_review')
          ORDER BY updated_at DESC`
       )
       .all() as Record<string, unknown>[];
     const others = this.db
       .prepare(
-        `SELECT * FROM comms_items WHERE NOT (direction = 'inbound' AND state = 'needs_reply')
+        `SELECT * FROM comms_items
+         WHERE NOT (
+           (direction = 'inbound' AND state = 'needs_reply')
+           OR (direction = 'outbound_draft' AND state = 'pending_review')
+         )
          ORDER BY updated_at DESC LIMIT 80`
       )
       .all() as Record<string, unknown>[];
-    return [...waiting, ...others]
+    return [...active, ...others]
       .map((r) => this.rowToComms(r))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }

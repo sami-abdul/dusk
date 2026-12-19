@@ -16,6 +16,14 @@ describe('unconfirmed send verification matching', () => {
     expect(matchesOutgoingMessage('yes, let us wait until Monday', outgoing, needle)).toBe(false);
     expect(matchesOutgoingMessage('yes', outgoing, needle)).toBe(true);
     expect(matchesOutgoingMessage('max lane\n\nyes', outgoing, needle)).toBe(true);
+    expect(matchesOutgoingMessage('Yes\nOnly for the demo', 'Yes', replyNeedle('Yes'))).toBe(false);
+    expect(
+      matchesOutgoingMessage(
+        'Use the blue ribbon in the French release\nDEPLOY TO LIVE',
+        'Use the blue ribbon in the French release\nDO NOT DEPLOY',
+        replyNeedle('Use the blue ribbon in the French release\nDO NOT DEPLOY')
+      )
+    ).toBe(false);
   });
 
   it('matches multi-line decision replies reliably without matching unrelated messages', () => {

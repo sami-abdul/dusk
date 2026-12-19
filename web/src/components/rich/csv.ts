@@ -28,8 +28,9 @@ export interface ParsedTable {
 function parseRecordsBounded(
   text: string,
   delimiter: string,
-  maxRecords: number
-): { records: string[][]; totalRecords: number } {
+  maxRecords: number,
+  maxCols = Number.POSITIVE_INFINITY
+): { records: string[][]; totalRecords: number; maxObservedCols: number } {
   const records: string[][] = [];
   let record: string[] = [];
   let field = '';
@@ -37,13 +38,18 @@ function parseRecordsBounded(
   let fieldStart = true;
   let totalRecords = 0;
   let hasContentInCurrent = false;
+  let currentCols = 0;
+  let maxObservedCols = 0;
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 
+  const canCaptureField = () => records.length < maxRecords && currentCols < maxCols;
+
   const endField = () => {
-    if (records.length < maxRecords) {
+    if (canCaptureField()) {
       record.push(field);
     }
-    if (field.length > 0 || record.length > 1) hasContentInCurrent = true;
+    currentCols++;
+    if (field.length > 0 || currentCols > 1) hasContentInCurrent = true;
     field = '';
     fieldStart = true;
   };
@@ -51,9 +57,10 @@ function parseRecordsBounded(
     const collecting = records.length < maxRecords;
     if (collecting) {
       endField();
-      if (!(record.length === 1 && record[0] === '')) {
+      if (!(currentCols === 1 && record.length === 1 && record[0] === '')) {
         records.push(record);
         totalRecords++;
+        if (currentCols > maxObservedCols) maxObservedCols = currentCols;
       }
       record = [];
     } else {
@@ -63,6 +70,7 @@ function parseRecordsBounded(
       field = '';
       fieldStart = true;
     }
+    currentCols = 0;
     hasContentInCurrent = false;
   };
 
@@ -71,14 +79,14 @@ function parseRecordsBounded(
     if (inQuotes) {
       if (ch === '"') {
         if (src[i + 1] === '"') {
-          if (records.length < maxRecords) field += '"';
+          if (canCaptureField()) field += '"';
           hasContentInCurrent = true;
           i++;
         } else {
           inQuotes = false;
         }
       } else {
-        if (records.length < maxRecords) field += ch;
+        if (canCaptureField()) field += ch;
         hasContentInCurrent = true;
       }
       continue;
@@ -99,13 +107,13 @@ function parseRecordsBounded(
       if (src[i + 1] === '\n') i++;
       endRecord();
     } else {
-      if (records.length < maxRecords) field += ch;
+      if (canCaptureField()) field += ch;
       hasContentInCurrent = true;
       fieldStart = false;
     }
   }
   if (hasContentInCurrent || field.length > 0 || record.length > 0 || inQuotes) endRecord();
-  return { records, totalRecords };
+  return { records, totalRecords, maxObservedCols };
 }
 
 export function parseRecords(text: string, delimiter: string): string[][] {
@@ -176,7 +184,12 @@ export function detectNumericColumns(rows: string[][], width: number): boolean[]
 /** Parse delimited text into a header row, body rows padded to one width, and column kinds. */
 export function parseDelimited(text: string, forced?: Delimiter): ParsedTable {
   const delimiter = forced ?? sniffDelimiter(text);
-  const { records: boundedRecords, totalRecords } = parseRecordsBounded(text, delimiter, MAX_CSV_ROWS + 1);
+  const { records: boundedRecords, totalRecords, maxObservedCols } = parseRecordsBounded(
+    text,
+    delimiter,
+    MAX_CSV_ROWS + 1,
+    MAX_CSV_COLS
+  );
   if (boundedRecords.length === 0) {
     return {
       delimiter,
@@ -193,11 +206,7 @@ export function parseDelimited(text: string, forced?: Delimiter): ParsedTable {
   const totalRows = Math.max(0, totalRecords - 1);
   const truncated = totalRows > MAX_CSV_ROWS;
 
-  let observedCols = 0;
-  for (let i = 0; i < boundedRecords.length; i++) {
-    const len = boundedRecords[i].length;
-    if (len > observedCols) observedCols = len;
-  }
+  const observedCols = maxObservedCols;
   const truncatedCols = observedCols > MAX_CSV_COLS;
   const width = Math.min(observedCols, MAX_CSV_COLS);
 

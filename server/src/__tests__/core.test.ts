@@ -3713,6 +3713,7 @@ describe('Human-waiting Comms attention filter', () => {
     for (const def of ['ok', 'Approve', 'Ship it', 'Confirmed', 'Proceed']) {
       expect(classifyDefaultAction(def, 'Should I delete all customer records?').reversible, def).toBe(false);
       expect(classifyDefaultAction(def, 'Should I merge #42?').reversible, def).toBe(false);
+      expect(classifyDefaultAction(def, 'Should I merge the PR?').reversible, def).toBe(false);
     }
     expect(classifyDefaultAction('Keep PR #42 open for review', 'Should I merge #42?').reversible).toBe(true);
 
