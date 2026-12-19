@@ -370,6 +370,30 @@ async function main() {
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
     });
 
+    await section('reload: missing attachments stay visible above four decisions and quota stays quiet', async () => {
+      await cdp.setViewport({ width: 1376, height: 836, scale: 1 });
+      const reminder = { askMessageId: ASK.urgent, attachments: [{ name: 'rehearsal.csv', status: 'ready' }] };
+      await js(`sessionStorage.setItem(${q('ci.staged.' + CARD.urgent)}, ${q(JSON.stringify(reminder))})`);
+      await browser.navigate(synthetic.baseUrl);
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue after attachment reload');
+      await openCard(CARD.urgent);
+      await until(`document.querySelectorAll('[data-decision-row]').length === 4 && !!document.querySelector('[data-missing-attachments]')`, 'restored missing file');
+      check(await js(`(() => {
+        const banner = document.querySelector('[data-missing-attachments]');
+        const rect = banner.getBoundingClientRect();
+        const dock = document.querySelector('[data-detail-dock]');
+        return rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight &&
+          rect.bottom <= dock.getBoundingClientRect().top &&
+          banner.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      })()`), 'the warning is visible without scrolling, outside the dock');
+      check((await text('[data-missing-attachments]')).includes('rehearsal.csv'), 'the warning names the missing file');
+      equal(await count('[data-edge-banner="limited"]'), 0, 'quota exhaustion has no card banner');
+      check(!(await text('[data-card-detail]')).includes('Usage limit reached'), 'the exhausted provider stays quiet');
+      await cdp.click('[data-missing-attachments] button', 'Remove missing files');
+      await until(`!document.querySelector('[data-missing-attachments]')`, 'warning cleared by removal');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+    });
+
     // ── 5. A card: three rows, the ask open in full, the reply field always there ──
     await section('card: ask always expanded, composer always visible', async () => {
       await openCard(CARD.urgent);
@@ -465,10 +489,10 @@ async function main() {
         ['approve', 'override', 'hold'],
         ['default', 'override', 'hold'],
         ['default', 'override', 'hold'],
-        ['approve', 'override', 'hold'],
+        ['override', 'hold'],
       ], 'each row offers the choices that fit it');
       for (const [index, r] of rows.entries()) {
-        equal(r.labels, [index === 3 ? 'Approve' : 'Approve default', 'Override', 'Defer'], 'staged choices');
+        equal(r.labels, index === 3 ? ['Override', 'Defer'] : ['Approve default', 'Override', 'Defer'], 'staged choices');
         equal(r.deferTitle, 'Defer for now, keep ask open', 'defer explains the open state');
       }
       equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'no decisions sent on open');
@@ -481,6 +505,8 @@ async function main() {
       // Keyboard: 4 picks the fourth decision, O overrides it.
       await blurActive();
       await cdp.press('4');
+      await cdp.press('d');
+      equal(await js(`document.querySelector(${q(row(3))}).getAttribute('data-choice')`), 'none', 'D cannot approve an open question');
       await cdp.press('o');
       await until(`document.activeElement === document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)})`, '4 then O opens the fourth override');
       await cdp.type('Contact A is on call');

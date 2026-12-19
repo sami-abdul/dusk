@@ -1,5 +1,6 @@
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
+import { proposedDefaultAction, requiresExplicitAnswer } from '../../../../server/src/services/decision-policy';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
@@ -19,6 +20,8 @@ export interface RowModel {
   context: string | null;
   defaultAction: string;
   hasDefault: boolean;
+  reversible: boolean;
+  requiresAnswer: boolean;
   proposal: ProposalKind;
   /**
    * A staged choice. Only `default` rows can also participate in Take all defaults.
@@ -85,12 +88,14 @@ function describeItem(
   index: number,
   answered: StoredAnswer | null
 ): RowModel {
-  const defaultAction = (item.defaultAction ?? '').trim();
-  const hasDefault = Boolean(item.hasDefault && defaultAction.length > 0);
+  const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
+  const hasDefault = Boolean(defaultAction);
+  const reversible = hasDefault && item.reversible;
+  const requiresAnswer = !hasDefault && requiresExplicitAnswer(item.ask);
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
-  const safe = hasDefault && item.reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
-  const accept = sensitive ? null : safe ? 'default' : 'approve';
+  const safe = reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
+  const accept = sensitive || requiresAnswer ? null : safe ? 'default' : 'approve';
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -98,6 +103,8 @@ function describeItem(
     context: item.context?.trim() ? item.context.trim() : null,
     defaultAction,
     hasDefault,
+    reversible,
+    requiresAnswer,
     proposal: !hasDefault ? 'none' : accept === 'default' ? 'will' : 'needs_approval',
     accept,
     canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
@@ -115,6 +122,7 @@ export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | '
 
 /** The choices a row offers, in display order. Only what the server will accept. */
 export function choicesFor(row: RowModel): DecisionChoice[] {
+  if (row.requiresAnswer) return ['override', 'hold'];
   const choices: DecisionChoice[] = [row.accept ?? 'approve', 'override', 'hold'];
   if (row.canDone) choices.push('done');
   return choices;

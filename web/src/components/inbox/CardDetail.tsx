@@ -21,6 +21,7 @@ import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
+import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
@@ -755,11 +756,6 @@ export function CardDetail({
       timeline.refresh();
       if (res.resolved) {
         cardToast.success('Answer submitted to T3', toastLink);
-      } else {
-        cardToast('Answer sent to T3', {
-          ...toastLink,
-          description: 'Card stays open until T3 marks the pending question resolved.',
-        });
       }
       return { resolved: res.resolved, stillPending: res.stillPending };
     },
@@ -1140,6 +1136,22 @@ export function CardDetail({
         </MessageScrollerContent>
         <JumpToLatest />
       </MessageScroller>
+
+      {reply.missingFiles.length > 0 && (
+        <div className="shrink-0 px-3 pt-2.5 sm:px-5">
+          <Banner role="alert" status="warning" size="compact" className="mx-auto max-w-[820px]" data-missing-attachments>
+            <BannerTitle>Reloading cleared your attachments</BannerTitle>
+            <BannerDescription className="max-h-16 overflow-y-auto [overflow-wrap:anywhere]">
+              Reattach {reply.missingFiles.map((item) => item.name).join(', ')} or remove the missing files before sending.
+            </BannerDescription>
+            <BannerActions>
+              <BannerAction variant="secondary" onClick={reply.dismissMissingFiles}>
+                Remove missing files
+              </BannerAction>
+            </BannerActions>
+          </Banner>
+        </div>
+      )}
 
       {/* Row 3: decisions and the reply field, docked — bounded height keeps header & Send visible on compact screens */}
       <div

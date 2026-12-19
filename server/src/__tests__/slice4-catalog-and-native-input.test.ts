@@ -706,6 +706,31 @@ describe('Slice 4: Live T3 provider catalog & native pending user-input support'
       expect(store.getCardById(card.id)?.status).toBe('open');
     });
 
+    it('checks every explicit read threadId before reserving an answer or closing the card', async () => {
+      const wrong = { threadId: 'thread-other' };
+      const right = { threadId: 'thread-native-1' };
+      const conflicts = [
+        wrong, { request: wrong }, { payload: wrong }, { data: wrong },
+        { ...right, request: { payload: { data: wrong } } }, { ...wrong, request: right },
+      ];
+      let envelope: object = {};
+      const { post, toolCalls, card, store } = await pendingFixture((_, args) => ({
+        ok: true, data: args.action === 'read'
+          ? { requestId: args.requestId, questions: sampleQuestions, ...envelope }
+          : args.action === 'respond' ? { responded: true } : { requestIds: [] },
+      }));
+      for (envelope of conflicts) {
+        const response = await post('same-answer');
+        expect(response.statusCode).toBe(409);
+        expect(response.json()).toMatchObject({ staleQuestions: true, error: expect.stringMatching(/different thread/i) });
+        expect(store.getCardById(card.id)?.status).toBe('open');
+      }
+      expect(toolCalls.map((c) => c.args.action)).toEqual(conflicts.map(() => 'read'));
+      envelope = { ...right, request: right };
+      expect((await post('same-answer')).json()).toMatchObject({ resolved: true });
+      expect(toolCalls.slice(-3).map((c) => c.args.action)).toEqual(['read', 'respond', 'list']);
+    });
+
     it.each([{ ok: false }, { responded: false }, { isError: true }, { error: 'Request already closed' }, {}])(
       'rejects a negative or empty tool acknowledgement %j before listing or closing', async (response) => {
         const { post, toolCalls, store, card } = await pendingFixture((_, args) => ({

@@ -154,7 +154,7 @@ export function DecisionPanel({
       }
       // A folded list takes no blind choices: its letter keys wait until it is open again.
       if (event.shiftKey || !activeRow || folded) return;
-      if (letter === 'd') {
+      if (letter === 'd' && !activeRow.requiresAnswer) {
         event.preventDefault();
         choose(activeRow, activeRow.accept ?? 'approve');
       } else if (letter === 'o') {

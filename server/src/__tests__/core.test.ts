@@ -166,6 +166,50 @@ Summary paragraph for the thread.
   });
 });
 
+describe('Comms replies in group conversations', () => {
+  const budget = '**Client A**: Operator, will you approve the budget today?';
+  const demo = '**Client B**: When is the demo?';
+  const answered = '**Teammate**: The demo starts at 3pm.';
+  const classify = (...lines: string[]) => classifyCommsAttention({
+    channel: 'WhatsApp', operatorNames: ['Operator'], teamMemberNames: ['Teammate', 'Teammate B'],
+    parsed: extractLastMessages(lines.join('\n'), 'WhatsApp', ['Operator'])!,
+  });
+
+  it.each([
+    [demo, answered],
+    [demo, '**Operator**: The demo starts at 3pm.'],
+    ['**Client B**: Where are the files?', '**Client B**: Never mind, found them.'],
+    ['**Client B**: Is the invoice paid?', '**Teammate**: The invoice was already paid. No reply needed on that.'],
+    ['**Client B**: Thanks!', '**Teammate**: The invoice was already paid. No reply needed on that.'],
+    [demo, '**Client A**: Never mind the budget.'],
+  ])('preserves a pending topic across %s and %s', (question, reply) => {
+    expect(classify(budget, question, reply)).toEqual({ state: 'needs_reply', direction: 'inbound', waitReason: null });
+    expect(classify(budget, question, reply, '**Client B**: Thanks!').state).toBe('needs_reply');
+  });
+
+  it.each(['**Client B**: Thank you!', '**Client B**: Thanks!', '**Teammate B**: Got it, thanks'])(
+    'preserves confirmed team answers before %s without treating thanks as an answer', (thanks) => {
+      expect(classify(demo, answered, thanks).waitReason).toBe('handled_by_team');
+      expect(classify(demo, thanks).state).toBe('needs_reply');
+      expect(classify(demo, '**Teammate**: I am not sure.', thanks).state).toBe('needs_reply');
+      expect(classify(demo, answered, thanks, budget).state).toBe('needs_reply');
+    }
+  );
+
+  it('lets separate answers and withdrawals resolve their own asks in either order', () => {
+    const approval = '**Teammate**: The budget is approved.';
+    expect(classify(budget, demo, answered, approval).waitReason).toBe('handled_by_team');
+    expect(classify(budget, demo, approval, answered, '**Client B**: Thanks!').waitReason).toBe('handled_by_team');
+    expect(classify(budget, demo, answered, '**Operator**: Budget approved.').waitReason).toBe('operator_replied');
+    expect(classify(budget, demo, '**Operator**: The demo starts at 3pm.', '**Client B**: [image omitted]').state).toBe('needs_reply');
+    expect(classify('**Client A**: I will send the notes.', demo, answered).waitReason).toBe('handled_by_team');
+    expect(classify(budget, demo, '**Client A**: Never mind the budget.', answered).waitReason).toBe('handled_by_team');
+    expect(classify(demo, answered, '**Client B**: Thanks, can you share the link?').state).toBe('needs_reply');
+    expect(classify(budget, '**Client B**: Never mind, found them.').state).toBe('needs_reply');
+    expect(classify(demo, '**Client B**: Never mind, found it.').waitReason).toBe('acknowledged');
+  });
+});
+
 describe('Anti-burial SQLite store, auto-resolution, and preference learning', () => {
   const baseCardInput = (): Omit<InboxCard, 'id' | 'updatedAt'> => ({
     fingerprint: 'fp_test_1',
@@ -202,6 +246,63 @@ describe('Anti-burial SQLite store, auto-resolution, and preference learning', (
     resolutionNote: null,
     appliedRuleIds: [],
     metadata: {},
+  });
+
+  it.each([
+    'none', 'wait', 'wait for your choice', 'I will wait', 'I will wait for your answer.',
+    'no default proposed', 'No default', 'wait for operator', 'hold until you reply', 'do not proceed',
+    'nothing', 'n/a', 'Do nothing', 'I’ll wait for approval', 'No action needed.',
+    'I will not proceed', 'I will take no action.', 'No-op', 'Not applicable',
+  ])('drops the non-action %s from collected, cached and submitted defaults', (defaultAction) => {
+    const ask = 'Which branch should I use, blue or amber?';
+    const absent = { hasDefault: false, defaultAction: '', reversible: false };
+    expect(parseClosingBlock(`NEEDS YOU\nNeeds operator: ${ask}\nDefault: ${defaultAction}`)?.items[0]).toMatchObject(absent);
+    const items = [{ ask, defaultAction, hasDefault: true, reversible: true, deadlinePkt: null }];
+    const store = new Store(':memory:');
+    try {
+      const card = store.upsertCard({ ...baseCardInput(), items, recommendedDefault: defaultAction }).card;
+      expect(card.items[0]).toMatchObject(absent);
+      expect(card.recommendedDefault).toBeNull();
+      expect(card.reversibleDefault).toBe(false);
+      for (const choice of ['default', 'approve'] as const) {
+        expect(validateAndComposeDecisions({ ...card, items }, {
+          expectedAskMessageId: null,
+          decisions: [{ index: 0, choice, expectedDefaultAction: defaultAction }],
+        }, '')).toMatchObject({ ok: false, status: 400 });
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([
+    'Who is on call during the cutover?', 'Which branch should I use, blue or amber?',
+    'What is the test project ID?', 'What is the target repository?', 'Who will review the article?',
+    'Where should we store the logs?', 'When should we schedule the demo?', 'How should we name the column?',
+    'X or Y?', 'Should I choose blue or amber?', 'Please pick a region',
+  ])('requires an answer or deferral for %s', (ask) => {
+    const card = { ...baseCardInput(), id: 'card', updatedAt: '', askMessageId: 'ask',
+      items: [{ ask, hasDefault: false, defaultAction: '', reversible: false, deadlinePkt: null }] };
+    const compose = (choice: 'approve' | 'override' | 'hold') => validateAndComposeDecisions(card, {
+      expectedAskMessageId: 'ask',
+      decisions: [{ index: 0, choice, expectedDefaultAction: '', overrideText: 'Blue' }],
+    }, '');
+    expect(compose('approve')).toMatchObject({ ok: false, status: 400, error: expect.stringMatching(/explicit answer.*override.*defer/i) });
+    expect(compose('override')).toMatchObject({ ok: true, allResolved: true, message: 'Blue' });
+    expect(compose('hold')).toMatchObject({ ok: true, allResolved: false });
+  });
+
+  it.each([
+    'Choose blue', 'Choose A', 'Choose the blue branch', 'Can I push, yes or no?',
+    'Approve prod-db-cutover', 'Merge org/repo#42', 'Deploy to staging',
+    'May I run the rehearsal now?', 'Can I push the hotfix?', 'Should I enable the flag?', 'Shall I delete the old branch?',
+  ])('allows explicit approval of %s without accepting a wait default', (ask) => {
+    const card = { ...baseCardInput(), id: 'card', updatedAt: '', askMessageId: 'ask',
+      items: [{ ask, hasDefault: true, defaultAction: 'I will wait', reversible: true, deadlinePkt: null }] };
+    expect(validateAndComposeDecisions(card, {
+      expectedAskMessageId: 'ask',
+      decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }],
+    }, '')).toMatchObject({ ok: true, message: 'Approved. Please proceed.' });
   });
 
   it('preserves open card, increments buried turns, and auto-resolves when answered in T3', () => {

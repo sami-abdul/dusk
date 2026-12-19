@@ -2,6 +2,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BOOT_STALL_TIMEOUT_MS } from '@/App';
 import { AppBootSkeleton } from '@/components/LoadingSkeleton';
+import { CardDetail } from '@/components/inbox/CardDetail';
+import { FluidProvider } from '@/lib/fluid-provider';
+import { setStagedCardAttachments } from '@/lib/draft-store';
 import {
   classifyWorkstreamLaunchError,
   createWorkstreamClientRequestId,
@@ -129,6 +132,31 @@ afterEach(() => {
 });
 
 describe('Final QA polish: single-ask reply semantics, launch safety, snapshot validation, and boot recovery', () => {
+  it('places one missing-file alert before the entire scrollable dock on a four-decision card', () => {
+    const snapshot = makeValidSnapshot();
+    const card = snapshot.cards[0];
+    card.items = Array.from({ length: 4 }, (_, i) => ({
+      ask: `Approve step ${i + 1}`, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+    }));
+    setStagedCardAttachments(card.id, {
+      askMessageId: card.askMessageId ?? null, lane: null, files: [], uploads: {},
+      missing: [{ name: 'diagram.csv', status: 'ready' }],
+    });
+    try {
+      const html = renderToStaticMarkup(
+        <FluidProvider>
+          <CardDetail card={card} snapshot={snapshot} nowMs={Date.parse(snapshot.syncedAt)}
+            workspaceLabel={null} threadCount={1} threadFilterActive={false} onToggleThreadFilter={vi.fn()}
+            keysEnabled={false} onSnapshot={vi.fn()} onOpenHealth={vi.fn()} />
+        </FluidProvider>
+      );
+      expect(html.match(/data-missing-attachments/g)).toHaveLength(1);
+      expect(html).toMatch(/data-missing-attachments.*diagram\.csv.*Remove missing files.*data-detail-dock.*data-decision-panel.*data-prompt-composer/s);
+    } finally {
+      setStagedCardAttachments(card.id, null);
+    }
+  });
+
   it('keeps single-ask decision questions and deferrals open while closing concrete answers', () => {
     const decisionCard = { kind: 'decision' as const, items: [] };
     for (const keepOpen of [

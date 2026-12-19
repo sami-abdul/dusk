@@ -227,10 +227,10 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               disabled={disabled}
               inputRef={registerInput}
               label={multi ? `Your answer for item ${row.number}` : 'Your answer'}
-              placeholder="What should the agent do instead?"
+              placeholder={row.requiresAnswer ? 'Enter your answer' : 'What should the agent do instead?'}
             />
           )}
-          {row.sensitive && (
+          {row.sensitive && !row.requiresAnswer && (
             <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
               Approve stages a reply. This ask stays open until you complete the step.
             </p>

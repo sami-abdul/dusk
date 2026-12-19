@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Check,
   Copy,
@@ -413,7 +413,8 @@ function SecretRequestCard({
 
 function UserInputRequestCard({
   request,
-  scopeKey,
+  storageKey,
+  sourceHash,
   threadLink,
   onSubmitAnswers,
   onInsertIntoComposer,
@@ -421,7 +422,8 @@ function UserInputRequestCard({
   disabled = false,
 }: {
   request: T3UserInputRequest;
-  scopeKey?: string;
+  storageKey: string;
+  sourceHash: string;
   threadLink?: string | null;
   onSubmitAnswers?: (
     answers: Record<string, string>,
@@ -431,43 +433,17 @@ function UserInputRequestCard({
   onSendReply?: (message: string) => Promise<void> | void;
   disabled?: boolean;
 }) {
-  const storageKey = useMemo(
-    () =>
-      scopedDraftKey(
-        scopeKey ?? 'global',
-        't3-user-input',
-        request.requestId ?? request.id ?? request.title ?? 'prompt'
-      ),
-    [scopeKey, request.requestId, request.id, request.title]
-  );
-  const sourceHash = useMemo(
-    () =>
-      request.questionsHash ||
-      simpleTextHash(
-        request.questions
-          .map(
-            (q) =>
-              `${q.id}:${q.header ?? ''}:${q.question}:${q.multiSelect ? '1' : '0'}:${q.options
-                .map((o) => `${o.label}:${o.description ?? ''}`)
-                .join(',')}`
-          )
-          .join('|')
-      ),
-    [request.questionsHash, request.questions]
-  );
-
-  const loadPersisted = useCallback((): {
-    selected: Record<string, string[]>;
-    custom: Record<string, string>;
-  } => {
+  const [initial] = useState(() => {
     const saved = readScopedDraft(storageKey, sourceHash);
     if (saved && !saved.sourceChanged) {
       try {
         const parsed = JSON.parse(saved.value) as {
           selected?: Record<string, string[]>;
           custom?: Record<string, string>;
+          stillPending?: boolean;
         };
         return {
+          stillPending: parsed?.stillPending === true,
           selected: parsed?.selected && typeof parsed.selected === 'object' ? parsed.selected : {},
           custom: parsed?.custom && typeof parsed.custom === 'object' ? parsed.custom : {},
         };
@@ -475,23 +451,20 @@ function UserInputRequestCard({
         // ignore invalid stored JSON
       }
     }
-    return { selected: {}, custom: {} };
-  }, [storageKey, sourceHash]);
+    return { selected: {}, custom: {}, stillPending: false };
+  });
 
-  const [selected, setSelected] = useState<Record<string, string[]>>(() => loadPersisted().selected);
-  const [custom, setCustom] = useState<Record<string, string>>(() => loadPersisted().custom);
+  const [selected, setSelected] = useState<Record<string, string[]>>(initial.selected);
+  const [custom, setCustom] = useState<Record<string, string>>(initial.custom);
   const [sending, setSending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submittedPendingNotice, setSubmittedPendingNotice] = useState(false);
-  const t3OpenUrl = safeT3Link(request.t3Url ?? threadLink);
+  const [stillPending, setStillPending] = useState(initial.stillPending);
+  const t3OpenUrl = safeT3Link(request.t3Url) ?? safeT3Link(threadLink);
 
-  useEffect(() => {
-    const restored = loadPersisted();
-    setSelected(restored.selected);
-    setCustom(restored.custom);
-    setSubmitError(null);
-    setSubmittedPendingNotice(false);
-  }, [loadPersisted]);
+  // A late callback from a previous question must leave the replacement draft alone.
+  const clearCurrentDraft = () => {
+    if (!readScopedDraft(storageKey, sourceHash)?.sourceChanged) clearScopedDraft(storageKey);
+  };
 
   const persistState = useCallback(
     (nextSelected: Record<string, string[]>, nextCustom: Record<string, string>) => {
@@ -509,7 +482,6 @@ function UserInputRequestCard({
 
   const toggleOption = (q: T3UserInputQuestion, value: string) => {
     setSubmitError(null);
-    setSubmittedPendingNotice(false);
     setSelected((prev) => {
       const current = prev[q.id] ?? [];
       const next = q.multiSelect
@@ -527,7 +499,6 @@ function UserInputRequestCard({
 
   const updateCustom = (qId: string, val: string) => {
     setSubmitError(null);
-    setSubmittedPendingNotice(false);
     setCustom((prev) => {
       const updated = { ...prev, [qId]: val };
       persistState(selected, updated);
@@ -550,26 +521,28 @@ function UserInputRequestCard({
   );
 
   const handleDirectSubmit = async () => {
-    if (!onSubmitAnswers || !request.questionsHash || !allQuestionsAnswered || sending || disabled) {
+    if (!onSubmitAnswers || !request.questionsHash || !allQuestionsAnswered || stillPending || sending || disabled) {
       return;
     }
     setSending(true);
     setSubmitError(null);
-    setSubmittedPendingNotice(false);
     try {
       const res = await onSubmitAnswers(answersMap, request.questionsHash);
       if (res && res.stillPending) {
-        setSubmittedPendingNotice(true);
+        setStillPending(true);
+        if (!readScopedDraft(storageKey, sourceHash)?.sourceChanged) {
+          writeScopedDraft(storageKey, JSON.stringify({ selected, custom, stillPending: true }), sourceHash);
+        }
       } else {
         setSelected({});
         setCustom({});
-        clearScopedDraft(storageKey);
+        clearCurrentDraft();
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to submit answer to T3';
       setSubmitError(msg);
       if (err instanceof ApiError && err.status === 409) {
-        clearScopedDraft(storageKey);
+        clearCurrentDraft();
       }
     } finally {
       setSending(false);
@@ -582,7 +555,7 @@ function UserInputRequestCard({
       onInsertIntoComposer(formattedReply);
       setSelected({});
       setCustom({});
-      clearScopedDraft(storageKey);
+      clearCurrentDraft();
       return;
     }
     if (!onSendReply) return;
@@ -591,7 +564,7 @@ function UserInputRequestCard({
       await onSendReply(formattedReply);
       setSelected({});
       setCustom({});
-      clearScopedDraft(storageKey);
+      clearCurrentDraft();
     } finally {
       setSending(false);
     }
@@ -656,7 +629,7 @@ function UserInputRequestCard({
                           type="button"
                           role={q.multiSelect ? 'checkbox' : 'radio'}
                           aria-checked={active}
-                          disabled={disabled || sending}
+                          disabled={disabled || sending || stillPending}
                           data-input-option={opt.value}
                           onClick={() => toggleOption(q, opt.value)}
                           className={cn(
@@ -684,7 +657,7 @@ function UserInputRequestCard({
                   <input
                     type="text"
                     value={custom[q.id] ?? ''}
-                    disabled={disabled || sending}
+                    disabled={disabled || sending || stillPending}
                     onChange={(e) => updateCustom(q.id, e.target.value)}
                     placeholder="Or type a custom answer..."
                     aria-label={`Custom answer for ${q.question}`}
@@ -705,39 +678,37 @@ function UserInputRequestCard({
             </div>
           )}
 
-          {submittedPendingNotice && (
-            <div
-              role="status"
-              data-user-input-still-pending
-              className="rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3 py-2 text-[12px] leading-[17px] text-[var(--u-high-ink)]"
-            >
-              Answer submitted to T3. This card will stay open until T3 marks the request resolved.
-            </div>
-          )}
-
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <span className="text-[11.5px] text-[var(--ink-tertiary)]">
-              {canDirectSubmit
-                ? allQuestionsAnswered
-                  ? 'Submits directly to T3 without leaving Command Inbox.'
-                  : `Answer ${totalQuestions - answeredCount} more ${totalQuestions - answeredCount === 1 ? 'question' : 'questions'} to submit.`
-                : 'Answer directly in T3, or stage your selection into the reply box below.'}
-            </span>
+            {stillPending ? (
+              <span role="status" data-user-input-still-pending className="text-[12px] text-[var(--ink-secondary)]">
+                Answer submitted — waiting for T3
+              </span>
+            ) : (
+              <span className="text-[11.5px] text-[var(--ink-tertiary)]">
+                {canDirectSubmit
+                  ? allQuestionsAnswered
+                    ? 'Submits directly to T3 without leaving Command Inbox.'
+                    : `Answer ${totalQuestions - answeredCount} more ${totalQuestions - answeredCount === 1 ? 'question' : 'questions'} to submit.`
+                  : 'Answer directly in T3, or stage your selection into the reply box below.'}
+              </span>
+            )}
             <div className="flex flex-wrap items-center gap-2">
-              {canDirectSubmit ? (
+              {canDirectSubmit || stillPending ? (
                 <>
-                  <Button
-                    type="button"
-                    size="compact"
-                    variant="primary"
-                    leadingIcon={Send}
-                    loading={sending}
-                    disabled={disabled || !allQuestionsAnswered}
-                    data-submit-user-input
-                    onClick={() => void handleDirectSubmit()}
-                  >
-                    {totalQuestions === 1 ? 'Submit answer' : 'Submit answers'}
-                  </Button>
+                  {!stillPending && (
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="primary"
+                      leadingIcon={Send}
+                      loading={sending}
+                      disabled={disabled || !allQuestionsAnswered}
+                      data-submit-user-input
+                      onClick={() => void handleDirectSubmit()}
+                    >
+                      {totalQuestions === 1 ? 'Submit answer' : 'Submit answers'}
+                    </Button>
+                  )}
                   {t3OpenUrl && (
                     <Button asChild size="compact" variant="secondary" trailingIcon={ExternalLink}>
                       <a href={t3OpenUrl} target="_blank" rel="noopener noreferrer" data-open-t3-input>
@@ -858,10 +829,22 @@ export function SecretRequestBanner({
     return <SecretRequestCard request={request} threadLink={threadLink} />;
   }
   if (request.kind === 'user_input_request') {
+    const storageKey = scopedDraftKey(
+      scopeKey ?? 'global', 't3-user-input', request.requestId ?? request.id ?? request.title ?? 'prompt'
+    );
+    const sourceHash = request.questionsHash || simpleTextHash(
+      request.questions.map((q) =>
+        `${q.id}:${q.header ?? ''}:${q.question}:${q.multiSelect ? '1' : '0'}:${q.options
+          .map((o) => `${o.label}:${o.description ?? ''}`).join(',')}`
+      ).join('|')
+    );
+    // T3 can reuse a request ID. Remount before paint, even if an old submit is still in flight.
     return (
       <UserInputRequestCard
+        key={`${storageKey}:${sourceHash}`}
         request={request}
-        scopeKey={scopeKey}
+        storageKey={storageKey}
+        sourceHash={sourceHash}
         threadLink={threadLink}
         onSubmitAnswers={onSubmitAnswers}
         onInsertIntoComposer={onInsertIntoComposer}

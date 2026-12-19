@@ -505,20 +505,6 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         )}
       </AnimatePresence>
 
-      {reply.missingFiles.length > 0 && (
-        <Banner role="alert" status="warning" size="compact" className="mb-2" data-missing-attachments>
-          <BannerTitle>Reloading cleared your attachments</BannerTitle>
-          <BannerDescription className="break-words">
-            Reattach {reply.missingFiles.map((item) => item.name).join(', ')} or remove the missing files before sending.
-          </BannerDescription>
-          <BannerActions>
-            <BannerAction variant="secondary" onClick={reply.dismissMissingFiles}>
-              Remove missing files
-            </BannerAction>
-          </BannerActions>
-        </Banner>
-      )}
-
       {waiting.length > 0 && (
         <ul data-upload-status className="mb-1.5 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[11.5px] leading-[16px]">
           {waiting.map((file) => {

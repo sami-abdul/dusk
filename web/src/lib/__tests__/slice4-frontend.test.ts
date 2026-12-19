@@ -14,6 +14,7 @@ import {
   SecretRequestBanner,
 } from '@/components/inbox/SecretRequestBanner';
 import { safeHttpUrl } from '@/lib/api';
+import { clearScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { normalizeProviderCatalogPayload } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
@@ -309,6 +310,35 @@ describe('Slice 4: Live catalog normalization & retired-model cleanup without re
 });
 
 describe('Slice 4: Native T3 user-input UI & capability boundaries', () => {
+  it('shows a submitted question as read-only and resets immediately on hash rotation under the same ID', () => {
+    const requestId = 'prompt-a';
+    const key = scopedDraftKey('card-a', 't3-user-input', requestId);
+    const render = (questionsHash: string) => renderToStaticMarkup(
+      createElement(FluidProvider, null, createElement(SecretRequestBanner, {
+        scopeKey: 'card-a', threadLink: 't3-thread://v2/example/thread-1',
+        request: { kind: 'user_input_request', requestId, questionsHash,
+          questions: [{ id: 'target', question: 'Which target?', allowCustom: true, options: [] }] },
+        onSubmitAnswers: async () => ({ resolved: false, stillPending: true }),
+      }))
+    );
+    const first = 'a'.repeat(64);
+    writeScopedDraft(key, JSON.stringify({ custom: { target: 'Blue' }, stillPending: true }), first);
+    try {
+      const waiting = render(first);
+      expect(waiting).toContain('data-user-input-still-pending');
+      expect(waiting).toContain('waiting for T3');
+      expect(waiting).toContain('data-open-t3-input');
+      expect(waiting).not.toContain('data-submit-user-input');
+      expect(waiting).toMatch(/<input[^>]*\sdisabled=/);
+      const next = render('b'.repeat(64));
+      expect(next).toContain('data-submit-user-input');
+      expect(next).not.toMatch(/data-user-input-still-pending|data-user-input-error|Blue|Answer submitted/);
+      expect(next).not.toMatch(/<input[^>]*\sdisabled=/);
+    } finally {
+      clearScopedDraft(key);
+    }
+  });
+
   it('parses requestId, questionsHash, headers, option descriptions, and builds structured answers map', () => {
     const hash = 'a'.repeat(64);
     const req = parseT3RuntimeRequest({

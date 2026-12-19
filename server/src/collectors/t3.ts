@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
+import { proposedDefaultAction } from '../services/decision-policy.js';
 import { normalizeCommsChannel } from '../db.js';
 import type {
   ActiveRunInfo,
@@ -236,21 +237,9 @@ export function classifyDefaultAction(
   defaultAction: string;
   reversible: boolean;
 } {
-  const defText = (rawDef ?? '').trim();
+  const defText = proposedDefaultAction(rawDef);
+  if (!defText) return { hasDefault: false, defaultAction: '', reversible: false };
   const lowerDef = defText.toLowerCase();
-  if (
-    !defText ||
-    /^(?:none(?:\s+needed|\s+proposed)?|n\/a|no\s+default|(?:use|take|follow|apply|do|go\s+with|pick|choose|select)\s+(?:the\s+)?(?:stated\s+|listed\s+|recommended\s+|proposed\s+)?(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|options?\s+above|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+above|\s+below)?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i.test(lowerDef)
-  ) {
-    return { hasDefault: false, defaultAction: '', reversible: false };
-  }
-  // Explicit "wait" / "hold" / "do nothing" means the agent will not act autonomously
-  if (/^(?:wait|hold|pause|do\s+nothing)\.?$/i.test(lowerDef)) {
-    return { hasDefault: false, defaultAction: '', reversible: false };
-  }
-  if (/^(?:wait\b|hold\b|pause\b|stop\b|do\s+nothing\b|none\b)/i.test(lowerDef)) {
-    return { hasDefault: false, defaultAction: defText, reversible: false };
-  }
   // Strip optional leading agent subject/modal/politeness ("Please ", "I will ", "We should ", "Auto-")
   // before testing leading irreversible action verbs.
   const strippedLead = lowerDef

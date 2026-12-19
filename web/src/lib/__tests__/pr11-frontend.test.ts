@@ -601,8 +601,20 @@ describe('Edge banners, T3 runtime request banner, and Automation settings norma
         })
       )
     );
-    expect(html).toContain('Usage limit reached on Slot Alpha');
+    expect(html).not.toContain('Usage limit reached');
+    expect(html).not.toContain('Switch provider');
+    expect(html).not.toContain('data-edge-banner');
+  });
+
+  it('keeps authentication actions visible even if the signed-out account is over quota', () => {
+    const html = renderToStaticMarkup(createElement(FluidProvider, null, createElement(ComposerEdgeBanners, {
+      online: true, activeSub: makeSub({ state: 'signed_out', canServe: false, fiveHourPct: 100 }),
+      onSwitchProvider: () => undefined, onOpenHealth: () => undefined,
+    })));
+    expect(html).toContain('data-edge-banner="signed_out"');
     expect(html).toContain('Switch provider');
+    expect(html).toContain('Open Health');
+    expect(html).not.toContain('Usage limit reached');
   });
 
   it('hides quota warnings for missing, partial, serving and unknown readings', () => {

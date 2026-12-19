@@ -57,12 +57,47 @@ describe('row models', () => {
     expect(choicesFor(irreversible)).toEqual(['approve', 'override', 'hold']);
     expect(proposalLead(irreversible)).toBe('Agent will, once you approve:');
 
-    expect(open.accept).toBe('approve');
+    expect(open.accept).toBeNull();
     expect(open.hasDefault).toBe(false);
-    expect(choicesFor(open)).toEqual(['approve', 'override', 'hold']);
-    expect(choicesFor(open).map((choice) => CHOICE_LABELS[choice])).toEqual(['Approve', 'Override', 'Defer']);
+    expect(choicesFor(open)).toEqual(['override', 'hold']);
+    expect(choicesFor(open).map((choice) => CHOICE_LABELS[choice])).toEqual(['Override', 'Defer']);
     expect(CHOICE_LABELS.default).toBe('Approve default');
     expect(proposalLead(open)).toBe('No default. Agent waits.');
+  });
+
+  it.each([
+    'none', 'wait', 'wait for your choice', 'I will wait', 'I will wait for your answer',
+    'no default proposed', 'no default', 'wait for operator', 'hold until you reply',
+    'do not proceed', 'nothing', 'n/a', 'I’ll wait for you.',
+  ])('excludes %s even on a cached reversible row and drops stale approvals', (defaultAction) => {
+    const rows = buildRowModels(card([item('Who is on call?', { defaultAction })]));
+    expect(rows[0]).toMatchObject({ hasDefault: false, reversible: false, defaultAction: '', accept: null });
+    expect(choicesFor(rows[0])).toEqual(['override', 'hold']);
+    expect(safeDefaultRows(rows, emptyDraft('msg_1'))).toEqual([]);
+    for (const choice of ['default', 'approve'] as const) {
+      expect(buildSelections(rows, { ...emptyDraft('msg_1'), rows: { '0': { choice, text: '' } } }).selections).toEqual([]);
+    }
+  });
+
+  it.each([
+    'Which branch should I use, blue or amber?', 'What is the target repository?', 'Who will review the article?',
+    'Where should we store the logs?', 'When should we schedule the demo?', 'How should we name the column?', 'X or Y?',
+  ])('only offers approval for %s when there is a proposal', (ask) => {
+    const [open, proposed] = buildRowModels(card([
+      item(ask, { hasDefault: false, defaultAction: '' }), item(ask, { defaultAction: 'Choose blue', reversible: false }),
+    ]));
+    expect(choicesFor(open)).toEqual(['override', 'hold']);
+    expect(choicesFor(proposed)).toEqual(['approve', 'override', 'hold']);
+  });
+
+  it.each([
+    'Choose blue', 'Choose A', 'Choose the blue branch', 'Can I push, yes or no?',
+    'Approve prod-db-cutover', 'Merge org/repo#42', 'Deploy to staging',
+    'May I run the rehearsal now?', 'Can I push the hotfix?', 'Should I enable the flag?', 'Shall I delete the old branch?',
+  ])('preserves approval for %s without a default', (ask) => {
+    const [row] = buildRowModels(card([item(ask, { defaultAction: 'Wait for your choice' })]));
+    expect(choicesFor(row)).toEqual(['approve', 'override', 'hold']);
+    expect(row.accept).toBe('approve');
   });
 
   it('never offers a one-click accept on a sensitive item, a draft card or a sign-in card', () => {

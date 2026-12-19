@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Gauge, KeyRound, WifiOff } from 'lucide-react';
+import { KeyRound, WifiOff } from 'lucide-react';
 import {
   Banner,
   BannerAction,
@@ -8,7 +8,6 @@ import {
   BannerDescription,
   BannerTitle,
 } from '@/components/ui/banner';
-import { formatRelativeTime } from '@/lib/api';
 import type { ActiveSubscriptionLike } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 
@@ -82,12 +81,7 @@ export interface ComposerEdgeBannersProps {
   onRetryConnection?: () => void;
 }
 
-/**
- * Unmistakable T3-style banners stacked directly above the composer for:
- * 1. Offline / Device disconnected
- * 2. Usage limit reached (`limited`) with 1-click button opening `ModelEffortPicker`
- * 3. Account signed out (`signed_out`) with 1-click switch + Health link
- */
+/** Surface connection and authentication failures. Quota stays in the provider picker. */
 export function ComposerEdgeBanners({
   online: onlineProp,
   sseDisconnected = false,
@@ -103,9 +97,8 @@ export function ComposerEdgeBanners({
   const showOffline = !online;
   const showDisconnected = online && sseDisconnected;
   const showSignedOut = sub?.status === 'signed_out';
-  const showLimited = sub?.status === 'limited';
 
-  if (!showOffline && !showDisconnected && !showSignedOut && !showLimited) {
+  if (!showOffline && !showDisconnected && !showSignedOut) {
     return null;
   }
 
@@ -183,35 +176,6 @@ export function ComposerEdgeBanners({
                       Open Health
                     </BannerAction>
                   )}
-                </BannerActions>
-              )}
-            </Banner>
-          </motion.div>
-        )}
-
-        {showLimited && sub && (
-          <motion.div
-            key="edge-limited"
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={spring.fast}
-            className="overflow-hidden"
-          >
-            <Banner status="warning" contrast="high" size="compact" icon={Gauge} data-edge-banner="limited">
-              <BannerTitle>
-                Usage limit reached on {sub.accountName}. Switch provider or model.
-              </BannerTitle>
-              {sub.resetsAt && (
-                <BannerDescription>
-                  Quota resets {formatRelativeTime(sub.resetsAt)}.
-                </BannerDescription>
-              )}
-              {onSwitchProvider && (
-                <BannerActions>
-                  <BannerAction variant="primary" onClick={onSwitchProvider}>
-                    Switch provider
-                  </BannerAction>
                 </BannerActions>
               )}
             </Banner>

@@ -80,6 +80,19 @@ const modelOptions = z.custom<Record<string, string>>(isValidT3Options, 'Invalid
 
 export { isAuthFollowUp } from './collectors/t3.js';
 
+// A read can carry the thread on the envelope, the request, or both.
+// Check every explicit ID so a matching outer ID cannot mask a different inner one.
+function hasConflictingThreadId(read: unknown, threadId: string): boolean {
+  const envelopes = [read];
+  for (const value of envelopes) {
+    if (!value || typeof value !== 'object') continue;
+    if ('threadId' in value && value.threadId !== threadId) return true;
+    const part = value as Record<string, unknown>;
+    envelopes.push(part.request, part.payload, part.data);
+  }
+  return false;
+}
+
 function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
   const allowed = new Set<string>([
     `http://127.0.0.1:${port}`,
@@ -2456,6 +2469,12 @@ export async function createApp(opts?: {
       }
 
       const readData = readRes.data && typeof readRes.data === 'object' ? readRes.data : {};
+      if (hasConflictingThreadId(readData, threadId)) {
+        return reply.code(409).send({
+          error: 'T3 returned a question for a different thread. Refresh before answering.',
+          staleQuestions: true,
+        });
+      }
       const nestedReq =
         readData.request && typeof readData.request === 'object'
           ? (readData.request as Record<string, unknown>)

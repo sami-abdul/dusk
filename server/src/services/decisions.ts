@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
+import { proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
@@ -117,8 +118,10 @@ export function remainingDecisionSummary(card: InboxCard) {
   ).priority);
   const priority: Priority = priorities.includes('urgent') || (earliest && Date.parse(earliest.deadlineAt!) <= Date.now())
     ? 'urgent' : priorities.includes('high') ? 'high' : 'normal';
-  const defaults = remaining.filter((item) => item.hasDefault).map((item) =>
-    remaining.length === 1 ? item.defaultAction : item.itemNumber + '. ' + item.defaultAction);
+  const defaults = remaining.flatMap((item) => {
+    const action = item.hasDefault && proposedDefaultAction(item.defaultAction);
+    return action ? [remaining.length === 1 ? action : item.itemNumber + '. ' + action] : [];
+  });
   const summary = first?.ask ?? 'All decisions answered';
   return {
     title: (card.threadTitle ? card.threadTitle + ': ' : '') + summary.slice(0, 90),
@@ -190,6 +193,13 @@ export function validateAndComposeDecisions(
     const itemNum = item.itemNumber ?? d.index + 1;
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
+    if (d.choice === 'approve' && !hasRealDefault && requiresExplicitAnswer(item.ask)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Item ${itemNum} needs an explicit answer. Use Override to provide one or Defer to leave it open.`,
+      };
+    }
     const sensitiveItem = isDecisionItemSensitive(item);
     const effectiveReversible = Boolean(item.reversible) && defaultInfo.reversible;
 

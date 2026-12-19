@@ -11,6 +11,7 @@ import {
 import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } from './collectors/t3.js';
 import { classifyWorkspace } from './config.js';
 import { evaluateCardWithRules } from './services/preferences.js';
+import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractValidAnsweredDecisions, remainingDecisionSummary } from './services/decisions.js';
 import type {
   AuditEntry,
@@ -2053,7 +2054,7 @@ export class Store {
             return {
               ...it,
               itemNumber: it.itemNumber ?? idx + 1,
-              defaultAction: String(it.defaultAction ?? '').trim(),
+              defaultAction: classified.defaultAction,
               hasDefault: it.hasDefault && classified.hasDefault,
               reversible:
                 Boolean(it.reversible) &&
@@ -2077,7 +2078,7 @@ export class Store {
     const metadata = JSON.parse(String(r.metadata_json || '{}'));
     const resolutionNote = r.resolution_note ? String(r.resolution_note) : null;
     const reason = ['superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically', 'settled_in_t3'].find((value) => value === resolutionNote);
-    const recommendedDefault = r.recommended_default ? String(r.recommended_default) : null;
+    const recommendedDefault = proposedDefaultAction(String(r.recommended_default ?? '')) || null;
     const rawReversibleDefault = Boolean(r.reversible_default);
     const effectiveReversibleDefault =
       rawReversibleDefault &&
