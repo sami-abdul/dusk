@@ -593,7 +593,7 @@ export function classifyCommsAttention(input: {
       )
   );
   const newestWithoutConditionalApproval = newest.replace(
-    /\b(?:if|once|when|after|until|before|unless|provided(?:\s+that)?|assuming|as\s+soon\s+as)\s+(?:(?:it|this|that|they|we|you|the\s+\w+)(?:['’]?(?:s|re|ve)|\s+(?:is|are|was|were|get|gets|has|have|been))?\s+){0,3}(?:been\s+)?(?:approved|signed\s+off)\b/gi,
+    /\b(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|the\s+moment|upon|subject\s+to|in\s+case|should|had|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b[^,.;:!?\n]*?\b(?:approved|signed\s+off)\b/gi,
     ' '
   );
   const teamExplicitlyApproves = /\b(?:approved|signed\s+off)\b/i.test(newestWithoutConditionalApproval);

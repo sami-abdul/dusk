@@ -3409,10 +3409,11 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
       await r11App.app.close();
     }
 
-    // 6. Decision deferrals: "Decision 1: Not yet." and "Not ready to approve yet" stay open
+    // 6. Decision deferrals: "Decision 1: Not yet." and "Not ready to approve yet" stay open; bolded answer closes
     expect(isGeneralFollowUp('Decision 1: Not yet.')).toBe(true);
     expect(isGeneralFollowUp('Not ready to approve yet')).toBe(true);
     expect(isGeneralFollowUp('Decision 1: B. Wait until Monday to start.')).toBe(false);
+    expect(isGeneralFollowUp('Decision 1: **B**. Wait until Monday to start.')).toBe(false);
 
     // 7. Conditional approvals stay needs_reply while real approval + future send resolves
     const commsTeam = (ask: string, reply: string) =>
@@ -3431,7 +3432,89 @@ if (sql.includes('FROM orchestration_v2_projection_threads')) {
       });
     expect(commsTeam('Can you approve the PO?', 'If approved, the PO will be sent at 5pm').state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'The PO will be sent once approved').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', 'The PO will be sent once finance has approved it').state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', "It will be sent once I've approved it").state).toBe('needs_reply');
+    expect(commsTeam('Can you approve the PO?', "It isn't approved yet, the PO will be sent at 5pm").state).toBe('needs_reply');
     expect(commsTeam('Can you approve the PO?', 'Approved, the PO will be sent at 5pm').waitReason).toBe('handled_by_team');
+
+    // 7b. Delayed (121s+) null-ID other-card echo and "Draft for Alpha (Email):" revision reconciliation
+    const r12App = await createApp({
+      disableTimer: true,
+      dbPath: ':memory:',
+      uploadsDir: file('uploads'),
+      configOverride: {
+        t3DataDir: directory,
+        t3HistoryBin: r11Reader,
+        t3CliBin: file('dispatch.cjs'),
+        vaultDir: directory,
+        apiToken: null,
+        workspaces,
+        operatorNames: ['Operator'],
+        excludeThreadTitlePatterns: ['secret excluded'],
+        metaThreadTitlePatterns: [],
+      },
+    });
+    const spy12 = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    try {
+      const { card: dec12 } = r12App.store.upsertCard({
+        fingerprint: 'r12-dec-121', kind: 'decision', workspace: 'test', priority: 'normal', basePriority: 'normal',
+        score: 50, status: 'open', title: 'Dec 121', summary: 'Dec 121', body: 'Dec 121',
+        recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null, askMessageId: 'ask-dec-121',
+        reversibleDefault: false, items: [{ ask: 'Confirm?', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        threadId: 'th-r12-121', threadTitle: 'T121', threadLink: null, sourceRef: 't3:th-r12-121',
+        sender: 'Agent', channel: 'T3', buriedTurns: 0, askCreatedAt: t0, snoozedUntil: null,
+        resolvedAt: null, resolutionNote: null, appliedRuleIds: [], metadata: {},
+      });
+      r12App.store.upsertCommsItem({
+        id: 'r12_121_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Delayed Partner', subject: 'D', preview: 'D body', fullText: 'D body', sourceFile: null,
+        sourceMessageId: 'ask-121-a', threadId: 'th-r12-121', threadLink: null, createdAt: t0, updatedAt: t0,
+      });
+      spy12.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r12App.app.inject({
+        url: '/api/comms/r12_121_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r12-121-1' },
+      })).statusCode).toBe(504);
+      const dispAt = Date.now();
+      r12App.store.recordDispatchedReply('th-r12-121', dec12.id, hashReplyText('Confirmed sent.'), new Date(dispAt).toISOString(), null);
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-121-a', thread_id: 'th-r12-121', role: 'assistant', created_by: 'assistant', created_at: t0, text: '**Draft for Delayed Partner, Email**\nD body' },
+        { message_id: 'echo-121s', thread_id: 'th-r12-121', role: 'user', created_by: 'user', created_at: new Date(dispAt + 121_000).toISOString(), text: 'Confirmed sent.' },
+      ]));
+      expect((await r12App.app.inject({
+        url: '/api/comms/r12_121_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r12-121-2' },
+      })).statusCode).toBe(409);
+
+      // "Draft for Alpha (Email):" followed by "Revise the draft for Alpha: ..." cleanly reconciles new draft
+      r12App.store.upsertCommsItem({
+        id: 'r12_paren_a', workspace: 'test', channel: 'Email', direction: 'outbound_draft', state: 'pending_review',
+        contact: 'Alpha', subject: 'P', preview: 'Paren v2', fullText: 'Paren v2', sourceFile: null,
+        sourceMessageId: 'ask-paren-v2', threadId: 'th-r12-paren', threadLink: null, createdAt: t1, updatedAt: t1,
+      });
+      spy12.mockResolvedValueOnce({ ok: false, stdout: '', stderr: 'timeout', timedOut: true, failedBeforeDelivery: false });
+      expect((await r12App.app.inject({
+        url: '/api/comms/r12_paren_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r12-p-1' },
+      })).statusCode).toBe(504);
+      const parenEchoAt = new Date(Date.now() + 1_000).toISOString();
+      fs.writeFileSync(tlFile, JSON.stringify([
+        { message_id: 'ask-paren-v1', thread_id: 'th-r12-paren', role: 'assistant', created_by: 'assistant', created_at: t0, text: 'Draft for Alpha (Email): Old body v1' },
+        { message_id: 'rev-paren', thread_id: 'th-r12-paren', role: 'user', created_by: 'user', created_at: t0, text: 'Revise the draft for Alpha: tighten the opening' },
+        { message_id: 'ask-paren-v2', thread_id: 'th-r12-paren', role: 'assistant', created_by: 'assistant', created_at: t1, text: 'Draft for Alpha (Email): Paren v2' },
+        { message_id: 'echo-paren', thread_id: 'th-r12-paren', role: 'user', created_by: 'user', created_at: parenEchoAt, text: 'Sent message to Alpha.' },
+      ]));
+      const dispatchesBeforeParen = spy12.mock.calls.length;
+      const rParen = await r12App.app.inject({
+        url: '/api/comms/r12_paren_a/confirm', method: 'POST',
+        payload: { action: 'approved_sent', clientRequestId: 'r12-p-2' },
+      });
+      expect(rParen.statusCode).toBe(200);
+      expect(spy12.mock.calls.length).toBe(dispatchesBeforeParen);
+    } finally {
+      spy12.mockRestore();
+      await r12App.app.close();
+    }
 
     // 8. Compact repo:other/repo label stays open
     const { cardResolutions } = await import('../services/card-dedup.js');

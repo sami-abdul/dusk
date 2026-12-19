@@ -176,6 +176,7 @@ describe('unconfirmed send verification matching', () => {
       'I want to decide this: B',
       'I need to decide between A and B: A',
       'Decision 1: B. Wait until Monday to start.',
+      'Decision 1: **B**. Wait until Monday to start.',
     ]) {
       expect(shouldKeepCardOpenOnReply(decisionCard, 1, decAnswer), decAnswer).toBe(false);
     }

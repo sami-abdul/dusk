@@ -501,7 +501,7 @@ export async function createApp(opts?: {
         }
         const plain = text.replace(/[*_>#`]/g, '');
         for (const m of plain.matchAll(
-          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:]{2,60}?)(?=[,\n:]|$)/gi
+          /\bdraft(?:\s+(?:email|whatsapp|message|reply|note))?\s+(?:for|to)\s+([^,\n:()]{2,60}?)(?=[,\n:()]|$)/gi
         )) {
           const c = m[1].trim().toLowerCase();
           if (c) contacts.add(c);

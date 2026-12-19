@@ -1397,17 +1397,11 @@ export class Store {
         if (r.card_id && excluded.has(r.card_id)) continue;
         const ms = Date.parse(r.created_at);
         if (!Number.isFinite(ms)) continue;
-        const floorOk =
-          opts.echoMs !== undefined && Number.isFinite(opts.echoMs)
-            ? ms >= opts.echoMs - 120_000
-            : opts.minTimestampMs === undefined ||
-              !Number.isFinite(opts.minTimestampMs) ||
-              ms >= opts.minTimestampMs - 120_000;
         const ceilOk =
           opts.echoMs === undefined ||
           !Number.isFinite(opts.echoMs) ||
           ms <= opts.echoMs + 5_000;
-        if (floorOk && ceilOk) return true;
+        if (ceilOk) return true;
       }
     }
     return false;
