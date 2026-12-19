@@ -158,7 +158,8 @@ export function CardDetail({
   const level = getUrgencyLevel(card, nowMs);
   const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null);
   const decision = useDecisionDraft(card);
-  const reply = useCardReply({ card, decision, onSnapshot, onSent: timeline.refresh });
+  const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
+  const reply = useCardReply({ card, decision, onSnapshot, onSent: timeline.refresh, knownMessageIds });
   const composerRef = useRef<PromptComposerHandle | null>(null);
 
   // ── Outbound draft: edited here, copied by the operator, never sent by the app ──

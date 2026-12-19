@@ -189,11 +189,12 @@ export function useVoiceRecorder(onTranscript: (text: string) => void) {
           if (!unmountedRef.current) setTranscribing(false);
         }
       };
-      activeTakeRef.current = take;
       recorder.start();
+      activeTakeRef.current = take;
       startMeter(stream);
       setRecording(true);
     } catch (err) {
+      if (activeTakeRef.current?.stream === stream) activeTakeRef.current = null;
       stopStream(stream);
       stopMeter();
       if (!unmountedRef.current) {

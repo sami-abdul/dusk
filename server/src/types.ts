@@ -149,13 +149,15 @@ export interface CommsMessage {
   text: string;
   /** For Missive rows: true on external emails, false on internal teammate comments. */
   external?: boolean;
+  /** True when the untruncated source body carried bulk-mail/automated markers. */
+  automatedEvidence?: boolean;
 }
 
 /**
  * Why an item is not waiting on the operator. `null` on items that need a reply and on
  * outbound drafts. Stored so the UI can explain why something is not counted.
  */
-export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call';
+export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed';
 
 export interface CommsItem {
   id: string;
@@ -267,6 +269,9 @@ export interface T3Project {
 
 export interface DashboardSnapshot {
   syncedAt: string;
+  /** Monotonic per-process sequence number so late HTTP responses never overwrite newer SSE state. */
+  snapshotSeq?: number;
+  serverBootId?: string;
   hostName: string;
   tailscaleUrl: string;
   workspaces: WorkspaceDefinition[];

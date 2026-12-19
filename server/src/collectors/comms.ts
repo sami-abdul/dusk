@@ -13,6 +13,7 @@ interface ParsedFrontmatter {
   title: string;
   date: string;
   source: string;
+  account: string;
 }
 
 function isOperatorSender(
@@ -100,6 +101,7 @@ const NOTIFICATION_SERVICE_RE =
  */
 const AUTOMATED_SUBJECT_RE = new RegExp(
   [
+    String.raw`^\s*(?:alert|cleared|closed|resolved|warning|critical|notice|notification)\s*:`,
     String.raw`\b(?:your|the) (?:otp|one[- ]time (?:pass(?:word|code)|code|pin)|verification code|security code|login code|sign[- ]in code)\b`,
     String.raw`\b(?:otp|verification code|security code|one[- ]time (?:pass(?:word|code)|code|pin))\s*(?:is|:)\s*\d{4,8}\b`,
     String.raw`\b\d{4,8} is your\b`,
@@ -110,7 +112,7 @@ const AUTOMATED_SUBJECT_RE = new RegExp(
     String.raw`\bsign[- ]in attempt\b`,
     String.raw`\b(?:unusual|suspicious) (?:sign[- ]in|login|activity)\b`,
     String.raw`\breset your password\b`,
-    String.raw`^\s*(?:your\s+)?password\s+reset\s+(?:request|link|code|instructions)\s*$|(?:\bhere\s+is\s+your|\byour)\s+password\s+reset\s+(?:link|code|instructions)\b`,
+    String.raw`^\s*(?:your\s+)?password\s+reset\s+(?:request|link|code|instructions)\s*$|\bhere\s+is\s+your\s+password\s+reset\s+(?:link|code|instructions)\b|\byour\s+password\s+reset\s+(?:code|instructions)\b`,
     String.raw`\b(?:daily|weekly|monthly|activity|notification|alert) digest\b`,
     String.raw`^\s*(?:updated invitation|invitation|accepted|declined|tentatively accepted)\s*:.*\s@\s`,
     String.raw`^\s*cancell?ed event\b`,
@@ -120,7 +122,7 @@ const AUTOMATED_SUBJECT_RE = new RegExp(
 
 /** Bulk-mail and do-not-reply footers. Checked on email bodies only, never on chat messages. */
 const AUTOMATED_BODY_RE =
-  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences|\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/i;
+  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|^\s*(?:click\s+here\s+to\s+)?unsubscribe\.?\s*$|\bclick\s+here\s+to\s+unsubscribe\b|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences|\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/im;
 
 /** True when the sender is a machine mailbox or a notification service, never a person. */
 export function isAutomatedSender(sender: string): boolean {
@@ -429,6 +431,28 @@ export interface CommsAttention {
  * call summary, operator spoke last, automated sender or content, closing acknowledgment, else a
  * person is waiting. Only that last case may raise the Comms badge.
  */
+function stripLeadingEmailHeaders(text: string): string {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (
+      !trimmed ||
+      trimmed === '---' ||
+      /^(?:-\s*)?(?:\*\*)?(?:From|To|Cc|Bcc|Subject|Date|Sent|Received|Sender|Message[- ]?ID|Thread|Folder|Account|Source)(?:\*\*)?:\s*/i.test(
+        trimmed
+      )
+    ) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(i).join('\n').trim() || text;
+}
+
+const GENERIC_UNPARSED_SENDER_RE = /^(?:email|missive|whatsapp|unknown|system)$/i;
+
 export function classifyCommsAttention(input: {
   channel: string;
   parsed: ParsedMessageBlock;
@@ -451,6 +475,12 @@ export function classifyCommsAttention(input: {
     return { direction: 'inbound', state: 'waiting', waitReason: 'automated' };
   }
 
+  // An unparsed summary/container note with no real person sender must never raise the Comms badge.
+  const cleanSender = parsed.lastSender.trim();
+  if (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender)) {
+    return { direction: 'inbound', state: 'waiting', waitReason: 'unparsed' };
+  }
+
   // Every inbound message since the operator last spoke must be an acknowledgment, so an
   // unanswered question followed by "thanks" still counts as waiting.
   let runStart = parsed.messages.length;
@@ -461,7 +491,9 @@ export function classifyCommsAttention(input: {
     channel === 'Email'
       ? run.map((m, idx) =>
           stripEmailSignOff(
-            idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+            stripLeadingEmailHeaders(
+              idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+            )
           )
         )
       : run.map((m) => m.text);
@@ -517,19 +549,22 @@ export function extractVaultFileDate(filename: string): number {
  * - Email: one thread per subject and counterparty (the sender, or the recipient of an operator reply).
  * - Calls and everything else: the filename key, so each call stays its own row.
  */
-function emailAccountSlug(filename: string): string {
+function emailAccountSlug(filename: string, accountHint?: string | null): string {
+  const cleanAccount = (accountHint ?? '').trim().toLowerCase();
+  if (cleanAccount) return cleanAccount;
   return vaultFileSlug(filename).replace(/-(?:inbox|sent|outbox|backlog|drafts|archive)$/i, '');
 }
 
 export function conversationKeyForVaultFile(
   filename: string,
   channel: string,
-  parsed?: Pick<ParsedMessageBlock, 'subjectOverride' | 'lastSender' | 'isOperatorLast' | 'recipient'> | null
+  parsed?: Pick<ParsedMessageBlock, 'subjectOverride' | 'lastSender' | 'isOperatorLast' | 'recipient'> | null,
+  accountHint?: string | null
 ): string {
   if (channel === 'WhatsApp') return `whatsapp:${vaultFileSlug(filename)}`;
   if (channel === 'Missive') return `missive:${vaultFileSlug(filename)}`;
   if (channel === 'Email') {
-    const account = emailAccountSlug(filename);
+    const account = emailAccountSlug(filename, accountHint);
     const subject = normalizeEmailSubject(parsed?.subjectOverride ?? '');
     const counterpartyRaw = parsed?.isOperatorLast ? (parsed.recipient ?? '') : (parsed?.lastSender ?? '');
     const counterparty = counterpartyRaw && counterpartyRaw !== 'Email' ? senderIdentity(counterpartyRaw) : '';
@@ -629,6 +664,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
   const internal = /\binternal:\s*true\b/i.test(fm) || filename.toLowerCase().includes('-drafts-');
   const titleMatch = fm.match(/^title:\s*["']?([^"'\n]+)["']?/m);
   const sourceMatch = fm.match(/^source:\s*["']?([^"'\n]+)["']?/im);
+  const accountMatch = fm.match(/^(?:account|mailbox):\s*["']?([^"'\n]+)["']?/im);
   const h1Match = content.match(/^#\s+(.+)$/m);
   const dateMatch = filename.match(/^(\d{4}-\d{2}-\d{2})-(.+?)(?:-whatsapp)?\.md$/i);
   const rawSlug = (dateMatch ? dateMatch[2] : filename.replace(/\.md$/i, '')).replace(
@@ -660,6 +696,7 @@ function parseFrontmatter(content: string, filename: string): ParsedFrontmatter 
     title: cleanedTitle || contact,
     date: dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10),
     source: (sourceMatch?.[1] ?? '').trim().toLowerCase(),
+    account: (accountMatch?.[1] ?? '').trim().toLowerCase(),
   };
 }
 
@@ -820,7 +857,18 @@ function parseMissiveBody(
           created_at?: number;
           author?: { name?: string };
         }[];
+        comments?: {
+          body?: string;
+          created_at?: number;
+          author?: { name?: string };
+        }[];
         external_messages?: {
+          preview?: string;
+          body?: string;
+          delivered_at?: number;
+          from_field?: { name?: string; address?: string };
+        }[];
+        messages?: {
           preview?: string;
           body?: string;
           delivered_at?: number;
@@ -834,9 +882,14 @@ function parseMissiveBody(
         text: string;
         bodyText: string;
         external: boolean;
+        automatedEvidence: boolean;
         address?: string;
       }[] = [];
-      for (const c of payload.internal_comments ?? []) {
+      const commentList = [
+        ...(Array.isArray(payload.internal_comments) ? payload.internal_comments : []),
+        ...(Array.isArray(payload.comments) ? payload.comments : []),
+      ];
+      for (const c of commentList) {
         const text = String(c.body ?? '').replace(/\s+/g, ' ').trim();
         if (!text) continue;
         entries.push({
@@ -845,9 +898,14 @@ function parseMissiveBody(
           text,
           bodyText: text,
           external: false,
+          automatedEvidence: false,
         });
       }
-      for (const m of payload.external_messages ?? []) {
+      const messageList = [
+        ...(Array.isArray(payload.external_messages) ? payload.external_messages : []),
+        ...(Array.isArray(payload.messages) ? payload.messages : []),
+      ];
+      for (const m of messageList) {
         const rawPreview = String(m.preview ?? '');
         const rawBody = String(m.body ?? '');
         const previewClean = (looksLikeHtml(rawPreview) ? stripHtmlToText(rawPreview) : rawPreview)
@@ -865,6 +923,7 @@ function parseMissiveBody(
           text,
           bodyText,
           external: true,
+          automatedEvidence: AUTOMATED_BODY_RE.test(bodyText) || AUTOMATED_BODY_RE.test(text),
           address: m.from_field?.address?.trim() || undefined,
         });
       }
@@ -890,6 +949,7 @@ function parseMissiveBody(
             sentAt,
             text: boundedText,
             external: e.external,
+            automatedEvidence: e.automatedEvidence || undefined,
           };
         });
         return {
@@ -900,9 +960,7 @@ function parseMissiveBody(
           messages: structuredMessages,
           attentionText: last.text,
           // Only an external email can be bulk mail. Inspect both preview and full stripped body.
-          bodyLooksAutomated:
-            last.external &&
-            (AUTOMATED_BODY_RE.test(last.bodyText) || AUTOMATED_BODY_RE.test(last.text)),
+          bodyLooksAutomated: last.external && last.automatedEvidence,
           lastSenderAddress: last.address,
         };
       }
@@ -971,12 +1029,30 @@ function parseEmailBody(
     );
   const proseSummary = proseLines.join('\n').trim();
 
-  // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent)
+  // Extract cleaned text and structured metadata from the newest JSON fenced block (e.g. Zoho htmlContent).
+  // When a multi-message note has multiple JSON blocks, pair metadata from the block itself (or its immediately
+  // preceding heading/metadata lines) rather than borrowing an unrelated top-of-file Sender.
   let decodedBody = '';
   const jsonBlocks = [...body.matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)];
   for (let i = jsonBlocks.length - 1; i >= 0; i--) {
     try {
-      const parsed = JSON.parse(jsonBlocks[i][1]) as Record<string, unknown>;
+      const rawParsed = JSON.parse(jsonBlocks[i][1]) as unknown;
+      const pickObj = (val: unknown): Record<string, unknown> | null => {
+        if (!val || typeof val !== 'object') return null;
+        if (Array.isArray(val)) {
+          for (let j = val.length - 1; j >= 0; j--) {
+            if (val[j] && typeof val[j] === 'object') return val[j] as Record<string, unknown>;
+          }
+          return null;
+        }
+        const rec = val as Record<string, unknown>;
+        if (Array.isArray(rec.messages) && rec.messages.length > 0) {
+          return pickObj(rec.messages);
+        }
+        return rec;
+      };
+      const parsed = pickObj(rawParsed);
+      if (!parsed) continue;
       const html =
         typeof parsed.htmlContent === 'string'
           ? parsed.htmlContent
@@ -987,13 +1063,31 @@ function parseEmailBody(
               : '';
       if (html.trim()) {
         decodedBody = stripHtmlToText(html);
+        const blockStart = jsonBlocks[i].index ?? 0;
+        const localHeaderWindow = body.slice(Math.max(0, blockStart - 900), blockStart);
+        const localSender = localHeaderWindow.match(
+          /^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:\s*(.+)$/im
+        )?.[1]?.replace(/[`*]/g, '').trim();
+        const localSubject = localHeaderWindow.match(
+          /^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:\s*(.+)$/im
+        )?.[1]?.replace(/[`*]/g, '').trim();
+
         if (typeof parsed.sender === 'string' && parsed.sender.trim()) {
           sender = parsed.sender.trim();
         } else if (typeof parsed.fromAddress === 'string' && parsed.fromAddress.trim()) {
           sender = parsed.fromAddress.trim();
+        } else if (localSender) {
+          sender = localSender;
+        } else if (jsonBlocks.length > 1) {
+          // Multi-message file without a sender on or right above the newest block: do not borrow
+          // the first message's From: header from the top of the file.
+          sender = '';
         }
+
         if (typeof parsed.subject === 'string' && parsed.subject.trim()) {
           subject = parsed.subject.trim();
+        } else if (localSubject) {
+          subject = localSubject;
         }
         break;
       }
@@ -1281,9 +1375,10 @@ export function classifyStoredCommsItem(item: CommsItem, operatorNames: string[]
       attentionText: lastText,
       bodyLooksAutomated:
         scansBody &&
-        (item.channel === 'Email'
-          ? AUTOMATED_BODY_RE.test(item.fullText) || AUTOMATED_BODY_RE.test(lastText)
-          : AUTOMATED_BODY_RE.test(lastText)),
+        (Boolean(last?.automatedEvidence) ||
+          (item.channel === 'Email'
+            ? AUTOMATED_BODY_RE.test(item.fullText) || AUTOMATED_BODY_RE.test(lastText)
+            : AUTOMATED_BODY_RE.test(lastText))),
     },
   });
 }
@@ -1390,7 +1485,12 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         emailParsed++;
         const loaded = load(entry);
         if (!loaded) continue;
-        key = conversationKeyForVaultFile(entry.f, loaded.fm.channel ?? entry.channel, loaded.parsed);
+        key = conversationKeyForVaultFile(
+          entry.f,
+          loaded.fm.channel ?? entry.channel,
+          loaded.parsed,
+          loaded.fm.account
+        );
       } else {
         key = conversationKeyForVaultFile(entry.f, entry.channel);
       }
@@ -1413,12 +1513,14 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const channel = fm.channel ?? entry.channel;
 
       // Merge earlier files of the same WhatsApp chat or Email thread so the full conversation
-      // and unanswered-question burst stay intact across snapshots and days.
+      // and unanswered-question burst stay intact across snapshots and days. Repeated snapshots
+      // that add zero new messages do not consume the merge budget.
       let messages = parsed.messages.map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(entry.mtimeMs).toISOString() }));
       if (channel === 'WhatsApp' || channel === 'Email') {
-        const older = group.slice(winnerIndex + 1, winnerIndex + 1 + MAX_WHATSAPP_MERGE_FILES);
+        const older = group.slice(winnerIndex + 1, winnerIndex + 1 + 24);
+        let mergedFiles = 0;
         for (const prev of older) {
-          if (messages.length >= MAX_MERGED_MESSAGES) break;
+          if (messages.length >= MAX_MERGED_MESSAGES || mergedFiles >= MAX_WHATSAPP_MERGE_FILES) break;
           const prevLoaded = load(prev);
           if (!prevLoaded) continue;
           const seen = new Set(messages.map((m) => m.id));
@@ -1432,6 +1534,8 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
               return !seenBodies.has(bodyKey);
             })
             .map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(prev.mtimeMs).toISOString() }));
+          if (prevMessages.length === 0) continue;
+          mergedFiles++;
           messages = [...prevMessages, ...messages].slice(-MAX_MERGED_MESSAGES);
         }
       }
@@ -1450,17 +1554,33 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const updatedIso = lastActivityIso(messages, entry.mtimeMs);
 
       // An email row is one thread with one person, so it is named after that person, not the
-      // inbox, and that person and the subject help place it in a workspace.
+      // inbox. Classify workspace strictly from file name + account/source first so an external
+      // sender's subject line can never redirect an email into an unrelated isolated workspace.
       let contact = fm.contact;
-      let workspaceHint = `${entry.f} ${fm.contact} ${fm.title}`;
+      const trustedWorkspaceHint = `${entry.f} ${fm.account} ${fm.source}`;
+      let fallbackWorkspaceHint = `${trustedWorkspaceHint} ${fm.contact} ${fm.title}`;
       if (channel === 'Email') {
         const counterparty = parsed.isOperatorLast ? (parsed.recipient ?? '') : parsed.lastSender;
         if (counterparty && counterparty !== 'Email') {
           contact = senderDisplayName(counterparty) || fm.contact;
-          workspaceHint += ` ${counterparty} ${parsed.subjectOverride ?? ''}`;
+          fallbackWorkspaceHint += ` ${counterparty} ${parsed.subjectOverride ?? ''}`;
         }
       }
-      const workspace = classifyWorkspace(config, workspaceHint, 'comms');
+      const matchWorkspaceExplicit = (hint: string): string | null => {
+        for (const ws of config.workspaces) {
+          for (const pat of ws.commsFilePatterns) {
+            try {
+              if (new RegExp(pat, 'i').test(hint)) return ws.id;
+            } catch {
+              if (hint.toLowerCase().includes(pat.toLowerCase())) return ws.id;
+            }
+          }
+        }
+        return null;
+      };
+      const workspace =
+        matchWorkspaceExplicit(trustedWorkspaceHint) ??
+        classifyWorkspace(config, fallbackWorkspaceHint, 'comms');
 
       items.push({
         id,

@@ -177,42 +177,57 @@ export function looksLikeDiff(code: string): boolean {
 }
 
 const CSP_BASE =
-  "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
+
+/** Strip `<meta http-equiv="refresh" ...>` quote-aware so previews cannot navigate via meta refresh. */
+function stripMetaRefresh(html: string): string {
+  let out = '';
+  let i = 0;
+  while (i < html.length) {
+    const idx = html.indexOf('<', i);
+    if (idx === -1) {
+      out += html.slice(i);
+      break;
+    }
+    out += html.slice(i, idx);
+    if (/^<meta(?=[\s/>])/i.test(html.slice(idx, idx + 6))) {
+      let j = idx + 5;
+      let quote: '"' | "'" | null = null;
+      while (j < html.length) {
+        const ch = html[j];
+        if (quote) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '>') {
+          j++;
+          break;
+        }
+        j++;
+      }
+      const tag = html.slice(idx, j);
+      if (/http-equiv\s*=\s*(?:"refresh"|'refresh'|refresh(?=[\s/>]))/i.test(tag)) {
+        i = j;
+        continue;
+      }
+      out += tag;
+      i = j;
+      continue;
+    }
+    out += '<';
+    i = idx + 1;
+  }
+  return out;
+}
 
 /**
- * The document handed to the preview iframe. A Content-Security-Policy goes first inside a real
- * `<head>` element, so the browser always enforces it and the preview can never call out: no
- * network, no remote images or fonts, no form posts. Scripts are allowed only when the operator
- * turns them on, and then only inline ones.
+ * The document handed to the preview iframe. Always emits a controlled doctype, `<html>`, and
+ * `<head>` with the Content-Security-Policy meta BEFORE any author markup so quoted `>` inside
+ * `<html data-x=">">`, `<head data-x=">">`, or `<!-->` can never swallow or bypass the policy.
  */
 export function buildPreviewDocument(code: string, allowScripts: boolean): string {
   const policy = allowScripts ? `${CSP_BASE}; script-src 'unsafe-inline'` : `${CSP_BASE}; script-src 'none'`;
   const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
-
-  // Match only genuine leading document tags (never `<header>`, comments, or script strings).
-  const leadingMetaRe = /^(?:\s|<!--[\s\S]*?-->)*(?:<!doctype\b[^>]*>(?:\s|<!--[\s\S]*?-->)*)?/i;
-  const lead = code.match(leadingMetaRe)?.[0] ?? '';
-  const afterLead = code.slice(lead.length);
-
-  const htmlOpen = afterLead.match(/^<html(?:\s[^>]*)?>/i);
-  if (htmlOpen) {
-    const htmlTag = htmlOpen[0];
-    const afterHtml = afterLead.slice(htmlTag.length);
-    const beforeHeadWs = afterHtml.match(/^(?:\s|<!--[\s\S]*?-->)*/)?.[0] ?? '';
-    const afterWs = afterHtml.slice(beforeHeadWs.length);
-    const headOpen = afterWs.match(/^<head(?:\s[^>]*)?>/i);
-    if (headOpen) {
-      const rest = afterWs.slice(headOpen[0].length);
-      return `${lead}${htmlTag}${beforeHeadWs}${headOpen[0]}${meta}${rest}`;
-    }
-    return `${lead}${htmlTag}<head>${meta}</head>${afterHtml}`;
-  }
-
-  const headOpen = afterLead.match(/^<head(?:\s[^>]*)?>/i);
-  if (headOpen) {
-    const rest = afterLead.slice(headOpen[0].length);
-    return `<!doctype html><html>${headOpen[0]}${meta}${rest}</html>`;
-  }
-
-  return `<!doctype html><html><head>${meta}</head><body>${afterLead}</body></html>`;
+  const sanitized = stripMetaRefresh(code).replace(/^\s*<!doctype\b[^>]*>/i, '');
+  return `<!doctype html><html><head>${meta}</head><body>${sanitized}</body></html>`;
 }

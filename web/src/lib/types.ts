@@ -112,7 +112,7 @@ export interface CommsMessage {
 }
 
 /** Why an inbound conversation is not waiting on the operator. */
-export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call';
+export type CommsWaitReason = 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed';
 
 export interface CommsItem {
   id: string;
@@ -223,6 +223,8 @@ export interface T3Project {
 
 export interface DashboardSnapshot {
   syncedAt: string;
+  snapshotSeq?: number;
+  serverBootId?: string;
   hostName: string;
   tailscaleUrl: string;
   workspaces: WorkspaceDefinition[];

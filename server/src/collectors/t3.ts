@@ -255,11 +255,14 @@ export function classifyDefaultAction(
   // Strip optional leading agent subject/modal ("I will ", "I'll ", "We will ", "Auto-")
   // before testing leading irreversible action verbs.
   const strippedLead = lowerDef
-    .replace(/^(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will|auto[- ]?)\s+/i, '')
+    .replace(
+      /^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i,
+      ''
+    )
     .trim();
 
   const nonReversibleRe =
-    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|revoke\b|rotate\b|grant\b|publish\b|release\b|merge\b|force[- ]push\b|overwrite\b|truncate\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|reset\s+--hard|drop\s+table|truncate\s+table|prod(?:uction)?\s+cutover|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:all\s+|the\s+|every\s+|old\s+)?(?:db|database|table|branch|repo|production|prod|records?|backups?|data)|merge\b.{0,50}\b(?:pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?)))\b|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out)\b.*\b(?:client|customer|contact|partner|external|whatsapp|email|missive|her|him|them)\b/i;
+    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|user|customer|prod|production)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|merge\b|squash\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release)|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|data|files?|users?|accounts?|stack|cluster|bucket|infra)\b|(?:squash\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?)|this\b|it\b)|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service)\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance)\b)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|her|him|them)\b/i;
 
   const isIrreversibleDeploy = (text: string, hint: string): boolean => {
     if (!/\bdeploy(?:ing|ment)?\b/i.test(text)) return false;
@@ -276,15 +279,21 @@ export function classifyDefaultAction(
     !nonReversibleRe.test(strippedLead) &&
     !isIrreversibleDeploy(lowerDef, lowerHint);
 
-  if (
-    reversible &&
-    lowerHint &&
-    /^(?:proceed|go\s+ahead|execute|run\s+it|do\s+it|apply(?:\s+it|\s+changes)?|continue|yes|confirm|as\s+proposed)(?:\b|$)/i.test(
+  // Explicit passive/deferring defaults ("keep it open", "stay on current account", "save draft")
+  // stay reversible even if the surrounding ask mentions an irreversible alternative.
+  // Any other default (including "ok", "Approve", "Ship it", "Confirmed", "Proceed") inherits
+  // the irreversibility of the ask/context.
+  const isExplicitlyPassiveDefault =
+    /^(?:keep\b|leave\b|stay\b|save\b|draft\b|defer\b|postpone\b|reopen\b|label\b|tag\b|skip\b|snooze\b|use\s+option\b|pick\b|select\b|switch\s+theme\b|set\s+priority\b|do\s+not\b|don't\b)/i.test(
       strippedLead
-    )
-  ) {
+    );
+
+  if (reversible && lowerHint && !isExplicitlyPassiveDefault) {
     const strippedHint = lowerHint
-      .replace(/^(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will|auto[- ]?)\s+/i, '')
+      .replace(
+        /^(?:(?:i(?:'ll|\s+will|\s+shall)?|we(?:'ll|\s+will)?|agent\s+will)\s+|auto(?:[- ]+))/i,
+        ''
+      )
       .trim();
     reversible =
       !nonReversibleRe.test(lowerHint) &&

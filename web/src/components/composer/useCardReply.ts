@@ -40,19 +40,35 @@ export interface UnconfirmedSend extends PendingSend {
   outgoing: string;
   /** A distinctive line of the message, used to look for it in the thread. */
   needle: string;
+  /** Thread message IDs already present BEFORE this send was dispatched, so older identical replies never false-match Verify. */
+  preSendMessageIds: string[];
   /** `missing` once a check of the thread did not find it. */
   checked: 'not_yet' | 'missing';
 }
 
-const sentHistory: string[] = [];
+const sentHistoryByScope = new Map<string, string[]>();
 
-function rememberSent(text: string): void {
+export function sentHistoryScopeKey(card: Pick<InboxCard, 'workspace' | 'threadId' | 'id'>): string {
+  return `${card.workspace}::${card.threadId ?? card.id}`;
+}
+
+export function getScopedSentHistory(scopeKey: string): string[] {
+  return (sentHistoryByScope.get(scopeKey) ?? []).slice();
+}
+
+export function rememberSentForScope(scopeKey: string, text: string): void {
   const value = text.trim();
   if (!value) return;
-  const at = sentHistory.indexOf(value);
-  if (at !== -1) sentHistory.splice(at, 1);
-  sentHistory.push(value);
-  if (sentHistory.length > 30) sentHistory.shift();
+  const list = sentHistoryByScope.get(scopeKey) ?? [];
+  const at = list.indexOf(value);
+  if (at !== -1) list.splice(at, 1);
+  list.push(value);
+  if (list.length > 30) list.shift();
+  sentHistoryByScope.set(scopeKey, list);
+}
+
+export function clearAllSentHistory(): void {
+  sentHistoryByScope.clear();
 }
 
 const squash = (value: string): string => value.replace(/\s+/g, ' ').trim();
@@ -67,26 +83,119 @@ export function replyNeedle(message: string): string {
   return longest.slice(0, 120);
 }
 
+const UNCONFIRMED_KEY = (cardId: string) => `ci.unconfirmed.${cardId}`;
+const unconfirmedMemory = new Map<string, UnconfirmedSend>();
+
+function readUnconfirmed(cardId: string, askMessageId: string | null): UnconfirmedSend | null {
+  const mem = unconfirmedMemory.get(cardId);
+  if (mem) {
+    if ((mem.expectedAskMessageId ?? null) === (askMessageId ?? null)) return mem;
+    unconfirmedMemory.delete(cardId);
+  }
+  try {
+    const raw = window.sessionStorage.getItem(UNCONFIRMED_KEY(cardId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UnconfirmedSend;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.outgoing !== 'string') return null;
+    if ((parsed.expectedAskMessageId ?? null) !== (askMessageId ?? null)) {
+      window.sessionStorage.removeItem(UNCONFIRMED_KEY(cardId));
+      return null;
+    }
+    unconfirmedMemory.set(cardId, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeUnconfirmed(cardId: string, value: UnconfirmedSend | null): void {
+  if (value === null) {
+    unconfirmedMemory.delete(cardId);
+    try {
+      window.sessionStorage.removeItem(UNCONFIRMED_KEY(cardId));
+    } catch {
+      // ignore storage restrictions
+    }
+    return;
+  }
+  unconfirmedMemory.set(cardId, value);
+  try {
+    window.sessionStorage.setItem(UNCONFIRMED_KEY(cardId), JSON.stringify(value));
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+function basenameOf(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? filePath;
+}
+
+function stripEnvelopeForMatch(message: string): string {
+  const lines = message
+    .split('\n')
+    .map(squash)
+    .filter(Boolean);
+  const kept: string[] = [];
+  let inAttachments = false;
+  for (const line of lines) {
+    if (/^(?:min|max)\s+lane$/i.test(line)) continue;
+    if (/^Attached files:$/i.test(line)) {
+      inAttachments = true;
+      continue;
+    }
+    if (inAttachments && line.startsWith('- ')) continue;
+    inAttachments = false;
+    kept.push(line);
+  }
+  return kept.join('\n').trim();
+}
+
 /**
  * Verifies whether a user turn in the thread matches a timed-out outgoing send.
- * Short replies (< 24 chars, e.g. "yes") require an exact full-message or whole-line match
- * so they never match unrelated words like "yesterday was fine".
+ * - When attachments are present, every uploaded attachment basename must appear in the thread
+ *   message (works even when the server resolves a symlinked uploads path, and prevents files-only
+ *   replies from matching unrelated attachments).
+ * - Short replies (< 24 chars, e.g. "yes") require an exact full-message or whole-line match so
+ *   they never match unrelated words like "yesterday was fine".
  */
 export function matchesOutgoingMessage(
   threadMessageText: string,
   outgoingText: string,
-  needle: string
+  needle: string,
+  attachments: string[] = []
 ): boolean {
   const msgSq = squash(threadMessageText);
   const outSq = squash(outgoingText);
   if (!msgSq || !outSq) return false;
+
+  if (attachments.length > 0) {
+    for (const att of attachments) {
+      const base = basenameOf(att);
+      if (!base || !threadMessageText.includes(base)) return false;
+    }
+  }
+
   if (msgSq === outSq) return true;
 
   const msgLines = threadMessageText.split('\n').map(squash).filter(Boolean);
-  if (outSq.length < 24) {
-    return msgLines.some((line) => line === outSq);
+  const coreOut = stripEnvelopeForMatch(outgoingText);
+  const coreSq = squash(coreOut);
+
+  if (!coreSq) {
+    // Attachments-only match already verified every basename above.
+    return attachments.length > 0;
   }
-  if (msgSq.includes(outSq)) return true;
+
+  if (coreSq.length < 24) {
+    return msgLines.some((line) => line === coreSq);
+  }
+  if (msgSq.includes(coreSq)) return true;
+
+  const coreLines = coreOut.split('\n').map(squash).filter(Boolean);
+  if (coreLines.length > 1 && coreLines.every((cl) => msgLines.some((ml) => ml === cl || (cl.length >= 24 && ml.includes(cl))))) {
+    return true;
+  }
 
   const trimmedNeedle = squash(needle);
   if (!trimmedNeedle) return false;
@@ -102,6 +211,8 @@ interface UseCardReplyArgs {
   onSnapshot: (snapshot: DashboardSnapshot) => void;
   /** Called after a reply went out, so the thread view can load it. */
   onSent?: () => void;
+  /** Known thread message IDs loaded before dispatch, used as a pre-send cursor for 504 Verify. */
+  knownMessageIds?: string[];
 }
 
 /**
@@ -110,17 +221,33 @@ interface UseCardReplyArgs {
  * decide endpoint, a reply with no answers to the reply endpoint, and both carry the ask the
  * operator was looking at, so the server refuses a reply to an ask that has since changed.
  */
-export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardReplyArgs) {
+export function useCardReply({ card, decision, onSnapshot, onSent, knownMessageIds = [] }: UseCardReplyArgs) {
   const [files, setFilesState] = useState<File[]>([]);
   const [uploads, setUploads] = useState<Record<string, UploadState>>({});
   const [lane, setLane] = useState<'min' | 'max' | null>(null);
   const [sending, setSending] = useState(false);
-  const [unconfirmed, setUnconfirmed] = useState<UnconfirmedSend | null>(null);
+  const [unconfirmed, setUnconfirmedState] = useState<UnconfirmedSend | null>(() =>
+    readUnconfirmed(card.id, card.askMessageId ?? null)
+  );
+  const historyScopeKey = sentHistoryScopeKey(card);
   const [checking, setChecking] = useState(false);
-  const [history, setHistory] = useState<string[]>(() => sentHistory.slice());
+  const [history, setHistory] = useState<string[]>(() => getScopedSentHistory(historyScopeKey));
+
+  const setUnconfirmed = useCallback(
+    (next: UnconfirmedSend | null | ((prev: UnconfirmedSend | null) => UnconfirmedSend | null)) => {
+      setUnconfirmedState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next;
+        writeUnconfirmed(card.id, resolved);
+        return resolved;
+      });
+    },
+    [card.id]
+  );
 
   const inFlight = useRef(false);
   const filesRef = useRef<File[]>([]);
+  const knownMessageIdsRef = useRef<string[]>(knownMessageIds);
+  knownMessageIdsRef.current = knownMessageIds;
   const controllers = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
   useEffect(() => {
@@ -221,9 +348,10 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
       boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
       clearFiles();
       setLane(null);
-      setUnconfirmed(null);
+      setUnconfirmedState(readUnconfirmed(card.id, nextAsk));
+      setHistory(getScopedSentHistory(historyScopeKey));
     }
-  }, [card.id, card.askMessageId, clearFiles]);
+  }, [card.id, card.askMessageId, clearFiles, setUnconfirmed, historyScopeKey]);
 
   const addFiles = useCallback(
     (incoming: File[]) => {
@@ -285,12 +413,21 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
       inFlight.current = true;
       setSending(true);
       const startedAt = Date.now();
+      const preSendMessageIds = knownMessageIdsRef.current.slice(-60);
       const expectedAskMessageId = payload.expectedAskMessageId;
       const attachments = payload.attachments.map((path) => ({ path }));
       const outgoing =
         payload.selections.length > 0
           ? previewReply(decision.rows, payload.selections, payload)
-          : [payload.lane ? `${payload.lane} lane` : '', payload.note || FILES_ONLY_MESSAGE].filter(Boolean).join('\n\n');
+          : [
+              payload.lane ? `${payload.lane} lane` : '',
+              payload.note || FILES_ONLY_MESSAGE,
+              payload.attachments.length > 0
+                ? `Attached files:\n${payload.attachments.map((p) => `- ${p}`).join('\n')}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n');
       try {
         if (payload.selections.length > 0) {
           const result = await api.decideCard(card.id, {
@@ -330,31 +467,40 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
             });
           }
         }
-        rememberSent(payload.note);
+        rememberSentForScope(historyScopeKey, payload.note);
+        writeUnconfirmed(card.id, null);
         if (mounted.current) {
-          setHistory(sentHistory.slice());
+          setHistory(getScopedSentHistory(historyScopeKey));
           decision.clear();
           clearFiles();
           setLane(null);
-          setUnconfirmed(null);
+          setUnconfirmedState(null);
         }
         onSent?.();
         return true;
       } catch (err) {
         const status = err instanceof ApiError ? err.status : 0;
         const message = err instanceof Error && err.message ? err.message : 'Request failed';
-        if (status === 504 && card.threadId) {
-          if (mounted.current) {
-            setUnconfirmed({
-              ...payload,
-              startedAt,
-              outgoing,
-              needle: replyNeedle(outgoing),
-              checked: 'not_yet',
+        if ((status === 504 || status === 0) && card.threadId) {
+          const record: UnconfirmedSend = {
+            ...payload,
+            startedAt,
+            outgoing,
+            needle: replyNeedle(outgoing),
+            preSendMessageIds,
+            checked: 'not_yet',
+          };
+          writeUnconfirmed(card.id, record);
+          if (mounted.current && boundAskRef.current.cardId === card.id && boundAskRef.current.askMessageId === expectedAskMessageId) {
+            setUnconfirmedState(record);
+          } else {
+            toast.warning('Delivery could not be confirmed on another card', {
+              description: 'Return to that card to verify before sending again.',
             });
           }
         } else if (status === 409) {
-          if (mounted.current) setUnconfirmed(null);
+          writeUnconfirmed(card.id, null);
+          if (mounted.current) setUnconfirmedState(null);
           toast.error('This card changed', { description: message });
           void refresh();
         } else {
@@ -366,7 +512,7 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
         if (mounted.current) setSending(false);
       }
     },
-    [card.id, card.threadId, decision, onSnapshot, onSent, refresh, clearFiles]
+    [card.id, card.threadId, decision, onSnapshot, onSent, refresh, clearFiles, historyScopeKey]
   );
 
   /**
@@ -424,19 +570,29 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
   const checkUnconfirmed = useCallback(async () => {
     const pending = unconfirmed;
     if (!pending || !card.threadId || checking) return;
+    const snapCardId = card.id;
+    const snapAsk = card.askMessageId ?? null;
     setChecking(true);
     try {
-      const res = await api.getThreadMessages(card.threadId, 12);
+      const res = await api.getThreadMessages(card.threadId, 30);
+      if (
+        !mounted.current ||
+        boundAskRef.current.cardId !== snapCardId ||
+        boundAskRef.current.askMessageId !== snapAsk
+      ) {
+        return;
+      }
+      const preSendSet = new Set(pending.preSendMessageIds ?? []);
       const landed = res.messages.some(
         (message) =>
           message.role === 'user' &&
-          Date.parse(message.createdAt) >= pending.startedAt - 20_000 &&
-          matchesOutgoingMessage(message.text, pending.outgoing, pending.needle)
+          !preSendSet.has(message.id) &&
+          Date.parse(message.createdAt) >= pending.startedAt - 10_000 &&
+          matchesOutgoingMessage(message.text, pending.outgoing, pending.needle, pending.attachments)
       );
-      if (!mounted.current) return;
       if (landed) {
-        rememberSent(pending.note);
-        setHistory(sentHistory.slice());
+        rememberSentForScope(historyScopeKey, pending.note);
+        setHistory(getScopedSentHistory(historyScopeKey));
         decision.clear();
         clearFiles();
         setLane(null);
@@ -458,7 +614,7 @@ export function useCardReply({ card, decision, onSnapshot, onSent }: UseCardRepl
     } finally {
       if (mounted.current) setChecking(false);
     }
-  }, [unconfirmed, card.threadId, checking, decision, onSnapshot, onSent, refresh, clearFiles]);
+  }, [unconfirmed, card.id, card.threadId, card.askMessageId, checking, decision, onSnapshot, onSent, refresh, clearFiles, setUnconfirmed, historyScopeKey]);
 
   const retryUnconfirmed = useCallback(async () => {
     const pending = unconfirmed;

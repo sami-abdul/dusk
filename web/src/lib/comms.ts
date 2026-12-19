@@ -19,6 +19,7 @@ export const WAIT_REASON_LABELS: Record<CommsWaitReason, string> = {
   automated: 'Automated message',
   acknowledged: 'Closed with thanks',
   call: 'Call record',
+  unparsed: 'Summary note',
 };
 
 export type CommsAttention =

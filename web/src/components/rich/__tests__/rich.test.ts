@@ -140,6 +140,14 @@ describe('RFC 4180 delimited parser', () => {
     expect(parsed.totalRows).toBe(150_000);
     expect(parsed.truncated).toBe(true);
     expect(parsed.numeric).toEqual([true, false]);
+
+    // 201-column input reports column truncation explicitly
+    const wideHeader = Array.from({ length: 201 }, (_, i) => `c${i}`).join(',');
+    const wideRow = Array.from({ length: 201 }, (_, i) => `${i}`).join(',');
+    const wide = parseDelimited(`${wideHeader}\n${wideRow}`);
+    expect(wide.header.length).toBe(200);
+    expect(wide.totalCols).toBe(201);
+    expect(wide.truncatedCols).toBe(true);
   });
 });
 
@@ -267,16 +275,17 @@ describe('agent message text helpers', () => {
 
   it('puts a no-network policy first in every preview document', () => {
     const off = buildPreviewDocument('<!doctype html><html><head><title>x</title></head><body>Hi</body></html>', false);
-    expect(off).toMatch(/<head><meta http-equiv="Content-Security-Policy" content="[^"]*">/);
+    expect(off).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="[^"]*"><\/head><body>/);
     expect(off).toContain("connect-src 'none'");
     expect(off).toContain("script-src 'none'");
     expect(off).toContain("default-src 'none'");
+    expect(off).toContain("frame-src 'none'");
 
     const on = buildPreviewDocument('<html><body><script>1</script></body></html>', true);
     expect(on).toContain("script-src 'unsafe-inline'");
     expect(on).toContain("connect-src 'none'");
     expect(on.indexOf('Content-Security-Policy')).toBeLessThan(on.indexOf('<script>'));
-    expect(on).toMatch(/^<html><head><meta/);
+    expect(on).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
 
     const doctypeOnly = buildPreviewDocument('<!doctype html><p>Hi</p>', false);
     expect(doctypeOnly).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
@@ -284,12 +293,23 @@ describe('agent message text helpers', () => {
     const fragment = buildPreviewDocument('<p>Hi</p>', false);
     expect(fragment).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
 
-    // Must NEVER confuse <header> with <head>, which would place CSP inside <body>
-    const withHeader = buildPreviewDocument('<!doctype html><header><h1>Banner</h1></header><main>Body</main>', true);
-    expect(withHeader).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"/);
-    expect(withHeader.indexOf('</head>')).toBeLessThan(withHeader.indexOf('<header>'));
+    // Must NEVER confuse <header> with <head> or allow quoted `>` inside <html>/<head> or <!--> to swallow CSP
+    for (const tricky of [
+      '<!doctype html><header><h1>Banner</h1></header><main>Body</main>',
+      '<html data-x=">"><body><img src="http://127.0.0.1:9999/x"></body></html>',
+      '<html><head data-x=">"><style>body{background:url(http://127.0.0.1:9999/b)}</style></head><body>Hi</body></html>',
+      '<!--><img src="http://127.0.0.1:9999/c">',
+    ]) {
+      const built = buildPreviewDocument(tricky, true);
+      expect(built).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy"[^>]*><\/head><body>/);
+      expect(built.indexOf('</head>')).toBeLessThan(built.indexOf('<body>'));
+    }
 
-    const htmlWithHeader = buildPreviewDocument('<html><header>Top</header><body>Ok</body></html>', false);
-    expect(htmlWithHeader).toMatch(/^<html><head><meta http-equiv="Content-Security-Policy"[^>]*><\/head><header>/);
+    // Strips meta refresh navigation attempts quote-aware
+    const withRefresh = buildPreviewDocument(
+      '<html><head><meta http-equiv="refresh" content="0;url=http://127.0.0.1:9999/leak" data-q=">"></head><body>Hi</body></html>',
+      false
+    );
+    expect(withRefresh.toLowerCase()).not.toContain('http-equiv="refresh"');
   });
 });

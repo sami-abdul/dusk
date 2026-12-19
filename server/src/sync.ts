@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import os from 'node:os';
 import { classifyStoredCommsItem, collectVaultComms } from './collectors/comms.js';
 import {
@@ -25,6 +26,8 @@ const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
 
 export class SyncEngine {
   private lastSyncedAt = new Date(0).toISOString();
+  private readonly serverBootId = crypto.randomUUID();
+  private snapshotSeq = 0;
   private inFlight: Promise<DashboardSnapshot> | null = null;
   private queuedResync = false;
   private queuedNotifyPush = false;
@@ -606,6 +609,8 @@ export class SyncEngine {
 
     return {
       syncedAt: this.lastSyncedAt,
+      snapshotSeq: ++this.snapshotSeq,
+      serverBootId: this.serverBootId,
       hostName: os.hostname(),
       tailscaleUrl: this.config.tailscaleUrl,
       workspaces: this.config.workspaces,

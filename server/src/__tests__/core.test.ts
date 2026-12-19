@@ -3673,6 +3673,109 @@ describe('Human-waiting Comms attention filter', () => {
       state: 'waiting',
       waitReason: 'automated',
     });
+    // Stored Missive item preserves body-only automated evidence even though preview had none
+    expect(
+      classifyStoredCommsItem({
+        id: 'comm_m_news',
+        workspace: 'ws-a',
+        channel: 'Missive',
+        direction: 'inbound',
+        state: 'needs_reply',
+        contact: 'Weekly News',
+        subject: 'Digest · 2026-12-18',
+        preview: 'Weekly News: Top engineering updates this week',
+        fullText: 'Weekly News: Top engineering updates this week',
+        messages: missiveNewsletter.messages,
+        sourceFile: '2026-12-18-digest-missive-1200.md',
+        threadId: null,
+        threadLink: null,
+        createdAt: '2026-12-18T12:00:00.000Z',
+        updatedAt: '2026-12-18T12:00:00.000Z',
+      }).waitReason
+    ).toBe('automated');
+
+    // 7. Round 2 hardening: broader irreversible defaults + affirmative against irreversible asks
+    for (const action of [
+      'squash and merge at 18:00 PKT',
+      'auto-merge once checks pass',
+      'push to main',
+      'git push --force',
+      'ship to production tonight',
+      'run the migration on the production database',
+      'remove all user records older than 90 days',
+      'terraform destroy the old stack',
+      'tell the client we are delayed',
+      'buy the domain',
+      'cancel the subscription',
+    ]) {
+      expect(classifyDefaultAction(action).reversible, action).toBe(false);
+    }
+    for (const def of ['ok', 'Approve', 'Ship it', 'Confirmed', 'Proceed']) {
+      expect(classifyDefaultAction(def, 'Should I delete all customer records?').reversible, def).toBe(false);
+      expect(classifyDefaultAction(def, 'Should I merge #42?').reversible, def).toBe(false);
+    }
+    expect(classifyDefaultAction('Keep PR #42 open for review', 'Should I merge #42?').reversible).toBe(true);
+
+    // 8. Round 2 Comms: Alert:/Cleared: subjects, standalone Unsubscribe, client password reset expiry,
+    // newer Missive comments key, frontmatter account collapsing descriptive filenames, unparsed sender quiet,
+    // and trusted workspace precedence
+    expect(isAutomatedContent({ subject: 'Alert: Service latency exceeded' })).toBe(true);
+    expect(isAutomatedContent({ subject: 'Cleared: Service latency recovered' })).toBe(true);
+    expect(isAutomatedContent({ subject: 'Your password reset link expired' })).toBe(false);
+    expect(isAutomatedContent({ text: 'Hello\n\nUnsubscribe\n' })).toBe(true);
+    expect(isAutomatedContent({ text: 'Click here to unsubscribe' })).toBe(true);
+
+    const newerMissive = extractLastMessages(
+      [
+        '---',
+        'source: missive',
+        '---',
+        '```json',
+        JSON.stringify({
+          comments: [
+            { created_at: 1797480710, author: { name: 'Teammate A' }, body: 'Can you approve?' },
+            { created_at: 1797480720, author: { name: 'Operator' }, body: 'done' },
+          ],
+        }),
+        '```',
+      ].join('\n'),
+      'Missive',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Missive', parsed: newerMissive }).waitReason).toBe('operator_replied');
+
+    const unparsedEmail = extractLastMessages(
+      ['---', 'source: zoho-mail', '---', 'General archive summary without any parsed sender header.'].join('\n'),
+      'Email',
+      ['Operator']
+    )!;
+    expect(classifyCommsAttention({ channel: 'Email', parsed: unparsedEmail })).toEqual({
+      direction: 'inbound',
+      state: 'waiting',
+      waitReason: 'unparsed',
+    });
+
+    // Two different descriptive email filenames with the same frontmatter account collapse to ONE key
+    const k1 = conversationKeyForVaultFile(
+      '2026-12-16-project-zoho-round-6-0800.md',
+      'Email',
+      { subjectOverride: 'Re: Status update', lastSender: 'alice@partner.example', isOperatorLast: false },
+      'ops@workspace-a.example'
+    );
+    const k2 = conversationKeyForVaultFile(
+      '2026-12-18-project-zoho-backlog-0600.md',
+      'Email',
+      { subjectOverride: 'Status update', lastSender: 'alice@partner.example', isOperatorLast: false },
+      'ops@workspace-a.example'
+    );
+    const kOtherAccount = conversationKeyForVaultFile(
+      '2026-12-18-project-zoho-backlog-0600.md',
+      'Email',
+      { subjectOverride: 'Status update', lastSender: 'alice@partner.example', isOperatorLast: false },
+      'ops@workspace-b.example'
+    );
+    expect(k1).toBe(k2);
+    expect(k1).not.toBe(kOtherAccount);
 
     store.close();
   });

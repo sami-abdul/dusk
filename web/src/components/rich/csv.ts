@@ -15,6 +15,9 @@ export interface ParsedTable {
   /** Total data rows present before capping at MAX_CSV_ROWS. */
   totalRows?: number;
   truncated?: boolean;
+  /** Total columns observed before capping at MAX_CSV_COLS. */
+  totalCols?: number;
+  truncatedCols?: boolean;
 }
 
 /**
@@ -22,23 +25,45 @@ export interface ParsedTable {
  * breaks and doubled quotes; records end on LF, CRLF or a bare CR. A quote that opens mid-field
  * is kept as a literal character, which is what spreadsheets do with sloppy exports.
  */
-export function parseRecords(text: string, delimiter: string): string[][] {
+function parseRecordsBounded(
+  text: string,
+  delimiter: string,
+  maxRecords: number
+): { records: string[][]; totalRecords: number } {
   const records: string[][] = [];
   let record: string[] = [];
   let field = '';
   let inQuotes = false;
   let fieldStart = true;
+  let totalRecords = 0;
+  let hasContentInCurrent = false;
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 
   const endField = () => {
-    record.push(field);
+    if (records.length < maxRecords) {
+      record.push(field);
+    }
+    if (field.length > 0 || record.length > 1) hasContentInCurrent = true;
     field = '';
     fieldStart = true;
   };
   const endRecord = () => {
-    endField();
-    records.push(record);
-    record = [];
+    const collecting = records.length < maxRecords;
+    if (collecting) {
+      endField();
+      if (!(record.length === 1 && record[0] === '')) {
+        records.push(record);
+        totalRecords++;
+      }
+      record = [];
+    } else {
+      if (hasContentInCurrent || field.length > 0) {
+        totalRecords++;
+      }
+      field = '';
+      fieldStart = true;
+    }
+    hasContentInCurrent = false;
   };
 
   for (let i = 0; i < src.length; i++) {
@@ -46,13 +71,15 @@ export function parseRecords(text: string, delimiter: string): string[][] {
     if (inQuotes) {
       if (ch === '"') {
         if (src[i + 1] === '"') {
-          field += '"';
+          if (records.length < maxRecords) field += '"';
+          hasContentInCurrent = true;
           i++;
         } else {
           inQuotes = false;
         }
       } else {
-        field += ch;
+        if (records.length < maxRecords) field += ch;
+        hasContentInCurrent = true;
       }
       continue;
     }
@@ -60,20 +87,29 @@ export function parseRecords(text: string, delimiter: string): string[][] {
       inQuotes = true;
       fieldStart = false;
     } else if (ch === delimiter) {
-      endField();
+      if (records.length < maxRecords) {
+        endField();
+      } else {
+        hasContentInCurrent = true;
+        fieldStart = true;
+      }
     } else if (ch === '\n') {
       endRecord();
     } else if (ch === '\r') {
       if (src[i + 1] === '\n') i++;
       endRecord();
     } else {
-      field += ch;
+      if (records.length < maxRecords) field += ch;
+      hasContentInCurrent = true;
       fieldStart = false;
     }
   }
-  // A trailing line break ends the last record; anything else is one more record.
-  if (field.length > 0 || record.length > 0 || inQuotes) endRecord();
-  return records.filter((r) => !(r.length === 1 && r[0] === ''));
+  if (hasContentInCurrent || field.length > 0 || record.length > 0 || inQuotes) endRecord();
+  return { records, totalRecords };
+}
+
+export function parseRecords(text: string, delimiter: string): string[][] {
+  return parseRecordsBounded(text, delimiter, Number.POSITIVE_INFINITY).records;
 }
 
 /**
@@ -84,7 +120,7 @@ export function sniffDelimiter(text: string, sampleLines = 12): Delimiter {
   let best: Delimiter = ',';
   let bestScore = -1;
   for (const candidate of CANDIDATE_DELIMITERS) {
-    const sample = parseRecords(text, candidate).slice(0, sampleLines);
+    const sample = parseRecordsBounded(text, candidate, sampleLines).records;
     if (sample.length === 0) continue;
     const width = sample[0].length;
     if (width < 2) continue;
@@ -140,19 +176,30 @@ export function detectNumericColumns(rows: string[][], width: number): boolean[]
 /** Parse delimited text into a header row, body rows padded to one width, and column kinds. */
 export function parseDelimited(text: string, forced?: Delimiter): ParsedTable {
   const delimiter = forced ?? sniffDelimiter(text);
-  const records = parseRecords(text, delimiter);
-  if (records.length === 0) return { delimiter, header: [], rows: [], numeric: [], totalRows: 0, truncated: false };
+  const { records: boundedRecords, totalRecords } = parseRecordsBounded(text, delimiter, MAX_CSV_ROWS + 1);
+  if (boundedRecords.length === 0) {
+    return {
+      delimiter,
+      header: [],
+      rows: [],
+      numeric: [],
+      totalRows: 0,
+      truncated: false,
+      totalCols: 0,
+      truncatedCols: false,
+    };
+  }
 
-  const totalRows = Math.max(0, records.length - 1);
+  const totalRows = Math.max(0, totalRecords - 1);
   const truncated = totalRows > MAX_CSV_ROWS;
-  const boundedRecords = truncated ? records.slice(0, MAX_CSV_ROWS + 1) : records;
 
-  let width = 0;
+  let observedCols = 0;
   for (let i = 0; i < boundedRecords.length; i++) {
     const len = boundedRecords[i].length;
-    if (len > width) width = len;
+    if (len > observedCols) observedCols = len;
   }
-  width = Math.min(width, MAX_CSV_COLS);
+  const truncatedCols = observedCols > MAX_CSV_COLS;
+  const width = Math.min(observedCols, MAX_CSV_COLS);
 
   const normalizeRow = (r: string[]): string[] => {
     if (r.length === width) return r;
@@ -171,6 +218,8 @@ export function parseDelimited(text: string, forced?: Delimiter): ParsedTable {
     numeric: detectNumericColumns(rows, width),
     totalRows,
     truncated,
+    totalCols: observedCols,
+    truncatedCols,
   };
 }
 

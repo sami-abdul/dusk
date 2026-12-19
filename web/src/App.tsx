@@ -24,6 +24,7 @@ import {
   Server,
   Sun,
 } from 'lucide-react';
+import { clearAllSentHistory } from '@/components/composer/useCardReply';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
@@ -288,7 +289,21 @@ function NavItem({
 }
 
 export function App() {
-  const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
+  const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
+  const setSnapshot = useCallback((next: DashboardSnapshot) => {
+    setSnapshotRaw((prev) => {
+      if (
+        prev &&
+        typeof prev.snapshotSeq === 'number' &&
+        typeof next.snapshotSeq === 'number' &&
+        prev.serverBootId === next.serverBootId &&
+        next.snapshotSeq < prev.snapshotSeq
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
   const [error, setError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authTokenInput, setAuthTokenInput] = useState('');
@@ -398,6 +413,7 @@ export function App() {
   }, [authTokenInput]);
 
   const completeUnlock = useCallback(() => {
+    clearAllSentHistory();
     authLockRef.current = false;
     setAuthSubmitting(false);
     setAuthTokenInput('');

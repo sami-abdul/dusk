@@ -98,8 +98,10 @@ export function useDecisionDraft(card: InboxCard | null) {
   }, [rows]);
 
   const clear = useCallback(() => {
-    setDraft(emptyDraft(askMessageId));
-  }, [askMessageId]);
+    const empty = emptyDraft(askMessageId);
+    setDraft(empty);
+    if (cardId) writeStored(cardId, empty);
+  }, [cardId, askMessageId]);
 
   return {
     draft,

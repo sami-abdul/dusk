@@ -161,6 +161,9 @@ export default function CsvTable({
               : ''}
             {' · '}
             {columns} {columns === 1 ? 'column' : 'columns'}
+            {table.truncatedCols && typeof table.totalCols === 'number'
+              ? ` (first ${columns} of ${table.totalCols})`
+              : ''}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1">
