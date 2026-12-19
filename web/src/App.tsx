@@ -453,10 +453,23 @@ export function App() {
   // Any 401 from a mutation or background request prompts immediate re-authentication instead of leaving dead controls.
   useEffect(() => {
     setUnauthorizedHandler(() => {
+      setPaletteOpen(false);
+      setActivityOpen(false);
+      setShortcutsOpen(false);
+      setNewWorkstreamOpen(false);
       setAuthRequired(true);
     });
     return () => setUnauthorizedHandler(null);
   }, []);
+
+  // Clear any pending overlays whenever authentication lock activates.
+  useEffect(() => {
+    if (!authRequired) return;
+    setPaletteOpen(false);
+    setActivityOpen(false);
+    setShortcutsOpen(false);
+    setNewWorkstreamOpen(false);
+  }, [authRequired]);
 
   // Fetch dynamic T3 provider + model + effort catalog once authenticated.
   useEffect(() => {
@@ -795,26 +808,32 @@ export function App() {
   );
   const utilities = (
     <TooltipGroup>
-      <Tooltip content="Recent activity">
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
-          <History />
-        </Button>
-      </Tooltip>
-      <Tooltip content="Sync now">
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
-          <RefreshCw className={syncing ? 'animate-spin' : ''} />
-        </Button>
-      </Tooltip>
+      {!authRequired && (
+        <>
+          <Tooltip content="Recent activity">
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Recent activity" onClick={() => setActivityOpen(true)}>
+              <History />
+            </Button>
+          </Tooltip>
+          <Tooltip content="Sync now">
+            <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
+              <RefreshCw className={syncing ? 'animate-spin' : ''} />
+            </Button>
+          </Tooltip>
+        </>
+      )}
       <Tooltip content={dark ? 'Switch to Soft Light' : 'Switch to Velvet Charcoal'}>
         <Button type="button" size="icon-compact" variant="ghost" aria-label="Toggle theme" data-theme-toggle onClick={toggleTheme}>
           {dark ? <Sun /> : <Moon />}
         </Button>
       </Tooltip>
-      <Tooltip content="Keyboard shortcuts" shortcut="?">
-        <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
-          <Keyboard />
-        </Button>
-      </Tooltip>
+      {!authRequired && (
+        <Tooltip content="Keyboard shortcuts" shortcut="?">
+          <Button type="button" size="icon-compact" variant="ghost" aria-label="Keyboard shortcuts" onClick={() => setShortcutsOpen(true)}>
+            <Keyboard />
+          </Button>
+        </Tooltip>
+      )}
     </TooltipGroup>
   );
 
@@ -834,60 +853,64 @@ export function App() {
           <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
             <div className="flex h-8 items-center px-1.5">{brand}</div>
 
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              data-open-palette
-              className="mt-3 flex h-8 w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] text-[var(--ink-tertiary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
-            >
-              <Search className="size-3.5 shrink-0" aria-hidden />
-              <span className="flex-1 text-left">Search</span>
-              <KeyCaps keys="⌘K" />
-            </button>
+            {!authRequired && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setPaletteOpen(true)}
+                  data-open-palette
+                  className="mt-3 flex h-8 w-full items-center gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-raised)] px-2.5 text-[12.5px] text-[var(--ink-tertiary)] outline-none transition-colors hover:border-[var(--hairline-strong)] hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                >
+                  <Search className="size-3.5 shrink-0" aria-hidden />
+                  <span className="flex-1 text-left">Search</span>
+                  <KeyCaps keys="⌘K" />
+                </button>
 
-            <nav aria-label="Primary navigation" className="mt-3">
-              <div ref={navRef} {...navHover.handlers} className="relative flex flex-col gap-0.5">
-                <FluidHoverHighlight hover={navHover} className="rounded-lg" />
-                {navItems('row')}
-              </div>
-            </nav>
+                <nav aria-label="Primary navigation" className="mt-3">
+                  <div ref={navRef} {...navHover.handlers} className="relative flex flex-col gap-0.5">
+                    <FluidHoverHighlight hover={navHover} className="rounded-lg" />
+                    {navItems('row')}
+                  </div>
+                </nav>
 
-            <div className="mt-5 min-h-0 overflow-y-auto">
-              <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
-                Workspace
-              </div>
-              <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
-                {workspaceTabs.map((tab) => {
-                  const on = workspaceFilter === tab.value;
-                  return (
-                    <button
-                      key={tab.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      data-workspace={tab.value}
-                      onClick={() => setWorkspaceFilter(tab.value)}
-                      className={`flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
-                        on ? 'bg-[var(--selected)] text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
-                      }`}
-                    >
-                      <span
-                        aria-hidden
-                        className="flex size-4 shrink-0 items-center justify-center"
-                      >
-                        <span
-                          className="size-1.5 rounded-full transition-colors"
-                          style={{ backgroundColor: on ? 'var(--brand)' : 'var(--hairline-strong)' }}
-                        />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">
-                        <FluidLabel active={on}>{tab.label}</FluidLabel>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                <div className="mt-5 min-h-0 overflow-y-auto">
+                  <div className="px-2 pb-1 text-[11px] leading-[16px] text-[var(--ink-tertiary)]" style={{ fontVariationSettings: '"wght" 560' }}>
+                    Workspace
+                  </div>
+                  <div role="radiogroup" aria-label="Workspace filter" className="flex flex-col gap-0.5">
+                    {workspaceTabs.map((tab) => {
+                      const on = workspaceFilter === tab.value;
+                      return (
+                        <button
+                          key={tab.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          data-workspace={tab.value}
+                          onClick={() => setWorkspaceFilter(tab.value)}
+                          className={`flex h-[30px] w-full items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--brand)] ${
+                            on ? 'bg-[var(--selected)] text-[var(--ink)]' : 'text-[var(--ink-secondary)] hover:bg-[var(--hover)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          <span
+                            aria-hidden
+                            className="flex size-4 shrink-0 items-center justify-center"
+                          >
+                            <span
+                              className="size-1.5 rounded-full transition-colors"
+                              style={{ backgroundColor: on ? 'var(--brand)' : 'var(--hairline-strong)' }}
+                            />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">
+                            <FluidLabel active={on}>{tab.label}</FluidLabel>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="mt-auto flex items-center justify-between gap-1 px-0.5 pt-3">{utilities}</div>
           </aside>
@@ -897,21 +920,25 @@ export function App() {
             <div className="flex h-8 items-center justify-between gap-2 px-1">
               {brand}
               <span className="flex shrink-0 items-center gap-0.5">
-                <Button type="button" size="icon-compact" variant="ghost" aria-label="Search" data-open-palette onClick={() => setPaletteOpen(true)}>
-                  <Search />
-                </Button>
+                {!authRequired && (
+                  <Button type="button" size="icon-compact" variant="ghost" aria-label="Search" data-open-palette onClick={() => setPaletteOpen(true)}>
+                    <Search />
+                  </Button>
+                )}
                 {utilities}
               </span>
             </div>
-            <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
-              <GlassTabs
-                aria-label="Workspace filter"
-                size="sm"
-                value={workspaceFilter}
-                onValueChange={setWorkspaceFilter}
-                options={workspaceTabs}
-              />
-            </div>
+            {!authRequired && (
+              <div className="scrollbar-hide -mx-2.5 mt-1.5 overflow-x-auto px-2.5">
+                <GlassTabs
+                  aria-label="Workspace filter"
+                  size="sm"
+                  value={workspaceFilter}
+                  onValueChange={setWorkspaceFilter}
+                  options={workspaceTabs}
+                />
+              </div>
+            )}
           </header>
         )}
 
@@ -920,7 +947,7 @@ export function App() {
           <main className="ha-workspace" data-workspace-surface>
             {/* Shown only for broken connectors or subscriptions that need a new sign-in */}
             <AnimatePresence>
-              {actionableHealthAlerts.length > 0 && (
+              {!authRequired && actionableHealthAlerts.length > 0 && (
                 <motion.div
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: 'auto', opacity: 1 }}
@@ -1095,7 +1122,7 @@ export function App() {
           </main>
         </div>
 
-        {!isDesktop && (
+        {!isDesktop && !authRequired && (
           <nav
             aria-label="Primary navigation"
             data-tabbar

@@ -84,6 +84,23 @@ describe('unconfirmed send verification matching', () => {
       'The design is approved',
       'I am not signed in yet. Please continue checking locally.',
       'Use the staging profile instead',
+      'ok thanks',
+      'Ok, thank you',
+      'okay thanks for the link',
+      'OK, thanks for sending the link',
+      'ok thanks, will look after lunch',
+      'I will be all done by 4',
+      'tell me when all done',
+      'all done except the MFA step',
+      'ping me when all done',
+      'let me know when all done',
+      "I don't think it's done",
+      "I'll continue after I'm signed in",
+      "I'm done for today",
+      "Wait until I'm signed in",
+      'who approved it',
+      'granted it to staging instead of prod',
+      'Hold on this for now.',
     ]) {
       expect(shouldKeepCardOpenOnReply(authCard, 0, keepOpen), keepOpen).toBe(true);
     }

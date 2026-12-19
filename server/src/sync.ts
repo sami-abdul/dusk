@@ -29,7 +29,7 @@ import { isDecisionItemSensitive } from './services/decisions.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import type { PushService } from './services/push.js';
 import type { VoiceService } from './services/voice.js';
-import type { DashboardSnapshot, HealthCheck, InboxCard, RuntimeConfig } from './types.js';
+import type { DashboardSnapshot, HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from './types.js';
 
 const TRACKER_PERSISTENT_FAILURE_MS = 15 * 60_000;
 
@@ -342,8 +342,16 @@ export class SyncEngine {
     const existingSubs = this.store.listSubscriptions();
     const freshSubById = new Map(healthRes.subscriptions.map((s) => [s.id, s]));
     const verifiedLimitedSubIds = healthRes.verifiedLimitedSubIds ?? new Set<string>();
+    const syntheticRunsOnlySubIds = healthRes.syntheticRunsOnlySubIds ?? new Set<string>();
     const retainedSignedOutNames = new Set<string>();
     const ignoredStaleSignedOutNames = new Set<string>();
+    const isSyntheticRunsOnlyRow = (sub: SubscriptionStatus): boolean =>
+      sub.state === 'limited' &&
+      !sub.canServe &&
+      sub.fiveHourPct === null &&
+      sub.sevenDayPct === null &&
+      sub.fiveHourResetsAt === null &&
+      sub.sevenDayResetsAt === null;
     const mergedSubs = healthRes.preserveSubscriptions
       ? [
           ...existingSubs.map((prev) => {
@@ -355,6 +363,10 @@ export class SyncEngine {
             freshSubById.delete(prev.id);
             if (prev.state === 'signed_out') {
               retainedSignedOutNames.add(prev.name);
+            }
+            // When usage readings are missing/empty, never let a synthetic runs.jsonl row overwrite
+            // a stored subscription's state or advance its updatedAt past real readings.
+            if (prev.state === 'signed_out' || syntheticRunsOnlySubIds.has(fresh.id)) {
               return { ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h };
             }
             return fresh;
@@ -369,9 +381,14 @@ export class SyncEngine {
             if (prev.state !== 'signed_out') {
               if (!fresh) return [];
               freshSubById.delete(prev.id);
+              if (syntheticRunsOnlySubIds.has(fresh.id)) {
+                return [{ ...prev, runs24h: fresh.runs24h, failedRuns24h: fresh.failedRuns24h }];
+              }
               // Reject stale older readings (and same-timestamp outages) so an older signed_out
-              // sample can never reopen an already-recovered account.
+              // sample can never reopen an already-recovered account, EXCEPT when prev was only a
+              // synthetic runs.jsonl placeholder without any real readings.jsonl timestamp.
               const isStaleReading =
+                !isSyntheticRunsOnlyRow(prev) &&
                 Number.isFinite(prevMs) &&
                 Number.isFinite(freshMs) &&
                 (freshMs < prevMs || (fresh.state === 'signed_out' && freshMs <= prevMs));

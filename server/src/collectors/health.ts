@@ -45,6 +45,8 @@ export interface HealthAndUsageResult {
   preserveSubscriptions?: boolean;
   /** Subscription IDs whose raw usage reading explicitly reported a quota-limited state (not unknown/error/empty). */
   verifiedLimitedSubIds?: Set<string>;
+  /** Subscription IDs synthesized solely from runs.jsonl (no readings.jsonl entry). */
+  syntheticRunsOnlySubIds?: Set<string>;
 }
 
 export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
@@ -162,6 +164,7 @@ export async function collectHealthAndUsage(
   const preserveHealthPrefixes: string[] = [];
   let preserveSubscriptions = false;
   const verifiedLimitedSubIds = new Set<string>();
+  const syntheticRunsOnlySubIds = new Set<string>();
 
   // 0. Subscriptions & Usage FIRST so signed-out re-auth checks are authoritative
   //    (quota low / exhausted is managed by agents and NEVER triggers Health alerts or inbox cards).
@@ -215,7 +218,7 @@ export async function collectHealthAndUsage(
           const isExplicitLimited =
             !canServe &&
             !needsReauth &&
-            /^(?:limited|rate[_ -]?(?:limited|exhausted)|quota[_ -]?(?:limited|exceeded|exhausted)|usage[_ -]?(?:limited|exceeded|exhausted)|exhausted|throttled|cooldown|capped|over[_ -]?limit|at[_ -]?limit|waiting[_ -]?reset|resetting)$/i.test(
+            /^(?:limited|cannot[_ -]?serve|rate[_ -]?(?:limited|exhausted)|quota[_ -]?(?:limited|exceeded|exhausted)|usage[_ -]?(?:limited|exceeded|exhausted)|exhausted|throttled|cooldown|capped|over[_ -]?limit|at[_ -]?limit|waiting[_ -]?reset|resetting)$/i.test(
               lowAccState
             );
           const state: SubscriptionStatus['state'] = canServe
@@ -291,8 +294,10 @@ export async function collectHealthAndUsage(
         : providerId.startsWith('claude')
           ? 'claude'
           : 'other';
+    const syntheticId = `sub_${providerId}`;
+    syntheticRunsOnlySubIds.add(syntheticId);
     subscriptions.push({
-      id: `sub_${providerId}`,
+      id: syntheticId,
       name: providerId.replace(/^antigravity_/, 'antigravity:'),
       provider,
       providerId,
@@ -713,5 +718,6 @@ export async function collectHealthAndUsage(
     preserveHealthPrefixes,
     preserveSubscriptions,
     verifiedLimitedSubIds,
+    syntheticRunsOnlySubIds,
   };
 }

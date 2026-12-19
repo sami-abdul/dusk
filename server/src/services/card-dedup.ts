@@ -95,9 +95,13 @@ function loginIdentity(card: Candidate): string | null {
   // Only volatile link material and link-introduction phrasing change on refreshed sign-in asks.
   const normalize = (value: string) => value.toLowerCase()
     .replace(/\b(?:please|again|still|now)\b/g, '')
+    .replace(
+      /^\s*(?:use|open|visit|follow|click)\s+(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?(?:link|url|page)\s+(?:to\s+)?/i,
+      ''
+    )
     .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
     .replace(
-      /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?(?:link|url|page)\s*(?=(?:https?:\/\/|[:=]))/gi,
+      /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?(?:link|url|page)(?=\s*(?:https?:\/\/|[:=.,!?;)]|$))/gi,
       ' '
     )
     .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+(?=https?:\/\/)/gi, ' ')
@@ -105,7 +109,7 @@ function loginIdentity(card: Candidate): string | null {
       try {
         const url = new URL(raw);
         const identity = [...url.searchParams].filter(([key]) =>
-          /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id)$/.test(key));
+          /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id|profile|role|access|permission|permissions|env|environment|region)$/.test(key));
         return ' ' + url.host + url.pathname.replace(/\/(?:device|activate|login|verify|authorize|auth|link)\/[^/]+$/, '') +
           ' ' + identity.sort().join(' ');
       } catch { return raw; }

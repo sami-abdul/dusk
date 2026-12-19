@@ -319,6 +319,7 @@ export class Store {
 
       CREATE TABLE IF NOT EXISTS t3_confirm_receipts (
         receipt_key TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'confirmed',
         created_at TEXT NOT NULL
       );
 
@@ -329,6 +330,10 @@ export class Store {
     `);
 
     // Backfill newer columns on existing SQLite files
+    const receiptCols = this.db.prepare('PRAGMA table_info(t3_confirm_receipts)').all() as { name: string }[];
+    if (!receiptCols.some((c) => c.name === 'status')) {
+      this.db.exec(`ALTER TABLE t3_confirm_receipts ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'`);
+    }
     const wsCols = this.db.prepare('PRAGMA table_info(workstreams)').all() as { name: string }[];
     if (!wsCols.some((c) => c.name === 'active_options_json')) {
       this.db.exec('ALTER TABLE workstreams ADD COLUMN active_options_json TEXT');
@@ -1077,6 +1082,42 @@ export class Store {
           .run(now, now, row.id);
       }
     }
+  }
+
+  hasLegacyOutboundDraftCard(item: CommsItem): boolean {
+    if (!item.threadId || item.direction !== 'outbound_draft') return false;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM cards WHERE thread_id = ? AND kind = 'outbound_draft'
+         AND workspace = ? AND status IN ('open', 'snoozed')`
+      )
+      .all(item.threadId, item.workspace);
+    const itemContact = normalizeContact(item.contact);
+    const itemChannel = normalizeCommsChannel(item.channel).toLowerCase();
+    const itemBodyNorm = item.fullText.trim().replace(/\s+/g, ' ');
+    for (const row of rows) {
+      const card = this.rowToCard(row);
+      const linkedId = card.metadata.commsId ?? card.metadata.draftId;
+      if (linkedId) continue;
+      const recipient = normalizeContact(
+        card.metadata.draftContact ?? card.metadata.recipient ?? card.metadata.contact
+      );
+      if (!recipient || recipient !== itemContact) continue;
+      const cardChannelRaw =
+        typeof card.metadata.draftChannel === 'string'
+          ? normalizeCommsChannel(card.metadata.draftChannel).toLowerCase()
+          : null;
+      if (cardChannelRaw && cardChannelRaw !== itemChannel) continue;
+      const cardBodyRaw =
+        typeof card.metadata.draftBody === 'string'
+          ? card.metadata.draftBody
+          : typeof card.metadata.draftText === 'string'
+            ? card.metadata.draftText
+            : null;
+      if (cardBodyRaw && cardBodyRaw.trim().replace(/\s+/g, ' ') !== itemBodyNorm) continue;
+      return true;
+    }
+    return false;
   }
 
   resolveConfirmedDraft(item: CommsItem): void {
@@ -2105,34 +2146,58 @@ export class Store {
   assertWritable(): void {
     this.db
       .prepare(`INSERT OR REPLACE INTO kv_meta (key, value) VALUES ('__write_probe', ?)`)
-      .run(new Date().toISOString());
+      .run(new Date(Date.now()).toISOString());
+  }
+
+  getT3ConfirmReceiptStatus(
+    keys: readonly string[],
+    uncertainTtlMs = 10 * 60_000
+  ): 'confirmed' | 'uncertain' | null {
+    if (keys.length === 0) return null;
+    let foundUncertain = false;
+    const nowMs = Date.now();
+    try {
+      const stmt = this.db.prepare(
+        'SELECT status, created_at FROM t3_confirm_receipts WHERE receipt_key = ? LIMIT 1'
+      );
+      for (const key of keys) {
+        const row = stmt.get(key) as { status?: string; created_at?: string } | undefined;
+        if (!row) continue;
+        if (row.status === 'confirmed' || !row.status) return 'confirmed';
+        if (row.status === 'uncertain') {
+          const createdMs = row.created_at ? Date.parse(row.created_at) : NaN;
+          if (!Number.isFinite(createdMs) || nowMs - createdMs < uncertainTtlMs) {
+            foundUncertain = true;
+          }
+        }
+      }
+    } catch {
+      // ignore read failure; caller also consults in-memory map
+    }
+    return foundUncertain ? 'uncertain' : null;
   }
 
   hasT3ConfirmReceipt(keys: readonly string[]): boolean {
-    if (keys.length === 0) return false;
-    try {
-      const stmt = this.db.prepare(
-        'SELECT 1 FROM t3_confirm_receipts WHERE receipt_key = ? LIMIT 1'
-      );
-      for (const key of keys) {
-        if (stmt.get(key)) return true;
-      }
-    } catch {
-      // ignore read failure; caller also consults in-memory set
-    }
-    return false;
+    return this.getT3ConfirmReceiptStatus(keys) === 'confirmed';
   }
 
-  recordT3ConfirmReceipts(keys: readonly string[]): boolean {
+  recordT3ConfirmReceipts(
+    keys: readonly string[],
+    status: 'confirmed' | 'uncertain' = 'confirmed'
+  ): boolean {
     if (keys.length === 0) return true;
-    const now = new Date().toISOString();
+    const now = new Date(Date.now()).toISOString();
     try {
       this.transaction(() => {
         const stmt = this.db.prepare(
-          'INSERT OR IGNORE INTO t3_confirm_receipts (receipt_key, created_at) VALUES (?, ?)'
+          `INSERT INTO t3_confirm_receipts (receipt_key, status, created_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(receipt_key) DO UPDATE SET
+             status = CASE WHEN excluded.status = 'confirmed' THEN 'confirmed' ELSE t3_confirm_receipts.status END,
+             created_at = excluded.created_at`
         );
         for (const key of keys) {
-          stmt.run(key, now);
+          stmt.run(key, status, now);
         }
         this.db.exec(
           `DELETE FROM t3_confirm_receipts WHERE receipt_key NOT IN (

@@ -145,7 +145,7 @@ function extractDispatchedMessageId(stdout: string): string | null {
   return null;
 }
 
-const REPLY_REQUEST_TTL_MS = 24 * 60 * 60_000;
+const REPLY_REQUEST_TTL_MS = 10 * 60_000;
 
 function normalizeDraftReceiptBodyHash(body: string): string {
   return crypto
@@ -183,21 +183,27 @@ function buildCardConfirmReceiptKeys(card: InboxCard, requestKey: string | null)
     typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : '';
   const channelKey = draftChannelRaw ? normalizeCommsChannel(draftChannelRaw).toLowerCase() : '';
 
-  if (draftId && bodyHash) {
-    keys.push(`draft-id:${draftId}::${bodyHash}`);
-  } else if (draftId) {
-    keys.push(`draft-id:${draftId}::ask:${card.askMessageId ?? 'none'}`);
-  }
-  if (card.threadId && contactKey && channelKey && bodyHash) {
-    keys.push(`draft-content:${card.threadId}::${contactKey}::${channelKey}::${bodyHash}`);
-  }
-  if (keys.length === 0 || (keys.length === 1 && requestKey)) {
+  if (draftId) {
+    // Cards with an explicit draftId scope receipts strictly to that draftId (and exact source ask)
+    // so two separate asks with identical draft bodies never share a receipt.
+    keys.push(bodyHash ? `draft-id:${draftId}::${bodyHash}` : `draft-id:${draftId}::ask:${card.askMessageId ?? 'none'}`);
+    if (card.threadId && contactKey && channelKey && bodyHash && card.askMessageId) {
+      keys.push(`draft-src:${card.threadId}::${contactKey}::${channelKey}::${card.askMessageId}::${bodyHash}`);
+    }
+  } else if (card.threadId && contactKey && channelKey && bodyHash) {
+    // Legacy card without draftId (e.g. synthetic fixtures) pairs via legacy content key.
+    keys.push(`legacy-draft-content:${card.threadId}::${contactKey}::${channelKey}::${bodyHash}`);
+  } else {
     keys.push(`card-confirm:${card.id}::${card.askMessageId ?? 'none'}`);
   }
   return keys;
 }
 
-function buildCommsConfirmReceiptKeys(item: CommsItem, requestKey: string | null): string[] {
+function buildCommsConfirmReceiptKeys(
+  item: CommsItem,
+  requestKey: string | null,
+  includeLegacyContentKey: boolean
+): string[] {
   const keys: string[] = [];
   if (requestKey) keys.push(`req:${requestKey}`);
   const bodyHash = normalizeDraftReceiptBodyHash(item.fullText);
@@ -205,7 +211,11 @@ function buildCommsConfirmReceiptKeys(item: CommsItem, requestKey: string | null
   const contactKey = item.contact.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
   const channelKey = normalizeCommsChannel(item.channel).toLowerCase();
   if (item.threadId && contactKey && channelKey) {
-    keys.push(`draft-content:${item.threadId}::${contactKey}::${channelKey}::${bodyHash}`);
+    if (item.sourceMessageId) {
+      keys.push(`draft-src:${item.threadId}::${contactKey}::${channelKey}::${item.sourceMessageId}::${bodyHash}`);
+    } else if (includeLegacyContentKey) {
+      keys.push(`legacy-draft-content:${item.threadId}::${contactKey}::${channelKey}::${bodyHash}`);
+    }
   }
   return keys;
 }
@@ -330,27 +340,45 @@ export async function createApp(opts?: {
   // Store only opaque request keys. A timeout is uncertain delivery and must not be retried blindly.
   const replyRequests = new Map<string, number>();
   /**
-   * Tracks draft-version confirmation receipts whose T3 notification already succeeded while local
-   * DB persistence failed. Never expires by wall clock; cleared only once local persistence commits
-   * and mirrored into SQLite so restarts and cross-view retries cannot double-notify T3.
+   * Tracks draft-version confirmation receipts whose T3 notification succeeded ('confirmed', never
+   * expires by wall clock until local persistence commits) or ended uncertainly ('uncertain', held
+   * for REPLY_REQUEST_TTL_MS across views and restarts so switching views cannot double-notify T3).
    */
-  const t3NotifiedReceipts = new Set<string>();
+  const t3NotifiedReceipts = new Map<string, { status: 'confirmed' | 'uncertain'; expiresAt: number | null }>();
 
-  const hasConfirmReceipt = (keys: readonly string[]): boolean => {
+  const getConfirmReceiptStatus = (keys: readonly string[]): 'confirmed' | 'uncertain' | null => {
+    const nowMs = Date.now();
+    let inMemUncertain = false;
     for (const k of keys) {
-      if (t3NotifiedReceipts.has(k)) return true;
+      const entry = t3NotifiedReceipts.get(k);
+      if (!entry) continue;
+      if (entry.status === 'confirmed') return 'confirmed';
+      if (entry.expiresAt === null || entry.expiresAt > nowMs) {
+        inMemUncertain = true;
+      } else {
+        t3NotifiedReceipts.delete(k);
+      }
     }
-    return store.hasT3ConfirmReceipt(keys);
+    const dbStatus = store.getT3ConfirmReceiptStatus(keys, REPLY_REQUEST_TTL_MS);
+    if (dbStatus === 'confirmed') return 'confirmed';
+    if (inMemUncertain || dbStatus === 'uncertain') return 'uncertain';
+    return null;
   };
-  const recordConfirmReceipts = (keys: readonly string[]): boolean => {
+  const recordConfirmReceipts = (
+    keys: readonly string[],
+    status: 'confirmed' | 'uncertain' = 'confirmed'
+  ): boolean => {
+    const expiresAt = status === 'uncertain' ? Date.now() + REPLY_REQUEST_TTL_MS : null;
     for (const k of keys) {
-      if (t3NotifiedReceipts.size >= 4096) {
-        const oldest = t3NotifiedReceipts.values().next().value;
+      const prev = t3NotifiedReceipts.get(k);
+      if (prev?.status === 'confirmed' && status === 'uncertain') continue;
+      if (!prev && t3NotifiedReceipts.size >= 4096) {
+        const oldest = t3NotifiedReceipts.keys().next().value;
         if (oldest !== undefined) t3NotifiedReceipts.delete(oldest);
       }
-      t3NotifiedReceipts.add(k);
+      t3NotifiedReceipts.set(k, { status, expiresAt });
     }
-    return store.recordT3ConfirmReceipts(keys);
+    return store.recordT3ConfirmReceipts(keys, status);
   };
   const clearInMemoryConfirmReceipts = (keys: readonly string[]): void => {
     for (const k of keys) t3NotifiedReceipts.delete(k);
@@ -598,7 +626,15 @@ export async function createApp(opts?: {
 
       const requestKey = body.clientRequestId ? JSON.stringify([id, body.clientRequestId]) : null;
       const confirmReceiptKeys = body.confirmSent ? buildCardConfirmReceiptKeys(card, requestKey) : [];
-      const alreadyNotifiedT3 = Boolean(body.confirmSent && hasConfirmReceipt(confirmReceiptKeys));
+      const confirmReceiptStatus = body.confirmSent
+        ? getConfirmReceiptStatus(confirmReceiptKeys)
+        : null;
+      if (confirmReceiptStatus === 'uncertain') {
+        return reply
+          .code(409)
+          .send({ error: 'Previous confirmation dispatch for this draft had an uncertain outcome. Check the thread before retrying.' });
+      }
+      const alreadyNotifiedT3 = confirmReceiptStatus === 'confirmed';
       if (requestKey && !alreadyNotifiedT3 && (replyRequests.get(requestKey) ?? 0) > Date.now()) {
         return reply.code(409).send({ error: 'This reply was already dispatched. Check the thread before retrying.' });
       }
@@ -623,7 +659,14 @@ export async function createApp(opts?: {
         }
         replyRequests.set(requestKey, now + REPLY_REQUEST_TTL_MS);
       }
-      let confirmReceiptPersisted = alreadyNotifiedT3;
+      let confirmReceiptPersisted = false;
+      if (alreadyNotifiedT3) {
+        if (store.getT3ConfirmReceiptStatus(confirmReceiptKeys) === 'confirmed') {
+          confirmReceiptPersisted = true;
+        } else {
+          confirmReceiptPersisted = store.recordT3ConfirmReceipts(confirmReceiptKeys, 'confirmed');
+        }
+      }
       if (!alreadyNotifiedT3) {
         const dispatchedAt = new Date().toISOString();
         // Reserve dispatch BEFORE spawning t3 so any concurrent sync recognizes the echo immediately
@@ -658,6 +701,9 @@ export async function createApp(opts?: {
             }
           }
           if (preDelivery && requestKey) replyRequests.delete(requestKey);
+          if (!preDelivery && body.confirmSent && confirmReceiptKeys.length > 0) {
+            recordConfirmReceipts(confirmReceiptKeys, 'uncertain');
+          }
           return reply
             .code(res.timedOut ? 504 : 502)
             .send({
@@ -666,7 +712,7 @@ export async function createApp(opts?: {
             });
         }
         if (body.confirmSent && confirmReceiptKeys.length > 0) {
-          confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys);
+          confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
         }
         try {
           store.finalizeDispatchedReply(dispatchId, extractDispatchedMessageId(res.stdout));
@@ -754,6 +800,13 @@ export async function createApp(opts?: {
         }
       }
       if (confirmReceiptKeys.length > 0) {
+        if (!stillSameAsk || keptOpen) {
+          try {
+            store.clearT3ConfirmReceipts(confirmReceiptKeys);
+          } catch {
+            // ignore cleanup error
+          }
+        }
         clearInMemoryConfirmReceipts(confirmReceiptKeys);
       }
       return {
@@ -1017,13 +1070,23 @@ export async function createApp(opts?: {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
         const dispatchedAt = new Date().toISOString();
-        const dispatchId = store.recordDispatchedReply(
-          card.threadId,
-          card.id,
-          hashReplyText(dispatchMsg),
-          dispatchedAt,
-          null
-        );
+        let dispatchId: string;
+        try {
+          dispatchId = store.recordDispatchedReply(
+            card.threadId,
+            card.id,
+            hashReplyText(dispatchMsg),
+            dispatchedAt,
+            null
+          );
+        } catch (err) {
+          return reply.code(503).send({
+            error:
+              'Local storage is unavailable or read-only. Nothing was sent to T3; retry once storage recovers.',
+            dispatchFailedBeforeDelivery: true,
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
         const res = await dispatchToT3Thread(config, card.threadId, dispatchMsg);
         if (!res.ok) {
           const emittedId = Boolean(extractDispatchedMessageId(res.stdout));
@@ -1575,10 +1638,21 @@ export async function createApp(opts?: {
         ? JSON.stringify(['comms', id, body.action, body.clientRequestId])
         : null;
       const confirmReceiptKeys =
-        body.action === 'approved_sent' ? buildCommsConfirmReceiptKeys(item, commsRequestKey) : [];
-      const alreadyNotifiedT3 = Boolean(
-        body.action === 'approved_sent' && hasConfirmReceipt(confirmReceiptKeys)
-      );
+        body.action === 'approved_sent'
+          ? buildCommsConfirmReceiptKeys(
+              item,
+              commsRequestKey,
+              !item.sourceMessageId && store.hasLegacyOutboundDraftCard(item)
+            )
+          : [];
+      const confirmReceiptStatus =
+        body.action === 'approved_sent' ? getConfirmReceiptStatus(confirmReceiptKeys) : null;
+      if (confirmReceiptStatus === 'uncertain') {
+        return reply
+          .code(409)
+          .send({ error: 'Previous confirmation dispatch for this draft had an uncertain outcome. Check the thread before retrying.' });
+      }
+      const alreadyNotifiedT3 = confirmReceiptStatus === 'confirmed';
       if (commsRequestKey && !alreadyNotifiedT3 && (replyRequests.get(commsRequestKey) ?? 0) > Date.now()) {
         return reply
           .code(409)
@@ -1635,6 +1709,17 @@ export async function createApp(opts?: {
         if (!reserveCommsRequest()) {
           return reply.code(429).send({ error: 'Too many recent requests. Please retry later.' });
         }
+        try {
+          store.assertWritable();
+        } catch (err) {
+          if (commsRequestKey) replyRequests.delete(commsRequestKey);
+          return reply.code(503).send({
+            error:
+              'Local storage is unavailable or read-only. Nothing was sent to T3; retry once storage recovers.',
+            dispatchFailedBeforeDelivery: true,
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
         const res = await dispatchToT3Thread(
           config,
           item.threadId,
@@ -1663,7 +1748,14 @@ export async function createApp(opts?: {
         return { ok: true, snapshot: sync.emitSnapshot() };
       }
 
-      let confirmReceiptPersisted = alreadyNotifiedT3;
+      let confirmReceiptPersisted = false;
+      if (alreadyNotifiedT3) {
+        if (store.getT3ConfirmReceiptStatus(confirmReceiptKeys) === 'confirmed') {
+          confirmReceiptPersisted = true;
+        } else {
+          confirmReceiptPersisted = store.recordT3ConfirmReceipts(confirmReceiptKeys, 'confirmed');
+        }
+      }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3) {
         if (!(await isThreadExcludedById(config, item.threadId))) {
           if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
@@ -1686,18 +1778,31 @@ export async function createApp(opts?: {
             const emittedId = Boolean(extractDispatchedMessageId(res.stdout));
             const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !emittedId;
             if (preDelivery && commsRequestKey) replyRequests.delete(commsRequestKey);
+            if (!preDelivery && confirmReceiptKeys.length > 0) {
+              recordConfirmReceipts(confirmReceiptKeys, 'uncertain');
+            }
             return reply.code(res.timedOut ? 504 : 502).send({
               error: res.stderr || 'Failed to notify thread of confirmed send',
               dispatchFailedBeforeDelivery: preDelivery,
             });
           }
           if (confirmReceiptKeys.length > 0) {
-            confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys);
+            confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
           }
         }
       }
 
-      if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+      if (draftChanged()) {
+        if (confirmReceiptKeys.length > 0) {
+          try {
+            store.clearT3ConfirmReceipts(confirmReceiptKeys);
+          } catch {
+            // ignore cleanup error
+          }
+          clearInMemoryConfirmReceipts(confirmReceiptKeys);
+        }
+        return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+      }
       const nextState = body.action === 'approved_sent' ? 'approved' : 'archived';
       try {
         store.transaction(() => {

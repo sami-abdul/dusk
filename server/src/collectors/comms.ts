@@ -605,20 +605,25 @@ export function classifyCommsAttention(input: {
     'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
     'yes', 'yep', 'yeah', 'nope', 'nah',
   ]);
-  const DELIVERY_OR_SCHEDULE_WORDS = new Set([
+  const DELIVERY_WORDS = new Set([
     'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
     'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'portal', 'over', 'slack',
     'email', 'missive', 'whatsapp', 'chat', 'channel', 'thread', 'drive', 'link', 'links',
+  ]);
+  const SCHEDULE_CONTEXT_WORDS = new Set([
     'pkt', 'utc', 'est', 'edt', 'pst', 'pdt', 'cst', 'cdt', 'gmt', 'bst', 'ist', 'cet',
     'cest', 'room', 'office', 'main', 'zoom', 'meet', 'teams', 'calendar', 'call',
   ]);
-  const contentTopicTokens = (text: string): string[] =>
+  const contentTopicTokens = (text: string, allowScheduleWords: boolean): string[] =>
     (text.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? []).filter(
-      (w) => !TOPIC_STOP.has(w) && !DELIVERY_OR_SCHEDULE_WORDS.has(w)
+      (w) =>
+        !TOPIC_STOP.has(w) &&
+        !DELIVERY_WORDS.has(w) &&
+        !(allowScheduleWords && SCHEDULE_CONTEXT_WORDS.has(w))
     );
   const hasSpecificTopicMismatch = (askText: string, replyText: string): boolean => {
-    const askTopics = contentTopicTokens(askText);
-    const replyTopics = contentTopicTokens(replyText);
+    const askTopics = contentTopicTokens(askText, externalAsksWhen);
+    const replyTopics = contentTopicTokens(replyText, externalAsksWhen);
     if (askTopics.length === 0 || replyTopics.length === 0) return false;
     const askSet = new Set(askTopics);
     return !replyTopics.some((t) => askSet.has(t));

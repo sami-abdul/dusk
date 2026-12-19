@@ -527,10 +527,10 @@ export function isNoOpAsk(ask: string): boolean {
 }
 
 const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
-  /\b(?:(?:not|never|nobody|no\s+one|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t)\b[^.!?;]{0,35}\b(?:signed|logged|done|approved|granted|renewed|completed|finished|did|re-?auth(?:ed|enticated)?|added|updated|rotated|set|saved|working|ready|able)|(?:will|shall|['’]ll)\s+(?:be\s+)?(?:signed|logged|done|approved|granted|renewed|completed|finished|re-?auth(?:ed|enticated)?|add|update|rotate|set|save|sign|log|approve|grant|renew|do|tell|let|ping|reply|confirm)|not\s+(?:yet|now|done)|never\s+(?:signed|logged|done|approved|granted|renewed|completed|finished|did)|nobody\b|no\s+one\b|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user|role|project|env(?:ironment)?|subscription|region)|(?:tell|let)\s+you\s+(?:know\s+)?when\b|(?:once|when)\s+(?:it(?:['’]?s|\s+is)\s+)?(?:done|signed|logged|ready|renewed|granted|approved)\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|tomorrow\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|wait(?:ing)?\s+for|hold\s+off|before\s+(?:approving|signing|logging|granting|renewing))\b/i;
+  /\b(?:(?:not|never|nobody|no\s+one|don['’]?t|doesn['’]?t|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t)\b[^.!?;]{0,35}\b(?:signed|logged|done|approved|granted|renewed|completed|finished|did|re-?auth(?:ed|enticated)?|added|updated|rotated|set|saved|working|ready|able)|(?:will|shall|['’]ll)\s+(?:be\s+)?(?:all\s+)?(?:signed|logged|done|approved|granted|renewed|completed|finished|re-?auth(?:ed|enticated)?|ready|set|add|update|rotate|save|sign|log|approve|grant|renew|do|tell|let|ping|reply|confirm|look|check|handle|try|continue\s+(?:after|once|when)\b)|not\s+(?:yet|now|done)|never\s+(?:signed|logged|done|approved|granted|renewed|completed|finished|did)|nobody\b|no\s+one\b|don['’]?t\b|doesn['’]?t\b|isn['’]?t\b|wasn['’]?t\b|aren['’]?t\b|weren['’]?t\b|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|who\s+(?:approved|signed|logged|granted|renewed|did)\b|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user|role|project|env(?:ironment)?|subscription|region)|instead\s+of\b|except\b|done\s+for\s+(?:today|the\s+day|now)\b|(?:tell|ping|notify|let)\s+(?:me|you)\s+(?:know\s+)?when\b|(?:after|until|once|when)\s+(?:i(?:['’]?m|\s+am)|we(?:['’]?re|\s+are)|it(?:['’]?s|\s+is))\s+(?:done|signed|logged|ready|renewed|granted|approved)\b|wait\s+until\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|tomorrow\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|wait(?:ing)?\s+for|hold(?:\s+on)?\s+(?:this|that|it|off)\b|before\s+(?:approving|signing|logging|granting|renewing))\b/i;
 
 const EXPLICIT_AUTH_COMPLETION_RE =
-  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done|done(?:\s+(?:now|here|thanks|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|done\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$|\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|all\s+done|(?:done|granted|approved|renewed|ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)|(?:i\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:is\s+)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$|^(?:done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|done)\b|\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:is\s+)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
 
 export function isExplicitAuthCompletion(message: string): boolean {
   const text = message.trim().replace(/\s+/g, ' ');
@@ -764,7 +764,7 @@ export function inferCardKindAndPriority(
     /\b(?:grant\s+(?:the\s+|my\s+|our\s+|[\w-]+\s+){0,3}(?:access|permission|role|approval|aws|sso)|(?:file|approve|renew|extend)\s+(?:the\s+|a\s+)?(?:[\w-]+\s+){0,3}grant)\b/.test(
       low
     ) ||
-    /\b(?:rotate|revoke|renew|refresh|expired|missing|provide|enter|paste|re-?enter|unlock|add|share|set|configure)\b[^.\n]{0,40}\b(?:api\s+key|credential|secret|password|(?<!design\s|color\s|css\s|context\s|input\s|output\s|prompt\s|max\s)token(?!\s+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|\b(?:api\s+key|credential|secret|(?<!design\s|color\s|css\s|context\s|input\s|output\s|prompt\s|max\s)token(?!\s+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b[^.\n]{0,30}\b(?:expired|invalid|revoked|missing|required)\b/.test(
+    /\b(?:rotate|revoke|renew|refresh|expired|missing|provide|enter|paste|re-?enter|unlock|add|share|set|configure)\b[^.\n]{0,40}\b(?:api\s+key|credential|secret|password|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|\b(?:api\s+key|credential|secret|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b[^.\n]{0,30}\b(?:expired|invalid|revoked|missing|required)\b/.test(
       low
     )
   ) {
@@ -1556,7 +1556,7 @@ export async function collectFromT3(
         /^(?:status|updates?|eta|ping|checking\s+in|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+(?:done|there)|hello[?!.,\s]*(?:are\s+you\s+there)?|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*$/i.test(
           trimmed
         ) ||
-        /^all\s+done\?$/i.test(trimmed) ||
+        /^all\s+done\s*[?!]*\?[?!]*$/i.test(trimmed) ||
         /^(?:use\s+|switch(?:\s+to)?\s+)?(?:min|max)\s+lane[.!]*$/i.test(trimmed) ||
         /\b(?:without approval|(?:do not|don't) mark)\b/i.test(trimmed) ||
         /^Sent message to .+\.$/i.test(trimmed) ||
@@ -1567,13 +1567,19 @@ export async function collectFromT3(
     };
 
     const isUnresolvedProgressFollowUp = (txt: string): boolean => {
-      const trimmed = txt.trim().replace(/\s+/g, ' ');
+      // Strip optional lane prefix and server-appended "Attached files:" block before evaluating
+      // so file-only inbox replies ("See the attached files.\n\nAttached files:\n- ...") never
+      // count as a substantive progress reply that closes an open sign-in card.
+      const withoutAttachments = txt
+        .replace(/\n\nAttached files:\n[\s\S]*$/i, '')
+        .replace(/^(?:min|max)\s+lane\s*\n\n/i, '');
+      const trimmed = withoutAttachments.trim().replace(/\s+/g, ' ');
       return (
         !trimmed ||
         /^see the attached files\.?$/i.test(trimmed) ||
         isHousekeepingText(trimmed) ||
         isAuthFollowUp(trimmed) ||
-        /\b(?:working\s+on\s+(?:it|this|that|signing|logging)|while\s+i\s+(?:handle|do|sign|log|finish))\b/i.test(
+        /\b(?:working\s+on\s+(?:it|this|that|signing|logging)|while\s+i\s+(?:handle|do|sign|log|finish)|hold(?:\s+on)?\s+(?:this|that|it|off)|pause\s+(?:this|that|it)|skip\s+(?:this|that|it)\s+for\s+now)\b/i.test(
           trimmed
         )
       );
@@ -1581,14 +1587,15 @@ export async function collectFromT3(
 
     let lastHumanIdx = -1;
     let lastAuthConfirmIdx = -1;
-    let lastSubstantiveHumanIdx = -1;
+    let latestNonHousekeepingHumanIdx = -1;
     for (let i = threadMsgs.length - 1; i >= 0; i--) {
       if (threadMsgs[i].role !== 'user' || threadMsgs[i].created_by !== 'user') continue;
       const msgText = threadMsgs[i].text ?? '';
-      // Include inbox-dispatched human replies when measuring whether the agent moved past
-      // a substantive non-negative operator reply into an unblocked RUNNING state.
-      if (lastSubstantiveHumanIdx === -1 && !isUnresolvedProgressFollowUp(msgText)) {
-        lastSubstantiveHumanIdx = i;
+      // Track the LATEST non-housekeeping human message (including inbox replies). If the newest
+      // human message is negative, a question, file-only, or a hold, never reach behind it to an
+      // older substantive reply.
+      if (latestNonHousekeepingHumanIdx === -1 && !isHousekeepingText(msgText)) {
+        latestNonHousekeepingHumanIdx = i;
       }
       if (dispatchedIndices.has(i)) continue;
       if (lastAuthConfirmIdx === -1 && isExplicitAuthCompletion(msgText)) {
@@ -1604,16 +1611,27 @@ export async function collectFromT3(
           text: msgText,
         });
       }
-      if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1 && lastSubstantiveHumanIdx !== -1) break;
+      if (
+        lastHumanIdx !== -1 &&
+        lastAuthConfirmIdx !== -1 &&
+        latestNonHousekeepingHumanIdx !== -1
+      ) {
+        break;
+      }
     }
+    const lastSubstantiveHumanIdx =
+      latestNonHousekeepingHumanIdx !== -1 &&
+      !isUnresolvedProgressFollowUp(threadMsgs[latestNonHousekeepingHumanIdx].text ?? '')
+        ? latestNonHousekeepingHumanIdx
+        : -1;
 
     // Track explicit DONE closing blocks AND unblocked RUNNING closing blocks across the fetched
-    // window. An earlier auth_grant clears on later progress ONLY when a substantive, non-negative
-    // operator reply (typed in T3 or sent from Command Inbox) was followed by an agent RUNNING
-    // block that does not state sign-in/auth is still needed. Unrelated NEEDS YOU or FAILED blocks
-    // and negative/unresolved follow-ups never clear an open sign-in.
+    // window. An earlier auth_grant clears on later progress ONLY when the latest non-housekeeping
+    // operator reply (typed in T3 or sent from Command Inbox) is substantive and non-negative AND
+    // was followed by an agent RUNNING block that neither lists a Needs operator ask nor requests,
+    // awaits, or requires sign-in/auth.
     const agentStillNeedsAuthRe =
-      /\bstill\s+(?:needs?|waiting\s+(?:for|on)|requires?|blocked\s+on|pending)\b[^.\n]{0,50}\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code|re-?auth|credentials?|access)\b|\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b[^.\n]{0,40}\b(?:still\s+(?:needed|required|pending|missing|open|waiting)|not\s+(?:yet\s+)?(?:complete|done|finished|granted|confirmed))\b/i;
+      /\b(?:still\s+(?:needs?|waiting\s+(?:for|on)|requires?|blocked\s+on|pending)|please\s+(?:sign[- ]?in|log[- ]?in|re-?auth(?:enticate)?|approve|grant|complete\s+(?:the\s+)?(?:sign[- ]?in|log[- ]?in|auth|grant))|waiting\s+(?:for|on)\s+(?:you\s+to\s+|your\s+)?(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|re-?auth|approval)|(?:once|after|when)\s+you\s+(?:sign[- ]?in|log[- ]?in|re-?auth(?:enticate)?|approve|complete\s+(?:the\s+)?(?:sign[- ]?in|log[- ]?in))|(?:needs?|requires?|awaiting|pending|blocked\s+on)\s+(?:your\s+|operator\s+)?(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code|re-?auth|credentials?)|(?:complete|finish)\s+(?:the\s+|your\s+)?(?:aws\s+|sso\s+|oauth\s+)?(?:sign[- ]?in|log[- ]?in|re-?auth(?:entication)?|grant))\b|\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b[^.\n]{0,40}\b(?:still\s+(?:needed|required|pending|missing|open|waiting)|is\s+(?:needed|required|pending|waiting)|not\s+(?:yet\s+)?(?:complete|done|finished|granted|confirmed))\b/i;
     let latestUnblockedRunningIdx = -1;
     for (let i = 0; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
@@ -1622,7 +1640,11 @@ export async function collectFromT3(
       if (parsed) {
         if (parsed.state === 'DONE') {
           latestDoneAtByThread.set(th.thread_id, msg.created_at);
-        } else if (parsed.state === 'RUNNING' && !agentStillNeedsAuthRe.test(msg.text)) {
+        } else if (
+          parsed.state === 'RUNNING' &&
+          parsed.items.length === 0 &&
+          !agentStillNeedsAuthRe.test(msg.text)
+        ) {
           latestUnblockedRunningIdx = i;
         }
       }
