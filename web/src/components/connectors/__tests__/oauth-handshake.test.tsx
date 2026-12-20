@@ -12,6 +12,14 @@ import { settledConnectorIds } from '../useConnectorNudges';
 
 const ORIGIN = 'http://127.0.0.1:8470';
 
+// The real trap needs a document. This records which container each call guards, and whether it is on.
+const focusTraps = vi.hoisted(() => [] as { open: boolean; ref: unknown }[]);
+vi.mock('@/hooks/useFocusTrap', () => ({
+  useFocusTrap: (open: boolean, ref: unknown) => {
+    focusTraps.push({ open, ref });
+  },
+}));
+
 const OVERVIEW: ConnectorsOverviewResponse = {
   privacy: {
     diskSweepEnabled: false,
@@ -174,6 +182,39 @@ describe('Connectors OAuth sign-in window', () => {
       await settle();
     });
     expect(overviewCalls()).toBe(1);
+  });
+
+  it('keeps focus inside each Tier C dialog while it is open, and lets it go on close', async () => {
+    await mount();
+    const press = (key: string) =>
+      listeners.get('keydown')?.forEach((fn) => fn({ key, preventDefault() {}, stopPropagation() {} }));
+    // The trap guards the dialog's panel, the element inside the modal backdrop.
+    const panelRef = (attr: string) => {
+      const backdrop = findPropNode(attr, true, view);
+      const panel = Children.toArray(backdrop?.children).find((child) => isValidElement<Props>(child) && child.props.ref);
+      return isValidElement<Props>(panel) ? panel.props.ref : undefined;
+    };
+    const trapped = (ref: unknown) => focusTraps.filter((call) => call.ref === ref).pop()?.open;
+
+    await act(async () => {
+      findPropNode('data-open-add-remote-mcp', true, view)?.onClick?.();
+    });
+    const addRemote = panelRef('data-add-remote-mcp-modal');
+    expect(addRemote).toBeTruthy();
+    expect(trapped(addRemote)).toBe(true);
+    await act(async () => press('Escape'));
+    expect(trapped(addRemote)).toBe(false);
+
+    await act(async () => {
+      findPropNode('data-open-import-mcp', true, view)?.onClick?.();
+    });
+    const importFile = panelRef('data-import-mcp-modal');
+    expect(importFile).toBeTruthy();
+    expect(importFile).not.toBe(addRemote);
+    expect(trapped(importFile)).toBe(true);
+    expect(trapped(addRemote)).toBe(false);
+    await act(async () => press('Escape'));
+    expect(trapped(importFile)).toBe(false);
   });
 
   it('closes the Tier C dialogs with Escape', async () => {

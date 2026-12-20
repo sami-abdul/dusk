@@ -694,6 +694,25 @@ async function main() {
       }
       await cdp.press('Escape');
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
+
+      // A modal the app shell does not own, such as a Connectors dialog, keeps the keyboard.
+      const REMOTE_MCP = '[data-add-remote-mcp-modal]';
+      await goTo('settings');
+      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors tab');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-open-add-remote-mcp]'))`, 'Connectors section');
+      await cdp.pointerClick('[data-open-add-remote-mcp]', 'Add Remote MCP');
+      await cdp.waitFor(`Boolean(document.querySelector(${q(REMOTE_MCP)}))`, 'remote MCP dialog open');
+      await cdp.waitFor(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`, 'focus moves into the dialog');
+      check(await focusOn('[aria-label="Close Add Remote MCP dialog"]'), 'a button inside the dialog takes focus');
+      await cdp.press('k', { meta: true });
+      await cdp.press('?');
+      await sleep(200);
+      check(!(await js(`Boolean(document.querySelector('[aria-label="Command palette"]'))`)), 'Cmd+K does not open the palette over the dialog');
+      check(!(await js(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`)), '? does not open the guide over the dialog');
+      check(await js(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`), 'focus stays inside the dialog');
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.querySelector(${q(REMOTE_MCP)})`, 'Escape closes the dialog');
+      await goTo('inbox');
     });
 
     // ── 11. Workstreams and Health ──
