@@ -146,7 +146,24 @@ export function HealthView({
         <T3CoverageBanner coverage={snapshot.t3Coverage} />
 
         {/* Calm Hero when zero connectors are faulty/degraded and zero accounts need re-authentication */}
-        {totalActionable === 0 && nonOkConnectors.length === 0 ? (
+        {totalActionable === 0 && nonOkConnectors.length === 0 && okConnectors.length === 0 ? (
+          <div
+            data-health-empty-connectors
+            className="flex items-center gap-3.5 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-muted)] px-5 py-4"
+          >
+            <PlugZap className="size-5 shrink-0 text-[var(--ink-tertiary)]" />
+            <div>
+              <p className="text-sm font-semibold text-[var(--ink)]">
+                No connector checks yet
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                {authenticatedCount} subscription account{authenticatedCount === 1 ? '' : 's'} authenticated
+                {unknownAccountCount > 0 ? ` (${unknownAccountCount} unchecked)` : ''}.
+                Connector status will appear once checks report.
+              </p>
+            </div>
+          </div>
+        ) : totalActionable === 0 && nonOkConnectors.length === 0 ? (
           <div className="flex items-center gap-3.5 rounded-2xl border border-[var(--ok)]/25 bg-[var(--ok-soft)] px-5 py-4">
             <CheckCircle2 className="size-5 shrink-0 text-[var(--ok-ink)]" />
             <div>

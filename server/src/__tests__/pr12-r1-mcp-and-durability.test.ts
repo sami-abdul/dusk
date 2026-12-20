@@ -708,8 +708,9 @@ describe('free-text replies while T3 is waiting for input', () => {
     });
     insertPrompt('native', threadId);
     insertPrompt('unrelated', 'thread-two');
-    const reply = (id: string) => app.inject({
-      method: 'POST', url: '/api/cards/' + id + '/reply', payload: { message: 'Blue', clientRequestId: 'one' },
+    const reply = (id: string, hashOpt?: string) => app.inject({
+      method: 'POST', url: '/api/cards/' + id + '/reply',
+      payload: { message: 'Blue', clientRequestId: 'one', ...(hashOpt ? { expectedQuestionsHash: hashOpt } : {}) },
     });
     const conflict = await reply('card-one');
     expect(conflict.statusCode).toBe(409);
@@ -720,7 +721,7 @@ describe('free-text replies while T3 is waiting for input', () => {
     const db = fixtureProjection();
     db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)")
       .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions }));
-    expect((await reply('native')).json()).toMatchObject({ keptOpen: true, dispatchedMessage: 'Blue' });
+    expect((await reply('native', expectedQuestionsHash)).json()).toMatchObject({ keptOpen: true, dispatchedMessage: 'Blue' });
     expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Blue']);
     store.updateCardStatus('native', 'done');
     db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
@@ -1501,7 +1502,7 @@ describe('individual decisions from two tabs', () => {
     const items = [{ ...card.items[0], defaultAction: 'Use three retries', hasDefault: true, reversible: true }];
     const updated = store.upsertCard({ ...card, items }).card;
     const hold = validateAndComposeDecisions(updated, {
-      decisions: [{ index: 0, choice: 'hold', expectedPriorAnsweredAt: null }],
+      decisions: [{ index: 0, choice: 'hold', expectedAsk: updated.items[0].ask, expectedPriorAnsweredAt: null }],
     }, dir);
     if (!hold.ok) throw new Error(hold.error);
     const defer = () => store.updateCardMetadata(card.id, { answeredDecisions: hold.nextAnsweredDecisions });
@@ -1856,7 +1857,7 @@ describe('durable client request IDs', () => {
       ...cardInput(), id: 'native', fingerprint: 'native',
       metadata: { t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash } },
     });
-    const action = { url: '/api/cards/native/reply', body: { message: 'Green' } };
+    const action = { url: '/api/cards/native/reply', body: { message: 'Green', expectedQuestionsHash } };
     if (change === 'late-read-error') {
       vi.spyOn(t3, 'runT3Sql').mockResolvedValueOnce({ rows: [], error: 'SQLITE_BUSY' });
     } else if (change === 'completed') {
@@ -1890,7 +1891,7 @@ describe('durable client request IDs', () => {
       ...cardInput(), id: 'native', fingerprint: 'native',
       metadata: { t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash } },
     });
-    const answer = { url: '/api/cards/native/reply', body: { message: 'Green' } };
+    const answer = { url: '/api/cards/native/reply', body: { message: 'Green', expectedQuestionsHash } };
     const changed = await submit(answer);
     expect(changed.statusCode).toBe(409);
     expect(changed.json().error).toBe('The pending T3 prompt changed or completed. Refresh before replying.');
@@ -1947,7 +1948,7 @@ describe('durable client request IDs', () => {
       ...cardInput(), id: 'native', fingerprint: 'native',
       metadata: { t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash } },
     });
-    expect((await submit({ url: '/api/cards/native/reply', body: { message: 'Green' } })).statusCode).toBe(503);
+    expect((await submit({ url: '/api/cards/native/reply', body: { message: 'Green', expectedQuestionsHash } })).statusCode).toBe(503);
     server!.store.updateCardStatus('native', 'done');
     await restart();
     expect((await submit(mutations[1])).statusCode).toBe(503);
@@ -1989,7 +1990,7 @@ describe('durable client request IDs', () => {
     server!.store.upsertCard({
       ...cardInput(), id: 'native', fingerprint: 'native', metadata: { t3RuntimeRequest: { ...read, turnItemId } },
     });
-    const answer = { url: '/api/cards/native/reply', body: { message: 'Blue' } };
+    const answer = { url: '/api/cards/native/reply', body: { message: 'Blue', expectedQuestionsHash } };
     expect((await submit(answer)).statusCode).toBe(200);
     expect(send.mock.calls[1].slice(1)).toEqual([threadId, 'Blue']);
     insert.run('replacement', threadId, 'user_input_request', 'waiting', now, '{}');
@@ -2145,7 +2146,12 @@ describe('durable client request IDs', () => {
     const input = cardInput();
     input.items = Array.from({ length: 7 }, (_, index) => ({ ...input.items[0], ask: 'Choose ' + index }));
     server!.store.upsertCard(input);
-    const decisions = input.items.map((_, index) => ({ index, choice: 'override', overrideText: 'x'.repeat(3500) }));
+    const decisions = input.items.map((_, index) => ({
+      index,
+      choice: 'override',
+      overrideText: 'x'.repeat(3500),
+      expectedAsk: 'Choose ' + index,
+    }));
     const action = { url: mutations[2].url, body: { decisions, markDone: false } };
     send.mockResolvedValueOnce(lost);
     expect((await submit(action)).statusCode).toBe(502);
@@ -2950,7 +2956,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const plainBefore = await app.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'When are we starting?' },
+      payload: { message: 'When are we starting?', expectedQuestionsHash: qHash },
     });
     expect(plainBefore.statusCode).toBe(409);
     expect(plainBefore.json()).toMatchObject({ requiresT3Action: true, dispatchFailedBeforeDelivery: true });
@@ -2966,7 +2972,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const plainDuring = await app.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'When are we starting?' },
+      payload: { message: 'When are we starting?', expectedQuestionsHash: qHash },
     });
     releaseRespond(modeDenied);
     expect(plainDuring.statusCode).toBe(409);
@@ -2982,7 +2988,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const plainAfter403 = await app.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'When are we starting?' },
+      payload: { message: 'When are we starting?', expectedQuestionsHash: qHash },
     });
     expect(plainAfter403.statusCode).toBe(409);
     expect(plainAfter403.json()).toMatchObject({ requiresT3Action: true, dispatchFailedBeforeDelivery: true });
@@ -3024,7 +3030,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const duringReply = await app.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'Blue' },
+      payload: { message: 'Blue', expectedQuestionsHash: qHash },
     });
     expect(duringReply.statusCode).toBe(409);
     expect(send).not.toHaveBeenCalled();
@@ -3035,7 +3041,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const afterUncertain = await app.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'Blue' },
+      payload: { message: 'Blue', expectedQuestionsHash: qHash },
     });
     expect(afterUncertain.statusCode).toBe(409);
     expect(send).not.toHaveBeenCalled();
@@ -3045,7 +3051,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const afterRestart = await restarted.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'Blue' },
+      payload: { message: 'Blue', expectedQuestionsHash: qHash },
     });
     expect(afterRestart.statusCode).toBe(409);
     expect(send).not.toHaveBeenCalled();
@@ -3080,7 +3086,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const tabA = app.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'Blue', clientRequestId: 'tab-a-blue' },
+      payload: { message: 'Blue', expectedQuestionsHash: qHash, clientRequestId: 'tab-a-blue' },
     });
     await cliEnteredPromise;
 
@@ -3120,7 +3126,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const tabARetry = await restarted.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'Blue', clientRequestId: 'tab-a-blue', confirmNotDelivered: true },
+      payload: { message: 'Blue', expectedQuestionsHash: qHash, clientRequestId: 'tab-a-blue', confirmNotDelivered: true },
     });
     expect(tabARetry.statusCode).toBe(200);
     expect(send).toHaveBeenCalledTimes(2);
@@ -3155,7 +3161,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     const failed = await app.app.inject({
       method: 'POST',
       url: '/api/cards/native/reply',
-      payload: { message: 'Blue', clientRequestId: 'pre-del-1' },
+      payload: { message: 'Blue', expectedQuestionsHash: qHash, clientRequestId: 'pre-del-1' },
     });
     expect(failed.statusCode).toBe(502);
     expect(failed.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
@@ -3167,5 +3173,146 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
       payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'after-pre-del' },
     });
     expect(respondOk.statusCode).toBe(200);
+  });
+
+  it('Codex R6 High #1: rejects legacy /reply missing expectedQuestionsHash on user_input_request cards with 409', async () => {
+    const prodQuestions = [{
+      id: 'target',
+      question: 'Deploy now?',
+      options: [{ label: 'Yes', description: 'Deploy to production' }],
+    }];
+    const { qHash } = seedNativePrompt(prodQuestions);
+    const app = await open(asyncTransport(() => textResult({ requests: [] })));
+    seedNativeCard(app.store, prodQuestions, qHash);
+
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+      ok: true, stdout: '{"messageId":"msg-r6-1"}', stderr: '', timedOut: false,
+    });
+
+    // Legacy R5 outbox retry omits expectedQuestionsHash -> MUST fail closed with 409!
+    const unpinned = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Yes', clientRequestId: 'legacy-r5-retry' },
+    });
+    expect(unpinned.statusCode).toBe(409);
+    expect(unpinned.json()).toMatchObject({ staleQuestions: true, dispatchFailedBeforeDelivery: true });
+    expect(send).not.toHaveBeenCalled();
+
+    // Control: matching expectedQuestionsHash succeeds
+    const pinned = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Yes', expectedQuestionsHash: qHash, clientRequestId: 'pinned-retry' },
+    });
+    expect(pinned.statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['failed envelope status', { status: 'failed', requestIds: [requestId] }],
+    ['malformed questions array with null', { items: [{ requestId, turnItemId, status: 'waiting', questions: [...questions, null] }] }],
+    ['changed question inside nested payload', { items: [{ requestId, turnItemId, status: 'waiting', payload: { questions: [{ id: 'target', question: 'Changed question?' }] } }] }],
+  ])('Codex R6 High #2: keeps reservation locked across restart when post-respond list returns %s', async (_label, badListPayload) => {
+    const dbPath = file(`r6-h2-${Math.random().toString(36).slice(2)}.sqlite`);
+    const { qHash } = seedNativePrompt(questions);
+    let respondCount = 0;
+    const mcp = asyncTransport((action) => {
+      if (action === 'read') return textResult({ result: { payload: { request: { ...read, turnItemId, questions } } } });
+      if (action === 'respond') {
+        respondCount++;
+        return sequenceResult;
+      }
+      return textResult(badListPayload);
+    });
+
+    const first = await open(mcp, dbPath);
+    seedNativeCard(first.store, questions, qHash);
+
+    const firstRes = await first.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'client-1' },
+    });
+    expect(firstRes.statusCode).toBe(200);
+    expect(respondCount).toBe(1);
+
+    // Restart against the same SQLite file -> second client with different ID MUST be blocked with 409!
+    const restarted = await open(mcp, dbPath);
+    const secondRes = await restarted.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Blue' }, expectedQuestionsHash: qHash, clientRequestId: 'client-2' },
+    });
+    expect(secondRes.statusCode).toBe(409);
+    expect(respondCount).toBe(1);
+  });
+
+  it('Codex R6 High #6: two instances sharing SQLite with the same clientRequestId cannot double-submit after valid pending list', async () => {
+    const dbPath = file('r6-h6-two-instance.sqlite');
+    const { qHash } = seedNativePrompt(questions);
+    let respondCount = 0;
+    let releaseReadA!: () => void;
+    let readAEntered!: () => void;
+    const readAEnteredPromise = new Promise<void>((resolve) => { readAEntered = resolve; });
+
+    const mcpA = asyncTransport(async (action) => {
+      if (action === 'read') {
+        readAEntered();
+        await new Promise<void>((done) => { releaseReadA = done; });
+        return textResult({ result: { payload: { request: { ...read, turnItemId, questions } } } });
+      }
+      if (action === 'respond') {
+        respondCount++;
+        return sequenceResult;
+      }
+      return textResult({ items: [{ requestId, turnItemId, status: 'waiting', questions }] });
+    });
+    const mcpB = asyncTransport((action) => {
+      if (action === 'read') return textResult({ result: { payload: { request: { ...read, turnItemId, questions } } } });
+      if (action === 'respond') {
+        respondCount++;
+        return sequenceResult;
+      }
+      return textResult({ items: [{ requestId, turnItemId, status: 'waiting', questions }] });
+    });
+
+    const appA = await open(mcpA, dbPath);
+    const appB = await createApp({
+      dbPath,
+      disableTimer: true,
+      configOverride: appA.config,
+      uploadsDir: dir,
+      mcpTransport: mcpB,
+    });
+    try {
+      seedNativeCard(appA.store, questions, qHash);
+
+      const payload = { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'shared-client-id' };
+      // Start A and hold it at MCP read (past its initial receipt check!)
+      const reqA = appA.app.inject({
+        method: 'POST',
+        url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+        payload,
+      });
+      await readAEnteredPromise;
+
+      // Let B complete with a valid still-pending list (confirming idempKey and releasing scopeKeys)
+      const resB = await appB.app.inject({
+        method: 'POST',
+        url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+        payload,
+      });
+      expect(resB.statusCode).toBe(200);
+      expect(respondCount).toBe(1);
+
+      // Resume A -> atomic claim includes idempKey so A MUST fail with 409 without calling respond!
+      releaseReadA();
+      const resA = await reqA;
+      expect(resA.statusCode).toBe(409);
+      expect(respondCount).toBe(1);
+    } finally {
+      await appB.app.close();
+    }
   });
 });

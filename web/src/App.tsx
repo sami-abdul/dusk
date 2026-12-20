@@ -763,9 +763,13 @@ export function App() {
   );
 
   const handleJumpToThreadCard = useCallback(
-    (threadId: string) => {
+    (threadId: string, cardId?: string) => {
       if (!snapshot) return;
-      const found = snapshot.cards.find((c) => c.status === 'open' && c.threadId === threadId);
+      const found =
+        (cardId
+          ? snapshot.cards.find((c) => c.status === 'open' && c.id === cardId && c.threadId === threadId)
+          : undefined) ??
+        snapshot.cards.find((c) => c.status === 'open' && c.threadId === threadId);
       if (found) {
         handleJumpToCard(found.id);
       } else {
@@ -841,10 +845,9 @@ export function App() {
     document.title = railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
   }, [authRequired, railBadges.inbox.count]);
 
-  const actionableHealthAlerts = useMemo(
-    () => getActionableHealthSummary(snapshot).criticalLabels,
-    [snapshot]
-  );
+  const healthSummary = useMemo(() => getActionableHealthSummary(snapshot), [snapshot]);
+  const actionableHealthAlerts = healthSummary.criticalLabels;
+  const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
   const NAV_ITEMS: {
@@ -1073,6 +1076,9 @@ export function App() {
                       <span className="truncate">
                         {actionableHealthAlerts.length} connector or auth issue
                         {actionableHealthAlerts.length === 1 ? '' : 's'}: {actionableHealthAlerts.join(', ')}
+                        {degradedOrUncheckedCount > 0
+                          ? ` · ${degradedOrUncheckedCount} degraded or unchecked`
+                          : ''}
                       </span>
                     </div>
                     <Button type="button" size="compact" variant="tertiary" onClick={() => setView('health')}>

@@ -5,6 +5,8 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   classifyCommsAttention, classifyStoredCommsItem, collectVaultComms, extractLastMessages, type CommsAttention,
 } from '../collectors/comms.js';
+import { loadConfig } from '../config.js';
+import { Store } from '../db.js';
 import type { RuntimeConfig } from '../types.js';
 
 const budget = '**Client A**: Can you approve the budget?';
@@ -1089,5 +1091,398 @@ describe('Adverbial operator answers and self-authored withdrawals', () => {
         classify(ask, `**${author}**: Never mind.`, `**${author}**: Operator, actually, can you still approve it today?`)
       ).toEqual(needsReply);
     });
+  });
+});
+
+describe('Sender-targeted identical asks & follow-up teammate messages (personal-asks.mjs)', () => {
+  const own = 'Can you send me my invoice?';
+  const personal = 'Could you send me my invite link?';
+  const together = 'When is the next team meeting?';
+
+  it('keeps Client West open when teammate or operator answers Client East only, then resolves on Client West answer', () => {
+    // Teammate invoice
+    expect(
+      classify(
+        `**Client West**: ${own}`,
+        `**Client East**: ${own}`,
+        '**Teammate**: Client East, I sent you your invoice.'
+      )
+    ).toEqual(needsReply);
+    expect(
+      classify(
+        `**Client West**: ${own}`,
+        `**Client East**: ${own}`,
+        '**Teammate**: Client East, I sent you your invoice.',
+        '**Teammate**: Client West, I sent you your invoice.'
+      )
+    ).toEqual(handledByTeam);
+
+    // Operator invoice
+    expect(
+      classify(
+        `**Client West**: ${own}`,
+        `**Client East**: ${own}`,
+        operator('Client East, your invoice is attached.')
+      )
+    ).toEqual(needsReply);
+    expect(
+      classify(
+        `**Client West**: ${own}`,
+        `**Client East**: ${own}`,
+        operator('Client East, your invoice is attached.'),
+        operator('Client West, your invoice is attached.')
+      )
+    ).toEqual(operatorReplied);
+
+    // Operator personal invite link
+    expect(
+      classify(
+        `**Client West**: ${personal}`,
+        `**Client East**: ${personal}`,
+        operator('Client East, I sent you your invite link.')
+      )
+    ).toEqual(needsReply);
+    expect(
+      classify(
+        `**Client West**: ${personal}`,
+        `**Client East**: ${personal}`,
+        operator('Client East, I sent you your invite link.'),
+        operator('Client West, I sent you your invite link.')
+      )
+    ).toEqual(operatorReplied);
+
+    // Explicit "only" then "too"
+    expect(
+      classify(
+        `**Client West**: ${personal}`,
+        `**Client East**: ${personal}`,
+        '**Teammate**: I sent the invite link to Client East only.'
+      )
+    ).toEqual(needsReply);
+    expect(
+      classify(
+        `**Client West**: ${personal}`,
+        `**Client East**: ${personal}`,
+        '**Teammate**: I sent the invite link to Client East only.',
+        '**Teammate**: I sent the invite link to Client West too.'
+      )
+    ).toEqual(handledByTeam);
+  });
+
+  it('resolves same-sender repeats, plural both-of-you answers, shared group meetings, and repeated teammate statements without reopening', () => {
+    // Same sender repeats identical ask -> one answer resolves both
+    expect(
+      classify(
+        `**Client East**: ${own}`,
+        `**Client East**: ${own}`,
+        '**Teammate**: Client East, I sent you your invoice.'
+      )
+    ).toEqual(handledByTeam);
+    expect(
+      classify(
+        `**Client East**: ${own}`,
+        `**Client East**: ${own}`,
+        '**Teammate**: Client East, I sent you your invoice.',
+        '**Teammate**: Thanks!'
+      )
+    ).toEqual(handledByTeam);
+
+    // Shared group question resolved by teammate, then teammate repeats the exact statement -> MUST NOT reopen!
+    expect(
+      classify(
+        `**Client West**: ${together}`,
+        `**Client East**: ${together}`,
+        '**Teammate**: The next team meeting starts at 3pm.'
+      )
+    ).toEqual(handledByTeam);
+    expect(
+      classify(
+        `**Client West**: ${together}`,
+        `**Client East**: ${together}`,
+        '**Teammate**: The next team meeting starts at 3pm.',
+        '**Teammate**: The next team meeting starts at 3pm.'
+      )
+    ).toEqual(handledByTeam);
+
+    // Plural operator answer resolves both senders
+    expect(
+      classify(
+        `**Client West**: ${own}`,
+        `**Client East**: ${own}`,
+        operator('I sent both of you your invoices.')
+      )
+    ).toEqual(operatorReplied);
+
+    // Independent withdrawals by each sender
+    expect(
+      classify(
+        `**Client East**: ${own}`,
+        `**Client West**: ${own}`,
+        '**Client West**: I found it.'
+      )
+    ).toEqual(needsReply);
+    expect(
+      classify(
+        `**Client East**: ${own}`,
+        `**Client West**: ${own}`,
+        '**Client West**: I found it.',
+        '**Client East**: Never mind.'
+      )
+    ).toEqual(acknowledged);
+
+    // Teammate handoff after resolution still reopens properly
+    expect(
+      classify(
+        `**Client West**: ${together}`,
+        '**Teammate**: The next team meeting starts at 3pm.',
+        '**Teammate**: Operator, can you confirm the budget too?'
+      )
+    ).toEqual(needsReply);
+  });
+
+  it('message-repeats, mail-headers & mail-depth: preserves distinct repeated replies across daily files and deep email threads while deduping replayed IDs', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-comms-repeats-'));
+    onTestFinished(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const meetingsDir = path.join(tmpDir, 'meetings');
+    fs.mkdirSync(meetingsDir, { recursive: true });
+    const yesterday = new Date(Date.now() - 19 * 3600e3).toISOString().slice(0, 10);
+    const today = new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10);
+
+    // 1. WhatsApp rollover across two daily files with identical short replies ("Yes.") but distinct event IDs
+    const waPairs: [string, [string, string][], [string, string][], 'needs_reply' | 'waiting', number][] = [
+      ['yes', [['Client North', 'Can you approve the budget?'], ['Operator', 'Yes.']], [['Client North', 'Can we meet on Tuesday?'], ['Operator', 'Yes.']], 'waiting', 4],
+      ['sent', [['Client North', 'Can you send me the invoice?'], ['Operator', 'Sent.']], [['Client North', 'Can you send me the export?'], ['Operator', 'Sent.']], 'waiting', 4],
+      ['withdraw', [['Client North', 'Can you approve the budget?'], ['Client North', 'Never mind.']], [['Client North', 'Can you send me the invoice?'], ['Client North', 'Never mind.']], 'waiting', 4],
+      ['repeat-id', [['Client North', 'Can you send me the invoice?'], ['Operator', 'Your invoice is attached.']], [['Client North', 'Can you send me the invoice?'], ['Operator', 'Your invoice is attached.']], 'waiting', 2],
+    ];
+    for (const [key, early, later] of waPairs) {
+      const fmt = (rows: [string, string][], isToday: boolean) =>
+        rows.map(([sender, text], idx) => {
+          const day = isToday ? today : yesterday;
+          const time = isToday ? '00:31' : '23:45';
+          const id = key === 'repeat-id' ? `ev-${key}-prev-${idx}` : `ev-${key}-${isToday ? 'now' : 'prev'}-${idx}`;
+          return `[${day} ${time}:${String(idx + 10)} +05:00] [id ${id}] ${sender}: ${text}`;
+        }).join('\n');
+      fs.writeFileSync(
+        path.join(meetingsDir, `${yesterday}-roll-${key}-whatsapp.md`),
+        `---\ntitle: "Sample ${key} on WhatsApp, ${yesterday}"\n---\n# ${key}\n\n~~~text\n${fmt(early, false)}\n~~~\n`
+      );
+      fs.writeFileSync(
+        path.join(meetingsDir, `${today}-roll-${key}-whatsapp.md`),
+        `---\ntitle: "Sample ${key} on WhatsApp, ${today}"\n---\n# ${key}\n\n~~~text\n${fmt(later, true)}\n~~~\n`
+      );
+    }
+
+    // 2. Email thread with repeated "Yes." replies + replay dedup + 10-message depth preserving unanswered budget ask
+    const writeEmail = (key: string, idx: number, msgIdNum: number, fromClient: boolean, body: string) => {
+      const from = fromClient ? 'Client North <client@example.test>' : 'Operator <operator@team.example>';
+      const to = fromClient ? 'Operator <operator@team.example>' : 'Client North <client@example.test>';
+      const stamp = `${String(idx + 2).padStart(2, '0')}:01:00`;
+      const fname = `${today}-mailbox-${key}-zoho-${String(idx + 2).padStart(2, '0')}0100.md`;
+      fs.writeFileSync(
+        path.join(meetingsDir, fname),
+        `---\nsource: zoho-mail\naccount: Demo\ntitle: "Sample ${key} email"\n---\n# ${key}\n\n- From: ${from}\n- To: ${to}\n- Subject: ${idx ? 'Re: ' : ''}Design report ${key}\n- Received: ${today}T${stamp}+05:00\n- Message ID: msg-${key}-${msgIdNum}\n\n${body}\n`
+      );
+    };
+    ['Can you approve the budget?', 'Yes.', 'Can we meet on Tuesday?', 'Yes.'].forEach((t, i) =>
+      writeEmail('short', i, i, i % 2 === 0, t)
+    );
+    ['Can you send me the invoice?', 'Sent.', 'Sent.'].forEach((t, i) =>
+      writeEmail('replay', i, i === 2 ? 1 : i, i === 0, t)
+    );
+    const deepUpdates = Array.from({ length: 8 }, (_, i) => `Update ${i + 1}. The diagrams are still being reviewed.`);
+    ['Can you approve the budget?', 'I will check the cost later.', ...deepUpdates].forEach((t, i) =>
+      writeEmail('held10', i, i, i === 0, t)
+    );
+    ['Can you approve the budget?', 'Budget approved.', ...deepUpdates].forEach((t, i) =>
+      writeEmail('done10', i, i, i === 0, t)
+    );
+
+    const cfg: RuntimeConfig = {
+      ...loadConfig(),
+      port: 0,
+      host: '127.0.0.1',
+      tailscaleUrl: 'http://127.0.0.1',
+      apiToken: null,
+      t3DataDir: tmpDir,
+      t3HistoryBin: 'true',
+      t3CliBin: 'true',
+      vaultDir: tmpDir,
+      wattsonDir: tmpDir,
+      operatorNames: ['Operator'],
+      operatorEmail: 'operator@team.example',
+      excludeThreadTitlePatterns: [],
+      metaThreadTitlePatterns: [],
+      workspaces: [
+        {
+          id: 'ws-group',
+          label: 'Group',
+          threadTitlePatterns: [],
+          commsFilePatterns: ['roll-', 'mailbox-'],
+          trackerSources: [],
+          teamMemberNames: ['Team West'],
+        },
+      ],
+    };
+    const res = collectVaultComms(cfg);
+    expect(res.scannedOk).toBe(true);
+    for (const [key, , , wantState, wantCount] of waPairs) {
+      const item = res.items.find((c) => c.sourceFile?.includes(`-roll-${key}-whatsapp.md`));
+      expect(item?.state, `wa:${key}`).toBe(wantState);
+      expect(item?.messages?.length, `wa:${key} count`).toBe(wantCount);
+    }
+    const emailShort = res.items.find((c) => c.sourceFile?.includes('-mailbox-short-zoho'));
+    expect(emailShort?.state).toBe('waiting');
+    expect(emailShort?.messages?.length).toBe(4);
+    const emailReplay = res.items.find((c) => c.sourceFile?.includes('-mailbox-replay-zoho'));
+    expect(emailReplay?.state).toBe('waiting');
+    expect(emailReplay?.messages?.length).toBe(2);
+    const emailHeld10 = res.items.find((c) => c.sourceFile?.includes('-mailbox-held10-zoho'));
+    expect(emailHeld10?.state).toBe('needs_reply');
+    expect(emailHeld10?.messages?.length).toBe(10);
+    const emailDone10 = res.items.find((c) => c.sourceFile?.includes('-mailbox-done10-zoho'));
+    expect(emailDone10?.state).toBe('waiting');
+    expect(emailDone10?.messages?.length).toBe(10);
+  });
+
+  it('missive-contacts.mjs: separates internal comments from external replies and classifies complete current body over truncated preview', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-missive-contacts-'));
+    onTestFinished(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const meetingsDir = path.join(tmpDir, 'meetings');
+    fs.mkdirSync(meetingsDir, { recursive: true });
+    const today = new Date(Date.now() + 5 * 3600e3).toISOString().slice(0, 10);
+    const baseEpoch = Math.floor(Date.now() / 1000) - 4500;
+
+    const C = 'Client North';
+    const O = 'Operator';
+    const T = 'Team West';
+    const B = 'Team South';
+    const ask = 'When is the next demo?';
+    const answer = 'The next demo starts at 3pm.';
+    const intro = 'Thanks for the update.';
+    const next = 'Could you approve the design before Friday?';
+
+    type Ev = [sender: string, body: string, isExternal: boolean, preview?: string];
+    const q: Ev = [C, ask, true];
+    const supervisor: Ev = [T, 'Operator, when is the next demo?', false];
+    const external: Ev = [O, answer, true];
+    const privateOp: Ev = [O, answer, false];
+    const privateTeam: Ev = [T, answer, false];
+    const replyTeam: Ev = [T, answer, true];
+
+    const cases: [string, boolean, Ev[]][] = [
+      ['external', false, [q, external]],
+      ['external-team', false, [q, replyTeam]],
+      ['comment', true, [q, privateOp]],
+      ['comment-team', true, [q, privateTeam]],
+      ['only-private', false, [supervisor, privateOp]],
+      ['internal-first', true, [supervisor, privateOp, q]],
+      ['public-last', false, [q, privateOp, external]],
+      ['private-last', false, [q, external, [T, 'Thanks!', false]]],
+      ['comment-handoff', true, [q, [T, 'The demo is at 3pm. Please send the client our answer.', false]]],
+      ['comment-handoff-replied', false, [q, [T, 'The demo is at 3pm. Please send the client our answer.', false], external]],
+      ['separate', true, [q, external, [B, 'Operator, can you approve the new budget?', false]]],
+      ['ask', true, [q]],
+      ['preview', true, [[C, `${intro} ${next}`, true, intro]]],
+      ['preview-html', true, [[C, `<p>${intro}</p><p>${next}</p>`, true, intro]]],
+      ['body', true, [[C, `${intro} ${next}`, true]]],
+      ['withdrawal', false, [[C, `${ask} Never mind, I found it. No reply needed.`, true, ask]]],
+      ['message-body', false, [[C, `${ask} Never mind, I found it. No reply needed.`, true]]],
+      ['long', true, [[C, `I am sending the notes for reference. ${'These changes were checked in the review. '.repeat(13)}${next}`, true, 'I am sending the notes for reference.']]],
+      ['no-change', false, [[C, intro, true, intro]]],
+    ];
+
+    for (const [name, , events] of cases) {
+      const data: { external_messages: unknown[]; internal_comments: unknown[] } = {
+        external_messages: [],
+        internal_comments: [],
+      };
+      events.forEach(([sender, body, isExternal, preview], idx) => {
+        if (isExternal) {
+          data.external_messages.push({
+            id: `${name}-${idx}`,
+            body,
+            preview,
+            delivered_at: baseEpoch + idx * 60,
+            from_field: {
+              name: sender,
+              address: sender === O ? 'operator@team.example' : `${sender.toLowerCase().replace(/ /g, '-')}@example.test`,
+            },
+          });
+        } else {
+          data.internal_comments.push({
+            id: `${name}-${idx}`,
+            created_at: baseEpoch + idx * 60,
+            body,
+            author: { name: sender },
+          });
+        }
+      });
+      fs.writeFileSync(
+        path.join(meetingsDir, `${today}-missive-scope-${name}-0100.md`),
+        `---\nsource: missive\ntitle: "Sample ${name} on Missive"\n---\n# ${name}\n\n~~~json\n${JSON.stringify(data)}\n~~~\n`
+      );
+    }
+
+    const cfg: RuntimeConfig = {
+      ...loadConfig(),
+      port: 0,
+      host: '127.0.0.1',
+      tailscaleUrl: 'http://127.0.0.1',
+      apiToken: null,
+      t3DataDir: tmpDir,
+      t3HistoryBin: 'true',
+      t3CliBin: 'true',
+      vaultDir: tmpDir,
+      wattsonDir: tmpDir,
+      operatorNames: ['Operator'],
+      operatorEmail: 'operator@team.example',
+      excludeThreadTitlePatterns: [],
+      metaThreadTitlePatterns: [],
+      workspaces: [
+        {
+          id: 'ws-group',
+          label: 'Group',
+          threadTitlePatterns: [],
+          commsFilePatterns: ['missive-scope-'],
+          trackerSources: [],
+          teamMemberNames: [T, B],
+        },
+      ],
+    };
+    const collected = collectVaultComms(cfg);
+    expect(collected.scannedOk).toBe(true);
+    for (const [name, expectedNeedsReply, events] of cases) {
+      const row = collected.items.find((c) => c.sourceFile?.includes(`-scope-${name}-0100.md`));
+      expect(row, `missive:${name} present`).toBeTruthy();
+      expect(row?.state === 'needs_reply', `missive:${name} needs_reply`).toBe(expectedNeedsReply);
+      events.forEach((ev, idx) => {
+        if (ev[1].includes(next)) {
+          expect(row?.messages?.[idx]?.text, `missive:${name} preserves full body`).toContain(next);
+        }
+      });
+      // Reclassifying the stored row after reload preserves the exact verdict!
+      const storedVerdict = classifyStoredCommsItem(row!, ['Operator'], [T, B]);
+      expect(storedVerdict.state === 'needs_reply', `missive:${name} stored`).toBe(expectedNeedsReply);
+    }
+
+    // Distinct same-day mailbox emails (sharing -team-zoho-inbox-HHMMSS.md prefix) MUST all persist in Store
+    const store = new Store(path.join(tmpDir, 'comms-mailbox.db'));
+    onTestFinished(() => store.close());
+    const distinctMailDir = path.join(tmpDir, 'distinct-mail', 'meetings');
+    fs.mkdirSync(distinctMailDir, { recursive: true });
+    const writeInbox = (hhmmss: string, sender: string, subj: string, body: string) =>
+      fs.writeFileSync(
+        path.join(distinctMailDir, `${today}-team-zoho-inbox-${hhmmss}.md`),
+        `---\nsource: zoho-mail\ntitle: Team Inbox\n---\n- Sender: ${sender}\n- Subject: ${subj}\n\n${body}\n`
+      );
+    writeInbox('112939', 'Tracker <notifications@tracker.example>', 'Issue assigned to you', 'Issue 42 assigned.');
+    writeInbox('102939', 'Partner One <partner.one@client.example>', 'Launch timeline', 'Can we move the launch to Thursday?');
+    writeInbox('092939', 'Vendor News <hello@vendor.example>', 'December product news', 'Product digest.\nUnsubscribe from these emails');
+    const distinctCollected = collectVaultComms({ ...cfg, vaultDir: path.join(tmpDir, 'distinct-mail') });
+    for (const item of distinctCollected.items) store.upsertCommsItem(item);
+    const storedEmails = store.listComms().filter((c) => c.channel === 'Email');
+    expect(storedEmails.map((c) => c.contact).sort()).toEqual(['Partner One', 'Tracker', 'Vendor News']);
+    expect(storedEmails.find((c) => c.contact === 'Partner One')?.state).toBe('needs_reply');
   });
 });

@@ -434,14 +434,18 @@ function channelIcon(channel: string): LucideIcon {
  */
 export function buildCommsChat(item: CommsItem, draftText: string | null): ChatMessage[] {
   const pendingDraft = isPendingDraft(item);
-  const out: ChatMessage[] = (item.messages ?? []).map((m) => ({
-    id: m.id,
-    side: m.isOperator ? 'out' : 'in',
-    sender: m.isOperator ? 'You' : m.sender,
-    sentAt: m.sentAt,
-    text: m.text,
-    delivery: m.isOperator ? 'read' : undefined,
-  }));
+  const out: ChatMessage[] = (item.messages ?? []).map((m) => {
+    const isInternal = m.external === false;
+    return {
+      id: m.id,
+      side: m.isOperator ? 'out' : 'in',
+      sender: m.isOperator ? 'You' : m.sender,
+      sentAt: m.sentAt,
+      text: m.text,
+      variant: isInternal ? 'note' : undefined,
+      delivery: m.isOperator && !isInternal ? 'read' : undefined,
+    };
+  });
 
   if (pendingDraft) {
     out.push({ id: `draft:${item.id}`, side: 'out', sender: 'You', sentAt: null, text: draftText ?? item.fullText, variant: 'draft' });

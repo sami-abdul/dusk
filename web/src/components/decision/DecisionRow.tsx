@@ -253,6 +253,8 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 {staleReason === 'default_changed' ? (
                   "The agent's proposed default changed — review before sending."
+                ) : staleReason === 'ask_changed' ? (
+                  'This question changed since you drafted your answer — review before sending.'
                 ) : row.answered ? (
                   <>
                     Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.

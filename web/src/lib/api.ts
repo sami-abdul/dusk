@@ -258,6 +258,8 @@ export interface DecisionSelection {
   awaitOperator?: boolean;
   /** Required for `default` and `approve`: the exact default the operator saw. */
   expectedDefaultAction?: string;
+  /** Exact question text observed when this decision was staged, so edited/shifted items return 409. */
+  expectedAsk?: string;
   /** Optimistic two-tab guard: prior `answeredAt` observed on this item (`null` when unanswered). */
   expectedPriorAnsweredAt?: string | null;
 }

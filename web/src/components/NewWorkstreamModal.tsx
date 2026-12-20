@@ -245,6 +245,29 @@ export function clearNewWorkstreamDraft(workspaceFilter?: string): void {
   clearScopedDraft(newWorkstreamDraftKey(workspaceFilter));
 }
 
+function clearMatchingNewWorkstreamDraft(
+  workspaceFilter: string | undefined,
+  match: {
+    clientRequestId?: string | null;
+    projectId: string;
+    title: string;
+    prompt: string;
+  }
+): void {
+  const saved = readNewWorkstreamDraft(workspaceFilter);
+  if (!saved) return;
+  const matchesRequestId = Boolean(
+    match.clientRequestId && saved.uncertainLaunch?.clientRequestId === match.clientRequestId
+  );
+  const matchesPayload =
+    saved.projectId === match.projectId &&
+    saved.title.trim() === match.title.trim() &&
+    saved.message.trim() === match.prompt.trim();
+  if (matchesRequestId || matchesPayload) {
+    clearNewWorkstreamDraft(workspaceFilter);
+  }
+}
+
 export function createWorkstreamClientRequestId(): string {
   const uuid = globalThis.crypto?.randomUUID?.();
   if (uuid) return `ws-${uuid}`;
@@ -383,8 +406,12 @@ function startTrackedWorkstreamLaunch(
     .then((res) => {
       inFlightLaunchesByRequestId.delete(pendingRecord.clientRequestId);
       clearPendingWorkstreamLaunch();
-      clearNewWorkstreamDraft(draftScope);
-      if (draftScope && draftScope !== 'all') clearNewWorkstreamDraft('all');
+      clearMatchingNewWorkstreamDraft(draftScope, {
+        clientRequestId: pendingRecord.clientRequestId,
+        projectId: pendingRecord.payload.projectId,
+        title: pendingRecord.payload.title,
+        prompt: pendingRecord.payload.prompt,
+      });
       const validSnap = isValidDashboardSnapshot(res.snapshot) ? res.snapshot : null;
       if (validSnap) {
         latestLaunchSnapshotHandler?.(validSnap);
@@ -618,16 +645,24 @@ export function NewWorkstreamModal({
     [providerCatalog, snapshot.subscriptions]
   );
 
+  // Latch the workspace scope when the dialog opens so a background workspace switch
+  // (e.g. from clicking a push notification while this dialog is open) never overwrites or
+  // clears an unrelated workspace's saved draft.
+  const [draftScope, setDraftScope] = useState(workspaceFilter);
+  const draftScopeRef = useRef(draftScope);
+  draftScopeRef.current = draftScope;
+  const activeWorkspaceScope = open ? draftScope : workspaceFilter;
+
   // Never silently preselect a different workspace's project when a specific workspace is filtered.
   const defaultProjectId = useMemo(() => {
     if (projects.length === 0) return '';
-    if (workspaceFilter !== 'all') {
-      const wsMatch = projects.find((p) => p.workspace === workspaceFilter);
+    if (activeWorkspaceScope !== 'all') {
+      const wsMatch = projects.find((p) => p.workspace === activeWorkspaceScope);
       return wsMatch?.id ?? '';
     }
     const nonEmpty = projects.find((p) => p.title.toLowerCase() !== 'no project');
     return nonEmpty?.id ?? projects[0].id;
-  }, [projects, workspaceFilter]);
+  }, [projects, activeWorkspaceScope]);
 
   const initialHydration = useMemo(() => (open ? readHydratedModalState(workspaceFilter) : null), []);
   const resolveRestoredProject = useCallback(
@@ -694,6 +729,8 @@ export function NewWorkstreamModal({
   openRef.current = open;
   const openSessionRef = useRef(0);
   const hydratedForOpenRef = useRef(open);
+  const skipCloseDraftClearRef = useRef(false);
+  const skipDefaultSyncOnOpenRef = useRef(false);
   const activePendingRequestIdRef = useRef<string | null>(
     initialHydration?.activePendingRequestId ?? null
   );
@@ -751,11 +788,11 @@ export function NewWorkstreamModal({
   const handleClose = useCallback(() => {
     if (!hasTrackedPendingOrInFlightLaunch()) {
       hasUnsentWorkRef.current = false;
-      clearNewWorkstreamDraft(workspaceFilter);
+      clearNewWorkstreamDraft(draftScopeRef.current);
     }
     setChunkReloadBlocked(false);
     onClose();
-  }, [onClose, workspaceFilter]);
+  }, [onClose]);
 
   const clearUncertainAttempt = () => {
     if (uncertainLaunch) {
@@ -768,26 +805,48 @@ export function NewWorkstreamModal({
   const handleDiscardUncertainLaunch = () => {
     const pending = readPendingWorkstreamLaunch();
     clearPendingWorkstreamLaunch();
-    clearNewWorkstreamDraft(workspaceFilter);
-    if (pending?.payload.workspace) clearNewWorkstreamDraft(pending.payload.workspace);
-    clearNewWorkstreamDraft('all');
+    const matchIdentity = {
+      clientRequestId: pending?.clientRequestId ?? uncertainLaunch?.clientRequestId ?? null,
+      projectId: pending?.payload.projectId ?? (projectId || missingSavedProjectId || ''),
+      title: pending?.payload.title ?? title,
+      prompt: pending?.payload.prompt ?? message,
+    };
+    if (pending?.payload.workspace) {
+      clearMatchingNewWorkstreamDraft(pending.payload.workspace, matchIdentity);
+    }
+    const scopeToRestore = workspaceFilter;
+    draftScopeRef.current = scopeToRestore;
+    setDraftScope(scopeToRestore);
+    if (!pending?.payload.workspace || scopeToRestore !== pending.payload.workspace) {
+      clearMatchingNewWorkstreamDraft(scopeToRestore, matchIdentity);
+    }
     activePendingRequestIdRef.current = null;
     attemptClientRequestIdRef.current = null;
-    hasUnsentWorkRef.current = false;
-    setUncertainLaunch(null);
-    setSubmitting(false);
-    setProjectId(defaultProjectId);
-    setMissingSavedProjectId(null);
-    setTitle('');
-    setSelectedSub('default');
-    setModel('');
-    setEffort(null);
-    setEffortOptionId(null);
-    setUseWorktree(false);
-    setWorktreeRef('main');
-    setBranchName('');
-    setMessage('');
-    messageRef.current = '';
+    hydratedForOpenRef.current = false;
+    skipDefaultSyncOnOpenRef.current = true;
+    const restored = readHydratedModalState(scopeToRestore);
+    const hasRestoredDraft = Boolean(
+      restored.submitting ||
+        restored.uncertainLaunch !== null ||
+        restored.title.trim().length > 0 ||
+        restored.message.trim().length > 0
+    );
+    const resolvedProj = resolveRestoredProject(restored.projectId, hasRestoredDraft);
+    hasUnsentWorkRef.current = hasRestoredDraft;
+    setUncertainLaunch(restored.uncertainLaunch);
+    setSubmitting(restored.submitting);
+    setProjectId(resolvedProj.projectId);
+    setMissingSavedProjectId(resolvedProj.missingSavedProjectId);
+    setTitle(restored.title);
+    setSelectedSub(restored.selectedSub);
+    setModel(restored.model);
+    setEffort(restored.effort);
+    setEffortOptionId(restored.effortOptionId);
+    setUseWorktree(restored.useWorktree);
+    setWorktreeRef(restored.worktreeRef);
+    setBranchName(restored.branchName);
+    setMessage(restored.message);
+    messageRef.current = restored.message;
   };
 
   const voice = useVoiceRecorder((transcript) => {
@@ -815,6 +874,7 @@ export function NewWorkstreamModal({
         activePendingRequestIdRef.current = null;
         attemptClientRequestIdRef.current = null;
         hasUnsentWorkRef.current = false;
+        skipCloseDraftClearRef.current = true;
         setSubmitting(false);
         setUncertainLaunch(null);
         setProjectId('');
@@ -867,6 +927,9 @@ export function NewWorkstreamModal({
     if (open && !wasOpenRef.current) {
       openSessionRef.current += 1;
       hydratedForOpenRef.current = false;
+      skipDefaultSyncOnOpenRef.current = true;
+      draftScopeRef.current = workspaceFilter;
+      setDraftScope(workspaceFilter);
       const hydrated = readHydratedModalState(workspaceFilter);
       if (hydrated.orphanedPendingToPromote) {
         writePendingWorkstreamLaunch(hydrated.orphanedPendingToPromote);
@@ -901,10 +964,14 @@ export function NewWorkstreamModal({
       openSessionRef.current += 1;
       hydratedForOpenRef.current = false;
       if (!hasTrackedPendingOrInFlightLaunch()) {
+        const skipClear = skipCloseDraftClearRef.current;
+        skipCloseDraftClearRef.current = false;
         activePendingRequestIdRef.current = null;
         attemptClientRequestIdRef.current = null;
         hasUnsentWorkRef.current = false;
-        clearNewWorkstreamDraft(workspaceFilter);
+        if (!skipClear) {
+          clearNewWorkstreamDraft(draftScopeRef.current);
+        }
         setProjectId('');
         setMissingSavedProjectId(null);
         setTitle('');
@@ -923,13 +990,16 @@ export function NewWorkstreamModal({
       setRechecking(false);
       setChunkReloadBlocked(false);
       voiceStopRef.current();
+    } else if (!open && !wasOpenRef.current && draftScopeRef.current !== workspaceFilter) {
+      draftScopeRef.current = workspaceFilter;
+      setDraftScope(workspaceFilter);
     }
     wasOpenRef.current = open;
   }, [open, workspaceFilter, resolveRestoredProject]);
 
-  // Persist unsent modal prompt scoped to the active workspace so even a reload preserves it;
-  // clear when empty. Skips the stale transition commit right as the modal reopens so
-  // already-launched state cannot be written back over cleared sessionStorage.
+  // Persist unsent modal prompt scoped to the latched workspace at dialog open so even a reload
+  // preserves it, and a background workspaceFilter change (e.g. notification click) never clobbers
+  // another workspace's saved draft.
   useEffect(() => {
     if (!open) return;
     if (!hydratedForOpenRef.current) {
@@ -937,9 +1007,10 @@ export function NewWorkstreamModal({
       return;
     }
     if (submitting || uncertainLaunch) return;
+    const scope = draftScopeRef.current;
     writeNewWorkstreamDraft(
       {
-        workspace: workspaceFilter,
+        workspace: scope,
         projectId: projectId || missingSavedProjectId || '',
         title,
         message,
@@ -952,11 +1023,11 @@ export function NewWorkstreamModal({
         branchName,
         uncertainLaunch: null,
       },
-      workspaceFilter
+      scope
     );
   }, [
     open,
-    workspaceFilter,
+    draftScope,
     submitting,
     uncertainLaunch,
     projectId,
@@ -984,6 +1055,10 @@ export function NewWorkstreamModal({
   // ONLY for a fresh blank form (never silently pair an existing unsent brief whose saved project vanished).
   useEffect(() => {
     if (!open) return;
+    if (skipDefaultSyncOnOpenRef.current) {
+      skipDefaultSyncOnOpenRef.current = false;
+      return;
+    }
     if (projectId && projects.length > 0 && !projects.some((p) => p.id === projectId)) {
       if (message.trim() || title.trim() || submitting || uncertainLaunch) {
         setMissingSavedProjectId(projectId);
@@ -1066,7 +1141,7 @@ export function NewWorkstreamModal({
         status: 'pending',
         startedAt: new Date().toISOString(),
         payload: {
-          workspace: workspaceFilter,
+          workspace: draftScopeRef.current,
           projectId,
           title: trimmedTitle,
           prompt: trimmedMessage,
@@ -1121,7 +1196,7 @@ export function NewWorkstreamModal({
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
           onClick={handleClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto overscroll-contain bg-black/30 p-3 backdrop-blur-[2px] sm:p-4"
         >
           <motion.div
             ref={dialogRef}
@@ -1134,7 +1209,7 @@ export function NewWorkstreamModal({
             exit={{ opacity: 0, scale: 0.98, y: 4, transition: spring.fast.exit }}
             transition={spring.moderate}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl overflow-visible rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+            className="my-auto w-full max-w-xl overflow-visible rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
               <div className="flex items-center gap-2">
@@ -1181,8 +1256,8 @@ export function NewWorkstreamModal({
                           <option value="">
                             {missingSavedProjectId
                               ? 'Saved project unavailable — select a target project...'
-                              : workspaceFilter !== 'all'
-                                ? `Select a project (none in ${wsLabelMap.get(workspaceFilter) ?? workspaceFilter})`
+                              : activeWorkspaceScope !== 'all'
+                                ? `Select a project (none in ${wsLabelMap.get(activeWorkspaceScope) ?? activeWorkspaceScope})`
                                 : 'Select a T3 project...'}
                           </option>
                         )}

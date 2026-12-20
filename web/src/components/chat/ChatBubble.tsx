@@ -96,7 +96,8 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
   const isOut = message.side === 'out';
   const isAsk = variant === 'ask';
   const isDraft = variant === 'draft';
-  const isQueued = isOut && !isDraft && message.delivery === 'queued';
+  const isNote = variant === 'note';
+  const isQueued = isOut && !isDraft && !isNote && message.delivery === 'queued';
 
   const [fullText, setFullText] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -136,7 +137,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
       data-chat-row
       data-chat-side={message.side}
       data-chat-variant={variant}
-      data-delivery-state={isOut && !isDraft ? (isQueued ? 'queued' : 'sent') : undefined}
+      data-delivery-state={isOut && !isDraft && !isNote ? (isQueued ? 'queued' : 'sent') : undefined}
       data-message-id={message.id}
       className={cn('flex items-end gap-2', isOut ? 'justify-end pl-8' : 'justify-start', first ? 'mt-2.5' : 'mt-0.5')}
     >
@@ -157,18 +158,28 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
             ? 'flex-1 border border-[var(--ask-edge)] bg-[var(--surface-raised)] shadow-[0_1px_2px_rgb(17_25_48/0.04)] dark:shadow-none'
             : isDraft
               ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface)]'
-              : isQueued
-                ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
-                : isOut
-                  ? 'max-w-[min(100%,640px)] border border-[var(--bubble-out-edge)] bg-[var(--bubble-out)]'
-                  : 'max-w-[min(calc(100%-32px),680px)] bg-[var(--bubble-in)]',
+              : isNote
+                ? 'max-w-[min(calc(100%-32px),660px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
+                : isQueued
+                  ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
+                  : isOut
+                    ? 'max-w-[min(100%,640px)] border border-[var(--bubble-out-edge)] bg-[var(--bubble-out)]'
+                    : 'max-w-[min(calc(100%-32px),680px)] bg-[var(--bubble-in)]',
           isAsk && tone === 'urgent' && 'bg-[image:linear-gradient(var(--u-urgent-wash),var(--u-urgent-wash))]'
         )}
       >
-        {(isAsk || isDraft || (showSender && first && !isOut)) && (
+        {(isAsk || isDraft || isNote || (showSender && first && !isOut)) && (
           <div className="mb-1.5 flex items-center gap-2">
-            {(isAsk || isDraft) && badge && <ToneBadge tone={isDraft ? 'neutral' : tone}>{badge}</ToneBadge>}
-            {!isOut && (
+            {(isAsk || isDraft || isNote) && badge && (
+              <ToneBadge
+                tone={isDraft || isNote ? 'neutral' : tone}
+                aria-label={isNote ? 'Internal comment' : undefined}
+                title={isNote ? 'Internal comment, not sent to contact' : undefined}
+              >
+                {badge}
+              </ToneBadge>
+            )}
+            {(!isOut || isNote) && (
               <span data-chat-sender className="min-w-0 truncate text-[12px] leading-4 font-semibold text-[var(--ink-secondary)]">
                 {message.sender}
               </span>
@@ -184,7 +195,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
                 aria-hidden
                 className={cn(
                   'pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-linear-to-b from-transparent',
-                  isQueued
+                  isQueued || isNote
                     ? 'to-[var(--surface-subtle)]'
                     : isOut
                       ? 'to-[var(--bubble-out)]'
@@ -222,7 +233,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
                 Queued
               </span>
             ) : (
-              isOut && message.delivery && <DeliveryTicks state={message.delivery} />
+              isOut && !isNote && message.delivery && <DeliveryTicks state={message.delivery} />
             )}
           </div>
         )}

@@ -508,4 +508,48 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     await releaseSlowGet({ settings: initial });
     expectSettings(true, 60);
   });
+
+  it('Codex R6 Medium #10: reconciles late committed Pause immediately even while a superseded slow initial GET is still stalled', async () => {
+    vi.useFakeTimers();
+    const releaseSlowInitialGet = holdResponse();
+    function Capture() {
+      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot });
+      return null;
+    }
+    root = createRoot({
+      nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root!.render(<Capture />));
+
+    // Initial GET stalls 15s -> Retry succeeds with Enabled@30 while initial GET stays hanging
+    await act(async () => {
+      vi.advanceTimersByTime(SETTINGS_SLOW_READ_MS);
+    });
+    http.mockResolvedValueOnce(Response.json({ settings: initial }));
+    await press('data-retry-settings-load', true);
+    expectSettings(true, 30);
+
+    // Start delayed Pause PATCH (seq 3)
+    const releasePause = holdResponse();
+    await toggle();
+
+    // Commit 60m PATCH (seq 4) returning 500 -> triggers verify GET returning Enabled@60
+    const enabled60 = { ...initial, intervalMinutes: 60 };
+    const paused60 = { ...paused, intervalMinutes: 60 };
+    http
+      .mockResolvedValueOnce(new Response('Internal error', { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ settings: enabled60 }));
+    await interval();
+    expectSettings(true, 60);
+
+    // Now delayed Pause resolves with Paused@60 while initial GET #1 is STILL hanging!
+    // Reconciliation GET MUST fire immediately (without waiting for obsolete GET #1) and display Paused@60.
+    http.mockResolvedValueOnce(Response.json({ settings: paused60 }));
+    await releasePause(saved(paused60));
+    expectSettings(false, 60);
+
+    // Finally settling obsolete GET #1 must not revert Paused@60
+    await releaseSlowInitialGet({ settings: initial });
+    expectSettings(false, 60);
+  });
 });

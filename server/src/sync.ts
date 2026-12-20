@@ -91,6 +91,7 @@ export class SyncEngine {
   private snapshotSeq = 0;
   private inFlight: Promise<DashboardSnapshot> | null = null;
   private fastInFlight: Promise<T3FastWatchResult> | null = null;
+  private closing = false;
   private queuedResync = false;
   private queuedNotifyPush = false;
   private trackerFailureSince = new Map<string, number>();
@@ -928,8 +929,18 @@ export class SyncEngine {
    * with zero subprocesses when the T3 SQLite/WAL signature is unchanged.
    * Run progress and completion are writes to the same projection.
    */
+  async close(): Promise<void> {
+    this.closing = true;
+    this.queuedResync = false;
+    this.queuedNotifyPush = false;
+    const pending: Promise<unknown>[] = [];
+    if (this.inFlight) pending.push(this.inFlight.catch(() => undefined));
+    if (this.fastInFlight) pending.push(this.fastInFlight.catch(() => undefined));
+    await Promise.allSettled(pending);
+  }
+
   async syncT3Fast(opts?: { force?: boolean }): Promise<T3FastWatchResult> {
-    if (this.inFlight || this.fastInFlight) {
+    if (this.closing || this.inFlight || this.fastInFlight) {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }
     const currentSig = getT3DbChangeSignature(this.config);
@@ -1136,9 +1147,15 @@ export class SyncEngine {
   }
 
   async syncNow(notifyPush = true): Promise<DashboardSnapshot> {
+    if (this.closing) {
+      if (this.inFlight) return this.inFlight;
+      return this.buildSnapshot();
+    }
     if (this.inFlight) {
-      this.queuedResync = true;
-      this.queuedNotifyPush = this.queuedNotifyPush || notifyPush;
+      if (!this.closing) {
+        this.queuedResync = true;
+        this.queuedNotifyPush = this.queuedNotifyPush || notifyPush;
+      }
       try {
         await this.inFlight;
       } catch {
@@ -1155,7 +1172,7 @@ export class SyncEngine {
         if (this.inFlight === passPromise) {
           this.inFlight = null;
         }
-        if (this.queuedResync) {
+        if (this.queuedResync && !this.closing) {
           const nextPush = this.queuedNotifyPush;
           this.queuedResync = false;
           this.queuedNotifyPush = false;

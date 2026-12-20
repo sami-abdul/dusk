@@ -21,6 +21,7 @@ import {
   EMPTY_ROW,
   isPending,
   remainingAfter,
+  rowAskText,
   rowDefaultAction,
   rowDraftStaleReason,
   rowRevision,
@@ -226,10 +227,13 @@ export function DecisionPanel({
         entry && (entry.choice === 'default' || entry.choice === 'approve') && entry.baseDefaultAction !== undefined
           ? entry.baseDefaultAction
           : rowDefaultAction(row);
+      const expectedAsk =
+        entry?.baseAsk !== undefined ? entry.baseAsk : rowAskText(row);
       return {
         index: row.index,
         choice: 'default',
         expectedDefaultAction,
+        expectedAsk,
         expectedPriorAnsweredAt,
       };
     });
@@ -380,20 +384,28 @@ export function DecisionPanel({
               </button>
               <span data-decision-outcome className="text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
                 {staleRows.length > 0
-                  ? staleRows.every(
-                      (row) =>
+                  ? (() => {
+                      const reasons = staleRows.map((row) =>
                         rowDraftStaleReason(
                           row,
                           draft.rows[String(row.index)],
                           draft.reopened.includes(row.index)
-                        ) === 'default_changed'
-                    )
-                    ? staleRows.length === 1
-                      ? `Item ${staleRows[0].number}'s proposed default changed — review latest`
-                      : `${staleRows.length} items' proposed defaults changed — review latest`
-                    : staleRows.length === 1
-                      ? `Item ${staleRows[0].number} changed in another tab — review latest`
-                      : `${staleRows.length} items changed in another tab — review latest`
+                        )
+                      );
+                      if (reasons.every((r) => r === 'default_changed')) {
+                        return staleRows.length === 1
+                          ? `Item ${staleRows[0].number}'s proposed default changed — review latest`
+                          : `${staleRows.length} items' proposed defaults changed — review latest`;
+                      }
+                      if (reasons.every((r) => r === 'ask_changed')) {
+                        return staleRows.length === 1
+                          ? `Item ${staleRows[0].number}'s question changed — review latest`
+                          : `${staleRows.length} items' questions changed — review latest`;
+                      }
+                      return staleRows.length === 1
+                        ? `Item ${staleRows[0].number} changed in another tab — review latest`
+                        : `${staleRows.length} items changed in another tab — review latest`;
+                    })()
                   : problems.length > 0
                     ? problems[0].message
                     : closes

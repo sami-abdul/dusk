@@ -13,6 +13,7 @@ import {
   isRowDraftStale,
   parseStoredDraft,
   pendingRows,
+  rowAskText,
   rowDefaultAction,
   rowRevision,
   selectSafeDefaults,
@@ -81,6 +82,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
     const currentDefault = currentRow ? rowDefaultAction(currentRow) : '';
+    const currentAsk = currentRow ? rowAskText(currentRow) : '';
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       // Picking the chosen option again clears it.
@@ -99,10 +101,17 @@ export function useDecisionDraft(card: InboxCard | null) {
           : hadLegacyDraft
             ? null
             : prior;
+      const baseAsk =
+        row.baseAsk !== undefined
+          ? row.baseAsk
+          : hadLegacyDraft
+            ? undefined
+            : currentAsk || undefined;
       const nextRow: RowDraft = {
         choice: next,
         text: row.text,
         baseAnsweredAt,
+        ...(baseAsk !== undefined ? { baseAsk } : {}),
       };
       if (next === 'approve' || next === 'default') {
         nextRow.baseDefaultAction = currentDefault;
@@ -120,6 +129,7 @@ export function useDecisionDraft(card: InboxCard | null) {
   const setText = useCallback((index: number, text: string) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
+    const currentAsk = currentRow ? rowAskText(currentRow) : '';
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       const isReopened = current.reopened.includes(index);
@@ -131,11 +141,22 @@ export function useDecisionDraft(card: InboxCard | null) {
           : hadLegacyDraft
             ? null
             : prior;
+      const baseAsk =
+        row.baseAsk !== undefined
+          ? row.baseAsk
+          : hadLegacyDraft
+            ? undefined
+            : currentAsk || undefined;
       return {
         ...current,
         rows: {
           ...current.rows,
-          [String(index)]: { ...row, text, baseAnsweredAt },
+          [String(index)]: {
+            ...row,
+            text,
+            baseAnsweredAt,
+            ...(baseAsk !== undefined ? { baseAsk } : {}),
+          },
         },
       };
     });
@@ -204,6 +225,11 @@ export function useDecisionDraft(card: InboxCard | null) {
                 ? sel.overrideText
                 : '',
             baseAnsweredAt,
+            ...(sel.expectedAsk !== undefined
+              ? { baseAsk: sel.expectedAsk }
+              : rowModel
+                ? { baseAsk: rowAskText(rowModel) }
+                : {}),
           };
           if (sel.choice === 'approve' || sel.choice === 'default') {
             const explicitBase = opts?.baseDefaults?.[String(sel.index)];
@@ -233,6 +259,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     const currentRow = rowsRef.current.find((r) => r.index === index);
     const prior = currentRow ? rowRevision(currentRow) : null;
     const currentDefault = currentRow ? rowDefaultAction(currentRow) : '';
+    const currentAsk = currentRow ? rowAskText(currentRow) : '';
     setDraft((current) => {
       const existing = current.rows[String(index)];
       const hadLegacyDraft =
@@ -250,14 +277,22 @@ export function useDecisionDraft(card: InboxCard | null) {
           : hadLegacyDraft
             ? undefined
             : currentDefault;
+      const baseAsk =
+        existing?.baseAsk !== undefined
+          ? existing.baseAsk
+          : hadLegacyDraft
+            ? undefined
+            : currentAsk || undefined;
       const needsRowUpdate =
         existing?.baseAnsweredAt === undefined ||
-        (baseDefaultAction !== undefined && existing.baseDefaultAction === undefined);
+        (baseDefaultAction !== undefined && existing.baseDefaultAction === undefined) ||
+        (baseAsk !== undefined && existing.baseAsk === undefined);
       const nextRow: RowDraft = {
         choice: existing?.choice ?? null,
         text: existing?.text ?? '',
         baseAnsweredAt,
         ...(baseDefaultAction !== undefined ? { baseDefaultAction } : {}),
+        ...(baseAsk !== undefined ? { baseAsk } : {}),
       };
       const nextRows = !needsRowUpdate
         ? current.rows

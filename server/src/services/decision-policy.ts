@@ -1,5 +1,5 @@
 // Shared by the T3 collector, cached decision validation and the browser.
-const REFERENCE_ONLY = /^(?:(?:use|take|follow|apply|do|go\s+with|pick|choose|select)\s+(?:the\s+)?(?:stated\s+|listed\s+|recommended\s+|proposed\s+)?(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|options?\s+above|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+above|\s+below)?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i;
+const REFERENCE_ONLY = /^(?:(?:use|take|follow|apply|do|go\s+with|pick|choose|select)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|default)\s+){0,2}(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|(?:options?|choices?|items?|steps?|proposals?|recommendations?|actions?|plans?)(?:\s+(?:above|below|(?:from|in)\s+(?:my|the|our)\s+(?:last|earlier|previous|prior)\s+(?:message|note|reply|update|thread|summary)|(?:that\s+)?we\s+discussed(?:\s+\w+){0,3}))?|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+(?:above|below|(?:from|in)\s+(?:my|the|our)\s+(?:last|earlier|previous|prior)\s+(?:message|note|reply|update|thread|summary)|(?:that\s+)?we\s+discussed(?:\s+\w+){0,3}))?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i;
 
 /** Return only a concrete proposal. Preserve its original text for exact approval checks. */
 export function proposedDefaultAction(raw: string | null | undefined): string {
@@ -67,6 +67,11 @@ const NEED_VALUE_RE =
 const UNSPECIFIED_ONE_OF_RE =
   /\b(?:approve|pick|choose|select|decide(?:\s+on)?|use|go\s+with|deploy|merge|ship|enable|run|send|apply|keep|adopt|take)\s+(?:one|either)\s+of\b/i;
 
+// Never allow blind bare "Approve" ("Approved. Please proceed.") when the ask only refers back
+// to unshown defaults, options, or proposed steps from an earlier message/discussion or "above".
+const IMPLICIT_REFERENCE_APPROVAL_RE =
+  /\b(?:approve|confirm|accept|take|use|follow|apply|go\s+with|proceed\s+with|sign\s+off\s+on)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|other)\s+){0,2}(?:defaults?|options?|choices?|items?|steps?|proposals?|recommendations?|changes?|actions?|plans?)\s+(?:above|below|(?:from|in)\s+(?:my|the|our)\s+(?:last|earlier|previous|prior)\s+(?:message|note|reply|update|thread|summary)|(?:that\s+)?we\s+discussed(?:\s+\w+){0,3})\b|\b(?:approve|confirm|accept|go\s+with|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining)\s+)*(?:defaults?|proposed\s+steps?|proposed\s+options?|recommended\s+options?)\s*[?.!]*$/i;
+
 // Concrete option selectors like "Choose the blue branch" or "Choose the first option" name a specific
 // proposal that bare Approve can confirm, unlike open value slots ("Pick the font.", "Choose the currency.",
 // "Choose the deployment country.", "Select the target branch.").
@@ -106,7 +111,8 @@ function isSingleClauseValueSeeking(clause: string): boolean {
   if (
     /\sor\s(?!not\b)/i.test(effective) ||
     /\b(?:choose|pick|select|decide)\s+between\b/i.test(effective) ||
-    UNSPECIFIED_ONE_OF_RE.test(effective)
+    UNSPECIFIED_ONE_OF_RE.test(effective) ||
+    IMPLICIT_REFERENCE_APPROVAL_RE.test(effective)
   ) {
     return true;
   }

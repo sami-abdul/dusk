@@ -128,6 +128,8 @@ export interface CommsMessage {
   isOperator: boolean;
   sentAt: string | null;
   text: string;
+  /** For Missive rows: true on external emails, false on internal team comments. */
+  external?: boolean;
 }
 
 /** Why an inbound conversation is not waiting on the operator. */

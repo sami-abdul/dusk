@@ -7,7 +7,7 @@ export const GROUP_WINDOW_MS = 5 * 60 * 1000;
 
 export type ChatSide = 'in' | 'out';
 export type ChatDelivery = 'pending' | 'queued' | 'sent' | 'read';
-export type ChatVariant = 'message' | 'ask' | 'draft';
+export type ChatVariant = 'message' | 'ask' | 'draft' | 'note';
 
 export interface ChatMessage {
   id: string;

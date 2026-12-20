@@ -218,7 +218,7 @@ interface WorkstreamsViewProps {
   highlightWorkstreamId?: string | null;
   onHighlightHandled?: () => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
-  onJumpToCard: (threadId: string) => void;
+  onJumpToCard: (threadId: string, cardId?: string) => void;
   onNewWorkstream?: () => void;
   /** Optional clock override for deterministic deadline badges & ordering in tests. */
   nowMs?: number;
@@ -525,7 +525,25 @@ export function WorkstreamsView({
     const settling = Object.hasOwn(settlingThreadIds, ws.threadId) || localSettlingIds.has(ws.threadId);
     const settleNotice = settleNotices[ws.threadId] ?? null;
     const isPeekOpen = peekThreadId === ws.threadId;
-    const topAsk = ws.blockedOnMeSummary[0] ?? null;
+    const normalizedQuery = query.trim().toLowerCase();
+    const matchedOpenCard = normalizedQuery
+      ? snapshot.cards.find(
+          (c) =>
+            c.status === 'open' &&
+            c.threadId === ws.threadId &&
+            `${c.summary} ${c.title} ${(c.items ?? []).map((it) => `${it.ask} ${it.defaultAction}`).join(' ')}`
+              .toLowerCase()
+              .includes(normalizedQuery)
+        )
+      : undefined;
+    const matchedSummary = normalizedQuery
+      ? ws.blockedOnMeSummary.find((s) => s.toLowerCase().includes(normalizedQuery))
+      : undefined;
+    const topAsk =
+      (matchedOpenCard ? matchedOpenCard.summary || matchedOpenCard.title : null) ??
+      matchedSummary ??
+      ws.blockedOnMeSummary[0] ??
+      null;
     const extraAsks = Math.max(0, ws.blockedOnMeSummary.length - 1);
     const isBlockedStream =
       ws.status === 'failed' || ws.status === 'needs_you' || ws.blockedOnMeCount > 0;
@@ -622,7 +640,7 @@ export function WorkstreamsView({
             {ws.blockedOnMeCount > 0 && (
               <button
                 type="button"
-                onClick={() => onJumpToCard(ws.threadId)}
+                onClick={() => onJumpToCard(ws.threadId, matchedOpenCard?.id)}
                 className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--u-high-soft)] px-2.5 text-xs font-medium text-[var(--u-high-ink)] transition-opacity hover:opacity-90"
               >
                 Answer

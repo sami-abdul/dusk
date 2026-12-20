@@ -21,6 +21,7 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import {
+  checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
   type DispatchedReplyRecord,
   extractDraftBlocks,
@@ -133,40 +134,124 @@ function directActionType(part: Record<string, unknown>): 'secret_request' | 'ap
   return null;
 }
 
+const LIST_ENVELOPE_OK_STATUSES = new Set(['ok', 'success', 'waiting', 'pending', 'in_progress']);
+const LIST_REQUEST_WAITING_STATUSES = new Set(['waiting', 'pending', 'in_progress']);
+
+function isStrictValidQuestions(questions: unknown): questions is unknown[] {
+  if (!Array.isArray(questions) || questions.length === 0) return false;
+  return normalizeRuntimeQuestions(questions).length === questions.length;
+}
+
 function listedRequestState(
   result: unknown, threadId: string, requestId: string, turnItemId: string | undefined, questionsHash: string
 ): 'absent' | 'pending' | 'unknown' {
-  const { failed, malformed, parts } = inspectT3Result(result);
+  const { failed, malformed } = inspectT3Result(result);
   if (failed || malformed) return 'unknown';
+
+  const expectedHash = questionsHash.toLowerCase();
   let listed: boolean | undefined;
   let referenced = false;
-  for (const part of parts) {
-    if ('threadId' in part && part.threadId !== threadId) return 'unknown';
-    if (part.requestId === requestId) {
-      referenced = true;
-      if (directActionType(part) || (turnItemId && 'turnItemId' in part && part.turnItemId !== turnItemId) ||
-          ('questionsHash' in part && part.questionsHash !== questionsHash) ||
-          ('questions' in part && computeQuestionsHash(normalizeRuntimeQuestions(part.questions)) !== questionsHash) ||
-          ('status' in part && !['waiting', 'pending', 'in_progress'].includes(String(part.status)))) return 'unknown';
-    } else if ('turnItemId' in part && (turnItemId ? part.turnItemId === turnItemId : !part.requestId)) {
-      // A turn alone cannot confirm the request ID, or prove its absence.
-      return 'unknown';
+
+  const queue: { value: unknown; ownerRequestId: string | null }[] = [{ value: result, ownerRequestId: null }];
+  while (queue.length > 0) {
+    const frame = queue.shift()!;
+    const { value } = frame;
+    if (Array.isArray(value)) {
+      for (const entry of value) {
+        if (entry && typeof entry === 'object') {
+          queue.push({ value: entry, ownerRequestId: frame.ownerRequestId });
+        }
+      }
+      continue;
     }
+    if (!value || typeof value !== 'object') continue;
+    const part = value as Record<string, unknown>;
+    const ownRequestId = typeof part.requestId === 'string' && part.requestId ? part.requestId : null;
+    const ownerRequestId = ownRequestId ?? frame.ownerRequestId;
+    const isTarget = ownerRequestId === requestId;
+    const isOtherRequest = ownerRequestId !== null && ownerRequestId !== requestId;
+
+    if ('threadId' in part && part.threadId !== threadId) return 'unknown';
+    if ('questions' in part && !isStrictValidQuestions(part.questions)) return 'unknown';
+
+    if ('status' in part && !isOtherRequest) {
+      const rawStatus = typeof part.status === 'string' ? part.status.trim().toLowerCase() : '';
+      if (isTarget) {
+        if (!LIST_REQUEST_WAITING_STATUSES.has(rawStatus)) return 'unknown';
+      } else if (!LIST_ENVELOPE_OK_STATUSES.has(rawStatus)) {
+        return 'unknown';
+      }
+    }
+
+    if (isTarget) {
+      referenced = true;
+      if (
+        directActionType(part) ||
+        (turnItemId && 'turnItemId' in part && part.turnItemId !== turnItemId) ||
+        ('questionsHash' in part &&
+          (typeof part.questionsHash !== 'string' || part.questionsHash.toLowerCase() !== expectedHash)) ||
+        ('questions' in part &&
+          computeQuestionsHash(normalizeRuntimeQuestions(part.questions)) !== expectedHash) ||
+        ('payload' in part &&
+          (!part.payload || typeof part.payload !== 'object' || Array.isArray(part.payload) ||
+            Object.keys(part.payload as Record<string, unknown>).length === 0))
+      ) {
+        return 'unknown';
+      }
+    } else if (!isOtherRequest) {
+      if (
+        ('turnItemId' in part && (turnItemId ? part.turnItemId === turnItemId : !ownRequestId)) ||
+        ('questionsHash' in part &&
+          (typeof part.questionsHash !== 'string' || part.questionsHash.toLowerCase() !== expectedHash)) ||
+        ('questions' in part &&
+          computeQuestionsHash(normalizeRuntimeQuestions(part.questions)) !== expectedHash)
+      ) {
+        return 'unknown';
+      }
+    }
+
     for (const key of ['requestIds', 'items', 'requests']) {
       if (!(key in part)) continue;
       const items = part[key];
       if (!Array.isArray(items)) return 'unknown';
       let contains = false;
       for (const item of items) {
-        const id = key === 'requestIds' ? item : item?.requestId;
-        if (!isValidRuntimeRequestId(id ?? item?.turnItemId)) return 'unknown';
+        const id = key === 'requestIds' ? item : (item as Record<string, unknown> | null)?.requestId;
+        const turnFallback = key === 'requestIds' ? undefined : (item as Record<string, unknown> | null)?.turnItemId;
+        if (!isValidRuntimeRequestId(id ?? turnFallback)) return 'unknown';
         if (id === requestId) contains = true;
       }
       // Structured and text representations must agree before either outcome is safe.
       if (listed !== undefined && listed !== contains) return 'unknown';
       listed = contains;
     }
+
+    for (const [key, child] of Object.entries(part)) {
+      if (key === 'questions' || key === 'options' || key === 'requestIds') continue;
+      if (key === 'content') {
+        if (!Array.isArray(child)) return 'unknown';
+        for (const block of child) {
+          if (!block || typeof block !== 'object') return 'unknown';
+          const text = (block as Record<string, unknown>).text;
+          if (typeof text !== 'string') return 'unknown';
+          try {
+            const parsed: unknown = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              queue.push({ value: parsed, ownerRequestId });
+            }
+          } catch {
+            // inspectT3Result already handled malformed text payloads
+          }
+        }
+        continue;
+      }
+      if (child && typeof child === 'object') {
+        const childOwner = Array.isArray(child) && (key === 'items' || key === 'requests') ? null : ownerRequestId;
+        queue.push({ value: child, ownerRequestId: childOwner });
+      }
+    }
   }
+
   if (listed) return 'pending';
   return listed === false && !referenced ? 'absent' : 'unknown';
 }
@@ -600,6 +685,75 @@ export async function createApp(opts?: {
       dispatchFailedBeforeDelivery: true,
     });
     return true;
+  }
+
+  // Fresh T3 source verification right before dispatching `/decide`, `/take-default`, or `/reply`
+  // so edits, archival, settlement, cancellation, or human replies that arrived in T3 between syncs
+  // are rejected with 409 instead of sending a stale answer.
+  async function blockStaleLiveT3Ask(
+    reply: FastifyReply,
+    card: InboxCard,
+    opts: { selectedIndices?: number[]; checkAllItems?: boolean }
+  ): Promise<boolean> {
+    if (!card.threadId || !card.askMessageId || card.sourceRef !== `t3:${card.threadId}`) {
+      return false;
+    }
+    if (card.metadata.t3RuntimeRequest) return false;
+    historySeen ||= hasHistorySource();
+    if (!historySeen) return false;
+    const storedDispatches = store.getRecentDispatchedReplies(14).get(card.threadId);
+    const live = await checkLiveT3ThreadAskState(config, card.threadId, card.askMessageId, storedDispatches);
+    if (live.status === 'unavailable') {
+      reply.code(503).send({
+        error:
+          'Could not verify the current ask in T3 right now because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
+    if (live.status === 'missing_thread') {
+      if (!store.getMeta('t3_coverage')) return false;
+      reply.code(409).send({
+        error: 'This thread is no longer available in T3. Nothing was sent; refresh first.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
+    if (live.status === 'closed') {
+      if (live.emptyThread && !store.getMeta('t3_coverage')) return false;
+      reply.code(409).send({
+        error: 'The ask changed or closed in T3 before dispatch. Refresh first.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
+    const liveItems = live.ask.block?.items ?? [];
+    if (opts.selectedIndices && opts.selectedIndices.length > 0 && card.items.length > 0) {
+      for (const idx of opts.selectedIndices) {
+        const expected = card.items[idx];
+        const current = liveItems[idx];
+        if (!expected || !current || hashDecisionItem(current) !== hashDecisionItem(expected)) {
+          const itemNum = expected?.itemNumber ?? idx + 1;
+          reply.code(409).send({
+            error: `Item ${itemNum} changed in T3 before dispatch; refresh and review before sending.`,
+            dispatchFailedBeforeDelivery: true,
+          });
+          return true;
+        }
+      }
+    } else if (opts.checkAllItems && card.items.length > 0) {
+      if (
+        card.items.length !== liveItems.length ||
+        card.items.some((expected, idx) => !liveItems[idx] || hashDecisionItem(liveItems[idx]) !== hashDecisionItem(expected))
+      ) {
+        reply.code(409).send({
+          error: 'The ask or its proposed defaults changed in T3 before dispatch. Refresh and review before replying.',
+          dispatchFailedBeforeDelivery: true,
+        });
+        return true;
+      }
+    }
+    return false;
   }
 
   async function contextualReply(card: InboxCard, message: string, selectedIndices: number[] = []): Promise<string> {
@@ -1424,7 +1578,7 @@ export async function createApp(opts?: {
       };
       const rejectStaleReply = (current: InboxCard | null) => {
         const prompt = nativeInputRequest(current);
-        if (body.expectedQuestionsHash !== undefined && (
+        if ((prompt || body.expectedQuestionsHash !== undefined) && (
           clientHash !== (prompt ? promptQuestionsHash(prompt) : null) ||
           (prompt && (current?.status !== 'open' || !current.threadId ||
             current.threadId !== card?.threadId ||
@@ -1669,6 +1823,14 @@ export async function createApp(opts?: {
         ) {
           return reply;
         }
+        if (
+          !messageId &&
+          !isNativeRuntimeReq &&
+          !body.confirmSent &&
+          (await blockStaleLiveT3Ask(reply, card, { checkAllItems: true }))
+        ) {
+          return reply;
+        }
         const latest = store.getCardById(id);
         if (rejectStaleReply(latest)) return reply;
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
@@ -1892,6 +2054,7 @@ export async function createApp(opts?: {
               awaitOperator: z.boolean().optional(),
               overrideText: z.string().max(4000).optional(),
               expectedDefaultAction: z.string().max(4000).optional(),
+              expectedAsk: z.string().max(4000).optional(),
               expectedItemHash: z.string().max(64).optional(),
               expectedPriorAnsweredAt: z.string().max(128).nullable().optional(),
             })
@@ -1974,6 +2137,14 @@ export async function createApp(opts?: {
           if (retry) composed.message = retry.message;
         }
         if (!retry?.messageId && await blockWaitingPrompt(reply, card.threadId, card)) return reply;
+        if (
+          !retry?.messageId &&
+          (await blockStaleLiveT3Ask(reply, card, {
+            selectedIndices: body.decisions.map(({ index }) => index),
+          }))
+        ) {
+          return reply;
+        }
         // Recheck the ask after all asynchronous history reads.
         const beforeDispatch = store.getCardById(id);
         if (beforeDispatch?.metadata.t3RuntimeRequest) return rejectNativeDecision(beforeDispatch);
@@ -2142,7 +2313,11 @@ export async function createApp(opts?: {
         const composed = validateAndComposeDecisions(
           card,
           {
-            decisions: pendingIndices.map((idx) => ({ index: idx, choice: 'default' as const })),
+            decisions: pendingIndices.map((idx) => ({
+              index: idx,
+              choice: 'default' as const,
+              expectedAsk: card.items[idx].ask,
+            })),
             markDone: true,
           },
           uploadsDir
@@ -2175,6 +2350,14 @@ export async function createApp(opts?: {
         }
         dispatchMsg = await contextualReply(card, dispatchMsg);
         if (await blockWaitingPrompt(reply, card.threadId)) return reply;
+        if (
+          await blockStaleLiveT3Ask(reply, card, {
+            selectedIndices: card.items.map((_it, idx) => idx).filter((idx) => !initialProgress.items[idx]),
+            checkAllItems: card.items.length === 0,
+          })
+        ) {
+          return reply;
+        }
         const beforeDispatch = store.getCardById(id);
         if (
           beforeDispatch?.threadId !== card.threadId ||
@@ -3117,10 +3300,12 @@ export async function createApp(opts?: {
         });
       }
 
-      // Claim the entire question after the asynchronous reads. A second
-      // instance may have answered since our initial receipt check.
+      // Claim BOTH the question scope and the client receipt atomically after asynchronous
+      // reads so a second instance sharing SQLite cannot submit the same clientRequestId even
+      // after the winner releases `scopeKeys` on a verified still-pending list.
+      const claimKeys = Array.from(new Set([...scopeKeys, idempKey]));
       try {
-        if (!store.claimT3ConfirmReceipts(scopeKeys)) {
+        if (!store.claimT3ConfirmReceipts(claimKeys)) {
           return reply.code(409).send({
             error: 'This response was already attempted. Check the pending request in T3.',
             dispatchFailedBeforeDelivery: true,
@@ -3135,6 +3320,13 @@ export async function createApp(opts?: {
         });
       }
 
+      const releaseClaim = () => {
+        try {
+          store.clearT3ConfirmReceipts(claimKeys);
+        } catch {
+          console.warn('[requests/respond] Kept the pre-delivery answer reservation');
+        }
+      };
       const releaseQuestion = () => {
         try {
           store.clearT3ConfirmReceipts(scopeKeys);
@@ -3152,18 +3344,18 @@ export async function createApp(opts?: {
         // targets the waiting prompt, so recheck it after the MCP round trip.
         const live = await lookupT3RuntimeRequest(config, threadId, requestId);
         if (live.activeInputCount !== 1) {
-          releaseQuestion();
+          releaseClaim();
           return reply.code(409).send({
             error: 'Multiple native T3 prompts are waiting on this thread, so Command Inbox cannot target one safely via CLI. Open the thread in T3 to answer.',
             requiresT3Action: true, threadLink,
           });
         }
         if (!waitingForInput(live) || store.hasWaitingNativePrompt(threadId, matchingCard?.id)) {
-          releaseQuestion();
+          releaseClaim();
           return unverifiedInput();
         }
         const requireT3ForMultipleQuestions = () => {
-          releaseQuestion();
+          releaseClaim();
           return reply.code(403).send({
             error: 'T3 requires answering multi-question prompts on full-access threads directly in T3. Open the thread in T3 to answer.',
             requiresT3Action: true, threadLink,
@@ -3173,7 +3365,7 @@ export async function createApp(opts?: {
         const pendingQuestions = live.questions ?? normalizeRuntimeQuestions(questions[0].questions);
         if (pendingQuestions.length > 1 || answerKeys.length > 1) return requireT3ForMultipleQuestions();
         if (pendingQuestions[0]?.id !== answerKeys[0]) {
-          releaseQuestion();
+          releaseClaim();
           return reply.code(400).send({ error: 'Answer each pending question once.', dispatchFailedBeforeDelivery: true });
         }
         const sent = await dispatchToT3Thread(config, threadId, normalizedAnswers[answerKeys[0]]);
@@ -3184,14 +3376,14 @@ export async function createApp(opts?: {
             return requireT3ForMultipleQuestions();
           }
           const preDelivery = sent.failedBeforeDelivery === true && noReceipt;
-          if (preDelivery) releaseQuestion();
+          if (preDelivery) releaseClaim();
           return reply.code(sent.timedOut ? 504 : 502).send({
             error: preDelivery ? 'Could not reach T3. Retry the answer.' : 'Check the thread in T3 before retrying the answer.',
             dispatchFailedBeforeDelivery: preDelivery, threadLink,
           });
         }
       } else if (!respondRes.ok) {
-        if (respondRes.rejected) releaseQuestion();
+        if (respondRes.rejected) releaseClaim();
         if (respondRes.unavailable) {
           return reply.code(503).send({
             error: respondRes.rejected
@@ -3966,6 +4158,7 @@ export async function createApp(opts?: {
   app.addHook('onClose', async () => {
     automation.close();
     await scheduledRun;
+    await sync.close();
     voice.close();
     await mcpClient.close();
     store.close();

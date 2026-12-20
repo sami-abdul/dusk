@@ -149,8 +149,17 @@ function beginWrite(key: string, mutation: SettingsMutation): number {
   return seq;
 }
 
+function hasCurrentActiveRead(): boolean {
+  for (const seq of activeReads) {
+    if (seq >= latestReadSeq && seq >= latestWriteSeq && seq >= lastWriteAppliedSeq) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function reconcileSupersededIfSettled(): void {
-  if (activeWrites.size > 0 || activeReads.size > 0) return;
+  if (activeWrites.size > 0 || hasCurrentActiveRead()) return;
   if (supersededWrites.length === 0) return;
   const view = activeView;
   const current = view?.getSettings() ?? null;

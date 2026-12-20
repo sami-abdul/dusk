@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { act, Children, createElement, isValidElement, type ReactNode } from 'react';
+import { act, Children, createElement, isValidElement, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { CommandPalette } from '@/components/CommandPalette';
+import { HealthView } from '@/components/HealthView';
 import {
+  buildCommsChat,
   classifyCommsRevisionError,
   clearAllCommsRequestIds,
   clearCommsRequestId,
@@ -72,10 +74,13 @@ import {
   type QueueDispatchPayload,
 } from '@/components/composer/useMessageQueue';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
+import { ChatThread } from '@/components/chat/ChatThread';
+import { withReplyContext } from '../../../../server/src/services/reply-context';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
+  choicesFor,
   decisionContextCard,
   draftStorageKey as decisionDraftStorageKey,
   emptyDraft,
@@ -266,6 +271,8 @@ function makeComms(overrides: Partial<CommsItem> = {}): CommsItem {
     subject: overrides.subject ?? 'Quarterly schedule confirmation',
     preview: overrides.preview ?? 'Confirming the synthetic schedule for next week.',
     fullText: overrides.fullText ?? 'Hi Partner Alpha, confirming the synthetic schedule for next week.',
+    ...(overrides.messages !== undefined ? { messages: overrides.messages } : {}),
+    ...(overrides.waitReason !== undefined ? { waitReason: overrides.waitReason } : {}),
     ...(overrides.sourceMessageId !== undefined ? { sourceMessageId: overrides.sourceMessageId } : {}),
     sourceFile: overrides.sourceFile ?? null,
     threadId: overrides.threadId ?? 'th-comms-1',
@@ -2129,17 +2136,20 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         index: 0,
         choice: 'default',
         expectedDefaultAction: 'Deploy at 18:00 PKT',
+        expectedAsk: 'Approve staging deploy window',
         expectedPriorAnsweredAt: null,
       },
       {
         index: 1,
         choice: 'override',
         overrideText: 'Keep beta region',
+        expectedAsk: 'Select region for worker pool',
         expectedPriorAnsweredAt: null,
       },
       {
         index: 2,
         choice: 'hold',
+        expectedAsk: 'Confirm existing cache policy',
         expectedPriorAnsweredAt: answeredAtT1,
       },
     ]);
@@ -2185,6 +2195,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       choice: 'override',
       text: 'Keep beta region',
       baseAnsweredAt: null,
+      baseAsk: 'Select region for worker pool',
     });
     expect(reconciled.note).toBe('Carry note forward');
 
@@ -2206,8 +2217,14 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
             text: '',
             baseAnsweredAt: null,
             baseDefaultAction: 'Deploy at 18:00 PKT',
+            baseAsk: 'Approve staging deploy window',
           },
-          '1': { choice: 'override', text: 'Keep beta region', baseAnsweredAt: null },
+          '1': {
+            choice: 'override',
+            text: 'Keep beta region',
+            baseAnsweredAt: null,
+            baseAsk: 'Select region for worker pool',
+          },
         },
         reopened: [],
         note: 'Mixed case note',
@@ -2256,6 +2273,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       choice: 'override',
       text: 'Keep beta region',
       baseAnsweredAt: null,
+      baseAsk: 'Select region for worker pool',
     });
     expect(savedAfter409.note).toBe('Mixed case note');
   });
@@ -2345,6 +2363,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         index: 0,
         choice: 'approve',
         expectedDefaultAction: 'Run rehearsal tonight',
+        expectedAsk: 'Approve the rehearsal plan',
         expectedPriorAnsweredAt: t1,
       },
     ]);
@@ -2396,7 +2415,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       expect.any(Object)
     );
 
-    // Control (a): genuinely fresh reopen opened AFTER B saved T2 records baseAnsweredAt: T2 and baseDefaultAction and is NOT stale
+    // Control (a): genuinely fresh reopen opened AFTER B saved T2 records baseAnsweredAt: T2, baseDefaultAction, and baseAsk and is NOT stale
     const freshReopenDraft = {
       askMessageId: 'ask-sse-1',
       rows: {
@@ -2405,6 +2424,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
           text: '',
           baseAnsweredAt: t2,
           baseDefaultAction: 'Run rehearsal tonight',
+          baseAsk: 'Approve the rehearsal plan',
         },
       },
       reopened: [0],
@@ -2416,11 +2436,12 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         index: 0,
         choice: 'approve',
         expectedDefaultAction: 'Run rehearsal tonight',
+        expectedAsk: 'Approve the rehearsal plan',
         expectedPriorAnsweredAt: t2,
       },
     ]);
 
-    // Control (b): never-before-answered item 1 records baseAnsweredAt: null and baseDefaultAction and is NOT stale
+    // Control (b): never-before-answered item 1 records baseAnsweredAt: null, baseDefaultAction, and baseAsk and is NOT stale
     const freshUnansweredDraft = {
       askMessageId: 'ask-sse-1',
       rows: {
@@ -2429,6 +2450,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
           text: '',
           baseAnsweredAt: null,
           baseDefaultAction: 'Use alerts channel',
+          baseAsk: 'Select notification channel',
         },
       },
       reopened: [],
@@ -2440,6 +2462,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         index: 1,
         choice: 'default',
         expectedDefaultAction: 'Use alerts channel',
+        expectedAsk: 'Select notification channel',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -2497,7 +2520,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
 
     const enqueue = vi.fn();
     const runPreviewAndEnqueue = async (draftObj: {
-      rows: Record<string, { choice: 'default' | 'approve' | 'override' | 'hold' | 'done' | null; text: string; baseAnsweredAt?: string | null; baseDefaultAction?: string }>;
+      rows: Record<string, { choice: 'default' | 'approve' | 'override' | 'hold' | 'done' | null; text: string; baseAnsweredAt?: string | null; baseDefaultAction?: string; baseAsk?: string }>;
       reopened: number[];
     }) => {
       writeCardDraft(
@@ -2524,7 +2547,14 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
 
     // 1. Answering ONLY item 4 previews item 4's ask ("Who is on call during the window?"), NOT item 1 or card.summary!
     const item4Only = await runPreviewAndEnqueue({
-      rows: { '3': { choice: 'override', text: 'On-call engineer A', baseAnsweredAt: null } },
+      rows: {
+        '3': {
+          choice: 'override',
+          text: 'On-call engineer A',
+          baseAnsweredAt: null,
+          baseAsk: 'Who is on call during the window?',
+        },
+      },
       reopened: [],
     });
     expect(item4Only.previewText).toBe(
@@ -2539,6 +2569,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
           choice: 'override',
           text: 'ap-south',
           baseAnsweredAt: '2026-12-20T03:00:00.000Z',
+          baseAsk: 'Pick deployment region for release',
         },
       },
       reopened: [0],
@@ -2551,12 +2582,18 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     // 3. Selecting multiple items (items 4 and 2) uses the FIRST selected item in item order (item 2)
     const items2And4 = await runPreviewAndEnqueue({
       rows: {
-        '3': { choice: 'override', text: 'On-call engineer A', baseAnsweredAt: null },
+        '3': {
+          choice: 'override',
+          text: 'On-call engineer A',
+          baseAnsweredAt: null,
+          baseAsk: 'Who is on call during the window?',
+        },
         '1': {
           choice: 'default',
           text: '',
           baseAnsweredAt: null,
           baseDefaultAction: 'Keep 30 minute window',
+          baseAsk: 'Confirm rollback window before deploy',
         },
       },
       reopened: [],
@@ -2673,6 +2710,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         index: 0,
         choice: 'approve',
         expectedDefaultAction: 'Run rehearsal tonight',
+        expectedAsk: 'Approve the rehearsal plan',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -2788,7 +2826,12 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     const draftWithStaleBase = {
       askMessageId: 'ask-r3-def',
       rows: {
-        '0': { choice: 'override' as const, text: 'Run at 22:00 PKT', baseAnsweredAt: t1 },
+        '0': {
+          choice: 'override' as const,
+          text: 'Run at 22:00 PKT',
+          baseAnsweredAt: t1,
+          baseAsk: 'Approve staging cutover window',
+        },
       },
       reopened: [0],
       note: '',
@@ -2838,7 +2881,12 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     expect(syncedDraft).toEqual({
       askMessageId: 'ask-r3-def',
       rows: {
-        '0': { choice: 'override', text: 'Run at 22:00 PKT', baseAnsweredAt: t2 },
+        '0': {
+          choice: 'override',
+          text: 'Run at 22:00 PKT',
+          baseAnsweredAt: t2,
+          baseAsk: 'Approve staging cutover window',
+        },
       },
       reopened: [],
       note: '',
@@ -2850,6 +2898,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         index: 0,
         choice: 'override',
         overrideText: 'Run at 22:00 PKT',
+        expectedAsk: 'Approve staging cutover window',
         expectedPriorAnsweredAt: t2,
       },
     ]);
@@ -2894,15 +2943,38 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       previousDraft: {
         askMessageId: 'ask-r3-def',
         rows: {
-          '0': { choice: 'override', text: 'Run at 22:00 PKT', baseAnsweredAt: t1 },
-          '1': { choice: 'default', text: '', baseAnsweredAt: null },
+          '0': {
+            choice: 'override',
+            text: 'Run at 22:00 PKT',
+            baseAnsweredAt: t1,
+            baseAsk: 'Approve staging cutover window',
+          },
+          '1': {
+            choice: 'default',
+            text: '',
+            baseAnsweredAt: null,
+            baseDefaultAction: 'Use default bucket',
+            baseAsk: 'Pick telemetry bucket',
+          },
         },
         reopened: [0],
         note: '',
       },
       submittedDecisions: [
-        { index: 0, choice: 'override', overrideText: 'Run at 22:00 PKT', expectedPriorAnsweredAt: t1 },
-        { index: 1, choice: 'default', expectedDefaultAction: 'Use default bucket', expectedPriorAnsweredAt: null },
+        {
+          index: 0,
+          choice: 'override',
+          overrideText: 'Run at 22:00 PKT',
+          expectedAsk: 'Approve staging cutover window',
+          expectedPriorAnsweredAt: t1,
+        },
+        {
+          index: 1,
+          choice: 'default',
+          expectedDefaultAction: 'Use default bucket',
+          expectedAsk: 'Pick telemetry bucket',
+          expectedPriorAnsweredAt: null,
+        },
       ],
       refreshedCard: deferredCard,
     });
@@ -2912,6 +2984,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       text: '',
       baseAnsweredAt: null,
       baseDefaultAction: 'Use default bucket',
+      baseAsk: 'Pick telemetry bucket',
     });
   });
 
@@ -3011,10 +3084,10 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     const enqueue = vi.fn();
     const runWithDraft = async (
       draftObj: {
-        rows: Record<string, { choice: 'default' | 'override' | null; text: string; baseAnsweredAt: string | null; baseDefaultAction?: string }>;
+        rows: Record<string, { choice: 'default' | 'override' | null; text: string; baseAnsweredAt: string | null; baseDefaultAction?: string; baseAsk?: string }>;
         reopened: number[];
       },
-      only?: Array<{ index: number; choice: 'default'; expectedDefaultAction: string; expectedPriorAnsweredAt: string | null }>
+      only?: Array<{ index: number; choice: 'default'; expectedDefaultAction: string; expectedAsk?: string; expectedPriorAnsweredAt: string | null }>
     ) => {
       writeCardDraft(
         decisionDraftStorageKey(twoItemCard.id),
@@ -3041,7 +3114,14 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     };
 
     const reopenedSelected = await runWithDraft({
-      rows: { '0': { choice: 'override', text: 'eu-west', baseAnsweredAt: t1 } },
+      rows: {
+        '0': {
+          choice: 'override',
+          text: 'eu-west',
+          baseAnsweredAt: t1,
+          baseAsk: 'Pick deployment region',
+        },
+      },
       reopened: [0],
     });
     expect(reopenedSelected.previewText).toBe('[Re: Pick deployment region]\n\n1. Override: eu-west');
@@ -3050,8 +3130,14 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     // Reopened item 0 unselected (modern reopen stamped baseAnsweredAt: t1), answering only item 1 -> neither preview nor dispatch adds [Re: ...]
     const onlyUnansweredSelected = await runWithDraft({
       rows: {
-        '0': { choice: null, text: '', baseAnsweredAt: t1 },
-        '1': { choice: 'default', text: '', baseAnsweredAt: null, baseDefaultAction: 'alerts' },
+        '0': { choice: null, text: '', baseAnsweredAt: t1, baseAsk: 'Pick deployment region' },
+        '1': {
+          choice: 'default',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'alerts',
+          baseAsk: 'Confirm notification channel',
+        },
       },
       reopened: [0],
     });
@@ -3060,10 +3146,22 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
 
     // Take all defaults on reopened item 0 (stamped baseAnsweredAt: t1) + unanswered item 1 -> outgoingText includes [Re: Pick deployment region]
     const takeAllBoth = await runWithDraft(
-      { rows: { '0': { choice: null, text: '', baseAnsweredAt: t1 } }, reopened: [0] },
+      { rows: { '0': { choice: null, text: '', baseAnsweredAt: t1, baseAsk: 'Pick deployment region' } }, reopened: [0] },
       [
-        { index: 0, choice: 'default', expectedDefaultAction: 'us-east', expectedPriorAnsweredAt: t1 },
-        { index: 1, choice: 'default', expectedDefaultAction: 'alerts', expectedPriorAnsweredAt: null },
+        {
+          index: 0,
+          choice: 'default',
+          expectedDefaultAction: 'us-east',
+          expectedAsk: 'Pick deployment region',
+          expectedPriorAnsweredAt: t1,
+        },
+        {
+          index: 1,
+          choice: 'default',
+          expectedDefaultAction: 'alerts',
+          expectedAsk: 'Confirm notification channel',
+          expectedPriorAnsweredAt: null,
+        },
       ]
     );
     expect(takeAllBoth.outgoingText).toBe('[Re: Pick deployment region]\n\n1. Default: us-east\n2. Default: alerts');
@@ -3484,6 +3582,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
                     text: '',
                     baseAnsweredAt: null,
                     baseDefaultAction: 'Tonight',
+                    baseAsk: 'Confirm window',
                   },
                 }
               : {},
@@ -3643,7 +3742,13 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
       JSON.stringify({
         askMessageId: 'ask-r4-default',
         rows: {
-          '0': { choice: 'approve', text: '', baseAnsweredAt: null, baseDefaultAction: '' },
+          '0': {
+            choice: 'approve',
+            text: '',
+            baseAnsweredAt: null,
+            baseDefaultAction: '',
+            baseAsk: 'Approve prod-db-cutover',
+          },
         },
         reopened: [],
         note: '',
@@ -3658,7 +3763,13 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     );
     expect(isRowDraftStale(initialRows[0], initialDraft.rows['0'], false)).toBe(false);
     expect(buildSelections(initialRows, initialDraft).selections).toEqual([
-      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Approve prod-db-cutover',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
     const initialSnap = makeSnapshot({ cards: [initialCard] });
     const initialHtml = renderToStaticMarkup(
@@ -3709,6 +3820,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
       text: '',
       baseAnsweredAt: null,
       baseDefaultAction: '',
+      baseAsk: 'Approve prod-db-cutover',
     });
     expect(rowDraftStaleReason(updatedRows[0], reloadedDraft.rows['0'], false)).toBe(
       'default_changed'
@@ -3717,7 +3829,13 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
 
     // Direct buildSelections still emits expectedDefaultAction: '' (NEVER "Deploy v2 to production")
     expect(buildSelections(updatedRows, reloadedDraft).selections).toEqual([
-      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Approve prod-db-cutover',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
 
     // CardDetail renders [data-decision-row-conflict] with changed-default copy + Review latest, and disables Send
@@ -3779,6 +3897,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
           text: '',
           baseAnsweredAt: null,
           baseDefaultAction: 'Deploy v2 to production',
+          baseAsk: 'Approve prod-db-cutover',
         },
       },
     };
@@ -3789,6 +3908,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
         index: 0,
         choice: 'approve',
         expectedDefaultAction: 'Deploy v2 to production',
+        expectedAsk: 'Approve prod-db-cutover',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -4580,8 +4700,10 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
       const row = rowFor(`card-pal-${priority}`);
       expect(row, priority).toBeTruthy();
       expect(row).toContain(`data-urgency="${priority}"`);
-      expect(row).toContain(`aria-label="Palette ${priority} task, Alpha, ${label} priority, Needs you"`);
+      expect(row.match(/^<button[^>]*>/)?.[0] ?? '').not.toContain('aria-label=');
       expect(row).toContain(`role="option"`);
+      expect(row).toContain(`Palette ${priority} task`);
+      expect(row).toContain('>Alpha<');
       expect(row).toContain(`data-signal-level="${priority}"`);
       expect(row).toContain(`data-signal-bars="${bars}"`);
       expect(row).toContain(`background-color:${fill}`);
@@ -4733,9 +4855,13 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     expect(html).toContain('id="command-palette-listbox" role="listbox"');
     expect(html).toContain('id="palette-option-0" role="option" aria-selected="true"');
     expect(html).toContain('id="palette-option-2" role="option" aria-selected="false"');
-    // Non-card action & card rows both include visible sublabel in aria-label
-    expect(html).toContain('aria-label="Automation &amp; cleanup settings, Configure subscription');
-    expect(html).toContain('aria-label="Task 1, Source 1, Normal priority, Needs you"');
+    // Options expose their visible label, sublabel, urgency badge, and group directly without a mismatched aria-label
+    expect(html).not.toContain('aria-label="Task 1,');
+    expect(html).toContain('Automation &amp; cleanup settings');
+    expect(html).toContain('Configure subscription');
+    expect(html).toContain('>Source 1<');
+    expect(html).toContain('>Normal<');
+    expect(html).toContain('>Needs you<');
 
     // Verify source guards: Tab-focused Enter honors focused button, onFocus syncs cursor,
     // and ArrowDown/ArrowUp scroll active option into view with block: 'nearest'.
@@ -6233,5 +6359,606 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(findElementByProp(allAfterArchived.tree(), (p) => p.id === 'nw-project')?.value).toBe('');
     expect(findElementByProp(allAfterArchived.tree(), (p) => p.type === 'submit')?.disabled).toBe(true);
     await allAfterArchived.unmount();
+  });
+
+  it('13. launch-two-drafts: launching or discarding in a scoped workspace preserves an unrelated All-workspaces draft', async () => {
+    installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    clearNewWorkstreamDraft('all');
+    clearNewWorkstreamDraft('ws-alpha');
+    clearNewWorkstreamDraft('ws-beta');
+    clearPendingWorkstreamLaunch();
+    resetNewWorkstreamLaunchTrackerForTest();
+
+    const fullSnapshot: DashboardSnapshot = makeSnapshot({
+      workspaces: [
+        { id: 'ws-alpha', label: 'Alpha' },
+        { id: 'ws-beta', label: 'Beta' },
+      ],
+      projects: [
+        { id: 'proj-alpha', title: 'Alpha Project', workspace: 'ws-alpha', defaultProvider: null, defaultModel: null },
+        { id: 'proj-beta', title: 'Beta Project', workspace: 'ws-beta', defaultProvider: null, defaultModel: null },
+      ],
+    });
+
+    // 1. User saves an unsent Beta brief under 'all' scope (e.g. before reload)
+    writeNewWorkstreamDraft(
+      {
+        workspace: 'all',
+        projectId: 'proj-beta',
+        title: 'Beta all-scope title',
+        message: 'Unrelated Beta brief saved under All.',
+        useWorktree: false,
+        worktreeRef: 'main',
+        branchName: '',
+        uncertainLaunch: null,
+      },
+      'all'
+    );
+
+    const startSpy = vi.spyOn(pr11Api, 'startThreadWithEffort').mockResolvedValueOnce({
+      ok: true,
+      threadId: 'th-alpha-1',
+      threadLink: null,
+      snapshot: fullSnapshot,
+    });
+
+    let modalTree: ReactNode;
+    let openProp = true;
+    let wsProp = 'ws-alpha';
+    function Harness() {
+      modalTree = NewWorkstreamModal({
+        open: openProp,
+        onClose: () => {
+          openProp = false;
+        },
+        snapshot: fullSnapshot,
+        workspaceFilter: wsProp,
+        onSnapshot: () => {},
+      });
+      return null;
+    }
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+
+    // 2. Switch to Alpha, enter an Alpha task, and launch it successfully
+    await act(async () => root.render(<Harness />));
+    const msgEl = findElementByProp(modalTree, (p) => p.id === 'nw-message');
+    await act(async () => {
+      (msgEl?.onChange as ((e: { target: { value: string } }) => void) | undefined)?.({
+        target: { value: 'Launch distinct Alpha task.' },
+      });
+    });
+    const formEl = findElementByProp(modalTree, (p) => typeof p.onSubmit === 'function');
+    await act(async () => {
+      (formEl?.onSubmit as ((e: { preventDefault(): void }) => void) | undefined)?.({
+        preventDefault() {},
+      });
+    });
+    // Commit closed transition mimicking App.tsx
+    openProp = false;
+    await act(async () => root.render(<Harness />));
+
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(readNewWorkstreamDraft('ws-alpha')).toBeNull();
+    // Unrelated 'all' draft MUST survive the successful Alpha launch!
+    expect(readNewWorkstreamDraft('all')).toMatchObject({
+      projectId: 'proj-beta',
+      title: 'Beta all-scope title',
+      message: 'Unrelated Beta brief saved under All.',
+    });
+
+    // Reopening in 'all' restores the Beta brief intact
+    wsProp = 'all';
+    openProp = true;
+    await act(async () => root.render(<Harness />));
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-project')?.value).toBe('proj-beta');
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')?.value).toBe(
+      'Unrelated Beta brief saved under All.'
+    );
+    await act(async () => root.unmount());
+
+    // 3. Discarding an uncertain Alpha launch (even while opened from 'all') MUST NOT wipe 'all''s Beta draft
+    startSpy.mockRejectedValueOnce(new Error('Failed to fetch'));
+    openProp = true;
+    wsProp = 'ws-alpha';
+    const root2 = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root2.render(<Harness />));
+    await act(async () => {
+      (
+        findElementByProp(modalTree, (p) => p.id === 'nw-message')?.onChange as
+          | ((e: { target: { value: string } }) => void)
+          | undefined
+      )?.({
+        target: { value: 'Uncertain Alpha task.' },
+      });
+    });
+    await act(async () => {
+      (
+        findElementByProp(modalTree, (p) => typeof p.onSubmit === 'function')?.onSubmit as
+          | ((e: { preventDefault(): void }) => void)
+          | undefined
+      )?.({
+        preventDefault() {},
+      });
+    });
+    // Switch to 'all' while Alpha's uncertain launch is active, then click Discard
+    wsProp = 'all';
+    await act(async () => root2.render(<Harness />));
+    const discardBtn = findElementByProp(
+      modalTree,
+      (p) => p.type === 'button' && typeof p.onClick === 'function' && String(p.children).includes('Discard')
+    );
+    expect(discardBtn).toBeTruthy();
+    await act(async () => {
+      (discardBtn?.onClick as (() => void) | undefined)?.();
+    });
+
+    expect(readNewWorkstreamDraft('ws-alpha')).toBeNull();
+    expect(readNewWorkstreamDraft('all')).toMatchObject({
+      projectId: 'proj-beta',
+      title: 'Beta all-scope title',
+      message: 'Unrelated Beta brief saved under All.',
+    });
+    // Modal in 'all' restores the preserved 'all' Beta brief rather than wiping it
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')?.value).toBe(
+      'Unrelated Beta brief saved under All.'
+    );
+
+    await act(async () => root2.unmount());
+    startSpy.mockRestore();
+  });
+
+  it('14. Codex R6 Medium #5: unchanged unstructured outbound_draft card sends null expectedDraftContact/Channel matching server cardDraft()', () => {
+    const src = readFileSync(new URL('../../components/inbox/CardDetail.tsx', import.meta.url), 'utf8');
+    expect(src).toContain('const draftMetaContact =');
+    expect(src).toContain('const draftMetaChannel =');
+    expect(src).toContain('const draftContact = draftMetaContact ?? card.sender;');
+    expect(src).toContain('const draftChannel = draftMetaChannel ?? card.channel;');
+    expect(src).toContain('expectedDraftContact: string | null = draftMetaContact');
+    expect(src).toContain('expectedDraftChannel: string | null = draftMetaChannel');
+  });
+
+  it('15. implicit-approve.mjs: hides Approve/Approve default for unshown earlier-message defaults while keeping concrete proposals approvable', () => {
+    const blockedAsks = [
+      { ask: 'Confirm the four defaults from the earlier message.', def: 'Use the defaults above.' },
+      { ask: 'Approve the defaults we discussed yesterday.', def: '' },
+      { ask: 'Please approve the proposed steps in my last message.', def: '' },
+      { ask: 'Please confirm the two defaults above.', def: 'Use the two proposed options.' },
+    ];
+    for (const { ask, def } of blockedAsks) {
+      const card = makeCard({
+        id: 'card-implicit-web',
+        askMessageId: 'ask-implicit-web',
+        kind: 'decision',
+        items: [
+          {
+            itemNumber: 1,
+            ask,
+            defaultAction: def,
+            hasDefault: Boolean(def),
+            reversible: true,
+            deadlinePkt: null,
+            deadlineAt: null,
+          },
+        ],
+      });
+      const [row] = buildRowModels(card);
+      expect(row.hasDefault, ask).toBe(false);
+      expect(row.requiresAnswer, ask).toBe(true);
+      expect(choicesFor(row), ask).toEqual(['override', 'hold']);
+    }
+
+    const explicitCard = makeCard({
+      id: 'card-explicit-web',
+      askMessageId: 'ask-explicit-web',
+      kind: 'decision',
+      items: [
+        {
+          itemNumber: 1,
+          ask: 'Approve the blue preview layout?',
+          defaultAction: 'Use the blue preview layout.',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+          deadlineAt: null,
+        },
+      ],
+    });
+    const [explicitRow] = buildRowModels(explicitCard);
+    expect(explicitRow.hasDefault).toBe(true);
+    expect(explicitRow.requiresAnswer).toBe(false);
+    expect(choicesFor(explicitRow)).toEqual(['default', 'override', 'hold']);
+  });
+
+  it('16. restore-target.mjs & HealthView empty connectors: preserves saved Beta target+fields across Alpha Cancel->All reopen->Launch, and shows neutral No connector checks yet', async () => {
+    installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    clearPendingWorkstreamLaunch();
+    clearNewWorkstreamDraft('all');
+    clearNewWorkstreamDraft('ws-alpha');
+    resetNewWorkstreamLaunchTrackerForTest();
+
+    const snap = makeSnapshot({
+      workspaces: [
+        { id: 'ws-alpha', label: 'Alpha' },
+        { id: 'ws-beta', label: 'Beta' },
+      ],
+      projects: [
+        { id: 'proj-alpha', title: 'Alpha QA', workspace: 'ws-alpha', defaultProvider: null, defaultModel: null },
+        { id: 'proj-beta', title: 'Beta QA', workspace: 'ws-beta', defaultProvider: null, defaultModel: null },
+      ],
+    });
+    const catalog = [
+      {
+        providerId: 'codex_primary',
+        label: 'Codex Primary',
+        provider: 'codex',
+        accentColor: '#10a37f',
+        status: 'ok' as const,
+        defaultModel: 'gpt-6-codex',
+        models: [
+          {
+            id: 'gpt-6-codex',
+            label: 'GPT-6 Codex',
+            options: [
+              {
+                id: 'reasoningEffort',
+                label: 'Effort',
+                defaultValue: 'high',
+                choices: [
+                  { value: 'high', label: 'High' },
+                  { value: 'max', label: 'Max' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const postedPayloads: Array<Record<string, unknown>> = [];
+    const startSpy = vi.spyOn(pr11Api, 'startThreadWithEffort').mockImplementation(async (payload) => {
+      postedPayloads.push(payload as unknown as Record<string, unknown>);
+      return { ok: true, threadId: 'th-beta-restored', threadLink: null, snapshot: snap };
+    });
+
+    // Seed saved 'all' Beta draft with custom fields (as if persisted before reload)
+    writeNewWorkstreamDraft(
+      {
+        workspace: 'all',
+        projectId: 'proj-beta',
+        title: 'Beta branding title',
+        message: 'Only Beta, review the sample branding for the Beta project.',
+        selectedSub: 'codex_primary',
+        model: 'gpt-6-codex',
+        effort: 'max',
+        effortOptionId: 'reasoningEffort',
+        useWorktree: true,
+        worktreeRef: 'release-v2',
+        branchName: 'feat/beta-branding',
+        uncertainLaunch: null,
+      },
+      'all'
+    );
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    let setOpenState!: (v: boolean) => void;
+    let setWsState!: (v: string) => void;
+    let modalTree: ReactNode = null;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const [ws, setWs] = useState('ws-alpha');
+      setOpenState = setOpen;
+      setWsState = setWs;
+      modalTree = NewWorkstreamModal({
+        open,
+        snapshot: snap,
+        workspaceFilter: ws,
+        providerCatalog: catalog,
+        onClose: () => setOpen(false),
+        onSnapshot: () => {},
+      });
+      return null;
+    }
+
+    // 1. Mount closed, open in Alpha, type an Alpha brief, then Cancel (closes modal and resets state)
+    await act(async () => root.render(<Harness />));
+    await act(async () => setOpenState(true));
+    await act(async () => {
+      (
+        findElementByProp(modalTree, (p) => p.id === 'nw-message')?.onChange as
+          | ((e: { target: { value: string } }) => void)
+          | undefined
+      )?.({ target: { value: 'A separate Alpha brief.' } });
+    });
+    const cancelBtn = findElementByProp(
+      modalTree,
+      (p) => p.type === 'button' && typeof p.onClick === 'function' && String(p.children) === 'Cancel'
+    );
+    expect(cancelBtn).toBeTruthy();
+    await act(async () => {
+      (cancelBtn?.onClick as (() => void) | undefined)?.();
+    });
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')).toBeUndefined();
+    expect(readNewWorkstreamDraft('ws-alpha')).toBeNull();
+    expect(readNewWorkstreamDraft('all')).toMatchObject({ projectId: 'proj-beta' });
+
+    // 2. Return to 'all', reopen modal, and immediately submit Launch
+    await act(async () => {
+      setWsState('all');
+      setOpenState(true);
+    });
+
+    expect({
+      proj: findElementByProp(modalTree, (p) => p.id === 'nw-project')?.value,
+      msg: findElementByProp(modalTree, (p) => p.id === 'nw-message')?.value,
+      draftAll: readNewWorkstreamDraft('all'),
+    }).toMatchObject({
+      proj: 'proj-beta',
+      msg: 'Only Beta, review the sample branding for the Beta project.',
+    });
+
+    await act(async () => {
+      (
+        findElementByProp(modalTree, (p) => typeof p.onSubmit === 'function')?.onSubmit as
+          | ((e: { preventDefault(): void }) => void)
+          | undefined
+      )?.({ preventDefault() {} });
+    });
+
+    expect(postedPayloads).toHaveLength(1);
+    expect(postedPayloads[0]).toMatchObject({
+      projectId: 'proj-beta',
+      title: 'Beta branding title',
+      message: 'Only Beta, review the sample branding for the Beta project.',
+      provider: 'codex_primary',
+      model: 'gpt-6-codex',
+      worktree: 'release-v2',
+      branch: 'feat/beta-branding',
+    });
+
+    await act(async () => root.unmount());
+    startSpy.mockRestore();
+
+    // 3. HealthView empty or host-only snapshot shows neutral "No connector checks yet" (never "All connectors healthy")
+    const emptyHealthHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <HealthView
+          snapshot={makeSnapshot({ health: [] })}
+          workspaceFilter="all"
+          onSnapshot={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(emptyHealthHtml).toContain('No connector checks yet');
+    expect(emptyHealthHtml).not.toContain('All connectors healthy');
+
+    const hostOnlyHealthHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <HealthView
+          snapshot={makeSnapshot({
+            health: [
+              {
+                id: 'host-cpu',
+                category: 'host',
+                name: 'Host runtime',
+                state: 'ok',
+                summary: 'Normal',
+                detail: null,
+                repairHint: null,
+                lastCheckedAt: '2026-12-20T06:00:00.000Z',
+                lastSuccessAt: '2026-12-20T06:00:00.000Z',
+              },
+            ],
+          })}
+          workspaceFilter="all"
+          onSnapshot={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(hostOnlyHealthHtml).toContain('No connector checks yet');
+    expect(hostOnlyHealthHtml).not.toContain('All connectors healthy');
+  });
+
+  it('17. prepared-items, notify-drafts, missive internal comments & distinguish-replies preview parity', async () => {
+    installSessionStorage();
+
+    // 1. prepared-items / carry-staged: baseAsk flags edited, swapped, shifted, removed, or legacy rows as ask_changed
+    const origCard = makeCard({
+      id: 'card-r6-item-id',
+      askMessageId: 'ask-id-1',
+      items: [
+        { ask: 'Which theme should the cover use?', defaultAction: 'Use blue.', hasDefault: true, reversible: true, deadlinePkt: null },
+        { ask: 'Which format should the export use?', defaultAction: 'Use CSV.', hasDefault: true, reversible: true, deadlinePkt: null },
+        { ask: 'Which layout should the footer use?', defaultAction: 'Use the left pane.', hasDefault: true, reversible: true, deadlinePkt: null },
+      ],
+    });
+    const replacedCard = makeCard({
+      id: 'card-r6-item-id',
+      askMessageId: 'ask-id-1',
+      items: [
+        { ask: 'Which theme should the cover use?', defaultAction: 'Use blue.', hasDefault: true, reversible: true, deadlinePkt: null },
+        { ask: 'Which file type should we require for partner uploads?', defaultAction: 'Use CSV.', hasDefault: true, reversible: true, deadlinePkt: null },
+        { ask: 'Which layout should the footer use?', defaultAction: 'Use the left pane.', hasDefault: true, reversible: true, deadlinePkt: null },
+      ],
+    });
+    const stagedDraft = {
+      askMessageId: 'ask-id-1',
+      rows: {
+        '1': {
+          choice: 'override' as const,
+          text: 'Use TSV for the export.',
+          baseAnsweredAt: null,
+          baseAsk: 'Which format should the export use?',
+        },
+      },
+      reopened: [],
+      note: '',
+    };
+    const origRows = buildRowModels(origCard);
+    const replacedRows = buildRowModels(replacedCard);
+    expect(rowDraftStaleReason(origRows[1], stagedDraft.rows['1'], false)).toBeNull();
+    expect(rowDraftStaleReason(replacedRows[1], stagedDraft.rows['1'], false)).toBe('ask_changed');
+    expect(isRowDraftStale(replacedRows[1], stagedDraft.rows['1'], false)).toBe(true);
+    // Legacy draft without baseAsk is conservatively flagged ask_changed even before sync
+    expect(
+      rowDraftStaleReason(origRows[1], { choice: 'override', text: 'Use TSV.', baseAnsweredAt: null }, false)
+    ).toBe('ask_changed');
+    // buildSelections always carries the originally viewed ask text
+    expect(buildSelections(replacedRows, stagedDraft).selections).toEqual([
+      {
+        index: 1,
+        choice: 'override',
+        overrideText: 'Use TSV for the export.',
+        expectedAsk: 'Which format should the export use?',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+    // Review latest clears choice on ask_changed while keeping typed override text for inspection
+    const reviewed = applyReviewLatestToDraft(replacedRows[1], stagedDraft);
+    expect(reviewed.rows['1']).toEqual({
+      choice: null,
+      text: 'Use TSV for the export.',
+      baseAnsweredAt: null,
+      baseAsk: 'Which file type should we require for partner uploads?',
+    });
+
+    // 2. notify-drafts: background workspaceFilter switch while modal is open MUST NOT overwrite or erase 'all' Beta draft
+    resetNewWorkstreamLaunchTrackerForTest();
+    clearNewWorkstreamDraft('all');
+    clearNewWorkstreamDraft('ws-alpha');
+    writeNewWorkstreamDraft(
+      {
+        workspace: 'all',
+        projectId: 'proj-beta',
+        title: 'Beta all title',
+        message: 'Saved Beta brief under All.',
+        selectedSub: 'default',
+        model: '',
+        effort: null,
+        effortOptionId: null,
+        useWorktree: false,
+        worktreeRef: 'main',
+        branchName: '',
+        uncertainLaunch: null,
+      },
+      'all'
+    );
+    const modalSnap = makeSnapshot({
+      projects: [
+        { id: 'proj-alpha', title: 'Alpha QA', workspace: 'ws-alpha', defaultProvider: null, defaultModel: null },
+        { id: 'proj-beta', title: 'Beta QA', workspace: 'ws-beta', defaultProvider: null, defaultModel: null },
+      ],
+    });
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    let setWs!: (ws: string) => void;
+    let modalTree: ReactNode = null;
+    function NotifyHarness() {
+      const [ws, updateWs] = useState('ws-alpha');
+      setWs = updateWs;
+      modalTree = NewWorkstreamModal({
+        open: true,
+        snapshot: modalSnap,
+        workspaceFilter: ws,
+        providerCatalog: undefined,
+        onClose: () => {},
+        onSnapshot: () => {},
+      });
+      return null;
+    }
+    await act(async () => root.render(<NotifyHarness />));
+    // Type into Alpha modal, then simulate notification changing background workspaceFilter to 'all'
+    await act(async () => {
+      (
+        findElementByProp(modalTree, (p) => p.id === 'nw-message')?.onChange as
+          | ((e: { target: { value: string } }) => void)
+          | undefined
+      )?.({ target: { value: 'In-progress Alpha note.' } });
+    });
+    await act(async () => setWs('all'));
+    // 'all' Beta draft MUST remain completely untouched!
+    expect(readNewWorkstreamDraft('all')).toMatchObject({
+      projectId: 'proj-beta',
+      title: 'Beta all title',
+      message: 'Saved Beta brief under All.',
+    });
+    expect(readNewWorkstreamDraft('ws-alpha')?.message).toBe('In-progress Alpha note.');
+    await act(async () => root.unmount());
+
+    // 3. Missive internal comments render with Internal comment label and NO delivered double-ticks
+    const missiveItem = makeComms({
+      id: 'comm-missive-comment',
+      channel: 'Missive',
+      direction: 'inbound',
+      state: 'needs_reply',
+      waitReason: null,
+      contact: 'Client North',
+      messages: [
+        {
+          id: 'm-client',
+          sender: 'Client North',
+          isOperator: false,
+          sentAt: '2026-12-20T06:00:00.000Z',
+          text: 'When is the next demo?',
+          external: true,
+        },
+        {
+          id: 'm-internal',
+          sender: 'Operator',
+          isOperator: true,
+          sentAt: '2026-12-20T06:01:00.000Z',
+          text: 'The next demo starts at 3pm.',
+          external: false,
+        },
+      ],
+    });
+    const chat = buildCommsChat(missiveItem, null);
+    expect(chat[1]?.variant).toBe('note');
+    expect(chat[1]?.delivery).toBeUndefined();
+    const chatHtml = renderToStaticMarkup(<ChatThread messages={chat} />);
+    expect(chatHtml).toContain('Internal comment');
+    expect(chatHtml).toContain('aria-label="Internal comment"');
+    expect(chatHtml).not.toContain('data-delivery="read"');
+
+    // 4. distinguish-replies preview parity for late tail & Markdown link target
+    const intro =
+      'Before the next review, please choose which one of the two proposed release windows I should use for the rollout to ';
+    const lateA = withReplyContext({ summary: `${intro}Amber.`, title: 'late', buriedTurns: 0, askCreatedAt: '2026-12-20T06:00:00.000Z' }, 'Use Tuesday.', true);
+    const lateB = withReplyContext({ summary: `${intro}Birch.`, title: 'late', buriedTurns: 0, askCreatedAt: '2026-12-20T06:00:00.000Z' }, 'Use Tuesday.', true);
+    expect(lateA).not.toBe(lateB);
+    expect(lateA).toContain('Amber');
+    expect(lateB).toContain('Birch');
+    const linkA = withReplyContext(
+      { summary: 'Choose the release date for [the attached ticket](https://tasks.example.invalid/Amber).', title: 'links', buriedTurns: 0, askCreatedAt: '2026-12-20T06:00:00.000Z' },
+      'Use Tuesday.',
+      true
+    );
+    const linkB = withReplyContext(
+      { summary: 'Choose the release date for [the attached ticket](https://tasks.example.invalid/Birch).', title: 'links', buriedTurns: 0, askCreatedAt: '2026-12-20T06:00:00.000Z' },
+      'Use Tuesday.',
+      true
+    );
+    expect(linkA).not.toBe(linkB);
+    expect(linkA).toContain('Amber');
+    expect(linkB).toContain('Birch');
   });
 });

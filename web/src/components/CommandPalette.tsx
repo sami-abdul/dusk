@@ -58,14 +58,6 @@ function ResultRow({
   }, [item.id, registerOption]);
   const Icon = item.icon;
   const urgencyStyle = item.urgency ? getUrgencyStyle(item.urgency) : null;
-  const ariaLabel = [
-    item.label,
-    item.sublabel,
-    urgencyStyle ? `${urgencyStyle.label} priority` : null,
-    item.group,
-  ]
-    .filter(Boolean)
-    .join(', ');
   return (
     <button
       ref={ref}
@@ -76,7 +68,6 @@ function ResultRow({
       data-palette-result={item.id}
       data-palette-index={index}
       data-urgency={item.urgency ?? undefined}
-      aria-label={ariaLabel}
       onFocus={() => onActivate(index)}
       onClick={item.onSelect}
       className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm ${

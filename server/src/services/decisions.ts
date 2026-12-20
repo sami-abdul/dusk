@@ -13,6 +13,7 @@ export interface DecisionSelectionInput {
   /** Approve the plan only. The operator still has to complete the external step. */
   awaitOperator?: boolean;
   expectedDefaultAction?: string;
+  expectedAsk?: string;
   expectedItemHash?: string;
   /** The last observed revision, including a deferral, or null for an untouched item. */
   expectedPriorAnsweredAt?: string | null;
@@ -90,18 +91,37 @@ export function extractDecisionProgress(
   if ((state?.askMessageId ?? null) !== progress.askMessageId) return progress;
   const entries = state?.items ?? (raw as Record<string, StoredAnsweredDecision>);
 
+  const remapping = previousItems !== card.items;
+  const prevHashes = remapping ? previousItems.map((item) => hashDecisionItem(item)) : null;
+  const nextHashes = card.items.map((item) => hashDecisionItem(item));
+  const prevHashCounts = new Map<string, number>();
+  const nextHashCounts = new Map<string, number>();
+  if (remapping && prevHashes) {
+    for (const h of prevHashes) prevHashCounts.set(h, (prevHashCounts.get(h) ?? 0) + 1);
+    for (const h of nextHashes) nextHashCounts.set(h, (nextHashCounts.get(h) ?? 0) + 1);
+  }
+
   for (let i = 0; i < card.items.length; i++) {
-    const stored = entries[i];
-    const revision = state?.revisions?.[i] ?? stored?.answeredAt;
+    const expectedHash = nextHashes[i];
+    let srcIdx = i;
+    if (remapping && prevHashes) {
+      if (previousItems[i] && prevHashes[i] === expectedHash) {
+        srcIdx = i;
+      } else if (prevHashCounts.get(expectedHash) === 1 && nextHashCounts.get(expectedHash) === 1) {
+        // Carry over saved receipts and deferral revisions when parser cleanup removes an
+        // informational row and shifts remaining items, ONLY when the question+default pair is unique.
+        srcIdx = prevHashes.indexOf(expectedHash);
+      } else {
+        continue;
+      }
+    }
+    const stored = entries[srcIdx];
+    const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    const expectedHash = hashDecisionItem(card.items[i]);
     if (stored?.itemHash && stored.itemHash !== expectedHash) continue;
-    // A held item has no stored answer hash. Bind its revision to the same
-    // question and proposal when a collector refreshes the card.
-    if (previousItems !== card.items && (!previousItems[i] || hashDecisionItem(previousItems[i]) !== expectedHash)) continue;
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored || typeof stored !== 'object') {
-      if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(i)) {
+      if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
         (progress.legacyPending ??= []).push(i);
       }
       continue;
@@ -337,6 +357,30 @@ export function validateAndComposeDecisions(
           error: `Item ${itemNum} proposed default changed since you viewed it.`,
         };
       }
+    }
+
+    if (d.expectedAsk !== undefined) {
+      if (d.expectedAsk.trim().toLowerCase() !== item.ask.trim().toLowerCase()) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+        };
+      }
+    }
+    const changedItemIndices = Array.isArray(card.metadata?.changedItemIndices)
+      ? (card.metadata.changedItemIndices as unknown[]).filter((n): n is number => typeof n === 'number')
+      : [];
+    if (
+      changedItemIndices.includes(d.index) &&
+      d.expectedAsk === undefined &&
+      d.expectedItemHash === undefined
+    ) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Item ${itemNum} changed since you loaded it; refresh before dispatching.`,
+      };
     }
 
     if (d.expectedItemHash !== undefined && d.expectedItemHash !== hashDecisionItem(item)) {

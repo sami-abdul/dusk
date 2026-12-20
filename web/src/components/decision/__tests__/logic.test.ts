@@ -119,7 +119,14 @@ describe('row models', () => {
       ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } },
     }).selections;
     expect(staged).toEqual([
-      { index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+      {
+        index: 0,
+        choice: 'approve',
+        awaitOperator: true,
+        expectedDefaultAction: '',
+        expectedAsk: 'Sign in to the registrar',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
     expect(previewReply([grant], staged)).toBe('I approve the plan. Wait for me to complete this step.');
     expect(willResolve([grant], staged)).toBe(false);
@@ -190,6 +197,7 @@ describe('answered items', () => {
         index: 0,
         choice: 'default',
         expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick the retry count',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -229,6 +237,7 @@ describe('safe defaults', () => {
       text: '',
       baseAnsweredAt: null,
       baseDefaultAction: 'Use three retries',
+      baseAsk: 'A',
     });
     expect(next.rows['1']).toEqual({ choice: 'hold', text: '' });
     expect(next.rows['2']).toBeUndefined();
@@ -250,9 +259,27 @@ describe('selections sent to the server', () => {
     const built = buildSelections(rows, draft);
     expect(built.problems).toEqual([]);
     expect(built.selections).toEqual([
-      { index: 0, choice: 'default', expectedDefaultAction: 'Use three retries', expectedPriorAnsweredAt: null },
-      { index: 1, choice: 'approve', expectedDefaultAction: 'Drop it tonight', expectedPriorAnsweredAt: null },
-      { index: 2, choice: 'override', overrideText: 'eu-west', expectedPriorAnsweredAt: null },
+      {
+        index: 0,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick the retry count',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 1,
+        choice: 'approve',
+        expectedDefaultAction: 'Drop it tonight',
+        expectedAsk: 'Drop the old table',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 2,
+        choice: 'override',
+        overrideText: 'eu-west',
+        expectedAsk: 'Which region should it run in',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
     expect(willResolve(rows, built.selections)).toBe(true);
     expect(remainingAfter(rows, built.selections)).toBe(0);
@@ -280,7 +307,13 @@ describe('selections sent to the server', () => {
     draft.rows['0'] = { choice: 'approve', text: '' };
     const { selections } = buildSelections(only, draft);
     expect(selections).toEqual([
-      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Proceed?',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
     expect(previewReply(only, selections)).toBe('Approved. Please proceed.');
     expect(willResolve(only, selections)).toBe(true);
@@ -372,8 +405,20 @@ describe('stored drafts', () => {
     const stored = JSON.stringify({
       askMessageId: 'msg_1',
       rows: {
-        '0': { choice: 'approve', text: '', baseAnsweredAt: null, baseDefaultAction: '' },
-        '1': { choice: 'default', text: '', baseAnsweredAt: null, baseDefaultAction: 'Use three retries' },
+        '0': {
+          choice: 'approve',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: '',
+          baseAsk: 'Approve prod cutover',
+        },
+        '1': {
+          choice: 'default',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Use three retries',
+          baseAsk: 'Pick retry count',
+        },
       },
       reopened: [],
       note: '',
@@ -384,12 +429,14 @@ describe('stored drafts', () => {
       text: '',
       baseAnsweredAt: null,
       baseDefaultAction: '',
+      baseAsk: 'Approve prod cutover',
     });
     expect(parsed.rows['1']).toEqual({
       choice: 'default',
       text: '',
       baseAnsweredAt: null,
       baseDefaultAction: 'Use three retries',
+      baseAsk: 'Pick retry count',
     });
 
     // Unchanged proposals are NOT stale and keep Send enabled
@@ -402,8 +449,20 @@ describe('stored drafts', () => {
     expect(isRowDraftStale(originalRows[0], parsed.rows['0'], false)).toBe(false);
     expect(isRowDraftStale(originalRows[1], parsed.rows['1'], false)).toBe(false);
     expect(buildSelections(originalRows, parsed).selections).toEqual([
-      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
-      { index: 1, choice: 'default', expectedDefaultAction: 'Use three retries', expectedPriorAnsweredAt: null },
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Approve prod cutover',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 1,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick retry count',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
 
     // Sync updates row 0 from no default -> "Deploy v2 to production" and row 1 to "Use five retries"
@@ -419,15 +478,31 @@ describe('stored drafts', () => {
 
     // buildSelections still emits the originally staged baseDefaultAction (never silently adopting new proposals)
     expect(buildSelections(updatedRows, parsed).selections).toEqual([
-      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
-      { index: 1, choice: 'default', expectedDefaultAction: 'Use three retries', expectedPriorAnsweredAt: null },
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Approve prod cutover',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 1,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick retry count',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
 
-    // Legacy stored draft lacking baseDefaultAction is conservatively stale when row.hasDefault is true
-    const legacyApprove = { choice: 'approve' as const, text: '', baseAnsweredAt: null };
+    // Legacy stored draft lacking baseDefaultAction (with matching baseAsk) is conservatively stale when row.hasDefault is true
+    const legacyApprove = { choice: 'approve' as const, text: '', baseAnsweredAt: null, baseAsk: 'Approve prod cutover' };
     expect(isRowDraftStale(updatedRows[0], legacyApprove, false)).toBe(true);
     expect(rowDraftStaleReason(updatedRows[0], legacyApprove, false)).toBe('default_changed');
     expect(isRowDraftStale(originalRows[0], legacyApprove, false)).toBe(false);
+    // Legacy stored draft lacking baseAsk altogether is conservatively stale ('ask_changed') even when defaults match
+    const legacyNoAsk = { choice: 'approve' as const, text: '', baseAnsweredAt: null };
+    expect(isRowDraftStale(originalRows[0], legacyNoAsk, false)).toBe(true);
+    expect(rowDraftStaleReason(originalRows[0], legacyNoAsk, false)).toBe('ask_changed');
 
     // Review latest clears the stale choice so the operator consciously re-selects against the new proposal
     const reviewed = applyReviewLatestToDraft(updatedRows[0], parsed);
@@ -455,6 +530,7 @@ describe('stored drafts', () => {
       text: '',
       baseAnsweredAt: null,
       baseDefaultAction: 'Use three retries',
+      baseAsk: 'Pick retry count',
     });
   });
 });

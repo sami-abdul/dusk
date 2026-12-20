@@ -484,21 +484,26 @@ export function CardDetail({
       : typeof card.metadata.commsId === 'string' && card.metadata.commsId.trim()
         ? card.metadata.commsId.trim()
         : null;
-  const draftContact =
+  // Match server `cardDraft()` metadata extraction verbatim (never substitute card.sender / card.channel
+  // into expectedDraftContact / expectedDraftChannel, otherwise an unchanged unstructured draft returns 409).
+  const draftMetaContact =
     typeof card.metadata.draftContact === 'string'
       ? card.metadata.draftContact
       : typeof card.metadata.recipient === 'string'
         ? card.metadata.recipient
         : typeof card.metadata.contact === 'string'
           ? card.metadata.contact
-          : card.sender;
-  const draftChannel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : card.channel;
-  const cardDraftConfirmKey = `${card.id}:${draftId ?? ''}:${draftContact ?? ''}:${draftChannel ?? ''}:${card.askMessageId ?? ''}:${simpleTextHash(serverDraftBody)}`;
+          : null;
+  const draftMetaChannel =
+    typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : null;
+  const draftContact = draftMetaContact ?? card.sender;
+  const draftChannel = draftMetaChannel ?? card.channel;
+  const cardDraftConfirmKey = `${card.id}:${draftId ?? ''}:${draftMetaContact ?? ''}:${draftMetaChannel ?? ''}:${card.askMessageId ?? ''}:${simpleTextHash(serverDraftBody)}`;
   const cardDraftIdentityRef = useRef({
     cardId: card.id,
     draftId,
-    draftContact: draftContact ?? null,
-    draftChannel: draftChannel ?? null,
+    draftContact: draftMetaContact,
+    draftChannel: draftMetaChannel,
     askMessageId: card.askMessageId ?? null,
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
@@ -506,8 +511,8 @@ export function CardDetail({
   cardDraftIdentityRef.current = {
     cardId: card.id,
     draftId,
-    draftContact: draftContact ?? null,
-    draftChannel: draftChannel ?? null,
+    draftContact: draftMetaContact,
+    draftChannel: draftMetaChannel,
     askMessageId: card.askMessageId ?? null,
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
@@ -843,8 +848,8 @@ export function CardDetail({
     expectedConfirmKey = cardDraftConfirmKey,
     expectedDraftBody = serverDraftBody,
     expectedDraftId: string | null = draftId,
-    expectedDraftContact: string | null = draftContact ?? null,
-    expectedDraftChannel: string | null = draftChannel ?? null
+    expectedDraftContact: string | null = draftMetaContact,
+    expectedDraftChannel: string | null = draftMetaChannel
   ) => {
     const liveIdentity = cardDraftIdentityRef.current;
     if (
@@ -1545,8 +1550,8 @@ export function CardDetail({
                     cardDraftConfirmKey,
                     serverDraftBody,
                     draftId,
-                    draftContact ?? null,
-                    draftChannel ?? null
+                    draftMetaContact,
+                    draftMetaChannel
                   )
                 }
                 disabled={reply.sending || retryingUncertainConfirm}

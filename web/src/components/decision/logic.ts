@@ -52,9 +52,15 @@ export interface RowDraft {
    * approval never silently adopts a changed or newly added proposal.
    */
   baseDefaultAction?: string;
+  /**
+   * Question text observed when this item draft was staged or reopened. Preserved across live SSE
+   * refreshes, navigation, and reloads so edited, swapped, or shifted items never silently receive
+   * a choice written for a different question.
+   */
+  baseAsk?: string;
 }
 
-export type RowStaleReason = 'revision' | 'default_changed' | null;
+export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | null;
 
 export interface DecisionDraft {
   /** The ask this draft was written against. A draft for an older ask is thrown away. */
@@ -137,6 +143,11 @@ export function rowDefaultAction(
   row: Partial<Pick<RowModel, 'hasDefault' | 'defaultAction'>>
 ): string {
   return row.hasDefault ? (row.defaultAction ?? '') : '';
+}
+
+/** Normalized question text for a row, used to pin staged drafts to the exact question viewed. */
+export function rowAskText(row: Partial<Pick<RowModel, 'ask'>>): string {
+  return (row.ask ?? '').trim();
 }
 
 function describeItem(
@@ -227,13 +238,33 @@ export function isRowDefaultStale(
 }
 
 /**
+ * True when a staged or reopened draft row was recorded against a different question text
+ * (or came from legacy storage lacking `baseAsk`), so edited, swapped, or shifted items
+ * never silently receive an answer written for another question.
+ */
+export function isRowAskStale(
+  row: Partial<Pick<RowModel, 'ask'>>,
+  entry: RowDraft | undefined,
+  isReopened = false
+): boolean {
+  const hasEdits =
+    isReopened || Boolean(entry && (entry.choice !== null || entry.text.trim().length > 0));
+  if (!hasEdits) return false;
+  const currentAsk = rowAskText(row);
+  if (!currentAsk) return false;
+  if (entry?.baseAsk === undefined) return true;
+  return entry.baseAsk.trim().toLowerCase() !== currentAsk.toLowerCase();
+}
+
+/**
  * Classifies why a staged or reopened draft row is stale, or `null` when it is still current:
  * - `'revision'`: server answer/deferral revision changed since staging/reopening (or legacy draft).
  * - `'default_changed'`: proposed default changed since `'approve'`/`'default'` was staged.
+ * - `'ask_changed'`: question text changed or shifted since staging/reopening (or legacy draft lacking `baseAsk`).
  */
 export function rowDraftStaleReason(
   row: Pick<RowModel, 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction'>> & { revision?: string | null },
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): RowStaleReason {
@@ -246,17 +277,18 @@ export function rowDraftStaleReason(
   const baseRevision = entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
   if (currentRevision !== baseRevision) return 'revision';
   if (isRowDefaultStale(row, entry)) return 'default_changed';
+  if (isRowAskStale(row, entry, isReopened)) return 'ask_changed';
   return null;
 }
 
 /**
  * True when a staged or reopened draft row was opened against an earlier server revision
- * (or legacy unknown revision when `baseAnsweredAt` is missing), or when a staged `'approve'`
- * or `'default'` choice no longer matches the row's current proposed default.
+ * (or legacy unknown revision when `baseAnsweredAt` is missing), or when the row's question
+ * or proposed default changed since staging.
  */
 export function isRowDraftStale(
   row: Pick<RowModel, 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction'>> & { revision?: string | null },
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): boolean {
@@ -300,29 +332,37 @@ export function canTakeAllDefaults(rows: RowModel[], draft: DecisionDraft): bool
  */
 export function applyReviewLatestToDraft(
   row: Pick<RowModel, 'index' | 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction'>> & { revision?: string | null },
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask'>> & { revision?: string | null },
   draft: DecisionDraft
 ): DecisionDraft {
   const index = row.index;
+  const wasReopened = draft.reopened.includes(index);
   const nextReopened = draft.reopened.filter((n) => n !== index);
   const existing = draft.rows[String(index)];
   const defaultStale = isRowDefaultStale(row, existing);
+  const askStale = isRowAskStale(row, existing, wasReopened);
+  const currentAsk = rowAskText(row);
   if (
     row.answered !== null ||
     !existing ||
     (existing.choice === null && existing.text.trim() === '') ||
-    (defaultStale && existing.text.trim() === '')
+    ((defaultStale || askStale) && existing.text.trim() === '')
   ) {
     const rest = { ...draft.rows };
     delete rest[String(index)];
     return { ...draft, rows: rest, reopened: nextReopened };
   }
-  if (defaultStale) {
+  if (defaultStale || askStale) {
     return {
       ...draft,
       rows: {
         ...draft.rows,
-        [String(index)]: { choice: null, text: existing.text, baseAnsweredAt: rowRevision(row) },
+        [String(index)]: {
+          choice: null,
+          text: existing.text,
+          baseAnsweredAt: rowRevision(row),
+          ...(currentAsk ? { baseAsk: currentAsk } : {}),
+        },
       },
       reopened: nextReopened,
     };
@@ -331,7 +371,11 @@ export function applyReviewLatestToDraft(
     ...draft,
     rows: {
       ...draft.rows,
-      [String(index)]: { ...existing, baseAnsweredAt: rowRevision(row) },
+      [String(index)]: {
+        ...existing,
+        baseAnsweredAt: rowRevision(row),
+        ...(currentAsk ? { baseAsk: currentAsk } : {}),
+      },
     },
     reopened: nextReopened,
   };
@@ -352,11 +396,14 @@ export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): Deci
         : hasLegacyDraft
           ? null
           : rowRevision(row);
+    const baseAsk =
+      current?.baseAsk !== undefined ? current.baseAsk : hasLegacyDraft ? undefined : rowAskText(row);
     next[String(row.index)] = {
       choice: 'default',
       text: current?.text ?? '',
       baseAnsweredAt,
       baseDefaultAction: rowDefaultAction(row),
+      ...(baseAsk !== undefined ? { baseAsk } : {}),
     };
   }
   return { ...draft, rows: next };
@@ -383,6 +430,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
     if (!choicesFor(row).includes(entry.choice)) continue;
     const expectedPriorAnsweredAt =
       entry.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
+    const expectedAsk = entry.baseAsk !== undefined ? entry.baseAsk : rowAskText(row);
     if (entry.choice === 'override') {
       const text = entry.text.trim();
       if (!text) {
@@ -393,6 +441,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
         index: row.index,
         choice: 'override',
         overrideText: text,
+        expectedAsk,
         expectedPriorAnsweredAt,
       });
     } else if (entry.choice === 'approve' && row.sensitive) {
@@ -401,6 +450,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
         choice: 'approve',
         awaitOperator: true,
         expectedDefaultAction: '',
+        expectedAsk,
         expectedPriorAnsweredAt,
       });
     } else if (entry.choice === 'default' || entry.choice === 'approve') {
@@ -411,10 +461,11 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
           entry.baseDefaultAction !== undefined
             ? entry.baseDefaultAction
             : rowDefaultAction(row),
+        expectedAsk,
         expectedPriorAnsweredAt,
       });
     } else {
-      selections.push({ index: row.index, choice: entry.choice, expectedPriorAnsweredAt });
+      selections.push({ index: row.index, choice: entry.choice, expectedAsk, expectedPriorAnsweredAt });
     }
   }
   return { selections, problems };
@@ -478,6 +529,23 @@ export function reconcileDecisionDraftAfterConflict(args: {
     const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedDefaultAction;
     return fromSubmitted;
   };
+  const latestAskFor = (idx: number): string => (refreshedCard.items[idx]?.ask ?? '').trim();
+  const priorAskFor = (idx: number): string | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseAsk
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedAsk;
+    return fromSubmitted;
+  };
+  const askChanged = (idx: number): boolean => {
+    const prior = priorAskFor(idx);
+    const latest = latestAskFor(idx);
+    if (!latest) return false;
+    if (prior === undefined) return true;
+    return prior.trim().toLowerCase() !== latest.toLowerCase();
+  };
   const defaultChanged = (idx: number, choice: DecisionChoice | null): boolean => {
     if (choice !== 'approve' && choice !== 'default') return false;
     const prior = priorDefaultFor(idx);
@@ -492,12 +560,13 @@ export function reconcileDecisionDraftAfterConflict(args: {
     for (const [key, row] of Object.entries(previousDraft.rows)) {
       const idx = Number(key);
       if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
-      if (latestAnswered[idx] || revisionChanged(idx) || defaultChanged(idx, row.choice)) continue;
+      if (latestAnswered[idx] || revisionChanged(idx) || askChanged(idx) || defaultChanged(idx, row.choice)) continue;
       if (row.choice === null && row.text.trim() === '') continue;
       const entry: RowDraft = {
         choice: row.choice,
         text: row.text,
         baseAnsweredAt: latestRevisions[idx] ?? null,
+        baseAsk: latestAskFor(idx),
       };
       if (row.choice === 'approve' || row.choice === 'default') {
         entry.baseDefaultAction = priorDefaultFor(idx) ?? latestDefaultFor(idx);
@@ -509,13 +578,14 @@ export function reconcileDecisionDraftAfterConflict(args: {
   // 2. Include any still-unanswered items from the rejected payload (covers Take all defaults too).
   for (const sel of submittedDecisions) {
     if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= refreshedCard.items.length) continue;
-    if (latestAnswered[sel.index] || revisionChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
+    if (latestAnswered[sel.index] || revisionChanged(sel.index) || askChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
     const key = String(sel.index);
     if (nextRows[key]?.choice) continue;
     const entry: RowDraft = {
       choice: sel.choice,
       text: sel.choice === 'override' ? (sel.overrideText ?? '') : (nextRows[key]?.text ?? ''),
       baseAnsweredAt: latestRevisions[sel.index] ?? null,
+      baseAsk: latestAskFor(sel.index),
     };
     if (sel.choice === 'approve' || sel.choice === 'default') {
       entry.baseDefaultAction =
@@ -541,6 +611,9 @@ export function reconcileDecisionDraftAfterConflict(args: {
       };
       if (row.baseDefaultAction !== undefined) {
         entry.baseDefaultAction = row.baseDefaultAction;
+      }
+      if (row.baseAsk !== undefined) {
+        entry.baseAsk = row.baseAsk;
       }
       nextRows[key] = entry;
     }
@@ -711,9 +784,11 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
             : undefined;
       const baseDefaultAction =
         typeof value.baseDefaultAction === 'string' ? value.baseDefaultAction : undefined;
+      const baseAsk = typeof value.baseAsk === 'string' ? value.baseAsk : undefined;
       const rowDraft: RowDraft = { choice, text: typeof value.text === 'string' ? value.text : '' };
       if (baseAnsweredAt !== undefined) rowDraft.baseAnsweredAt = baseAnsweredAt;
       if (baseDefaultAction !== undefined) rowDraft.baseDefaultAction = baseDefaultAction;
+      if (baseAsk !== undefined) rowDraft.baseAsk = baseAsk;
       rows[key] = rowDraft;
     }
     const reopened = Array.isArray(parsed.reopened)

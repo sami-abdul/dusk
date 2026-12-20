@@ -1076,21 +1076,28 @@ export function useCardReply({
         return false;
       }
       if (decision.staleRows.length > 0) {
-        const allDefaultChanged = decision.staleRows.every(
-          (row) =>
-            rowDraftStaleReason(
-              row,
-              decision.draft.rows[String(row.index)],
-              decision.draft.reopened.includes(row.index)
-            ) === 'default_changed'
+        const reasons = decision.staleRows.map((row) =>
+          rowDraftStaleReason(
+            row,
+            decision.draft.rows[String(row.index)],
+            decision.draft.reopened.includes(row.index)
+          )
         );
+        const allDefaultChanged = reasons.every((r) => r === 'default_changed');
+        const allAskChanged = reasons.every((r) => r === 'ask_changed');
         cardToast.warning(
-          allDefaultChanged ? 'Proposed default changed' : 'An item changed in another tab',
+          allDefaultChanged
+            ? 'Proposed default changed'
+            : allAskChanged
+              ? 'Question changed before sending'
+              : 'An item changed in another tab',
           {
             ...toastLink,
             description: allDefaultChanged
               ? 'Review the latest proposal on the highlighted item before sending.'
-              : 'Review the latest answer on the highlighted item before sending.',
+              : allAskChanged
+                ? 'Review the latest question on the highlighted item before sending.'
+                : 'Review the latest answer on the highlighted item before sending.',
           }
         );
         return false;

@@ -25,7 +25,8 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { cardResolutions } from '../services/card-dedup.js';
 import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
-import { validateAndComposeDecisions } from '../services/decisions.js';
+import { extractDecisionProgress, hashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
+import { formatReplyContextSummary, withReplyContext } from '../services/reply-context.js';
 import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
 import { SyncEngine } from '../sync.js';
@@ -4201,6 +4202,1181 @@ if (args[0] === 'sql') {
         );
         expect(block?.items[0]?.deadlinePkt, realToday).toBe('today');
         expect(block?.items[0]?.deadlineAt, realToday).toBe('2026-12-20T18:59:00.000Z');
+      }
+    });
+
+    it('evaluates large multi-ask threads with full-body token fallback rapidly without starving the event loop', () => {
+      const baseMs = Date.parse('2026-12-20T05:00:00.000Z');
+      const messages: {
+        message_id: string;
+        role: string;
+        text: string;
+        created_at: string;
+        created_by: string;
+      }[] = [];
+      let seq = 0;
+      const pushMsg = (role: 'assistant' | 'user', text: string) => {
+        seq++;
+        messages.push({
+          message_id: `perf-dist-${seq}`,
+          role,
+          text,
+          created_at: new Date(baseMs + seq * 1000).toISOString(),
+          created_by: role === 'user' ? 'user' : 'agent',
+        });
+      };
+
+      const fillerBody = Array.from(
+        { length: 70 },
+        (_, idx) => `Context paragraph ${idx} covering deployment telemetry, rollout notes, and staging verification.`
+      ).join('\n');
+
+      // Two asks sharing the exact same ask text -> forces full-body fallback (`ensureFull`) on a 50-ask cycle.
+      pushMsg(
+        'assistant',
+        `Service alpha-gateway details.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Confirm rollout window.\nDefault: Wait.`
+      );
+      pushMsg(
+        'assistant',
+        `Service beta-worker details.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Confirm rollout window.\nDefault: Wait.`
+      );
+      // Prefix-disambiguated sibling pair ("Copper" vs "Copper East")
+      pushMsg(
+        'assistant',
+        `Account details for Copper.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Sign in to Copper.\nDefault: Wait.`
+      );
+      pushMsg(
+        'assistant',
+        `Account details for Copper East.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Sign in to Copper East.\nDefault: Wait.`
+      );
+
+      // 46 additional large-body asks interleaved with housekeeping/status user and assistant turns
+      for (let i = 1; i <= 46; i++) {
+        pushMsg(
+          'assistant',
+          `Component module_${i} analysis.\n${fillerBody}\n\nNEEDS YOU\nNeeds operator: Approve module_${i} release?\nDefault: Wait.`
+        );
+        for (let k = 0; k < 4; k++) {
+          pushMsg('user', 'Status?');
+          pushMsg('assistant', `Still processing batch ${i}-${k}. ${fillerBody.slice(0, 600)}`);
+        }
+      }
+
+      // Resolve ONLY alpha-gateway (via full-body distinctive token), Copper (not Copper East), and module_12
+      pushMsg('user', 'Go ahead for alpha-gateway.');
+      pushMsg('user', 'Signed in to Copper.');
+      pushMsg('user', 'Approved module_12.');
+
+      const t0 = performance.now();
+      const res = evaluateT3ThreadAsks({
+        threadId: 'th-perf-distinctive-50-asks',
+        threadTitle: 'Large multi-ask perf regression',
+        messages,
+        dispatches: new Map(),
+      });
+      const elapsedMs = performance.now() - t0;
+
+      // Previously took >10,000ms synchronously via O(M * A^2 * T) recomputation of computeDistinctiveTokens
+      expect(elapsedMs).toBeLessThan(1500);
+      const openAsksText = res.unresolvedAsks.map((a) => `${a.askText} :: ${a.bodyText.slice(0, 40)}`);
+      expect(openAsksText.some((s) => s.includes('alpha-gateway'))).toBe(false);
+      expect(openAsksText.some((s) => s.includes('beta-worker'))).toBe(true);
+      expect(openAsksText.some((s) => s.startsWith('Sign in to Copper.'))).toBe(false);
+      expect(openAsksText.some((s) => s.startsWith('Sign in to Copper East.'))).toBe(true);
+      expect(openAsksText.some((s) => s.includes('module_12'))).toBe(false);
+      expect(openAsksText.some((s) => s.includes('module_13'))).toBe(true);
+    });
+
+    it('supersedes restated grant/choice asks, honors grant filing + inventory resets, resolves deictic ask text, and excludes informational numbered items', () => {
+      // 1. Deictic grant & draft ask expansion (self-explanatory card titles)
+      const grantBlockMsg = [
+        'Open the access portal and file this grant:',
+        '```',
+        'Account: Production',
+        'Permission set: ProductionMaintenance',
+        'Start: Wed 16 Dec, 13:00 PKT',
+        'Length: 2 hours',
+        '```',
+        'NEEDS YOU',
+        'Needs operator: file the grant above for 13:00 PKT, and approve the sign-in card at about 12:55 PKT.',
+        'Default: wait for the next window.',
+      ].join('\n');
+      const parsedGrant = parseClosingBlock(grantBlockMsg, '2026-12-16T07:10:00.000Z');
+      expect(parsedGrant?.items[0]?.ask).toBe(
+        'File the 2-hour ProductionMaintenance grant (Production) for 13:00 PKT, and approve the sign-in card at about 12:55 PKT.'
+      );
+
+      const backRefMsg = [
+        'Status update.',
+        'NEEDS YOU',
+        'Needs operator: file the 2-hour ProductionMaintenance grant today, using the text in my last message.',
+        'Default: wait.',
+      ].join('\n');
+      const parsedBackRef = parseClosingBlock(backRefMsg, '2026-12-16T04:13:00.000Z');
+      expect(parsedBackRef?.items[0]?.ask).toBe('File the 2-hour ProductionMaintenance grant today.');
+
+      const draftSendItMsg = [
+        '**Draft for Partner, WhatsApp**',
+        'Quick update on the rollout.',
+        '',
+        'NEEDS YOU',
+        'Needs operator: send it to Partner.',
+        'Default: wait.',
+      ].join('\n');
+      const parsedSendIt = parseClosingBlock(draftSendItMsg, '2026-12-19T14:30:00.000Z');
+      expect(parsedSendIt?.items[0]?.ask).toBe('Send the WhatsApp draft to Partner.');
+
+      // 2. Informational numbered item ("no decision needed yet") + backticked past "since `20:59 PKT`"
+      const mixedInfoMsg = [
+        '### Questions',
+        '',
+        '1. **PROJ-101, Enable call memory** (In Review): Verified live.',
+        '   - **Default:** Accept and mark `PROJ-101` Done.',
+        '2. **PROJ-102, Ask callers to move somewhere quieter** (In Review): Live since `20:59 PKT` and verified.',
+        '   - **Default:** Accept and mark `PROJ-102` Done.',
+        '3. **PROJ-103, Staff voice mode** (In Review): Live since `20:59 PKT` and verified.',
+        '   - **Default:** Accept and mark `PROJ-103` Done.',
+        '4. **In-progress live updates (no decision needed yet):**',
+        '   - **PROJ-104** (In Progress): Live and tested since `03:11 PKT` on 18 Dec.',
+        '',
+        'NEEDS YOU',
+        'Needs operator: Confirm whether to go with defaults on 1-3.',
+        'Default: Close PROJ-101, PROJ-102, and PROJ-103 Done once you say go.',
+      ].join('\n');
+      const parsedMixed = parseClosingBlock(mixedInfoMsg, '2026-12-18T18:02:46.000Z');
+      expect(parsedMixed?.items).toHaveLength(3);
+      expect(parsedMixed?.items.map((it) => it.ask)).toEqual([
+        'PROJ-101, Enable call memory',
+        'PROJ-102, Ask callers to move somewhere quieter',
+        'PROJ-103, Staff voice mode',
+      ]);
+      expect(parsedMixed?.items[1]?.deadlinePkt).toBeNull();
+      expect(parsedMixed?.items[2]?.deadlinePkt).toBeNull();
+
+      // 3. Long-running HQ thread: repeated grant updates collapse, "I have requested the grant" closes,
+      // inventory question resets stale pre-inventory asks, and quoted-choice restatement collapses to 1 card
+      const baseMs = Date.parse('2026-12-16T00:47:00.000Z');
+      const hqMessages = [
+        {
+          message_id: 'hq-1', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs).toISOString(),
+          text: 'NEEDS YOU\nNeeds operator: file the DeploymentMaintenance grant for the release, then the 2-hour ProductionMaintenance grant for today.\nDefault: wait.',
+        },
+        {
+          message_id: 'hq-2', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs + 10 * 60_000).toISOString(),
+          text: 'NEEDS YOU\nNeeds operator: file the DeploymentMaintenance grant for the early release, then the 2-hour ProductionMaintenance grant for today.\nDefault: wait.',
+        },
+        {
+          message_id: 'hq-3', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs + 180 * 60_000).toISOString(),
+          text: grantBlockMsg,
+        },
+        {
+          message_id: 'hq-4', role: 'user', created_by: 'user',
+          created_at: new Date(baseMs + 185 * 60_000).toISOString(),
+          text: 'I have requested the grant to start at 10:30 am pkt for 2 hours',
+        },
+        {
+          message_id: 'hq-5', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs + 190 * 60_000).toISOString(),
+          text: 'Recorded.\n\nRUNNING\nNeeds operator: none\nDefault: none',
+        },
+        {
+          message_id: 'hq-6', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs + 48 * 3600_000).toISOString(),
+          text: 'NEEDS YOU\nNeeds operator: send Partner the message above so #214 is approved.\nDefault: wait.',
+        },
+        {
+          message_id: 'hq-7', role: 'user', created_by: 'user',
+          created_at: new Date(baseMs + 49 * 3600_000).toISOString(),
+          text: 'Do you need me to review anything?',
+        },
+        {
+          message_id: 'hq-8', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs + 49 * 3600_000 + 30_000).toISOString(),
+          text: 'NEEDS YOU\nNeeds operator: say "Feature Saturday" or "hold Feature".\nDefault: Feature stays on hold.',
+        },
+        {
+          message_id: 'hq-9', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs + 72 * 3600_000).toISOString(),
+          text: 'NEEDS YOU\nNeeds operator: say "ship Feature" or "hold Feature", and complete the AWS sign-in card when it appears.\nDefault: Feature stays on hold.',
+        },
+        {
+          message_id: 'hq-10', role: 'assistant', created_by: 'agent',
+          created_at: new Date(baseMs + 96 * 3600_000).toISOString(),
+          text: 'NEEDS YOU\nNeeds operator: type "ship Feature" or "hold Feature" in this chat.\nDefault: Feature stays on hold.',
+        },
+      ];
+      const hqEval = evaluateT3ThreadAsks({
+        threadId: 'th-hq-rollup-test',
+        threadTitle: 'HQ Rollup Thread',
+        messages: hqMessages,
+        dispatches: new Map(),
+      });
+      expect(hqEval.unresolvedAsks).toHaveLength(1);
+      expect(hqEval.unresolvedAsks[0]?.messageId).toBe('hq-10');
+      expect(hqEval.unresolvedAsks[0]?.askText).toBe('type "ship Feature" or "hold Feature" in this chat.');
+    });
+
+    it('scope-echo.mjs: never lets an explicit [Re:] header for a closed or unrelated ask fall through and close a remaining open ask', () => {
+      const baseMs = Date.parse('2026-12-20T05:00:00.000Z');
+      const amberAsk = 'Choose a release window for Amber workspace.';
+      const birchAsk = 'Choose a release window for Birch workspace.';
+      const mkMsg = (id: string, offsetSec: number, role: 'assistant' | 'user', text: string) => ({
+        message_id: id,
+        role,
+        created_by: role === 'user' ? 'user' : 'agent',
+        created_at: new Date(baseMs + offsetSec * 1000).toISOString(),
+        text,
+      });
+
+      // 1. Two open asks (Amber, Birch); scoped reply closes Amber, then identical scoped reply
+      // repeated (both immediately and after RUNNING) MUST keep Birch open!
+      for (const [firstAsk, secondAsk] of [
+        [amberAsk, birchAsk],
+        [birchAsk, amberAsk],
+      ]) {
+        const resDirect = evaluateT3ThreadAsks({
+          threadId: 'th-scope-echo',
+          threadTitle: 'Scope Echo',
+          messages: [
+            mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${firstAsk}\nDefault: Wait.`),
+            mkMsg('a2', 2, 'assistant', `NEEDS YOU\nNeeds operator: ${secondAsk}\nDefault: Wait.`),
+            mkMsg('u1', 3, 'user', `[Re: ${firstAsk}]\n\nUse Friday for this workspace.`),
+            mkMsg('r1', 4, 'assistant', 'Working on it.\n\nRUNNING\nNeeds operator: none\nDefault: none'),
+            mkMsg('u2', 5, 'user', `[Re: ${firstAsk}]\n\nUse Friday for this workspace.`),
+          ],
+          dispatches: new Map(),
+        });
+        expect(resDirect.unresolvedAsks.map((a) => a.askText)).toEqual([secondAsk]);
+      }
+
+      // 2. Single open Birch ask + unrelated [Re: Which test should I run?] MUST keep Birch open!
+      const resSingleMismatch = evaluateT3ThreadAsks({
+        threadId: 'th-scope-single-mismatch',
+        threadTitle: 'Scope Single Mismatch',
+        messages: [
+          mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
+          mkMsg('u1', 2, 'user', '[Re: Which test should I run?]\n\nUse the quick smoke test.'),
+        ],
+        dispatches: new Map(),
+      });
+      expect(resSingleMismatch.unresolvedAsks.map((a) => a.askText)).toEqual([birchAsk]);
+
+      // 3. Positive controls: matching [Re: Birch...] and unscoped reply both close Birch cleanly
+      const resMatching = evaluateT3ThreadAsks({
+        threadId: 'th-scope-match',
+        threadTitle: 'Scope Match',
+        messages: [
+          mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
+          mkMsg('u1', 2, 'user', `[Re: ${birchAsk}]\n\nUse Friday for this workspace.`),
+        ],
+        dispatches: new Map(),
+      });
+      expect(resMatching.unresolvedAsks).toHaveLength(0);
+
+      const resUnscoped = evaluateT3ThreadAsks({
+        threadId: 'th-scope-unscoped',
+        threadTitle: 'Scope Unscoped',
+        messages: [
+          mkMsg('a1', 1, 'assistant', `NEEDS YOU\nNeeds operator: ${birchAsk}\nDefault: Wait.`),
+          mkMsg('u1', 2, 'user', 'Use Friday for this workspace.'),
+        ],
+        dispatches: new Map(),
+      });
+      expect(resUnscoped.unresolvedAsks).toHaveLength(0);
+    });
+
+    it('profile-target.mjs: closes named profile auth asks when target follows auth noun while preserving generic, negative, and pending controls', () => {
+      const baseMs = Date.parse('2026-12-20T06:00:00.000Z');
+      const ask = (profile: string, nonce: string) =>
+        `NEEDS YOU\nNeeds operator: Sign in to AWS for the ${profile} profile via https://login.example.invalid/device/${nonce}\nDefault: Wait for sign-in.`;
+      const mkMsg = (id: string, offsetSec: number, role: 'assistant' | 'user', text: string) => ({
+        message_id: id,
+        role,
+        created_by: role === 'user' ? 'user' : 'agent',
+        created_at: new Date(baseMs + offsetSec * 1000).toISOString(),
+        text,
+      });
+
+      const cases: Array<[string, string, 'assistant' | 'user', string[], boolean]> = [
+        ['only', 'AWS sign-in for the Amber profile is complete.', 'assistant', [], true],
+        ['checked', 'AWS sign-in for the Amber profile is complete.', 'assistant', ['B'], false],
+        ['early', 'Amber AWS sign-in is complete.', 'assistant', ['B'], false],
+        ['verified', 'Amber AWS login complete. I verified the connection.', 'assistant', ['B'], false],
+        ['second', 'AWS login for the Birch profile succeeded.', 'assistant', ['A'], false],
+        ['second-early', 'Birch AWS login succeeded.', 'assistant', ['A'], false],
+        ['generic', 'The AWS sign-in is complete.', 'assistant', ['A', 'B'], false],
+        ['negative', 'Amber AWS login is not complete.', 'assistant', ['A', 'B'], false],
+        ['negative-trailing', 'AWS sign-in for the Amber profile is not complete.', 'assistant', ['A', 'B'], false],
+        ['negative-did-not', 'AWS login for the Birch profile did not succeed.', 'assistant', ['A', 'B'], false],
+        ['pending', 'I will verify the Amber AWS login once it is complete.', 'assistant', ['A', 'B'], false],
+        ['operator', 'I signed in to AWS for the Amber profile.', 'user', ['B'], false],
+        ['operator-trailing', 'AWS sign-in for the Amber profile is complete.', 'user', ['B'], false],
+        ['operator2', 'Birch AWS login completed.', 'user', ['A'], false],
+      ];
+
+      for (const [name, replyText, role, expected, onlyAmber] of cases) {
+        const messages = [mkMsg(`${name}-A`, 10, 'assistant', ask('Amber', 'amber'))];
+        if (!onlyAmber) {
+          messages.push(mkMsg(`${name}-B`, 20, 'assistant', ask('Birch', 'birch')));
+        }
+        messages.push(mkMsg(`${name}-C`, 30, role, replyText));
+        const res = evaluateT3ThreadAsks({
+          threadId: `th-profile-${name}`,
+          threadTitle: `Profile ${name}`,
+          messages,
+          dispatches: new Map(),
+        });
+        const active = res.unresolvedAsks.map((a) => a.messageId?.slice(-1) ?? '').sort();
+        expect(active, `case ${name}`).toEqual(expected);
+      }
+
+      // Separate dated grants or different accounts stay independent, while "both grants used" closes open grants
+      const distinctDates = evaluateT3ThreadAsks({
+        threadId: 'th-distinct-dated-grants',
+        threadTitle: 'Distinct Dated Grants',
+        messages: [
+          {
+            message_id: 'g-dec16',
+            role: 'assistant',
+            created_by: 'agent',
+            created_at: '2026-12-16T05:00:00.000Z',
+            text:
+              'File this grant:\n```text\nAccount: Production\nPermission set: ProductionMaintenance\nStart: Wed 16 Dec, 12:00 PKT\nLength: 2 hours\n```\n\nNEEDS YOU\nNeeds operator: File the 2-hour ProductionMaintenance grant for 16 Dec.\nDefault: Wait.',
+          },
+          {
+            message_id: 'g-dec18',
+            role: 'assistant',
+            created_by: 'agent',
+            created_at: '2026-12-18T05:00:00.000Z',
+            text:
+              'File this grant:\n```text\nAccount: Production\nPermission set: ProductionMaintenance\nStart: Fri 18 Dec, 12:00 PKT\nLength: 2 hours\n```\n\nNEEDS YOU\nNeeds operator: File the 2-hour ProductionMaintenance grant for 18 Dec.\nDefault: Wait.',
+          },
+        ],
+        dispatches: new Map(),
+      });
+      expect(distinctDates.unresolvedAsks.map((a) => a.messageId)).toEqual(['g-dec16', 'g-dec18']);
+
+      const closedBothUsed = evaluateT3ThreadAsks({
+        threadId: 'th-grants-used',
+        threadTitle: 'Grants Used',
+        messages: [
+          {
+            message_id: 'g-1',
+            role: 'assistant',
+            created_by: 'agent',
+            created_at: '2026-12-16T05:00:00.000Z',
+            text: 'NEEDS YOU\nNeeds operator: File the DeploymentMaintenance grant for today.\nDefault: Wait.',
+          },
+          {
+            message_id: 'g-2',
+            role: 'assistant',
+            created_by: 'agent',
+            created_at: '2026-12-16T05:10:00.000Z',
+            text: 'NEEDS YOU\nNeeds operator: File the ProductionMaintenance grant for today.\nDefault: Wait.',
+          },
+          {
+            message_id: 'g-3',
+            role: 'assistant',
+            created_by: 'agent',
+            created_at: '2026-12-17T02:47:00.000Z',
+            text: 'Both grants were used and checks finished.\n\nRUNNING\nNeeds operator: none\nDefault: none',
+          },
+        ],
+        dispatches: new Map(),
+      });
+      expect(closedBothUsed.unresolvedAsks).toHaveLength(0);
+    });
+
+    it('implicit-approve.mjs & dated-actions.mjs: blocks blind approval of unshown/earlier defaults, parses ### numbered body decisions, filters FYI items, and handles dated grants cleanly', () => {
+      // 1. Reference-only defaults and implicit earlier-message approval asks MUST require explicit answer on server
+      expect(proposedDefaultAction('Use the defaults above.')).toBe('');
+      expect(proposedDefaultAction('Use the two proposed options.')).toBe('');
+      expect(proposedDefaultAction('Use the blue preview layout.')).toBe('Use the blue preview layout.');
+
+      const blockedAsks = [
+        'Confirm the four defaults from the earlier message.',
+        'Approve the defaults we discussed yesterday.',
+        'Please approve the proposed steps in my last message.',
+        'Please confirm the two defaults above.',
+        'Lift the QA-218 login block by 22:45 PKT and confirm the four defaults in my earlier message.',
+      ];
+      for (const askText of blockedAsks) {
+        expect(requiresExplicitAnswer(askText), askText).toBe(true);
+        const card = makeDecisionCard([
+          {
+            itemNumber: 1,
+            ask: askText,
+            defaultAction: 'Use the defaults above.',
+            hasDefault: true,
+            reversible: true,
+            deadlinePkt: null,
+            deadlineAt: null,
+          },
+        ]);
+        const approveRes = validateAndComposeDecisions(
+          card,
+          {
+            expectedAskMessageId: 'ask-msg-1',
+            decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }],
+          },
+          '/tmp'
+        );
+        expect(approveRes.ok, `approve should be blocked for: ${askText}`).toBe(false);
+        const defaultRes = validateAndComposeDecisions(
+          card,
+          {
+            expectedAskMessageId: 'ask-msg-1',
+            decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'Use the defaults above.' }],
+          },
+          '/tmp'
+        );
+        expect(defaultRes.ok, `default should be blocked for: ${askText}`).toBe(false);
+      }
+
+      // Explicit concrete proposal stays approvable
+      expect(requiresExplicitAnswer('Approve the blue preview layout?')).toBe(false);
+
+      // 2. ### 1. / ### 2. / ### 3. body expansion with FYI item filtered out
+      const multiBody = [
+        '### 1. Choose the preview layout',
+        'Default: Use the sidebar.',
+        '### 2. Choose the report format',
+        'Default: Use CSV.',
+        '### 3. In-progress live updates (no decision needed yet)',
+        '- [QA-512](https://tracker.example.invalid/issue/QA-512) is being checked.',
+        '',
+        'NEEDS YOU',
+        'Needs operator: Please confirm the two defaults above.',
+        'Default: Use the two proposed options.',
+      ].join('\n');
+      const parsedMulti = parseClosingBlock(multiBody, '2026-12-20T06:00:00.000Z');
+      expect(parsedMulti?.items.map((i) => [i.ask, i.defaultAction, i.hasDefault])).toEqual([
+        ['Choose the preview layout', 'Use the sidebar.', true],
+        ['Choose the report format', 'Use CSV.', true],
+      ]);
+
+      // 3. Mixed & standalone FYI Needs operator lines (start, middle, end, plain, only, bulletin) vs real-and-status control
+      const askLine = (q: string, d = 'None.') => `Needs operator: ${q}\nDefault: ${d}`;
+      const fyiLine = askLine('In-progress live updates (no decision needed yet)');
+      const choiceA = askLine('Choose a layout for the reading pane.', 'Use the sidebar.');
+      const choiceB = askLine('Choose a format for the export.', 'Use CSV.');
+      for (const mixedText of [
+        `NEEDS YOU\n${fyiLine}\n${choiceA}\n${choiceB}`,
+        `NEEDS YOU\n${choiceA}\n${fyiLine}\n${choiceB}`,
+        `NEEDS YOU\n${choiceA}\n${choiceB}\n${fyiLine}`,
+        `NEEDS YOU\n${choiceA}\n${askLine('No action needed for the billing changes.')}\n${choiceB}`,
+      ]) {
+        const p = parseClosingBlock(mixedText, '2026-12-20T06:00:00.000Z');
+        expect(p?.items.map((i) => i.ask)).toEqual([
+          'Choose a layout for the reading pane.',
+          'Choose a format for the export.',
+        ]);
+      }
+
+      for (const infoOnly of [
+        `NEEDS YOU\n${fyiLine}`,
+        `NEEDS YOU\n${askLine('For information only. Nothing for you to do.')}`,
+      ]) {
+        const res = evaluateT3ThreadAsks({
+          threadId: 'th-info-only',
+          threadTitle: 'Info Only',
+          messages: [
+            {
+              message_id: 'info-1',
+              role: 'assistant',
+              created_by: 'agent',
+              created_at: '2026-12-20T06:00:00.000Z',
+              text: infoOnly,
+            },
+          ],
+          dispatches: new Map(),
+        });
+        expect(res.unresolvedAsks).toHaveLength(0);
+      }
+
+      // Control: sentence 1 says no decision needed, sentence 2 asks a real question -> MUST stay open!
+      const realAndStatus = evaluateT3ThreadAsks({
+        threadId: 'th-real-and-status',
+        threadTitle: 'Real And Status',
+        messages: [
+          {
+            message_id: 'rs-1',
+            role: 'assistant',
+            created_by: 'agent',
+            created_at: '2026-12-20T06:00:00.000Z',
+            text: 'NEEDS YOU\nNeeds operator: No decision is needed on branding yet. Please choose a format for the export.\nDefault: Wait for your response.',
+          },
+        ],
+        dispatches: new Map(),
+      });
+      expect(realAndStatus.unresolvedAsks).toHaveLength(1);
+
+      // 4. Dated grant lifecycle (superseded, different-day, parallel, new-slot, previous-body, refer-back, refer-missing, two-roles, old-open)
+      const nowMs = Date.parse('2026-12-20T07:00:00.000Z');
+      const stamp = (daysAgo: number, idx: number) =>
+        new Date(nowMs - (daysAgo * 86400 + 3900 - idx * 300) * 1000).toISOString();
+      const details =
+        'Use this request for the preview validation.\n\n~~~text\nAccount: Synthetic North\nPermission set: ProductionMaintenance\nStart: today at 13:00 PKT\nLength: 2 hours\nJustification: QA-412 preview validation\n~~~';
+      const mkAsk = (q: string, body = '', def = 'Wait for your response.') =>
+        `${body}\nNEEDS YOU\nNeeds operator: ${q}\nDefault: ${def}`;
+      const g1 = mkAsk('File the 2-hour ProductionMaintenance grant for QA-412 today at 12:30 PKT.', details);
+      const g2 = mkAsk('File the ProductionMaintenance grant for QA-412 today at 13:00 PKT instead of 12:30.', details);
+      const g3 = mkAsk('File the grant above for 13:00 PKT and approve the sign-in card.', details);
+      const filedMsg =
+        'The ProductionMaintenance grant for QA-412 is filed and sign-in is done. The role check passed, and the checks are running under your grant.';
+      const noLongerNeeded =
+        'The ProductionMaintenance grant for QA-412 is no longer needed. Both grants were used.';
+      const extraGrant = mkAsk(
+        'File a separate DeploymentMaintenance grant for QA-501 to release the preview tomorrow at 16:00 PKT.'
+      );
+
+      const evalCase = (id: string, seq: Array<[string, number]>) =>
+        evaluateT3ThreadAsks({
+          threadId: id,
+          threadTitle: id,
+          messages: seq.map(([text, daysAgo], idx) => ({
+            message_id: `${id}-${idx}`,
+            role: 'assistant' as const,
+            created_by: 'agent',
+            created_at: stamp(daysAgo, idx),
+            text,
+          })),
+          dispatches: new Map(),
+        });
+
+      expect(evalCase('superseded', [[g1, 4], [g2, 4], [g3, 4], [filedMsg, 4], [noLongerNeeded, 3]]).unresolvedAsks).toHaveLength(0);
+      expect(evalCase('different-day', [[g1, 4], [g2, 4], [filedMsg, 4], [noLongerNeeded, 3], [g1, 0]]).unresolvedAsks).toHaveLength(1);
+      const parallelRes = evalCase('parallel', [[g1, 4], [extraGrant, 4], [filedMsg, 4]]);
+      expect(parallelRes.unresolvedAsks).toHaveLength(1);
+      expect(parallelRes.unresolvedAsks[0]?.askText).toContain('DeploymentMaintenance');
+      expect(evalCase('new-slot', [[g1, 4], [g2, 4]]).unresolvedAsks).toHaveLength(1);
+      expect(evalCase('old-open', [[mkAsk('Choose a layout for the welcome screen.'), 4]]).unresolvedAsks).toHaveLength(1);
+      expect(evalCase('two-roles', [[g1, 0], [extraGrant, 0]]).unresolvedAsks).toHaveLength(2);
+
+      const referBack = evalCase('refer-back', [[g3, 0]]);
+      expect(referBack.unresolvedAsks[0]?.askText).toContain('ProductionMaintenance');
+      expect(referBack.unresolvedAsks[0]?.askText).not.toMatch(/grant above/i);
+
+      const referMissing = evalCase('refer-missing', [[mkAsk('File the grant above for 13:00 PKT and approve the sign-in card.'), 0]]);
+      expect(referMissing.unresolvedAsks[0]?.askText).not.toMatch(/grant above/i);
+
+      const prevBody = evalCase('previous-body', [[details, 0], [mkAsk('File the grant using the text in my earlier message.'), 0]]);
+      expect(prevBody.unresolvedAsks[0]?.askText).toContain('ProductionMaintenance');
+      expect(prevBody.unresolvedAsks[0]?.askText).not.toMatch(/earlier message/i);
+    });
+
+    it('stored-positions.mjs: preserves uniquely identical saved decision receipts across FYI row removal, avoids index carryover, and retires cards when all real choices are answered', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-stored-positions-'));
+      const store = new Store(path.join(tmpDir, 'inbox.sqlite'));
+      try {
+        const mkItem = (itemNumber: number, ask: string, defaultAction: string): NeedsOperatorItem => ({
+          itemNumber,
+          ask,
+          defaultAction,
+          hasDefault: Boolean(defaultAction),
+          reversible: Boolean(defaultAction),
+          deadlinePkt: null,
+          deadlineAt: null,
+        });
+        const itemSkip = (n: number) => mkItem(n, 'In-progress live updates (no decision needed yet)', '');
+        const itemEnd = (n: number) => mkItem(n, 'For information only. Nothing for you to do.', '');
+        const itemA = (n: number) => mkItem(n, 'Which colour should the new headings use?', 'Use marigold.');
+        const itemB = (n: number) => mkItem(n, 'Which data format should the export use?', 'Use CSV.');
+        const itemC = (n: number) => mkItem(n, 'Which layout should the reader use?', 'Use a left pane.');
+
+        const seedAndUpgrade = (
+          key: string,
+          oldItems: NeedsOperatorItem[],
+          answeredOldIndices: number[],
+          newItems: NeedsOperatorItem[]
+        ) => {
+          const oldKeyText = oldItems.map((i) => i.ask).join(' | ');
+          const oldCardInput = {
+            fingerprint: fingerprintAsk(key, 'decision', oldKeyText),
+            kind: 'decision' as const,
+            workspace: 'Test',
+            priority: 'normal' as const,
+            basePriority: 'normal' as const,
+            score: 100,
+            status: 'open' as const,
+            title: `${key}: ${oldItems[0].ask}`,
+            summary: oldItems[0].ask,
+            body: 'NEEDS YOU',
+            recommendedDefault: oldItems[0].defaultAction || null,
+            defaultDeadlinePkt: null,
+            dueAt: null,
+            askMessageId: `question-${key}`,
+            reversibleDefault: true,
+            items: oldItems,
+            threadId: key,
+            threadTitle: key,
+            threadLink: null,
+            sourceRef: `t3:${key}`,
+            sender: null,
+            channel: null,
+            buriedTurns: 0,
+            askCreatedAt: '2026-12-20T06:00:00.000Z',
+            snoozedUntil: null,
+            resolvedAt: null,
+            resolutionNote: null,
+            appliedRuleIds: [],
+            metadata: {},
+          };
+          const seeded = store.upsertCard(oldCardInput).card;
+          if (answeredOldIndices.length > 0) {
+            const ansItems: Record<string, { choice: 'default'; text: string; answeredAt: string; itemHash: string; itemNumber: number }> = {};
+            const revisions: Record<string, string> = {};
+            for (const idx of answeredOldIndices) {
+              const it = oldItems[idx];
+              const ts = `2026-12-20T06:05:0${idx}.000Z`;
+              ansItems[String(idx)] = {
+                choice: 'default',
+                text: it.defaultAction,
+                answeredAt: ts,
+                itemHash: hashDecisionItem(it),
+                itemNumber: it.itemNumber ?? idx + 1,
+              };
+              revisions[String(idx)] = ts;
+            }
+            store.updateCardMetadata(seeded.id, {
+              ...seeded.metadata,
+              answeredDecisions: {
+                askMessageId: `question-${key}`,
+                items: ansItems,
+                revisions,
+              },
+            });
+          }
+
+          const newKeyText = newItems.map((i) => i.ask).join(' | ');
+          const nextCardInput = {
+            ...oldCardInput,
+            fingerprint: fingerprintAsk(key, 'decision', newKeyText),
+            title: `${key}: ${newItems[0].ask}`,
+            summary: newItems[0].ask,
+            recommendedDefault: newItems[0].defaultAction || null,
+            items: newItems,
+          };
+          const upgraded = store.upsertCard(nextCardInput).card;
+          // Repeat sync pass to confirm upgraded/retired status persists cleanly
+          const repeated = store.upsertCard(nextCardInput).card;
+          expect(repeated.id).toBe(seeded.id);
+          expect(repeated.status).toBe(upgraded.status);
+          return repeated;
+        };
+
+        // 1. leading: [skip, A, B] with A (idx 1) answered -> [A, B], A saved at idx 0, B open at idx 1
+        const leading = seedAndUpgrade('leading', [itemSkip(1), itemA(2), itemB(3)], [1], [itemA(1), itemB(2)]);
+        expect(leading.status).toBe('open');
+        const leadingAns = (leading.metadata.answeredDecisions as { items: Record<string, { text: string }> }).items;
+        expect(leadingAns['0']?.text).toBe('Use marigold.');
+        expect(leadingAns['1']).toBeUndefined();
+
+        // 2. middle: [A, skip, B] with B (idx 2) answered -> [A, B], A open at idx 0, B saved at idx 1
+        const middle = seedAndUpgrade('middle', [itemA(1), itemSkip(2), itemB(3)], [2], [itemA(1), itemB(2)]);
+        expect(middle.status).toBe('open');
+        const middleAns = (middle.metadata.answeredDecisions as { items: Record<string, { text: string }> }).items;
+        expect(middleAns['0']).toBeUndefined();
+        expect(middleAns['1']?.text).toBe('Use CSV.');
+
+        // 3. allreal: [A, skip, B] with A (0) and B (2) answered -> [A, B] retired as done!
+        const allreal = seedAndUpgrade('allreal', [itemA(1), itemSkip(2), itemB(3)], [0, 2], [itemA(1), itemB(2)]);
+        expect(allreal.status).toBe('done');
+        expect(allreal.resolutionNote).toBe('all_decisions_answered');
+
+        // 4. order: [A, B, skip, C] with C (3) answered -> [A, B, C], only C (2) saved
+        const order = seedAndUpgrade('order', [itemA(1), itemB(2), itemSkip(3), itemC(4)], [3], [itemA(1), itemB(2), itemC(3)]);
+        expect(order.status).toBe('open');
+        const orderAns = (order.metadata.answeredDecisions as { items: Record<string, { text: string }> }).items;
+        expect(orderAns['0']).toBeUndefined();
+        expect(orderAns['1']).toBeUndefined();
+        expect(orderAns['2']?.text).toBe('Use a left pane.');
+
+        // 5. trailing: [A, B, end] with A (0) and B (1) answered -> [A, B] retired as done!
+        const trailing = seedAndUpgrade('trailing', [itemA(1), itemB(2), itemEnd(3)], [0, 1], [itemA(1), itemB(2)]);
+        expect(trailing.status).toBe('done');
+        expect(trailing.resolutionNote).toBe('all_decisions_answered');
+
+        // 6. solid & unselected controls
+        const solid = seedAndUpgrade('solid', [itemA(1), itemB(2)], [0], [itemA(1), itemB(2)]);
+        expect(solid.status).toBe('open');
+        expect((solid.metadata.answeredDecisions as { items: Record<string, { text: string }> }).items['0']?.text).toBe('Use marigold.');
+
+        const unselected = seedAndUpgrade('unselected', [itemSkip(1), itemA(2), itemB(3)], [], [itemA(1), itemB(2)]);
+        expect(unselected.status).toBe('open');
+        expect(unselected.metadata.answeredDecisions).toBeUndefined();
+
+        // 7. Ambiguous duplicate items shifted and changed-default items MUST NOT carry over receipts
+        const dupProgress = extractDecisionProgress(
+          {
+            askMessageId: 'q-dup',
+            items: [itemA(1), itemA(2)],
+            metadata: {
+              answeredDecisions: {
+                askMessageId: 'q-dup',
+                items: {
+                  '1': { choice: 'default', text: 'Use marigold.', answeredAt: '2026-12-20T06:05:00.000Z', itemHash: hashDecisionItem(itemA(2)), itemNumber: 2 },
+                },
+                revisions: { '1': '2026-12-20T06:05:00.000Z' },
+              },
+            },
+          },
+          [itemSkip(1), itemA(2), itemA(3)]
+        );
+        // Index 0 shifted with duplicate hash -> NOT carried over; index 1 stayed at same index 1 -> preserved
+        expect(dupProgress.items['0']).toBeUndefined();
+        expect(dupProgress.items['1']?.text).toBe('Use marigold.');
+
+        const changedDefaultProgress = extractDecisionProgress(
+          {
+            askMessageId: 'q-chg',
+            items: [mkItem(1, 'Which colour should the new headings use?', 'Use cobalt.')],
+            metadata: {
+              answeredDecisions: {
+                askMessageId: 'q-chg',
+                items: {
+                  '1': { choice: 'default', text: 'Use marigold.', answeredAt: '2026-12-20T06:05:00.000Z', itemHash: hashDecisionItem(itemA(2)), itemNumber: 2 },
+                },
+                revisions: { '1': '2026-12-20T06:05:00.000Z' },
+              },
+            },
+          },
+          [itemSkip(1), itemA(2)]
+        );
+        expect(changedDefaultProgress.items['0']).toBeUndefined();
+      } finally {
+        store.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('restatement-boundary.mjs: preserves distinct account/ticket/role/tomorrow/subject asks, partial/deferred inventories, and FYI/deadline boundaries', () => {
+      const mkAsk = (q: string, d = 'Wait for your response.') =>
+        `NEEDS YOU\nNeeds operator: ${q}\nDefault: ${d}`;
+      const mkGrant = (
+        who = 'Amber',
+        task = 'QA-148',
+        role = 'ReleaseMaintenance',
+        when = 'today at 14:00 PKT'
+      ) => mkAsk(`File a 2-hour ${role} grant in the ${who} account for ${task} ${when}.`);
+      const amber = mkGrant();
+      const birch = mkGrant('Birch');
+      const q1 = mkAsk('Choose a format for the Amber team export on QA-260.', 'Use CSV.');
+      const q2 = mkAsk('Choose a layout for the Birch design preview on QA-261.', 'Use the left panel.');
+      const summary = ['user', 'Do you need me to review anything?'] as const;
+      const check = ['user', 'You need anything from me?'] as const;
+      const ask2 = mkAsk('Choose the theme for the Cedar demo on QA-262.', 'Use indigo.');
+      const partial = `I am still checking the other work. First, I need one new thing.\n${ask2}`;
+      const contrast = `Only one thing remains for you across this entire thread. Everything else has been resolved.\n${ask2}`;
+      const running = 'RUNNING\nChecking on the other work. The inventory is not ready yet.\nNeeds operator: none\nDefault: none.';
+      const repeat = (who: string, key: string) =>
+        mkAsk(`For ${who} on ${key}, reply "ship it" or "hold it" to choose the release window.`);
+      const report = (info = 'In-progress live updates (no decision needed yet)', extra = '') =>
+        `1. Which colour should the heading use?\n   Default: Use blue.\n2. ${info}\n${extra}\n3. Choose the export format.\n   Default: Use CSV.\n\n${mkAsk('Please confirm the two defaults above.', 'Use both defaults.')}`;
+
+      type MsgSpec = string | readonly ['user', string];
+      const entries: [string, MsgSpec[], string[]][] = [
+        ['account', [amber, birch], ['A', 'B']],
+        ['job', [amber, mkGrant('Amber', 'QA-149')], ['A', 'B']],
+        ['role', [amber, mkGrant('Amber', 'QA-148', 'ReviewMaintenance')], ['A', 'B']],
+        ['other-time', [amber, mkGrant('Amber', 'QA-148', 'ReleaseMaintenance', 'again tomorrow at 14:00 PKT as a separate request')], ['A', 'B']],
+        ['restate', [amber, mkAsk('Instead, file the ReleaseMaintenance grant for the Amber account on QA-148 at 15:00 PKT today.')], ['B']],
+        ['one-complete', [amber, birch, ['user', 'I have requested the grant for the Amber account only. I still need to do the Birch account.']], ['B']],
+        ['one-status', [amber, birch, 'The Amber account ReleaseMaintenance grant for QA-148 is filed. The Birch account grant is still pending.'], ['B']],
+        ['one-denied', [amber, birch, ['user', 'I have not requested the grant for the Amber account or the Birch account.']], ['A', 'B']],
+        ['later', [amber, ['user', 'I will file the ReleaseMaintenance grant for the Amber account after lunch.']], ['A']],
+        ['unrelated', [amber, ['user', 'I requested the training grant for a separate course. The ReleaseMaintenance grant is still pending.']], ['A']],
+        ['same-label', [repeat('Amber', 'QA-148'), repeat('Birch', 'QA-149')], ['A', 'B']],
+        ['same-issue', [repeat('Amber', 'QA-148'), repeat('Birch', 'QA-148')], ['A', 'B']],
+        ['check-only', [q1, q2, summary], ['A', 'B']],
+        ['ask-only', [q1, q2, check], ['A', 'B']],
+        ['check-running', [q1, q2, summary, running], ['A', 'B']],
+        ['partial', [q1, q2, summary, partial], ['A', 'B', 'D']],
+        ['explicit', [q1, q2, summary, contrast], ['D']],
+        ['deferred', [q1, q2, summary, 'I cannot check the rest until tomorrow. I still need both decisions.'], ['A', 'B']],
+        ['fresh', [q1, q2, ask2], ['A', 'B', 'C']],
+        ['transient', [q1, q2, check, 'The service is offline. I cannot tell which reviews are still pending.'], ['A', 'B']],
+      ];
+
+      const baseMs = Date.parse('2026-12-20T04:00:00.000Z');
+      for (const [name, specs, want] of entries) {
+        const messages: ThreadEvalMessage[] = specs.map((spec, idx) => {
+          const isUser = Array.isArray(spec);
+          return {
+            message_id: `${name}-${String.fromCharCode(65 + idx)}`,
+            role: isUser ? 'user' : 'assistant',
+            created_by: isUser ? 'user' : 'agent',
+            created_at: new Date(baseMs + idx * 60_000).toISOString(),
+            text: isUser ? spec[1] : (spec as string),
+          };
+        });
+        const res = evaluateT3ThreadAsks({
+          threadId: `th-${name}`,
+          threadTitle: `Boundary ${name}`,
+          messages,
+          dispatches: new Map(),
+        });
+        const actual = res.unresolvedAsks.map((a) => a.messageId?.slice(-1) ?? '').sort();
+        expect(actual, `restatement-boundary:${name}`).toEqual(want);
+      }
+
+      // FYI / past-tense / real-deadline boundaries
+      const noActionParsed = parseClosingBlock(report(), '2026-12-20T05:00:00.000Z');
+      expect(noActionParsed?.items).toHaveLength(2);
+      const pastParsed = parseClosingBlock(
+        report('Status since `03:11 PKT` (FYI only).', '- The check finished at `04:00 PKT`.'),
+        '2026-12-20T05:00:00.000Z'
+      );
+      expect(pastParsed?.items).toHaveLength(2);
+      const realParsed = parseClosingBlock(
+        report('The first part is live. Which icon should the remaining header use?', '   Default: Use the square.'),
+        '2026-12-20T05:00:00.000Z'
+      );
+      expect(realParsed?.items).toHaveLength(3);
+      const realPastParsed = parseClosingBlock(
+        mkAsk('The first draft arrived yesterday at 08:30 PKT. Please approve the new release by 16:00 PKT.'),
+        '2026-12-20T05:00:00.000Z'
+      );
+      expect(realPastParsed?.items[0]?.deadlinePkt).toBe('16:00 PKT');
+      const realDeadlineParsed = parseClosingBlock(
+        mkAsk('The retry has been running since `03:11 PKT`. Please choose a plan by `19:15 PKT` today.'),
+        '2026-12-20T05:00:00.000Z'
+      );
+      expect(realDeadlineParsed?.items[0]?.deadlinePkt).toBe('today 19:15 PKT');
+    });
+
+    it('item-identity & source-closure: blocks stale expectedAsk, changed indices from legacy tabs, and between-sync T3 edits/closures before dispatch', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-source-closure-'));
+      const file = (name: string) => path.join(tmpDir, name);
+      const projDb = new DatabaseSync(file('statev2.sqlite'));
+      projDb.exec(`
+        CREATE TABLE orchestration_v2_projection_threads (
+          thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, provider_instance_id TEXT,
+          default_provider TEXT, updated_at TEXT, payload_json TEXT, archived_at TEXT, deleted_at TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_messages (
+          message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+          turn_item_id TEXT PRIMARY KEY, thread_id TEXT, turn_id TEXT, type TEXT, status TEXT,
+          started_at TEXT, completed_at TEXT, updated_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+          run_id TEXT PRIMARY KEY, thread_id TEXT, provider TEXT, provider_instance_id TEXT,
+          status TEXT, started_at TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_subagents (
+          thread_id TEXT, subagent_id TEXT, payload_json TEXT, status TEXT, updated_at TEXT
+        );
+      `);
+      const cliPath = file('t3.cjs');
+      fs.writeFileSync(
+        cliPath,
+        [
+          '#!/usr/bin/env node',
+          "const path = require('node:path');",
+          'const args = process.argv.slice(2);',
+          "if (args[0] === 'sql') {",
+          "  const { DatabaseSync } = require('node:sqlite');",
+          "  const db = new DatabaseSync(path.join(__dirname, 'statev2.sqlite'), { readOnly: true });",
+          '  const rows = db.prepare(args.at(-1)).all();',
+          '  db.close();',
+          '  process.stdout.write(JSON.stringify(rows));',
+          '  if (rows.length === 0) process.exitCode = 1;',
+          '} else {',
+          "  process.stdout.write(JSON.stringify({ ok: true, messageId: 'sent-msg' }));",
+          '}',
+        ].join('\n'),
+        { mode: 0o700 }
+      );
+      const a = 'Which theme should the cover use?\n   Default: Use blue.';
+      const b = 'Which format should the export use?\n   Default: Use CSV.';
+      const c = 'Which layout should the footer use?\n   Default: Use the left pane.';
+      const d = 'Which header colour should the PDF use?\n   Default: Use blue.';
+      const changedB = 'Which file type should we require for partner uploads?\n   Default: Use CSV.';
+      const gen = (parts: string[]) =>
+        `${parts.map((s, i) => `${i + 1}. ${s}`).join('\n')}\n\nNEEDS YOU\nNeeds operator: Please review the proposed decisions above.\nDefault: Use the proposed defaults.`;
+
+      const seedThread = (tid: string, body: string) => {
+        const nowIso = new Date().toISOString();
+        projDb
+          .prepare(
+            `INSERT INTO orchestration_v2_projection_threads VALUES (?, 'p1', ?, 'slot', 'codex', ?, ?, NULL, NULL)`
+          )
+          .run(tid, `Synthetic ${tid}`, nowIso, JSON.stringify({ createdBy: 'user' }));
+        projDb
+          .prepare(`INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'assistant', ?, ?)`)
+          .run(`ask-${tid}`, tid, nowIso, JSON.stringify({ createdBy: 'agent', text: body }));
+      };
+
+      const threadIds = [
+        'th-stale-ask',
+        'th-live-changed',
+        'th-live-archived',
+        'th-live-human',
+        'th-live-extra',
+        'th-live-reply-closed',
+      ];
+      for (const tid of threadIds) seedThread(tid, gen([a, b, c]));
+
+      const config: RuntimeConfig = {
+        ...loadConfig(),
+        apiToken: null,
+        t3DataDir: tmpDir,
+        t3HistoryBin: cliPath,
+        t3CliBin: cliPath,
+        vaultDir: tmpDir,
+        wattsonDir: tmpDir,
+        excludeThreadTitlePatterns: [],
+        metaThreadTitlePatterns: [],
+        workspaces: [{ id: 'ws', label: 'WS', threadTitlePatterns: ['Synthetic'], commsFilePatterns: [], trackerSources: [] }],
+      };
+      const sendSpy = vi
+        .spyOn(dispatch, 'dispatchToT3Thread')
+        .mockResolvedValue({ ok: true, stdout: JSON.stringify({ messageId: 'ok-1' }), stderr: '' });
+      const server = await createApp({
+        configOverride: config,
+        dbPath: file('inbox.db'),
+        disableTimer: true,
+        uploadsDir: file('uploads'),
+      });
+      try {
+        await server.sync.syncNow(false);
+        const cardFor = (tid: string) =>
+          server.store.listCards().find((card) => card.threadId === tid && card.status === 'open')!;
+
+        // 1. After sync updates item 2's question (keeping "Use CSV."), both expectedAsk mismatch AND legacy omission on changed index 1 return 409; untouched index 0 still succeeds
+        projDb
+          .prepare('UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?')
+          .run(JSON.stringify({ createdBy: 'agent', text: gen([a, changedB, c]) }), 'ask-th-stale-ask');
+        await server.sync.syncNow(false);
+        const staleCard = cardFor('th-stale-ask');
+        const badAsk = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${staleCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: staleCard.askMessageId,
+            decisions: [{ index: 1, choice: 'default', expectedDefaultAction: 'Use CSV.', expectedAsk: 'Which format should the export use?' }],
+          },
+        });
+        expect(badAsk.statusCode).toBe(409);
+        const legacyChanged = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${staleCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: staleCard.askMessageId,
+            decisions: [{ index: 1, choice: 'override', overrideText: 'Use TSV.' }],
+          },
+        });
+        expect(legacyChanged.statusCode).toBe(409);
+        const untouchedFirst = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${staleCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: staleCard.askMessageId,
+            decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'Use blue.', expectedAsk: 'Which theme should the cover use?' }],
+          },
+        });
+        expect(untouchedFirst.statusCode).toBe(200);
+
+        // 2. Between-sync mutations (NO syncNow!) are caught live before dispatch
+        const liveChangedCard = cardFor('th-live-changed');
+        projDb
+          .prepare('UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?')
+          .run(JSON.stringify({ createdBy: 'agent', text: gen([a, b.replace('CSV', 'JSON'), c]) }), 'ask-th-live-changed');
+        const liveChangedRes = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${liveChangedCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: liveChangedCard.askMessageId,
+            decisions: [{ index: 1, choice: 'default', expectedDefaultAction: 'Use CSV.', expectedAsk: 'Which format should the export use?' }],
+          },
+        });
+        expect(liveChangedRes.statusCode).toBe(409);
+
+        const liveArchivedCard = cardFor('th-live-archived');
+        projDb
+          .prepare('UPDATE orchestration_v2_projection_threads SET archived_at = ? WHERE thread_id = ?')
+          .run(new Date().toISOString(), 'th-live-archived');
+        const liveArchRes = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${liveArchivedCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: liveArchivedCard.askMessageId,
+            decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'Use blue.', expectedAsk: 'Which theme should the cover use?' }],
+          },
+        });
+        expect(liveArchRes.statusCode).toBe(409);
+
+        const liveHumanCard = cardFor('th-live-human');
+        projDb
+          .prepare(`INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?)`)
+          .run(
+            'human-ans',
+            'th-live-human',
+            new Date(Date.now() + 5_000).toISOString(),
+            JSON.stringify({ createdBy: 'user', text: '1. Use blue. 2. Use CSV. 3. Use left pane.' })
+          );
+        const liveHumanRes = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${liveHumanCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: liveHumanCard.askMessageId,
+            decisions: [{ index: 1, choice: 'default', expectedDefaultAction: 'Use CSV.', expectedAsk: 'Which format should the export use?' }],
+          },
+        });
+        expect(liveHumanRes.statusCode).toBe(409);
+
+        // 3. Between-sync appended sibling item (index 3) still allows answering unchanged index 1 on /decide
+        const liveExtraCard = cardFor('th-live-extra');
+        projDb
+          .prepare('UPDATE orchestration_v2_projection_messages SET payload_json = ? WHERE message_id = ?')
+          .run(JSON.stringify({ createdBy: 'agent', text: gen([a, b, c, d]) }), 'ask-th-live-extra');
+        const liveExtraRes = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${liveExtraCard.id}/decide`,
+          payload: {
+            expectedAskMessageId: liveExtraCard.askMessageId,
+            decisions: [{ index: 1, choice: 'default', expectedDefaultAction: 'Use CSV.', expectedAsk: 'Which format should the export use?' }],
+          },
+        });
+        expect(liveExtraRes.statusCode).toBe(200);
+
+        // 4. Between-sync DONE closure also blocks plain /reply with 409
+        const liveReplyCard = cardFor('th-live-reply-closed');
+        projDb
+          .prepare(`INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'assistant', ?, ?)`)
+          .run(
+            'done-msg',
+            'th-live-reply-closed',
+            new Date(Date.now() + 5_000).toISOString(),
+            JSON.stringify({ createdBy: 'agent', text: 'DONE\nNeeds operator: none\nDefault: none' })
+          );
+        const liveReplyRes = await server.app.inject({
+          method: 'POST',
+          url: `/api/cards/${liveReplyCard.id}/reply`,
+          payload: { message: 'Use Tuesday.', expectedAskMessageId: liveReplyCard.askMessageId },
+        });
+        expect(liveReplyRes.statusCode).toBe(409);
+      } finally {
+        sendSpy.mockRestore();
+        await server.app.close();
+        projDb.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('distinguish-replies.mjs: preserves distinguishing tail and link target in [Re: ...] and matches only the target sibling ask', () => {
+      const intro =
+        'Before the next review, please choose which one of the two proposed release windows I should use for the rollout to ';
+      const shapes: [string, (label: string) => string][] = [
+        ['short', (label) => `Choose a release date for ${label}.`],
+        ['late', (label) => `${intro}${label}.`],
+        ['lead', (label) => `${label}: ${intro}the client.`],
+        ['links', (label) => `Choose the release date for [the attached ticket](https://tasks.example.invalid/${label}).`],
+        ['linked-label', (label) => `Choose the release date for [ticket ${label}](https://tasks.example.invalid/${label}).`],
+        ['middle', (label) => `Please review the available maintenance windows for both teams and select one for ${label} before I continue.`],
+      ];
+      const baseMs = Date.parse('2026-12-20T06:00:00.000Z');
+      for (const [key, fmt] of shapes) {
+        const askAmber = fmt('Amber');
+        const askBirch = fmt('Birch');
+        const ctxAmber = withReplyContext(
+          { summary: askAmber, title: key, buriedTurns: 0, askCreatedAt: new Date(baseMs).toISOString() },
+          'Use Tuesday instead.',
+          true
+        );
+        const ctxBirch = withReplyContext(
+          { summary: askBirch, title: key, buriedTurns: 0, askCreatedAt: new Date(baseMs + 60_000).toISOString() },
+          'Use Tuesday instead.',
+          true
+        );
+        expect(ctxAmber, `${key}: distinct`).not.toBe(ctxBirch);
+        expect(ctxAmber, `${key}: contains Amber`).toContain('Amber');
+        expect(ctxBirch, `${key}: contains Birch`).toContain('Birch');
+        expect(formatReplyContextSummary(askAmber).length, `${key}: bounded`).toBeLessThanOrEqual(100);
+
+        // Sending Amber's scoped reply in T3 resolves ONLY Amber and leaves Birch open!
+        const res = evaluateT3ThreadAsks({
+          threadId: `th-dist-${key}`,
+          threadTitle: `Distinguish ${key}`,
+          messages: [
+            {
+              message_id: `${key}-Amber`,
+              role: 'assistant',
+              created_by: 'agent',
+              created_at: new Date(baseMs).toISOString(),
+              text: `NEEDS YOU\nNeeds operator: ${askAmber}\nDefault: Use Thursday.`,
+            },
+            {
+              message_id: `${key}-Birch`,
+              role: 'assistant',
+              created_by: 'agent',
+              created_at: new Date(baseMs + 60_000).toISOString(),
+              text: `NEEDS YOU\nNeeds operator: ${askBirch}\nDefault: Use Thursday.`,
+            },
+            {
+              message_id: `${key}-reply`,
+              role: 'user',
+              created_by: 'user',
+              created_at: new Date(baseMs + 120_000).toISOString(),
+              text: ctxAmber,
+            },
+          ],
+          dispatches: new Map(),
+        });
+        expect(res.unresolvedAsks.map((a) => a.messageId), `${key}: only Birch remains`).toEqual([`${key}-Birch`]);
+      }
+    });
+
+    it('deadline-punctuation.mjs: handles backticks/bold on FINISH_CUE, day adjacency, start+finish clauses, past verbs, and no-deadline now', () => {
+      const base = Date.UTC(2026, 11, 20, 0, 0, 0) - 5 * 3600_000;
+      const refIso = new Date(base + 8 * 3600_000).toISOString();
+      const iso = (h: number, m: number, day = 0) =>
+        new Date(base + day * 86400_000 + h * 3600_000 + m * 60_000).toISOString();
+      const today = iso(19, 15);
+      const next = iso(19, 15, 1);
+
+      const cases: [string, string, string | null, string?][] = [
+        ['plain', 'Please choose a plan by 19:15 PKT today.', today],
+        ['backticks', 'Please choose a plan by `19:15 PKT` today.', today],
+        ['bold', 'Please choose a plan by **19:15 PKT** today.', today],
+        ['literal', 'Please choose a plan by 19:15 PKT tomorrow.', next],
+        ['day-first', 'Please choose a plan tomorrow by `19:15 PKT`.', next],
+        ['day-after', 'Please choose a plan by `19:15 PKT` tomorrow.', next],
+        ['past', 'The retry has been running since `03:11 PKT`. Which plan should it use?', null],
+        ['pastrun', 'The last sync completed at `03:11 PKT`. Which plan should I test?', null],
+        ['last', 'The last sync finished at 06:00 PKT. Please review the table.', null],
+        ['from', 'Checks have been running from **03:11 PKT**. Which plan should it use?', null],
+        ['two-times', 'The retry has been running since `03:11 PKT`. Please choose a plan by `19:15 PKT` today.', today],
+        ['window', 'Choose the review slot from 09:30 PKT to 11:00 PKT by 19:15 PKT today.', today],
+        ['start', 'We started today at 03:11 PKT and need sign-off by 19:15 PKT.', today],
+        ['plain-utc', 'Please choose a plan by 14:15 UTC today.', today],
+        ['utc-after', 'Please choose a plan by `14:15 UTC` tomorrow.', next],
+        ['utc-late', 'Please choose a plan by 23:30 UTC today.', iso(4, 30, 1)],
+        ['local-late', 'Please choose a plan by 11:30 pm PKT today.', iso(23, 30)],
+        ['midnight', 'Please choose a plan by 12:00 AM PKT tomorrow.', iso(0, 0, 1)],
+        ['noon', 'Please choose a plan by 12:00 pm PKT today.', iso(12, 0)],
+        ['overdue', 'Please pick a plan by 06:30 PKT today.', iso(6, 30)],
+        ['past-due', 'Please pick a plan by `06:30 PKT` today.', iso(6, 30)],
+        ['context', 'The previous deadline was 05:00 PKT. Please decide by 19:15 PKT today.', today],
+        ['no-due', 'The check failed before 03:11 PKT. Please confirm the new layout when you can.', null],
+        ['new-run', 'Please approve a new test. The last run took place at 03:11 PKT.', null],
+        ['cancelled', 'There is no deadline now. Which layout do you prefer?', null],
+        ['asap', 'Please approve the new plan immediately.', null, 'Now'],
+      ];
+
+      for (const [key, question, wantIso, wantLabel] of cases) {
+        const res = itemDeadline(question, 'Wait for you.', refIso);
+        expect(res.deadlineAt, `deadline-punctuation:${key} dueAt`).toBe(wantIso);
+        if (wantLabel) {
+          expect(res.deadlinePkt, `deadline-punctuation:${key} label`).toBe(wantLabel);
+        } else if (wantIso === null) {
+          expect(res.deadlinePkt, `deadline-punctuation:${key} no label`).toBeNull();
+        }
       }
     });
   });

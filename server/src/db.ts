@@ -14,7 +14,7 @@ import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3
 import { classifyWorkspace } from './config.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractDecisionProgress, remainingDecisionSummary } from './services/decisions.js';
+import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -844,6 +844,27 @@ export class Store {
         )
         .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
       if (migratedRow) existing = this.rowToCard(migratedRow);
+      if (!existing && input.askMessageId && input.items.length > 0) {
+        // Seamless item-list migration (e.g. removing an informational FYI row on upgrade):
+        // match an existing card for the exact same (thread_id, ask_message_id) ONLY when
+        // at least one item has an identical (ask, defaultAction) hash.
+        const inputHashes = new Set(input.items.map((item) => hashDecisionItem(item)));
+        const candidateRows = this.db
+          .prepare(
+            `SELECT * FROM cards WHERE thread_id = ? AND ask_message_id = ?
+               AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
+               AND NOT (status = 'done' AND resolution_note = 'superseded_duplicate')
+             ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 ELSE 2 END, updated_at DESC`
+          )
+          .all(input.threadId, input.askMessageId) as Record<string, unknown>[];
+        for (const row of candidateRows) {
+          const cand = this.rowToCard(row);
+          if (cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
+            existing = cand;
+            break;
+          }
+        }
+      }
     }
     let isNew = !existing;
     if (existing) {
@@ -940,12 +961,61 @@ export class Store {
               metadata: existing.metadata,
             }, existing.items)
           : null;
+      const allPreservedAnswered = Boolean(
+        !isReopenedEpisode &&
+          sameAskMessage &&
+          nextStatus !== 'done' &&
+          nextStatus !== 'hidden' &&
+          preserved &&
+          input.items.length > 0 &&
+          input.items.every((_, idx) => Boolean(preserved.items[String(idx)]))
+      );
+      const finalStatus: CardStatus = allPreservedAnswered ? 'done' : nextStatus;
+      const finalResolutionNote = allPreservedAnswered ? 'all_decisions_answered' : nextResolutionNote;
+      const latestPreservedMs =
+        allPreservedAnswered && preserved
+          ? Math.max(
+              nowMs,
+              ...Object.values(preserved.items).map((entry) => {
+                const ms = Date.parse(entry.answeredAt);
+                return Number.isFinite(ms) ? ms : 0;
+              })
+            )
+          : nowMs;
+      const finalResolvedAt = allPreservedAnswered
+        ? new Date(latestPreservedMs).toISOString()
+        : nextResolvedAt;
+      const finalSnoozedUntil = allPreservedAnswered ? null : nextSnoozedUntil;
+
+      const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
+      const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
+      const prevChangedIndices =
+        sameAskMessage && !isReopenedEpisode && Array.isArray(existing.metadata.changedItemIndices)
+          ? (existing.metadata.changedItemIndices as unknown[]).filter(
+              (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+            )
+          : [];
+      const changedIndexSet = new Set<number>(prevChangedIndices);
+      if (sameAskMessage && !isReopenedEpisode && existingItemHashes.length > 0) {
+        for (let idx = 0; idx < nextItemHashes.length; idx++) {
+          if (idx < existingItemHashes.length && existingItemHashes[idx] !== nextItemHashes[idx]) {
+            changedIndexSet.add(idx);
+          }
+        }
+      }
+      const changedItemIndices =
+        changedIndexSet.size > 0 ? [...changedIndexSet].sort((a, b) => a - b) : undefined;
+
       const mergedMetadata: Record<string, unknown> = {
         ...input.metadata,
         ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length)
           ? { answeredDecisions: preserved }
           : {}),
+        ...(changedItemIndices ? { changedItemIndices } : {}),
       };
+      if (finalStatus === 'done') {
+        delete mergedMetadata.remainingCount;
+      }
 
       const nextAskCreatedAt = isReopenedEpisode
         ? isRecurringConnectorAlert
@@ -959,10 +1029,10 @@ export class Store {
       // Keep the closed ask's ID and time together until the PR snapshot catches up.
       const heldByPr = keepStatus && existing.status === 'done' && existing.resolutionNote === 'pr_closed';
       input = {
-        ...input, priority: nextPriority, score: nextScore, status: nextStatus,
+        ...input, priority: nextPriority, score: nextScore, status: finalStatus,
         askMessageId: heldByPr ? existing.askMessageId : input.askMessageId,
-        askCreatedAt: nextAskCreatedAt, snoozedUntil: nextSnoozedUntil,
-        resolvedAt: nextResolvedAt, resolutionNote: nextResolutionNote, metadata: mergedMetadata,
+        askCreatedAt: nextAskCreatedAt, snoozedUntil: finalSnoozedUntil,
+        resolvedAt: finalResolvedAt, resolutionNote: finalResolutionNote, metadata: mergedMetadata,
       };
     }
 
@@ -2293,19 +2363,21 @@ export class Store {
         prior = byFile;
       } else if (byConversation) {
         prior = byConversation;
-      } else {
+      } else if (normalizedChannel !== 'Email') {
         const targetKey = dedupeKeyForVaultFilename(item.sourceFile!);
         if (targetKey !== item.sourceFile!.toLowerCase()) {
           const escapedPrefix = `${targetKey}-`.replace(/[\\%_]/g, (m) => `\\${m}`);
           const candidates = this.db
             .prepare(
-              `SELECT source_file, id, event_key FROM comms_items
+              `SELECT source_file, id, event_key, conversation_key FROM comms_items
                WHERE thread_id IS NULL AND LOWER(source_file) LIKE ? ESCAPE '\\'
                ORDER BY updated_at DESC`
             )
-            .all(`${escapedPrefix}%`) as (Prior & { source_file: string })[];
+            .all(`${escapedPrefix}%`) as (Prior & { source_file: string; conversation_key: string | null })[];
           const exactMatch = candidates.find(
-            (c) => dedupeKeyForVaultFilename(c.source_file) === targetKey
+            (c) =>
+              dedupeKeyForVaultFilename(c.source_file) === targetKey &&
+              (!c.conversation_key || !conversationKey || c.conversation_key === conversationKey)
           );
           if (exactMatch) {
             prior = exactMatch;
