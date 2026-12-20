@@ -1,6 +1,7 @@
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
+import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { CardDetail } from '@/components/inbox/CardDetail';
 import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -36,6 +37,9 @@ interface InboxViewProps {
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   onRetryConnection?: () => void;
+  /** In-card suggestions to connect a tool a card mentions. */
+  connectorNudges?: ConnectorNudges | null;
+  onOpenConnectors?: () => void;
 }
 
 const BATCH_CHUNK = 200;
@@ -448,6 +452,8 @@ export function InboxView({
   providerCatalog = [],
   onRefreshCatalog,
   onRetryConnection,
+  connectorNudges = null,
+  onOpenConnectors,
 }: InboxViewProps) {
   const [restoredReloadCardId, setRestoredReloadCardId] = useState<string | null>(() =>
     !selectedCardId && !jumpRequest ? peekChunkReloadCardId() : null
@@ -962,6 +968,8 @@ export function InboxView({
             providerCatalog={providerCatalog}
             onRefreshCatalog={onRefreshCatalog}
             onRetryConnection={onRetryConnection}
+            connectorNudges={connectorNudges}
+            onOpenConnectors={onOpenConnectors}
           />
         ) : (
           <div

@@ -46,6 +46,8 @@ export interface ConnectorsViewProps {
   /** Optional preloaded state (primarily for deterministic testing or SSR hydration). */
   initialOverview?: ConnectorsOverviewResponse | null;
   onOpenHealth?: () => void;
+  /** Accounts the operator picked in setup. Each still waits for its own consent here. */
+  setupPicks?: readonly string[];
 }
 
 function statusMeta(status: ConnectorPublicItem['status']): { label: string; tone: Tone } {
@@ -183,6 +185,7 @@ export function ConnectorsView({
   workspaces,
   initialOverview = null,
   onOpenHealth,
+  setupPicks = [],
 }: ConnectorsViewProps) {
   const [overview, setOverview] = useState<ConnectorsOverviewResponse | null>(initialOverview);
   const [loading, setLoading] = useState(initialOverview === null);
@@ -526,6 +529,11 @@ export function ConnectorsView({
                   {connector.name}
                 </span>
                 <ToneBadge tone={status.tone}>{status.label}</ToneBadge>
+                {connector.status === 'disconnected' && setupPicks.includes(connector.id) && (
+                  <ToneBadge tone="brand" data-setup-pick={connector.id}>
+                    Picked in setup
+                  </ToneBadge>
+                )}
                 {connector.sendPolicy === 'confirm_before_send' ? (
                   <ToneBadge
                     tone="high"

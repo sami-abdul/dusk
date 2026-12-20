@@ -7,3 +7,4 @@ export {
   type ConnectorNudgeDefinition,
   type ConnectorNudgeMatch,
 } from './ConnectorNudgeChip';
+export { nudgeRules, settledConnectorIds, useConnectorNudges, type ConnectorNudges } from './useConnectorNudges';

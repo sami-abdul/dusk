@@ -29,6 +29,8 @@ import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
 import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
+import { ConnectorNudgeChip } from '@/components/connectors/ConnectorNudgeChip';
+import type { ConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
@@ -180,6 +182,9 @@ export interface CardDetailProps {
   providerCatalog?: ProviderCatalogEntry[];
   onRefreshCatalog?: (force?: boolean) => void;
   onRetryConnection?: () => void;
+  /** Suggests connecting a tool the card mentions, once, until it is connected or dismissed. */
+  connectorNudges?: ConnectorNudges | null;
+  onOpenConnectors?: () => void;
 }
 
 export function buildCardStatusGuard(
@@ -235,8 +240,17 @@ export function CardDetail({
   providerCatalog = [],
   onRefreshCatalog,
   onRetryConnection,
+  connectorNudges = null,
+  onOpenConnectors,
 }: CardDetailProps) {
   const open = card.status === 'open';
+  const nudge = useMemo(
+    () =>
+      open && connectorNudges && onOpenConnectors
+        ? connectorNudges.match([card.title, card.summary, card.body, ...card.items.map((item) => item.ask)].join('\n'))
+        : null,
+    [open, connectorNudges, onOpenConnectors, card.title, card.summary, card.body, card.items]
+  );
   const level = getUrgencyLevel(card, nowMs);
   const actions = useActionFeedback();
   const online = useOnlineStatus();
@@ -1514,6 +1528,15 @@ export function CardDetail({
         className="flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible"
       >
         <div className="mx-auto flex min-h-0 w-full max-w-[820px] flex-col gap-2.5">
+          {nudge && connectorNudges && onOpenConnectors && (
+            <ConnectorNudgeChip
+              match={nudge}
+              busy={connectorNudges.busyId === nudge.connectorId}
+              onConnect={onOpenConnectors}
+              onDismiss={(connectorId) => void connectorNudges.dismiss(connectorId)}
+              className="self-start"
+            />
+          )}
           {!open && (
             <div
               data-reopen-bar

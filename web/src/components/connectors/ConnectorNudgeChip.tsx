@@ -144,7 +144,7 @@ export function ConnectorNudgeChip({
 }: ConnectorNudgeChipProps) {
   return (
     <div
-      role="region"
+      role="group"
       aria-label={`Connector suggestion for ${match.mentionLabel}`}
       data-connector-nudge={match.connectorId}
       className={cn(

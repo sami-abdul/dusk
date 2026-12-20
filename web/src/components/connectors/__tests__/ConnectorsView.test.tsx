@@ -324,6 +324,18 @@ describe('ConnectorsView', () => {
     await act(async () => root!.render(<Capture />));
   }
 
+  it('marks the accounts picked in setup until they are connected', () => {
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <ConnectorsView workspaces={WORKSPACES} initialOverview={SAMPLE_OVERVIEW} setupPicks={['linear', 'github']} />
+      </FluidProvider>
+    );
+    // Linear is still disconnected; GitHub is already connected, so it needs no reminder.
+    expect(html).toContain('data-setup-pick="linear"');
+    expect(html).not.toContain('data-setup-pick="github"');
+    expect(html.match(/Picked in setup/g)).toHaveLength(1);
+  });
+
   it('renders Privacy Trust Banner, Tier A T3 MCP reuse, Tier B Code & Comms cards, expired recovery alert, and Tier C MCPs', () => {
     const html = renderToStaticMarkup(
       <FluidProvider>

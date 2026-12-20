@@ -36,6 +36,8 @@ import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useOnboardingSources } from '@/components/onboarding/live-sources';
+import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
+import type { SettingsSectionId } from '@/components/AutomationSettingsView';
 import type { OnboardingFinish } from '@/components/onboarding/onboarding-types';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
@@ -96,6 +98,8 @@ const NewWorkstreamModal = lazy(() =>
 const ShortcutsModal = lazy(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
 );
+const NO_HEALTH: DashboardSnapshot['health'] = [];
+
 const OnboardingFlow = lazy(() =>
   import('@/components/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
 );
@@ -275,6 +279,15 @@ export function App() {
     if (v === 'inbox' || v === 'workstreams' || v === 'comms' || v === 'health' || v === 'settings') return v;
     return 'inbox';
   });
+  // Settings opens on Automation & Rules unless a link, such as a connector suggestion, names a section.
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
+  useEffect(() => {
+    if (view !== 'settings') setSettingsSection('general');
+  }, [view]);
+  const openConnectors = useCallback(() => {
+    setSettingsSection('connectors');
+    setView('settings');
+  }, []);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
   // Keep the synchronous duplicate guard and pending state alive across view switches.
   const { busyByKey: settlingThreadIds, runAction: runSettlement } = useActionFeedback();
@@ -328,6 +341,11 @@ export function App() {
   // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
   const onboardingOpen = onboarding.mode !== null;
+  // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
+  const connectorNudges = useConnectorNudges(
+    Boolean(snapshot) && !authRequired && view === 'inbox',
+    snapshot?.health ?? NO_HEALTH
+  );
   // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
   const onboardingSources = useOnboardingSources(onboarding.mode);
   const finishOnboarding = onboarding.finish;
@@ -1237,6 +1255,8 @@ export function App() {
                 providerCatalog={providerCatalog}
                 onRefreshCatalog={refreshProviderCatalog}
                 onRetryConnection={() => void handleSync()}
+                connectorNudges={connectorNudges}
+                onOpenConnectors={openConnectors}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
@@ -1289,6 +1309,9 @@ export function App() {
               <ChunkErrorBoundary key="settings" label="Settings">
                 <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
+                    key={settingsSection}
+                    initialSection={settingsSection}
+                    connectorSetupPicks={onboarding.state?.committedPreferences?.connectorIntents.oauth}
                     snapshot={snapshot}
                     providerCatalog={providerCatalog}
                     onRefreshCatalog={refreshProviderCatalog}
