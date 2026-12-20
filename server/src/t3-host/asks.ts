@@ -232,6 +232,21 @@ export class EnvironmentAskStore {
   }
 
   /**
+   * Files an ask already closed the first time it is seen: the agent's FAILED report that names its
+   * run, read together with a person's answer to it. It keeps that run, so a later read that holds
+   * neither the report nor the answer still finds the run answered. An ask already stored keeps its state.
+   */
+  fileAnswered(ask: AskInput, closed: Closed): boolean {
+    const now = new Date().toISOString();
+    return Number(this.db.prepare(
+      `INSERT OR IGNORE INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at,
+         content_json, resolved_at, resolution_note, closure_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?)`
+    ).run(ask.id, ask.environmentId, ask.nativeThreadId, ask.askId, ask.kind, ask.askAt, JSON.stringify(ask.content),
+      now, closed.note, writeClosure(closed), now, now).changes) > 0;
+  }
+
+  /**
    * Records, for a closed ask, that a person wrote after it. The ask keeps its note, and no later
    * read opens it again.
    */
@@ -485,13 +500,18 @@ export function sameMomentBefore(marks: readonly MessageMark[], askId: string): 
  * against, and that was written strictly later than it. Such a message makes an answer of that
  * message's own moment final. `marks` is the read in T3's order, before any were dropped to the size
  * limit. A run's placeholder is weighed against its report, so without the report nothing is found.
+ * Nor is anything found in a read that holds that message still streaming, or holds a copy of an
+ * ask's own message older than the one stored: T3 sent that read before the ask was finished, so a
+ * person's message it lists after the copy may have come before the ask.
  */
 export function laterHuman(marks: readonly MessageMark[],
   ask: Pick<StoredAsk, 'askId' | 'askAt'> & { closure?: Closure | null }): MessageMark | null {
   const anchor = anchorOf(ask);
   const index = anchor ? marks.findIndex((m) => m.id === anchor) : -1;
   if (index < 0 && isPlaceholder(ask)) return null;
-  const from = index >= 0 ? marks[index].at : time(ask.askAt);
+  const own = index >= 0 ? marks[index] : null;
+  if (own && (own.streaming || (!isPlaceholder(ask) && own.at < time(ask.askAt)))) return null;
+  const from = own ? own.at : time(ask.askAt);
   return marks.slice(index + 1).find((m) => m.human && m.at > from) ?? null;
 }
 
@@ -540,9 +560,11 @@ export function onRun(mark: Pick<MessageMark, 'runId' | 'at'>, run: RunRef): boo
 }
 
 /**
- * Whether a reply that answered one failed-run ask also answers another open one on the thread: both
- * name one run, or the other names none. A report on no known run counts when written since the
- * answered run started; a placeholder on no known run, only when the answered ask knows no run either.
+ * Whether a reply that answered one failed-run ask also answers another open one on the thread. When
+ * the answered ask knows its run, the other is on that run: both name it, or the other is a report on
+ * no known run written since that run started. When the answered ask knows no run, the other has no
+ * run ID from T3 either and was filed for no later moment: an ask for a run T3 names, or a later one,
+ * may be a newer failure.
  */
 export function replyCovers(answered: Pick<StoredAsk, 'askId' | 'askAt'> & { content?: RunOf },
   other: Pick<StoredAsk, 'askId' | 'askAt'> & { content?: RunOf }, runs: Iterable<RunStart> = []): boolean {
@@ -551,8 +573,8 @@ export function replyCovers(answered: Pick<StoredAsk, 'askId' | 'askAt'> & { con
   const b = resolveRun(failedRunOf(other), list);
   const named = (run: RunRef) => Boolean(run.id || run.startedAt);
   if (named(a) && named(b)) return sameRun(a, b);
-  if (named(b)) return !named(a);
-  return isPlaceholder(other) ? !named(a) : time(other.askAt) >= time(a.startedAt);
+  if (!named(a)) return !b.id && time(other.askAt) <= time(answered.askAt);
+  return !isPlaceholder(other) && time(other.askAt) >= time(a.startedAt);
 }
 
 /**

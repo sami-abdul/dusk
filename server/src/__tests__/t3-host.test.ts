@@ -1358,6 +1358,131 @@ describe('Paired-machine asks are stored and reconciled', () => {
       expect(host.state.sent).toHaveLength(1);
     }, 30_000);
   });
+
+  describe('runs named by ID alone, answers in a first read, late acknowledgements, stale copies and replays, Codex R8', () => {
+    const failure = (id: string, minute: number, what = 'Check the build') =>
+      said(id, 'assistant', 'FAILED\nNeeds operator: ' + what + '\nDefault: retry', minute);
+    const older = said('older', 'assistant', 'Starting the build', 1);
+
+    it('takes a reply for a newer run the thread list names by ID alone along with the retry, over an older report stored with its run\'s start alone', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const { call, reply } = await boot();
+      // Run 1 failed. The list names it by its start alone and the report names no run, so the report
+      // is stored with that start and no ID.
+      const report = failure('failed-report', 3);
+      host.update('orchestration.subscribeShell', shell({
+        status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2), latestVisibleMessage: report,
+      }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([cardOf('failed-report')]));
+      // A person asked for a retry, then run 2 failed without a report. The list names run 2 by its ID
+      // alone and carries the retry, so no read follows it.
+      const retry = said('retry', 'user', 'Retry.', 4);
+      host.update('orchestration.subscribeShell', shell({ status: 'failed', updatedAt: at(5), latestRunId: 'run-2', latestVisibleMessage: retry }));
+      await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('retry'));
+      expect(await cards(call)).toEqual([cardOf('failed:run-2')]);
+      host.state.messages = [older, report, retry];
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }, { id: 'run-2', status: 'failed', startedAt: at(4) }];
+      expect((await reply(cardOf('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('takes no reply for a run after a restart, once the read that first showed its report, which names the run, also showed the answer', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // The thread list names no run, and the read holds no report: the failure has its placeholder.
+      const unnamed = { status: 'failed', updatedAt: at(3) };
+      host.state.shell = unnamed;
+      host.state.messages = [older];
+      host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(2) }];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run')]);
+      // The next read holds the run's report, which names run x, and a person's answer to it.
+      host.state.messages = [older, { ...failure('failed-report', 3), runId: 'run-x' }, said('answer', 'user', 'Retry.', 4)];
+      await list(host, { ...unnamed, updatedAt: at(4) });
+      expect(await cards(first.call)).toEqual([]);
+
+      // Restart. The bodyless list names run x now; the read after it was pruned.
+      host.state.shell = { ...unnamed, updatedAt: at(4), latestRunId: 'run-x' };
+      host.state.messages = [older];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed:run-x'), cardOf('failed-report'), cardOf('failed:run')]) {
+        expect((await second.reply(id)).status).toBe(409);
+      }
+      expect(host.state.sent).toEqual([]);
+    }, 30_000);
+
+    it('keeps a newer run the thread list names open through a restart, when a reply to a failure on no known run is acknowledged after it arrived', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // The thread list names no run, and the read holds no report: the failure has its placeholder.
+      host.state.shell = { status: 'failed', updatedAt: at(3) };
+      host.state.messages = [older];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run')]);
+      // While the reply is on its way, the list names run 2, which started after that failure and failed too.
+      const named = { status: 'failed', updatedAt: at(5), latestRunId: 'run-2', latestRunStartedAt: at(4) };
+      host.state.beforeRead = () => {
+        host.state.beforeRead = null;
+        host.state.runs = [{ id: 'run-2', status: 'failed', startedAt: at(4) }];
+        host.update('orchestration.subscribeShell', shell(named));
+      };
+      expect((await first.reply(cardOf('failed:run'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('failed:run-2')]));
+
+      // Restart. The list still names run 2, and the read after it holds no answer.
+      host.state.shell = named;
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('failed:run-2')]);
+      expect((await second.reply(cardOf('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(2);
+    }, 30_000);
+
+    it('takes a reply for an ask a full read shows open again, after a late read held an older streaming copy of it before a person\'s earlier message', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // A person wrote at minute 1, and the ask finished at minute 2.
+      const note = said('note', 'user', 'Use the wide layout.', 1);
+      const q = said('q', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a colour\nDefault: wait', 2);
+      host.state.messages = [note, q];
+      const { call, reply } = await boot();
+      expect(await cards(call)).toEqual([cardOf('q')]);
+      // A person's message of the ask's own moment reaches the inbox after the ask, and closes it.
+      const same = said('same-moment', 'user', 'Blue.', 2);
+      host.update('orchestration.subscribeShell', shell({ updatedAt: at(2), latestVisibleMessage: same }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([]));
+      // A late read holds a streaming copy of the ask from minute 0, and the person's message of minute 1 after it.
+      host.state.messages = [{ ...q, text: 'Thinking', streaming: true, updatedAt: at(0), createdAt: at(0) }, note];
+      await list(host, { updatedAt: at(2) });
+      expect(await cards(call)).toEqual([]);
+      // T3's full read lists the message of the ask's own moment before the ask: it answered something earlier.
+      host.state.messages = [note, same, q];
+      await list(host, { updatedAt: at(3) });
+      expect(await cards(call)).toEqual([cardOf('q')]);
+      expect((await reply(cardOf('q'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('keeps the newer of two FAILED reports of one moment that arrived in one read when a thread list sends the older one again after a restart', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+      const a = failure('report-a', 3, 'Fix the lint');
+      const b = failure('report-b', 3);
+      // Both reports reach the inbox in one read, B listed after A, so only B is filed.
+      host.state.shell = failedList;
+      host.state.messages = [older, a, b];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('report-b')]);
+
+      // Restart with the newer report alone. Then the thread list sends the older one again on its own.
+      host.state.messages = [older, b];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: a }));
+      await vi.waitFor(async () => expect((await second.call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('report-a'));
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+  });
 });
 
 describe('Network routes need https', () => {

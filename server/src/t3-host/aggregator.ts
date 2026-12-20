@@ -146,7 +146,6 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     queue.add(event.run.id);
     noteRuns(state, [event.run]);
   } else {
-    noteRuns(state, [event.run]);
     queue.delete(event.run.id);
     if (active.has(event.run.status)) {
       row.activeRunId = event.run.id;
@@ -156,6 +155,8 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       row.activeRunId = null;
       row.status = event.run.status;
     }
+    // Only once the row names its active run, so a full cache never drops that run's start.
+    noteRuns(state, [event.run]);
   }
   return touched([event.threadId]);
 }
@@ -336,11 +337,13 @@ export class EnvironmentAggregator {
         if (!isPlaceholder(ask)) {
           // A read that no longer holds that newest report, and still holds an older one or one of
           // the same moment, never puts it in the newest one's place: the newest stays while open,
-          // and once closed the other is no news either. Nor does a thread list that sends again on
-          // its own a report of the newest one's moment filed before it, which is the older of the two.
+          // and once closed the other is no news either. Nor does a report of the newest one's moment
+          // filed before it, which is the older of the two. Nor does a report of that moment or earlier
+          // that a thread list sends on its own, filed or not: outside a full read, nothing shows it
+          // came after the newest one in T3's order.
           const replayed = newest && time(newest.askAt) === time(ask.askAt) && this.asks.get(ask.id) !== null;
           const older = newest && newest.id !== ask.id && time(newest.askAt) >= time(ask.askAt) &&
-            (replayed || !state.evidence.marks.some((m) => m.id === newest.askId));
+            (replayed || !window || !state.evidence.marks.some((m) => m.id === newest.askId));
           if (!older) return [ask];
           return newest.status === 'open' ? [newest] : [];
         }
@@ -349,10 +352,13 @@ export class EnvironmentAggregator {
         // after a restart neither closes it nor files the run a second time. When the list or the
         // report names no run, the report is on the latest run if written since that run started,
         // as `onRun` decides; without a start time nothing shows a newer failure. A report written
-        // before the run started is never its own, whatever run it was stored with.
+        // before the run started is never its own, whatever run it was stored with. A run known by its
+        // ID alone holds only a report stored with that ID: nothing shows when it started, so a report
+        // stored with a start alone, or with no run, leaves that run its placeholder.
         return [stored.findLast((s) => {
           if (s.kind !== 'failed' || isPlaceholder(s)) return false;
           const reported = failedRunOf(s);
+          if (latest.id && !latest.startedAt) return reported.id === latest.id;
           return (!latest.id || !reported.id || reported.id === latest.id) && time(s.askAt) >= time(latest.startedAt);
         }) ?? ask];
       });
@@ -370,6 +376,12 @@ export class EnvironmentAggregator {
         const before = closed ? null : settled.find((s) => s.id !== ask.id && sameFailure(s, ask, runs));
         if (closed) answers.set(ask, closed);
         else if (before) answers.set(ask, { ...before.closure, answered: true, report: before.closure?.report ?? anchorOf(before) });
+        // A report that names its run, first seen with a person's answer to it, is filed closed with
+        // that run, so a later read that holds neither still finds the run answered and opens no
+        // placeholder for it, even when the thread list named no run until then.
+        if (closed && !isPlaceholder(ask) && state.evidence.marks.some((m) => m.id === ask.askId && m.runId)) {
+          this.asks.fileAnswered(ask, closed);
+        }
       }
       const live = found.filter((ask) => !answers.has(ask));
       for (const ask of live) {
@@ -437,6 +449,8 @@ export class EnvironmentAggregator {
    * was on its way, such as a run's placeholder that the run's own report replaced. For a failed run,
    * so is every other open failed-run ask on the thread for the same run: the reply answers the
    * failure, under whichever name the inbox holds it now, through a restart and a pruned read too.
+   * A reply to an ask on no known run never answers an ask for a run T3 names, or one filed for a
+   * later moment, as `replyCovers` decides: either may be a newer failure.
    */
   answered(id: string) {
     const ask = this.asks.get(id);
