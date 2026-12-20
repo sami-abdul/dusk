@@ -191,7 +191,11 @@ async function mockServer(id: string) {
   const state = { lastMessage: ask, messages: null as object[] | null, reads: 0, reject: false, sockets: 0, acks: 0,
     pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[],
     /** What a full read says about the thread and its runs, when a test sets them. */
-    thread: null as object | null, runs: [] as object[] };
+    thread: null as object | null, runs: [] as object[],
+    /** Fields the thread list's first snapshot sets on the thread, when a test sets them. */
+    shell: null as object | null,
+    /** Runs while T3 answers a full read, before the answer goes out. */
+    beforeRead: null as (() => void) | null };
   const server = createServer(async (req, res) => {
     const respond = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -242,12 +246,17 @@ async function mockServer(id: string) {
       const config = { environment: { environmentId: id }, providers: [{ ...catalog, token: auth.token }],
         directEndpoints: [{ kind: 'tailnet', httpBaseUrl: 'https://workstation.example.ts.net' }] };
       ids.set(frame.tag, frame.id);
-      if (frame.tag === 'orchestration.subscribeShell') return update(frame.tag, { kind: 'snapshot', snapshot: { threads: [{ ...row, latestVisibleMessage: null }] } });
+      if (frame.tag === 'orchestration.subscribeShell') {
+        return update(frame.tag, { kind: 'snapshot', snapshot: { threads: [{ ...row, latestVisibleMessage: null, ...state.shell }] } });
+      }
       if (frame.tag === 'subscribeServerConfig') return update(frame.tag, { type: 'snapshot', config });
       if (frame.tag === 'orchestration.subscribeThread') return update(frame.tag,
         { kind: 'snapshot', projection: { messages: [ask], runs: [{ id: 'queued-1', status: 'queued' }] } });
       if (frame.tag === 'orchestration.dispatchCommand') state.sent.push(frame.payload);
-      if (frame.tag === 'orchestration.getThreadProjection') state.reads++;
+      if (frame.tag === 'orchestration.getThreadProjection') {
+        state.reads++;
+        state.beforeRead?.();
+      }
       const value = frame.tag === 'server.getConfig' ? config :
         frame.tag === 'orchestration.getThreadProjection'
           ? { messages: state.messages ?? [state.lastMessage], runtimeRequests: [], runs: state.runs,
@@ -974,6 +983,60 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect(notified.mock.calls.map(([card]) => card.id)).not.toContain('@workstation-alpha/same-thread/ask-id');
   }, 30_000);
 
+  type Host = Awaited<ReturnType<typeof mockServer>>;
+  type Call = Awaited<ReturnType<typeof fixture>>['call'];
+  const cards = async (call: Call) => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
+  /** Sends a bodyless thread list row and waits for the full read it starts. */
+  async function list(host: Host, thread: object) {
+    const reads = host.state.reads;
+    host.update('orchestration.subscribeShell', shell(thread));
+    await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const progress = (count: number) => Array.from({ length: count }, (_, i) => ({
+    id: 'progress-' + i, role: 'assistant', text: 'Still working, step ' + i,
+    updatedAt: new Date(Date.parse(date) + (i + 1) * 1000).toISOString(), createdBy: 'agent',
+  }));
+
+  /** A machine paired with an inbox whose database is a file, so the inbox can restart. */
+  async function restartable() {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const none = path.join(dir, 'none');
+    const options = { dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none,
+    } };
+    let running: Awaited<ReturnType<typeof createApp>> | undefined;
+    cleanup.push(async () => { await running?.app.close(); });
+    /** Starts the inbox, closing the one before, and waits for the machine and its first read. */
+    const boot = async () => {
+      await running?.app.close();
+      const reads = host.state.reads;
+      running = await createApp(options);
+      const { app } = running;
+      const call: Call = async (method, url = '', payload) => {
+        const res = await app.inject({ method, url: '/api/environments' + url, payload });
+        return { status: res.statusCode, body: res.json() };
+      };
+      await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('online'), { timeout: 5000 });
+      await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads), { timeout: 5000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const reply = (cardId: string) => call('POST', '/' + host.id + '/reply', {
+        environmentId: host.id, cardId, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
+      });
+      return { call, reply, store: running.store };
+    };
+    const cardOf = (askId: string) => '@' + host.id + '/' + row.id + '/' + askId;
+    return { host, boot, cardOf };
+  }
+
   describe('a failed run\'s placeholder after a person answered its report, Codex R5', () => {
     const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
     const placeholder = askCardId('failed:' + at(2));
@@ -1033,60 +1096,6 @@ describe('Paired-machine asks are stored and reconciled', () => {
 
   describe('failed runs and answers of the ask\'s own moment, Codex R6', () => {
     const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
-    type Host = Awaited<ReturnType<typeof mockServer>>;
-    type Call = Awaited<ReturnType<typeof fixture>>['call'];
-    const cards = async (call: Call) => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
-    /** Sends a bodyless thread list row and waits for the full read it starts. */
-    async function list(host: Host, thread: object) {
-      const reads = host.state.reads;
-      host.update('orchestration.subscribeShell', shell(thread));
-      await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads));
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    const progress = (count: number) => Array.from({ length: count }, (_, i) => ({
-      id: 'progress-' + i, role: 'assistant', text: 'Still working, step ' + i,
-      updatedAt: new Date(Date.parse(date) + (i + 1) * 1000).toISOString(), createdBy: 'agent',
-    }));
-
-    /** A machine paired with an inbox whose database is a file, so the inbox can restart. */
-    async function restartable() {
-      const host = await mockServer('workstation-alpha');
-      const dir = temporary();
-      const dbPath = path.join(dir, 'inbox.sqlite');
-      const db = new DatabaseSync(dbPath);
-      const env = machine(host.id);
-      env.routes = [{ ...routes()[0], origin: host.origin }];
-      new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
-      db.close();
-      const none = path.join(dir, 'none');
-      const options = { dbPath, disableTimer: true, configOverride: {
-        t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
-        vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none,
-      } };
-      let running: Awaited<ReturnType<typeof createApp>> | undefined;
-      cleanup.push(async () => { await running?.app.close(); });
-      /** Starts the inbox, closing the one before, and waits for the machine and its first read. */
-      const boot = async () => {
-        await running?.app.close();
-        const reads = host.state.reads;
-        running = await createApp(options);
-        const { app } = running;
-        const call: Call = async (method, url = '', payload) => {
-          const res = await app.inject({ method, url: '/api/environments' + url, payload });
-          return { status: res.statusCode, body: res.json() };
-        };
-        await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('online'), { timeout: 5000 });
-        await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads), { timeout: 5000 });
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        const reply = (cardId: string) => call('POST', '/' + host.id + '/reply', {
-          environmentId: host.id, cardId, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
-        });
-        return { call, reply };
-      };
-      const cardOf = (askId: string) => '@' + host.id + '/' + row.id + '/' + askId;
-      return { host, boot, cardOf };
-    }
-
     it('takes a reply for a newer run that the thread list names without its start, over an older run\'s answered report', async () => {
       const { host, call, reply } = await selfPaired();
       // Run 1's report names no run. A person asked for a retry, and run 2 failed without a report.
@@ -1186,6 +1195,168 @@ describe('Paired-machine asks are stored and reconciled', () => {
       expect((await reply(askCardId('ask-id'))).status).toBe(200);
       expect(host.state.sent).toHaveLength(1);
     });
+  });
+
+  describe('runs named by ID alone, replies in flight, long reads and replayed reports, Codex R7', () => {
+    const failure = (id: string, minute: number, what = 'Check the build') =>
+      said(id, 'assistant', 'FAILED\nNeeds operator: ' + what + '\nDefault: retry', minute);
+    const older = said('older', 'assistant', 'Starting the build', 1);
+    const stored = (store: { db: DatabaseSync }, id: string) => {
+      const found = store.db.prepare('SELECT content_json FROM environment_asks WHERE id = ?').get(id) as { content_json: string } | undefined;
+      return found ? JSON.parse(found.content_json) : null;
+    };
+
+    // The thread list named run 1 by its ID and start, or by its start alone, when the report was filed.
+    for (const [named, first] of [['by its ID and start', { latestRunId: 'run-1' }], ['by its start alone', {}]] as const) {
+      it(`takes a reply for a newer run that the thread list names by ID alone, over an older run's open report the list named ${named}`, async () => {
+        const { host, boot, cardOf } = await restartable();
+        const { call, reply } = await boot();
+        // Run 1 failed. Its report names no run, and stays open.
+        const report = failure('failed-report', 3);
+        host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+        host.update('orchestration.subscribeShell', shell({
+          status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2), ...first, latestVisibleMessage: report,
+        }));
+        await vi.waitFor(async () => expect(await cards(call)).toEqual([cardOf('failed-report')]));
+        // A person asked for a retry, then run 2 started and failed without a report. The list names run 2
+        // by its ID alone, with no start and no time for the person's last message. The read after it holds
+        // both runs' starts and the answer to run 1.
+        host.state.messages = [older, report, said('retry', 'user', 'Retry.', 4)];
+        host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }, { id: 'run-2', status: 'failed', startedAt: at(4) }];
+        await list(host, { status: 'failed', updatedAt: at(5), latestRunId: 'run-2' });
+        expect(await cards(call)).toEqual([cardOf('failed:run-2')]);
+        expect((await reply(cardOf('failed:run-2'))).status).toBe(200);
+        expect(host.state.sent).toHaveLength(1);
+      }, 30_000);
+    }
+
+    it('takes a reply for the current run when T3 lists more than a hundred runs newest first', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const { call, reply, store } = await boot();
+      const report = failure('failed-report', 3);
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+      host.update('orchestration.subscribeShell', shell({
+        status: 'failed', updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2), latestVisibleMessage: report,
+      }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([cardOf('failed-report')]));
+      // 101 runs a second apart from run 1, then run 102, which started with the retry and failed
+      // without a report. T3 lists all 102, newest first.
+      const runs = Array.from({ length: 102 }, (_, i) => ({ id: 'run-' + (i + 1), status: 'failed',
+        startedAt: i === 101 ? at(4) : new Date(Date.parse(at(2)) + i * 1000).toISOString() }));
+      host.state.messages = [older, report, said('retry', 'user', 'Retry.', 4)];
+      host.state.runs = runs.reverse();
+      await list(host, { status: 'failed', updatedAt: at(5), latestRunId: 'run-102' });
+      expect(await cards(call)).toEqual([cardOf('failed:run-102')]);
+      // The current run's start survived the run limit.
+      expect(stored(store, cardOf('failed:run-102'))).toMatchObject({ runId: 'run-102', runStartedAt: at(4) });
+      expect((await reply(cardOf('failed:run-102'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('answers the run\'s report that replaced its placeholder while a reply was on its way, through a restart', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2) };
+      host.state.shell = failedList;
+      host.state.messages = [older];
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run-1')]);
+      // The run's own report reaches the inbox during the read the reply makes before it sends, and
+      // replaces the placeholder there and then.
+      const report = failure('failed-report', 3);
+      host.state.messages = [older, report];
+      host.state.beforeRead = () => {
+        host.state.beforeRead = null;
+        host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: report }));
+      };
+      expect((await first.reply(cardOf('failed:run-1'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+      expect(await cards(first.call)).toEqual([]);
+      expect((await first.reply(cardOf('failed-report'))).status).toBe(409);
+
+      // Restart. The list still says run 1 failed, and the read holds the report but not the reply.
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed-report'), cardOf('failed:run-1')]) expect((await second.reply(id)).status).toBe(409);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('takes no reply for a run\'s placeholder after a restart, once a person answered a report that named the run when the list named none', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      // The report names its run. The thread list names no run at all.
+      const report = { ...failure('failed-report', 3), runId: 'run-x' };
+      const unnamed = { status: 'failed', updatedAt: at(3) };
+      host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(2) }];
+      host.update('orchestration.subscribeShell', shell({ ...unnamed, latestVisibleMessage: report }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('failed-report')]));
+      host.update('orchestration.subscribeShell', shell({
+        ...unnamed, updatedAt: at(4), latestUserAuthoredMessageAt: at(4), latestVisibleMessage: said('answer', 'user', 'Retry.', 4),
+      }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([]));
+
+      // Restart. The bodyless list names run x now; the read after it was pruned.
+      host.state.shell = { ...unnamed, updatedAt: at(4), latestRunId: 'run-x' };
+      host.state.messages = [older];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed:run-x'), cardOf('failed-report')]) expect((await second.reply(id)).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+      // The report kept the run it named, which is how the placeholder knows the run was answered.
+      expect(stored(second.store, cardOf('failed-report'))).toMatchObject({ runId: 'run-x' });
+    }, 30_000);
+
+    it('takes no reply after a restart for an ask answered a minute later, when a read of 204 messages showed that answer', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('ask-id')]);
+      // A person's message of the ask's own moment reaches the inbox after the ask, and closes it.
+      const note = said('note', 'user', 'Use the wide layout.', 0);
+      host.update('orchestration.subscribeShell', shell({ updatedAt: at(0), latestVisibleMessage: note }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([]));
+      // T3's full read: the note, the ask, a reply of the same moment, a person's answer a minute later
+      // and 200 progress messages after it. No thread list row says when the person last wrote.
+      const after = Array.from({ length: 200 }, (_, i) => ({
+        id: 'progress-' + i, role: 'assistant', text: 'Still working, step ' + i,
+        updatedAt: new Date(Date.parse(at(1)) + (i + 1) * 1000).toISOString(), createdBy: 'agent',
+      }));
+      host.state.messages = [note, ask, said('same-moment', 'user', 'Blue.', 0), said('answer', 'user', 'Make it navy.', 1), ...after];
+      await list(host, { updatedAt: at(5) });
+      expect(await cards(first.call)).toEqual([]);
+
+      // Restart. The read after it was pruned to the note and the ask.
+      host.state.messages = [note, ask];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      expect((await second.reply(cardOf('ask-id'))).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+    }, 30_000);
+
+    it('keeps the newer of two FAILED reports of one moment when a thread list sends the older one again after a restart', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+      const a = failure('report-a', 3, 'Fix the lint');
+      const b = failure('report-b', 3);
+      host.state.shell = failedList;
+      host.state.messages = [older, a];
+      await list(host, failedList);
+      expect(await cards(first.call)).toEqual([cardOf('report-a')]);
+      // T3 lists the second report after the first, from the same moment: it is the thread's latest word.
+      host.state.messages = [older, a, b];
+      await list(host, failedList);
+      expect(await cards(first.call)).toEqual([cardOf('report-b')]);
+
+      // Restart with the newer report alone. Then the thread list sends the older one again on its own.
+      host.state.messages = [older, b];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: a }));
+      await vi.waitFor(async () => expect((await second.call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('report-a'));
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
   });
 });
 

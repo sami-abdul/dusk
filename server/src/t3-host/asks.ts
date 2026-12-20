@@ -215,6 +215,23 @@ export class EnvironmentAskStore {
   }
 
   /**
+   * Records that a reply from this inbox answered an ask. An open ask closes. One that a read closed
+   * meanwhile by inference, or by an answer of its own moment, is answered all the same: the reply
+   * reached T3, so no later read opens it again. An answer already recorded keeps its note.
+   */
+  answer(id: string, closure: Closure): void {
+    const ask = this.get(id);
+    if (!ask) return;
+    const now = new Date().toISOString();
+    const note = ask.status === 'done' && ANSWERED.includes(ask.resolutionNote ?? '') ? ask.resolutionNote : 'answered_in_dusk';
+    const kept = { by: closure.by ?? ask.closure?.by ?? null, report: closure.report ?? ask.closure?.report ?? null };
+    this.db.prepare(
+      `UPDATE environment_asks SET status = 'done', resolved_at = ?, resolution_note = ?, closure_json = ?, updated_at = ?
+         WHERE id = ?`
+    ).run(ask.resolvedAt ?? now, note, writeClosure({ ...kept, answered: true, tie: false }), now, id);
+  }
+
+  /**
    * Records, for a closed ask, that a person wrote after it. The ask keeps its note, and no later
    * read opens it again.
    */
@@ -357,9 +374,11 @@ function chronological(marks: readonly MessageMark[]): MessageMark[] {
  * Keeps the newest marks. Ordinary progress can push an unanswered ask out; that closes nothing, so
  * the last full window stops counting as proof that a missing message was removed. The latest
  * closing block and the first person's message after it stay however much progress followed them,
- * since they alone decide whether the thread still waits on that ask. So do people's messages of the
- * closing block's own moment listed just before it: they answered something earlier, and dropping
- * them would let a copy that arrives again later land after the block, as if it answered it.
+ * since they alone decide whether the thread still waits on that ask. So does the first person's
+ * message written strictly later than the block: it makes an answer of the block's own moment final.
+ * So do people's messages of the closing block's own moment listed just before it: they answered
+ * something earlier, and dropping them would let a copy that arrives again later land after the
+ * block, as if it answered it.
  */
 function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
   const { marks } = evidence;
@@ -372,8 +391,11 @@ function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
   }
   if (closing >= 0 && closing < cut) {
     pinned.add(marks[closing]);
-    const answer = marks.slice(closing + 1, cut).find((m) => m.human);
+    const dropped = marks.slice(closing + 1, cut);
+    const answer = dropped.find((m) => m.human);
     if (answer) pinned.add(answer);
+    const later = dropped.find((m) => m.human && m.at > marks[closing].at);
+    if (later) pinned.add(later);
   }
   evidence.marks = [...marks.slice(0, cut).filter((m) => pinned.has(m)), ...marks.slice(cut)];
   evidence.windowStart = evidence.windowEnd = null;
@@ -458,6 +480,21 @@ export function sameMomentBefore(marks: readonly MessageMark[], askId: string): 
   return new Set(marks.slice(0, index).filter((m) => m.human && m.at === at).map((m) => m.id));
 }
 
+/**
+ * A person's message that a full read lists after the message a closed ask's answer was weighed
+ * against, and that was written strictly later than it. Such a message makes an answer of that
+ * message's own moment final. `marks` is the read in T3's order, before any were dropped to the size
+ * limit. A run's placeholder is weighed against its report, so without the report nothing is found.
+ */
+export function laterHuman(marks: readonly MessageMark[],
+  ask: Pick<StoredAsk, 'askId' | 'askAt'> & { closure?: Closure | null }): MessageMark | null {
+  const anchor = anchorOf(ask);
+  const index = anchor ? marks.findIndex((m) => m.id === anchor) : -1;
+  if (index < 0 && isPlaceholder(ask)) return null;
+  const from = index >= 0 ? marks[index].at : time(ask.askAt);
+  return marks.slice(index + 1).find((m) => m.human && m.at > from) ?? null;
+}
+
 // ---- Runs ----
 
 /** What a failed-run ask says of its run. */
@@ -493,10 +530,29 @@ function sameRun(a: RunRef, b: RunRef): boolean {
 
 /**
  * Whether a closing block was written on a run: both name the run, or else it was written since the
- * run started. With neither known, any block is, as for a thread list that names no run.
+ * run started. A run known by its ID alone holds only a block that names it, since nothing shows
+ * when it started. With neither known, any block is, as for a thread list that names no run.
  */
 export function onRun(mark: Pick<MessageMark, 'runId' | 'at'>, run: RunRef): boolean {
-  return mark.runId && run.id ? mark.runId === run.id : mark.at >= time(run.startedAt);
+  if (mark.runId && run.id) return mark.runId === run.id;
+  if (run.startedAt) return mark.at >= time(run.startedAt);
+  return !run.id;
+}
+
+/**
+ * Whether a reply that answered one failed-run ask also answers another open one on the thread: both
+ * name one run, or the other names none. A report on no known run counts when written since the
+ * answered run started; a placeholder on no known run, only when the answered ask knows no run either.
+ */
+export function replyCovers(answered: Pick<StoredAsk, 'askId' | 'askAt'> & { content?: RunOf },
+  other: Pick<StoredAsk, 'askId' | 'askAt'> & { content?: RunOf }, runs: Iterable<RunStart> = []): boolean {
+  const list = [...runs];
+  const a = resolveRun(failedRunOf(answered), list);
+  const b = resolveRun(failedRunOf(other), list);
+  const named = (run: RunRef) => Boolean(run.id || run.startedAt);
+  if (named(a) && named(b)) return sameRun(a, b);
+  if (named(b)) return !named(a);
+  return isPlaceholder(other) ? !named(a) : time(other.askAt) >= time(a.startedAt);
 }
 
 /**
