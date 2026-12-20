@@ -559,3 +559,59 @@ it('prioritizes open requests and answers over a full window of newer chatter', 
   expect(items.find((item) => item.sourceFile === team)).toMatchObject(handledByTeam);
   expect(items.find((item) => item.sourceFile === replied)).toMatchObject(acknowledged);
 });
+
+describe('Adverbial operator answers and self-authored withdrawals', () => {
+  it('treats "Sent it again just now." followed by thanks as acknowledged', () => {
+    expect(
+      classify(
+        '**Contact B**: Can you resend the invoice?',
+        operator('Sent it again just now.'),
+        '**Contact B**: thanks 👍'
+      )
+    ).toEqual(acknowledged);
+  });
+
+  const selfCancellations = [
+    'Never mind.',
+    'No reply needed.',
+    'Never mind, sorted it. No reply needed.',
+    'Never mind, I found it.',
+    'Please disregard.',
+    'Sorted it, thank you. No response needed.',
+    'Never mind, I figured it out.',
+    'No action required, this is resolved.',
+    'No reply needed, thanks!',
+    'No need to reply, I worked it out.',
+  ];
+
+  describe.each([
+    { role: 'client', author: 'Client A' },
+    { role: 'teammate', author: 'Teammate' },
+  ])('$role cancellations', ({ author }) => {
+    const ask = `**${author}**: Operator, will you approve the budget today?`;
+
+    it.each(selfCancellations)('clears same-author withdrawal "%s"', (text) => {
+      expect(classify(ask, `**${author}**: ${text}`)).toEqual(acknowledged);
+    });
+
+    it('keeps open when a different participant withdraws', () => {
+      expect(classify(ask, '**Client B**: Never mind, no response needed.')).toEqual(needsReply);
+    });
+
+    it('keeps budget open when withdrawal scopes to another topic', () => {
+      expect(
+        classify(ask, `**${author}**: When is the next demo?`, `**${author}**: No reply needed on the demo.`)
+      ).toEqual(needsReply);
+      expect(classify(ask, `**${author}**: No response needed on the travel itinerary.`)).toEqual(needsReply);
+    });
+
+    it('keeps open when followed by a new question or reopened ask', () => {
+      expect(
+        classify(ask, `**${author}**: Never mind about the budget. Where is the signed contract?`)
+      ).toEqual(needsReply);
+      expect(
+        classify(ask, `**${author}**: Never mind.`, `**${author}**: Operator, actually, can you still approve it today?`)
+      ).toEqual(needsReply);
+    });
+  });
+});

@@ -524,7 +524,7 @@ const TOPIC_STOP = new Set([
   'completed', 'complete', 'sent', 'send', 'ready', 'taken', 'care', 'signed', 'updated',
   'update', 'checked', 'check', 'pushed', 'merged', 'shared', 'answered', 'replied', 'team',
   'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
-  'yes', 'yep', 'yeah', 'nope', 'nah', 'works', 'resent', 'paid',
+  'yes', 'yep', 'yeah', 'nope', 'nah', 'works', 'resent', 'paid', 'again',
 ]);
 const DELIVERY_WORDS = new Set([
   'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
@@ -650,7 +650,7 @@ function answersAsk(ask: string, newest: string, teammate: boolean): boolean {
   return TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(ask, newest);
 }
 
-const CLOSURE_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|never\s?mind|found (?:them|it)|all sorted|sorted (?:both|all)|disregard)\b/gi;
+const CLOSURE_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|no need to (?:reply|respond|act)|never\s?mind|found (?:them|it)|all sorted|sorted (?:it|them|both|all|out)|figured (?:it|them|this|that) out|worked (?:it|them|this|that) out|(?:this|it|that) is (?:already )?(?:resolved|sorted|handled|fixed|done|settled)|(?:please\s+)?disregard)\b/gi;
 const ACTIVE_ASK_RE =
   /[?？؟]|\b(?:please\s+(?!disregard\b|ignore\b)|need|can you|could you|would you|will you|let me know|waiting|update me)\b|(?:^|[,.!:]\s*)(?:confirm|send|share|approve|review|check)\b/i;
 
@@ -691,7 +691,8 @@ function singleDecision(asks: PendingAsk[]): PendingAsk | undefined {
 }
 
 function isWithdrawal(text: string): boolean {
-  return Boolean(text.match(CLOSURE_RE)) && !ACTIVE_ASK_RE.test(text);
+  if (!text.match(CLOSURE_RE)) return false;
+  return !ACTIVE_ASK_RE.test(text.replace(CLOSURE_RE, ''));
 }
 
 /** Resolve each named answer against its own pending ask.
@@ -714,8 +715,10 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     if (!isOperator && !scope) {
       if (isWithdrawal(text) && (external || pending.some((ask) => senderIdentity(ask.sender) === senderIdentity(sender)))) {
         const owner = senderIdentity(sender);
-        const topic = text.replace(CLOSURE_RE, '').replace(/\b(?:please|thanks|both|all|of|them|it)\b/gi, '');
-        const scoped = /[\p{L}\p{N}]/u.test(topic);
+        const topic = text
+          .replace(CLOSURE_RE, '')
+          .replace(/\b(?:please|thanks|thank you|both|all|of|them|it|this|that|i|we|my|our|on|for|about|the|a|an|is|was|are|were|has|have|had|already|just|now|ok|okay|sure|actually)\b/gi, '');
+        const scoped = contentTopics(topic, false).size > 0;
         pending = pending.filter((ask) => senderIdentity(ask.sender) !== owner ||
           (scoped && topicMatch(ask.text, topic) !== true));
         if (lastExternal && senderIdentity(lastExternal.sender) === owner) lastExternal = undefined;
