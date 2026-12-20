@@ -100,4 +100,4 @@
 - [x] 12.5 Save the context picked for a workstream in `server/src/contexts`, and test a restart, the default, an unknown context and an unknown workstream
 - [x] 12.6 Add the context menu to each workstream row, and test a refused save and a reading that began before the move
 - [x] 12.7 Hide and show workstreams with the context they belong to, moved ones included, and test that tracker readings go on
-- [ ] 12.8 Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui` and `openspec validate --all --strict` with both features in, and check that `web/src/components/liquid-glass/` is unchanged and that no private name, path or secret is in the diff
+- [x] 12.8 Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui` and `openspec validate --all --strict` with both features in, and check that `web/src/components/liquid-glass/` is unchanged and that no private name, path or secret is in the diff
