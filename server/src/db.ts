@@ -870,9 +870,11 @@ export class Store {
         existing.status === 'done' &&
         Boolean(input.threadId) &&
         Number.isFinite(inputAskMs) &&
-        Number.isFinite(resolvedMs) &&
-        inputAskMs > resolvedMs &&
-        (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs);
+        // PR closure is stamped at sync time. A later ask can predate that local stamp.
+        (existing.resolutionNote === 'pr_closed'
+          ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
+          : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
+            (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
 
       const isFreshTrackerEpisode =
         input.kind === 'tracker_triage' &&

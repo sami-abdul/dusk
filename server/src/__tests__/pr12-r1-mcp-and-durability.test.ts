@@ -903,6 +903,59 @@ process.stdout.write(JSON.stringify(rows));
 }
 
 describe('sync reconciliation', () => {
+  it('pr-wake reopens a PR card for a new ask even when it predates the local closure timestamp', async () => {
+    const db = fixtureProjection();
+    const { sync, store } = await open();
+    const setPr = (state: string) => db.prepare(
+      'UPDATE orchestration_v2_projection_threads SET payload_json = ? WHERE thread_id = ?'
+    ).run(JSON.stringify({
+      createdBy: 'user', pullRequests: [{ repository: 'org/repo', number: 4, snapshot: { state } }],
+    }), threadId);
+    const ask = (id: string, at: string) => db.prepare(
+      "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'assistant', ?, ?)"
+    ).run(id, threadId, at, JSON.stringify({
+      createdBy: 'agent', text: 'NEEDS YOU\nNeeds operator: Review org/repo#4.\nDefault: Wait.',
+    }));
+    const refresh = () => sync.syncT3Fast({ force: true });
+    setPr('CLOSED');
+    ask('ask-one', now);
+    await refresh();
+    const [closed] = store.listCards('done');
+    expect(closed).toMatchObject({ askMessageId: 'ask-one', askCreatedAt: now, resolutionNote: 'pr_closed' });
+    setPr('OPEN');
+    await refresh();
+    expect(store.getCardById(closed.id)).toMatchObject({ status: 'done', resolutionNote: 'pr_closed' });
+    const late = new Date(Date.parse(closed.resolvedAt!) - 10_000).toISOString();
+    ask('ask-two', late);
+    await refresh();
+    expect(store.listCards('open')).toMatchObject([{
+      id: closed.id, askMessageId: 'ask-two', askCreatedAt: late, resolvedAt: null, resolutionNote: null,
+    }]);
+    expect(store.getCardById(closed.id)?.resolutionReason).toBeUndefined();
+  }, 15_000);
+
+  it.each([
+    ['manual dismissal', null, 'ask-two', 1000, 'open'],
+    ['merged PR', 'pr_merged', 'ask-two', 1000, 'open'],
+    ['answered in T3', 'answered_in_t3', 'ask-two', 1000, 'open'],
+    ['still closed PR', 'pr_closed', 'ask-two', 1000, 'done'],
+    ['unchanged ID', 'pr_closed', 'ask-one', 1000, 'open'],
+    ['missing ID', 'pr_closed', null, 1000, 'open'],
+    ['same time', 'pr_closed', 'ask-two', 0, 'open'],
+    ['older ask', 'pr_closed', 'ask-two', -1000, 'open'],
+  ] as const)('pr-wake leaves a resolved card alone for %s', async (_, resolutionNote, askMessageId, delta, status) => {
+    const { store } = await open();
+    const input = { ...cardInput(), kind: 'pr_review' as const };
+    store.upsertCard(input);
+    const closed = store.updateCardStatus(input.id, 'done', { resolutionNote })!;
+    const result = store.upsertCard({
+      ...input, askMessageId, status, askCreatedAt: new Date(Date.parse(now) + delta).toISOString(),
+    });
+    expect(result).toMatchObject({
+      isNew: false, card: { status: 'done', resolvedAt: closed.resolvedAt, resolutionNote, askCreatedAt: now },
+    });
+  });
+
   it('preserves the version of an unchanged card after applying manual priority and partial decisions', async () => {
     const { store, app } = await open();
     const input = cardInput();
