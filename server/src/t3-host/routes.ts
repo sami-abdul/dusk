@@ -8,6 +8,7 @@ import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
+import { EnvironmentAskStore } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
 import { describe, directTarget, exchange, verifySession } from './transport.js';
@@ -27,12 +28,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const { config, sync } = deps;
   const sessions = new EnvironmentStore(deps.store.db, deps.dbPath);
   const hosts = new Map<string, T3HostAdapter>();
-  const aggregate = new EnvironmentAggregator(config);
+  const asks = new EnvironmentAskStore(deps.store.db);
+  const aggregate = new EnvironmentAggregator(config, asks);
   const login = new ConnectLogin();
   const sending = new Set<string>();
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
   sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
+  // Paired machines' asks alert like stored cards, through the same filter for hidden contexts.
+  sync.environmentPushCards = () => aggregate.pushable();
+  sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
+  aggregate.onOpened = (card) => sync.notifyCards([card]);
 
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
@@ -96,7 +102,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const start = performance.now();
     const local = input.mode === 'local' ? await discover(abort) : undefined;
     const credentials = input.mode === 'connect' ? await login.bootstrap(input.flowId, input.environmentId, abort)
-      : input.mode === 'direct' ? directTarget(input) : undefined;
+      : input.mode === 'direct' ? directTarget(input, config.allowInsecureLan) : undefined;
     const to = credentials?.target ?? (input.mode === 'local' && !input.compatibility ? local?.target : undefined);
     const kind = to?.kind ?? 'local';
     const info = credentials ? await describe(credentials.target, abort, input.environmentId) : local?.info;
@@ -147,14 +153,17 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     attach(host);
   }
   void refresh();
+  asks.prune();
   const interval = deps.disableTimer ? undefined : setInterval(() => {
     login.prune();
     void refresh();
   }, 15_000).unref();
+  const pruning = deps.disableTimer ? undefined : setInterval(() => asks.prune(), 3_600_000).unref();
   app.addHook('preClose', async () => {
     closing.abort();
     clearTimeout(flush);
     clearInterval(interval);
+    clearInterval(pruning);
     login.clear();
     for (const adapter of hosts.values()) adapter.stop();
   });
@@ -180,7 +189,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     api.post('/pair', async (req) => {
       const input = pairRequest.parse(req.body);
       if (input.mode === 'direct') {
-        const { target } = directTarget(input);
+        const { target } = directTarget(input, config.allowInsecureLan);
         if (target.kind === 'local') {
           const local = await discover(signal(3500));
           if (!local || target.origin.replace('://localhost', '://127.0.0.1') !== local.target.origin) {
@@ -225,8 +234,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       const { cardId, ...data } = dispatchPayload.extend({ cardId: z.string().max(1400) }).parse(req.body);
       const key = scoped(adapter.host.id, data.threadId);
       const state = aggregate.lookup(adapter.host.id, data.threadId);
-      if (data.environmentId !== adapter.host.id || !state || state.requests.size ||
-          !aggregate.feed().cards.some((c) => c.id === cardId && c.threadId === key)) {
+      // The same stored, reconciled asks the inbox shows: a card this device already holds in any
+      // state, a closed ask or another thread's card cannot carry a reply.
+      const ask = data.environmentId === adapter.host.id ? aggregate.replyTarget(adapter.host.id, data.threadId, cardId) : null;
+      if (!ask || !state || state.requests.size) {
         throw new HostError('The request changed. Refresh the thread.', 409);
       }
       const reservation = 'environment-reply:' + data.requestId;
@@ -235,8 +246,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       }
       sending.add(key);
       try {
-        const result = await adapter.dispatch(data, state.row.latestVisibleMessage?.id);
+        const result = await adapter.dispatch(data, ask);
         deps.store.finishClientRequest(reservation, 'confirmed');
+        aggregate.answered(ask.id);
+        publish(adapter.host.id);
         return { ok: true, ...result };
       } catch (error) {
         deps.store.finishClientRequest(reservation, 'uncertain');

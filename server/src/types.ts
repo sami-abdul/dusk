@@ -14,6 +14,11 @@ export interface RuntimeConfig {
   tailscaleUrl: string;
   apiToken: string | null;
   t3EnvironmentId: string;
+  /**
+   * Lets a LAN or Tailscale route use plain http. Off unless set: a pairing code and a bearer token
+   * then never cross the network in the clear. Plain http is always allowed on this device itself.
+   */
+  allowInsecureLan?: boolean;
   t3DataDir?: string;
   t3HistoryBin: string;
   t3CliBin: string;

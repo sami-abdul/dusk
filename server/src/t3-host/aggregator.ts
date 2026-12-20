@@ -1,13 +1,26 @@
-import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert } from '../contexts/service.js';
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource } from '@dusk/shared/types';
+import {
+  closedBy, emptyEvidence, latestClosing, noteHuman, noteMessage, noteWindow, openClosingAsk,
+  type AskContent, type AskInput, type EnvironmentAskStore, type StoredAsk, type ThreadEvidence,
+} from './asks.js';
 import type { Provider, ShellThread, StreamEvent } from './types.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
-type Thread = { row: ShellThread; requests: Map<string, Pending>; queue: Set<string> };
+type Thread = {
+  row: ShellThread;
+  /** Pending runtime requests. */
+  requests: Map<string, Pending>;
+  /** The pending set is T3's whole list, not one request the thread list named. */
+  requestsKnown: boolean;
+  /** Requests T3 reported as no longer pending. */
+  finished: Set<string>;
+  queue: Set<string>;
+  evidence: ThreadEvidence;
+};
 type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
 const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
@@ -15,36 +28,55 @@ const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
 export const scoped = (env: string, id: string) => '@' + env + '/' + id;
 
 function thread(row: ShellThread, existing?: Thread): Thread {
-  const requests = row.pendingRuntimeRequest ? existing?.requests ?? new Map<string, Pending>() : new Map<string, Pending>();
-  if (row.pendingRuntimeRequest) requests.set(row.pendingRuntimeRequest.id, row.pendingRuntimeRequest);
+  const pending = row.pendingRuntimeRequest;
+  // The thread list names one pending request at most. Without one, T3 says none is pending.
+  const requests = pending ? new Map(existing?.requests ?? []) : new Map<string, Pending>();
+  if (pending) requests.set(pending.id, pending);
+  const requestsKnown = !pending || Boolean(existing?.requestsKnown && existing.requests.has(pending.id));
+  const evidence = existing?.evidence ?? emptyEvidence();
+  if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
+  noteHuman(evidence, row.latestUserAuthoredMessageAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
-  return { row: { ...row, latestVisibleMessage }, requests, queue: existing?.queue ?? new Set<string>() };
+  return {
+    row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
+    queue: existing?.queue ?? new Set<string>(), evidence,
+  };
 }
 
-function reduce(host: Host, event: StreamEvent) {
-  if (event.type === 'catalog') { host.providers = event.providers; return; }
+/** Applies one event. Returns the threads whose asks need another look. */
+function reduce(host: Host, event: StreamEvent): string[] {
+  if (event.type === 'catalog') { host.providers = event.providers; return []; }
   if (event.type === 'snapshot') {
     host.threads = new Map(event.threads.map((row) => [row.id, thread(row, host.threads.get(row.id))]));
-    return;
+    return [...host.threads.keys()];
   }
-  if (event.type === 'thread.removed') { host.threads.delete(event.threadId); return; }
+  if (event.type === 'thread.removed') { host.threads.delete(event.threadId); return [event.threadId]; }
   if (event.type === 'thread.updated') {
     host.threads.set(event.thread.id, thread(event.thread, host.threads.get(event.thread.id)));
-    return;
+    return [event.thread.id];
   }
   const state = host.threads.get(event.threadId);
-  if (!state) return;
-  const { row, requests, queue } = state;
+  if (!state) return [];
+  const { row, queue } = state;
   if (event.type === 'projection') {
-    requests.clear();
-    for (const request of event.projection.runtimeRequests) if (request.status === 'pending') requests.set(request.id, request);
+    state.requests = new Map();
+    for (const request of event.projection.runtimeRequests) {
+      if (request.status === 'pending') state.requests.set(request.id, request);
+      else state.finished.add(request.id);
+    }
+    state.requestsKnown = true;
     state.queue = new Set(event.projection.runs.filter((r) => r.status === 'queued').map((r) => r.id));
+    if (event.projection.messages.length) noteWindow(state.evidence, event.projection.messages);
     const latest = event.projection.messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
   } else if (event.type === 'runtime-request.updated') {
-    if (event.request.status === 'pending') requests.set(event.request.id, event.request);
-    else requests.delete(event.request.id);
+    if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
+    else {
+      state.requests.delete(event.request.id);
+      state.finished.add(event.request.id);
+    }
   } else if (event.type === 'message.updated') {
+    noteMessage(state.evidence, event.message);
     if (event.message.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) {
       row.latestVisibleMessage = event.message;
       row.updatedAt = event.message.updatedAt;
@@ -61,59 +93,190 @@ function reduce(host: Host, event: StreamEvent) {
       row.status = event.run.status;
     }
   }
+  return [event.threadId];
 }
 
 /** The card's `metadata.environment`, as the shared `EnvironmentSource` describes it. */
-function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'request' | 'signIn'> {
+function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'request' | 'signIn' | 'askId'> {
   const { host, status } = adapter;
   return { environmentId: host.id, environmentName: host.name, environmentKind: host.kind,
     activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut };
 }
 
-function card(config: RuntimeConfig, adapter: T3HostAdapter, state?: Thread, request?: Pending): InboxCard | undefined {
-  const row = state?.row;
-  const latest = row?.latestVisibleMessage;
-  const closing = latest?.role === 'assistant' && !latest.streaming && !request
-    ? parseClosingBlock(latest.text, latest.updatedAt) : null;
-  const auth = !row;
-  const failed = row?.status === 'failed';
-  if (row && !request && !failed && closing?.state !== 'NEEDS YOU') return;
-  const summary = auth ? 'Pair ' + adapter.host.name + ' again'
-    : request ? (request.kind === 'user_input' ? 'Input requested in T3' : 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3')
-    : closing?.items[0]?.ask ?? (failed ? 'Run failed' : 'Reply requested');
-  const key = row ? scoped(adapter.host.id, row.id) : null;
-  const id = key ? key + '/' + (request?.id ?? latest?.id ?? 'failed') : '@signin/' + adapter.host.id;
-  const date = request?.createdAt ?? latest?.updatedAt ?? row?.updatedAt ?? adapter.host.addedAt;
-  const priority = auth || failed ? 'urgent' : 'high';
+/** The asks a thread waits on now, from what T3 has sent. */
+function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
+  const { row } = state;
+  const environmentId = adapter.host.id;
+  const make = (kind: AskInput['kind'], askId: string, askAt: string, content: Omit<AskContent, 'threadTitle' | 'title'>) => ({
+    id: scoped(environmentId, row.id) + '/' + askId, environmentId, nativeThreadId: row.id, askId, kind, askAt,
+    content: { ...content, title: row.title, threadTitle: row.title },
+  });
+  const asks: AskInput[] = [...state.requests.values()].map((request) => {
+    const summary = request.kind === 'user_input' ? 'Input requested in T3' : 'Review ' + request.kind.replaceAll('_', ' ') + ' in T3';
+    return make('request', request.id, request.createdAt, {
+      cardKind: 'decision', summary, body: summary, items: [], priority: 'high',
+    });
+  });
+  if (asks.length) return asks;
+  const closing = openClosingAsk(state.evidence);
+  if (closing?.closing) {
+    const summary = closing.closing.items[0]?.ask ?? 'Reply requested';
+    asks.push(make('closing', closing.id, closing.updatedAt, {
+      cardKind: 'decision', summary, body: closing.text || summary, items: closing.closing.items, priority: 'high',
+    }));
+  } else if (row.status === 'failed') {
+    const last = latestClosing(state.evidence);
+    const summary = last?.closing?.items[0]?.ask ?? 'Run failed';
+    asks.push(make('failed', 'failed:' + (row.latestRunId ?? row.latestRunStartedAt ?? 'run'), row.updatedAt, {
+      cardKind: 'failed_run', summary, body: row.latestVisibleMessage?.text ?? summary, items: [], priority: 'urgent',
+    }));
+  }
+  return asks;
+}
+
+function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
+  const summary = 'Pair ' + adapter.host.name + ' again';
+  const id = '@signin/' + adapter.host.id;
   return {
-    ...tags(adapter), id, fingerprint: id, threadId: key, threadTitle: row?.title ?? null,
-    threadLink: row ? link(adapter.host.id, row.id) : null,
-    source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread',
-    kind: auth ? 'auth_grant' : failed ? 'failed_run' : 'decision',
-    title: row?.title ?? summary, summary, body: request ? summary : latest?.text ?? summary,
-    workspace: classifyWorkspace(config, row?.title ?? ''), priority, basePriority: priority,
-    score: priority === 'urgent' ? 116 : 85, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
-    reversibleDefault: false, items: closing?.items ?? [], askCreatedAt: date, updatedAt: date,
+    ...tags(adapter), id, fingerprint: id, threadId: null, threadTitle: null, threadLink: null,
+    source: 't3', sourceRef: id, sender: adapter.host.name, channel: 'T3 Thread', kind: 'auth_grant',
+    title: summary, summary, body: summary, workspace: classifyWorkspace(config, ''), priority: 'urgent',
+    basePriority: 'urgent', score: 116, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
+    reversibleDefault: false, items: [], askCreatedAt: adapter.host.addedAt, updatedAt: adapter.host.addedAt,
     buriedTurns: 0, appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null,
-    metadata: { environment: { ...tags(adapter), threadId: row?.id, request: Boolean(request), signIn: auth } },
+    metadata: { environment: { ...tags(adapter), request: false, signIn: true } },
   };
 }
+
+function askCard(config: RuntimeConfig, adapter: T3HostAdapter, ask: StoredAsk, state?: Thread): InboxCard {
+  const { content } = ask;
+  const title = state?.row.title ?? content.threadTitle;
+  const key = scoped(ask.environmentId, ask.nativeThreadId);
+  const score = content.priority === 'urgent' ? 116 : 85;
+  return {
+    ...tags(adapter), id: ask.id, fingerprint: ask.id, threadId: key, threadTitle: title,
+    threadLink: link(ask.environmentId, ask.nativeThreadId), source: 't3', sourceRef: ask.id,
+    sender: adapter.host.name, channel: 'T3 Thread', kind: content.cardKind, title, summary: content.summary,
+    body: content.body, workspace: classifyWorkspace(config, title), priority: content.priority,
+    basePriority: content.priority, score, status: 'open', recommendedDefault: null, defaultDeadlinePkt: null,
+    reversibleDefault: false, items: content.items, askMessageId: ask.kind === 'closing' ? ask.askId : null,
+    askCreatedAt: ask.askAt, updatedAt: ask.updatedAt, buriedTurns: 0, appliedRuleIds: [], snoozedUntil: null,
+    resolvedAt: null, resolutionNote: null,
+    metadata: { environment: {
+      ...tags(adapter), threadId: ask.nativeThreadId, askId: ask.askId, request: ask.kind === 'request', signIn: false,
+    } },
+  };
+}
+
+const snoozed = (state?: Thread) => Boolean(state?.row.snoozedUntil && Date.parse(state.row.snoozedUntil) > Date.now());
 
 /** Reads never await network I/O. Each socket publishes independently, including during recovery. */
 export class EnvironmentAggregator {
   private hosts = new Map<string, Host>();
-  constructor(private readonly config: RuntimeConfig) {}
+  /** Called once for each ask the first time it is seen. */
+  onOpened?: (card: InboxCard) => void;
+
+  constructor(private readonly config: RuntimeConfig, private readonly asks: EnvironmentAskStore) {}
 
   attach(adapter: T3HostAdapter) {
     const prior = this.hosts.get(adapter.host.id);
     this.hosts.set(adapter.host.id, { adapter, threads: prior?.threads ?? new Map(), providers: prior?.providers ?? [] });
   }
-  remove(id: string) { this.hosts.delete(id); }
+
+  /** A disconnected machine takes its asks with it. */
+  remove(id: string) {
+    this.hosts.delete(id);
+    this.asks.forget(id);
+  }
+
   update(id: string, event: StreamEvent) {
     const host = this.hosts.get(id);
-    if (host) reduce(host, event);
+    if (!host) return;
+    const threads = reduce(host, event);
+    this.settle(host, threads, event.type === 'snapshot');
   }
+
   lookup(id: string, threadId: string) { return this.hosts.get(id)?.threads.get(threadId); }
+
+  /**
+   * Records the asks each changed thread waits on, and closes stored ones that T3 shows were dealt
+   * with. `listed` marks a full thread list: a stored ask whose thread is missing from it left T3.
+   */
+  private settle(host: Host, ids: readonly string[], listed: boolean) {
+    const environmentId = host.adapter.host.id;
+    for (const threadId of new Set(ids)) {
+      const state = host.threads.get(threadId);
+      const stored = this.asks.open(environmentId, threadId);
+      if (!state) {
+        for (const ask of stored) this.asks.resolve(ask.id, 'archived_or_deleted');
+        continue;
+      }
+      const live = liveAsks(host.adapter, state);
+      for (const ask of live) {
+        if (this.asks.record(ask) !== 'created' || !this.onOpened) continue;
+        const saved = this.asks.get(ask.id);
+        if (saved && !snoozed(state) && !this.heldLocally(saved)) this.onOpened(askCard(this.config, host.adapter, saved, state));
+      }
+      const current = new Set(live.map((ask) => ask.id));
+      for (const ask of stored) {
+        if (current.has(ask.id)) continue;
+        const note = ask.kind === 'request'
+          ? (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId)) ? 't3_request_completed' : null)
+          : closedBy({ ...ask, kind: ask.kind }, state.evidence, state.row.status === 'failed');
+        if (note) this.asks.resolve(ask.id, note);
+      }
+    }
+    if (listed) {
+      for (const ask of this.asks.open(environmentId)) {
+        if (!host.threads.has(ask.nativeThreadId)) this.asks.resolve(ask.id, 'archived_or_deleted');
+      }
+    }
+  }
+
+  /** This device's own store already has a card for the same ask, in any state. */
+  private heldLocally(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId'>) {
+    return ask.environmentId === this.config.t3EnvironmentId && this.asks.heldLocally(ask.nativeThreadId, ask.askId);
+  }
+
+  /**
+   * The open ask a reply may answer: stored, still open, on this thread, not a T3 request, and not
+   * one this device's own store already holds. The same rule decides what the inbox shows.
+   */
+  replyTarget(environmentId: string, threadId: string, cardId: string): StoredAsk | null {
+    const host = this.hosts.get(environmentId);
+    const ask = this.asks.get(cardId);
+    if (!host?.adapter.host.enabled || !ask || ask.status !== 'open' || ask.kind === 'request') return null;
+    if (ask.environmentId !== environmentId || ask.nativeThreadId !== threadId) return null;
+    const state = host.threads.get(threadId);
+    if (!state || snoozed(state) || this.heldLocally(ask)) return null;
+    return ask;
+  }
+
+  /** A reply went out through this ask. */
+  answered(id: string) {
+    this.asks.resolve(id, 'answered_in_dusk');
+  }
+
+  /** Open asks of enabled machines that may alert the operator: not snoozed in T3 and not held locally. */
+  pushable(): InboxCard[] {
+    return this.feed().cards.filter((card) => !isHostAlert(card) && !this.heldLocally(this.source(card)));
+  }
+
+  private source(card: InboxCard) {
+    const env = card.metadata.environment as EnvironmentSource | undefined;
+    return { environmentId: env?.environmentId ?? '', nativeThreadId: env?.threadId ?? '', askId: env?.askId ?? '' };
+  }
+
+  /** The workspace a paired machine's thread belongs to, for a thread key such as `@machine/thread`. */
+  workspaceOf(key: string): string | null {
+    for (const [environmentId, host] of this.hosts) {
+      const prefix = '@' + environmentId + '/';
+      if (!key.startsWith(prefix)) continue;
+      const state = host.threads.get(key.slice(prefix.length));
+      if (state) return classifyWorkspace(this.config, state.row.title);
+    }
+    return null;
+  }
 
   feed() {
     const cards: InboxCard[] = [];
@@ -123,18 +286,23 @@ export class EnvironmentAggregator {
     const providers = enabled.flatMap(({ adapter, providers }) => providers.map((p) => ({ ...p, ...tags(adapter) })));
     const threads = enabled.flatMap(({ adapter, threads }) => {
       const info = tags(adapter);
-      if (adapter.status === 'sign_in') cards.push(card(this.config, adapter)!);
+      if (adapter.status === 'sign_in') cards.push(signInCard(this.config, adapter));
+      const byThread = new Map<string, StoredAsk[]>();
+      for (const ask of this.asks.open(adapter.host.id)) {
+        byThread.set(ask.nativeThreadId, [...(byThread.get(ask.nativeThreadId) ?? []), ask]);
+      }
+      // A stored ask keeps its card while its machine is unreachable or before the thread list arrives.
+      for (const [threadId, asks] of byThread) {
+        const state = threads.get(threadId);
+        if (!snoozed(state)) cards.push(...asks.map((ask) => askCard(this.config, adapter, ask, state)));
+      }
       return [...threads.values()].map((state) => {
         const row = state.row;
         const threadId = scoped(info.environmentId, row.id);
         const threadLink = link(info.environmentId, row.id);
         const source = { ...info, threadLink, nativeThreadId: row.id };
         const requests = [...state.requests.values()].map((r) => ({ ...r, ...source }));
-        const open = (requests.length ? requests : [undefined]).flatMap((request) => {
-          const c = card(this.config, adapter, state, request);
-          return c && !(row.snoozedUntil && Date.parse(row.snoozedUntil) > Date.now()) ? [c] : [];
-        });
-        cards.push(...open);
+        const open = snoozed(state) ? [] : byThread.get(row.id) ?? [];
         const activeRun = row.activeRunId && active.has(row.status) ? {
           ...source, runId: row.activeRunId, status: row.status === 'running' || row.status === 'waiting'
             ? 'running' as const : 'starting' as const,
@@ -146,7 +314,7 @@ export class EnvironmentAggregator {
           status: open.length ? 'needs_you' : activeRun || state.queue.size || row.status === 'queued' ? 'running'
             : row.status === 'failed' ? 'failed' : 'idle',
           activeProvider: row.providerInstanceId, activeModel: row.modelSelection.model, lane: 'unknown',
-          blockedOnMeCount: open.length, blockedOnMeSummary: open.map((c) => c.summary),
+          blockedOnMeCount: open.length, blockedOnMeSummary: open.map((ask) => ask.content.summary),
           waitingOnOthersCount: 0, waitingOnOthersSummary: [], runningSummary: state.queue.size ? [state.queue.size + ' queued'] : [],
           runningWorkersCount: row.runningSubagentCount ?? 0, activeRun, hasActiveRun: Boolean(activeRun),
           itemCount: row.itemCount ?? 0, compactionRisk: false, openPrs: [], lastActivityAt: row.updatedAt,
@@ -178,7 +346,10 @@ export class EnvironmentAggregator {
     const cards = base.cards.flatMap((c) => c.threadId && c.source !== 'health'
       ? active ? [{ ...c, ...localMeta(c.threadId) }] : [] : [c]);
     const feed = this.feed();
-    const liveCards = filterCardsForView(feed.cards, hiddenWorkspaceIds, base.workspaces[0]?.id);
+    // This device's asks reach the inbox twice when it is paired with itself. Its own store wins,
+    // matched ask by ask across every state, so a newer ask on the same thread still shows.
+    const asks = feed.cards.filter((c) => isHostAlert(c) || !this.heldLocally(this.source(c)));
+    const added = filterCardsForView(asks, hiddenWorkspaceIds, base.workspaces[0]?.id);
     const liveStreams = filterItemsByVisibleWorkspaces(feed.workstreams, hiddenWorkspaceIds);
     const byId = new Map(liveStreams.map((w) => [w.threadId, w]));
     const activeRunsByThread: Record<string, ActiveRunInfo> = Object.fromEntries(
@@ -203,24 +374,22 @@ export class EnvironmentAggregator {
         status: w.blockedOnMeCount ? w.status : current.status,
       };
     }) : [];
-    const localCards = new Set(cards.filter((c) => c.status === 'open').map((c) => c.threadId));
     const localStreams = new Set(workstreams.map((w) => w.threadId));
-    const duplicate = (key: string, seen: Set<string | null>) => key.startsWith('@' + localId + '/') &&
-      seen.has(key.slice(localId.length + 2));
-    const added = liveCards.filter((c) => !c.threadId || !duplicate(c.threadId, localCards));
-    const streams = liveStreams.filter((w) => !duplicate(w.threadId, localStreams));
+    const streams = liveStreams.filter((w) => !(w.threadId.startsWith('@' + localId + '/') &&
+      localStreams.has(w.threadId.slice(localId.length + 2))));
     const open = [...cards, ...added].filter((c) => c.status === 'open');
     const counts = { ...base.counts, needsYou: open.length, urgent: open.filter((c) => c.priority === 'urgent').length,
       buried: open.filter((c) => c.buriedTurns > 0).length };
-    // The store counted this machine's asks, hidden ones too. Only the feed has the other machines'.
-    const asks = feed.cards.filter((c) => c.threadId && !c.threadId.startsWith('@' + localId + '/') && !isHostAlert(c));
+    // The store counted its own cards, hidden ones too. Only the stored asks hold the machines' asks.
+    const waiting = asks.filter((c) => !isHostAlert(c));
     const contextVisibility = base.contextVisibility && {
       ...base.contextVisibility,
       contexts: base.contextVisibility.contexts.map((context) => ({
         ...context,
-        activeItemCount: context.activeItemCount + asks.filter((c) => context.workspaceIds.includes(c.workspace)).length,
+        activeItemCount: context.activeItemCount + waiting.filter((c) => context.workspaceIds.includes(c.workspace)).length,
       })),
     };
+    // The machines' lists ride along for the browser. They are not part of the stored snapshot type.
     const result = {
       ...base, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
       activeRunsByThread,

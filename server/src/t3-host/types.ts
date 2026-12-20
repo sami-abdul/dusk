@@ -52,15 +52,26 @@ export const message = z.object({
   createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
   streaming: z.boolean().optional(),
 });
+// Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
+// threads out of the inbox, so a paired machine must not drop them at the wire.
+export const lineage = z.object({
+  parentThreadId: z.string().nullish(), rootThreadId: z.string().nullish(),
+  relationshipToParent: z.string().nullish(),
+}).nullish();
 export const shellThread = z.object({
   id: threadId, title: z.string(), updatedAt: z.string(), status: z.string(),
   providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
-  activeRunId: threadId.nullish(), latestRunStartedAt: z.string().nullish(),
+  createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
+  delegatedFrom: z.unknown().optional(),
+  activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(), latestRunStartedAt: z.string().nullish(),
   latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
+  latestUserAuthoredMessageAt: z.string().nullish(),
   itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
-  archivedAt: z.string().nullish(), settledAt: z.string().nullish(), snoozedUntil: z.string().nullish(),
+  archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
+  snoozedUntil: z.string().nullish(),
 });
 export type ShellThread = z.infer<typeof shellThread>;
+export type Message = z.infer<typeof message>;
 export const provider = z.object({
   instanceId: z.string(), driver: z.string(), displayName: z.string().optional(),
   enabled: z.boolean(), status: z.string(), auth: z.object({ status: z.string() }).optional(),

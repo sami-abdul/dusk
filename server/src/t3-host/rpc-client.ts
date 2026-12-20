@@ -13,7 +13,8 @@ interface Options {
   session: AuthSession;
   onEvent(event: StreamEvent): void;
   onChange(connected: boolean, authRejected?: boolean): void;
-  accepts(title: string): boolean;
+  /** Whether a thread may raise cards. Agent-made threads, forks and excluded titles stay out. */
+  accepts(thread: ShellThread): boolean;
   onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
   heartbeatMs?: number;
 }
@@ -213,7 +214,8 @@ export class RpcClient {
     const item = shell.parse(raw);
     const accept = (value: unknown) => {
       const t = shellThread.safeParse(value);
-      return t.success && !t.data.archivedAt && !t.data.settledAt && this.options.accepts(t.data.title) ? [t.data] : [];
+      return t.success && !t.data.archivedAt && !t.data.settledAt && !t.data.deletedAt && this.options.accepts(t.data)
+        ? [t.data] : [];
     };
     if (item.kind === 'snapshot' && item.snapshot) {
       const threads = item.snapshot.threads.flatMap(accept);

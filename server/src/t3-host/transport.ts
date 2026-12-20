@@ -32,7 +32,12 @@ function allowed(kind: RouteKind, ip: string) {
 }
 
 const invalid = () => new HostError('Use a valid T3 address for the selected route.');
-export function target(raw: string, kind?: RouteKind, relayIssued = false): Target {
+const plaintext = () => new HostError('Use an https address for a network route. Plain http is for this device only.');
+/**
+ * Checks an address for a route. Off this device, the address must be https, so a pairing code, a
+ * bearer token and the socket never cross the network in the clear, unless `allowInsecureLan` is set.
+ */
+export function target(raw: string, kind?: RouteKind, relayIssued = false, allowInsecureLan = false): Target {
   if (!/^https?:\/\/[^/?#\\\s@]+\/?$/i.test(raw)) throw invalid();
   const url = new URL(raw);
   const host = url.hostname;
@@ -40,6 +45,7 @@ export function target(raw: string, kind?: RouteKind, relayIssued = false): Targ
     : host.endsWith('.ts.net') || (isIPv4(host) && tailscale.check(host)) ? 'tailscale'
     : host.endsWith('.t3.codes') ? 't3_connect' : 'lan');
   if (url.port && Number(url.port) < 1024) throw invalid();
+  if (url.protocol === 'http:' && route !== 'local' && !allowInsecureLan) throw plaintext();
   if (isIPv4(host)) {
     if (!allowed(route, host) || route === 't3_connect') throw invalid();
   } else {
@@ -63,7 +69,7 @@ export function safeLookup(kind: RouteKind): LookupFunction {
   };
 }
 
-export function directTarget(input: Extract<PairRequest, { mode: 'direct' }>) {
+export function directTarget(input: Extract<PairRequest, { mode: 'direct' }>, allowInsecureLan = false) {
   let { code, url } = input;
   if (input.link) {
     if (code || url || /[\s\\]/.test(input.link)) throw invalid();
@@ -79,7 +85,7 @@ export function directTarget(input: Extract<PairRequest, { mode: 'direct' }>) {
     url = link.origin === 'https://app.t3.codes' ? link.searchParams.get('host') ?? '' : link.origin;
   }
   if (!url || !code) throw invalid();
-  return { target: target(url, input.route), credential: pairingCredential.parse(code) };
+  return { target: target(url, input.route, false, allowInsecureLan), credential: pairingCredential.parse(code) };
 }
 
 export async function requestJson(

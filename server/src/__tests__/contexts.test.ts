@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
 import { PushService } from '../services/push.js';
 import type {
-  CommsItem, ContextVisibilityState, DashboardSnapshot, HealthCheck, InboxCard, TrackerItem, TrackerSnapshot,
-  WorkspaceDefinition,
+  CommsItem, ContextVisibilityState, DashboardSnapshot, HealthCheck, InboxCard, TimelineUpdatedEvent, TrackerItem,
+  TrackerSnapshot, WorkspaceDefinition,
 } from '../types.js';
 import { listContexts } from '../contexts/service.js';
 import type { TrackerWorkspace } from '../workstreams/sources.js';
@@ -488,6 +488,30 @@ describe('background work of a hidden context', () => {
     expect(await setHidden('Studio', false)).toMatchObject({
       cards: [{ workspace: 'services' }], workstreams: [{ title: 'services rollout' }],
     });
+  });
+
+  it('keeps its live runs and thread IDs off the snapshot and the timeline stream', async () => {
+    askInThread('t-alpha', 'alpha rollout', 'Which region goes first?');
+    askInThread('t-services', 'services rollout', 'Which region goes first?');
+    for (const id of ['t-alpha', 't-services']) {
+      projection.prepare(`INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, 1, 'codex', 'slot', 'running', ?, NULL, '{}')`)
+        .run(`run-${id}`, id, minutesAgo(1));
+    }
+    await server.sync.syncNow();
+    expect(Object.keys((await snapshot()).activeRunsByThread ?? {}).sort()).toEqual(['t-alpha', 't-services']);
+    const events: TimelineUpdatedEvent[] = [];
+    server.sync.subscribeTimeline((event) => events.push(event));
+    const hidden = await setHidden('Studio', true);
+    expect(Object.keys(hidden.activeRunsByThread ?? {})).toEqual(['t-alpha']);
+    expect(JSON.stringify(await snapshot())).not.toContain('run-t-services');
+    const updatedAt = new Date().toISOString();
+    server.sync.emitTimelineUpdated({ threadIds: ['t-alpha', 't-services'], dbChanged: false, updatedAt });
+    server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged: false, updatedAt });
+    expect(events.map((event) => event.threadIds)).toEqual([['t-alpha']]);
+    await setHidden('Studio', false);
+    server.sync.emitTimelineUpdated({ threadIds: ['t-services'], dbChanged: false, updatedAt });
+    expect(events.map((event) => event.threadIds)).toEqual([['t-alpha'], ['t-services']]);
+    expect(Object.keys((await snapshot()).activeRunsByThread ?? {}).sort()).toEqual(['t-alpha', 't-services']);
   });
 
   it('is cleaned up by automation like any other', async () => {

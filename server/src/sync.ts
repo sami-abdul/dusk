@@ -96,6 +96,10 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 export class SyncEngine {
   /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
   environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
+  /** Paired machines' open asks, as cards that may alert the operator like stored ones. */
+  environmentPushCards?: () => InboxCard[];
+  /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
+  environmentThreadWorkspace?: (key: string) => string | null;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -143,6 +147,14 @@ export class SyncEngine {
   }
 
   emitTimelineUpdated(event: TimelineUpdatedEvent): void {
+    // A hidden context's thread IDs stay off the live stream, as they stay out of the snapshot.
+    const hidden = new Set(this.contexts.getState().hiddenWorkspaceIds);
+    if (hidden.size > 0) {
+      const workspaces = this.threadWorkspaces();
+      const threadIds = event.threadIds.filter((id) => !isWorkspaceHidden(workspaces(id) ?? '', hidden));
+      if (threadIds.length === 0 && !event.dbChanged && event.threadIds.length > 0) return;
+      event = { ...event, threadIds };
+    }
     for (const fn of this.timelineListeners) {
       try {
         fn(event);
@@ -150,6 +162,39 @@ export class SyncEngine {
         // ignore listener errors
       }
     }
+  }
+
+  /**
+   * Looks up the workspace each thread belongs to: a paired machine's from its live thread list,
+   * this device's from its workstreams and then its cards. Unknown threads return null.
+   */
+  private threadWorkspaces(): (threadId: string) => string | null {
+    let local: Map<string, string> | null = null;
+    return (threadId) => {
+      if (threadId.startsWith('@')) return this.environmentThreadWorkspace?.(threadId) ?? null;
+      if (!local) {
+        local = new Map();
+        const rows = this.store.db
+          .prepare('SELECT thread_id, workspace FROM cards WHERE thread_id IS NOT NULL ORDER BY updated_at')
+          .all() as { thread_id: string; workspace: string }[];
+        for (const row of rows) local.set(row.thread_id, row.workspace);
+        for (const w of this.store.listWorkstreams()) local.set(w.threadId, w.workspace);
+      }
+      return local.get(threadId) ?? null;
+    };
+  }
+
+  /**
+   * Sends alerts for cards held outside the card store, such as a paired machine's asks, through the
+   * same filter as stored cards: a hidden context stays quiet.
+   */
+  notifyCards(cards: readonly InboxCard[]): void {
+    const allowed = cards.filter(this.contexts.pushFilter());
+    if (allowed.length === 0) return;
+    void Promise.allSettled(allowed.map((card) => Promise.race([
+      this.push.notifyForCard(card),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
+    ]))).catch((err) => console.warn('[push] batch notify error:', err));
   }
 
   emitSnapshot(): DashboardSnapshot {
@@ -1947,7 +1992,11 @@ export class SyncEngine {
     if (notifyPush) {
       // Evaluate ALL open cards (push_sent_log deduplicates already-delivered cards, while
       // cards previously suppressed during PKT quiet hours automatically fire once quiet hours end).
-      const openPushCandidates = this.store.listCards('open').filter(this.contexts.pushFilter());
+      const openPushCandidates = [
+        ...this.store.listCards('open'),
+        // Paired machines' asks wait in their own table. They alert through the same filter.
+        ...(this.environmentPushCards?.() ?? []),
+      ].filter(this.contexts.pushFilter());
       if (openPushCandidates.length > 0) {
         const pushBatch = Promise.allSettled(
           openPushCandidates.map((card) =>
@@ -2057,9 +2106,14 @@ export class SyncEngine {
     );
 
     const coverage = this.store.getMeta('t3_coverage');
+    // A hidden context's runs stay out too: their thread and run IDs would name its work.
+    const workspaceOf = this.threadWorkspaces();
+    const activeRunsByThread = Object.fromEntries(
+      [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isWorkspaceHidden(workspaceOf(threadId) ?? '', hidden))
+    );
     const snapshot: DashboardSnapshot = {
       ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
-      activeRunsByThread: Object.fromEntries(this.activeRunsByThread),
+      activeRunsByThread,
       syncedAt: this.lastSyncedAt,
       snapshotSeq: ++this.snapshotSeq,
       serverBootId: this.serverBootId,

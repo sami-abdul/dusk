@@ -105,12 +105,12 @@ describe('Trust boundaries', () => {
   });
   it('accepts the hosted and app link formats and classifies routes without trusting URL credentials', () => {
     const code = randomUUID();
-    const url = 'http://dev-laptop.local:3773';
+    const url = 'https://dev-laptop.local:3773';
     const link = 'https://app.t3.codes/pair?host=' + encodeURIComponent(url) + '#token=' + code;
     expect(transport.directTarget({ mode: 'direct', link }).target).toEqual({ origin: url, kind: 'lan' });
     const nested = 't3code://pair?pairingUrl=' + encodeURIComponent(link);
     expect(transport.directTarget({ mode: 'direct', link: nested }).credential === code).toBe(true);
-    expect(transport.target('http://100.77.12.3:3373').kind).toBe('tailscale');
+    expect(transport.target('https://100.77.12.3:3373').kind).toBe('tailscale');
     expect(transport.target('https://dev-laptop.example.ts.net').kind).toBe('tailscale');
     expect(() => transport.directTarget({ mode: 'direct', link, code })).toThrow();
     expect(() => transport.target('http://app.t3.codes', 't3_connect')).toThrow();
@@ -181,14 +181,15 @@ describe('Trust boundaries', () => {
 
 const ask = { id: 'ask-id', role: 'assistant' as const, updatedAt: date, text: 'NEEDS YOU\nNeeds operator: Pick a colour\nDefault: wait' };
 const row: ShellThread = { id: 'same-thread', title: 'Build a layout', status: 'completed', providerInstanceId: 'provider',
-  modelSelection: { model: 'model-1' }, updatedAt: date, latestVisibleMessage: ask };
+  modelSelection: { model: 'model-1' }, updatedAt: date, latestVisibleMessage: ask, createdBy: 'user' };
 const catalog = { instanceId: 'provider', driver: 'test', enabled: true, status: 'ready', models: [{ slug: 'model-1', name: 'First' }] };
 
 async function mockServer(id: string) {
   const auth = session();
   const code = randomUUID();
   const tickets = new Set<string>();
-  const state = { lastMessage: ask, reads: 0, reject: false, sockets: 0, acks: 0, pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[] };
+  const state = { lastMessage: ask, messages: null as object[] | null, reads: 0, reject: false, sockets: 0, acks: 0,
+    pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[] };
   const server = createServer(async (req, res) => {
     const respond = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -246,7 +247,8 @@ async function mockServer(id: string) {
       if (frame.tag === 'orchestration.dispatchCommand') state.sent.push(frame.payload);
       if (frame.tag === 'orchestration.getThreadProjection') state.reads++;
       const value = frame.tag === 'server.getConfig' ? config :
-        frame.tag === 'orchestration.getThreadProjection' ? { messages: [state.lastMessage], runtimeRequests: [], runs: [] } : { sequence: 42 };
+        frame.tag === 'orchestration.getThreadProjection'
+          ? { messages: state.messages ?? [state.lastMessage], runtimeRequests: [], runs: [] } : { sequence: 42 };
       client.send(JSON.stringify({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } }));
     });
   });
@@ -297,7 +299,7 @@ describe('Authenticated RPC and environment routes', () => {
     vi.spyOn(transport, 'exchange').mockResolvedValueOnce(a).mockResolvedValueOnce(b);
     vi.spyOn(transport, 'verifySession').mockImplementation(async (_target, session) => session.scopes);
     vi.spyOn(RpcClient.prototype, 'start').mockImplementation(() => {});
-    for (const url of ['http://workstation.local:3773', 'https://dev-laptop.example.ts.net']) {
+    for (const url of ['https://workstation.local:3773', 'https://dev-laptop.example.ts.net']) {
       expect((await call('POST', '/pair', { mode: 'direct', url, code: randomUUID() })).status).toBe(200);
     }
     const list = (await call('GET')).body;
@@ -391,13 +393,15 @@ describe('Authenticated RPC and environment routes', () => {
     expect((await call('POST', path, { ...input, cardId: 'stale' })).status).toBe(409);
     expect((await call('POST', path, input)).status).toBe(200);
     expect((await call('POST', path, input)).status).toBe(409);
+    // A different request ID cannot answer the same ask twice: the reply closed it.
+    expect((await call('POST', path, { ...input, requestId: randomUUID() })).status).toBe(409);
+    expect((await call('GET', '/feed')).body.cards).toEqual([]);
     expect(host.state.sent[0]).toMatchObject({
       type: 'message.dispatch', createdBy: 'user', creationSource: 'web', commandId: input.requestId,
       text: input.text, threadId: row.id, dispatchMode: { type: 'start_immediately' },
     });
     host.drop();
     await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('degraded'));
-    expect((await call('GET', '/feed')).body.cards[0].stale).toBe(true);
     await vi.waitFor(() => expect(host.state.sockets).toBe(2), { timeout: 2000 });
     expect(host.state.sent).toHaveLength(1);
   });
@@ -578,3 +582,206 @@ it('hides a context on every paired machine while their feeds keep running, and 
 });
 
 type EnvironmentCard = { environmentId: string };
+
+describe('Paired-machine asks are stored and reconciled', () => {
+  const at = (minutes: number) => new Date(Date.parse(date) + minutes * 60_000).toISOString();
+  const said = (id: string, role: 'user' | 'assistant', text: string, minutes: number, createdBy: string = role) =>
+    ({ id, role, text, updatedAt: at(minutes), createdAt: at(minutes), createdBy: createdBy === 'assistant' ? 'agent' : createdBy });
+  const askCardId = (ask: string) => '@dev-laptop/same-thread/' + ask;
+  const shown = (snapshot: DashboardSnapshot) => snapshot.cards.map((c) => c.id).sort();
+  const shell = (thread: object) => ({ kind: 'thread.updated', thread: { ...row, latestVisibleMessage: null, ...thread } });
+
+  /** This device paired with itself: its store also holds a card for the stream's ask. */
+  async function selfPaired() {
+    const f = await fixture();
+    await f.pair();
+    const live: InboxCard = (await f.call('GET', '/feed')).body.cards[0];
+    expect(live.id).toBe(askCardId('ask-id'));
+    const keep = (id: string, overrides: Partial<InboxCard> = {}) => f.store.upsertCard({
+      ...live, id, fingerprint: id, threadId: row.id, metadata: {}, askMessageId: 'ask-id', ...overrides,
+    }).card;
+    const reply = (cardId: string) => f.call('POST', '/' + f.host.id + '/reply', {
+      environmentId: f.host.id, cardId, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
+    });
+    return { ...f, live, keep, reply };
+  }
+
+  it('keeps a snoozed, done or hidden local card from coming back as an open duplicate, past the snapshot limit', async () => {
+    const { sync, store, keep, reply, host } = await selfPaired();
+    // Before this device's store has read the ask, the stream's card is the only one.
+    expect(shown(sync.buildSnapshot())).toEqual([askCardId('ask-id')]);
+    const local = keep('local-ask');
+    for (const [status, opts] of [
+      ['snoozed', { snoozedUntil: at(60 * 24 * 365 * 10) }], ['done', { resolutionNote: 'manual_done' }],
+      ['hidden', { resolutionNote: 'suppressed_by_rule' }],
+    ] as const) {
+      store.updateCardStatus(local.id, status, opts);
+      const snapshot = sync.buildSnapshot();
+      expect(snapshot.cards.map((c) => c.id)).not.toContain(askCardId('ask-id'));
+      expect(snapshot.counts.needsYou).toBe(0);
+      expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    }
+    // Seventy newer resolved cards push the local one past the snapshot's 60-row archive.
+    store.updateCardStatus(local.id, 'done', { resolutionNote: 'manual_done' });
+    for (let i = 0; i < 70; i++) {
+      store.upsertCard({ ...local, id: 'other-' + i, fingerprint: 'other-' + i, threadId: 'other-' + i, askMessageId: 'm-' + i,
+        status: 'done', resolvedAt: at(5), resolutionNote: 'manual_done' });
+    }
+    const snapshot = sync.buildSnapshot();
+    expect(snapshot.cards.some((c) => c.id === local.id)).toBe(false);
+    expect(snapshot.cards.map((c) => c.id)).not.toContain(askCardId('ask-id'));
+    expect(host.state.sent).toEqual([]);
+  });
+
+  it('shows and accepts a reply to a newer ask on a thread whose older ask is open locally', async () => {
+    const { sync, keep, reply, host, call } = await selfPaired();
+    keep('local-q1');
+    const q2 = said('q2', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: medium', 5);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: q2, updatedAt: at(5) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('q2')]));
+    const snapshot = sync.buildSnapshot();
+    expect(shown(snapshot)).toEqual([askCardId('q2'), 'local-q1']);
+    expect(snapshot.counts.needsYou).toBe(2);
+    host.state.messages = [ask, q2];
+    expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    expect((await reply(askCardId('q2'))).status).toBe(200);
+    expect(host.state.sent).toHaveLength(1);
+  });
+
+  it('keeps an unanswered ask through progress messages and a reconnect, and closes it on a real answer', async () => {
+    const { host, call, reply, sync } = await selfPaired();
+    const progress = said('progress-1', 'assistant', 'Still checking the colour tokens.', 2);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: progress, updatedAt: at(2) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage.id).toBe('progress-1'));
+    expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('ask-id')]);
+    // The socket drops and comes back. The thread list carries no bodies, and the window holds both messages.
+    host.state.messages = [ask, progress];
+    host.drop();
+    await vi.waitFor(() => expect(host.state.sockets).toBe(2), { timeout: 2500 });
+    await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('online'));
+    await vi.waitFor(() => expect(host.state.reads).toBeGreaterThanOrEqual(2));
+    expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('ask-id')]);
+    expect(sync.buildSnapshot().counts.needsYou).toBe(1);
+    // An agent's own user-role message is not an answer either.
+    const nudge = said('nudge', 'user', 'Continue.', 3, 'agent');
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: nudge, updatedAt: at(3) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage.id).toBe('nudge'));
+    expect((await call('GET', '/feed')).body.cards).toHaveLength(1);
+    // The ask can still be answered from the inbox.
+    host.state.messages = [ask, progress, nudge];
+    expect((await reply(askCardId('ask-id'))).status).toBe(200);
+    expect((await call('GET', '/feed')).body.cards).toEqual([]);
+  });
+
+  it('closes an ask when a person answers in T3 or a later closing block replaces it', async () => {
+    const { host, call } = await selfPaired();
+    const answer = said('answer', 'user', 'Blue, please.', 4);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: answer, updatedAt: at(4) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toEqual([]));
+    const next = said('next', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a font\nDefault: wait', 6);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: next, updatedAt: at(6) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('next')]));
+    const done = said('done', 'assistant', 'DONE\nNeeds operator: nothing\nDefault: none', 8);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: done, updatedAt: at(8) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toEqual([]));
+  });
+
+  it('keeps agent-made, forked, delegated and subagent threads out of the inbox', async () => {
+    const { host, call } = await fixture();
+    const children = [
+      { id: 'agent-made', createdBy: 'agent' },
+      { id: 'forked', lineage: { parentThreadId: row.id, relationshipToParent: 'fork', rootThreadId: row.id } },
+      { id: 'subagent', lineage: { parentThreadId: null, relationshipToParent: 'subagent', rootThreadId: row.id } },
+      { id: 'child', parentThreadId: row.id },
+      { id: 'delegated', delegatedFrom: { threadId: row.id } },
+      { id: 'thread:subagent:worker' },
+      { id: 'thread:delegated-task:task' },
+    ];
+    const res = await call('POST', '/pair', { mode: 'direct', url: host.origin, code: host.code });
+    expect(res.status).toBe(200);
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toHaveLength(1));
+    for (const child of children) host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, ...child } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const feed = (await call('GET', '/feed')).body;
+    expect(feed.threads.map((t: { threadId: string }) => t.threadId)).toEqual([row.id]);
+    expect(feed.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('ask-id')]);
+  });
+
+  it('keeps stored asks across a restart while the machine is offline, counts them and alerts once per ask', async () => {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const workspace = (id: string, title: string) => ({ id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [] });
+    const none = path.join(dir, 'none');
+    const options = { dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none,
+      workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+    } };
+    const { OnboardingAwarePushService } = await import('../onboarding/apply.js');
+    const notified = vi.spyOn(OnboardingAwarePushService.prototype, 'notifyForCard').mockResolvedValue(false);
+    const first = await createApp(options);
+    const feed = async (app: typeof first.app) => (await app.inject('/api/environments/feed')).json();
+    await vi.waitFor(async () => expect((await feed(first.app)).cards).toHaveLength(1), { timeout: 2500 });
+    await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(1));
+    expect(notified.mock.calls[0][0]).toMatchObject({ id: '@workstation-alpha/same-thread/ask-id', workspace: 'alpha' });
+    await first.app.close();
+    // The machine goes away. The ask was never answered, so it stays, marked out of date.
+    host.state.reject = true;
+    host.drop();
+    const second = await createApp(options);
+    cleanup.push(async () => { await second.app.close(); });
+    const cards: InboxCard[] = (await feed(second.app)).cards;
+    expect(cards.map((c) => [c.id, (c as InboxCard & { stale: boolean }).stale])).toEqual([['@workstation-alpha/same-thread/ask-id', true]]);
+    const snapshot = second.sync.buildSnapshot();
+    expect(snapshot.counts.needsYou).toBe(1);
+    expect(snapshot.contextVisibility?.contexts.map((c) => [c.contextId, c.activeItemCount])).toEqual([['alpha', 1], ['beta', 0]]);
+    // The sync's alert pass takes it up with the stored cards. The push log keeps it to one alert.
+    notified.mockClear();
+    await second.sync.syncNow(true);
+    expect(notified.mock.calls.map(([card]) => card.id)).toContain('@workstation-alpha/same-thread/ask-id');
+    // Hidden, the ask stays counted in Settings, leaves the inbox and stays quiet.
+    await second.app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'alpha', hidden: true } });
+    const hidden = second.sync.buildSnapshot();
+    // Only the machine's own sign-in alert stays in view, moved to a visible context.
+    expect(hidden.cards.map((c) => [c.id, c.workspace])).toEqual([['@signin/workstation-alpha', 'beta']]);
+    expect(hidden.contextVisibility?.contexts.find((c) => c.contextId === 'alpha')?.activeItemCount).toBe(1);
+    notified.mockClear();
+    await second.sync.syncNow(true);
+    expect(notified.mock.calls.map(([card]) => card.id)).not.toContain('@workstation-alpha/same-thread/ask-id');
+    // Shown again, it is back in the inbox. Like a stored card, it does not alert for arriving while hidden.
+    await second.app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'alpha', hidden: false } });
+    expect(second.sync.buildSnapshot().cards.map((c) => c.id)).toContain('@workstation-alpha/same-thread/ask-id');
+    notified.mockClear();
+    await second.sync.syncNow(true);
+    expect(notified.mock.calls.map(([card]) => card.id)).not.toContain('@workstation-alpha/same-thread/ask-id');
+  }, 30_000);
+});
+
+describe('Network routes need https', () => {
+  it('refuses plain http off this device unless insecure LAN routes are allowed', () => {
+    for (const url of ['http://workstation.local:3773', 'http://192.168.1.20:3773', 'http://100.77.12.3:3373',
+      'http://dev-laptop.example.ts.net']) {
+      expect(() => transport.target(url)).toThrow('https');
+      expect(transport.target(url, undefined, false, true).origin).toBe(url);
+    }
+    const code = randomUUID();
+    expect(() => transport.directTarget({ mode: 'direct', url: 'http://workstation.local:3773', code })).toThrow('https');
+    expect(transport.directTarget({ mode: 'direct', url: 'http://workstation.local:3773', code }, true).target.kind).toBe('lan');
+    expect(transport.target('http://127.0.0.1:3773').kind).toBe('local');
+    expect(transport.target('http://localhost:3773').kind).toBe('local');
+    expect(transport.target('https://workstation.local:3773').kind).toBe('lan');
+  });
+
+  it('refuses to pair over plain LAN http through the route', async () => {
+    const { call } = await fixture();
+    const res = await call('POST', '/pair', { mode: 'direct', url: 'http://workstation.local:3773', code: randomUUID() });
+    expect(res.status).toBe(400);
+    expect((await call('GET')).body.environments).toEqual([]);
+  });
+});

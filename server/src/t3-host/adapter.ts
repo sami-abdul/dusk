@@ -5,15 +5,22 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { checkThreadExclusionStatus, getT3DbChangeSignature, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
-import { isExcludedThreadTitle } from '../config.js';
+import { isExcludedThreadTitle, isOperatorRootThread } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
+import { stillOpenIn, type StoredAsk } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import { RpcClient } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { describe, target, verifySession, type Target } from './transport.js';
 import type { EnvironmentView } from '@dusk/shared/types';
 import { HostError, dispatchPayload, environmentId, pairingCredential,
-  type Dispatch, type Environment, type HostStatus, type Patch, type Route, type StreamEvent } from './types.js';
+  type Dispatch, type Environment, type HostStatus, type Message, type Patch, type Route, type StreamEvent } from './types.js';
+
+/** A message from the local history reader, in the shape T3's stream uses. */
+function asMessage(m: { id: string; role: string; text: string; createdAt: string; createdBy?: string | null }): Message {
+  const role = m.role === 'user' || m.role === 'assistant' ? m.role : 'system';
+  return { id: m.id, role, text: m.text, updatedAt: m.createdAt, createdAt: m.createdAt, createdBy: m.createdBy ?? undefined };
+}
 
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
   const directory = config.t3DataDir;
@@ -63,7 +70,7 @@ export class T3HostAdapter {
   }
 
   private address(route: Route) {
-    return target(route.origin!, route.kind, route.kind === 't3_connect');
+    return target(route.origin!, route.kind, route.kind === 't3_connect', this.config.allowInsecureLan);
   }
 
   private compatible() {
@@ -123,7 +130,7 @@ export class T3HostAdapter {
   private attach(route: Route) {
     const client: RpcClient = new RpcClient({
       environmentId: this.host.id, target: this.address(route), session: this.store.session(this.host, route.kind),
-      accepts: (title) => !isExcludedThreadTitle(this.config, title),
+      accepts: (thread) => isOperatorRootThread(this.config, thread),
       onChange: (connected, unauthorized) => {
         if (client !== this.client || this.stopped) return;
         this.connected = connected;
@@ -145,7 +152,7 @@ export class T3HostAdapter {
         this.hints = hints.slice(0, 16).flatMap((hint) => {
           const kind = hint.kind === 'tailnet' ? 'tailscale' : 'lan';
           if (this.host.routes.some((r) => r.kind === kind)) return [];
-          try { return [target(hint.httpBaseUrl, kind)]; } catch { return []; }
+          try { return [target(hint.httpBaseUrl, kind, false, this.config.allowInsecureLan)]; } catch { return []; }
         });
       },
     });
@@ -172,13 +179,20 @@ export class T3HostAdapter {
     return (await this.client.timeline(id)).messages;
   }
 
-  async dispatch(input: Dispatch, expectedMessageId?: string) {
+  /**
+   * Sends a confirmed reply. With `ask`, the thread is read from T3 first and the reply goes out only
+   * while that ask is still the one the thread waits on: an agent's progress message since then is
+   * fine, a person's answer or a newer closing block is not.
+   */
+  async dispatch(input: Dispatch, ask?: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'>) {
     const data = dispatchPayload.parse(input);
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
+    const changed = () => new HostError('The thread changed. Review the latest message in T3.', 409);
     if (this.status === 'compatibility') {
       if (await checkThreadExclusionStatus(this.config, data.threadId) !== 'allowed') throw new HostError('Thread unavailable.', 403);
-      if (expectedMessageId && (await this.timeline(data.threadId)).at(-1)?.id !== expectedMessageId) {
-        throw new HostError('The thread changed. Review the latest message in T3.', 409);
+      if (ask) {
+        const read = await getThreadTimelineMessagesWithMeta(this.config, data.threadId);
+        if (!stillOpenIn(ask, (read?.messages ?? []).map(asMessage))) throw changed();
       }
       const sent = await dispatchToT3Thread(this.config, data.threadId, data.text);
       if (!sent.ok) throw new HostError('Check T3 before retrying.', 502);
@@ -189,9 +203,7 @@ export class T3HostAdapter {
     const live = await client.timeline(data.threadId);
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
         || live.thread.archivedAt || live.thread.settledAt)) throw new HostError('Thread unavailable.', 403);
-    if (expectedMessageId && live.messages.at(-1)?.id !== expectedMessageId) {
-      throw new HostError('The thread changed. Review the latest message in T3.', 409);
-    }
+    if (ask && !stillOpenIn(ask, live.messages)) throw changed();
     if (live.runtimeRequests.some((r) => r.status === 'pending')) {
       throw new HostError('Answer the pending request in T3 first.', 409);
     }

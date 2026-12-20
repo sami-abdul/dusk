@@ -172,6 +172,8 @@ export interface EnvironmentSource {
   stale: boolean;
   linkOut: LinkOutTarget;
   threadId?: string;
+  /** The assistant message, runtime request or failed run the card answers. */
+  askId?: string;
   /** The thread waits on a T3 request the operator answers in T3. */
   request?: boolean;
   /** The environment rejected its session and needs pairing again. */

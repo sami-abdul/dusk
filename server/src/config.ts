@@ -102,6 +102,7 @@ export function loadConfig(homeDir: string = os.homedir()): RuntimeConfig {
       userOverrides.tailscaleUrl ??
       `http://${host}:${port}`,
     apiToken: process.env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
+    allowInsecureLan: process.env.COMMAND_INBOX_ALLOW_INSECURE_LAN === '1' || userOverrides.allowInsecureLan === true,
     t3EnvironmentId: userOverrides.t3EnvironmentId ?? readEnvironmentId(homeDir),
     t3DataDir: userOverrides.t3DataDir ?? path.join(homeDir, '.t3', 'userdata'),
     t3HistoryBin:
@@ -200,4 +201,32 @@ export function isMetaThreadTitle(config: RuntimeConfig, title: string): boolean
     }
   }
   return false;
+}
+
+/** Thread ID prefixes T3 gives to threads that an agent or a project made, not a person. */
+export const NON_ROOT_THREAD_PREFIXES = ['thread:project:', 'thread:delegated-task:', 'thread:subagent:'] as const;
+
+/** The origin fields of a T3 thread, as the local projection and a paired machine's stream both carry them. */
+export interface ThreadOrigin {
+  id: string;
+  title: string;
+  createdBy?: string | null;
+  parentThreadId?: string | null;
+  lineage?: { parentThreadId?: string | null; relationshipToParent?: string | null } | null;
+  delegatedFrom?: unknown;
+}
+
+/**
+ * A thread a person started at the top level. Only these raise decision cards: a fork, a subagent,
+ * a delegated task or a project thread is an agent's work. The local reader and every paired machine
+ * apply this one rule, so the same thread cannot raise a card on one path and not on the other.
+ */
+export function isOperatorRootThread(config: RuntimeConfig, thread: ThreadOrigin): boolean {
+  if (thread.createdBy !== 'user') return false;
+  if (thread.parentThreadId || thread.lineage?.parentThreadId) return false;
+  const relation = thread.lineage?.relationshipToParent;
+  if (relation === 'subagent' || relation === 'fork') return false;
+  if (thread.delegatedFrom !== undefined && thread.delegatedFrom !== null) return false;
+  if (NON_ROOT_THREAD_PREFIXES.some((prefix) => thread.id.startsWith(prefix))) return false;
+  return !isExcludedThreadTitle(config, thread.title) && !isMetaThreadTitle(config, thread.title);
 }
