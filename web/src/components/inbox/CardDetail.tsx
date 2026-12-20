@@ -778,122 +778,137 @@ export function CardDetail({
 
   return (
     <div data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
-      {/* Row 1: header, 48px */}
-      <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-[var(--hairline)] px-3 sm:px-4">
-        {onBack && (
-          <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to Needs you" className="lg:hidden" onClick={onBack}>
-            <ArrowLeft />
-          </Button>
-        )}
-        {open && <SignalMeter level={level} />}
-        <div className="min-w-0 flex-1">
-          <h2
-            data-card-source
-            className="truncate text-[13.5px] leading-[18px] text-[var(--ink)]"
-            style={{ fontVariationSettings: '"wght" 600' }}
-          >
-            {cardSource(card)}
-          </h2>
-          <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-            <span className="truncate">{meta}</span>
-            {threadCount > 1 && (
-              <button
-                type="button"
-                onClick={onToggleThreadFilter}
-                aria-pressed={threadFilterActive}
-                className="shrink-0 rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
-              >
-                {threadFilterActive ? 'Show all threads' : `${threadCount} in thread`}
-              </button>
+      {/* Row 1: responsive header — wraps toolbar onto a compact second row before title/meta can collapse */}
+      <div className="relative shrink-0">
+        <header
+          data-card-header
+          className="flex min-h-12 flex-wrap items-start justify-between gap-x-2.5 gap-y-2 border-b border-[var(--hairline)] px-3 py-2 sm:px-4"
+        >
+          <div className="flex min-w-[min(100%,220px)] flex-1 items-center gap-2.5 lg:min-w-[min(100%,240px)] xl:min-w-[min(100%,220px)]">
+            {onBack && (
+              <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to Needs you" className="shrink-0 lg:hidden" onClick={onBack}>
+                <ArrowLeft />
+              </Button>
             )}
-          </p>
-        </div>
+            {open && <SignalMeter level={level} />}
+            <div data-card-title-block className="min-w-[160px] flex-1">
+              <h2
+                data-card-source
+                className="truncate text-[13.5px] leading-[18px] text-[var(--ink)]"
+                style={{ fontVariationSettings: '"wght" 600' }}
+              >
+                {cardSource(card)}
+              </h2>
+              <p
+                data-card-context
+                className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]"
+              >
+                <span className="truncate">{meta}</span>
+                {threadCount > 1 && (
+                  <button
+                    type="button"
+                    onClick={onToggleThreadFilter}
+                    aria-pressed={threadFilterActive}
+                    className="shrink-0 rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
+                  >
+                    {threadFilterActive ? 'Show all threads' : `${threadCount} in thread`}
+                  </button>
+                )}
+              </p>
+            </div>
+          </div>
 
-        {threadUrl && (
-          <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3">
-            <a href={threadUrl} target="_blank" rel="noopener noreferrer">
-              <ExternalLink />
-            </a>
-          </Button>
-        )}
+          {(threadUrl || open) && (
+            <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
+              {threadUrl && (
+                <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
+                  <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink />
+                  </a>
+                </Button>
+              )}
 
-        {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
-        {open && (
-          <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
-            <GlassButtonGroupItem
-              aria-label="Mark done"
-              data-action="done"
-              disabled={anyHeaderBusy}
-              onClick={() => void markDone()}
-            >
-              {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
-              <span className="ml-1.5 hidden text-[12.5px] md:inline">Done</span>
-            </GlassButtonGroupItem>
-            <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
-              <DropdownTrigger
-                render={
-                  <GlassButtonGroupItem aria-label="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
-                    {headerSnoozeBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <Clock className="size-3.5" />}
-                    <span className="ml-1.5 hidden text-[12.5px] md:inline">Snooze</span>
+              {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
+              {open && (
+                <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
+                  <GlassButtonGroupItem
+                    aria-label="Mark done"
+                    title="Mark done"
+                    data-action="done"
+                    disabled={anyHeaderBusy}
+                    onClick={() => void markDone()}
+                  >
+                    {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
+                    <span className="ml-1.5 hidden text-[12.5px] xl:inline">Done</span>
                   </GlassButtonGroupItem>
-                }
-              />
-              <DropdownContent align="end">
-                <DropdownLabel>Snooze until</DropdownLabel>
-                <MenuItem index={0} label="In 1 hour" onSelect={() => void snooze(new Date(Date.now() + 3600_000).toISOString())} />
-                <MenuItem index={1} label="In 4 hours" onSelect={() => void snooze(new Date(Date.now() + 4 * 3600_000).toISOString())} />
-                <MenuItem index={2} label="Tomorrow 09:00 PKT" onSelect={() => void snooze(tomorrowMorningPktIso())} />
-                <MenuItem index={3} label="In 24 hours" onSelect={() => void snooze(new Date(Date.now() + 24 * 3600_000).toISOString())} />
-              </DropdownContent>
-            </DropdownMenu>
-            <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
-              <DropdownTrigger
-                render={
-                  <GlassButtonGroupItem aria-label="Set priority" data-action="priority" disabled={anyHeaderBusy}>
-                    {headerPriorityBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <SlidersHorizontal className="size-3.5" />}
-                    <span className="ml-1.5 hidden text-[12.5px] md:inline">Priority</span>
+                  <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
+                    <DropdownTrigger
+                      render={
+                        <GlassButtonGroupItem aria-label="Snooze card" title="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
+                          {headerSnoozeBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <Clock className="size-3.5" />}
+                          <span className="ml-1.5 hidden text-[12.5px] xl:inline">Snooze</span>
+                        </GlassButtonGroupItem>
+                      }
+                    />
+                    <DropdownContent align="end">
+                      <DropdownLabel>Snooze until</DropdownLabel>
+                      <MenuItem index={0} label="In 1 hour" onSelect={() => void snooze(new Date(Date.now() + 3600_000).toISOString())} />
+                      <MenuItem index={1} label="In 4 hours" onSelect={() => void snooze(new Date(Date.now() + 4 * 3600_000).toISOString())} />
+                      <MenuItem index={2} label="Tomorrow 09:00 PKT" onSelect={() => void snooze(tomorrowMorningPktIso())} />
+                      <MenuItem index={3} label="In 24 hours" onSelect={() => void snooze(new Date(Date.now() + 24 * 3600_000).toISOString())} />
+                    </DropdownContent>
+                  </DropdownMenu>
+                  <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
+                    <DropdownTrigger
+                      render={
+                        <GlassButtonGroupItem aria-label="Set priority" title="Set priority" data-action="priority" disabled={anyHeaderBusy}>
+                          {headerPriorityBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <SlidersHorizontal className="size-3.5" />}
+                          <span className="ml-1.5 hidden text-[12.5px] xl:inline">Priority</span>
+                        </GlassButtonGroupItem>
+                      }
+                    />
+                    <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
+                      <DropdownLabel>Priority, remembered for this source</DropdownLabel>
+                      {PRIORITIES.map((priority, index) => (
+                        <MenuItem
+                          key={priority}
+                          index={index}
+                          label={PRIORITY_LABELS[priority]}
+                          checked={card.priority === priority}
+                          onSelect={() => void setPriority(priority)}
+                        />
+                      ))}
+                    </DropdownContent>
+                  </DropdownMenu>
+                  <GlassButtonGroupItem
+                    aria-label="Hide and teach"
+                    title="Hide and teach"
+                    data-action="hide"
+                    aria-expanded={hideOpen}
+                    disabled={anyHeaderBusy}
+                    onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
+                  >
+                    {headerHideBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <EyeOff className="size-3.5" />}
+                    <span className="ml-1.5 hidden text-[12.5px] xl:inline">Hide</span>
                   </GlassButtonGroupItem>
-                }
-              />
-              <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
-                <DropdownLabel>Priority, remembered for this source</DropdownLabel>
-                {PRIORITIES.map((priority, index) => (
-                  <MenuItem
-                    key={priority}
-                    index={index}
-                    label={PRIORITY_LABELS[priority]}
-                    checked={card.priority === priority}
-                    onSelect={() => void setPriority(priority)}
-                  />
-                ))}
-              </DropdownContent>
-            </DropdownMenu>
-            <GlassButtonGroupItem
-              aria-label="Hide and teach"
-              data-action="hide"
-              aria-expanded={hideOpen}
-              disabled={anyHeaderBusy}
-              onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
-            >
-              {headerHideBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <EyeOff className="size-3.5" />}
-              <span className="ml-1.5 hidden text-[12.5px] md:inline">Hide</span>
-            </GlassButtonGroupItem>
-          </GlassButtonGroup>
-        )}
-      </header>
+                </GlassButtonGroup>
+              )}
+            </div>
+          )}
+        </header>
 
-      <AnimatePresence>
-        {hideOpen && (
-          <motion.div
-            role="dialog"
-            aria-label="Hide this card"
-            data-hide-dialog
-            initial={{ opacity: 0, y: -6, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -4, scale: 0.98, transition: spring.fast.exit }}
-            transition={spring.fast}
-            className="absolute top-[52px] right-3 z-30 w-[min(400px,calc(100%-1.5rem))] origin-top-right rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-4 shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]"
-          >
+        <AnimatePresence>
+          {hideOpen && (
+            <motion.div
+              role="dialog"
+              aria-label="Hide this card"
+              data-hide-dialog
+              initial={{ opacity: 0, y: -6, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.98, transition: spring.fast.exit }}
+              transition={spring.fast}
+              className="absolute top-full right-3 z-30 mt-1 w-[min(400px,calc(100%-1.5rem))] origin-top-right rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-4 shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]"
+            >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-[13.5px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
                 Why didn&apos;t this need you?
@@ -947,6 +962,7 @@ export function CardDetail({
           </motion.div>
         )}
       </AnimatePresence>
+      </div>
 
       {timeline.error && (
         <div
@@ -972,9 +988,19 @@ export function CardDetail({
         </div>
       )}
 
+      {/* Rows 2 + 3: scrollable together on short landscape viewports so chat never collapses or overlaps Decisions */}
+      <div
+        data-card-body
+        className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto"
+      >
       {/* Row 2: the conversation */}
       {/* The view is placed on the ask, not pinned to the end, so the scroller does not follow. */}
-      <MessageScroller autoScroll={false} label="Conversation" className="min-h-0 flex-1" viewportClassName="px-3 pt-3 pb-4 sm:px-5">
+      <MessageScroller
+        autoScroll={false}
+        label="Conversation"
+        className="min-h-0 flex-1 [@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0"
+        viewportClassName="px-3 pt-3 pb-4 sm:px-5"
+      >
         <MessageScrollerContent className="mx-auto w-full max-w-[820px]" aria-busy={timeline.state === 'loading'}>
           {timeline.state === 'ready' && timeline.earlier !== 'none' && timeline.messages.length > 0 && (
             <div className="flex justify-center pb-1">
@@ -1153,10 +1179,10 @@ export function CardDetail({
         </div>
       )}
 
-      {/* Row 3: decisions and the reply field, docked — bounded height keeps header & Send visible on compact screens */}
+      {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible */}
       <div
         data-detail-dock
-        className="max-h-[54dvh] shrink-0 overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5"
+        className="max-h-[45dvh] shrink-0 overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2"
       >
         <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5">
           {!open && (
@@ -1291,6 +1317,7 @@ export function CardDetail({
             }
           />
         </div>
+      </div>
       </div>
     </div>
   );

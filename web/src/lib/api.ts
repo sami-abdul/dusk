@@ -66,7 +66,7 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
         typeof c.workspace === 'string' &&
         typeof c.title === 'string' &&
         typeof c.summary === 'string' &&
-        Array.isArray(c.items) &&
+        isValidArrayOf(c.items, (item) => typeof item.ask === 'string') &&
         isPlainRecord(c.metadata)
     )
   ) {
@@ -80,7 +80,8 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
         typeof w.threadId === 'string' &&
         typeof w.workspace === 'string' &&
         typeof w.title === 'string' &&
-        typeof w.status === 'string'
+        typeof w.status === 'string' &&
+        (w.openPrs === undefined || isValidArrayOf(w.openPrs, (pr) => typeof pr.repository === 'string'))
     )
   ) {
     return false;
@@ -93,7 +94,9 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
         typeof c.workspace === 'string' &&
         typeof c.state === 'string' &&
         typeof c.direction === 'string' &&
-        typeof c.contact === 'string'
+        typeof c.contact === 'string' &&
+        (c.messages === undefined ||
+          isValidArrayOf(c.messages, (m) => typeof m.id === 'string' && typeof m.text === 'string'))
     )
   ) {
     return false;

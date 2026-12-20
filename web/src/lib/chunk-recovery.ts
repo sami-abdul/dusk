@@ -65,10 +65,60 @@ function defaultSessionStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
   }
 }
 
+const unsentWorkGuards = new Set<() => boolean>();
+const blockedReloadListeners = new Set<() => void>();
+
+/**
+ * Registers a live guard callback (e.g. from an open modal with unsent text or an uncertain
+ * submission) so chunk preload errors never silently auto-reload and discard unsent work.
+ */
+export function registerUnsentWorkGuard(guard: () => boolean): () => void {
+  unsentWorkGuards.add(guard);
+  return () => {
+    unsentWorkGuards.delete(guard);
+  };
+}
+
+/** Subscribes to notifications when a chunk preload auto-reload was suppressed to protect unsent work. */
+export function subscribeBlockedChunkReload(listener: () => void): () => void {
+  blockedReloadListeners.add(listener);
+  return () => {
+    blockedReloadListeners.delete(listener);
+  };
+}
+
+/** True when any composer draft, staged attachment, outbox item, or registered modal has unsent work. */
+export function hasUnsentWork(): boolean {
+  if (hasUnsentComposerInput()) return true;
+  for (const guard of unsentWorkGuards) {
+    try {
+      if (guard()) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True only when an automatic reload on a chunk load error will not discard unsent user work. */
+export function canAutoReloadOnChunkError(): boolean {
+  return !hasUnsentWork();
+}
+
+function notifyBlockedChunkReload(): void {
+  for (const listener of blockedReloadListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
 /**
  * Triggers a one-shot browser reload guarded by a timestamp in `sessionStorage`
  * so stale-chunk deploy recovery can never enter a reload loop.
- * Returns `true` if a reload was initiated, `false` if suppressed by cooldown or unavailable storage.
+ * Returns `true` if a reload was initiated, `false` if suppressed by unsent work, cooldown, or unavailable storage.
  */
 export function tryGuardedChunkReload(options: GuardedReloadOptions = {}): boolean {
   const nowMs = options.nowMs ?? Date.now();
@@ -82,7 +132,11 @@ export function tryGuardedChunkReload(options: GuardedReloadOptions = {}): boole
       }
     });
 
-  if (!storage || hasUnsentComposerInput()) return false;
+  if (!canAutoReloadOnChunkError()) {
+    notifyBlockedChunkReload();
+    return false;
+  }
+  if (!storage) return false;
 
   try {
     const raw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY);

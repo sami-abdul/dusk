@@ -37,6 +37,104 @@ const EMPTY_COPY: Record<QueueStatusTab, { title: string; line: string }> = {
 };
 
 /**
+ * Scrolls the newly selected `[data-queue-row]` into view with `block: 'nearest'` and,
+ * when keyboard focus is currently on a queue row or inside the queue list (never inside
+ * a text input/textarea/select/contentEditable), moves focus cleanly to the selected row
+ * so pressing Enter stays on the newly selected card.
+ */
+export function syncQueueRowAfterKeyboardStep(
+  cardId: string,
+  container: ParentNode | null = typeof document !== 'undefined' ? document : null
+): boolean {
+  if (!container || typeof document === 'undefined') return false;
+  const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-queue-row]'));
+  const targetRow = rows.find((el) => el.getAttribute('data-card-id') === cardId) ?? null;
+  if (!targetRow) return false;
+  if (typeof targetRow.scrollIntoView === 'function') {
+    targetRow.scrollIntoView({ block: 'nearest' });
+  }
+  const activeEl = document.activeElement;
+  if (activeEl && typeof (activeEl as Element).closest === 'function') {
+    const el = activeEl as Element;
+    const isTyping =
+      (typeof Element !== 'undefined' && isTypingTarget(el)) ||
+      Boolean((el as HTMLElement).isContentEditable) ||
+      Boolean(el.closest('input, textarea, select, [contenteditable]'));
+    if (!isTyping) {
+      const inQueueRow = Boolean(el.closest('[data-queue-row]'));
+      const inQueueList = Boolean(el.closest('[data-inbox-queue]'));
+      if (
+        inQueueRow ||
+        (inQueueList && !el.closest('[role="tablist"], [data-batch-bar], [data-select-toggle]'))
+      ) {
+        if (typeof targetRow.focus === 'function') {
+          targetRow.focus({ preventScroll: true });
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Handles `j`/`k`/`ArrowDown`/`ArrowUp` queue stepping while preserving normal text entry
+ * inside inputs, textareas, selects, and contentEditable elements.
+ */
+export function handleInboxQueueNavigationKey(args: {
+  event: Pick<
+    KeyboardEvent,
+    'key' | 'defaultPrevented' | 'target' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'isComposing' | 'preventDefault'
+  >;
+  cards: ReadonlyArray<{ id: string }>;
+  activeCardId: string | null;
+  selectMode: boolean;
+  container: ParentNode | null;
+  onSelectCard: (id: string) => void;
+}): { selectedId: string | null; synced: boolean } {
+  const { event, cards, activeCardId, selectMode, container, onSelectCard } = args;
+  if (event.defaultPrevented) return { selectedId: null, synced: false };
+  const targetEl =
+    event.target && typeof (event.target as Element).closest === 'function'
+      ? (event.target as Element)
+      : null;
+  const targetIsTyping =
+    (typeof Element !== 'undefined' && isTypingTarget(event.target)) ||
+    Boolean((event.target as HTMLElement | null)?.isContentEditable) ||
+    Boolean(targetEl?.closest('input, textarea, select, [contenteditable]'));
+  const targetIsOverlay =
+    (typeof Element !== 'undefined' && isOverlayTarget(event.target)) ||
+    Boolean(targetEl?.closest('[role="dialog"], [role="menu"], [role="listbox"], [data-lightbox]'));
+  if (targetIsTyping || targetIsOverlay) {
+    return { selectedId: null, synced: false };
+  }
+  if (!isPlainKey(event as KeyboardEvent) || event.shiftKey || selectMode || cards.length === 0) {
+    return { selectedId: null, synced: false };
+  }
+  const down = event.key === 'ArrowDown';
+  const up = event.key === 'ArrowUp';
+  if (down || up) {
+    if (targetEl?.closest('[role="region"], [role="toolbar"], [role="tablist"], [role="slider"]')) {
+      return { selectedId: null, synced: false };
+    }
+  }
+  const key = event.key.toLowerCase();
+  const step = key === 'j' || down ? 1 : key === 'k' || up ? -1 : 0;
+  if (step === 0) return { selectedId: null, synced: false };
+  event.preventDefault();
+  const index = cards.findIndex((c) => c.id === activeCardId);
+  const nextIndex =
+    index === -1
+      ? step > 0
+        ? 0
+        : cards.length - 1
+      : (index + step + cards.length) % cards.length;
+  const next = cards[nextIndex];
+  onSelectCard(next.id);
+  const synced = syncQueueRowAfterKeyboardStep(next.id, container);
+  return { selectedId: next.id, synced };
+}
+
+/**
  * The Inbox: the queue on the left, the open card on the right. This container owns which
  * cards are listed and which one is open; the queue and the card each own their own surface.
  */
@@ -67,6 +165,8 @@ export function InboxView({
   const [isLargeViewport, setIsLargeViewport] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
   );
+  const rootRef = useRef<HTMLDivElement>(null);
+  const pendingKeyboardSyncIdRef = useRef<string | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -334,34 +434,44 @@ export function InboxView({
     if (paletteOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
       if (event.key === 'Escape') {
-        if (selectMode) {
+        if (
+          !isTypingTarget(event.target) &&
+          !(event.target instanceof HTMLElement && event.target.isContentEditable) &&
+          !isOverlayTarget(event.target) &&
+          selectMode
+        ) {
           setSelectMode(false);
           setSelectedIds(new Set());
         }
         return;
       }
-      if (!isPlainKey(event) || event.shiftKey || selectMode || filteredCards.length === 0) return;
-      const down = event.key === 'ArrowDown';
-      const up = event.key === 'ArrowUp';
-      if (down || up) {
-        const el = event.target instanceof Element ? event.target : null;
-        if (el?.closest('[role="region"], [role="toolbar"], [role="tablist"], [role="slider"]')) return;
+      const result = handleInboxQueueNavigationKey({
+        event,
+        cards: filteredCards,
+        activeCardId: activeCard?.id ?? null,
+        selectMode,
+        container: rootRef.current,
+        onSelectCard: (nextId) => {
+          pendingJumpCardIdRef.current = null;
+          setMissingJumpCardId(null);
+          onSelectCard(nextId);
+        },
+      });
+      if (result.selectedId) {
+        pendingKeyboardSyncIdRef.current = result.synced ? null : result.selectedId;
       }
-      const key = event.key.toLowerCase();
-      const step = key === 'j' || down ? 1 : key === 'k' || up ? -1 : 0;
-      if (step === 0) return;
-      event.preventDefault();
-      const index = filteredCards.findIndex((c) => c.id === activeCard?.id);
-      const next = filteredCards[(index + step + filteredCards.length) % filteredCards.length];
-      pendingJumpCardIdRef.current = null;
-      setMissingJumpCardId(null);
-      onSelectCard(next.id);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [paletteOpen, selectMode, filteredCards, activeCard, onSelectCard]);
+
+  useEffect(() => {
+    const targetId = pendingKeyboardSyncIdRef.current;
+    if (!targetId || activeCard?.id !== targetId) return;
+    pendingKeyboardSyncIdRef.current = null;
+    syncQueueRowAfterKeyboardStep(targetId, rootRef.current);
+  }, [activeCard?.id]);
 
   const showWorkspace = workspaceFilter === 'all';
   const empty = queueQuery.trim()
@@ -369,7 +479,7 @@ export function InboxView({
     : EMPTY_COPY[statusTab];
 
   return (
-    <div data-inbox-view className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
       {snapshot.t3Coverage?.incomplete && (
         <div className="shrink-0 border-b border-[var(--hairline)] px-3 py-2 sm:px-4">
           <T3CoverageBanner coverage={snapshot.t3Coverage} />

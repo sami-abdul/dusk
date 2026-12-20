@@ -56,6 +56,188 @@ function draftLinkKey(threadId: string, contact: string | null | undefined): str
   return `${threadId}::${normalizeDraftContact(contact)}`;
 }
 
+export interface UncertainCommsRevision {
+  commsId: string;
+  bodyHash: string;
+  note: string;
+  storageKey: string;
+  clientRequestId: string;
+  detail: string;
+  duplicateConflict: boolean;
+}
+
+const commsRequestIdMemory = new Map<string, string>();
+
+export function commsRevisionRequestStorageKey(
+  commsId: string,
+  bodyHash: string,
+  trimmedNote: string
+): string {
+  return `ci.commsRev.${commsId}.${bodyHash}.${sha256Hex(trimmedNote).slice(0, 12)}`;
+}
+
+export function readOrCreateCommsRequestId(storageKey: string, prefix: string): string {
+  const mem = commsRequestIdMemory.get(storageKey);
+  if (mem) return mem;
+  try {
+    const existing = window.sessionStorage.getItem(storageKey);
+    if (existing) {
+      commsRequestIdMemory.set(storageKey, existing);
+      return existing;
+    }
+    const next = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    commsRequestIdMemory.set(storageKey, next);
+    window.sessionStorage.setItem(storageKey, next);
+    return next;
+  } catch {
+    const next = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    commsRequestIdMemory.set(storageKey, next);
+    return next;
+  }
+}
+
+export function clearCommsRequestId(storageKey: string): void {
+  commsRequestIdMemory.delete(storageKey);
+  try {
+    window.sessionStorage.removeItem(storageKey);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearAllCommsRequestIds(): void {
+  commsRequestIdMemory.clear();
+  try {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = window.sessionStorage.key(i);
+      if (key && (key.startsWith('ci.commsRev.') || key.startsWith('ci.commsConfirm.'))) {
+        window.sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Classifies a `/api/comms/:id/confirm` (`request_revision`) error into a definitive pre-dispatch
+ * rejection (`dispatchFailedBeforeDelivery === true` or 4xx other than 409) vs an uncertain
+ * outcome (network drop / `Failed to fetch`, 502, 504, 5xx without pre-delivery guarantee, 409,
+ * or malformed response) where the revision may already have reached T3.
+ */
+export function classifyCommsRevisionError(err: unknown): {
+  uncertain: boolean;
+  duplicateConflict: boolean;
+  definitePreDispatchFailure: boolean;
+  message: string;
+} {
+  const isApiErr = err instanceof ApiError;
+  const status = isApiErr ? err.status : 0;
+  const rawMessage =
+    err instanceof Error && err.message.trim() ? err.message.trim() : 'Request failed';
+  if (status === 409) {
+    return {
+      uncertain: true,
+      duplicateConflict: true,
+      definitePreDispatchFailure: false,
+      message: rawMessage,
+    };
+  }
+  const definitePreDispatchFailure =
+    isApiErr &&
+    (err.dispatchFailedBeforeDelivery ||
+      (status >= 400 && status < 500) ||
+      (status === 200 && err.isServerJsonError));
+  return {
+    uncertain: !definitePreDispatchFailure,
+    duplicateConflict: false,
+    definitePreDispatchFailure,
+    message: rawMessage,
+  };
+}
+
+export interface CommsRevisionAttemptResult {
+  outcome: 'sent' | 'uncertain' | 'failed' | 'blocked_uncertain' | 'skipped';
+  clientRequestId?: string;
+  uncertainRevision?: UncertainCommsRevision;
+  snapshot?: DashboardSnapshot;
+}
+
+/**
+ * Executes a single Comms revision attempt with strict uncertain-outcome protection:
+ * - Blocks blind Enter re-dispatch while an uncertain attempt for the same note is pending.
+ * - Preserves the exact `clientRequestId` across retries for uncertain errors (Failed to fetch, 502, 504, 409).
+ * - Emits a warning (never definite-failure copy) for uncertain outcomes.
+ * - Clears `clientRequestId` only on success or definite pre-dispatch failure (`dispatchFailedBeforeDelivery`).
+ */
+export async function executeCommsRevisionRequest(args: {
+  item: CommsItem;
+  note: string;
+  currentUncertain: UncertainCommsRevision | null;
+  allowRetry?: boolean;
+  overrideClientRequestId?: string;
+  confirmComms?: typeof api.confirmComms;
+}): Promise<CommsRevisionAttemptResult> {
+  const text = args.note.trim();
+  if (!text) return { outcome: 'skipped' };
+  const bodyHash = sha256Hex(args.item.fullText);
+  const storageKey = commsRevisionRequestStorageKey(args.item.id, bodyHash, text);
+  const hasPendingUncertain =
+    args.currentUncertain !== null &&
+    args.currentUncertain.commsId === args.item.id &&
+    args.currentUncertain.bodyHash === bodyHash &&
+    args.currentUncertain.note === text;
+
+  if (hasPendingUncertain && !args.allowRetry) {
+    toast.warning('Revision request outcome is uncertain', {
+      description:
+        'This revision may already have reached T3. Check the thread before using Retry revision.',
+    });
+    return {
+      outcome: 'blocked_uncertain',
+      clientRequestId: args.currentUncertain?.clientRequestId,
+      uncertainRevision: args.currentUncertain ?? undefined,
+    };
+  }
+
+  const clientRequestId =
+    args.overrideClientRequestId ?? readOrCreateCommsRequestId(storageKey, 'rev');
+  const sendComms = args.confirmComms ?? api.confirmComms;
+  try {
+    const res = await sendComms(args.item.id, 'request_revision', text, {
+      expectedBodyHash: bodyHash,
+      clientRequestId,
+    });
+    clearCommsRequestId(storageKey);
+    const revKey = scopedDraftKey(args.item.workspace, 'comms-revision', args.item.id);
+    clearScopedDraft(revKey);
+    toast.success('Revision request sent to thread');
+    return { outcome: 'sent', clientRequestId, snapshot: res.snapshot };
+  } catch (err) {
+    const classified = classifyCommsRevisionError(err);
+    if (classified.definitePreDispatchFailure) {
+      clearCommsRequestId(storageKey);
+      toast.error('Revision request failed', { description: classified.message });
+      return { outcome: 'failed', clientRequestId };
+    }
+    const uncertainRevision: UncertainCommsRevision = {
+      commsId: args.item.id,
+      bodyHash,
+      note: text,
+      storageKey,
+      clientRequestId,
+      detail: classified.message,
+      duplicateConflict: classified.duplicateConflict,
+    };
+    toast.warning('Revision request outcome is uncertain', {
+      description: classified.duplicateConflict
+        ? `${classified.message} Check the thread before retrying.`
+        : 'The revision may already have reached T3. Check the thread before retrying.',
+    });
+    return { outcome: 'uncertain', clientRequestId, uncertainRevision };
+  }
+}
+
 interface CommsViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
@@ -210,9 +392,11 @@ export function CommsView({
   const [missingJumpId, setMissingJumpId] = useState<string | null>(null);
   const [revisionNote, setRevisionNoteState] = useState('');
   const [revising, setRevising] = useState(false);
+  const revisingRef = useRef(false);
   const [archivingId, setArchivingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [uncertainConfirmId, setUncertainConfirmId] = useState<string | null>(null);
+  const [uncertainRevision, setUncertainRevision] = useState<UncertainCommsRevision | null>(null);
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>({
     text: '',
     sourceChanged: false,
@@ -373,6 +557,10 @@ export function CommsView({
   const setRevisionNote = useCallback(
     (next: string) => {
       setRevisionNoteState(next);
+      setUncertainRevision((prev) => {
+        if (!prev) return null;
+        return next.trim() === prev.note ? prev : null;
+      });
       if (revisionStorageKey) {
         writeScopedDraft(revisionStorageKey, next, activeBodyHash, '');
       }
@@ -394,25 +582,6 @@ export function CommsView({
   const sourceUrl = active ? safeT3Link(active.threadLink) : null;
   const ActiveIcon = active ? channelIcon(active.channel) : MessageSquare;
 
-  const readOrCreateCommsRequestId = (storageKey: string, prefix: string): string => {
-    try {
-      const existing = window.sessionStorage.getItem(storageKey);
-      if (existing) return existing;
-      const next = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      window.sessionStorage.setItem(storageKey, next);
-      return next;
-    } catch {
-      return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    }
-  };
-  const clearCommsRequestId = (storageKey: string): void => {
-    try {
-      window.sessionStorage.removeItem(storageKey);
-    } catch {
-      // ignore
-    }
-  };
-
   const archive = async (item: CommsItem) => {
     if (archivingId === item.id) return;
     setArchivingId(item.id);
@@ -431,34 +600,43 @@ export function CommsView({
     }
   };
 
-  const requestRevision = async (item: CommsItem, note: string) => {
+  const activeUncertainRevision =
+    active &&
+    uncertainRevision &&
+    uncertainRevision.commsId === active.id &&
+    uncertainRevision.bodyHash === activeBodyHash &&
+    uncertainRevision.note === revisionNote.trim()
+      ? uncertainRevision
+      : null;
+
+  const requestRevision = async (
+    item: CommsItem,
+    note: string,
+    opts?: { allowRetry?: boolean; overrideClientRequestId?: string }
+  ) => {
     const text = note.trim();
-    if (!text || revising) return;
+    if (!text || revising || revisingRef.current) return;
+    revisingRef.current = true;
     setRevising(true);
-    const bodyHash = sha256Hex(item.fullText);
-    const storageKey = `ci.commsRev.${item.id}.${bodyHash}.${sha256Hex(text).slice(0, 12)}`;
-    const clientRequestId = readOrCreateCommsRequestId(storageKey, 'rev');
     try {
-      const res = await api.confirmComms(item.id, 'request_revision', text, {
-        expectedBodyHash: bodyHash,
-        clientRequestId,
+      const result = await executeCommsRevisionRequest({
+        item,
+        note: text,
+        currentUncertain: uncertainRevision,
+        allowRetry: opts?.allowRetry,
+        overrideClientRequestId: opts?.overrideClientRequestId,
       });
-      clearCommsRequestId(storageKey);
-      onSnapshot(res.snapshot);
-      const revKey = scopedDraftKey(item.workspace, 'comms-revision', item.id);
-      clearScopedDraft(revKey);
-      setRevisionNoteState('');
-      toast.success('Revision request sent to thread');
-    } catch (err) {
-      if (
-        err instanceof ApiError &&
-        (err.dispatchFailedBeforeDelivery ||
-          (err.status >= 400 && err.status < 500 && err.status !== 409))
-      ) {
-        clearCommsRequestId(storageKey);
+      if (result.outcome === 'sent') {
+        setUncertainRevision((prev) => (prev?.commsId === item.id ? null : prev));
+        if (result.snapshot) onSnapshot(result.snapshot);
+        setRevisionNoteState('');
+      } else if (result.outcome === 'failed') {
+        setUncertainRevision((prev) => (prev?.commsId === item.id ? null : prev));
+      } else if (result.outcome === 'uncertain' && result.uncertainRevision) {
+        setUncertainRevision(result.uncertainRevision);
       }
-      toast.error('Revision request failed', { description: (err as Error).message });
     } finally {
+      revisingRef.current = false;
       setRevising(false);
     }
   };
@@ -813,6 +991,54 @@ export function CommsView({
                         }
                       }}
                     />
+                    {activeUncertainRevision && (
+                      <div
+                        role="alert"
+                        data-uncertain-revision
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="font-medium">
+                            Revision request outcome is uncertain. This revision may already have reached T3 — check the thread before retrying.
+                          </p>
+                          <p className="opacity-85">{activeUncertainRevision.detail}</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {sourceUrl && (
+                            <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
+                              <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
+                                Open thread
+                              </a>
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="compact"
+                            variant="secondary"
+                            data-retry-revision
+                            loading={revising}
+                            disabled={revising}
+                            onClick={() =>
+                              void requestRevision(active, activeUncertainRevision.note, {
+                                allowRetry: true,
+                                overrideClientRequestId: activeUncertainRevision.clientRequestId,
+                              })
+                            }
+                          >
+                            Retry revision
+                          </Button>
+                          <Button
+                            type="button"
+                            size="compact"
+                            variant="ghost"
+                            disabled={revising}
+                            onClick={() => setUncertainRevision(null)}
+                          >
+                            Dismiss
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                     {active.threadId && (
                       <InputMessage
                         data-revision-composer

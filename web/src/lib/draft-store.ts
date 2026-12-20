@@ -189,16 +189,57 @@ export function clearScopedDraft(key: string): void {
   }
 }
 
-function moveScopedDraft(from: string, to: string): void {
+const draftMigrationListeners = new Set<(destinationKey: string, sourceKey: string) => void>();
+
+export function subscribeDraftMigrations(
+  listener: (destinationKey: string, sourceKey: string) => void
+): () => void {
+  draftMigrationListeners.add(listener);
+  return () => {
+    draftMigrationListeners.delete(listener);
+  };
+}
+
+function moveScopedDraft(from: string, to: string): boolean {
+  if (from === to) return false;
   const draft = readDraftRecord(from);
-  if (!draft || readDraftRecord(to)) return;
+  if (!draft || readDraftRecord(to)) return false;
   memoryDrafts.set(to, draft);
   try {
-    window.sessionStorage.setItem(to, JSON.stringify(draft));
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(to, JSON.stringify(draft));
+    }
     clearScopedDraft(from);
   } catch {
     // Keep the original if persistent storage is unavailable.
   }
+  for (const listener of draftMigrationListeners) {
+    try {
+      listener(to, from);
+    } catch {
+      // ignore listener errors
+    }
+  }
+  return true;
+}
+
+function collectScopedDraftKeys(prefix: string): string[] {
+  const keys = new Set<string>();
+  for (const key of memoryDrafts.keys()) {
+    if (key.startsWith(prefix)) keys.add(key);
+  }
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const storage = window.sessionStorage;
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && key.startsWith(prefix)) keys.add(key);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return [...keys];
 }
 
 /** Only follow a known record across a retired workspace boundary. Never merge live scopes. */
@@ -209,12 +250,18 @@ export function preserveRetiredWorkspaceDrafts(previous: DashboardSnapshot, next
   for (const old of previous.cards) {
     const card = cards.get(old.id);
     if (!card || active.has(old.workspace) || !active.has(card.workspace) || old.threadId !== card.threadId) continue;
-    moveScopedDraft(scopedDraftKey(old.workspace, 'card-draft', old.id),
-      scopedDraftKey(card.workspace, 'card-draft', card.id));
-    const request = old.metadata?.t3RuntimeRequest as { type?: string; turnItemId?: string } | undefined;
-    if (request?.type === 'user_input_request' && request.turnItemId) {
-      moveScopedDraft(scopedDraftKey(`${old.workspace}::${old.id}`, 't3-user-input', request.turnItemId),
-        scopedDraftKey(`${card.workspace}::${card.id}`, 't3-user-input', request.turnItemId));
+    moveScopedDraft(
+      scopedDraftKey(old.workspace, 'card-draft', old.id),
+      scopedDraftKey(card.workspace, 'card-draft', card.id)
+    );
+    // Migrate ALL per-card scoped sub-drafts (`ci.edit.<oldWs>::<cardId>::<kind>::<id>`, including
+    // `::t3-user-input::<requestId>` regardless of whether `requestId` differs from `turnItemId`).
+    const oldCardSubPrefix = `${DRAFT_PREFIX}${old.workspace}::${old.id}::`;
+    const newCardSubPrefix = `${DRAFT_PREFIX}${card.workspace}::${card.id}::`;
+    for (const key of collectScopedDraftKeys(oldCardSubPrefix)) {
+      const suffix = key.slice(oldCardSubPrefix.length);
+      if (!suffix.includes('::')) continue;
+      moveScopedDraft(key, `${newCardSubPrefix}${suffix}`);
     }
   }
 

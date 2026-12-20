@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   ExternalLink,
   GitPullRequest,
   Loader2,
@@ -28,12 +29,14 @@ import { InlineMediaSkeleton, TimelineSkeleton } from '@/components/LoadingSkele
 import { MarkdownText } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
+import { ToneBadge } from '@/components/ToneBadge';
 import { api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
 import type { DashboardSnapshot, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
+import { getWorkstreamBlockingMap, sortBlockedWorkstreams } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 
 /** One fact in a workstream's meta line, led by its own separator dot. */
@@ -56,6 +59,8 @@ interface WorkstreamsViewProps {
   onSnapshot: (snap: DashboardSnapshot) => void;
   onJumpToCard: (threadId: string) => void;
   onNewWorkstream?: () => void;
+  /** Optional clock override for deterministic deadline badges & ordering in tests. */
+  nowMs?: number;
 }
 
 type StreamFilter = 'all' | 'blocked' | 'running';
@@ -85,7 +90,15 @@ export function WorkstreamsView({
   onSnapshot,
   onJumpToCard,
   onNewWorkstream,
+  nowMs,
 }: WorkstreamsViewProps) {
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (nowMs !== undefined) return;
+    const timer = window.setInterval(() => setClockNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [nowMs]);
+  const effectiveNowMs = nowMs ?? clockNowMs;
   const [statusFilter, setStatusFilter] = useState<StreamFilter>('all');
   const [query, setQuery] = useState('');
   const [idleOpen, setIdleOpen] = useState(true);
@@ -145,6 +158,11 @@ export function WorkstreamsView({
     });
   }, [snapshot.workstreams, workspaceFilter, statusFilter, query]);
 
+  const blockingByThread = useMemo(
+    () => getWorkstreamBlockingMap(snapshot.cards, effectiveNowMs),
+    [snapshot.cards, effectiveNowMs]
+  );
+
   const groups = useMemo(() => {
     const blocked: Workstream[] = [];
     const running: Workstream[] = [];
@@ -152,14 +170,19 @@ export function WorkstreamsView({
     const idle: Workstream[] = [];
     for (const w of filtered) {
       if (statusFilter === 'running') running.push(w);
-      else if (w.status === 'failed' || w.status === 'needs_you') blocked.push(w);
-      else if (w.hasActiveRun) running.push(w);
+      else if (statusFilter === 'blocked' || w.status === 'failed' || w.status === 'needs_you' || w.blockedOnMeCount > 0) {
+        blocked.push(w);
+      } else if (w.hasActiveRun) running.push(w);
       else if (w.status === 'waiting_others' || w.openPrs.length > 0) waiting.push(w);
       else idle.push(w);
     }
-    blocked.sort((a, b) => (a.status === 'failed' ? -1 : 0) - (b.status === 'failed' ? -1 : 0));
-    return { blocked, running, waiting, idle };
-  }, [filtered, statusFilter]);
+    return {
+      blocked: sortBlockedWorkstreams(blocked, snapshot.cards, effectiveNowMs),
+      running,
+      waiting,
+      idle,
+    };
+  }, [filtered, statusFilter, snapshot.cards, effectiveNowMs]);
 
   const healthySubs = useMemo(
     () => snapshot.subscriptions.filter((s) => s.canServe),
@@ -290,6 +313,9 @@ export function WorkstreamsView({
     const isPeekOpen = peekThreadId === ws.threadId;
     const topAsk = ws.blockedOnMeSummary[0] ?? null;
     const extraAsks = Math.max(0, ws.blockedOnMeSummary.length - 1);
+    const isBlockedStream =
+      ws.status === 'failed' || ws.status === 'needs_you' || ws.blockedOnMeCount > 0;
+    const due = isBlockedStream ? (blockingByThread.get(ws.threadId)?.due ?? null) : null;
 
     const statusDot =
       ws.status === 'failed' ? (
@@ -333,6 +359,16 @@ export function WorkstreamsView({
                 <span className="rounded-full bg-[var(--u-urgent-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--u-urgent-ink)]">
                   Failed
                 </span>
+              )}
+              {due && (
+                <ToneBadge
+                  data-workstream-deadline
+                  tone={due.tone === 'overdue' ? 'urgent' : due.tone === 'soon' ? 'high' : 'neutral'}
+                  numeric
+                  icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}
+                >
+                  {due.label}
+                </ToneBadge>
               )}
             </div>
             {/* Each fact brings its own dot and the row is pulled left by the dot's width under

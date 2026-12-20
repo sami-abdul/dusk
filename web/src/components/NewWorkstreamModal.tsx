@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, GitBranch, Loader2, Mic, MicOff, Plus, RefreshCw, Send, X } from 'lucide-react';
 import {
@@ -10,10 +10,80 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { ApiError, api, isValidDashboardSnapshot } from '@/lib/api';
+import { registerUnsentWorkGuard, subscribeBlockedChunkReload } from '@/lib/chunk-recovery';
+import { clearScopedDraft, readScopedDraft, scopedDraftKey, writeScopedDraft } from '@/lib/draft-store';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
+
+export const NEW_WORKSTREAM_DRAFT_KEY = scopedDraftKey('global', 'new-workstream', 'modal');
+const NEW_WORKSTREAM_DRAFT_VERSION = 'v1';
+
+interface PersistedNewWorkstreamDraft {
+  projectId: string;
+  title: string;
+  message: string;
+  useWorktree: boolean;
+  worktreeRef: string;
+  branchName: string;
+  uncertainLaunch: {
+    clientRequestId: string;
+    detail: string;
+    duplicateConflict: boolean;
+  } | null;
+}
+
+export function readNewWorkstreamDraft(): PersistedNewWorkstreamDraft | null {
+  const saved = readScopedDraft(NEW_WORKSTREAM_DRAFT_KEY, NEW_WORKSTREAM_DRAFT_VERSION);
+  if (!saved) return null;
+  try {
+    const parsed = JSON.parse(saved.value) as Partial<PersistedNewWorkstreamDraft>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const title = typeof parsed.title === 'string' ? parsed.title : '';
+    const message = typeof parsed.message === 'string' ? parsed.message : '';
+    const rawUncertain = parsed.uncertainLaunch;
+    const uncertainLaunch =
+      rawUncertain &&
+      typeof rawUncertain === 'object' &&
+      typeof rawUncertain.clientRequestId === 'string' &&
+      typeof rawUncertain.detail === 'string'
+        ? {
+            clientRequestId: rawUncertain.clientRequestId,
+            detail: rawUncertain.detail,
+            duplicateConflict: Boolean(rawUncertain.duplicateConflict),
+          }
+        : null;
+    if (!title.trim() && !message.trim() && !uncertainLaunch) return null;
+    return {
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
+      title,
+      message,
+      useWorktree: Boolean(parsed.useWorktree),
+      worktreeRef: typeof parsed.worktreeRef === 'string' && parsed.worktreeRef ? parsed.worktreeRef : 'main',
+      branchName: typeof parsed.branchName === 'string' ? parsed.branchName : '',
+      uncertainLaunch,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeNewWorkstreamDraft(draft: PersistedNewWorkstreamDraft): void {
+  const hasUnsent =
+    draft.message.trim().length > 0 ||
+    draft.title.trim().length > 0 ||
+    draft.uncertainLaunch !== null;
+  if (!hasUnsent) {
+    clearScopedDraft(NEW_WORKSTREAM_DRAFT_KEY);
+    return;
+  }
+  writeScopedDraft(NEW_WORKSTREAM_DRAFT_KEY, JSON.stringify(draft), NEW_WORKSTREAM_DRAFT_VERSION, '');
+}
+
+export function clearNewWorkstreamDraft(): void {
+  clearScopedDraft(NEW_WORKSTREAM_DRAFT_KEY);
+}
 
 export function createWorkstreamClientRequestId(): string {
   const uuid = globalThis.crypto?.randomUUID?.();
@@ -114,30 +184,45 @@ export function NewWorkstreamModal({
     return nonEmpty?.id ?? projects[0].id;
   }, [projects, workspaceFilter]);
 
-  const [projectId, setProjectId] = useState(defaultProjectId);
-  const [title, setTitle] = useState('');
+  const initialDraft = useMemo(() => (open ? readNewWorkstreamDraft() : null), []);
+  const resolveRestoredProjectId = useCallback(
+    (savedProjectId: string | undefined) => {
+      if (savedProjectId && projects.some((p) => p.id === savedProjectId)) return savedProjectId;
+      return defaultProjectId;
+    },
+    [projects, defaultProjectId]
+  );
+
+  const [projectId, setProjectId] = useState(() => resolveRestoredProjectId(initialDraft?.projectId));
+  const [title, setTitle] = useState(() => initialDraft?.title ?? '');
   const [selectedSub, setSelectedSub] = useState<string>('default');
   const [model, setModel] = useState('');
   const [effort, setEffort] = useState<string | null>(null);
   const [effortOptionId, setEffortOptionId] = useState<string | null>(null);
-  const [useWorktree, setUseWorktree] = useState(false);
-  const [worktreeRef, setWorktreeRef] = useState('main');
-  const [branchName, setBranchName] = useState('');
-  const [message, setMessage] = useState('');
+  const [useWorktree, setUseWorktree] = useState(() => initialDraft?.useWorktree ?? false);
+  const [worktreeRef, setWorktreeRef] = useState(() => initialDraft?.worktreeRef ?? 'main');
+  const [branchName, setBranchName] = useState(() => initialDraft?.branchName ?? '');
+  const [message, setMessage] = useState(() => initialDraft?.message ?? '');
   const [submitting, setSubmitting] = useState(false);
   const [rechecking, setRechecking] = useState(false);
+  const [chunkReloadBlocked, setChunkReloadBlocked] = useState(false);
   const [uncertainLaunch, setUncertainLaunch] = useState<{
     clientRequestId: string;
     detail: string;
     duplicateConflict: boolean;
-  } | null>(null);
+  } | null>(() => initialDraft?.uncertainLaunch ?? null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   const mountedRef = useRef(true);
   const openSessionRef = useRef(0);
-  const attemptClientRequestIdRef = useRef<string | null>(null);
+  const attemptClientRequestIdRef = useRef<string | null>(
+    initialDraft?.uncertainLaunch?.clientRequestId ?? null
+  );
   const messageRef = useRef(message);
   messageRef.current = message;
+  const hasUnsentWorkRef = useRef(false);
+  hasUnsentWorkRef.current =
+    open && (message.trim().length > 0 || title.trim().length > 0 || uncertainLaunch !== null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -146,6 +231,42 @@ export function NewWorkstreamModal({
     };
   }, []);
 
+  // Register live unsent-work guard so `vite:preloadError` never auto-reloads and wipes a typed prompt.
+  useEffect(() => {
+    if (!open) return;
+    const unregisterGuard = registerUnsentWorkGuard(() => hasUnsentWorkRef.current);
+    const unsubscribeBlocked = subscribeBlockedChunkReload(() => {
+      if (hasUnsentWorkRef.current && mountedRef.current) {
+        setChunkReloadBlocked(true);
+      }
+    });
+    return () => {
+      unregisterGuard();
+      unsubscribeBlocked();
+    };
+  }, [open]);
+
+  // Persist unsent modal prompt so even a manual/unexpected reload preserves it; clear when empty.
+  useEffect(() => {
+    if (!open) return;
+    writeNewWorkstreamDraft({
+      projectId,
+      title,
+      message,
+      useWorktree,
+      worktreeRef,
+      branchName,
+      uncertainLaunch,
+    });
+  }, [open, projectId, title, message, useWorktree, worktreeRef, branchName, uncertainLaunch]);
+
+  const handleClose = useCallback(() => {
+    hasUnsentWorkRef.current = false;
+    clearNewWorkstreamDraft();
+    setChunkReloadBlocked(false);
+    onClose();
+  }, [onClose]);
+
   const clearUncertainAttempt = () => {
     if (uncertainLaunch) setUncertainLaunch(null);
     attemptClientRequestIdRef.current = null;
@@ -153,6 +274,7 @@ export function NewWorkstreamModal({
 
   const voice = useVoiceRecorder((transcript) => {
     clearUncertainAttempt();
+    hasUnsentWorkRef.current = true;
     setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
     toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
     setTimeout(() => promptRef.current?.focus(), 30);
@@ -163,36 +285,42 @@ export function NewWorkstreamModal({
   voiceStopRef.current = voice.stop;
 
   // Reset form ONLY when modal transitions closed -> open so SSE refreshes never wipe a draft prompt.
+  // Restore any persisted prompt left behind by an unexpected page reload while the modal was open.
   // Increment openSessionRef on every open/close transition so late responses from an earlier modal
   // session can never close a reopened modal or wipe a newly typed prompt.
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       openSessionRef.current += 1;
-      attemptClientRequestIdRef.current = null;
-      setProjectId(defaultProjectId);
-      setTitle('');
+      const saved = readNewWorkstreamDraft();
+      attemptClientRequestIdRef.current = saved?.uncertainLaunch?.clientRequestId ?? null;
+      setProjectId(resolveRestoredProjectId(saved?.projectId));
+      setTitle(saved?.title ?? '');
       setSelectedSub('default');
       setModel('');
       setEffort(null);
       setEffortOptionId(null);
-      setUseWorktree(false);
-      setWorktreeRef('main');
-      setBranchName('');
-      setMessage('');
+      setUseWorktree(saved?.useWorktree ?? false);
+      setWorktreeRef(saved?.worktreeRef ?? 'main');
+      setBranchName(saved?.branchName ?? '');
+      setMessage(saved?.message ?? '');
       setSubmitting(false);
       setRechecking(false);
-      setUncertainLaunch(null);
+      setChunkReloadBlocked(false);
+      setUncertainLaunch(saved?.uncertainLaunch ?? null);
       setTimeout(() => promptRef.current?.focus(), 40);
     } else if (!open && wasOpenRef.current) {
       openSessionRef.current += 1;
       attemptClientRequestIdRef.current = null;
+      hasUnsentWorkRef.current = false;
+      clearNewWorkstreamDraft();
       setSubmitting(false);
       setRechecking(false);
+      setChunkReloadBlocked(false);
       setUncertainLaunch(null);
       voiceStopRef.current();
     }
     wasOpenRef.current = open;
-  }, [open, defaultProjectId]);
+  }, [open, resolveRestoredProjectId]);
 
   // If projects finish syncing while modal is open and no project was selected yet, pre-fill default
   useEffect(() => {
@@ -229,12 +357,12 @@ export function NewWorkstreamModal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, handleClose]);
 
   const hasValidFields =
     Boolean(projectId) &&
@@ -288,7 +416,7 @@ export function NewWorkstreamModal({
         setUncertainLaunch(null);
         setSubmitting(false);
         if (outcome.closeModal) {
-          onClose();
+          handleClose();
           onStarted?.();
         }
       }
@@ -358,7 +486,7 @@ export function NewWorkstreamModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: spring.fast.exit }}
           transition={spring.fast}
-          onClick={onClose}
+          onClick={handleClose}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
         >
           <motion.div
@@ -382,7 +510,7 @@ export function NewWorkstreamModal({
               <button
                 type="button"
                 aria-label="Close modal"
-                onClick={onClose}
+                onClick={handleClose}
                 className="rounded-lg p-1.5 text-[var(--ink-tertiary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]"
               >
                 <X className="size-4" />
@@ -480,7 +608,10 @@ export function NewWorkstreamModal({
                         disabled={submitting}
                         onChange={(e) => {
                           clearUncertainAttempt();
-                          setTitle(e.target.value);
+                          const nextTitle = e.target.value;
+                          hasUnsentWorkRef.current =
+                            nextTitle.trim().length > 0 || messageRef.current.trim().length > 0;
+                          setTitle(nextTitle);
                         }}
                         placeholder="Auto-generated if left blank"
                         className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
@@ -592,7 +723,11 @@ export function NewWorkstreamModal({
                       disabled={submitting}
                       onChange={(e) => {
                         clearUncertainAttempt();
-                        setMessage(e.target.value);
+                        const nextMessage = e.target.value;
+                        messageRef.current = nextMessage;
+                        hasUnsentWorkRef.current =
+                          nextMessage.trim().length > 0 || title.trim().length > 0;
+                        setMessage(nextMessage);
                       }}
                       placeholder="Describe the goal, constraints, or first task for this agent..."
                       className="w-full resize-y rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-3 text-sm leading-relaxed text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
@@ -601,6 +736,37 @@ export function NewWorkstreamModal({
                       <p className="mt-1 text-xs text-[var(--danger)]">{voice.error}</p>
                     )}
                   </div>
+
+                  {chunkReloadBlocked && (
+                    <div
+                      role="alert"
+                      data-chunk-reload-notice
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-soft)] px-3.5 py-2.5 text-xs text-[var(--u-high-ink)]"
+                    >
+                      <span className="min-w-0 flex-1">
+                        An app update interrupted loading in the background. Your unsent prompt was
+                        kept — finish or reload when ready.
+                      </span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          data-chunk-reload
+                          onClick={() => window.location.reload()}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <RefreshCw className="size-3" aria-hidden />
+                          Reload
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChunkReloadBlocked(false)}
+                          className="rounded-lg px-2 py-1 text-[11px] opacity-80 hover:opacity-100"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {uncertainLaunch && (
                     <div
@@ -650,7 +816,7 @@ export function NewWorkstreamModal({
               <div className="flex items-center justify-end gap-2 border-t border-[var(--hairline)] pt-3">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleClose}
                   className="rounded-lg border border-[var(--hairline)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
                 >
                   Cancel

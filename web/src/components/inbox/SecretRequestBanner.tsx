@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -16,6 +16,7 @@ import {
   readScopedDraft,
   scopedDraftKey,
   simpleTextHash,
+  subscribeDraftMigrations,
   writeScopedDraft,
 } from '@/lib/draft-store';
 import type {
@@ -411,6 +412,32 @@ function SecretRequestCard({
   );
 }
 
+function readUserInputDraft(
+  storageKey: string,
+  sourceHash: string
+): {
+  selected: Record<string, string[]>;
+  custom: Record<string, string>;
+  stillPending: boolean;
+} | null {
+  const saved = readScopedDraft(storageKey, sourceHash);
+  if (!saved || saved.sourceChanged) return null;
+  try {
+    const parsed = JSON.parse(saved.value) as {
+      selected?: Record<string, string[]>;
+      custom?: Record<string, string>;
+      stillPending?: boolean;
+    };
+    return {
+      stillPending: parsed?.stillPending === true,
+      selected: parsed?.selected && typeof parsed.selected === 'object' ? parsed.selected : {},
+      custom: parsed?.custom && typeof parsed.custom === 'object' ? parsed.custom : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
 function UserInputRequestCard({
   request,
   storageKey,
@@ -433,33 +460,38 @@ function UserInputRequestCard({
   onSendReply?: (message: string) => Promise<void> | void;
   disabled?: boolean;
 }) {
-  const [initial] = useState(() => {
-    const saved = readScopedDraft(storageKey, sourceHash);
-    if (saved && !saved.sourceChanged) {
-      try {
-        const parsed = JSON.parse(saved.value) as {
-          selected?: Record<string, string[]>;
-          custom?: Record<string, string>;
-          stillPending?: boolean;
-        };
-        return {
-          stillPending: parsed?.stillPending === true,
-          selected: parsed?.selected && typeof parsed.selected === 'object' ? parsed.selected : {},
-          custom: parsed?.custom && typeof parsed.custom === 'object' ? parsed.custom : {},
-        };
-      } catch {
-        // ignore invalid stored JSON
+  const [initial] = useState(
+    () =>
+      readUserInputDraft(storageKey, sourceHash) ?? {
+        selected: {},
+        custom: {},
+        stillPending: false,
       }
-    }
-    return { selected: {}, custom: {}, stillPending: false };
-  });
+  );
 
   const [selected, setSelected] = useState<Record<string, string[]>>(initial.selected);
   const [custom, setCustom] = useState<Record<string, string>>(initial.custom);
   const [sending, setSending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [stillPending, setStillPending] = useState(initial.stillPending);
+  const userTouchedRef = useRef(false);
   const t3OpenUrl = safeT3Link(request.t3Url) ?? safeT3Link(threadLink);
+
+  // Hydrate drafts migrated across a retired workspace boundary after parent layout effects run.
+  useEffect(() => {
+    const hydrate = () => {
+      if (userTouchedRef.current) return;
+      const migrated = readUserInputDraft(storageKey, sourceHash);
+      if (!migrated) return;
+      setSelected((prev) => (Object.keys(prev).length === 0 ? migrated.selected : prev));
+      setCustom((prev) => (Object.keys(prev).length === 0 ? migrated.custom : prev));
+      if (migrated.stillPending) setStillPending(true);
+    };
+    hydrate();
+    return subscribeDraftMigrations((destKey) => {
+      if (destKey === storageKey) hydrate();
+    });
+  }, [storageKey, sourceHash]);
 
   // A late callback from a previous question must leave the replacement draft alone.
   const clearCurrentDraft = () => {
@@ -481,6 +513,7 @@ function UserInputRequestCard({
   );
 
   const toggleOption = (q: T3UserInputQuestion, value: string) => {
+    userTouchedRef.current = true;
     setSubmitError(null);
     setSelected((prev) => {
       const current = prev[q.id] ?? [];
@@ -498,6 +531,7 @@ function UserInputRequestCard({
   };
 
   const updateCustom = (qId: string, val: string) => {
+    userTouchedRef.current = true;
     setSubmitError(null);
     setCustom((prev) => {
       const updated = { ...prev, [qId]: val };
@@ -829,9 +863,9 @@ export function SecretRequestBanner({
     return <SecretRequestCard request={request} threadLink={threadLink} />;
   }
   if (request.kind === 'user_input_request') {
-    const storageKey = scopedDraftKey(
-      scopeKey ?? 'global', 't3-user-input', request.requestId ?? request.id ?? request.title ?? 'prompt'
-    );
+    const requestRecordId =
+      request.requestId?.trim() || request.id?.trim() || request.title?.trim() || 'prompt';
+    const storageKey = scopedDraftKey(scopeKey ?? 'global', 't3-user-input', requestRecordId);
     const sourceHash = request.questionsHash || simpleTextHash(
       request.questions.map((q) =>
         `${q.id}:${q.header ?? ''}:${q.question}:${q.multiSelect ? '1' : '0'}:${q.options
