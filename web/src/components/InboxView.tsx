@@ -1,3 +1,4 @@
+import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCheck } from 'lucide-react';
 import { CardDetail } from '@/components/inbox/CardDetail';
@@ -507,13 +508,14 @@ export function InboxView({
 
   const statusScopedCards = useMemo(() => {
     const matches = snapshot.cards.filter((c) => {
+      if (selectMode && c.metadata?.environment) return false;
       if (workspaceFilter !== 'all' && c.workspace !== workspaceFilter) return false;
       if (statusTab === 'open') return c.status === 'open';
       if (statusTab === 'later') return c.status === 'snoozed';
       return c.status === 'done' || c.status === 'hidden';
     });
     return statusTab === 'open' ? sortOpenCards(matches, nowMs) : matches;
-  }, [snapshot.cards, statusTab, workspaceFilter, nowMs]);
+  }, [snapshot.cards, statusTab, workspaceFilter, nowMs, selectMode]);
 
   const threadCardCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -933,6 +935,8 @@ export function InboxView({
               </Button>
             </div>
           </div>
+        ) : activeCard?.metadata?.environment ? (
+          <EnvironmentCard key={activeCard.id} card={activeCard} onBack={() => setMobileDetailOpen(false)} />
         ) : activeCard ? (
           <CardDetail
             key={activeCard.id}

@@ -204,7 +204,7 @@ export function assertStartThreadResult<
   return data as T & { ok: true; threadId: string };
 }
 
-async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...init,

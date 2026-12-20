@@ -1,3 +1,5 @@
+import { environmentsApi, openThread } from '@/lib/environments-api';
+import { MachineBadge } from '@/components/environments/EnvironmentCard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -553,7 +555,8 @@ export function WorkstreamsView({
       setPeekLoading(true);
       setPeekError(null);
       try {
-        const res = await api.getThreadMessages(threadId, 8);
+        const res = threadId.startsWith('@')
+          ? await environmentsApi.messages(threadId) : await api.getThreadMessages(threadId, 8);
         if (peekReqIdRef.current === reqId && activePeekThreadRef.current === threadId) {
           peekCacheRef.current.set(threadId, { versionKey, messages: res.messages });
           setPeekMessages(res.messages);
@@ -650,6 +653,7 @@ export function WorkstreamsView({
             <div className="flex flex-wrap items-center gap-2">
               {statusDot}
               <h3 className="text-[14.5px] font-semibold text-[var(--ink)]">{ws.title}</h3>
+              <MachineBadge item={ws} />
               {workspaceFilter === 'all' && (
                 <span className="rounded-full bg-[var(--surface-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ink-tertiary)]">
                   {wsLabelMap.get(ws.workspace) ?? ws.workspace}
@@ -724,6 +728,7 @@ export function WorkstreamsView({
               <span>Peek</span>
               {isPeekOpen ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
             </button>
+            {!ws.threadId.startsWith('@') && <>
             <button
               type="button"
               aria-label={`Settle ${ws.title}`}
@@ -783,8 +788,9 @@ export function WorkstreamsView({
             >
               <SlidersHorizontal className="size-3.5" />
             </button>
+            </>}
             <a
-              href={ws.threadLink}
+              href={openThread(ws.threadLink, ws)}
               title="Open in T3"
               aria-label={`Open ${ws.title} in T3`}
               className="inline-flex size-7 items-center justify-center rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink)]"
