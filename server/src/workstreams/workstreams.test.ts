@@ -13,7 +13,7 @@ const config: TrackerConfig = {
   operatorNames: ['Casey', '@operator-login'],
   prReviewerRules: [{ repoPattern: '^studio/core$', label: 'Morgan reviewer' }],
   workspaces: [
-    { id: 'a', label: 'Studio', ventureId: 'studio', trackerSources: ['plane'], githubRepos: ['studio/core'] },
+    { id: 'a', label: 'Studio', venture: 'studio', trackerSources: ['plane'], githubRepos: ['studio/core'] },
     { id: 'b', label: 'Tools', trackerSources: ['linear'] },
   ],
 };

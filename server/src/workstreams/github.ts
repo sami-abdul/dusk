@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import type { ReviewPill, TrackerPullRequest, TrackerWorkstream } from '../types.js';
 import { mapLimited, streamFor, type TrackerConfig, type TrackerWorkspace } from './sources.js';
-import type { ReviewPill, TrackerPullRequest, TrackerWorkstream } from './types.js';
 
 interface Reviewer { login?: string; name?: string | null; teamName?: string; slug?: string }
 interface Review { author?: Reviewer | null; state: string }

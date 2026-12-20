@@ -1,3 +1,8 @@
+/**
+ * The Workstreams tab: Plane and Linear issues with the GitHub reviews that match them. It carries no
+ * T3 thread. Threads that wait on a person are in the inbox.
+ */
+
 export type Tracker = 'plane' | 'linear';
 export type StateGroup = 'backlog' | 'unstarted' | 'started' | 'completed' | 'cancelled';
 
@@ -38,11 +43,13 @@ export interface TrackerWorkstream {
   tracker: Tracker | 'github';
   workspaceId: string;
   workspaceLabel: string;
+  /** The venture as Settings lists it. Every venture is sent, hidden ones too. The tab filters them. */
   ventureId: string;
   issues: TrackerIssue[];
   unmatchedPrs: TrackerPullRequest[];
 }
 
+/** `GET /api/workstreams/tracker` */
 export interface TrackerSnapshot {
   configured: Tracker[];
   syncedAt: string | null;

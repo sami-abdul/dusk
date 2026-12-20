@@ -20,6 +20,7 @@ import {
 export * from './contracts/environments.schema.js';
 export * from './contracts/onboarding.schema.js';
 export * from './contracts/ventures.schema.js';
+export * from './contracts/workstreams.schema.js';
 
 // ---- Building blocks ----
 

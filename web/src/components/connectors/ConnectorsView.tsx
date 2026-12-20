@@ -43,6 +43,8 @@ import { cn } from '@/lib/utils';
 
 export interface ConnectorsViewProps {
   workspaces: WorkspaceDefinition[];
+  /** Workspaces of hidden ventures. They are not listed, but a route may still name them. */
+  hiddenWorkspaceIds?: readonly string[];
   /** Optional preloaded state (primarily for deterministic testing or SSR hydration). */
   initialOverview?: ConnectorsOverviewResponse | null;
   onOpenHealth?: () => void;
@@ -74,51 +76,52 @@ function connectorIcon(id: string, category: ConnectorPublicItem['category']) {
 
 function formatWorkspaceSummary(
   routing: WorkspaceRoute,
-  workspaces: WorkspaceDefinition[]
+  workspaces: WorkspaceDefinition[],
+  hiddenWorkspaceIds: readonly string[]
 ): string {
   if (routing.mode === 'all' || routing.workspaceIds.length === 0) {
     return 'All workspaces';
   }
-  const labels = routing.workspaceIds.map(
-    (id) => workspaces.find((ws) => ws.id === id)?.label ?? id
-  );
-  return labels.join(', ');
+  const shown = routing.workspaceIds.filter((id) => !hiddenWorkspaceIds.includes(id));
+  const labels = shown.map((id) => workspaces.find((ws) => ws.id === id)?.label ?? id);
+  const hidden = routing.workspaceIds.length - shown.length;
+  return [...labels, ...(hidden ? [`${hidden} hidden`] : [])].join(', ');
+}
+
+/**
+ * The route once a workspace is picked or dropped. `everyId` has to name hidden workspaces too: "all"
+ * reaches them, so picking every workspace in view is not enough to mean it.
+ */
+export function toggleRoute(routing: WorkspaceRoute, workspaceId: string, everyId: readonly string[]) {
+  const picked = new Set(routing.mode === 'selected' ? routing.workspaceIds : []);
+  if (!picked.delete(workspaceId)) picked.add(workspaceId);
+  const all = picked.size === 0 || everyId.every((id) => picked.has(id));
+  return { mode: all ? ('all' as const) : ('selected' as const), workspaceIds: all ? [] : [...picked] };
 }
 
 function WorkspaceRouteSelector({
   connectorKey,
   routing,
   workspaces,
+  hiddenWorkspaceIds,
   busy,
   onChange,
 }: {
   connectorKey: string;
   routing: WorkspaceRoute;
   workspaces: WorkspaceDefinition[];
+  hiddenWorkspaceIds: readonly string[];
   busy: boolean;
   onChange: (next: { mode: 'all' | 'selected'; workspaceIds: string[] }) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const summary = formatWorkspaceSummary(routing, workspaces, hiddenWorkspaceIds);
 
   if (workspaces.length === 0) {
-    return (
-      <span className="text-[11.5px] text-[var(--ink-tertiary)]">All workspaces</span>
-    );
+    return <span className="text-[11.5px] text-[var(--ink-tertiary)]">{summary}</span>;
   }
 
-  const toggleWorkspace = (wsId: string) => {
-    const current = new Set(routing.mode === 'selected' ? routing.workspaceIds : []);
-    if (current.has(wsId)) {
-      current.delete(wsId);
-    } else {
-      current.add(wsId);
-    }
-    const list = Array.from(current);
-    onChange({
-      mode: list.length === 0 || list.length === workspaces.length ? 'all' : 'selected',
-      workspaceIds: list.length === workspaces.length ? [] : list,
-    });
-  };
+  const everyId = [...workspaces.map((ws) => ws.id), ...hiddenWorkspaceIds];
 
   return (
     <div className="relative">
@@ -130,7 +133,7 @@ function WorkspaceRouteSelector({
         onClick={() => setOpen((prev) => !prev)}
         className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)] outline-none transition-colors hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
       >
-        <span className="truncate max-w-[160px]">{formatWorkspaceSummary(routing, workspaces)}</span>
+        <span className="truncate max-w-[160px]">{summary}</span>
       </button>
       {open && (
         <div
@@ -163,7 +166,7 @@ function WorkspaceRouteSelector({
                 disabled={busy}
                 aria-pressed={active}
                 data-routing-ws={`${connectorKey}:${ws.id}`}
-                onClick={() => toggleWorkspace(ws.id)}
+                onClick={() => onChange(toggleRoute(routing, ws.id, everyId))}
                 className={cn(
                   'cursor-pointer rounded-md px-2 py-0.5 outline-none focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
                   active
@@ -183,6 +186,7 @@ function WorkspaceRouteSelector({
 
 export function ConnectorsView({
   workspaces,
+  hiddenWorkspaceIds = [],
   initialOverview = null,
   onOpenHealth,
   setupPicks = [],
@@ -605,6 +609,7 @@ export function ConnectorsView({
               connectorKey={connector.id}
               routing={connector.routing}
               workspaces={workspaces}
+              hiddenWorkspaceIds={hiddenWorkspaceIds}
               busy={routeBusy}
               onChange={(next) => void handleRoutingChange(connector.id, next)}
             />
@@ -851,6 +856,7 @@ export function ConnectorsView({
                             connectorKey={server.connectorKey}
                             routing={server.routing}
                             workspaces={workspaces}
+                            hiddenWorkspaceIds={hiddenWorkspaceIds}
                             busy={busyIds.has(`route:${server.connectorKey}`)}
                             onChange={(next) =>
                               void handleRoutingChange(server.connectorKey, next)
@@ -991,6 +997,7 @@ export function ConnectorsView({
                             connectorKey={`remote:${srv.id}`}
                             routing={srv.routing}
                             workspaces={workspaces}
+                            hiddenWorkspaceIds={hiddenWorkspaceIds}
                             busy={busyIds.has(`route:remote:${srv.id}`)}
                             onChange={(next) =>
                               void handleRoutingChange(`remote:${srv.id}`, next)

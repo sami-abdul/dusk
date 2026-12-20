@@ -7,9 +7,7 @@ import { fetchWorkstreams, type TrackerSnapshot, type Tracker } from '@/lib/work
 import { WorkstreamList } from './workstreams/WorkstreamRow';
 import { filterWorkstreams, toggleStream, type Focus, type WorkstreamFilters } from './workstreams/filters';
 
-type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'visibleWorkspaceIds'> & {
-  onOpenSettings?: () => void;
-};
+type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'visibleWorkspaceIds'>;
 
 export function WorkstreamsView(props: WorkstreamsViewProps) {
   const [data, setData] = useState<TrackerSnapshot>();
@@ -57,7 +55,7 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
 const control = 'h-9 min-w-0 rounded-xl border border-hairline-strong bg-surface px-3 text-body text-ink focus-visible:border-brand';
 const sourceNames = { plane: 'Plane', linear: 'Linear', github: 'GitHub' };
 
-export function WorkstreamsBoard({ data, busy, failed, refresh, onOpenSettings, workspaceFilter, visibleWorkspaceIds }:
+export function WorkstreamsBoard({ data, busy, failed, refresh, workspaceFilter, visibleWorkspaceIds }:
   WorkstreamsViewProps & { data?: TrackerSnapshot; busy: boolean; failed: boolean; refresh: () => void }) {
   const [query, setQuery] = useState('');
   const [tracker, setTracker] = useState<Tracker | 'all'>('all');
@@ -124,16 +122,14 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, onOpenSettings, 
         ) : !error && (
           <div role="status" className="mt-6 rounded-2xl border border-hairline bg-surface-subtle px-5 py-12 text-center">
             <ListChecks className="mx-auto mb-3 size-6 text-brand" aria-hidden />
-            <h2 className="text-title font-semibold">{configured ? 'No matching workstreams' : 'Connect an issue tracker'}</h2>
+            <h2 className="text-title font-semibold">{configured ? 'No matching workstreams' : 'No issue tracker set up'}</h2>
             <p className="mt-1 text-body text-ink-secondary">
               {configured
                 ? filtered ? 'Try a different search or filter.' : 'No active issues here. Choose Include completed to see closed work.'
-                : 'Set up Plane or Linear in Settings under Connectors to see issues and pull requests.'}
+                : 'Add a Plane or Linear API key to this host’s settings files to see issues and pull requests. Accounts linked in Connectors do not feed this tab yet.'}
             </p>
             {configured && filtered && <Button type="button" size="compact" variant="tertiary" className="mt-4"
               onClick={() => { setQuery(''); setTracker('all'); setFocus('active'); }}>Clear filters</Button>}
-            {!configured && onOpenSettings && <Button type="button" variant="tertiary" size="compact" className="mt-4"
-              onClick={onOpenSettings}>Open Settings</Button>}
           </div>
         )}
       </div>

@@ -30,7 +30,7 @@ export const NEW_WORKSTREAM_PENDING_LAUNCH_KEY = scopedDraftKey(
 const NEW_WORKSTREAM_DRAFT_VERSION = 'v1';
 const NEW_WORKSTREAM_PENDING_LAUNCH_VERSION = 'v1';
 const RELOAD_UNCERTAIN_DETAIL =
-  'A previous launch was interrupted before confirmation (for example, by a page reload). Check Workstreams before retrying to avoid starting a duplicate.';
+  'A previous launch was interrupted before confirmation (for example, by a page reload). Check T3 before retrying to avoid starting a duplicate.';
 
 interface PersistedNewWorkstreamDraft {
   workspace?: string;
@@ -467,7 +467,7 @@ function startTrackedWorkstreamLaunch(
         toast.warning('Workstream launch could not be confirmed', {
           description: classified.duplicateConflict
             ? classified.message
-            : 'Your prompt was kept. Recheck Workstreams before retrying to avoid starting a duplicate.',
+            : 'Your prompt was kept. Check T3 before retrying to avoid starting a duplicate.',
         });
         notifyLaunchSubscribers({
           type: 'settled_uncertain',
@@ -1164,7 +1164,7 @@ export function NewWorkstreamModal({
     await executeLaunch();
   };
 
-  const handleRecheckWorkstreams = async () => {
+  const handleRefreshThreads = async () => {
     if (rechecking) return;
     const launchSession = openSessionRef.current;
     setRechecking(true);
@@ -1173,11 +1173,11 @@ export function NewWorkstreamModal({
       if (isValidDashboardSnapshot(next)) {
         onSnapshot(next);
       }
-      toast.info('Workstreams refreshed', {
-        description: 'Check the Workstreams list to verify whether the thread started before retrying.',
+      toast.info('Threads refreshed', {
+        description: 'Search for the title, or check T3, to see whether the thread started before retrying.',
       });
     } catch (err) {
-      toast.error('Could not refresh workstreams', {
+      toast.error('Could not refresh threads', {
         description: err instanceof Error ? err.message : 'Try again in a moment.',
       });
     } finally {
@@ -1517,8 +1517,8 @@ export function NewWorkstreamModal({
                         <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
                         <div className="min-w-0 flex-1 space-y-1">
                           <p className="font-medium">
-                            Launch outcome is uncertain. Check Workstreams before launching again to
-                            avoid starting a duplicate.
+                            Launch outcome is uncertain. Check T3 before launching again to avoid
+                            starting a duplicate.
                           </p>
                           <p className="opacity-85">{uncertainLaunch.detail}</p>
                         </div>
@@ -1527,14 +1527,14 @@ export function NewWorkstreamModal({
                         <button
                           type="button"
                           disabled={rechecking || submitting}
-                          onClick={() => void handleRecheckWorkstreams()}
+                          onClick={() => void handleRefreshThreads()}
                           className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`size-3 ${rechecking ? 'motion-safe:animate-spin' : ''}`}
                             aria-hidden
                           />
-                          {rechecking ? 'Rechecking...' : 'Recheck workstreams'}
+                          {rechecking ? 'Refreshing...' : 'Refresh threads'}
                         </button>
                         {!uncertainLaunch.duplicateConflict && (
                           <button

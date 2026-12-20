@@ -1,9 +1,9 @@
 import { apiFetch } from './api';
-import type { TrackerSnapshot } from '../../../server/src/workstreams/types';
+import type { TrackerSnapshot } from './types';
 
 export type {
   Tracker, TrackerSnapshot, TrackerWorkstream, TrackerIssue, TrackerPullRequest, ReviewPill,
-} from '../../../server/src/workstreams/types';
+} from './types';
 
 export async function fetchWorkstreams(refresh = false, signal?: AbortSignal): Promise<TrackerSnapshot> {
   const base = '/api/workstreams/tracker';

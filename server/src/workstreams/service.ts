@@ -1,7 +1,7 @@
 import { readEnvValue } from '../collectors/tracker-credentials.js';
+import type { Tracker, TrackerSnapshot, TrackerWorkstream } from '../types.js';
 import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
 import { readLinear, readPlane, type TrackerConfig } from './sources.js';
-import type { Tracker, TrackerSnapshot, TrackerWorkstream } from './types.js';
 
 export interface TrackerDependencies {
   config: TrackerConfig;

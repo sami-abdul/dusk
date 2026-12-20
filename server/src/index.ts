@@ -2913,7 +2913,7 @@ export async function createApp(opts?: {
       if (inFlightThreadStartRequests.has(startRequestKey) ||
           !reserveRequest(startRequestKey, { retryUncertain: body.confirmNotDelivered })) {
         return reply.code(409).send({
-          error: 'This workstream launch was already submitted. Check Workstreams before retrying.',
+          error: 'This workstream launch was already submitted. Check T3 before retrying.',
         });
       }
       inFlightThreadStartRequests.add(startRequestKey);

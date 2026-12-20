@@ -688,7 +688,12 @@ export function AutomationSettingsView({
         </TabsPanel>
         <TabsPanel index={2} selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)} idPrefix="settings">
           <Suspense fallback={<SettingsSkeleton />}>
-            <ConnectorsView workspaces={snapshot.workspaces} onOpenHealth={onOpenHealth} setupPicks={connectorSetupPicks} />
+            <ConnectorsView
+              workspaces={snapshot.workspaces}
+              hiddenWorkspaceIds={snapshot.ventureVisibility?.hiddenWorkspaceIds}
+              onOpenHealth={onOpenHealth}
+              setupPicks={connectorSetupPicks}
+            />
           </Suspense>
         </TabsPanel>
         <TabsPanel

@@ -50,6 +50,7 @@ import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { openThread } from '@/lib/environments-api';
 import {
   notifyLiveSnapshot,
   notifyTimelineUpdated,
@@ -804,7 +805,7 @@ export function App() {
     (ws: Workstream) => {
       const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
       if (card) return handleJumpToCard(card.id);
-      const url = safeT3Link(ws.threadLink);
+      const url = safeT3Link(openThread(ws.threadLink, ws));
       if (url) window.open(url, '_blank', 'noopener,noreferrer');
       else toast.error('No link available for this thread');
     },
@@ -1239,7 +1240,6 @@ export function App() {
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
                     visibleWorkspaceIds={snapshot.workspaces.map(ws => ws.id)}
-                    onOpenSettings={() => setView('settings')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

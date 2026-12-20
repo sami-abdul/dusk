@@ -12,6 +12,7 @@ import {
   ConnectorsView,
   detectConnectorNudge,
 } from '@/components/connectors';
+import { toggleRoute } from '@/components/connectors/ConnectorsView';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import type { ConnectorsOverviewResponse } from '@/lib/connectors-api';
 import { FluidProvider } from '@/lib/fluid-provider';
@@ -491,6 +492,32 @@ describe('ConnectorsView', () => {
       '/api/connectors/mcp/import-confirm',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+
+  it('never routes an account to a hidden workspace by picking every visible one', () => {
+    const route = (...workspaceIds: string[]) => ({ mode: 'selected' as const, workspaceIds, updatedAt: null });
+    const visible = ['a', 'b'];
+    expect(toggleRoute(route('a'), 'b', visible)).toEqual({ mode: 'all', workspaceIds: [] });
+    expect(toggleRoute(route('a'), 'b', [...visible, 'hidden'])).toEqual({ mode: 'selected', workspaceIds: ['a', 'b'] });
+    // A hidden pick does not stand in for a visible one that nobody picked.
+    expect(toggleRoute(route('hidden'), 'a', [...visible, 'hidden'])).toEqual({ mode: 'selected', workspaceIds: ['hidden', 'a'] });
+    expect(toggleRoute(route('a', 'hidden'), 'a', [...visible, 'hidden'])).toEqual({ mode: 'selected', workspaceIds: ['hidden'] });
+  });
+
+  it('counts the hidden workspaces of a route instead of naming them', () => {
+    const overview: ConnectorsOverviewResponse = {
+      ...SAMPLE_OVERVIEW,
+      connectors: SAMPLE_OVERVIEW.connectors.map((c) => ({
+        ...c, routing: { mode: 'selected' as const, workspaceIds: ['workspace-a', 'workspace-hidden'], updatedAt: null },
+      })),
+    };
+    const html = (workspaces: WorkspaceDefinition[]) => renderToStaticMarkup(
+      <FluidProvider>
+        <ConnectorsView workspaces={workspaces} hiddenWorkspaceIds={['workspace-hidden']} initialOverview={overview} />
+      </FluidProvider>
+    );
+    expect(html(WORKSPACES)).toContain('Primary Client, 1 hidden');
+    expect(html(WORKSPACES)).not.toContain('workspace-hidden');
   });
 
   it('exposes the Connectors navigation tab inside Settings without disrupting default Automation rendering', () => {

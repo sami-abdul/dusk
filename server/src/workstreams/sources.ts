@@ -1,10 +1,11 @@
-import type { RuntimeConfig, WorkspaceDefinition } from '../types.js';
-import type { StateGroup, Tracker, TrackerIssue, TrackerWorkstream } from './types.js';
+import { workspaceVentureName } from '../config.js';
+import type {
+  RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
+} from '../types.js';
 
 // Optional selectors on each runtime workspace. Existing trackerSources entries need no migration.
-export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'label'> {
+export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'label' | 'venture' | 'group'> {
   trackerSources?: WorkspaceDefinition['trackerSources'];
-  ventureId?: string;
   planeProjects?: string[];
   planeModules?: string[];
   linearTeams?: string[];
@@ -31,7 +32,7 @@ function matches(entity: Named, ids?: string[]) {
 
 export function streamFor(ws: TrackerWorkspace, tracker: TrackerWorkstream['tracker'], id: string, title: string, parent?: string): TrackerWorkstream {
   return {
-    id: [ws.id, tracker, id].join(':'), workspaceId: ws.id, ventureId: ws.ventureId || ws.id,
+    id: [ws.id, tracker, id].join(':'), workspaceId: ws.id, ventureId: workspaceVentureName(ws) ?? ws.id,
     workspaceLabel: ws.label, tracker, title, parent: parent ?? null, issues: [], unmatchedPrs: [],
   };
 }

@@ -8,8 +8,8 @@ import {
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule,
   type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
-  type TimelineUpdatedEvent, type TrackerItem, type WorkspaceCluster, type WorkspaceDefinition, type WorkspaceSummary,
-  type Workstream,
+  type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot, type VentureVisibilityState,
+  type VentureVisibilityUpdate, type WorkspaceCluster, type WorkspaceDefinition, type WorkspaceSummary, type Workstream,
 } from '../index.js';
 import * as schemas from '../schemas.js';
 
@@ -45,6 +45,9 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.threadMessageItemSchema>>().toEqualTypeOf<ThreadMessageItem>();
     expectTypeOf<Out<typeof schemas.timelineUpdatedEventSchema>>().toEqualTypeOf<TimelineUpdatedEvent>();
     expectTypeOf<Out<typeof schemas.trackerItemSchema>>().toEqualTypeOf<TrackerItem>();
+    expectTypeOf<Out<typeof schemas.trackerSnapshotSchema>>().toEqualTypeOf<TrackerSnapshot>();
+    expectTypeOf<Out<typeof schemas.ventureVisibilityStateSchema>>().toEqualTypeOf<VentureVisibilityState>();
+    expectTypeOf<Out<typeof schemas.ventureVisibilityUpdateSchema>>().toEqualTypeOf<VentureVisibilityUpdate>();
     expectTypeOf<Out<typeof schemas.workspaceDefinitionSchema>>().toEqualTypeOf<WorkspaceDefinition>();
     expectTypeOf<Out<typeof schemas.workspaceSummarySchema>>().toEqualTypeOf<WorkspaceSummary>();
     expectTypeOf<Out<typeof schemas.workstreamSchema>>().toEqualTypeOf<Workstream>();

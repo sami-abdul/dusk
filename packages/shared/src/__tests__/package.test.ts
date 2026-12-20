@@ -11,7 +11,8 @@ describe('package layout', () => {
   it('loads Zod only behind the schemas entry point', () => {
     const withZod = sources.filter(({ text }) => /from 'zod'/.test(text)).map(({ file }) => file).sort();
     expect(withZod).toEqual([
-      'contracts/environments.schema.ts', 'contracts/onboarding.schema.ts', 'contracts/ventures.schema.ts', 'schemas.ts',
+      'contracts/environments.schema.ts', 'contracts/onboarding.schema.ts', 'contracts/ventures.schema.ts',
+      'contracts/workstreams.schema.ts', 'schemas.ts',
     ]);
     const importsSchemas = sources.filter(({ file, text }) => /schemas?\.js'/.test(text) && !/schemas?\.ts$/.test(file));
     expect(importsSchemas.map(({ file }) => file)).toEqual([]);

@@ -11,6 +11,7 @@ export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/onboarding.js';
 export * from './contracts/ventures.js';
+export * from './contracts/workstreams.js';
 
 export type Priority = 'urgent' | 'high' | 'normal' | 'low';
 export type CardStatus = 'open' | 'snoozed' | 'done' | 'hidden';

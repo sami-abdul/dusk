@@ -144,7 +144,7 @@ export function loadConfig(homeDir: string = os.homedir()): RuntimeConfig {
 }
 
 /** The venture a workspace names in workspaces.json, or null when it stands on its own. */
-export function workspaceVentureName(ws: WorkspaceDefinition): string | null {
+export function workspaceVentureName(ws: Pick<WorkspaceDefinition, 'venture' | 'group'>): string | null {
   for (const name of [ws.venture, ws.group]) {
     // The file is written by hand and read without a schema.
     if (typeof name === 'string' && name.trim()) return name.trim();

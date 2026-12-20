@@ -97,9 +97,9 @@ describe('tracker tab', () => {
     const empty = render(<WorkstreamsBoard {...board} visibleWorkspaceIds={[]} />);
     expect(empty).toContain('No matching workstreams');
     expect(empty).not.toMatch(/Payments|Tickets|Morgan|Connectors/);
-    const first = render(<WorkstreamsBoard {...board} data={{ ...data, configured: [], workstreams: [] }} onOpenSettings={vi.fn()} />);
-    expect(first).toContain('Set up Plane or Linear in Settings under Connectors');
-    expect(first).toContain('Open Settings');
+    const first = render(<WorkstreamsBoard {...board} data={{ ...data, configured: [], workstreams: [] }} />);
+    expect(first).toContain('No issue tracker set up');
+    expect(first).toContain('Accounts linked in Connectors do not feed this tab yet.');
     const partial = render(<WorkstreamsBoard {...board} data={{ ...data, unavailable: ['github'] }} />);
     expect(partial).toContain('Could not refresh GitHub');
     expect(partial).toContain('Payments');

@@ -159,6 +159,7 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
     !(
       isPlainRecord(visibility) &&
       Array.isArray(visibility.hiddenVentureIds) &&
+      Array.isArray(visibility.hiddenWorkspaceIds) &&
       isValidArrayOf(
         visibility.ventures,
         (v) =>
