@@ -136,6 +136,7 @@ describe('Replies across topics', () => {
 
 const approvalQuestion = 'Operator, will you approve the budget today?';
 const demoQuestion = 'When is the next demo?';
+const teamMemberNames = ['Teammate', 'Team North', 'Team Blue'];
 type Turn = [sender: string, text: string];
 
 function transcript(channel: 'WhatsApp' | 'Missive', turns: Turn[]) {
@@ -151,7 +152,7 @@ function transcript(channel: 'WhatsApp' | 'Missive', turns: Turn[]) {
 function classifyTurns(channel: 'WhatsApp' | 'Missive', ...turns: Turn[]) {
   const operatorNames = ['Operator'];
   const parsed = extractLastMessages(transcript(channel, turns), channel, operatorNames)!;
-  const result = classifyCommsAttention({ channel, parsed, operatorNames, teamMemberNames: ['Teammate'] });
+  const result = classifyCommsAttention({ channel, parsed, operatorNames, teamMemberNames });
   const expected = channel === 'Missive' ? turns.map(([name, body]) => [name, body.replace(/\s+/g, ' ')]) : turns;
   expect(parsed.messages.map(({ sender, text }) => [sender, text])).toEqual(expected);
   return result;
@@ -279,11 +280,21 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
       expectWithThanks(resolved, questions, reply(schedule), reply(approval));
     });
 
-    it.each(['Both approved.', 'Both are approved.', 'Approved all'])('applies "%s" only to approval requests', (text) => {
+    it.each([
+      'Both approved.', 'Both are approved.', 'Approved all', 'Yes to both.', 'Sure, both.',
+      'Yes, both.', 'Sure to both.', 'Go ahead with both.', 'Yes to all.', 'Yes, please proceed with both.',
+    ])('applies "%s" only to decisions and leaves details open', (text) => {
       const timeline: Turn = ['Client B', 'Can you approve the timeline?'];
+      const who: Turn = ['Client A', 'Who is on call?'];
+      const where: Turn = ['Client A', 'Where is the recording?'];
+      expectWithThanks(needsReply, who, where, reply(text));
+      expectWithThanks(needsReply, who, where, reply(text), reply('The recording is in the folder.'));
+      expectWithThanks(needsReply, ['Client A', 'Which branch should I deploy? How do I roll back?'], reply(text));
+      expectWithThanks(needsReply, ['Client A', 'What is the price?'], timing, reply(text));
       expectWithThanks(needsReply, budgetRequest, timing, reply(text));
-      expectWithThanks(needsReply, budgetRequest, ['Client B', 'Where is the recording?'], reply(text));
-      expectWithThanks(needsReply, ['Client A', 'Who is on call?'], reply(text));
+      expectWithThanks(needsReply, combined, discussion, reply(text));
+      expectWithThanks(needsReply, budgetRequest, where, reply(text));
+      expectWithThanks(needsReply, who, reply(text));
       expectWithThanks(resolved, budgetRequest, timeline, reply(text));
       expectWithThanks(resolved, budgetRequest, timing, reply(text), reply(schedule));
     });
@@ -324,14 +335,6 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
     });
 
     it.each([
-      'Yes to both', 'Go ahead with both', 'Yes to all.', 'Yes, please proceed with both.',
-    ])('applies "%s" to the whole request', (text) => {
-      expect(check(request, timing, reply(text))).toEqual(resolved);
-      expect(check(combined, discussion, reply(text))).toEqual(resolved);
-      if (sender === 'Teammate') expect(check(request, timing, reply(text), acknowledgment)).toEqual(handledByTeam);
-    });
-
-    it.each([
       'The budget is approved if the client agrees.',
       'The budget is approved pending confirmation.',
       'I will check with the client.',
@@ -353,8 +356,38 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
       expect(check(request, invoice, reply('Go ahead with both.'))).toEqual(resolved);
       expect(check(request, invoice, reply('Yes to both if the client agrees.'))).toEqual(needsReply);
       expect(check(request, timing, invoice, reply('Go ahead with both.'))).toEqual(needsReply);
-      expect(check(request, timing, invoice, reply('Yes to all.'))).toEqual(resolved);
+      expectWithThanks(needsReply, request, timing, invoice, reply('Yes to all.'));
+      expectWithThanks(resolved, request, timing, invoice, reply('Yes to all.'), reply(schedule));
     });
+  });
+
+  it.each([
+    'Operator, can you approve the budget today?',
+    '@Operator, can you approve the budget today?',
+    'The budget needs your approval.',
+    'Can you approve the budget?',
+  ])('keeps a teammate request for the operator open after a different answer: "%s"', (text) => {
+    const direct: Turn = ['Team North', text];
+    const client: Turn = ['Client South', 'When is the demo?'];
+    const demoReply: Turn = ['Team Blue', 'The demo is at 3pm.'];
+    const verdict: Turn = ['Operator', 'I approve the budget'];
+    expectWithThanks(needsReply, direct, client, demoReply);
+    expectWithThanks(needsReply, direct, client, demoReply, ['Team Blue', approval]);
+    expectWithThanks(needsReply, direct, client, demoReply, ['Team Blue', 'Yes.']);
+    expectWithThanks(needsReply, direct, client, demoReply, ['Team Blue', 'Yes to all.']);
+    expectWithThanks(operatorReplied, direct, client, demoReply, verdict);
+    expectWithThanks(handledByTeam, direct, client, verdict, demoReply);
+  });
+
+  it('lets another teammate answer routine questions while respecting a direct request', () => {
+    const routine: Turn = ['Team North', 'When is the demo?'];
+    const directed: Turn = ['Team North', '@Operator, when is the demo?'];
+    const reply: Turn = ['Team Blue', schedule];
+    expectWithThanks(handledByTeam, routine, reply);
+    expectWithThanks(needsReply, directed, reply);
+    expectWithThanks(operatorReplied, directed, reply, ['Operator', schedule]);
+    expectWithThanks(needsReply, ['Team North', 'Operator, please send the report.'], timing, reply);
+    expectWithThanks(needsReply, ['Team North', approvalQuestion], request, ['Team Blue', approval]);
   });
 
   it('keeps client assent, thanks, and teammate requests separate from answers', () => {
@@ -380,7 +413,7 @@ function fixtureVault(channel: 'WhatsApp' | 'Missive') {
     vaultDir, operatorNames: ['Operator'], operatorEmail: '',
     workspaces: [{
       id: 'test', label: 'Test', commsFilePatterns: [], threadTitlePatterns: [],
-      trackerSources: [], teamMemberNames: ['Teammate'],
+      trackerSources: [], teamMemberNames,
     }],
   };
   const write = (name: string, ...turns: Turn[]) => {
@@ -412,10 +445,66 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s attention beyond the display
     const [item] = scan();
     expect(item).toMatchObject(expected);
     expect(item.messages).toHaveLength(40);
-    expect(item.messages!.every((message) => message.text === 'Thanks!')).toBe(true);
+    if (expected.state === 'needs_reply') {
+      expect(item.preview).toBe('Client A: Can you approve the budget?');
+      expect(item.messages![0]).toMatchObject({ sender: request[0], text: request[1] });
+    } else {
+      expect(item.messages!.every((message) => message.text === 'Thanks!')).toBe(true);
+      expect(item.preview).toBe('Client B: Thanks!');
+    }
+    expect(item.messages!.at(-1)).toMatchObject({ sender: chatter[0], text: chatter[1], id: item.sourceMessageId });
     const stored = { ...item, messages: JSON.parse(JSON.stringify(item.messages)) };
-    expect(classifyStoredCommsItem(stored, ['Operator'], ['Teammate'])).toEqual(expected);
+    expect(classifyStoredCommsItem(stored, ['Operator'], teamMemberNames)).toEqual(expected);
     expect(classifyTurns(channel, ...turns)).toEqual(expected);
+  });
+
+  it('shows only still-open older requests and keeps the most recent turns in order', () => {
+    const { write, scan } = fixtureVault(channel);
+    const older: Turn = ['Team North', 'Operator, can you approve the budget today?'];
+    const other: Turn = ['Client C', 'Where is the recording?'];
+    write('group', older, ['Client South', 'When is the demo?'], ['Team Blue', schedule],
+      ['Client D', 'Who is on call?'], ['Client D', 'Never mind.'], other, ...tail, ['Client E', 'Thanks!']);
+    const [item] = scan();
+    expect(item).toMatchObject(needsReply);
+    expect(item.messages).toHaveLength(40);
+    expect(item.messages!.slice(0, 2).map(({ sender, text }) => [sender, text])).toEqual([older, other]);
+    expect(item.messages!.at(-1)).toMatchObject({ sender: 'Client E', id: item.sourceMessageId });
+    expect(item.preview).toContain('Team North: Operator, can you approve the budget today?');
+    expect(item.preview).toContain('Client C: Where is the recording?');
+    expect(item.preview).not.toMatch(/demo|on call|Thanks/);
+  });
+
+  it('keeps a compound source message once and previews just its unanswered question', () => {
+    const { write, scan } = fixtureVault(channel);
+    const combined: Turn = ['Client A', `${approvalQuestion} ${demoQuestion}`];
+    write('group', combined, ...tail);
+    const [both] = scan();
+    expect(both.messages!.filter((message) => message.sender === 'Client A')).toHaveLength(1);
+    expect(both.preview).toContain(approvalQuestion);
+    expect(both.preview).toContain(demoQuestion);
+    write('group', combined, answer, ...tail);
+    const [partial] = scan();
+    expect(partial.messages![0]).toMatchObject({ sender: combined[0], text: combined[1] });
+    expect(partial.preview).toBe(`Client A: ${demoQuestion}`);
+  });
+
+  it('retains a second question that would otherwise be displaced at the window boundary', () => {
+    const { write, scan } = fixtureVault(channel);
+    const second: Turn = ['Client C', demoQuestion];
+    write('group', request, chatter, second, ...tail.slice(0, 39));
+    const [item] = scan();
+    expect(item.messages).toHaveLength(40);
+    expect(item.messages!.slice(0, 2).map(({ sender, text }) => [sender, text])).toEqual([request, second]);
+    expect(item.messages!.at(-1)!.text).toBe(chatter[1]);
+  });
+
+  it('leaves the complete 40-message preview intact even with an open question', () => {
+    const { write, scan } = fixtureVault(channel);
+    const turns = [request, ...tail.slice(0, 39)];
+    write('group', ...turns);
+    const [item] = scan();
+    expect(item.messages!.map(({ sender, text }) => [sender, text])).toEqual(turns);
+    expect(item.preview).toBe('Client B: Thanks!');
   });
 
   it('can reclassify a complete conversation of exactly 40 messages', () => {
@@ -452,6 +541,8 @@ it('merges an earlier WhatsApp question even when the latest day fills the previ
   const [item] = scan();
   expect(item).toMatchObject(needsReply);
   expect(item.messages).toHaveLength(40);
+  expect(item.messages![0]).toMatchObject({ sender: 'Client A', text: demoQuestion });
+  expect(item.preview).toBe(`Client A: ${demoQuestion}`);
 });
 
 it('prioritizes open requests and answers over a full window of newer chatter', () => {
