@@ -337,7 +337,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS client_request_reservations (
         request_key TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'reserved',
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        owner_pid INTEGER
       );
 
       CREATE TABLE IF NOT EXISTS t3_confirm_receipts (
@@ -353,6 +354,10 @@ export class Store {
     `);
 
     // Backfill newer columns on existing SQLite files
+    const reservationCols = this.db.prepare('PRAGMA table_info(client_request_reservations)').all();
+    if (!reservationCols.some((c) => c.name === 'owner_pid')) {
+      this.db.exec('ALTER TABLE client_request_reservations ADD COLUMN owner_pid INTEGER');
+    }
     const receiptCols = this.db.prepare('PRAGMA table_info(t3_confirm_receipts)').all() as { name: string }[];
     if (!receiptCols.some((c) => c.name === 'status')) {
       this.db.exec(`ALTER TABLE t3_confirm_receipts ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'`);
@@ -584,26 +589,45 @@ export class Store {
     ).get(threadId, targetCardId));
   }
 
-  // A retry must claim an uncertain attempt atomically, including across
-  // processes. In-flight requests and successful sends stay reserved.
-  reserveClientRequest(key: string, retryUncertain = false): boolean {
+  // The route holds its in-memory lock. Check a different worker's liveness
+  // before reclaiming its reservation, then compare the owner in the same write.
+  reserveClientRequest(key: string, retry?: 'interrupted' | 'uncertain' | 'draft'): boolean {
+    const owner = retry ? this.db.prepare(
+      "SELECT owner_pid FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight'"
+    ).get(key)?.owner_pid ?? null : null;
+    if (owner !== null && owner !== process.pid) {
+      if (typeof owner !== 'number' || owner <= 0) return false;
+      try {
+        process.kill(owner, 0); // Existence check only. No signal is sent.
+        return false;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+      }
+    }
+    // Legacy 'reserved' rows also represent successful sends. Only matching
+    // uncertain draft receipts can prove one of those rows is retryable.
     const result = this.db.prepare(
-      `INSERT INTO client_request_reservations (request_key, created_at)
-       VALUES (?, ?) ON CONFLICT(request_key) DO UPDATE
-       SET status = 'reserved', created_at = excluded.created_at
-       WHERE ? = 1 AND client_request_reservations.status = 'uncertain'`
-    ).run(key, new Date().toISOString(), retryUncertain ? 1 : 0);
+      `INSERT INTO client_request_reservations (request_key, status, created_at, owner_pid)
+       VALUES (@key, 'in_flight', @now, @pid) ON CONFLICT(request_key) DO UPDATE
+       SET status = 'in_flight', created_at = excluded.created_at, owner_pid = excluded.owner_pid
+       WHERE (@retry IS NOT NULL AND status = 'in_flight' AND owner_pid IS @owner)
+          OR (@retry IN ('uncertain', 'draft') AND status = 'uncertain')
+          OR (@retry = 'draft' AND status = 'reserved')`
+    ).run({ key, now: new Date().toISOString(), pid: process.pid, owner, retry: retry ?? null });
     return result.changes === 1;
   }
 
-  markClientRequestUncertain(key: string): void {
+  finishClientRequest(key: string, status: 'confirmed' | 'uncertain'): void {
     this.db.prepare(
-      "UPDATE client_request_reservations SET status = 'uncertain' WHERE request_key = ? AND status = 'reserved'"
-    ).run(key);
+      `UPDATE client_request_reservations SET status = ?, owner_pid = NULL
+       WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?`
+    ).run(status, key, process.pid);
   }
 
   releaseClientRequest(key: string): void {
-    this.db.prepare('DELETE FROM client_request_reservations WHERE request_key = ?').run(key);
+    this.db.prepare(
+      "DELETE FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?"
+    ).run(key, process.pid);
   }
 
   recordDispatchedReply(

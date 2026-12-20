@@ -203,27 +203,86 @@ describe('pending request validation across MCP representations', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('uses question order and exact answer keys when only respond is denied', async () => {
+  const multiQuestionRefusal = {
+    error: 'T3 requires answering multi-question prompts on full-access threads directly in T3. Open the thread in T3 to answer.',
+    requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one',
+  };
+
+  it('leaves multiple questions for T3 after a scoped refusal and releases the ID for a targeted MCP answer', async () => {
     const multiple = [...questions, { id: 'time', question: 'When to start' }];
     const questionsHash = hash(multiple);
-    const { lookup, calls, state } = await pending({
+    const db = fixtureProjection();
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)")
+      .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions: multiple }));
+    const { lookup, calls, results, state } = await pending({
       read: textResult({ ...read, questions: multiple }),
       respond: { structuredContent: { error: denialCode } },
     });
-    lookup.mockResolvedValue({ ...active, questions: runtime.normalizeRuntimeQuestions(multiple), questionsHash });
+    lookup.mockRestore();
     server!.store.updateCardMetadata('card-one', { t3RuntimeRequest: { ...read, questions: multiple, questionsHash } });
-    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
     const submit = (answers: Record<string, string>) => server!.app.inject({
       method: 'POST', url: '/api/runtime-requests/thread-one/request-one/respond',
       payload: { answers, expectedQuestionsHash: questionsHash, clientRequestId: 'multiple' },
     });
-    expect((await submit({ target: 'Blue', unknown: 'Later' })).statusCode).toBe(400);
+    const submissions: Record<string, string>[] = [{ target: 'Blue' }, { time: 'Later', target: 'Blue' }];
+    for (const answers of submissions) {
+      const response = await submit(answers);
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual(multiQuestionRefusal);
+      expect(state()).toBe('open');
+    }
     expect(send).not.toHaveBeenCalled();
+    results.respond = sequenceResult;
     expect((await submit({ time: 'Later', target: 'Blue' })).statusCode).toBe(200);
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Choose a target: Blue\nWhen to start: Later']);
-    expect(calls).toEqual(['read', 'respond', 'read', 'respond', 'list']);
+    expect(send).not.toHaveBeenCalled();
+    expect(calls).toEqual(['read', 'respond', 'read', 'respond', 'read', 'respond', 'list']);
     expect(state()).toBe('done');
+  });
+
+  it('accepts only one matching answer key on the single-question CLI path', async () => {
+    const { post, lookup } = await pending({ respond: modeDenied });
+    lookup.mockResolvedValue(active);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const submit = (answers: Record<string, string>) => server!.app.inject({
+      method: 'POST', url: '/api/runtime-requests/thread-one/request-one/respond',
+      payload: { answers, expectedQuestionsHash, clientRequestId: 'answer' },
+    });
+    expect((await submit({ other: 'Later' })).statusCode).toBe(400);
+    const extra = await submit({ target: 'Blue', other: 'Later' });
+    expect(extra.statusCode).toBe(403);
+    expect(extra.json()).toEqual(multiQuestionRefusal);
+    expect(send).not.toHaveBeenCalled();
+    expect((await post()).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'test']);
+  });
+
+  it.each([
+    "console.error('Thread is waiting on 2 questions.')",
+    "console.log(JSON.stringify({ error: 'Answer them in T3 Code.' }))",
+  ])('releases the answer reservation when the CLI reports more questions via %s', async (diagnostic) => {
+    const { post, lookup, state } = await pending({ respond: modeDenied });
+    lookup.mockResolvedValue(active);
+    fixtureCli(diagnostic + '; process.exitCode = 1;');
+    const refusal = await post();
+    expect(refusal.statusCode).toBe(403);
+    expect(refusal.json()).toEqual(multiQuestionRefusal);
+    expect(state()).toBe('open');
+    fixtureCli("console.log(JSON.stringify({ messageId: 'answer' }));");
+    expect((await post()).statusCode).toBe(200);
+    expect((await post()).statusCode).toBe(409);
+  });
+
+  it('keeps an answer reserved if a CLI refusal conflicts with a receipt', async () => {
+    const { post, lookup } = await pending({ respond: modeDenied });
+    lookup.mockResolvedValue(active);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+      ok: false, stdout: '{"messageId":"echo"}', stderr: 'Answer them in T3 Code.',
+    });
+    expect((await post()).statusCode).toBe(502);
+    expect((await post()).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -1917,6 +1976,112 @@ describe('durable client request IDs', () => {
     expect((await submit(confirmation, 'different')).statusCode).toBe(504);
     expect((await submit({ ...confirmation, body: { ...confirmation.body, confirmNotDelivered: true } })).statusCode).toBe(409);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  const reservation = (key: string) => server!.store.db.prepare(
+    'SELECT status FROM client_request_reservations WHERE request_key = ?'
+  ).get(key)?.status;
+
+  it.each([...mutations, confirmDraft])('reclaims an interrupted $key only on an explicit retry and only once', async (mutation) => {
+    const { send, launch, submit, restart } = await fixture();
+    const key = mutation.key + ':one';
+    // A crash can also happen before the dispatch receipt is written.
+    server!.store.db.prepare(
+      "INSERT INTO client_request_reservations (request_key, status, created_at) VALUES (?, 'in_flight', ?)"
+    ).run(key, now);
+    await restart();
+    const retry = { ...mutation, body: { ...mutation.body, confirmNotDelivered: true } };
+    const attempt = mutation.key === 'thread-start' ? launch : send;
+    expect((await submit(mutation)).statusCode).toBe(409);
+    expect(attempt).not.toHaveBeenCalled();
+    attempt.mockImplementationOnce(async () => {
+      expect(reservation(key)).toBe('in_flight');
+      expect((await submit(retry)).statusCode).toBe(409);
+      return { ok: true, threadId, stdout: '', stderr: '' };
+    });
+    expect((await submit(retry)).statusCode).toBe(200);
+    expect(reservation(key)).toBe('confirmed');
+    await restart();
+    expect((await submit(retry)).statusCode).toBe(409);
+    expect(attempt).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('protects a live sender and checks for its echo after SIGKILL, delivered: %s', async (delivered) => {
+    const db = fixtureProjection();
+    const { send, submit, restart } = await fixture();
+    const action = mutations[1];
+    const retry = { ...action, body: { ...action.body, confirmNotDelivered: true } };
+    // Only the test child owns this attempt. Stop it after the durable writes,
+    // before it can record the outcome or run shutdown hooks.
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', `
+      import { Store } from './src/db.ts';
+      import { hashReplyText } from './src/collectors/t3.ts';
+      const store = new Store(process.argv[1]);
+      if (!store.reserveClientRequest('reply:card-one:one')) throw new Error('Could not claim fixture');
+      store.recordDispatchedReply('thread-one', 'card-one', hashReplyText('Reply'), undefined, null, 'ask-one', 'one');
+      process.on('message', () => {});
+      process.send('ready');
+    `, file('requests.sqlite')], {
+      cwd: path.resolve(import.meta.dirname, '../..'), stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    });
+    const ready = Promise.withResolvers<void>();
+    let stderr = '';
+    child.stderr!.on('data', (chunk) => { stderr += chunk; });
+    child.once('message', () => ready.resolve());
+    child.once('error', ready.reject);
+    const exited = new Promise<NodeJS.Signals | null>((resolve) => child.once('exit', (_, signal) => {
+      ready.reject(new Error(stderr || 'Sender exited before reserving the reply'));
+      resolve(signal);
+    }));
+    const timer = setTimeout(() => child.kill('SIGKILL'), 8000);
+    try {
+      await ready.promise;
+      expect(reservation('reply:card-one:one')).toBe('in_flight');
+      expect((await submit(retry)).statusCode).toBe(409);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(timer);
+      child.kill('SIGKILL');
+      expect(await exited).toBe('SIGKILL');
+    }
+    await restart();
+    expect((await submit(action)).statusCode).toBe(409);
+    if (delivered) echo(db, 'late', 'Reply');
+    const result = await submit(retry);
+    expect(result.statusCode).toBe(200);
+    expect(result.json().messageId).toBe(delivered ? 'late' : null);
+    expect(reservation('reply:card-one:one')).toBe('confirmed');
+    expect((await submit(retry)).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(delivered ? 0 : 1);
+  }, 15_000);
+
+  it('keeps legacy reserved rows closed because they can also represent successful sends', async () => {
+    const { launch, submit, restart } = await fixture();
+    server!.store.db.exec(`
+      DROP TABLE client_request_reservations;
+      CREATE TABLE client_request_reservations (
+        request_key TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'reserved', created_at TEXT NOT NULL
+      );
+    `);
+    server!.store.db.prepare(
+      'INSERT INTO client_request_reservations (request_key, created_at) VALUES (?, ?)'
+    ).run('thread-start:one', now);
+    await restart();
+    expect((await submit({ ...mutations[0], body: { ...mutations[0].body, confirmNotDelivered: true } })).statusCode).toBe(409);
+    expect(launch).not.toHaveBeenCalled();
+    expect((await submit(mutations[0], 'two')).statusCode).toBe(200);
+    expect(reservation('thread-start:two')).toBe('confirmed');
+  });
+
+  it('does not reclaim a successful launch when saving the outcome fails mid-send', async () => {
+    const { launch, submit } = await fixture();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(server!.store, 'finishClientRequest').mockImplementationOnce(() => { throw new Error('Disk full'); });
+    expect((await submit(mutations[0])).statusCode).toBe(200);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not save the request outcome'));
+    expect(reservation('thread-start:one')).toBe('in_flight');
+    expect((await submit({ ...mutations[0], body: { ...mutations[0].body, confirmNotDelivered: true } })).statusCode).toBe(409);
+    expect(launch).toHaveBeenCalledOnce();
   });
 
   it.each(mutations)('only reclaims uncertain $key on explicit retry after validation and restart', async (mutation) => {

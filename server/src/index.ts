@@ -141,19 +141,6 @@ function listConfirmsAbsent(result: unknown, threadId: string, requestId: string
   return verified;
 }
 
-function formatThreadAnswer(
-  questions: ReturnType<typeof normalizeRuntimeQuestions>, answers: Record<string, string>
-): string | null {
-  // Thread send has no question IDs. Require an exact, unambiguous mapping.
-  if (!questions.length || questions.length !== Object.keys(answers).length ||
-      new Set(questions.map((q) => q.id)).size !== questions.length ||
-      questions.some((q) => !Object.hasOwn(answers, q.id))) return null;
-  if (questions.length === 1) return answers[questions[0].id];
-  return questions.map(({ id, question }) =>
-    `${question.replace(/\s+/g, ' ')}: ${answers[id].replace(/[\r\n]+/g, ' ')}`
-  ).join('\n');
-}
-
 function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
   const allowed = new Set<string>([
     `http://127.0.0.1:${port}`,
@@ -596,12 +583,21 @@ export async function createApp(opts?: {
   const inFlightSettleThreads = new Set<string>();
   const inFlightPendingRequestResponses = new Set<string>();
   const inFlightThreadStartRequests = new Set<string>();
+  const unpersistedSuccesses = new Set<string>();
   function reserveRequest(
-    key: string | null, { retryUncertain, retryReceipts }: { retryUncertain?: boolean; retryReceipts?: readonly string[] } = {}
+    key: string | null,
+    { retryUncertain, retryInterrupted, retryReceipts }: {
+      retryUncertain?: boolean;
+      retryInterrupted?: boolean;
+      retryReceipts?: readonly string[];
+    } = {}
   ): boolean {
     try {
       if (!key) return true;
-      if (!retryReceipts) return store.reserveClientRequest(key, retryUncertain);
+      if (unpersistedSuccesses.has(key)) return false;
+      if (!retryReceipts) {
+        return store.reserveClientRequest(key, retryUncertain ? 'uncertain' : retryInterrupted ? 'interrupted' : undefined);
+      }
       // A draft can share receipts across views. Replace a reservation only
       // for this uncertain client ID and draft version, without a gap on disk.
       return store.transaction(() => {
@@ -609,7 +605,7 @@ export async function createApp(opts?: {
         const draft = retryReceipts.filter((k) => k !== request);
         if (request && store.getT3ConfirmReceiptInfo([request])?.status === 'uncertain' &&
             store.getT3ConfirmReceiptInfo(draft)?.status === 'uncertain') {
-          store.releaseClientRequest(key);
+          return store.reserveClientRequest(key, 'draft');
         }
         return store.reserveClientRequest(key);
       });
@@ -626,16 +622,21 @@ export async function createApp(opts?: {
     }
   }
 
-  function recordFailedAttempt(key: string | null, preDelivery: boolean) {
+  function recordOutcome(key: string | null, status: 'confirmed' | 'uncertain'): void {
     if (!key) return;
-    if (preDelivery) return releaseUndelivered(key);
     try {
-      store.markClientRequestUncertain(key);
+      store.finishClientRequest(key, status);
     } catch {
-      // Leave the original reservation intact. A storage failure after
-      // dispatch cannot be reported as evidence that nothing was sent.
-      console.warn('[dispatch] Could not mark the request as uncertain. Check T3 before retrying.');
+      // A successful send must not look like an interrupted one if the disk
+      // becomes unwritable while the CLI is running.
+      if (status === 'confirmed') unpersistedSuccesses.add(key);
+      console.warn('[dispatch] Could not save the request outcome. Check T3 before retrying.');
     }
+  }
+
+  function recordFailedAttempt(key: string | null, preDelivery: boolean) {
+    if (preDelivery) releaseUndelivered(key);
+    else recordOutcome(key, 'uncertain');
   }
 
   type CardRetry = { id: string; message: string; messageId: string | null };
@@ -700,13 +701,16 @@ export async function createApp(opts?: {
     return { id: prior.id, message: original, messageId: echo.id };
   }
 
-  function reserveCardRequest(key: string | null, retry?: CardRetry, retryReceipts?: readonly string[]): boolean {
-    const reserve = () => reserveRequest(key, { retryUncertain: Boolean(retry), retryReceipts });
+  function reserveCardRequest(
+    key: string | null, retryInterrupted: boolean, retry?: CardRetry, retryReceipts?: readonly string[]
+  ): boolean {
+    const reserve = () => reserveRequest(key, { retryUncertain: Boolean(retry), retryInterrupted, retryReceipts });
     if (!retry?.messageId) return reserve();
     // Either both the client ID and the echo are final, or the retry remains uncertain.
     return store.transaction(() => {
       if (!reserve()) return false;
       store.finalizeDispatchedReply(retry.id, retry.messageId);
+      if (key) store.finishClientRequest(key, 'confirmed');
       return true;
     });
   }
@@ -1465,7 +1469,7 @@ export async function createApp(opts?: {
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
           return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
         }
-        if (!reserveCardRequest(requestKey, retry, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined)) {
+        if (!reserveCardRequest(requestKey, body.confirmNotDelivered, retry, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined)) {
           return reply.code(409).send({ error: 'This reply was already dispatched. Check the thread before retrying.' });
         }
       }
@@ -1520,9 +1524,8 @@ export async function createApp(opts?: {
               // ignore cleanup error
             }
           }
-          if (!body.confirmSent) recordFailedAttempt(requestKey, preDelivery);
-          else if (preDelivery) {
-            releaseUndelivered(requestKey);
+          recordFailedAttempt(requestKey, preDelivery);
+          if (body.confirmSent && preDelivery) {
             if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
               try {
                 store.clearT3ConfirmReceipts(confirmReceiptKeys);
@@ -1540,6 +1543,7 @@ export async function createApp(opts?: {
               dispatchFailedBeforeDelivery: preDelivery,
             });
         }
+        recordOutcome(requestKey, 'confirmed');
       }
       if (!alreadyNotifiedT3 && body.confirmSent && confirmReceiptKeys.length > 0) {
         confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
@@ -1742,7 +1746,7 @@ export async function createApp(opts?: {
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
-      if (!reserveCardRequest(decideRequestKey, retry)) {
+      if (!reserveCardRequest(decideRequestKey, body.confirmNotDelivered, retry)) {
         return reply.code(409).send({ error: 'This decision was already dispatched. Check the thread before retrying.' });
       }
       messageId = retry?.messageId ?? null;
@@ -1792,6 +1796,7 @@ export async function createApp(opts?: {
         }
       }
 
+      if (!retry?.messageId) recordOutcome(decideRequestKey, 'confirmed');
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
@@ -2388,6 +2393,7 @@ export async function createApp(opts?: {
         });
     }
 
+    recordOutcome(startRequestKey, 'confirmed');
     const threadLink = `t3-thread://v2/${config.t3EnvironmentId}/${res.threadId}`;
 
     try {
@@ -2891,14 +2897,28 @@ export async function createApp(opts?: {
           releaseQuestion();
           return unverifiedInput();
         }
-        const answer = formatThreadAnswer(normalizeRuntimeQuestions(questions[0].questions), normalizedAnswers);
-        if (!answer) {
+        const requireT3ForMultipleQuestions = () => {
+          releaseQuestion();
+          return reply.code(403).send({
+            error: 'T3 requires answering multi-question prompts on full-access threads directly in T3. Open the thread in T3 to answer.',
+            requiresT3Action: true, threadLink,
+          });
+        };
+        // Thread send accepts exactly one answer and cannot carry question IDs.
+        const pendingQuestions = live.questions ?? normalizeRuntimeQuestions(questions[0].questions);
+        if (pendingQuestions.length > 1 || answerKeys.length > 1) return requireT3ForMultipleQuestions();
+        if (pendingQuestions[0]?.id !== answerKeys[0]) {
           releaseQuestion();
           return reply.code(400).send({ error: 'Answer each pending question once.', dispatchFailedBeforeDelivery: true });
         }
-        const sent = await dispatchToT3Thread(config, threadId, answer);
+        const sent = await dispatchToT3Thread(config, threadId, normalizedAnswers[answerKeys[0]]);
         if (!sent.ok) {
-          const preDelivery = sent.failedBeforeDelivery === true && !sent.timedOut && !extractDispatchedMessageId(sent.stdout);
+          const noReceipt = !sent.timedOut && !extractDispatchedMessageId(sent.stdout);
+          // T3 may see a new prompt between the projection read and the CLI call.
+          if (noReceipt && /\b(?:waiting on [^\r\n]*\bquestions|answer them in T3 Code)\b/i.test(sent.stderr + '\n' + sent.stdout)) {
+            return requireT3ForMultipleQuestions();
+          }
+          const preDelivery = sent.failedBeforeDelivery === true && noReceipt;
           if (preDelivery) releaseQuestion();
           return reply.code(sent.timedOut ? 504 : 502).send({
             error: preDelivery ? 'Could not reach T3. Retry the answer.' : 'Check the thread in T3 before retrying the answer.',
@@ -3226,6 +3246,7 @@ export async function createApp(opts?: {
             dispatchFailedBeforeDelivery: preDelivery,
           });
         }
+        recordOutcome(commsRequestKey, 'confirmed');
         try {
           store.recordAudit({
             action: 'draft_revision',
@@ -3252,6 +3273,7 @@ export async function createApp(opts?: {
           await blockWaitingPrompt(reply, item.threadId)) return reply;
       if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
       if (!alreadyNotifiedT3 && !reserveRequest(commsRequestKey, {
+        retryInterrupted: body.confirmNotDelivered,
         retryReceipts: hadPriorUncertainReceipt ? confirmReceiptKeys : undefined,
       })) {
         return reply.code(409).send({ error: 'This comms action was already submitted. Check the thread before retrying.' });
@@ -3285,8 +3307,8 @@ export async function createApp(opts?: {
         if (!res.ok) {
           const emittedId = Boolean(extractDispatchedMessageId(res.stdout));
           const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !emittedId;
+          recordFailedAttempt(commsRequestKey, preDelivery);
           if (preDelivery) {
-            releaseUndelivered(commsRequestKey);
             if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
               try {
                 store.clearT3ConfirmReceipts(confirmReceiptKeys);
@@ -3305,6 +3327,7 @@ export async function createApp(opts?: {
           confirmReceiptPersisted = recordConfirmReceipts(confirmReceiptKeys, 'confirmed');
         }
       }
+      if (!alreadyNotifiedT3) recordOutcome(commsRequestKey, 'confirmed');
 
       if (draftChanged()) {
         if (confirmReceiptKeys.length > 0) {
