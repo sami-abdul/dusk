@@ -152,12 +152,21 @@ export function isAutomatedSender(sender: string): boolean {
   return AUTOMATED_DISPLAY_NAME_RE.test(display) || NOTIFICATION_SERVICE_RE.test(display);
 }
 
+// A person can reuse an absence subject to ask for coverage. Require an
+// absence notice in the current message and keep requests and decisions visible.
+const AUTO_REPLY_SUBJECT_RE = /^(?:(?:automatic reply|auto[- ]?reply|ooo)\s*:|out of (?:the )?office\b)/i;
+const AUTO_REPLY_BODY_RE =
+  /\b(?:this is an automatic (?:reply|response)|(?:i(?:['’]m| am| will be)|we(?:['’]re| are| will be)) (?:currently )?(?:out of (?:the )?office|ooo|away|on (?:annual leave|vacation|holiday))|(?:out of (?:the )?office|ooo|away) (?:until|through)|(?:reply|respond) (?:when i return|(?:up)?on my return))\b/i;
+
 /** True when the subject or the body marks machine-generated mail. */
 export function isAutomatedContent(input: { subject?: string | null; text?: string | null }): boolean {
   const subject = (input.subject ?? '').trim();
   if (subject && AUTOMATED_SUBJECT_RE.test(subject)) return true;
   const text = input.text ?? '';
-  return Boolean(text) && AUTOMATED_BODY_RE.test(text);
+  if (AUTOMATED_BODY_RE.test(text)) return true;
+  if (!AUTO_REPLY_SUBJECT_RE.test(subject) || !AUTO_REPLY_BODY_RE.test(text)) return false;
+  return !APPROVAL_REPLY_RE.test(text) && !DECISION_VERDICT_RE.test(text) &&
+    !/[?？؟]|\b(?:(?:can|could|would|will) you|please (?:review|approve|check|confirm|send|share|cover))\b/i.test(text);
 }
 
 const ACK_EMOJI_RE = /[👍🙏👌✅✔☑🙌👏🤝💯😊🙂😀😃😄😁😇🥰❤♥💙💚🫡🤗✨🎉]/gu;
@@ -597,9 +606,10 @@ function topicMatch(ask: string, reply: string, schedule = false): boolean | nul
 const APPROVAL_ASK_RE = /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i;
 const DETAIL_QUESTION_RE = /\b(?:when|where|what|which|who|why|how)\b/i;
 const APPROVAL_REPLY_RE = /\b(?:approved|signed\s+off)\b/i;
-const DECISION_VERDICT_RE = /^(?:i|we) (?:approve|decline|reject)\b|\b(?:denied|declined|rejected)\b/i;
+const DECISION_VERDICT_RE = /(?:^|[,.!;]\s*|\b(?:and|but)\s+)(?:i|we)\s+(?:approve|decline|reject)\b|\b(?:denied|declined|rejected)\b/i;
 const SCHEDULE_RE =
-  /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for|booked for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i;
+  /\b(?:(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for|booked for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i;
+const MEETING_RE = /\b(?:meeting|call|sync|appointment)\b/i;
 const FUTURE_TIME_RE = /\b(?:tomorrow|later today|next week)\b/i;
 const EXCLUDED_TOPIC_RE = /\b(?:except(?:\s+for)?|but\s+not(?!\s+more\s+than)|apart\s+from|other\s+than|not\s+the)\s+(.+)/i;
 
@@ -615,6 +625,18 @@ function asksToConfirmSchedule(ask: string): boolean {
   return !APPROVAL_ASK_RE.test(ask) && !DETAIL_QUESTION_RE.test(ask) &&
     (SCHEDULE_RE.test(ask) || FUTURE_TIME_RE.test(ask) ||
       /\b(?:launch|meet|meeting|call|schedule|reschedule|date|time|still on)\b/i.test(ask));
+}
+
+// In "budget call confirmed, invoice approved" only the invoice was approved.
+// Keep the whole reply for negations and conditions.
+function decisionSubject(reply: string): string {
+  const mentionsSchedule = (text: string) => SCHEDULE_RE.test(text) || FUTURE_TIME_RE.test(text) || MEETING_RE.test(text);
+  if (!mentionsSchedule(reply)) return reply;
+  return reply.split(/[,;.!]\s+|\s+(?:and|but)\s+/i)
+    .filter((part) => !mentionsSchedule(part) || APPROVAL_REPLY_RE.test(part) || DECISION_VERDICT_RE.test(part))
+    .join(' ')
+    // In "I approve the budget review call", the object is the call.
+    .replace(/\b[\w-]+\s+(?:review\s+)?(meeting|call|sync|appointment)\b/gi, '$1');
 }
 
 const ASSENT_RE =
@@ -720,16 +742,18 @@ function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | '
   }
   if (/[?？؟]|\b(?:maybe|checking|not sure|no idea|don['’]t know|please approve)\b/i.test(newest)) return false;
   if (/\b(?:let me|need to|have to|will|['’]ll) (?:check|look|ask|verify|confirm|review|see(?! you)|get back|get (?:it|that) to you|let you know)\b/i.test(newest)) return false;
-  const futureTime = FUTURE_TIME_RE.test(newest);
+  const verdict = DECISION_VERDICT_RE.test(newest);
+  const answer = decision && (explicitApproval || verdict) ? decisionSubject(newest) : newest;
+  const futureTime = FUTURE_TIME_RE.test(answer);
   const proposesTime = /\b(?:works(?: for me)?|let['’]s do)\b/i.test(newest);
   if (!asksWhen && futureTime && !scheduleChoice) return false;
   const sendingNow = role === 'direct' && !decision && /\b(?:now|right away)\b/i.test(newest);
   if (negatedOrPending || NEGATED_ACTION_RE.test(newest)) return false;
   if (futureDelivery && !sendingNow && !(decision && explicitApproval)) return false;
 
-  const match = topicMatch(ask, newest, asksWhen || (futureTime && proposesTime));
+  const match = topicMatch(ask, answer, asksWhen || (futureTime && proposesTime));
   if (match === false) {
-    if (role !== 'direct' || explicitApproval || DECISION_VERDICT_RE.test(newest) || namesSubject(newest)) return false;
+    if (role !== 'direct' || explicitApproval || verdict || namesSubject(newest)) return false;
   }
   const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
   const mentionsSchedule = futureTime || SCHEDULE_RE.test(newest);
@@ -740,11 +764,10 @@ function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | '
   // For a decision, even the operator must give an answer. Merely promising
   // a review or repeating the subject does not settle the request.
   if (decision) {
-    if (explicitApproval || PERMISSION_RE.test(newest) || DECISION_VERDICT_RE.test(newest)) return true;
-    if (closure && (!mentionsSchedule || topicMatch(ask, newest, true) === true)) return true;
-    // "Yes, Monday works" can settle a launch date, but gives no budget verdict.
-    if (mentionsSchedule && !scheduleChoice) return false;
-    return ASSENT_RE.test(newest) || /^no(?=[,.!]|$)/i.test(newest) || (mentionsSchedule && proposesTime);
+    if (explicitApproval || PERMISSION_RE.test(newest) || verdict) return true;
+    // A confirmed budget meeting shares the topic without deciding the budget.
+    if (!scheduleChoice && (mentionsSchedule || MEETING_RE.test(newest))) return false;
+    return closure || ASSENT_RE.test(newest) || /^no(?=[,.!]|$)/i.test(newest) || (mentionsSchedule && proposesTime);
   }
   if (asksWhen) return mentionsSchedule;
   return TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(ask, newest);
@@ -990,7 +1013,10 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
   if (
     isAutomatedSender(effectiveLastSender) ||
     isAutomatedSender(parsed.lastSenderAddress ?? '') ||
-    isAutomatedContent({ subject: parsed.subjectOverride }) ||
+    isAutomatedContent({
+      subject: parsed.subjectOverride,
+      text: channel === 'Email' ? stripLeadingEmailHeaders(newest) : undefined,
+    }) ||
     parsed.bodyLooksAutomated === true
   ) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'automated' };
@@ -1527,21 +1553,15 @@ function parseEmailBody(
   const unquotedUnfenced = quoteBoundary > 0 ? unfenced.slice(0, quoteBoundary) : unfenced;
   const topSection = unquotedUnfenced.split(/\r?\n/).slice(0, 25).join('\n');
 
-  let sender = '';
-  let subject = '';
-  // Require an explicit colon and take the first header match in the top metadata section
-  const senderMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:\s*(.+)$/im);
-  if (senderMatch) {
-    sender = senderMatch[1].replace(/[`*]/g, '').trim();
-  }
-  const subjectMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:\s*(.+)$/im);
-  if (subjectMatch) {
-    subject = subjectMatch[1].replace(/[`*]/g, '').trim();
-  }
-  const recipientMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?To(?:\*\*)?:\s*(.+)$/im);
-  const recipient = recipientMatch
-    ? recipientMatch[1].replace(/[`*]/g, '').split(/[,;]/)[0].trim()
-    : '';
+  // Match even an empty first header. Only spaces and tabs can precede its value.
+  const senderHeader = /^(?:-[ \t]*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:[ \t]*(.*)$/im;
+  const subjectHeader = /^(?:-[ \t]*)?(?:\*\*)?Subject(?:\*\*)?:[ \t]*(.*)$/im;
+  const headerValue = (section: string, pattern: RegExp) =>
+    section.match(pattern)?.[1].replace(/[`*]/g, '').trim();
+  let sender = headerValue(topSection, senderHeader) ?? '';
+  let subject = headerValue(topSection, subjectHeader) ?? '';
+  const recipient = headerValue(topSection, /^(?:-[ \t]*)?(?:\*\*)?To(?:\*\*)?:[ \t]*(.*)$/im)
+    ?.split(/[,;]/)[0].trim();
 
   // Extract prose strictly from the unquoted section outside fenced blocks (skipping boilerplate metadata lines)
   const proseLines = unquotedUnfenced
@@ -1590,19 +1610,17 @@ function parseEmailBody(
       if (html.trim()) {
         decodedBody = stripHtmlToText(html);
         const blockStart = jsonBlocks[i].index ?? 0;
-        const localHeaderWindow = body.slice(Math.max(0, blockStart - 900), blockStart);
-        const localSender = localHeaderWindow.match(
-          /^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:\s*(.+)$/im
-        )?.[1]?.replace(/[`*]/g, '').trim();
-        const localSubject = localHeaderWindow.match(
-          /^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:\s*(.+)$/im
-        )?.[1]?.replace(/[`*]/g, '').trim();
+        const previous = jsonBlocks[i - 1];
+        const previousEnd = previous ? previous.index + previous[0].length : 0;
+        const localHeaderWindow = body.slice(Math.max(previousEnd, blockStart - 900), blockStart);
+        const localSender = headerValue(localHeaderWindow, senderHeader);
+        const localSubject = headerValue(localHeaderWindow, subjectHeader);
 
         if (typeof parsed.sender === 'string' && parsed.sender.trim()) {
           sender = parsed.sender.trim();
         } else if (typeof parsed.fromAddress === 'string' && parsed.fromAddress.trim()) {
           sender = parsed.fromAddress.trim();
-        } else if (localSender) {
+        } else if (localSender !== undefined) {
           sender = localSender;
         } else if (jsonBlocks.length > 1) {
           // Multi-message file without a sender on or right above the newest block: do not borrow
@@ -1612,7 +1630,7 @@ function parseEmailBody(
 
         if (typeof parsed.subject === 'string' && parsed.subject.trim()) {
           subject = parsed.subject.trim();
-        } else if (localSubject) {
+        } else if (localSubject !== undefined) {
           subject = localSubject;
         }
         break;
@@ -1655,8 +1673,8 @@ function parseEmailBody(
 
   const resolvedSender = sender || 'Email';
   const isOp = isOperatorSender(resolvedSender, operatorNames, operatorEmail);
-  const sourceId = topSection.match(/^(?:-\s*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:\s*(.+)$/im)?.[1].trim();
-  const receivedMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:\s*(.+)$/im);
+  const sourceId = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:[ \t]*(.*)$/im)?.[1].trim();
+  const receivedMatch = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:[ \t]*(.*)$/im);
   const parsedReceived =
     receivedMatch && Number.isFinite(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim()))
       ? new Date(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim())).toISOString()

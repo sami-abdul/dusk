@@ -158,6 +158,101 @@ function classifyTurns(channel: 'WhatsApp' | 'Missive', ...turns: Turn[]) {
   return result;
 }
 
+describe.each(['WhatsApp', 'Missive'] as const)('%s budget decisions and scheduling', (channel) => {
+  const client: Turn = ['Client A', 'Can you approve the budget?'];
+  const addressed: Turn = ['Team North', approvalQuestion];
+
+  it.each([
+    'Yes, 14:00 works for me.',
+    'The budget meeting is confirmed for Monday.',
+    'The budget meeting is approved for Monday.',
+    'I approve the budget review call.',
+    'The budget call is confirmed.',
+    'The budget review call is confirmed for 14:00.',
+    'Yes, Monday works.',
+    'Yes, Tuesday at 3pm works for me.',
+    'Confirmed for 14:00.',
+    'The budget sync is set for Thursday.',
+    'Monday is fine, and I approve the invoice.',
+    'The budget meeting is confirmed for Monday, and I approve the invoice.',
+    'The budget call is confirmed and the invoice is approved.',
+    'Monday is fine, and I approve the budget if finance agrees.',
+  ])('keeps the budget open after "%s"', (text) => {
+    for (const ask of [client, addressed]) {
+      expect(classifyTurns(channel, ask, ['Operator', text])).toEqual(needsReply);
+      expect(classifyTurns(channel, ask, ['Teammate', text])).toEqual(needsReply);
+    }
+  });
+
+  it.each([
+    'Monday is fine, and I approve the budget too.',
+    '14:00 works, and the budget is approved.',
+    'Budget approved, see you Monday.',
+    'Budget approved, see you tomorrow.',
+    'The budget was approved at the meeting.',
+    'The budget meeting is confirmed for Monday, and I approve the budget too.',
+  ])('accepts an explicit budget decision in "%s" from the right person', (text) => {
+    expect(classifyTurns(channel, client, ['Operator', text])).toEqual(operatorReplied);
+    expect(classifyTurns(channel, addressed, ['Operator', text])).toEqual(operatorReplied);
+    expect(classifyTurns(channel, client, ['Teammate', text])).toEqual(handledByTeam);
+    expect(classifyTurns(channel, addressed, ['Teammate', text])).toEqual(needsReply);
+  });
+
+  it('accepts a clock time for a scheduling question', () => {
+    expect(classifyTurns(channel, ['Client A', demoQuestion], ['Teammate', '14:00.'])).toEqual(handledByTeam);
+  });
+});
+
+describe('Email headers and automatic replies', () => {
+  const parse = (text: string) => extractLastMessages(text, 'Email', ['Operator'])!;
+
+  it.each([
+    'From:\nSubject: Launch\n\nCan we talk?',
+    '- **Sender**:\t\r\n- **Subject**: Launch\r\n\r\n~~~json\r\n{"body":"Can we talk?"}\r\n~~~',
+  ])('keeps an empty sender separate from the subject in "%s"', (email) => {
+    const parsed = parse(email);
+    expect(parsed.lastSender).toBe('Email');
+    expect(parsed.subjectOverride).toBe('Launch');
+    expect(classifyCommsAttention({ channel: 'Email', parsed }).waitReason).toBe('unparsed');
+  });
+
+  it.each([
+    'From: Client A\nSubject:\n\nCan we talk?',
+    '- Sender: Client A\n- Subject: \t\n- To: Operator\n\n~~~json\n{"body":"Can we talk?"}\n~~~',
+  ])('keeps an empty subject separate from the next line in "%s"', (email) => {
+    const parsed = parse(email);
+    expect(parsed.lastSender).toBe('Client A');
+    expect(parsed.subjectOverride).toBeUndefined();
+    expect(parsed.attentionText).toContain('Can we talk?');
+    expect(classifyCommsAttention({ channel: 'Email', parsed })).toEqual(needsReply);
+  });
+
+  it('does not fill empty headers on the newest JSON block from an earlier message', () => {
+    const parsed = parse([
+      'From: Operator', 'Subject: Old topic', '~~~json', '{"body":"Hello."}', '~~~',
+      'From:', 'Subject:', 'To: Operator', '~~~json', '{"body":"Can we talk?"}', '~~~',
+    ].join('\n'));
+    expect(parsed.lastSender).toBe('Email');
+    expect(parsed.subjectOverride).toBeUndefined();
+    expect(parsed.attentionText).toBe('Can we talk?');
+  });
+
+  it.each([
+    ['Automatic reply: Launch', 'Thank you for your email. I am out of the office until Monday.'],
+    ['Out of Office', 'I am currently out of office. For urgent requests, please contact my team.'],
+    ['OOO: Launch', 'I’m away until Friday. I will respond when I return.'],
+  ])('requires an absence notice under "%s" and keeps human requests visible', (subject, body) => {
+    const check = (text: string) => classifyCommsAttention({
+      channel: 'Email', parsed: parse('From: Client A\nSubject: ' + subject + '\n\n' + text),
+    });
+    expect(check(body).waitReason).toBe('automated');
+    expect(check('Can you review the budget?')).toEqual(needsReply);
+    expect(check('I am out of the office tomorrow. Can you cover the call?')).toEqual(needsReply);
+    expect(check('I am out of the office tomorrow. Please review the budget.')).toEqual(needsReply);
+    expect(check('I am out of the office tomorrow, but I have approved the budget.')).toEqual(needsReply);
+  });
+});
+
 describe.each(['WhatsApp', 'Missive'] as const)('%s questions from one sender', (channel) => {
   describe.each([
     { layout: 'one message, budget first', questions: [`${approvalQuestion} ${demoQuestion}`] },
