@@ -178,3 +178,96 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s questions from one sender', 
     });
   });
 });
+
+describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) => {
+  const spending: Turn = ['Client A', 'Can we spend $500 on ads?'];
+  const discussion: Turn = ['Client B', 'The quotes are in.'];
+  const request: Turn = ['Client A', approvalQuestion];
+  const timing: Turn = ['Client B', demoQuestion];
+  const combined: Turn = ['Client A', `${approvalQuestion} ${demoQuestion}`];
+  const acknowledgment: Turn = ['Client A', 'Thanks!'];
+  const check = (...turns: Turn[]) => classifyTurns(channel, ...turns);
+
+  describe.each([
+    { sender: 'Operator', resolved: operatorReplied },
+    { sender: 'Teammate', resolved: handledByTeam },
+  ])('$sender replies', ({ sender, resolved }) => {
+    const reply = (text: string): Turn => [sender, text];
+
+    it.each([
+      'Go ahead and spend it.',
+      'Yes, approved.',
+      'Sure, go ahead.',
+      'Sounds good.',
+      'Sure, do it.',
+      'Yes, please proceed.',
+      'That works for me.',
+      'Absolutely, go for it.',
+    ])('accepts "%s" for the only open decision in a group', (text) => {
+      expect(check(spending, discussion, reply(text))).toEqual(resolved);
+      expect(check(discussion, request, reply(text))).toEqual(resolved);
+      expect(check(request, timing, reply(schedule), reply(text))).toEqual(resolved);
+    });
+
+    it('treats an identical question repeated by a second participant as one decision', () => {
+      const repeat: Turn = ['Client B', spending[1]];
+      expect(check(spending, repeat, reply('Sounds good.'))).toEqual(resolved);
+      expect(check(spending, repeat, ['Client B', 'Never mind.'])).toEqual(needsReply);
+      expect(check(spending, ['Client B', 'Can we spend $200 on ads?'], reply('Sounds good.'))).toEqual(needsReply);
+    });
+
+    it('distinguishes a request for information from a permission question', () => {
+      const details: Turn = ['Client A', 'Which branch should I deploy?'];
+      expect(check(details, discussion, reply('Yes.'))).toEqual(needsReply);
+      expect(check(details, discussion, reply('Deploy the release branch.'))).toEqual(resolved);
+      expect(check(['Client A', 'Can we get the invoice?'], discussion, reply('I sent it.'))).toEqual(resolved);
+    });
+
+    it('matches a short affirmative and a named answer in the same reply', () => {
+      expect(check(combined, reply(`Sounds good. ${schedule}`))).toEqual(resolved);
+      expect(check(combined, reply(`Yes, please proceed. ${schedule}`))).toEqual(resolved);
+      expect(check(request, timing, reply(`${schedule} Sure, go ahead.`))).toEqual(resolved);
+    });
+
+    it.each([
+      'Yes to both', 'Go ahead with both', 'Yes to all.', 'Both are approved.', 'Yes, please proceed with both.',
+    ])('applies "%s" to the whole request', (text) => {
+      expect(check(request, timing, reply(text))).toEqual(resolved);
+      expect(check(combined, discussion, reply(text))).toEqual(resolved);
+      if (sender === 'Teammate') expect(check(request, timing, reply(text), acknowledgment)).toEqual(handledByTeam);
+    });
+
+    it.each([
+      'The budget is approved if the client agrees.',
+      'The budget is approved pending confirmation.',
+      'I will check with the client.',
+      'Yes, please proceed if the client agrees.',
+      'Maybe.',
+      'No decision yet.',
+      'I will approve the budget after review.',
+      'The budget is provisionally approved.',
+    ])('keeps an unconfirmed decision open for "%s"', (text) => {
+      expect(check(request, reply(text), acknowledgment)).toEqual(needsReply);
+      expect(check(spending, discussion, reply(text), acknowledgment)).toEqual(needsReply);
+      expect(check(discussion, request, reply(text), acknowledgment)).toEqual(needsReply);
+      expect(check(combined, reply(text), reply(schedule), acknowledgment)).toEqual(needsReply);
+    });
+
+    it('keeps separate decisions open without an explicit answer covering them all', () => {
+      const invoice: Turn = ['Client C', 'Can you approve the invoice?'];
+      expect(check(request, invoice, reply(approval), acknowledgment)).toEqual(needsReply);
+      expect(check(request, invoice, reply('Go ahead with both.'))).toEqual(resolved);
+      expect(check(request, invoice, reply('Yes to both if the client agrees.'))).toEqual(needsReply);
+      expect(check(request, timing, invoice, reply('Go ahead with both.'))).toEqual(needsReply);
+      expect(check(request, timing, invoice, reply('Yes to all.'))).toEqual(resolved);
+    });
+  });
+
+  it('keeps client assent, thanks, and teammate requests separate from answers', () => {
+    expect(check(spending, ['Client B', 'Sounds good.'], acknowledgment)).toEqual(needsReply);
+    expect(check(request, timing, ['Client C', 'Yes to both.'])).toEqual(needsReply);
+    expect(check(request, discussion, ['Teammate', 'Thanks!'])).toEqual(needsReply);
+    expect(check(request, discussion, ['Teammate', 'Yes, please approve it.'])).toEqual(needsReply);
+    expect(check(timing, ['Teammate', 'Sounds good.'])).toEqual(needsReply);
+  });
+});
