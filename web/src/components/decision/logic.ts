@@ -253,7 +253,7 @@ export function isRowAskStale(
   const currentAsk = rowAskText(row);
   if (!currentAsk) return false;
   if (entry?.baseAsk === undefined) return true;
-  return entry.baseAsk.trim().toLowerCase() !== currentAsk.toLowerCase();
+  return entry.baseAsk.trim() !== currentAsk;
 }
 
 /**

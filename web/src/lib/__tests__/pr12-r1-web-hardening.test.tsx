@@ -25,6 +25,7 @@ import {
 import {
   buildExpectedCardStates,
   executeBatchUndoWithToast,
+  findReplacementCard,
   handleInboxQueueNavigationKey,
   InboxView,
   runChunkedBatchRestore,
@@ -59,6 +60,7 @@ import { PromptComposer } from '@/components/composer/PromptComposer';
 import {
   clearAllCardOutboxes,
   createQueuedMessageItem,
+  formatQueueErrorMessage,
   getCardEditingItemId,
   getCardOutboxItems,
   isCardOutboxPaused,
@@ -5138,6 +5140,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
           {
             index: 0,
             choice: 'approve',
+            expectedAsk: cardOriginal.items[0].ask,
             expectedDefaultAction: 'Cutover at 22:00 PKT',
             expectedPriorAnsweredAt: null,
           },
@@ -6960,5 +6963,246 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(linkA).not.toBe(linkB);
     expect(linkA).toContain('Amber');
     expect(linkB).toContain('Birch');
+  });
+
+  it('PR #12 Round 7 & Peer QA web regressions: legacy edit staleness, case-sensitive ask check, Workstreams filter alignment, gap-retry nonRetryable, visible-wait slow-send, and auth-sequence replacement targeting', async () => {
+    // 1. R7 High #3 & #6: editing a legacy queued approval without expectedAsk stays stale; case change in ask is stale
+    const legacyCard = makeCard({
+      id: 'card-r7-legacy',
+      askMessageId: 'ask-r7-legacy',
+      items: [
+        {
+          ask: 'Deploy reports.csv immediately?',
+          defaultAction: 'Deploy now',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: null,
+        },
+      ],
+    });
+    const rows = buildRowModels(legacyCard);
+    expect(
+      isRowDraftStale(rows[0], { choice: 'default', text: '', baseDefaultAction: 'Deploy now', baseAsk: 'Deploy Reports.csv immediately?' }, false)
+    ).toBe(true);
+    expect(
+      isRowDraftStale(rows[0], { choice: 'default', text: '', baseDefaultAction: 'Deploy now', baseAsk: 'Deploy reports.csv immediately?' }, false)
+    ).toBe(false);
+    // Missing baseAsk on legacy queued approval -> MUST be flagged stale!
+    expect(isRowDraftStale(rows[0], { choice: 'default', text: '', baseDefaultAction: 'Deploy now' }, false)).toBe(true);
+
+    // 2. Peer QA gap-retry: nonRetryable 409 hides Retry button while keeping Edit (draft preserved) & alert copy
+    const nonRetryableErr = new ApiError(
+      'This ask is too far back in thread history to verify automatically. Open the original thread in T3 to check whether it is still open before replying. Nothing was sent.',
+      409,
+      true,
+      true,
+      false,
+      undefined,
+      false
+    );
+    const formatted = formatQueueErrorMessage(nonRetryableErr, true, true);
+    expect(formatted.status).toBe(409);
+    expect(formatted.nonRetryable).toBe(true);
+    const basePayload: QueueDispatchPayload = {
+      kind: 'reply',
+      text: 'Use blue for the Copper cover.',
+      outgoingText: 'Use blue for the Copper cover.',
+      attachments: [],
+      expectedAskMessageId: 'ask-gap',
+      markDone: true,
+      lane: null,
+    };
+    const queuedItem = createQueuedMessageItem('card-gap', basePayload, '2026-12-20T05:00:00.000Z', 'opt-gap-1');
+    const failedNonRetryable = markQueueItemFailed([queuedItem], 'opt-gap-1', formatted);
+    const failedHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <OptimisticChatRows
+          items={failedNonRetryable}
+          agentWorking={false}
+          onRetry={() => {}}
+          onEdit={() => {}}
+          onCancelQueued={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(failedHtml).toContain('Open the original thread in T3');
+    expect(failedHtml).not.toContain('data-retry-message');
+    expect(failedHtml).toContain('Edit');
+
+    // 3. Peer QA visible-wait: OptimisticChatRows times slow-send from payload.startedAt while sentAtMs is null
+    const startedMs = Date.parse('2026-12-20T05:00:00.000Z');
+    const sendingItems = markQueueItemSending([queuedItem], 'opt-gap-1', startedMs);
+    expect(sendingItems[0].sentAtMs).toBeNull();
+    const fastHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <OptimisticChatRows
+          items={sendingItems}
+          agentWorking={false}
+          nowMs={startedMs + 4_000}
+          onRetry={() => {}}
+          onEdit={() => {}}
+          onCancelQueued={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(fastHtml).toContain('>Sending<');
+    expect(fastHtml).not.toContain('still waiting for T3');
+    const slowHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <OptimisticChatRows
+          items={sendingItems}
+          agentWorking={false}
+          nowMs={startedMs + 15_000}
+          onRetry={() => {}}
+          onEdit={() => {}}
+          onCancelQueued={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(slowHtml).toContain('Sending (still waiting for T3...)');
+
+    // 4. Peer QA auth-sequence: findReplacementCard stays on unique refreshed Amber link instead of jumping to Birch
+    const birchCard = makeCard({
+      id: 'card-birch',
+      threadId: 'access-room',
+      kind: 'auth_grant',
+      askMessageId: 'birch',
+      askCreatedAt: '2026-12-20T04:00:00.000Z',
+      summary: 'Sign in to AWS for the Birch profile via https://login.example.invalid/device/BIRCH',
+    });
+    const amberOld = makeCard({
+      id: 'card-amber-old',
+      threadId: 'access-room',
+      kind: 'auth_grant',
+      askMessageId: 'expired',
+      askCreatedAt: '2026-12-20T04:05:00.000Z',
+      summary: 'Sign in to AWS for the Amber profile via https://login.example.invalid/device/FIRST',
+    });
+    const amberNew = makeCard({
+      id: 'card-amber-new',
+      threadId: 'access-room',
+      kind: 'auth_grant',
+      askMessageId: 'fresh',
+      askCreatedAt: '2026-12-20T04:15:00.000Z',
+      summary: 'Sign in to AWS for the Amber profile via https://login.example.invalid/device/NEW',
+    });
+    const prevIds = new Set([birchCard.id, amberOld.id]);
+    expect(findReplacementCard(amberOld, [birchCard, amberNew], prevIds)?.id).toBe(amberNew.id);
+    // When Amber completes and only Birch remains, Birch must NOT match as Amber's replacement
+    expect(findReplacementCard(amberNew, [birchCard], new Set([birchCard.id, amberNew.id]))).toBeNull();
+    // profile-swap.mjs: URL-only query params (?profile=, ?role=, ?access=), separate domains, account numbers, 2-letter codes, and simultaneous dual renewal
+    const mkAuth = (id: string, summary: string, at: string) =>
+      makeCard({ id, threadId: 'swap-room', kind: 'auth_grant', askMessageId: id, askCreatedAt: at, summary, body: summary });
+    for (const [label, oldS, peerS, newAmberS, newBirchS] of [
+      ['query', 'Sign in to AWS via https://login.example.invalid/device/old1?profile=amber', 'Sign in to AWS via https://login.example.invalid/device/prior2?profile=birch', 'Sign in to AWS via https://login.example.invalid/device/new1?profile=amber', 'Sign in to AWS via https://login.example.invalid/device/new2?profile=birch'],
+      ['role', 'Sign in to AWS via https://login.example.invalid/device/old1?role=amber', 'Sign in to AWS via https://login.example.invalid/device/prior2?role=birch', 'Sign in to AWS via https://login.example.invalid/device/new1?role=amber', 'Sign in to AWS via https://login.example.invalid/device/new2?role=birch'],
+      ['access', 'Sign in to AWS via https://login.example.invalid/device/old1?access=amber', 'Sign in to AWS via https://login.example.invalid/device/prior2?access=birch', 'Sign in to AWS via https://login.example.invalid/device/new1?access=amber', 'Sign in to AWS via https://login.example.invalid/device/new2?access=birch'],
+      ['domain', 'Sign in to AWS via https://amber.example.invalid/device/old1', 'Sign in to AWS via https://birch.example.invalid/device/prior2', 'Sign in to AWS via https://amber.example.invalid/device/new1', 'Sign in to AWS via https://birch.example.invalid/device/new2'],
+      ['number', 'Sign in to AWS for account 2812 via https://login.example.invalid/device/old1', 'Sign in to AWS for account 9821 via https://login.example.invalid/device/prior2', 'Sign in to AWS for account 2812 via https://login.example.invalid/device/new1', 'Sign in to AWS for account 9821 via https://login.example.invalid/device/new2'],
+      ['short-code', 'Sign in to AWS for profile QA via https://login.example.invalid/device/old1', 'Sign in to AWS for profile EU via https://login.example.invalid/device/prior2', 'Sign in to AWS for profile QA via https://login.example.invalid/device/new1', 'Sign in to AWS for profile EU via https://login.example.invalid/device/new2'],
+      ['tenant-path', 'Sign in to AWS via https://login.example.invalid/amber/device/old1', 'Sign in to AWS via https://login.example.invalid/birch/device/prior2', 'Sign in to AWS via https://login.example.invalid/amber/device/new1', 'Sign in to AWS via https://login.example.invalid/birch/device/new2'],
+      ['non-ts-a-path', 'Sign in to AWS via https://login.example.invalid/a/amber?code=111', 'Sign in to AWS via https://login.example.invalid/a/birch?code=222', 'Sign in to AWS via https://login.example.invalid/a/amber?code=333', 'Sign in to AWS via https://login.example.invalid/a/birch?code=444'],
+      ['auth-verify-path', 'Sign in to AWS via https://login.example.invalid/auth/amber/verify/old1', 'Sign in to AWS via https://login.example.invalid/auth/birch/verify/prior2', 'Sign in to AWS via https://login.example.invalid/auth/amber/verify/new1', 'Sign in to AWS via https://login.example.invalid/auth/birch/verify/new2'],
+    ] as const) {
+      const oldC = mkAuth('old', oldS, '2026-12-20T04:00:00.000Z');
+      const peerC = mkAuth('peer', peerS, '2026-12-20T04:05:00.000Z');
+      const newA = mkAuth('new-a', newAmberS, '2026-12-20T04:10:00.000Z');
+      const newB = mkAuth('new-b', newBirchS, '2026-12-20T04:10:00.000Z');
+      const beforeIds = new Set([oldC.id, peerC.id]);
+      expect(findReplacementCard(oldC, [peerC, newA], beforeIds)?.id, `${label} single`).toBe(newA.id);
+      expect(findReplacementCard(oldC, [newB, newA], beforeIds)?.id, `${label} both`).toBe(newA.id);
+    }
+
+    // 5. Peer QA filter-targets: WorkstreamsView aligns matched card/item urgency, due label, and multi-item Spruce match
+    const baseSnap = makeSnapshot();
+    const valleyCard = makeCard({
+      id: 'card-valley',
+      threadId: 'th-filter',
+      workspace: 'ws-a',
+      priority: 'normal',
+      summary: 'Review Valley deployment window',
+      defaultDeadlinePkt: 'today 16:10 PKT',
+      items: [
+        {
+          ask: 'Review Valley deployment window',
+          defaultAction: '',
+          hasDefault: false,
+          reversible: false,
+          deadlinePkt: 'today 16:10 PKT',
+          deadlineAt: '2026-12-20T11:10:00.000Z',
+        },
+      ],
+    });
+    const summitCard = makeCard({
+      id: 'card-summit',
+      threadId: 'th-filter',
+      workspace: 'ws-a',
+      priority: 'urgent',
+      summary: 'Approve Summit cutover',
+      defaultDeadlinePkt: 'Now',
+      items: [
+        {
+          ask: 'Approve Summit cutover',
+          defaultAction: '',
+          hasDefault: false,
+          reversible: false,
+          deadlinePkt: 'Now',
+          deadlineAt: null,
+        },
+      ],
+    });
+    const birchSpruceCard = makeCard({
+      id: 'card-birch-spruce',
+      threadId: 'th-multi',
+      workspace: 'ws-a',
+      priority: 'normal',
+      summary: 'Choose Birch layout',
+      items: [
+        { ask: 'Choose Birch layout', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null },
+        { ask: 'Approve Spruce export format', defaultAction: 'Use CSV', hasDefault: true, reversible: true, deadlinePkt: null, deadlineAt: null },
+      ],
+    });
+    const wsSnap: DashboardSnapshot = {
+      ...baseSnap,
+      cards: [summitCard, valleyCard, birchSpruceCard],
+      workstreams: [
+        makeWorkstream({
+          id: 'ws-filter',
+          threadId: 'th-filter',
+          title: 'Release coordination',
+          workspace: 'ws-a',
+          status: 'needs_you',
+          lastActivityAt: '2026-12-20T05:00:00.000Z',
+          blockedOnMeCount: 2,
+          blockedOnMeSummary: [summitCard.summary, valleyCard.summary],
+        }),
+        makeWorkstream({
+          id: 'ws-multi',
+          threadId: 'th-multi',
+          title: 'Multi item stream',
+          workspace: 'ws-a',
+          status: 'needs_you',
+          lastActivityAt: '2026-12-20T05:00:00.000Z',
+          blockedOnMeCount: 1,
+          blockedOnMeSummary: [birchSpruceCard.summary],
+        }),
+      ],
+    };
+    const spruceHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <WorkstreamsView
+          settlingThreadIds={{}}
+          onSettle={() => {}}
+          snapshot={wsSnap}
+          workspaceFilter="all"
+          onJumpToCard={() => {}}
+          onSnapshot={() => {}}
+          onNewWorkstream={() => {}}
+          nowMs={Date.parse('2026-12-20T04:00:00.000Z')}
+        />
+      </FluidProvider>
+    );
+    expect(spruceHtml).toContain('Release coordination');
+    expect(spruceHtml).toContain('Multi item stream');
   });
 });

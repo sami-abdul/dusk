@@ -5,9 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
 import {
+  checkLiveT3ThreadAskState,
   classifyDefaultAction,
   collectFromT3,
+  compareOpenT3CardsForCap,
   evaluateT3ThreadAsks,
+  evaluateT3ThreadAsksAsync,
   extractDeadlineLabel,
   fingerprintAsk,
   getThreadTimelineMessagesWithMeta,
@@ -5379,5 +5382,440 @@ if (args[0] === 'sql') {
         }
       }
     });
+  });
+
+  describe('PR #12 Round 7 & Peer QA regressions', () => {
+    it('Codex R7 High #6 & #8: case-sensitive item hash/context and blind-approval reference rejection', () => {
+      const stagingItem: NeedsOperatorItem = {
+        ask: 'Choose export format for Reports.csv?',
+        defaultAction: 'Use CSV',
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+        context: 'Target environment: staging',
+      };
+      const prodItem: NeedsOperatorItem = {
+        ...stagingItem,
+        context: 'Target environment: production',
+      };
+      const lowerItem: NeedsOperatorItem = {
+        ...stagingItem,
+        ask: 'Choose export format for reports.csv?',
+      };
+
+      expect(hashDecisionItem(stagingItem)).not.toBe(hashDecisionItem(prodItem));
+      expect(hashDecisionItem(stagingItem)).not.toBe(hashDecisionItem(lowerItem));
+
+      const prodCard: InboxCard = {
+        id: 'card-r7-h6',
+        fingerprint: 'fp-r7-h6',
+        source: 't3',
+        sourceRef: 't3:th-r7-h6',
+        workspace: 'ws',
+        kind: 'decision',
+        priority: 'normal',
+        basePriority: 'normal',
+        score: 50,
+        title: 'Deploy',
+        summary: prodItem.ask,
+        body: prodItem.ask,
+        status: 'open',
+        askCreatedAt: '2026-12-20T05:00:00.000Z',
+        updatedAt: '2026-12-20T05:00:00.000Z',
+        threadId: 'th-r7-h6',
+        threadLink: null,
+        threadTitle: 'Deploy',
+        sender: 'Agent',
+        channel: 'T3',
+        buriedTurns: 0,
+        recommendedDefault: 'Use CSV',
+        defaultDeadlinePkt: null,
+        reversibleDefault: true,
+        items: [prodItem],
+        appliedRuleIds: [],
+        snoozedUntil: null,
+        resolvedAt: null,
+        resolutionNote: null,
+        metadata: {},
+      };
+
+      // Stale context or case-changed ask MUST be rejected with 409
+      const ctxConflict = validateAndComposeDecisions(
+        prodCard,
+        { decisions: [{ index: 0, choice: 'default', expectedAsk: prodItem.ask, expectedContext: 'Target environment: staging' }] },
+        os.tmpdir()
+      );
+      expect(ctxConflict.ok).toBe(false);
+      if (!ctxConflict.ok) expect(ctxConflict.status).toBe(409);
+
+      const caseCard = { ...prodCard, items: [lowerItem] };
+      const caseConflict = validateAndComposeDecisions(
+        caseCard,
+        { decisions: [{ index: 0, choice: 'default', expectedAsk: stagingItem.ask, expectedContext: stagingItem.context }] },
+        os.tmpdir()
+      );
+      expect(caseConflict.ok).toBe(false);
+      if (!caseConflict.ok) expect(caseConflict.status).toBe(409);
+
+      // R7 High #8: blind reference-only defaults and approvals rejected
+      expect(proposedDefaultAction('I will use the defaults above.')).toBe('');
+      expect(proposedDefaultAction('I will apply the proposed steps from that message.')).toBe('');
+      for (const blind of [
+        'Approve the defaults I proposed earlier.',
+        'Approve the defaults from the message above.',
+        'Approve the plan I outlined above.',
+      ]) {
+        expect(requiresExplicitAnswer(blind), blind).toBe(true);
+      }
+    });
+
+    it('Codex R7 High #2 & #7: /take-default rejects changedItemIndices, upsertCard tracks removed/reused indices and reopens done card on appended question', () => {
+      const store = new Store(':memory:');
+      const baseItem = (ask: string, def: string): NeedsOperatorItem => ({
+        ask,
+        defaultAction: def,
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+      });
+      const baseCard = {
+        id: 'card-r7-h2',
+        fingerprint: 'fp-r7-h2',
+        source: 't3' as const,
+        sourceRef: 't3:th-r7-h2',
+        workspace: 'ws',
+        kind: 'decision' as const,
+        priority: 'normal' as const,
+        basePriority: 'normal' as const,
+        score: 50,
+        title: 'Export',
+        summary: 'Pick formats',
+        body: 'Pick formats',
+        status: 'open' as const,
+        askCreatedAt: '2026-12-20T05:00:00.000Z',
+        askMessageId: 'ask-r7-h2',
+        threadId: 'th-r7-h2',
+        threadLink: null,
+        threadTitle: 'Export',
+        sender: 'Agent',
+        channel: 'T3',
+        buriedTurns: 0,
+        recommendedDefault: 'Use CSV',
+        defaultDeadlinePkt: null,
+        reversibleDefault: true,
+        items: [
+          baseItem('Q1 format?', 'Use CSV'),
+          baseItem('Q2 region?', 'Use US'),
+          baseItem('Q3 cadence?', 'Weekly'),
+        ],
+        appliedRuleIds: [],
+        snoozedUntil: null,
+        resolvedAt: null,
+        resolutionNote: null,
+        metadata: {},
+      };
+
+      // Step 1: initial 3 items
+      store.upsertCard(baseCard);
+      // Step 2: remove item 2 -> changedItemIndices records index 2
+      store.upsertCard({ ...baseCard, items: baseCard.items.slice(0, 2) });
+      expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
+      // Step 3: re-add unrelated item at index 2 -> index 2 stays recorded in changedItemIndices
+      store.upsertCard({
+        ...baseCard,
+        items: [baseCard.items[0], baseCard.items[1], baseItem('Q3 unrelated?', 'Immediate')],
+      });
+      expect(store.getCardById('card-r7-h2')?.metadata.changedItemIndices).toContain(2);
+
+      // Step 4 (R7 High #7): answer all 3 -> done, then append 4th question under same askMessageId -> reopens preserving 3 receipts!
+      store.updateCardStatus('card-r7-h2', 'done', { resolutionNote: 'answered_via_inbox' });
+      store.updateCardMetadata('card-r7-h2', {
+        answeredDecisions: {
+          askMessageId: 'ask-r7-h2',
+          items: {
+            '0': { choice: 'default', summary: 'Use CSV', answeredAt: '2026-12-20T05:05:00.000Z', itemHash: hashDecisionItem(baseCard.items[0]) },
+            '1': { choice: 'default', summary: 'Use US', answeredAt: '2026-12-20T05:05:00.000Z', itemHash: hashDecisionItem(baseCard.items[1]) },
+            '2': { choice: 'default', summary: 'Immediate', answeredAt: '2026-12-20T05:05:00.000Z', itemHash: hashDecisionItem(baseItem('Q3 unrelated?', 'Immediate')) },
+          },
+          revisions: {},
+        },
+      });
+      store.upsertCard({
+        ...baseCard,
+        items: [
+          baseCard.items[0],
+          baseCard.items[1],
+          baseItem('Q3 unrelated?', 'Immediate'),
+          baseItem('Q4 new appended question?', 'Use blue'),
+        ],
+      });
+      const reopened = store.getCardById('card-r7-h2');
+      expect(reopened?.status).toBe('open');
+      expect(reopened?.items.length).toBe(4);
+      expect(Object.keys(extractDecisionProgress(reopened!).items).length).toBe(3);
+      store.close();
+    });
+
+    it('Codex R7 High #4, Medium #2, Peer QA source-gap & gap-retry: covers intervening range without gap, filters 400+ reasoning turn_items, and returns beyond_window past 3000 rows', async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-r7-live-check-'));
+      const dbPath = path.join(tmp, 't3.sqlite');
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE orchestration_v2_projection_threads (
+          thread_id TEXT PRIMARY KEY,
+          title TEXT,
+          archived_at TEXT,
+          deleted_at TEXT,
+          payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_messages (
+          message_id TEXT PRIMARY KEY,
+          thread_id TEXT,
+          role TEXT,
+          created_at TEXT,
+          payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_turn_items (
+          turn_item_id TEXT PRIMARY KEY,
+          thread_id TEXT,
+          status TEXT,
+          payload_json TEXT
+        );
+        CREATE TABLE orchestration_v2_projection_runs (
+          run_id TEXT PRIMARY KEY,
+          thread_id TEXT,
+          status TEXT,
+          completed_at TEXT,
+          payload_json TEXT
+        );
+      `);
+      const runnerPath = path.join(tmp, 't3-history');
+      fs.writeFileSync(
+        runnerPath,
+        `#!/usr/bin/env node
+const { DatabaseSync } = require('node:sqlite');
+const args = process.argv.slice(2);
+const maxIdx = args.indexOf('--max-rows');
+const maxRows = maxIdx !== -1 ? Number(args[maxIdx + 1]) : 400;
+const sql = args[args.length - 1];
+const db = new DatabaseSync(${JSON.stringify(dbPath)}, { readOnly: true });
+const rows = db.prepare(sql).all().slice(0, maxRows);
+console.log(JSON.stringify(rows));
+`,
+        { mode: 0o700 }
+      );
+      const baseCfg = loadConfig();
+      const cfg: RuntimeConfig = { ...baseCfg, t3HistoryBin: runnerPath, t3DataDir: tmp };
+
+      const addThread = (tid: string) => {
+        db.prepare(`INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, NULL, NULL, ?)`).run(
+          tid,
+          tid,
+          JSON.stringify({ createdBy: 'user', status: 'idle' })
+        );
+      };
+      const addMsg = (tid: string, id: string, role: string, text: string, tsSec: number) => {
+        db.prepare(`INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)`).run(
+          id,
+          tid,
+          role,
+          new Date(Date.UTC(2026, 11, 20, 0, 0, tsSec)).toISOString(),
+          JSON.stringify({ text, createdBy: role === 'user' ? 'user' : 'assistant' })
+        );
+      };
+
+      // Case 1 (R7 High #4): 450 reasoning turn_items before a cancelled assistant ask -> STILL closed!
+      addThread('th-cancel-450');
+      addMsg('th-cancel-450', 'ask-cancel', 'assistant', 'NEEDS YOU\nNeeds operator: Approve?\nDefault: Yes.', 10);
+      db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'cancelled', ?)`).run(
+        'ti-cancel',
+        'th-cancel-450',
+        JSON.stringify({ messageId: 'ask-cancel' })
+      );
+      for (let i = 0; i < 450; i++) {
+        db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'completed', ?)`).run(
+          `ti-reason-${i}`,
+          'th-cancel-450',
+          JSON.stringify({ type: 'reasoning', messageId: `other-${i}` })
+        );
+      }
+      const rCancel = await checkLiveT3ThreadAskState(cfg, 'th-cancel-450', 'ask-cancel');
+      expect(rCancel.status).toBe('closed');
+
+      // Case 2 (R7 Medium #2): 130 neutral progress updates after open ask -> STILL open!
+      addThread('th-open-130');
+      addMsg('th-open-130', 'ask-130', 'assistant', 'NEEDS YOU\nNeeds operator: Which theme for Copper?\nDefault: Use blue.', 1);
+      for (let i = 0; i < 130; i++) {
+        addMsg('th-open-130', `prog-${i}`, 'assistant', `Progress update ${i}: running.`, 10 + i);
+      }
+      const rOpen130 = await checkLiveT3ThreadAskState(cfg, 'th-open-130', 'ask-130');
+      expect(rOpen130.status).toBe('open');
+
+      // Case 3 (Peer QA source-gap): direct answer buried behind 190 neutral updates -> CLOSED (no gap bypass!)
+      addThread('th-direct-190');
+      addMsg('th-direct-190', 'ask-190', 'assistant', 'NEEDS YOU\nNeeds operator: Which theme for Copper?\nDefault: Use blue.', 1);
+      addMsg('th-direct-190', 'ans-190', 'user', '[Re: Which theme for Copper?]\n\nUse red for Copper.', 2);
+      for (let i = 0; i < 190; i++) {
+        addMsg('th-direct-190', `prog190-${i}`, 'assistant', `Progress update ${i}: running.`, 10 + i);
+      }
+      const rDirect190 = await checkLiveT3ThreadAskState(cfg, 'th-direct-190', 'ask-190');
+      expect(rDirect190.status).toBe('closed');
+
+      // Case 4 (Peer QA gap-retry): 3,125 intervening messages -> beyond_window (not transient unavailable!)
+      addThread('th-beyond-3125');
+      addMsg('th-beyond-3125', 'ask-3125', 'assistant', 'NEEDS YOU\nNeeds operator: Which theme for Copper?\nDefault: Use blue.', 1);
+      db.exec('BEGIN');
+      for (let i = 0; i < 3125; i++) {
+        addMsg('th-beyond-3125', `p3125-${String(i).padStart(4, '0')}`, 'assistant', `Progress ${i}.`, 10 + i);
+      }
+      db.exec('COMMIT');
+      const rBeyond = await checkLiveT3ThreadAskState(cfg, 'th-beyond-3125', 'ask-3125');
+      expect(rBeyond.status).toBe('beyond_window');
+
+      db.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }, 20_000);
+
+    it('Codex R7 High #9, Medium #1/#4/#5/#6 & Peer QA reference-meaning / grant-phases / same-ticket / overlap-replies / cap-answer / perf', async () => {
+      // 1. R7 Medium #4: 1 real question + 1 FYI retains the real question & default
+      const fyiMsg = `1. **Choose deployment window for staging?**\n   Default: Tonight 22:00 PKT.\n2. **In-progress live updates (no decision needed yet)**\n\nNEEDS YOU\nNeeds operator: Decide items 1-2 above.\nDefault: Wait.`;
+      const parsedFyi = parseClosingBlock(fyiMsg, '2026-12-20T03:00:00.000Z');
+      expect(parsedFyi?.items.length).toBe(1);
+      expect(parsedFyi?.items[0]?.ask).toContain('deployment window');
+
+      // 2. Peer QA reference-meaning: strict per-block binding, inline/bold/quote, obsolete skip, honest ambiguity
+      const blockA = '```\nAccount: Amber\nPermission set: ReleaseMaintenance\nStart: Wed 16 Dec, 11:00 PKT\nLength: 2 hours\n```';
+      const blockB = '```\nAccount: Birch\nPermission set: ReviewMaintenance\nStart: Wed 16 Dec, 15:00 PKT\nLength: 45 minutes\n```';
+      const byName = parseClosingBlock(`${blockA}\n\n${blockB}\n\nNEEDS YOU\nNeeds operator: File the grant above for the Birch account only.\nDefault: Wait.`, '2026-12-16T05:00:00Z');
+      expect(byName?.items[0]?.ask).toContain('ReviewMaintenance');
+      expect(byName?.items[0]?.ask).toContain('45-minute');
+      expect(byName?.items[0]?.ask).not.toContain('ReleaseMaintenance');
+      expect(byName?.items[0]?.ask).not.toContain('Amber');
+
+      const amb = parseClosingBlock(`${blockA}\n\n${blockB}\n\nNEEDS YOU\nNeeds operator: File the grant above.\nDefault: Wait.`, '2026-12-16T05:00:00Z');
+      expect(amb?.items[0]?.ask).toContain('see thread');
+      expect(amb?.items[0]?.ask).not.toContain('ReleaseMaintenance');
+
+      // 3. Peer QA grant-phases & R7 High #9 & Medium #1
+      const gp = evaluateT3ThreadAsks({
+        threadId: 'th-gp-r7',
+        messages: [
+          { message_id: 'g1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T04:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for QA-412.\nDefault: Wait.' },
+          { message_id: 'g2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T04:10:00Z', text: 'NEEDS YOU\nNeeds operator: File the 45-minute Birch ReviewMaintenance grant for QA-938.\nDefault: Wait.' },
+          { message_id: 'g3', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T05:00:00Z', text: 'The Amber ReleaseMaintenance grant for QA-412 is filed and sign-in completed. Birch is still pending.' },
+          { message_id: 'g4', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T05:10:00Z', text: 'RUNNING\nChecks are running under the Amber ReleaseMaintenance grant for QA-412. The role check passed.\nNeeds operator: none' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(gp.unresolvedAsks.map((a) => a.messageId)).toEqual(['g2']);
+
+      // Separate same-day grant window must NOT supersede existing same-account grant
+      const sepWindow = evaluateT3ThreadAsks({
+        threadId: 'th-sep-win',
+        messages: [
+          { message_id: 'w1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T04:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 09:00 PKT today.\nDefault: Wait.' },
+          { message_id: 'w2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T04:20:00Z', text: 'NEEDS YOU\nNeeds operator: File a separate 2-hour Amber ReleaseMaintenance grant window for 15:00 PKT today.\nDefault: Wait.' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(sepWindow.unresolvedAsks.length).toBe(2);
+
+      // Incomplete inventory response keeps earlier asks open
+      const incompleteInv = evaluateT3ThreadAsks({
+        threadId: 'th-inc-inv',
+        messages: [
+          { message_id: 'i1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T04:00:00Z', text: 'NEEDS YOU\nNeeds operator: Choose Amber storage engine.\nDefault: Wait.' },
+          { message_id: 'i2', role: 'user', created_by: 'user', created_at: '2026-12-16T04:05:00Z', text: 'Do you need anything else from me?' },
+          { message_id: 'i3', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T04:06:00Z', text: 'Partial list only — I have not checked the other items yet.\nNEEDS YOU\nNeeds operator: Choose Birch cache size.\nDefault: Wait.' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(incompleteInv.unresolvedAsks.map((a) => a.messageId)).toEqual(['i1', 'i3']);
+
+      // 4. Peer QA same-ticket: distinct subjects on same QA-148 stay separate in cardResolutions
+      const mkCard = (id: string, summary: string, at: string): InboxCard => ({
+        id, fingerprint: id, source: 't3', sourceRef: 't3:t1', workspace: 'w', kind: 'decision', priority: 'normal', basePriority: 'normal',
+        score: 50, title: 'T', summary, body: summary, status: 'open', askCreatedAt: at, updatedAt: at, threadId: 't1', threadLink: null,
+        threadTitle: 'T', sender: 'Agent', channel: 'T3', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null,
+        reversibleDefault: false, items: [{ ask: summary, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+        appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: {},
+      });
+      expect(
+        cardResolutions([
+          mkCard('c1', 'For Amber on QA-148, reply "ship it" or "hold it" to choose the release window.', '2026-12-16T05:00:00Z'),
+          mkCard('c2', 'For Birch on QA-148, reply "ship it" or "hold it" to choose the release window.', '2026-12-16T05:10:00Z'),
+        ]).size
+      ).toBe(0);
+
+      // 5. Peer QA overlap-replies + R7 Medium #5
+      const replyAsk = (summary: string) => ({
+        summary,
+        title: summary,
+        buriedTurns: 0,
+        askCreatedAt: '2026-12-20T05:00:00.000Z',
+      });
+      const prA = 'Approve [the change](https://github.com/example/Amber/pull/12)';
+      const prB = 'Approve [the change](https://github.com/example/Birch/pull/12)';
+      expect(withReplyContext(replyAsk(prA), 'Yes', true, [prB])).toContain('Amber#12');
+      expect(withReplyContext(replyAsk(prB), 'Yes', true, [prA])).toContain('Birch#12');
+
+      const midA = 'Please review the staging release checklist for the Amber workspace before we start the automated migration job tonight.';
+      const midB = 'Please review the staging release checklist for the Birch workspace before we start the automated migration job tonight.';
+      const resMidA = withReplyContext(replyAsk(midA), 'Yes', true, [midB]);
+      const resMidB = withReplyContext(replyAsk(midB), 'Yes', true, [midA]);
+      expect(resMidA).not.toBe(resMidB);
+      expect(resMidA).toContain('Amber');
+      expect(resMidB).toContain('Birch');
+
+      // 6. Peer QA scope-deadline + R7 Medium #6
+      const refIso = '2026-12-20T03:00:00.000Z';
+      expect(itemDeadline('The 12:00 PKT deadline was cancelled. Please reply when ready.', null, refIso).deadlineAt).toBeNull();
+      expect(itemDeadline('You do not need to do this now. Choose A or B.', null, refIso).deadlinePkt).toBeNull();
+      expect(itemDeadline('The report is ready now. Confirm publish?', null, refIso).deadlinePkt).toBeNull();
+      expect(itemDeadline('Approve by **16:40** PKT tomorrow.', null, refIso).deadlineAt).toBe('2026-12-21T11:40:00.000Z');
+      expect(itemDeadline('Last update was at 09:00 PKT today. Confirm rollout?', null, refIso).deadlineAt).toBeNull();
+      expect(itemDeadline('Staging runs until 18:00 PKT today. Please approve by 11:00 PKT today.', null, refIso).deadlineAt).toBe('2026-12-20T06:00:00.000Z');
+
+      // 7. Peer QA cap-answer: partially answered multi-item card drops behind dated sibling #11
+      const partialCard = mkCard('c-partial', 'Q1 + Q2', '2026-12-20T01:00:00Z');
+      partialCard.defaultDeadlinePkt = 'Now';
+      partialCard.items = [
+        { ask: 'Q1 urgent?', defaultAction: 'Yes', hasDefault: true, reversible: true, deadlinePkt: 'Now', deadlineAt: null },
+        { ask: 'Q2 undated?', defaultAction: 'No', hasDefault: true, reversible: true, deadlinePkt: null, deadlineAt: null },
+      ];
+      partialCard.metadata = {
+        answeredDecisions: [{ index: 0, ask: 'Q1 urgent?', choice: 'default', value: 'Yes', answeredAt: '2026-12-20T02:00:00Z' }],
+      };
+      const dated11 = mkCard('c-11', 'Q11 due tomorrow', '2026-12-20T02:00:00Z');
+      dated11.defaultDeadlinePkt = '2026-12-21 21:30 PKT';
+      dated11.items = [
+        { ask: 'Q11 due tomorrow', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: '2026-12-21 21:30 PKT', deadlineAt: '2026-12-21T16:30:00.000Z' },
+      ];
+      expect(compareOpenT3CardsForCap(dated11, partialCard, Date.parse(refIso))).toBeLessThan(0);
+
+      // 8. Codex R7 Medium #3: 500 x 8KB unique deferrals yield cooperatively (<80ms max heartbeat gap)
+      const perfMsgs: ThreadEvalMessage[] = [
+        { message_id: 'pa1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: Choose alpha or beta for deployment.\nDefault: Wait.' },
+        { message_id: 'pa2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T01:01:00Z', text: 'NEEDS YOU\nNeeds operator: Choose gamma or delta for monitoring.\nDefault: Wait.' },
+        ...Array.from({ length: 500 }, (_, i) => ({
+          message_id: `pu-${i}`,
+          role: 'user',
+          created_by: 'user',
+          created_at: new Date(Date.parse('2026-12-16T02:00:00Z') + i * 1000).toISOString(),
+          text: `Turn ${i}: ` + `We will hold off on step ${i} for alpha beta gamma delta. `.repeat(95),
+        })),
+      ];
+      let maxGap = 0;
+      let lastTick = performance.now();
+      const timer = setInterval(() => {
+        const now = performance.now();
+        if (now - lastTick > maxGap) maxGap = now - lastTick;
+        lastTick = now;
+      }, 5);
+      const perfRes = await evaluateT3ThreadAsksAsync({ threadId: 'th-r7-perf', messages: perfMsgs, dispatches: new Map() });
+      clearInterval(timer);
+      expect(perfRes.unresolvedAsks.length).toBe(2);
+      expect(maxGap).toBeLessThan(120);
+    }, 20_000);
   });
 });

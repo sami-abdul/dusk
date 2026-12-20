@@ -59,6 +59,7 @@ export interface QueuedMessageItem {
   errorMessage: string | null;
   errorStatus: number | null;
   timedOut: boolean;
+  nonRetryable?: boolean;
   payload: QueueDispatchPayload;
 }
 
@@ -80,7 +81,7 @@ export function formatQueueErrorMessage(
   err: unknown,
   online = true,
   dispatched = false
-): { message: string; status: number | null; timedOut: boolean } {
+): { message: string; status: number | null; timedOut: boolean; nonRetryable?: boolean } {
   if (!dispatched && !online) {
     return {
       message: 'You are offline — messages cannot send until reconnected',
@@ -133,6 +134,7 @@ export function formatQueueErrorMessage(
       message: raw || 'This card updated while sending — review the new ask before retrying.',
       status: 409,
       timedOut: false,
+      ...(isApiErr && err.retryable === false ? { nonRetryable: true } : {}),
     };
   }
   if (status === null && /failed to fetch|networkerror|network request failed|load failed/i.test(raw)) {
@@ -142,7 +144,12 @@ export function formatQueueErrorMessage(
       timedOut: true,
     };
   }
-  return { message: raw, status, timedOut: false };
+  return {
+    message: raw,
+    status,
+    timedOut: false,
+    ...(isApiErr && err.retryable === false ? { nonRetryable: true } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +281,7 @@ export function markQueueItemSending(
           errorMessage: null,
           errorStatus: null,
           timedOut: false,
+          nonRetryable: false,
         }
       : item
   );
@@ -298,7 +306,7 @@ export function markQueueItemSent(
 export function markQueueItemFailed(
   items: QueuedMessageItem[],
   id: string,
-  error: { message: string; status: number | null; timedOut: boolean },
+  error: { message: string; status: number | null; timedOut: boolean; nonRetryable?: boolean },
   messageId?: string
 ): QueuedMessageItem[] {
   return items.map((item) =>
@@ -310,6 +318,7 @@ export function markQueueItemFailed(
           errorMessage: error.message,
           errorStatus: error.status,
           timedOut: error.timedOut,
+          nonRetryable: error.nonRetryable === true,
         }
       : item
   );
@@ -327,6 +336,7 @@ export function resetFailedItemForRetry(
           errorMessage: null,
           errorStatus: null,
           timedOut: false,
+          nonRetryable: false,
         }
       : item
   );
@@ -1059,11 +1069,13 @@ export function useMessageQueue({
           });
         } else {
           cardToast.error(
-            formatted.status === 409
-              ? 'This card changed'
-              : formatted.timedOut
-                ? 'Delivery unconfirmed'
-                : 'Reply not sent',
+            formatted.nonRetryable
+              ? 'Check original thread in T3'
+              : formatted.status === 409
+                ? 'This card changed'
+                : formatted.timedOut
+                  ? 'Delivery unconfirmed'
+                  : 'Reply not sent',
             {
               ...toastLink,
               description: formatted.message,

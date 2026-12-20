@@ -12,18 +12,21 @@ export function notifyUnauthorized(): void {
 export class ApiError extends Error {
   readonly dispatchFailedBeforeDelivery: boolean;
   readonly uncertainConfirmation: boolean;
+  readonly retryable: boolean;
   constructor(
     message: string,
     readonly status: number,
     readonly isServerJsonError = true,
     dispatchFailedBeforeDelivery = false,
     uncertainConfirmation = false,
-    readonly messageId?: string
+    readonly messageId?: string,
+    retryable = true
   ) {
     super(message);
     this.name = 'ApiError';
     this.dispatchFailedBeforeDelivery = dispatchFailedBeforeDelivery;
     this.uncertainConfirmation = uncertainConfirmation;
+    this.retryable = retryable;
   }
 }
 
@@ -219,6 +222,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let isServerJsonError = false;
     let dispatchFailedBeforeDelivery = false;
     let uncertainConfirmation = false;
+    let retryable = true;
     let messageId: string | undefined;
     if (contentType.includes('application/json')) {
       try {
@@ -226,6 +230,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           error?: string;
           dispatchFailedBeforeDelivery?: boolean;
           uncertainConfirmation?: boolean;
+          retryable?: boolean;
           messageId?: string;
         };
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
@@ -233,13 +238,14 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
           isServerJsonError = res.status !== 504;
           dispatchFailedBeforeDelivery = err.dispatchFailedBeforeDelivery === true;
           uncertainConfirmation = err.uncertainConfirmation === true;
+          if (err.retryable === false) retryable = false;
           if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
         }
       } catch {
         isServerJsonError = false;
       }
     }
-    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId);
+    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
   }
   try {
     return (await res.json()) as T;

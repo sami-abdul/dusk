@@ -14,6 +14,7 @@ export interface DecisionSelectionInput {
   awaitOperator?: boolean;
   expectedDefaultAction?: string;
   expectedAsk?: string;
+  expectedContext?: string | null;
   expectedItemHash?: string;
   /** The last observed revision, including a deferral, or null for an untouched item. */
   expectedPriorAnsweredAt?: string | null;
@@ -69,10 +70,12 @@ export function staleDecisionError(itemNumber: number): DecisionCompositionError
   };
 }
 
-export function hashDecisionItem(item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>): string {
+export function hashDecisionItem(
+  item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'> & { context?: string | null }
+): string {
   return crypto
     .createHash('sha1')
-    .update(`${item.ask.trim().toLowerCase()}|${(item.defaultAction ?? '').trim().toLowerCase()}`)
+    .update(`${item.ask.trim()}|${(item.context ?? '').trim()}|${(item.defaultAction ?? '').trim()}`)
     .digest('hex')
     .slice(0, 16);
 }
@@ -360,11 +363,20 @@ export function validateAndComposeDecisions(
     }
 
     if (d.expectedAsk !== undefined) {
-      if (d.expectedAsk.trim().toLowerCase() !== item.ask.trim().toLowerCase()) {
+      if (d.expectedAsk.trim() !== item.ask.trim()) {
         return {
           ok: false,
           status: 409,
           error: `Item ${itemNum} changed since you viewed it; refresh before dispatching.`,
+        };
+      }
+    }
+    if (d.expectedContext !== undefined) {
+      if ((d.expectedContext ?? '').trim() !== (item.context ?? '').trim()) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Item ${itemNum} context changed since you viewed it; refresh before dispatching.`,
         };
       }
     }

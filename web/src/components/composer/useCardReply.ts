@@ -433,6 +433,8 @@ interface UseCardReplyArgs {
   /** True when the thread timeline successfully loaded before send. */
   timelineReady?: boolean;
   includeAskContext?: boolean;
+  /** Open sibling card summaries/asks in the same thread for disambiguating `[Re: ...]` headers. */
+  siblingAskSummaries?: readonly string[];
   /** Optional optimistic chat queue. When supplied, `submit` enqueues immediately and dispatches FIFO. */
   queue?: MessageQueueState;
   /** Optional explicit keep-open override for ongoing live conversation. */
@@ -453,6 +455,7 @@ export function useCardReply({
   knownMessageIds = [],
   timelineReady = false,
   includeAskContext = false,
+  siblingAskSummaries = [],
   queue,
   keepOpen = false,
 }: UseCardReplyArgs) {
@@ -737,6 +740,18 @@ export function useCardReply({
   const hasNote = note.trim().length > 0;
   const open = card.status === 'open';
 
+  const siblingSummariesFor = useCallback(
+    (selections: readonly DecisionSelection[]) => {
+      const primaryIdx =
+        selections.length > 0 ? Math.min(...selections.map((s) => s.index)) : -1;
+      const ownOtherItems = (card.items ?? [])
+        .filter((_, idx) => idx !== primaryIdx)
+        .map((it) => it.ask);
+      return [...siblingAskSummaries, ...ownOtherItems];
+    },
+    [card.items, siblingAskSummaries]
+  );
+
   /** The message the agent receives if the operator sends now, for the live preview. */
   const previewText = useMemo(
     () =>
@@ -752,9 +767,10 @@ export function useCardReply({
             return state?.status === 'ready' ? state.path : file.name;
           }),
         }),
-        includeAskContext
+        includeAskContext,
+        siblingSummariesFor(decision.selections)
       ),
-    [card, decision.rows, decision.selections, note, lane, files, uploads, includeAskContext]
+    [card, decision.rows, decision.selections, note, lane, files, uploads, includeAskContext, siblingSummariesFor]
   );
 
   const refresh = useCallback(async () => {
@@ -851,7 +867,8 @@ export function useCardReply({
             ]
               .filter(Boolean)
               .join('\n\n'),
-        effectiveIncludeAskContext
+        effectiveIncludeAskContext,
+        siblingSummariesFor(payload.selections)
       );
       try {
         if (payload.selections.length > 0) {
@@ -975,7 +992,12 @@ export function useCardReply({
           resolveUnconfirmedOutboxItems(card.id, clientRequestId);
           writeUnconfirmed(card.id, null);
           if (mounted.current) setUnconfirmedState(null);
-          if (payload.selections.length > 0) {
+          if (isApiErr && err.retryable === false) {
+            cardToast.warning('Check original thread in T3', {
+              ...toastLink,
+              description: message,
+            });
+          } else if (payload.selections.length > 0) {
             cardToast.warning('Decision conflict — nothing was sent', {
               ...toastLink,
               description:
@@ -1182,7 +1204,8 @@ export function useCardReply({
               ? decisionContextCard(card, decision.rows, selections)
               : card,
             outgoingText,
-            effectiveIncludeAskContext
+            effectiveIncludeAskContext,
+            siblingSummariesFor(selections)
           ),
           expectedAskMessageId: card.askMessageId ?? null,
           ...(expectedQuestionsHash ? { expectedQuestionsHash } : {}),

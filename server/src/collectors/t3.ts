@@ -7,7 +7,7 @@ import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { proposedDefaultAction } from '../services/decision-policy.js';
-import { formatReplyContextSummary } from '../services/reply-context.js';
+import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import type {
@@ -92,15 +92,21 @@ function isValidExplicitCalendarDate(year: number, month0: number, day: number):
 }
 
 const DAY_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|today|tomorrow|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?=\b|T\d)/gi;
-const CLOCK_TOKEN = /(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*(?:am|pm)\b))(?:\s*(am|pm))?(?:\s*((?:GMT|UTC)?[+-]\d{2}:?\d{2}|PKT|UTC|GMT|Z|[EPCM][SD]T|BST|CET|CEST|AEST|AEDT|IST))?\b/gi;
+const CLOCK_TOKEN = /(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*(?:am|pm)\b))(?:\s*(am|pm))?(?:[*_`]*\s*[*_`]*((?:GMT|UTC)?[+-]\d{2}:?\d{2}|PKT|UTC|GMT|Z|[EPCM][SD]T|BST|CET|CEST|AEST|AEDT|IST))?\b/gi;
 const ZONE_HOURS: Record<string, number> = {
   PKT: 5, UTC: 0, GMT: 0, Z: 0, EST: -5, EDT: -4, CST: -6, CDT: -5, MST: -7, MDT: -6,
   PST: -8, PDT: -7, BST: 1, CET: 1, CEST: 2, AEST: 10, AEDT: 11, IST: 5.5,
 };
+const STRONG_FINISH_CUE = /\b(?:by|before|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const UNTIL_FINISH_CUE = /\buntil\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const BACKGROUND_UNTIL_CUE = /\b(?:runs?|running|lasts?|lasting|continues?|continuing|stays?\s+open|scheduled|active|ongoing)\s+until\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
 const FINISH_CUE = /\b(?:by|before|until|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
-const START_CUE = /\b(?:from|since|starting|starts?|started|began|opened|merged|verified|shipped|deployed|published|created|ran|checked|landed|completed|finished|ended|stopped|arrived|occurred|happened|took\s+place|no earlier than|not before|no sooner than)\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
-const PAST_EVENT_CUE = /\b(?:failed|crashed|broke|timed\s+out|expired|previous\s+deadline\s+was|deadline\s+was)\s*(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$/i;
-const NO_DEADLINE_SENTENCE_RE = /\bno\s+(?:deadline|rush|hurry|time\s+limit)\b/i;
+const START_CUE = /\b(?:from|since|starting|starts?|started|began|opened|merged|verified|shipped|deployed|published|created|ran|checked|landed|completed|finished|ended|stopped|arrived|occurred|happened|took\s+place|tested|last\s+update(?:d)?|updated|sent|posted|logged|recorded|captured|saved|built|generated|synced|exported|imported|fetched|no earlier than|not before|no sooner than)\s*(?:(?:was|were)\s+)?(?:yesterday\s+)?(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const PAST_EVENT_CUE = /\b(?:failed|crashed|broke|timed\s+out|expired|previous\s+deadline\s+was|deadline\s+was)\s*(?:yesterday\s+)?(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$|\byesterday\s*(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$/i;
+const CANCELLED_DEADLINE_SENTENCE_RE =
+  /\bdeadline\s+(?:was|is|has\s+been)\s+(?:cancelled|canceled|removed|dropped|lifted|waived|cleared|revoked)\b|\b(?:cancelled|canceled|removed|dropped|lifted|waived)\s+(?:the\s+)?(?:[\w: -]{0,20}\s+)?deadline\b/i;
+const NON_URGENT_NOW_SENTENCE_RE =
+  /\b(?:no\s+(?:deadline|rush|hurry|time\s+limit|need\s+to|action\s+(?:is\s+)?(?:needed|required))|(?:do|does|did)\s+not\s+(?:need|have)\s+to|don['’]?t\s+(?:need|have)\s+to|not\s+(?:needed|required)\s+(?:right\s+)?now|(?:is|are|was|were|seems?|looks?)\s+(?:ready|live|available|done|complete|completed|finished|open|closed|running|pending|active|green|healthy|working|fixed|resolved|clear|set|up)\s+(?:right\s+)?now)\b/i;
 const IMMEDIATE_DECISION_CUE =
   /\b(?:(?:need(?:s|ed)?|require[sd]?|want(?:s)?)\s+(?:your\s+|an?\s+|operator\s+)?(?:decision|approval|answer|reply|response|confirmation|input|sign[- ]?off|choice|this|it)\s+(?:right\s+)?(?:now|immediately|asap)|(?:please\s+|kindly\s+)?(?:decide|approve|confirm|answer|reply|respond|choose|pick|select|grant|sign[- ]?in|log[- ]?in|authorize|review)(?:\s+(?:on\s+|for\s+)?(?:this|that|it|(?:the|this|that|my|our|your)\s+[\w-]+(?:\s+[\w-]+)?))?\s+(?:right\s+)?(?:now|immediately|asap)|(?:decision|approval|answer|reply|confirmation|input|sign[- ]?off)\s+(?:is\s+)?(?:needed|required)\s+(?:right\s+)?(?:now|immediately|asap))\b/i;
 const NON_DEADLINE_TODAY_PREFIX =
@@ -125,6 +131,7 @@ function selectDeadline(text: string): DeadlineToken | null {
 
   // A weekday can scope a later clock in the same sentence, even across a comma.
   for (const sentence of text.split(/[\r\n]+|(?<!\.)[.!?](?!\.)\s+/)) {
+    if (CANCELLED_DEADLINE_SENTENCE_RE.test(sentence)) continue;
     const days = [...sentence.matchAll(DAY_TOKEN)].filter(([word]) => {
       // Short weekdays and month names are case sensitive to avoid "sat" and "3 may be 4".
       if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
@@ -133,22 +140,50 @@ function selectDeadline(text: string): DeadlineToken | null {
     for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
       const prefix = sentence.slice(0, clock.index);
       if (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix)) continue;
-      const clockFinish = FINISH_CUE.test(prefix);
-      const rawDate = days.findLast((day) => day.index < clock.index) ??
-        days.find((day) => /^[`"'*_)\]]*\s*(?:on\s+)?[`"'*_(\[]*$/i.test(sentence.slice(clock.index + clock[0].length, day.index)));
+      const clockStrongFinish = STRONG_FINISH_CUE.test(prefix);
+      const clockBackgroundUntil = BACKGROUND_UNTIL_CUE.test(prefix);
+      const clockUntilFinish = !clockStrongFinish && !clockBackgroundUntil && UNTIL_FINISH_CUE.test(prefix);
+      const clockFinish = clockStrongFinish || clockUntilFinish || clockBackgroundUntil;
+      const trailingDate = days.find(
+        (day) =>
+          day.index >= clock.index + clock[0].length &&
+          /^[`"'*_)\]]*\s*(?:on\s+)?[`"'*_(\[]*$/i.test(
+            sentence.slice(clock.index + clock[0].length, day.index)
+          )
+      );
+      const precedingDate = days.findLast((day) => day.index < clock.index);
+      const rawDate = trailingDate ?? precedingDate;
       const dateStarted = Boolean(
-        rawDate &&
+        !trailingDate &&
+          rawDate &&
           (START_CUE.test(sentence.slice(0, rawDate.index)) || PAST_EVENT_CUE.test(sentence.slice(0, rawDate.index)))
       );
       if (dateStarted && !clockFinish) continue;
       const date = dateStarted ? undefined : rawDate;
       const day = date?.[0];
-      const byDay = date && FINISH_CUE.test(sentence.slice(0, date.index));
-      const finish = clockFinish || byDay;
+      const datePrefix = date ? sentence.slice(0, date.index) : '';
+      const byDayStrong = Boolean(date && STRONG_FINISH_CUE.test(datePrefix));
+      const byDayBgUntil = Boolean(date && BACKGROUND_UNTIL_CUE.test(datePrefix));
+      const byDayUntil = Boolean(date && !byDayStrong && !byDayBgUntil && UNTIL_FINISH_CUE.test(datePrefix));
+      const strongFinish = clockStrongFinish || byDayStrong;
+      const untilFinish = clockUntilFinish || byDayUntil;
+      const finish = strongFinish || untilFinish || clockBackgroundUntil || byDayBgUntil;
       const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
       if (!finish && !at && !clock[4] && !day) continue;
-      const label = day ? day + ' ' + clock[0] : clock[0];
-      consider({ day, clock, label }, finish ? 6 : day ? 4 : at ? 3 : 2);
+      const cleanClock = clock[0].replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
+      const label = day ? day + ' ' + cleanClock : cleanClock;
+      const rank = strongFinish
+        ? 7
+        : untilFinish
+          ? 6
+          : clockBackgroundUntil || byDayBgUntil
+            ? 3
+            : day
+              ? 4
+              : at
+                ? 3
+                : 2;
+      consider({ day, clock, label }, rank);
     }
     for (const date of days) {
       const prefix = sentence.slice(0, date.index);
@@ -165,13 +200,12 @@ function selectDeadline(text: string): DeadlineToken | null {
         consider({ day, label: day }, finish ? 5 : explicitToday ? 3 : 1);
       }
     }
-    if (IMMEDIATE_DECISION_CUE.test(sentence)) {
-      consider({ label: 'Now' }, 7);
-    } else if (
-      !NO_DEADLINE_SENTENCE_RE.test(sentence) &&
-      /\b(?:immediately|asap|(?<!for |not |from |until |as of )now(?!\s+that\b))\b/i.test(sentence)
-    ) {
-      consider({ label: 'Now' }, 3);
+    if (!NON_URGENT_NOW_SENTENCE_RE.test(sentence)) {
+      if (IMMEDIATE_DECISION_CUE.test(sentence)) {
+        consider({ label: 'Now' }, 8);
+      } else if (/\b(?:immediately|asap|(?<!for |not |from |until |as of )now(?!\s+that\b))\b/i.test(sentence)) {
+        consider({ label: 'Now' }, 3);
+      }
     }
   }
   return best;
@@ -438,6 +472,7 @@ function extractBodyNumberedDecisions(
     if (run.length < 2 || run.length > 12) continue;
 
     let explicitDefaultCount = 0;
+    let filteredInformationalCount = 0;
     const parsed: NeedsOperatorItem[] = [];
 
     for (const blk of run) {
@@ -488,7 +523,10 @@ function extractBodyNumberedDecisions(
       const defInfo = classifyDefaultAction(rawDefault, `${askRaw} ${ctxParts.join(' ')}`);
       // Never turn an explicitly informational numbered update (e.g. "In-progress live updates
       // (no decision needed yet)") into an actionable decision item when it has no proposed default.
-      if (!defInfo.hasDefault && isInformationalOnlyAsk(askRaw)) continue;
+      if (!defInfo.hasDefault && isInformationalOnlyAsk(askRaw)) {
+        filteredInformationalCount++;
+        continue;
+      }
       const own = itemDeadline([askRaw, ...ctxParts].join(' '), rawDefault, anchorIso);
       const inherit = !own.deadlinePkt && defInfo.hasDefault;
 
@@ -504,7 +542,11 @@ function extractBodyNumberedDecisions(
       });
     }
 
-    if (parsed.length >= 2 && (explicitDefaultCount >= 1 || referencesNumberedItems)) {
+    if (
+      parsed.length >= 1 &&
+      (parsed.length >= 2 || filteredInformationalCount >= 1) &&
+      (explicitDefaultCount >= 1 || referencesNumberedItems)
+    ) {
       return parsed;
     }
   }
@@ -1353,20 +1395,34 @@ interface TextClause {
   contrastive: boolean;
 }
 
-const CLAUSE_SPLIT_RE =
-  /\s*,\s+(?=(?:but|however|though|although|yet|while|whereas|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not|except(?:\s+for)?|apart\s+from|other\s+than|aside\s+from|excluding|besides)\b)|\s+(?=(?:but|however|though|although|while|whereas|except(?:\s+for)?|apart\s+from|other\s+than|aside\s+from|excluding|besides)\b)|(?:\s*,\s+|\s+)(?=and\s+(?:(?:i|we|you|it|that|this)(?:['’](?:m|re|s|ve|ll|d))?\b|still\b|not\b|don['’]?t\b|do\s+not\b|haven['’]?t\b|hasn['’]?t\b|didn['’]?t\b|can['’]?t\b|cannot\b|won['’]?t\b|hold(?:ing)?\b|defer(?:ring)?\b|paus(?:e|ing)\b|wait(?:ing)?\b|park(?:ing)?\b|skip(?:ping)?\b|leave\b|need\b|please\b|use\b|pick\b|choose\b|go\s+with\b|keep\b|approve\b|merge\b|deploy\b|ship\b|sign(?:ed)?\b|log(?:ged)?\b|what\b|how\b|why\b|can\b|could\b|would\b|should\b|(?:[a-z0-9_-]+\s+){1,2}(?:is|isn['’]?t|are|aren['’]?t|was|wasn['’]?t|has|hasn['’]?t|have|haven['’]?t|still|needs?|failed|broken)\b))/gi;
+const CLAUSE_SPLIT_PREFILTER_RE =
+  /\b(?:but|however|though|although|yet|while|whereas|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not|except|apart\s+from|other\s+than|aside\s+from|excluding|besides|and)\b/i;
+
+const CLAUSE_CANDIDATE_RE =
+  /(,\s+|\s+)(but|however|though|although|yet|while|whereas|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not|except(?:\s+for)?|apart\s+from|other\s+than|aside\s+from|excluding|besides|and)\b/gi;
+
+const COMMA_ONLY_CLAUSE_KW_RE =
+  /^(?:yet|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not)$/i;
+
+const AND_SPLIT_FOLLOW_RE =
+  /^and\s+(?:(?:i|we|you|it|that|this)(?:['’](?:m|re|s|ve|ll|d))?\b|still\b|not\b|don['’]?t\b|do\s+not\b|haven['’]?t\b|hasn['’]?t\b|didn['’]?t\b|can['’]?t\b|cannot\b|won['’]?t\b|hold(?:ing)?\b|defer(?:ring)?\b|paus(?:e|ing)\b|wait(?:ing)?\b|park(?:ing)?\b|skip(?:ping)?\b|leave\b|need\b|please\b|use\b|pick\b|choose\b|go\s+with\b|keep\b|approve\b|merge\b|deploy\b|ship\b|sign(?:ed)?\b|log(?:ged)?\b|what\b|how\b|why\b|can\b|could\b|would\b|should\b|(?:[a-z0-9_-]+\s+){1,2}(?:is|isn['’]?t|are|aren['’]?t|was|wasn['’]?t|has|hasn['’]?t|have|haven['’]?t|still|needs?|failed|broken)\b)/i;
 
 function splitSentenceClauses(sentence: string): string[] {
+  if (!CLAUSE_SPLIT_PREFILTER_RE.test(sentence)) return [sentence];
   const parts: string[] = [];
   let lastIdx = 0;
-  CLAUSE_SPLIT_RE.lastIndex = 0;
+  CLAUSE_CANDIDATE_RE.lastIndex = 0;
   let m: RegExpExecArray | null;
-  while ((m = CLAUSE_SPLIT_RE.exec(sentence)) !== null) {
+  while ((m = CLAUSE_CANDIDATE_RE.exec(sentence)) !== null) {
+    const sep = m[1];
+    const kw = m[2];
+    const hasComma = sep.includes(',');
     const splitPos = m.index;
-    const afterPos = splitPos + m[0].length;
+    const afterPos = splitPos + sep.length;
+    if (!hasComma && COMMA_ONLY_CLAUSE_KW_RE.test(kw)) continue;
     const remainder = sentence.slice(afterPos);
+    if (kw.toLowerCase() === 'and' && !AND_SPLIT_FOLLOW_RE.test(remainder)) continue;
     const prefix = sentence.slice(lastIdx, splitPos);
-    const hasComma = m[0].includes(',');
     // Keep "all/everything/the <plural> ... except(?: for)/apart from/other than/but not <target>"
     // and "all/everything/the <plural> but <target>" intact so ALL_EXCEPT_CLAUSE_RE evaluates them.
     if (
@@ -1409,7 +1465,37 @@ function splitIntoClauses(text: string): TextClause[] {
   return clauses;
 }
 
+const distinctiveAnyTokenReCache = new WeakMap<
+  ReadonlyMap<string, DistinctiveAskRule>,
+  RegExp | null
+>();
+
+function getDistinctiveAnyTokenRe(
+  distinctiveMap: ReadonlyMap<string, DistinctiveAskRule>
+): RegExp | null {
+  if (distinctiveAnyTokenReCache.has(distinctiveMap)) {
+    return distinctiveAnyTokenReCache.get(distinctiveMap) ?? null;
+  }
+  const allTokens: string[] = [];
+  for (const rule of distinctiveMap.values()) {
+    for (const tok of rule.tokens) {
+      allTokens.push(escapeRegExp(tok));
+    }
+  }
+  const compiled =
+    allTokens.length > 0
+      ? new RegExp(`(?:^|[^a-z0-9])(?:${allTokens.join('|')})(?=$|[^a-z0-9])`, 'i')
+      : null;
+  distinctiveAnyTokenReCache.set(distinctiveMap, compiled);
+  return compiled;
+}
+
 function matchCycleAskKeys(clauseText: string, distinctiveMap: ReadonlyMap<string, DistinctiveAskRule>): string[] {
+  if (distinctiveMap.size === 0 || !clauseText) return [];
+  if (clauseText.length > 160) {
+    const anyRe = getDistinctiveAnyTokenRe(distinctiveMap);
+    if (!anyRe || !anyRe.test(clauseText)) return [];
+  }
   const clauseTokens = tokenizeTopicText(clauseText);
   if (clauseTokens.size === 0) return [];
   const matched: string[] = [];
@@ -1538,6 +1624,49 @@ function evaluateMultiAskUserMessage(
     return new Set();
   }
 
+  // Fast O(1) short-circuit for long messages when >= 2 asks are open and the message mentions
+  // neither any distinctive ask token nor any plural/collective quantifier — avoids tokenizing or
+  // splitting huge 8KB deferrals.
+  if (
+    cleaned.length > 240 &&
+    eligibleOpenAsks.length >= 2 &&
+    !/\b(?:all|both|every(?:thing)?|each|either|neither|them|other|remaining|rest)\b/i.test(cleaned) &&
+    !ALL_QUANTIFIER_ANYWHERE_RE.test(cleaned) &&
+    !(getDistinctiveAnyTokenRe(distinctiveMap)?.test(cleaned) ?? false)
+  ) {
+    return new Set();
+  }
+
+  const hasAnyAuthAsk = eligibleOpenAsks.some((a) => a.isAuthAsk);
+  const hasAnyDecisionAsk = eligibleOpenAsks.some((a) => !a.isAuthAsk);
+  const authFollowCache = new Map<string, boolean>();
+  const authCompCache = new Map<string, boolean>();
+  const genFollowCache = new Map<string, boolean>();
+  const cachedAuthFollow = (s: string) => {
+    let v = authFollowCache.get(s);
+    if (v === undefined) {
+      v = isAuthFollowUp(s);
+      authFollowCache.set(s, v);
+    }
+    return v;
+  };
+  const cachedAuthComp = (s: string) => {
+    let v = authCompCache.get(s);
+    if (v === undefined) {
+      v = isExplicitAuthCompletion(s);
+      authCompCache.set(s, v);
+    }
+    return v;
+  };
+  const cachedGenFollow = (s: string) => {
+    let v = genFollowCache.get(s);
+    if (v === undefined) {
+      v = isGeneralFollowUp(s);
+      genFollowCache.set(s, v);
+    }
+    return v;
+  };
+
   const clauses = splitIntoClauses(cleaned);
   const candidates = new Map<string, number>(); // dedupKey -> sentenceIdx
   const explicitPositiveCandidates = new Set<string>();
@@ -1546,8 +1675,15 @@ function evaluateMultiAskUserMessage(
   const unscopedDecisionNegatives: TextClause[] = [];
   let hasRemainderAuthVeto = false;
   let hasRemainderDecisionVeto = false;
+  const dedupeRepeatedClauses = clauses.length > 24;
+  const seenRepeatedClauses = dedupeRepeatedClauses ? new Set<string>() : null;
 
   for (const cl of clauses) {
+    if (seenRepeatedClauses) {
+      const clauseSig = `${cl.contrastive ? '1' : '0'}|${cl.text}`;
+      if (seenRepeatedClauses.has(clauseSig)) continue;
+      seenRepeatedClauses.add(clauseSig);
+    }
     const unquoted = stripReportedSpeech(cl.text).trim();
     const unquotedCore = unquoted.replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '');
     const originalCore = cl.text.replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '');
@@ -1615,40 +1751,15 @@ function evaluateMultiAskUserMessage(
     }
 
     const stripped = stripLeadingConjunction(unquoted);
+    const strippedDiffers = stripped.length > 0 && stripped !== unquoted;
     const isExplicitExclusionClause =
       /^(?:not(?:\s+(?:for|to|into|on|about|yet))?\b|except(?:\s+for)?\b|apart\s+from\b|other\s+than\b|aside\s+from\b|excluding\b|besides\b|skip(?:ping)?\b)/i.test(
         stripped
       );
     const isExplicitHoldOrDeferClause = CLAUSE_HOLD_OR_DEFER_VERB_RE.test(stripped);
     const allMatchedCycleKeys = matchCycleAskKeys(unquoted, distinctiveMap);
-    const explicitScopedKeys = matchExplicitScopedAskKeys(unquoted, distinctiveMap);
-
-    const isAuthNeg =
-      isExplicitExclusionClause ||
-      isExplicitHoldOrDeferClause ||
-      isAuthFollowUp(unquoted) ||
-      (stripped.length > 0 && isAuthFollowUp(stripped));
-    const isAuthPos =
-      !isAuthNeg &&
-      (isExplicitAuthCompletion(unquoted) || (stripped.length > 0 && isExplicitAuthCompletion(stripped)));
-    const isPureNegativeChoice =
-      /\b(?:do\s+not|don['’]?t|never|avoid|skip)\s+[a-z]+\b/i.test(unquoted) &&
-      !CONCRETE_DECISION_ACTION_RE.test(
-        stripDeferralPhraseClauses(stripDeferredClauses(unquoted))
-      );
-    const isDecisionDeferralOrFollowUp =
-      isExplicitHoldOrDeferClause ||
-      isPureNegativeChoice ||
-      isGeneralFollowUp(unquoted) ||
-      (stripped.length > 0 && isGeneralFollowUp(stripped)) ||
-      (MULTI_ASK_CLARIFICATION_RE.test(unquoted) && !CONCRETE_DECISION_ACTION_RE.test(unquoted));
-    const isDecisionNeg = isExplicitExclusionClause || isDecisionDeferralOrFollowUp;
-    const isDecisionPos =
-      !isDecisionNeg &&
-      stripped.length > 0 &&
-      !isHousekeepingText(stripped) &&
-      !BARE_ACK_OR_RESUME_RE.test(stripped);
-
+    const explicitScopedKeys =
+      allMatchedCycleKeys.length > 0 ? matchExplicitScopedAskKeys(unquoted, distinctiveMap) : [];
     const positiveMatchedCycleKeys =
       explicitScopedKeys.length > 0 ? explicitScopedKeys : allMatchedCycleKeys;
     const hasPluralAll =
@@ -1659,6 +1770,52 @@ function evaluateMultiAskUserMessage(
         eligibleOpenAsks.length,
         positiveMatchedCycleKeys.length > 0
       );
+
+    // If >= 2 asks are open and this clause neither mentions any ask nor uses a plural quantifier,
+    // only check whether it can act as a contrastive/anaphoric/same-sentence unscoped veto on an
+    // existing candidate — otherwise skip all heavy deferral/auth regexes completely.
+    if (
+      eligibleOpenAsks.length >= 2 &&
+      allMatchedCycleKeys.length === 0 &&
+      !hasPluralAll &&
+      candidates.size === 0 &&
+      !cl.contrastive &&
+      !isAnaphoricClause(unquoted)
+    ) {
+      continue;
+    }
+
+    const isAuthNeg = hasAnyAuthAsk
+      ? isExplicitExclusionClause ||
+        isExplicitHoldOrDeferClause ||
+        cachedAuthFollow(unquoted) ||
+        (strippedDiffers && cachedAuthFollow(stripped))
+      : false;
+    const isAuthPos =
+      hasAnyAuthAsk &&
+      !isAuthNeg &&
+      (cachedAuthComp(unquoted) || (strippedDiffers && cachedAuthComp(stripped)));
+    const isPureNegativeChoice = hasAnyDecisionAsk
+      ? /\b(?:do\s+not|don['’]?t|never|avoid|skip)\s+[a-z]+\b/i.test(unquoted) &&
+        !CONCRETE_DECISION_ACTION_RE.test(
+          stripDeferralPhraseClauses(stripDeferredClauses(unquoted))
+        )
+      : false;
+    const isDecisionDeferralOrFollowUp = hasAnyDecisionAsk
+      ? isExplicitHoldOrDeferClause ||
+        isPureNegativeChoice ||
+        cachedGenFollow(unquoted) ||
+        (strippedDiffers && cachedGenFollow(stripped)) ||
+        (MULTI_ASK_CLARIFICATION_RE.test(unquoted) && !CONCRETE_DECISION_ACTION_RE.test(unquoted))
+      : false;
+    const isDecisionNeg = isExplicitExclusionClause || isDecisionDeferralOrFollowUp;
+    const isDecisionPos =
+      hasAnyDecisionAsk &&
+      !isDecisionNeg &&
+      stripped.length > 0 &&
+      !isHousekeepingText(stripped) &&
+      !BARE_ACK_OR_RESUME_RE.test(stripped);
+
     const positiveMatchedSet = new Set(positiveMatchedCycleKeys);
     const allMatchedSet = new Set(allMatchedCycleKeys);
 
@@ -1942,6 +2099,234 @@ function stripFencedCodeBlocks(text: string): string {
   return text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
 }
 
+interface GrantSpecBlock {
+  permissionSet: string;
+  account?: string;
+  length?: string;
+  start?: string;
+  expiry?: string;
+  obsolete: boolean;
+}
+
+const OBSOLETE_BLOCK_PROSE_RE =
+  /\b(?:old\s+(?:request|grant|slot|window)|previous\s+(?:request|grant|slot|window)|cancelled|canceled|obsolete|superseded|do\s+not\s+(?:use|file)|don['’]?t\s+(?:use|file)|ignore\s+(?:this|the\s+above)|no\s+longer\s+(?:needed|valid|used))\b/i;
+const ACTIVE_REPLACEMENT_PROSE_RE =
+  /\b(?:only\s+this\s+replacement|replacement\s+remains|use\s+this\s+(?:one|instead|replacement)|updated\s+(?:request|grant|window)|new\s+(?:request|grant|window)\s+instead)\b/i;
+
+function cleanGrantFieldValue(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:[*_`"'“‘]+)|(?:[*_`"'”’]+)$/g, '')
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripClosingTailForBodyScan(text: string): string {
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  let closingIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const plain = trimmed.replace(/^\*\*|\*\*$/g, '').trim();
+    if (plain === 'NEEDS YOU' || plain === 'DONE' || plain === 'RUNNING' || plain === 'FAILED') {
+      closingIdx = i;
+    }
+  }
+  return closingIdx >= 0 ? lines.slice(0, closingIdx).join('\n') : text;
+}
+
+function parseGrantFieldLine(
+  line: string
+): { key: 'account' | 'permissionSet' | 'length' | 'start' | 'expiry' | 'aux'; value: string } | null {
+  const stripped = line
+    .trim()
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '')
+    .trim();
+  if (!stripped) return null;
+  const m = stripped.match(
+    /^(?:[*_`]+)?(Account|Permission\s+set|Permission|Role|Length|Duration|Start(?:\s+time)?|Starts|Window|Time|Expires(?:\s+at)?|Expiry|Valid\s+until|End|Until|Justification|Reason|Ticket|Issue|Region|Profile)(?:[*_`]+)?\s*:(?:[*_`]+)?\s*(.+)$/i
+  );
+  if (!m) return null;
+  const label = m[1].toLowerCase().replace(/\s+/g, ' ').trim();
+  const value = cleanGrantFieldValue(m[2]);
+  if (!value) return null;
+  if (label === 'account') return { key: 'account', value };
+  if (label === 'permission set' || label === 'permission' || label === 'role') {
+    return { key: 'permissionSet', value };
+  }
+  if (label === 'length' || label === 'duration') return { key: 'length', value };
+  if (label === 'start' || label === 'starts' || label === 'start time' || label === 'window' || label === 'time') {
+    return { key: 'start', value };
+  }
+  if (label === 'expires' || label === 'expires at' || label === 'expiry' || label === 'valid until' || label === 'end' || label === 'until') {
+    return { key: 'expiry', value };
+  }
+  return { key: 'aux', value };
+}
+
+export function extractGrantSpecBlocks(rawText: string): GrantSpecBlock[] {
+  const body = stripClosingTailForBodyScan(rawText);
+  const lines = body.split(/\r?\n/);
+  const blocks: GrantSpecBlock[] = [];
+
+  type PartialBlock = {
+    permissionSet?: string;
+    account?: string;
+    length?: string;
+    start?: string;
+    expiry?: string;
+    hasOtherField: boolean;
+    seenKeys: Set<string>;
+    proseBefore: string;
+  };
+
+  let current: PartialBlock | null = null;
+  let proseLines: string[] = [];
+
+  const flush = () => {
+    if (!current) return;
+    if (current.permissionSet) {
+      const prose = current.proseBefore;
+      const obsolete = OBSOLETE_BLOCK_PROSE_RE.test(prose) && !ACTIVE_REPLACEMENT_PROSE_RE.test(prose);
+      blocks.push({
+        permissionSet: current.permissionSet,
+        ...(current.account ? { account: current.account } : {}),
+        ...(current.length ? { length: current.length } : {}),
+        ...(current.start ? { start: current.start } : {}),
+        ...(current.expiry ? { expiry: current.expiry } : {}),
+        obsolete,
+      });
+    }
+    current = null;
+    proseLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      if (current) flush();
+      continue;
+    }
+    if (!trimmed) {
+      if (current) flush();
+      continue;
+    }
+    const field = parseGrantFieldLine(rawLine);
+    if (field) {
+      if (current && field.key !== 'aux' && current.seenKeys.has(field.key)) {
+        flush();
+      }
+      if (!current) {
+        current = {
+          hasOtherField: false,
+          seenKeys: new Set<string>(),
+          proseBefore: proseLines.slice(-3).join(' ').trim(),
+        };
+      }
+      current.seenKeys.add(field.key);
+      if (field.key === 'permissionSet') current.permissionSet = field.value;
+      else if (field.key === 'account') {
+        current.account = field.value;
+        current.hasOtherField = true;
+      } else if (field.key === 'length') {
+        current.length = field.value;
+        current.hasOtherField = true;
+      } else if (field.key === 'start') {
+        current.start = field.value;
+        current.hasOtherField = true;
+      } else if (field.key === 'expiry') {
+        current.expiry = field.value;
+        current.hasOtherField = true;
+      } else {
+        current.hasOtherField = true;
+      }
+      continue;
+    }
+    if (current) flush();
+    proseLines.push(trimmed);
+  }
+  flush();
+  return blocks;
+}
+
+function escapeRegexLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function textMentionsWholeTerm(text: string, term: string): boolean {
+  const clean = term.trim();
+  if (!clean) return false;
+  return new RegExp(`(?:^|[^A-Za-z0-9_-])${escapeRegexLiteral(clean)}(?=$|[^A-Za-z0-9_-])`, 'i').test(text);
+}
+
+const ORDINAL_INDEX_MAP: Record<string, number> = {
+  first: 0,
+  '1st': 0,
+  second: 1,
+  '2nd': 1,
+  third: 2,
+  '3rd': 2,
+  fourth: 3,
+  '4th': 3,
+};
+
+function selectGrantSpecBlockForAsk(
+  ask: string,
+  ordinalWord: string | undefined,
+  blocks: readonly GrantSpecBlock[]
+): { status: 'matched'; block: GrantSpecBlock } | { status: 'ambiguous' | 'missing' } {
+  if (blocks.length === 0) return { status: 'missing' };
+
+  const ord = ordinalWord?.toLowerCase();
+  if (ord && ord in ORDINAL_INDEX_MAP) {
+    const idx = ORDINAL_INDEX_MAP[ord];
+    if (idx < blocks.length) {
+      return { status: 'matched', block: blocks[idx] };
+    }
+    return { status: 'missing' };
+  }
+
+  let candidates = blocks.filter((b) => !b.obsolete);
+  if (candidates.length === 0) return { status: 'missing' };
+
+  if (ord && /^(?:last|latest|final|updated|new|replacement)$/.test(ord)) {
+    if (candidates.length === 1) return { status: 'matched', block: candidates[0] };
+    if (/^(?:last|latest|final)$/.test(ord)) {
+      return { status: 'matched', block: candidates[candidates.length - 1] };
+    }
+  }
+
+  const explicitAskAccount = extractGrantAccount(ask, '');
+  if (explicitAskAccount) {
+    const exactAcctMatches = candidates.filter(
+      (b) => b.account && b.account.toLowerCase() === explicitAskAccount
+    );
+    if (exactAcctMatches.length === 1) return { status: 'matched', block: exactAcctMatches[0] };
+    if (exactAcctMatches.length > 1) return { status: 'ambiguous' };
+    return { status: 'missing' };
+  }
+
+  const acctMentioned = candidates.filter((b) => b.account && textMentionsWholeTerm(ask, b.account));
+  if (acctMentioned.length > 0 && acctMentioned.length < candidates.length) {
+    candidates = acctMentioned;
+  }
+
+  const permMentioned = candidates.filter((b) => textMentionsWholeTerm(ask, b.permissionSet));
+  if (permMentioned.length > 0 && permMentioned.length < candidates.length) {
+    candidates = permMentioned;
+  }
+
+  if (candidates.length === 1) return { status: 'matched', block: candidates[0] };
+  return { status: 'ambiguous' };
+}
+
 /**
  * Replaces dangling deictic references in `Needs operator:` lines (such as "file the grant above",
  * "using the text in my last message", or "send it to X") with concrete details already present in
@@ -1955,40 +2340,79 @@ export function resolveDeicticAskText(
   let out = ask.trim();
   if (!out) return out;
   const original = out;
+  let unresolvedGrantRef = false;
 
-  // 1. Expand "the grant above" / "the grant using the text in my earlier message" using Permission set / Account / Length
+  // 1. Expand "the [ordinal] grant above" / "the grant using the text/details in my earlier message"
+  // strictly bound to a single unambiguous grant specification block.
   const grantRefRe =
-    /\b(?:the|this|that)\s+grant(?:\s+above(?:\s*,?\s+using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message)?|\s*,?\s+using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message)\b/i;
-  if (grantRefRe.test(out)) {
-    const src = /^\s*Permission\s+set\s*:/im.test(rawMessageText)
-      ? rawMessageText
-      : (fallbackGrantContext ?? rawMessageText);
-    const perm = src.match(/^\s*Permission\s+set\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
-    const acct = src.match(/^\s*Account\s*:\s*([^\r\n]+)/im)?.[1]?.trim();
-    const rawLen = src.match(/^\s*Length\s*:\s*([^,\r\n]+)/im)?.[1]?.trim();
-    const normLen = rawLen
-      ? rawLen.replace(/\b(\d+)\s+hours?\b/i, '$1-hour').replace(/\b(\d+)\s+mins?(?:utes?)?\b/i, '$1-minute')
-      : '';
-    if (perm) {
-      const concrete = `the ${normLen ? `${normLen} ` : ''}${perm} grant${acct ? ` (${acct})` : ''}`;
+    /\b(?:the|this|that)\s+(?:(first|1st|second|2nd|third|3rd|fourth|4th|last|latest|final|updated|new|replacement)\s+)?grant(?:\s+above(?:\s*,?\s+(?:using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message))?|\s*,?\s+using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message)\b/i;
+  const grantMatch = out.match(grantRefRe);
+  if (grantMatch) {
+    const ordinalWord = grantMatch[1];
+    const referencesPriorMessage = /\bmy\s+(?:last|earlier|previous)\s+message\b/i.test(grantMatch[0]);
+    const ownBlocks = extractGrantSpecBlocks(rawMessageText);
+    const candidateBlocks =
+      ownBlocks.length > 0
+        ? ownBlocks
+        : fallbackGrantContext
+          ? extractGrantSpecBlocks(fallbackGrantContext)
+          : [];
+    const selected = selectGrantSpecBlockForAsk(out, ordinalWord, candidateBlocks);
+    if (selected.status === 'matched') {
+      const { block } = selected;
+      const normLen = block.length
+        ? block.length
+            .replace(/\b(\d+)\s+hours?\b/i, '$1-hour')
+            .replace(/\b(\d+)\s+mins?(?:utes?)?\b/i, '$1-minute')
+        : '';
+      const accountAlreadyNamed = Boolean(block.account && textMentionsWholeTerm(out, block.account));
+      const askAlreadyHasDeadline = extractDeadlineLabel(out) !== null;
+      const rawTiming =
+        block.expiry && extractDeadlineLabel(block.expiry)
+          ? block.expiry
+          : block.start && extractDeadlineLabel(block.start)
+            ? block.start
+            : null;
+      const details: string[] = [];
+      if (block.account && !accountAlreadyNamed) details.push(block.account);
+      if (rawTiming && !askAlreadyHasDeadline) details.push(rawTiming);
+      const concrete = `the ${normLen ? `${normLen} ` : ''}${block.permissionSet} grant${details.length > 0 ? ` (${details.join(', ')})` : ''}`;
       out = out.replace(new RegExp(grantRefRe.source, 'gi'), concrete);
     } else {
-      out = out.replace(/\bgrant\s+above\b/gi, 'grant');
+      unresolvedGrantRef = true;
+      const pointer =
+        selected.status === 'ambiguous'
+          ? 'the grant from the message above (multiple grants listed; see thread)'
+          : referencesPriorMessage
+            ? 'the grant from my previous message (see thread for details)'
+            : 'the grant from the message above (see thread for details)';
+      out = out.replace(new RegExp(grantRefRe.source, 'gi'), pointer);
     }
   } else if (/\bgrant\s+above\b/i.test(out)) {
-    out = out.replace(/\bgrant\s+above\b/gi, 'grant');
+    unresolvedGrantRef = true;
+    out = out.replace(/\bgrant\s+above\b/gi, 'grant from the message above (see thread for details)');
   }
 
   // 2. Strip hollow ", using the text in my last/earlier/previous message" when the concrete subject is already named
-  if (/\b(?:grant|productionmaintenance|deploymentmaintenance|draft|message|update|reply)\b/i.test(out)) {
-    out = out.replace(/,?\s+using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message\b/gi, '');
+  if (
+    !unresolvedGrantRef &&
+    /\b(?:productionmaintenance|deploymentmaintenance|releasemaintenance|reviewmaintenance|draft|message|update|reply)\b/i.test(
+      out
+    )
+  ) {
+    out = out.replace(
+      /,?\s+using\s+the\s+(?:text|details?)\s+(?:in|from)\s+my\s+(?:last|earlier|previous)\s+message\b/gi,
+      ''
+    );
   }
 
   // 3. Strip dangling " above" after already-named message/draft/update/reply/guide nouns
-  out = out.replace(
-    /\b((?:ready-to-send\s+|short\s+|cleaned\s+|drafted\s+|whatsapp\s+|email\s+)?(?:reply|message|update|draft|drafts|guide|version|justification|text))\s+above\b/gi,
-    '$1'
-  );
+  if (!unresolvedGrantRef) {
+    out = out.replace(
+      /\b((?:ready-to-send\s+|short\s+|cleaned\s+|drafted\s+|whatsapp\s+|email\s+)?(?:reply|message|update|draft|drafts|guide|version|justification|text))\s+above\b/gi,
+      '$1'
+    );
+  }
 
   // 4. Expand bare "send it to <Recipient>" using an inline draft block if available
   const sendItMatch = out.match(/^send\s+it\s+to\s+([A-Z][A-Za-z0-9' -]{1,40})([.!?\s]*)$/);
@@ -2147,7 +2571,7 @@ export function parseClosingBlock(
       closingDeadlineAt,
       anchorIso
     );
-    if (bodyDecisions && bodyDecisions.length >= 2) {
+    if (bodyDecisions && bodyDecisions.length >= 1) {
       return { state, items: bodyDecisions, hadExplicitAskLine };
     }
   }
@@ -2220,9 +2644,10 @@ function asksForAuthentication(text: string): boolean {
       return false;
     }
     if (
-      /\b(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|sso|oauth|reauth|re-?auth(?:enticate|entication)?|search\s+console|2fa|mfa|otp|device[ -]code|verification\s+code|productionmaintenance)\b/i.test(
+      /\b(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|sso|oauth|reauth|re-?auth(?:enticate|entication)?|search\s+console|2fa|mfa|otp|device[ -]code|verification\s+code|productionmaintenance|deploymentmaintenance|releasemaintenance|reviewmaintenance)\b/i.test(
         action
-      )
+      ) ||
+      /\b[A-Z][a-z]+(?:[A-Z][a-z0-9]+)*(?:Maintenance|Access|Admin|Role|Policy)\s+grant\b/.test(action)
     ) {
       return true;
     }
@@ -2234,7 +2659,10 @@ function asksForAuthentication(text: string): boolean {
       return true;
     }
     if (
-      /\b(?:grant\s+(?:the\s+|my\s+|our\s+|[\w-]+\s+){0,4}(?:access|permissions?|role|approval|aws|sso)|(?:file|approve|allow|renew|extend|confirm|authorize)\s+(?:the\s+|this\s+|a\s+|an\s+|[\w-]+\s+){0,4}(?:access(?:\s+(?:grant|request))?|grant|permissions?|role|oauth\s+consent|sso\s+request))\b/i.test(
+      /\b(?:grant\s+(?:the\s+|my\s+|our\s+|[\w-]+\s+){0,4}(?:access|permissions?|role|approval|aws|sso)|(?:file|approve|allow|renew|extend|confirm|authorize|request|submit)\s+(?:the\s+|this\s+|a\s+|an\s+|[\w-]+\s+){0,4}(?:access(?:\s+(?:grant|request))?|grant|permissions?|role|oauth\s+consent|sso\s+request))\b/i.test(
+        action
+      ) ||
+      /\buse\s+(?:the\s+|this\s+|an?\s+)?(?:updated|new|revised|adjusted|later|earlier)\s+(?:start\s+time|window|slot|time)\b[^.\n]{0,60}\bgrant\b/i.test(
         action
       )
     ) {
@@ -2278,7 +2706,7 @@ export function inferCardKindAndPriority(
   ) {
     return { kind: 'outbound_draft', priority: isUrgent ? 'urgent' : 'high' };
   }
-  if (asksForAuthentication(low)) {
+  if (asksForAuthentication(askText)) {
     return { kind: 'auth_grant', priority: 'urgent' };
   }
   if (/\b(pr\b|pull request|merge|in review|manual check|staging|deploy)\b/.test(low)) {
@@ -3301,6 +3729,11 @@ export interface CollectFromT3Options {
   rules?: readonly PreferenceRule[];
   /** Persisted one-off manual priority overrides (open/snoozed/capped cards) keyed by fingerprint. */
   manualPriorityByFingerprint?: ReadonlyMap<string, Priority>;
+  /** Persisted open/capped card state keyed by fingerprint so per-thread cap ranking uses only unresolved items. */
+  storedOpenCardsByFingerprint?: ReadonlyMap<
+    string,
+    Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+  >;
 }
 
 export interface DispatchedReplyRecord {
@@ -3333,14 +3766,31 @@ export const PER_THREAD_OPEN_ASK_CAP = 10;
 type CapRankableCard = Pick<
   InboxCard,
   'priority' | 'dueAt' | 'defaultDeadlinePkt' | 'askCreatedAt' | 'items'
->;
+> &
+  Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>>;
 
 const CAP_PRIO_RANK: Record<Priority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+function getAnsweredIndicesForCap(
+  card: Pick<CapRankableCard, 'askMessageId' | 'metadata'>
+): Record<string, unknown> {
+  const raw = card.metadata?.answeredDecisions;
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  if ('items' in obj && obj.items && typeof obj.items === 'object') {
+    const storedAskId = typeof obj.askMessageId === 'string' ? obj.askMessageId : null;
+    const currentAskId = card.askMessageId ?? null;
+    if (storedAskId !== currentAskId) return {};
+    return obj.items as Record<string, unknown>;
+  }
+  return obj;
+}
 
 /**
  * Shared deadline-first urgency comparator for the per-thread 10-card cap:
  * overdue explicit dueAt < explicit Now < future explicit dueAt < undated urgent <
  * undated high < undated normal < undated low, with oldest-first (createdAt ASC) tie-break.
+ * Uses only unresolved items (matching browser `sortOpenCards` / `effectiveDeadline`).
  */
 export function compareOpenT3CardsForCap(
   a: CapRankableCard,
@@ -3348,14 +3798,46 @@ export function compareOpenT3CardsForCap(
   nowRankMs: number
 ): number {
   const keyOf = (card: CapRankableCard) => {
-    const dueMs =
-      card.dueAt && Number.isFinite(Date.parse(card.dueAt)) ? Date.parse(card.dueAt) : null;
-    const isImmediate =
-      card.defaultDeadlinePkt?.trim().toLowerCase() === 'now' ||
-      (Array.isArray(card.items) &&
-        card.items.some((it) => it.deadlinePkt?.trim().toLowerCase() === 'now'));
-    const isOverdue = dueMs !== null && dueMs <= nowRankMs;
-    const isDated = dueMs !== null;
+    const rawItems = Array.isArray(card.items) ? card.items : [];
+    const answered = getAnsweredIndicesForCap(card);
+    const hasAnswered = Object.keys(answered).length > 0;
+    const remainingItems =
+      rawItems.length > 0
+        ? rawItems.filter(
+            (it, idx) => Boolean(it && typeof it === 'object') && (!hasAnswered || !(String(idx) in answered))
+          )
+        : [];
+    let dueMs: number | null = null;
+    let isNow = false;
+    const consider = (at: string | null | undefined, pkt: string | null | undefined) => {
+      const ts = at ? Date.parse(at) : NaN;
+      if (Number.isFinite(ts) && (dueMs === null || ts < dueMs)) {
+        dueMs = ts;
+        isNow = false;
+      }
+      if (pkt?.trim().toLowerCase() === 'now' && (dueMs === null || nowRankMs < dueMs)) {
+        dueMs = nowRankMs;
+        isNow = true;
+      }
+    };
+    if (rawItems.length === 0) {
+      consider(card.dueAt, card.defaultDeadlinePkt);
+    } else {
+      for (const it of remainingItems) {
+        consider(it.deadlineAt, it.deadlinePkt);
+      }
+      const anyRawHadDeadline = rawItems.some(
+        (it) =>
+          Boolean(it && typeof it === 'object') &&
+          (Boolean(it.deadlineAt) || it.deadlinePkt?.trim().toLowerCase() === 'now')
+      );
+      if (remainingItems.length > 0 && !anyRawHadDeadline) {
+        consider(card.dueAt, card.defaultDeadlinePkt);
+      }
+    }
+    const isOverdue = dueMs !== null && !isNow && dueMs < nowRankMs;
+    const isImmediate = isNow || (dueMs !== null && dueMs === nowRankMs);
+    const isDated = dueMs !== null && !isOverdue && !isImmediate;
     const tier = isOverdue
       ? 0
       : isImmediate
@@ -3686,12 +4168,17 @@ function extractArtifactKeysFromText(text: string): Set<string> {
 }
 
 function extractGrantAccount(askText: string, bodyText: string): string | null {
-  const m = bodyText.match(/^\s*Account\s*:\s*([^\n\r]+)/im);
-  if (m) return m[1].trim().toLowerCase().replace(/\s+/g, ' ');
-  const inline = `${askText}\n${bodyText}`.match(
+  const m = bodyText.match(/^\s*(?:>\s*)*(?:[-*•]\s+)?(?:[*_`]+)?Account(?:[*_`]+)?\s*:(?:[*_`]+)?\s*([^\n\r]+)/im);
+  if (m) return cleanGrantFieldValue(m[1]).toLowerCase();
+  const combined = `${askText}\n${bodyText}`;
+  const inline = combined.match(
     /\b(?:in|for|on)\s+the\s+([A-Za-z0-9_-]{2,30})\s+(?:account|profile)\b/i
   );
   if (inline) return inline[1].trim().toLowerCase();
+  const beforePerm = combined.match(
+    /\b(?:for|on|in|under)\s+the\s+([A-Z][A-Za-z0-9_-]{1,24})\s+[A-Z][a-z]+(?:[A-Z][a-z0-9]+)*(?:Maintenance|Access|Admin|Role|Policy)\s+grant\b/
+  );
+  if (beforePerm) return beforePerm[1].trim().toLowerCase();
   return null;
 }
 
@@ -3748,7 +4235,7 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
   // DeploymentMaintenance / ProductionMaintenance grant updates or back-reference restatements)
   if (older.isAuthAsk && newer.isAuthAsk) {
     if (
-      /\b(?:separate\s+(?:request|grant|window)|again\s+tomorrow|another\s+(?:separate\s+)?grant)\b/i.test(
+      /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
         `${newer.askText}\n${newer.bodyText}`
       )
     ) {
@@ -3794,17 +4281,68 @@ function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedTh
     ) {
       return true;
     }
+    // Same-profile sign-in / login / device-code renewal (e.g. refreshed AWS sign-in URL for the
+    // Amber profile while Birch remains open): supersedes ONLY when host, identity query params,
+    // and non-URL ask wording agree (so distinct hosts or roles like admin vs reader stay isolated).
+    const isSignInAsk = (t: string) =>
+      /\b(?:otp|mfa|2fa|verification\s+code|device\s+code|sign[ -]?in|log[ -]?in|auth(?:entication)?|password|credentials?|passkey|sso|oauth)\b/i.test(
+        t
+      );
+    if (
+      sameExplicitGrantAccount &&
+      isSignInAsk(older.askText) &&
+      isSignInAsk(newer.askText) &&
+      (oldPerms.size === 0 || newPerms.size === 0 || [...oldPerms].some((p) => newPerms.has(p)))
+    ) {
+      const signInUrlScope = (text: string): string[] => {
+        const urls = [...text.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
+          m[0].replace(/[.,!?;:)'"`*\]>]+$/g, '')
+        );
+        return urls
+          .map((raw) => {
+            try {
+              const u = new URL(raw);
+              const idParams = [...u.searchParams]
+                .filter(([k]) =>
+                  /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id|profile|role|access|permission|permissions|env|environment|region)$/i.test(
+                    k
+                  )
+                )
+                .map(([k, v]) => `${k.toLowerCase()}=${v.toLowerCase()}`)
+                .sort()
+                .join('&');
+              return `${u.host.toLowerCase()}|${idParams}`;
+            } catch {
+              return raw.toLowerCase();
+            }
+          })
+          .sort();
+      };
+      const signInNormWords = (text: string): string =>
+        text
+          .toLowerCase()
+          .replace(/https?:\/\/[^\s)]+/gi, ' ')
+          .replace(/\b(?:please|again|still|now|via|using|with|through|from|at|on|open|visit|follow|click|use|the|this|that|your|a|an|fresh|refreshed|updated|replacement|new|latest|link|url|page)\b/g, ' ')
+          .replace(/\b(?:sign|log)[ -]?in(?:to)?\b/g, 'login')
+          .replace(/[^\p{L}\p{N}]+/gu, ' ')
+          .trim();
+      const oldScopes = signInUrlScope(`${older.askText}\n${older.bodyText}`);
+      const newScopes = signInUrlScope(`${newer.askText}\n${newer.bodyText}`);
+      const scopesAgree =
+        oldScopes.length > 0 &&
+        oldScopes.length === newScopes.length &&
+        oldScopes.every((s, idx) => s === newScopes[idx]);
+      if (scopesAgree && signInNormWords(older.askText) === signInNormWords(newer.askText)) {
+        return true;
+      }
+    }
     // Same-issue OTP/verification/login restatement (e.g. PROJ-101 OTP restated in a later rollup)
     if (
       oldIssues.size > 0 &&
       newIssues.size > 0 &&
       [...oldIssues].some((k) => newIssues.has(k)) &&
-      /\b(?:otp|mfa|2fa|verification\s+code|device\s+code|sign[ -]?in|log[ -]?in|auth(?:entication)?|password|credentials?|passkey|sso|oauth)\b/i.test(
-        older.askText
-      ) &&
-      /\b(?:otp|mfa|2fa|verification\s+code|device\s+code|sign[ -]?in|log[ -]?in|auth(?:entication)?|password|credentials?|passkey|sso|oauth)\b/i.test(
-        newer.askText
-      )
+      isSignInAsk(older.askText) &&
+      isSignInAsk(newer.askText)
     ) {
       const oldToks = getAskOnlyTokens(older);
       const newToks = getAskOnlyTokens(newer);
@@ -3857,7 +4395,10 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   const headerNorm = headerText.trim().toLowerCase().replace(/\s+/g, ' ');
   if (!headerNorm) return false;
   const headerPrefix = headerNorm.replace(/(?:\.{3}|…)$/, '').trim();
-  const ellipsisParts = headerNorm.split(/\s+\.\.\.\s+/);
+  const ellipsisParts = headerNorm
+    .split(/\s*(?:\.{3}|…)\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
   const candidates = [
     ask.askText,
     ...(ask.block?.items.map((it) => it.ask) ?? []),
@@ -3865,32 +4406,59 @@ function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): 
   for (const raw of candidates) {
     const norm = raw.trim().toLowerCase().replace(/\s+/g, ' ');
     if (!norm) continue;
+    const expanded = expandReplyContextLinks(raw).trim().toLowerCase();
     const formatted = formatReplyContextSummary(raw).trim().toLowerCase();
-    if (
-      formatted === headerNorm ||
-      norm === headerNorm ||
-      norm.startsWith(headerNorm) ||
-      headerNorm.startsWith(norm) ||
-      (headerPrefix.length >= 12 && norm.startsWith(headerPrefix)) ||
-      (ellipsisParts.length === 2 &&
-        ellipsisParts[0].length >= 12 &&
-        ellipsisParts[1].length >= 6 &&
-        norm.startsWith(ellipsisParts[0]) &&
-        norm.endsWith(ellipsisParts[1]))
-    ) {
+    const matchesTarget = (target: string) => {
+      if (
+        target === headerNorm ||
+        target.startsWith(headerNorm) ||
+        headerNorm.startsWith(target) ||
+        (headerPrefix.length >= 12 && target.startsWith(headerPrefix))
+      ) {
+        return true;
+      }
+      if (ellipsisParts.length >= 2 && ellipsisParts[0].length >= 10) {
+        let cursor = 0;
+        let allMatched = true;
+        for (let idx = 0; idx < ellipsisParts.length; idx++) {
+          const part = ellipsisParts[idx];
+          if (idx === 0) {
+            if (!target.startsWith(part)) {
+              allMatched = false;
+              break;
+            }
+            cursor = part.length;
+          } else {
+            const found = target.indexOf(part, cursor);
+            if (found === -1) {
+              allMatched = false;
+              break;
+            }
+            cursor = found + part.length;
+          }
+        }
+        if (allMatched && (ellipsisParts.length > 2 || headerNorm.endsWith('...') || target.endsWith(ellipsisParts[ellipsisParts.length - 1]))) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (formatted === headerNorm || matchesTarget(norm) || (expanded !== norm && matchesTarget(expanded))) {
       return true;
     }
   }
   return false;
 }
 
-export function evaluateT3ThreadAsks(args: {
+interface EvaluateT3ThreadAsksArgs {
   threadId: string;
   threadTitle?: string;
   messages: readonly ThreadEvalMessage[];
   dispatches: ReadonlyMap<number, DispatchedReplyRecord>;
   storedCards?: readonly StoredCardForEval[];
-}): ThreadAskEvalResult {
+}
+
+function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
   const { threadId, messages, dispatches, storedCards } = args;
   const threadTitle = args.threadTitle ?? threadId;
 
@@ -3962,6 +4530,7 @@ export function evaluateT3ThreadAsks(args: {
   let latestHumanMessage: LatestHumanMessageInfo | null = null;
   let latestAuthConfirmAt: string | null = null;
   for (let i = messages.length - 1; i >= 0; i--) {
+    if ((i & 15) === 0) yield;
     if (!operatorTurn(i) || dispatches.has(i)) continue;
     const msgText = messages[i].text ?? '';
     if (lastAuthConfirmIdx === -1 && isMsgAuthCompletion(i)) {
@@ -3987,21 +4556,22 @@ export function evaluateT3ThreadAsks(args: {
   const timelineLatestMsByDedupKey = new Map<string, number>();
 
   for (let i = 0; i < messages.length; i++) {
+    if ((i & 15) === 0) yield;
     const msg = messages[i];
     if (msg.role !== 'assistant' || !msg.text) continue;
     let fallbackGrantContext: string | undefined;
     if (
-      /\b(?:grant\s+above|using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message)\b/i.test(
+      /\b(?:grant\s+above|using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message)\b/i.test(
         msg.text
       ) &&
-      !/^\s*Permission\s+set\s*:/im.test(msg.text)
+      extractGrantSpecBlocks(msg.text).length === 0
     ) {
       let seenAssistant = 0;
       for (let prevIdx = i - 1; prevIdx >= 0 && seenAssistant < 5; prevIdx--) {
         const prevMsg = messages[prevIdx];
         if (prevMsg.role !== 'assistant' || !prevMsg.text) continue;
         seenAssistant++;
-        if (/^\s*Permission\s+set\s*:/im.test(prevMsg.text)) {
+        if (extractGrantSpecBlocks(prevMsg.text).length > 0) {
           fallbackGrantContext = prevMsg.text;
           break;
         }
@@ -4112,6 +4682,7 @@ export function evaluateT3ThreadAsks(args: {
   };
 
   for (let i = 0; i < messages.length; i++) {
+    if ((i & 3) === 0) yield;
     const msg = messages[i];
     const msgMs = Date.parse(msg.created_at);
 
@@ -4240,14 +4811,62 @@ export function evaluateT3ThreadAsks(args: {
             // grant asks or a fresh defaulted/numbered rollup) leaves `distinctiveMap` unable to isolate:
             if (resolvedKeys.size === 0 && !isHousekeepingText(evalUserText)) {
               const cleanedUserText = stripReplyEnvelope(evalUserText);
-              // (a) Explicit grant filing/request resolves open grant asks even when multiple grant asks coexisted
+              // (a) Explicit grant filing/request resolves open grant asks ONLY when targets agree
+              // (never closing unrelated accounts when another account's grant is reported complete)
               if (
                 /\bgrant\b/i.test(cleanedUserText) &&
                 isExplicitAuthCompletion(cleanedUserText)
               ) {
-                for (const ask of eligible) {
-                  if (ask.isAuthAsk && /\bgrant\b/i.test(ask.askText)) {
-                    resolveAsk(ask, msg.created_at);
+                const openGrantAsks = eligible.filter(
+                  (ask) => ask.isAuthAsk && /\bgrant\b/i.test(ask.askText)
+                );
+                if (openGrantAsks.length > 0) {
+                  const userAcct = extractGrantAccount(cleanedUserText, '');
+                  const userPerms = extractGrantPermissionSets(cleanedUserText, '');
+                  const userIssues = extractIssueKeysFromText(cleanedUserText);
+                  const userSubjects = extractExplicitNamedSubjects(cleanedUserText);
+                  const hasExplicitTarget =
+                    Boolean(userAcct) ||
+                    userPerms.size > 0 ||
+                    userIssues.size > 0 ||
+                    userSubjects.size > 0;
+                  const pluralGrantAll = matchesPluralAllQuantifier(
+                    cleanedUserText,
+                    cycleAsks.length,
+                    openGrantAsks.length,
+                    false
+                  );
+                  for (const ask of openGrantAsks) {
+                    if (hasExplicitTarget) {
+                      const askAcct = extractGrantAccount(ask.askText, ask.bodyText);
+                      if (userAcct && askAcct !== userAcct) continue;
+                      const askPerms = extractGrantPermissionSets(ask.askText, ask.bodyText);
+                      if (userPerms.size > 0 && ![...userPerms].some((p) => askPerms.has(p))) continue;
+                      const askIssues = extractIssueKeysFromText(`${ask.askText}\n${ask.bodyText.slice(0, 600)}`);
+                      if (userIssues.size > 0 && ![...userIssues].some((k) => askIssues.has(k))) continue;
+                      const askSubjects = extractExplicitNamedSubjects(ask.askText);
+                      if (
+                        userSubjects.size > 0 &&
+                        !userAcct &&
+                        userPerms.size === 0 &&
+                        userIssues.size === 0 &&
+                        ![...userSubjects].some((s) => askSubjects.has(s) || askAcct === s)
+                      ) {
+                        continue;
+                      }
+                      resolveAsk(ask, msg.created_at);
+                    } else if (pluralGrantAll || openGrantAsks.length === 1) {
+                      resolveAsk(ask, msg.created_at);
+                    } else {
+                      // Multiple open grants and generic unscoped "I filed the grant": resolve
+                      // only when all open grants target the same account (e.g. stacked same-account slots).
+                      const accts = new Set(
+                        openGrantAsks.map((a) => extractGrantAccount(a.askText, a.bodyText) ?? '')
+                      );
+                      if (accts.size <= 1) {
+                        resolveAsk(ask, msg.created_at);
+                      }
+                    }
                   }
                 }
               }
@@ -4313,7 +4932,7 @@ export function evaluateT3ThreadAsks(args: {
       const invIdx = pendingInventoryQuestionIdx;
       pendingInventoryQuestionIdx = -1;
       const isIncompleteInventory =
-        /\b(?:still\s+checking|checking\s+on\s+(?:the\s+)?other|not\s+ready\s+yet|cannot\s+(?:check|tell)|can['’]?t\s+(?:check|tell)|unable\s+to\s+(?:check|tell)|service\s+is\s+offline|\boffline\b|still\s+need\s+both|one\s+new\s+thing|first,?\s+i\s+need|before\s+checking\s+the\s+rest)\b/i.test(
+        /\b(?:still\s+checking|checking\s+on\s+(?:the\s+)?other|not\s+ready\s+yet|cannot\s+(?:check|tell)|can['’]?t\s+(?:check|tell)|unable\s+to\s+(?:check|tell)|(?:service|tracker|system)\s+is\s+(?:offline|unavailable|down)|\boffline\b|\bincomplete\b|partial\s+(?:list|inventory)|have\s+not\s+(?:checked|reviewed|finished\s+checking)|haven['’]?t\s+(?:checked|reviewed)|only\s+(?:reviewed|checked)\s+(?:the\s+)?(?:first|one|part|some)|(?:remaining|other)\s+(?:decisions?|items?|tasks?|asks?)\s+(?:are\s+)?(?:still\s+)?(?:pending|open)|still\s+need\s+both|one\s+new\s+thing|first,?\s+i\s+need|before\s+checking\s+the\s+rest)\b/i.test(
           msg.text
         );
       const isAuthoritativeInventory =
@@ -4425,8 +5044,49 @@ export function evaluateT3ThreadAsks(args: {
             latestResolvedProgressRunningIdx = i;
           }
           const priorMs = Date.parse(messages[priorHumanIdx].created_at);
-          for (const ask of [...openAsks]) {
-            if (ask.isAuthAsk && canResolve(ask, priorHumanIdx, priorMs)) {
+          const priorText = operatorText(priorHumanIdx);
+          const openAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, priorHumanIdx, priorMs));
+          if (cycleAsks.length <= 1) {
+            for (const ask of openAuth) {
+              resolveAsk(ask, messages[priorHumanIdx].created_at);
+            }
+          } else if (openAuth.length > 0) {
+            const multiAskScopeText = `${priorText}\n${msg.text}`;
+            const distinctiveMap = getDistinctiveMap();
+            const matchedCycleKeys = new Set(matchCycleAskKeys(multiAskScopeText, distinctiveMap));
+            const hasPluralAll = matchesPluralAllQuantifier(
+              multiAskScopeText,
+              cycleAsks.length,
+              openAuth.length,
+              matchedCycleKeys.size > 0
+            );
+            const scopeAcct = extractGrantAccount(priorText, msg.text);
+            const scopePerms = extractGrantPermissionSets(priorText, msg.text);
+            const scopeIssues = extractIssueKeysFromText(multiAskScopeText);
+            for (const ask of openAuth) {
+              if (!hasPluralAll) {
+                if (matchedCycleKeys.size > 0 && !matchedCycleKeys.has(ask.dedupKey)) {
+                  continue;
+                }
+                const askAcct = extractGrantAccount(ask.askText, ask.bodyText);
+                if (scopeAcct && askAcct && scopeAcct !== askAcct) continue;
+                const askPerms = extractGrantPermissionSets(ask.askText, ask.bodyText);
+                if (
+                  scopePerms.size > 0 &&
+                  askPerms.size > 0 &&
+                  ![...scopePerms].some((p) => askPerms.has(p))
+                ) {
+                  continue;
+                }
+                const askIssues = extractIssueKeysFromText(`${ask.askText}\n${ask.bodyText.slice(0, 600)}`);
+                if (
+                  scopeIssues.size > 0 &&
+                  askIssues.size > 0 &&
+                  ![...scopeIssues].some((k) => askIssues.has(k))
+                ) {
+                  continue;
+                }
+              }
               resolveAsk(ask, messages[priorHumanIdx].created_at);
             }
           }
@@ -4543,6 +5203,33 @@ export function evaluateT3ThreadAsks(args: {
   };
 }
 
+export function evaluateT3ThreadAsks(args: EvaluateT3ThreadAsksArgs): ThreadAskEvalResult {
+  const gen = evaluateT3ThreadAsksGen(args);
+  for (;;) {
+    const step = gen.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * Cooperative async wrapper over `evaluateT3ThreadAsksGen` that yields to the Node event loop
+ * every ~8ms so even pathological 500×8KB threads never stall `/api/health` or live HTTP traffic.
+ */
+export async function evaluateT3ThreadAsksAsync(
+  args: EvaluateT3ThreadAsksArgs
+): Promise<ThreadAskEvalResult> {
+  const gen = evaluateT3ThreadAsksGen(args);
+  let sliceStart = performance.now();
+  for (;;) {
+    const step = gen.next();
+    if (step.done) return step.value;
+    if (performance.now() - sliceStart >= 8) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sliceStart = performance.now();
+    }
+  }
+}
+
 /**
  * Reuse an existing pure `evaluateT3ThreadAsks` result for warm sync when zero new mid-sync
  * dispatches arrived and every stored open/snoozed card is represented inside the scanned window.
@@ -4601,6 +5288,7 @@ export function resolveStoredCardsFromThreadEval(
 
 export type LiveT3AskCheckResult =
   | { status: 'unavailable' }
+  | { status: 'beyond_window' }
   | { status: 'missing_thread' }
   | { status: 'closed'; emptyThread?: boolean }
   | { status: 'open'; ask: EvaluatedThreadAsk };
@@ -4683,11 +5371,100 @@ export async function checkLiveT3ThreadAskState(
   if (msgRes.error) return { status: 'unavailable' };
   const chronological = [...msgRes.rows].reverse();
 
-  // Check optional turn_items / projection_runs cancellation/delivery metadata using the real
-  // T3 JSON-extracted schema; ignore missing tables/columns in minimal test fixtures while still
-  // failing closed on genuine SQLite lock/CLI errors.
+  // If the target askMessageId is older than the newest 120 messages (e.g. after 121+ neutral
+  // updates), fetch the target ask AND the complete intervening message range between the target
+  // and the newest 120 rows so we never miss an intervening answer, replacement, DONE, or
+  // cancellation. If the intervening gap is too large to cover completely, fail closed.
+  let fetchedOlderTargetAsk = false;
+  if (!chronological.some((m) => m.message_id === askMessageId) && isValidMessageId(askMessageId)) {
+    const escAsk = askMessageId.replace(/'/g, "''");
+    const selectCols = `SELECT
+        m.message_id,
+        m.role,
+        json_extract(m.payload_json, '$.createdBy') AS created_by,
+        m.created_at,
+        json_extract(m.payload_json, '$.runId') AS run_id,
+        COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
+        json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
+        json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
+        json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
+        json_extract(m.payload_json, '$.status') AS msg_status,
+        json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
+        json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
+        json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
+        COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
+      FROM orchestration_v2_projection_messages m`;
+    const targetRes = await runT3Sql<(typeof msgRes.rows)[number]>(
+      config,
+      `${selectCols}
+      WHERE m.thread_id = '${esc}'
+        AND m.message_id = '${escAsk}'
+      LIMIT 1`
+    );
+    if (targetRes.error) return { status: 'unavailable' };
+    if (targetRes.rows.length > 0) {
+      const targetRow = targetRes.rows[0];
+      const existingIds = new Set(chronological.map((m) => m.message_id));
+      const intervening: (typeof msgRes.rows)[number][] = [targetRow];
+      const seenInterveningIds = new Set<string>([targetRow.message_id]);
+      let cursorAt = targetRow.created_at;
+      let cursorId = targetRow.message_id;
+      let bridged = false;
+      const PAGE_SIZE = 500;
+      const MAX_PAGES = 6; // Up to 3,000 intervening messages before failing closed
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const escCursorAt = cursorAt.replace(/'/g, "''");
+        const escCursorId = cursorId.replace(/'/g, "''");
+        const pageRes = await runT3Sql<(typeof msgRes.rows)[number]>(
+          config,
+          `${selectCols}
+          WHERE m.thread_id = '${esc}'
+            AND (
+              m.created_at > '${escCursorAt}'
+              OR (m.created_at = '${escCursorAt}' AND m.message_id > '${escCursorId}')
+            )
+          ORDER BY m.created_at ASC, m.message_id ASC
+          LIMIT ${PAGE_SIZE}`,
+          PAGE_SIZE
+        );
+        if (pageRes.error) return { status: 'unavailable' };
+        let hitExistingWindow = false;
+        for (const row of pageRes.rows) {
+          if (existingIds.has(row.message_id)) {
+            hitExistingWindow = true;
+            break;
+          }
+          if (!seenInterveningIds.has(row.message_id)) {
+            seenInterveningIds.add(row.message_id);
+            intervening.push(row);
+          }
+        }
+        if (hitExistingWindow || pageRes.rows.length < PAGE_SIZE) {
+          bridged = true;
+          break;
+        }
+        const lastRow = pageRes.rows[pageRes.rows.length - 1];
+        cursorAt = lastRow.created_at;
+        cursorId = lastRow.message_id;
+      }
+      if (!bridged) {
+        // Intervening range between target ask and newest window exceeds the automatic verification bound; fail closed without suggesting a futile retry.
+        return { status: 'beyond_window' };
+      }
+      chronological.unshift(...intervening);
+      fetchedOlderTargetAsk = true;
+    }
+  }
+
+  // Check optional turn_items / projection_runs cancellation/delivery metadata scoped strictly to
+  // the messages in `chronological` (chunked so large intervening ranges never hit SQL row caps)
+  // so hundreds of reasoning/tool turn_items never push a cancelled assistant message past the cap.
   const isMissingSchemaStderr = (stderr?: string) => Boolean(stderr && /no such (?:table|column)/i.test(stderr));
-  const tiRes = await runT3SqlDetailed<{
+  const msgIdsInScope = Array.from(new Set(chronological.map((m) => m.message_id).filter(Boolean)));
+  const runIdsInScope = Array.from(
+    new Set(chronological.map((m) => m.run_id).filter((id): id is string => Boolean(id)))
+  );
+  const tiRows: Array<{
     turn_item_id: string;
     run_id: string | null;
     turn_id: string | null;
@@ -4697,24 +5474,42 @@ export async function checkLiveT3ThreadAskState(
     input_intent: string | null;
     started_at: string | null;
     completed_at: string | null;
-  }>(
-    config,
-    `SELECT
-      turn_item_id,
-      json_extract(payload_json, '$.runId') AS run_id,
-      json_extract(payload_json, '$.turnId') AS turn_id,
-      json_extract(payload_json, '$.messageId') AS message_id,
-      json_extract(payload_json, '$.userMessageId') AS user_message_id,
-      status,
-      json_extract(payload_json, '$.inputIntent') AS input_intent,
-      json_extract(payload_json, '$.startedAt') AS started_at,
-      json_extract(payload_json, '$.completedAt') AS completed_at
-    FROM orchestration_v2_projection_turn_items
-    WHERE thread_id = '${esc}'`
-  );
-  if (tiRes.error && !isMissingSchemaStderr(tiRes.stderr)) return { status: 'unavailable' };
+  }> = [];
+  const ID_CHUNK_SIZE = 150;
+  for (let start = 0; start < msgIdsInScope.length; start += ID_CHUNK_SIZE) {
+    const chunk = msgIdsInScope.slice(start, start + ID_CHUNK_SIZE);
+    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const tiRes = await runT3SqlDetailed<(typeof tiRows)[number]>(
+      config,
+      `SELECT
+        turn_item_id,
+        json_extract(payload_json, '$.runId') AS run_id,
+        json_extract(payload_json, '$.turnId') AS turn_id,
+        json_extract(payload_json, '$.messageId') AS message_id,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        status,
+        json_extract(payload_json, '$.inputIntent') AS input_intent,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.completedAt') AS completed_at
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = '${esc}'
+        AND (
+          json_extract(payload_json, '$.messageId') IN (${idList})
+          OR json_extract(payload_json, '$.userMessageId') IN (${idList})
+          OR turn_item_id IN (${idList})
+        )`,
+      1000
+    );
+    if (tiRes.error && !isMissingSchemaStderr(tiRes.stderr)) return { status: 'unavailable' };
+    if (tiRes.error && isMissingSchemaStderr(tiRes.stderr)) break;
+    tiRows.push(...tiRes.rows);
+    for (const ti of tiRes.rows) {
+      if (ti.run_id && !runIdsInScope.includes(ti.run_id)) runIdsInScope.push(ti.run_id);
+      if (ti.turn_id && !runIdsInScope.includes(ti.turn_id)) runIdsInScope.push(ti.turn_id);
+    }
+  }
 
-  const runsRes = await runT3SqlDetailed<{
+  const runsRows: Array<{
     run_id: string;
     status: string;
     user_message_id: string | null;
@@ -4724,32 +5519,55 @@ export async function checkLiveT3ThreadAskState(
     payload_completed_at: string | null;
     queue_position: number | string | null;
     queue_held: number | boolean | null;
-  }>(
-    config,
-    `SELECT
-      run_id,
-      status,
-      completed_at,
-      json_extract(payload_json, '$.userMessageId') AS user_message_id,
-      json_extract(payload_json, '$.startedAt') AS started_at,
-      json_extract(payload_json, '$.workStartedAt') AS work_started_at,
-      json_extract(payload_json, '$.completedAt') AS payload_completed_at,
-      json_extract(payload_json, '$.queuePosition') AS queue_position,
-      json_extract(payload_json, '$.queueHeld') AS queue_held
-    FROM orchestration_v2_projection_runs
-    WHERE thread_id = '${esc}'`
+  }> = [];
+  const totalChunks = Math.max(
+    Math.ceil(msgIdsInScope.length / ID_CHUNK_SIZE),
+    Math.ceil(runIdsInScope.length / ID_CHUNK_SIZE)
   );
-  if (runsRes.error && !isMissingSchemaStderr(runsRes.stderr)) return { status: 'unavailable' };
+  for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+    const msgChunk = msgIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
+    const runChunk = runIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
+    const clauses: string[] = [];
+    if (runChunk.length > 0) {
+      clauses.push(`run_id IN (${runChunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
+    }
+    if (msgChunk.length > 0) {
+      clauses.push(
+        `json_extract(payload_json, '$.userMessageId') IN (${msgChunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`
+      );
+    }
+    if (clauses.length === 0) continue;
+    const runsRes = await runT3SqlDetailed<(typeof runsRows)[number]>(
+      config,
+      `SELECT
+        run_id,
+        status,
+        completed_at,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
+        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.queueHeld') AS queue_held
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id = '${esc}'
+        AND (${clauses.join(' OR ')})`,
+      1000
+    );
+    if (runsRes.error && !isMissingSchemaStderr(runsRes.stderr)) return { status: 'unavailable' };
+    if (runsRes.error && isMissingSchemaStderr(runsRes.stderr)) break;
+    runsRows.push(...runsRes.rows);
+  }
 
-  const tiByMsgId = new Map<string, (typeof tiRes.rows)[number]>();
-  for (const ti of tiRes.rows) {
+  const tiByMsgId = new Map<string, (typeof tiRows)[number]>();
+  for (const ti of tiRows) {
     if (ti.message_id) tiByMsgId.set(ti.message_id, ti);
     if (ti.user_message_id) tiByMsgId.set(ti.user_message_id, ti);
     if (ti.turn_item_id) tiByMsgId.set(ti.turn_item_id, ti);
   }
-  const runById = new Map<string, (typeof runsRes.rows)[number]>();
-  const runsByUserMsgId = new Map<string, (typeof runsRes.rows)[number][]>();
-  for (const r of runsRes.rows) {
+  const runById = new Map<string, (typeof runsRows)[number]>();
+  const runsByUserMsgId = new Map<string, (typeof runsRows)[number][]>();
+  for (const r of runsRows) {
     runById.set(r.run_id, r);
     if (r.user_message_id) {
       const list = runsByUserMsgId.get(r.user_message_id) ?? [];
@@ -4820,8 +5638,12 @@ export async function checkLiveT3ThreadAskState(
     });
   }
 
-  const dispatches = matchDispatchedReplies(activeMessages, storedDispatches, activeMessages.length < 120);
-  const evalRes = evaluateT3ThreadAsks({
+  const dispatches = matchDispatchedReplies(
+    activeMessages,
+    storedDispatches,
+    !fetchedOlderTargetAsk && activeMessages.length < 120
+  );
+  const evalRes = await evaluateT3ThreadAsksAsync({
     threadId,
     threadTitle: threadRow.title ?? threadId,
     messages: activeMessages,
@@ -6011,9 +6833,12 @@ export async function collectFromT3(
       }
     }
 
+    // Yield to the event loop between threads and cooperatively within large threads so syncs
+    // never starve `/api/health`.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
-    const evalResult = evaluateT3ThreadAsks({
+    const evalResult = await evaluateT3ThreadAsksAsync({
       threadId: th.thread_id,
       threadTitle: th.title,
       messages: threadMsgs,
@@ -6325,9 +7150,10 @@ export async function collectFromT3(
     // intact so sync.ts re-evaluates fresh rules cleanly on upsert.
     const capRules = options?.rules ? [...options.rules] : [];
     const manualOverrides = options?.manualPriorityByFingerprint;
+    const storedOpenByFp = options?.storedOpenCardsByFingerprint;
     const rankableOpen: {
       card: (typeof activeOpenCandidates)[number];
-      rankCard: (typeof activeOpenCandidates)[number];
+      rankCard: CapRankableCard;
       origIdx: number;
     }[] = [];
     for (let origIdx = 0; origIdx < activeOpenCandidates.length; origIdx++) {
@@ -6340,8 +7166,20 @@ export async function collectFromT3(
       const manualPrio = manualOverrides?.get(card.fingerprint);
       const effectivePriority: Priority =
         manualPrio ?? (evaluated ? evaluated.priority : card.priority);
-      const rankCard =
-        effectivePriority === card.priority ? card : { ...card, priority: effectivePriority };
+      const storedOpen = storedOpenByFp?.get(card.fingerprint);
+      const storedAnswered =
+        storedOpen &&
+        (storedOpen.askMessageId ?? null) === (card.askMessageId ?? null) &&
+        storedOpen.metadata?.answeredDecisions
+          ? storedOpen.metadata.answeredDecisions
+          : undefined;
+      const rankCard: CapRankableCard = {
+        ...card,
+        priority: effectivePriority,
+        ...(storedAnswered
+          ? { metadata: { ...card.metadata, answeredDecisions: storedAnswered } }
+          : {}),
+      };
       rankableOpen.push({ card, rankCard, origIdx });
     }
 

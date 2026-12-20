@@ -13,7 +13,7 @@ import {
 import {
   collectFromT3,
   compareOpenT3CardsForCap,
-  evaluateT3ThreadAsks,
+  evaluateT3ThreadAsksAsync,
   findDispatchedMessageIndices,
   findInactiveThreadIds,
   fingerprintAsk,
@@ -241,6 +241,28 @@ export class SyncEngine {
       });
     }
     return { locallyClosedAskKeys, locallyClosedCardsByFingerprint };
+  }
+
+  private collectStoredOpenCardsForCap(): Map<
+    string,
+    Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+  > {
+    const map = new Map<string, Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>>();
+    const candidates = [
+      ...this.store.listCards('open'),
+      ...this.store
+        .listCards('done')
+        .filter((c) => c.resolutionNote === 'capped_by_per_thread_limit'),
+    ];
+    for (const c of candidates) {
+      if (!c.threadId || c.metadata.t3RuntimeRequest || !c.metadata.answeredDecisions) continue;
+      map.set(c.fingerprint, {
+        askMessageId: c.askMessageId,
+        items: c.items,
+        metadata: c.metadata,
+      });
+    }
+    return map;
   }
 
   private collectManualPriorityOverrides(): Map<string, Priority> {
@@ -762,7 +784,7 @@ export class SyncEngine {
             resolvedCardIds.set(cardId, resolvedAt);
           }
         } else {
-          const evalResult = evaluateT3ThreadAsks({
+          const evalResult = await evaluateT3ThreadAsksAsync({
             threadId: tid,
             threadTitle: cards[0]?.threadTitle ?? tid,
             messages: evalInput.messages,
@@ -973,6 +995,7 @@ export class SyncEngine {
       const locallyClosed = this.collectLocallyClosedT3Asks();
       const preCollectRules = this.store.listRules();
       const manualPriorityByFingerprint = this.collectManualPriorityOverrides();
+      const storedOpenCardsByFingerprint = this.collectStoredOpenCardsForCap();
       const t3Res = await collectFromT3(
         this.config,
         dispatchedReplies,
@@ -984,6 +1007,7 @@ export class SyncEngine {
           locallyClosedCardsByFingerprint: locallyClosed.locallyClosedCardsByFingerprint,
           rules: preCollectRules,
           manualPriorityByFingerprint,
+          storedOpenCardsByFingerprint,
         }
       );
       if (!t3Res.t3Error && currentSig !== null) {
@@ -1213,6 +1237,7 @@ export class SyncEngine {
     const locallyClosed = this.collectLocallyClosedT3Asks();
     const preCollectRules = this.store.listRules();
     const manualPriorityByFingerprint = this.collectManualPriorityOverrides();
+    const storedOpenCardsByFingerprint = this.collectStoredOpenCardsForCap();
     const t3Res = await collectFromT3(
       this.config, dispatchedReplies, new Set(runtime.cards.map((card) => card.threadId)),
       this.listOpenOrParkedT3ThreadIds(),
@@ -1222,6 +1247,7 @@ export class SyncEngine {
         locallyClosedCardsByFingerprint: locallyClosed.locallyClosedCardsByFingerprint,
         rules: preCollectRules,
         manualPriorityByFingerprint,
+        storedOpenCardsByFingerprint,
       }
     );
     const dbChanged = prevDbSig !== null && preReadDbSig !== null && prevDbSig !== preReadDbSig;

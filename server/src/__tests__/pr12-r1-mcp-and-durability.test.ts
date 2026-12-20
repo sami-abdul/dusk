@@ -1514,7 +1514,20 @@ describe('individual decisions from two tabs', () => {
       defer();
       return { ok: true, stdout: '', stderr: '' };
     });
-    const result = await server!.app.inject({ method: 'POST', url: '/api/cards/card-one/take-default' });
+    const result = await server!.app.inject({
+      method: 'POST',
+      url: '/api/cards/card-one/take-default',
+      payload: {
+        expectedAskMessageId: updated.askMessageId ?? null,
+        expectedItems: [
+          {
+            index: 0,
+            expectedAsk: updated.items[0].ask,
+            expectedDefaultAction: updated.items[0].defaultAction,
+          },
+        ],
+      },
+    });
     expect(result.statusCode).toBe(stage === 'preflight' ? 409 : 200);
     expect(send).toHaveBeenCalledTimes(stage === 'preflight' ? 0 : 1);
     expect(current()).toMatchObject({
@@ -1816,7 +1829,19 @@ describe('durable client request IDs', () => {
       const actions = [
         ...mutations.slice(1), confirmDraft,
         { url: '/api/threads/thread-one/lane', body: { lane: 'min' } },
-        { url: '/api/cards/card-one/take-default', body: {} },
+        {
+          url: '/api/cards/card-one/take-default',
+          body: {
+            expectedAskMessageId: input.askMessageId ?? null,
+            expectedItems: [
+              {
+                index: 0,
+                expectedAsk: input.items[0].ask,
+                expectedDefaultAction: 'Use three retries',
+              },
+            ],
+          },
+        },
       ];
       for (const action of actions) {
         const result = await submit(action);
@@ -3314,5 +3339,49 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     } finally {
       await appB.app.close();
     }
+  });
+
+  it.each([
+    ['options:[null]', [{ id: 'target', question: 'Pick a color', options: [null] }]],
+    ['non-array options', [{ id: 'target', question: 'Pick a color', options: 'Green' }]],
+    ['multiSelect:"true"', [{ id: 'target', question: 'Pick a color', multiSelect: 'true', options: [{ label: 'Green' }] }]],
+    ['non-string option label', [{ id: 'target', question: 'Pick a color', options: [{ label: 123 }] }]],
+  ])('Codex R7 High #1: post-submit malformed %s keeps native reservation closed across restart (200 then 409)', async (_label, malformedQuestions) => {
+    const { qHash } = seedNativePrompt(questions);
+    const dbPath = path.join(dir, `r7-h1-${Math.random().toString(36).slice(2)}.sqlite`);
+    let respondCount = 0;
+
+    const makeMcp = () =>
+      asyncTransport((action) => {
+        if (action === 'read') {
+          return textResult({ result: { payload: { request: { ...read, turnItemId, questions } } } });
+        }
+        if (action === 'respond') {
+          respondCount++;
+          return sequenceResult;
+        }
+        return textResult({
+          items: [{ requestId, turnItemId, status: 'waiting', questions: malformedQuestions }],
+        });
+      });
+
+    const app1 = await open(makeMcp(), dbPath);
+    seedNativeCard(app1.store, questions, qHash);
+    const first = await app1.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'r7-h1-first' },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(respondCount).toBe(1);
+
+    const app2 = await open(makeMcp(), dbPath);
+    const second = await app2.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Blue' }, expectedQuestionsHash: qHash, clientRequestId: 'r7-h1-second' },
+    });
+    expect(second.statusCode).toBe(409);
+    expect(respondCount).toBe(1);
   });
 });

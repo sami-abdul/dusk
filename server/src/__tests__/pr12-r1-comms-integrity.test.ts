@@ -7,7 +7,8 @@ import {
 } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
-import type { RuntimeConfig } from '../types.js';
+import { buildReconcileCommsEvidence, canLlmResolveComms } from '../services/automation.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
 
 const budget = '**Client A**: Can you approve the budget?';
 const po = '**Client A**: Can you approve the PO?';
@@ -1484,5 +1485,139 @@ describe('Sender-targeted identical asks & follow-up teammate messages (personal
     const storedEmails = store.listComms().filter((c) => c.channel === 'Email');
     expect(storedEmails.map((c) => c.contact).sort()).toEqual(['Partner One', 'Tracker', 'Vendor News']);
     expect(storedEmails.find((c) => c.contact === 'Partner One')?.state).toBe('needs_reply');
+  });
+
+  it('Codex R7 Medium #7, Low #1 & Peer QA trailing-mail, customer-request, reconcile-audience, reconcile-long, changed-inbound', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-r7-comms-'));
+    onTestFinished(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+    const meetingsDir = path.join(tmpDir, 'meetings');
+    fs.mkdirSync(meetingsDir, { recursive: true });
+    const today = new Date().toISOString().slice(0, 10);
+    const baseCfg = loadConfig();
+    const cfg: RuntimeConfig = {
+      ...baseCfg,
+      vaultDir: tmpDir,
+      operatorNames: ['Operator'],
+      operatorEmail: 'operator@team.example',
+      workspaces: [
+        {
+          id: 'ws-qa',
+          label: 'QA',
+          threadTitlePatterns: [],
+          commsFilePatterns: ['r7-'],
+          trackerSources: [],
+          teamMemberNames: ['Team West', 'Team South'],
+        },
+      ],
+    };
+    const ts = Math.floor(Date.now() / 1000) - 1800;
+
+    // 1. R7 Medium #7: substantive external operator reply clears preceding generic client-reply handoff
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-missive-handoff-0100.md`),
+      `---\nsource: missive\ntitle: "Handoff on Missive"\n---\n# Handoff\n\n~~~json\n${JSON.stringify({
+        external_messages: [
+          { id: 'h-1', body: 'When can we launch the feature?', delivered_at: ts, from_field: { name: 'Client North', address: 'client@example.test' } },
+          { id: 'h-3', body: 'We can launch on Friday at 10am.', delivered_at: ts + 120, from_field: { name: 'Operator', address: 'operator@team.example' } },
+        ],
+        internal_comments: [
+          { id: 'h-2', body: 'Operator, please reply to the client on this.', created_at: ts + 60, author: { name: 'Team West' } },
+        ],
+      })}\n~~~\n`
+    );
+
+    // 2. Peer QA trailing-mail: automated ticketing reply after human question must NOT clear human ask
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-missive-trailing-0100.md`),
+      `---\nsource: missive\ntitle: "Trailing auto on Missive"\n---\n# Trailing\n\n~~~json\n${JSON.stringify({
+        external_messages: [
+          { id: 't-1', body: 'When is the next demo?', delivered_at: ts, from_field: { name: 'Client North', address: 'client@example.test' } },
+          { id: 't-2', body: 'Your request has been recorded.', delivered_at: ts + 60, from_field: { name: 'Ticketing Service', address: 'noreply@example.test' } },
+        ],
+        internal_comments: [],
+      })}\n~~~\n`
+    );
+
+    // 3. Peer QA customer-request: real human ask mentioning "Unsubscribe from this list" stays needs_reply,
+    //    and budget ask above forwarded newsletter stays needs_reply, while pure newsletter stays waiting.
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-zoho-unsub-bug-0100.md`),
+      `---\nsource: zoho-mail\ntitle: Support Bug\n---\n- Sender: Customer Jane <jane@client.example>\n- Subject: Broken unsubscribe link\n\nCould you please fix the Unsubscribe from this list link? I am unable to unsubscribe from alerts.\n`
+    );
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-zoho-forwarded-news-0100.md`),
+      `---\nsource: zoho-mail\ntitle: Forwarded Digest\n---\n- Sender: Customer Bob <bob@client.example>\n- Subject: Fwd: Weekly Digest\n\nCan you approve the Q1 budget before Friday?\n\n---------- Forwarded message ---------\nFrom: Digest <news@vendor.example>\nUnsubscribe from this list at any time.\n`
+    );
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-zoho-pure-news-0100.md`),
+      `---\nsource: zoho-mail\ntitle: Pure Digest\n---\n- Sender: Digest <news@vendor.example>\n- Subject: Weekly Digest\n\nHere is our weekly summary.\nUnsubscribe from this list.\n`
+    );
+
+    // 4. R7 Low #1: WhatsApp explicit wa_ replay ID dedup
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-wa-replay-whatsapp.md`),
+      `---\ntitle: "Client East on WhatsApp, ${today}"\n---\n# Chat\n\n~~~text\n[${today} 01:45:00 +05:00] [id wa_dup_1] Client East: Can you approve the budget?\n[${today} 01:45:00 +05:00] [id wa_dup_1] Client East: Can you approve the budget?\n~~~\n`
+    );
+
+    const res = collectVaultComms(cfg);
+    expect(res.items.find((c) => c.sourceFile?.includes('missive-handoff'))?.state).toBe('waiting');
+    expect(res.items.find((c) => c.sourceFile?.includes('missive-trailing'))?.state).toBe('needs_reply');
+    expect(res.items.find((c) => c.sourceFile?.includes('zoho-unsub-bug'))?.state).toBe('needs_reply');
+    expect(res.items.find((c) => c.sourceFile?.includes('zoho-forwarded-news'))?.state).toBe('needs_reply');
+    expect(res.items.find((c) => c.sourceFile?.includes('zoho-pure-news'))?.state).toBe('waiting');
+    const waReplay = res.items.find((c) => c.sourceFile?.includes('wa-replay'));
+    expect(waReplay?.messages?.length).toBe(1);
+    expect(waReplay?.messages?.[0]?.id).toBe('wa_dup_1');
+
+    // 5. Peer QA reconcile-audience (including 'followup' internal team ask after external reply) & reconcile-long
+    const makeComms = (messages: CommsItem['messages']): CommsItem => ({
+      id: 'c-aud', workspace: 'ws-qa', channel: 'Missive', direction: 'inbound', state: 'needs_reply',
+      contact: 'Client North', subject: 'Demo', preview: '', fullText: '', sourceFile: 'f.md',
+      threadId: null, threadLink: null, createdAt: '2026-12-20T01:00:00Z', updatedAt: '2026-12-20T01:10:00Z',
+      messages,
+    });
+    // Private operator comment after external client question -> MUST NOT allow LLM closure
+    expect(canLlmResolveComms(makeComms([
+      { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'When is the next demo?' },
+      { id: '2', sender: 'Operator', isOperator: true, external: false, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
+    ]))).toBe(false);
+    // 'followup': external client ask answered externally, then internal team member asks operator a fresh question -> MUST NOT allow LLM closure!
+    expect(canLlmResolveComms(makeComms([
+      { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'When is the next demo?' },
+      { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
+      { id: '3', sender: 'Team West', isOperator: false, external: false, sentAt: '2026-12-20T01:02:00Z', text: 'Operator, can you approve the budget?' },
+    ]))).toBe(false);
+    // reconcile-long: 22-message thread & >600-char message preserve full pending ask; >4000-char marks incomplete
+    const longBody = 'When is the next demo? ' + 'I put the slides in the shared folder. '.repeat(22) + 'Operator, will you approve the budget for Friday?';
+    const evLong = buildReconcileCommsEvidence(makeComms([
+      { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: longBody },
+      { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
+    ]));
+    expect(evLong.complete).toBe(true);
+    expect(JSON.stringify(evLong.messages)).toContain('approve the budget');
+
+    const evUltra = buildReconcileCommsEvidence(makeComms([
+      { id: '1', sender: 'Client North', isOperator: false, external: true, sentAt: '2026-12-20T01:00:00Z', text: 'Intro. ' + 'word '.repeat(1000) + 'Can you approve the budget?' },
+      { id: '2', sender: 'Operator', isOperator: true, external: true, sentAt: '2026-12-20T01:01:00Z', text: 'The next demo starts at 3pm.' },
+    ]));
+    expect(evUltra.complete).toBe(false);
+
+    // 6. Peer QA changed-inbound: material text edit at stable ID & timestamp reopens archived item; whitespace-only stays archived
+    const store = new Store(path.join(tmpDir, 'changed-inbound.db'));
+    onTestFinished(() => store.close());
+    const baseInbound: CommsItem = {
+      id: 'ci-edit', workspace: 'ws-qa', channel: 'WhatsApp', direction: 'inbound', state: 'needs_reply',
+      contact: 'Client East', subject: 'Logo', preview: 'Can you look at the draft logo?', fullText: 'Can you look at the draft logo?',
+      sourceFile: `${today}-changes-revision-whatsapp.md`, threadId: null, threadLink: null,
+      createdAt: '2026-12-20T01:45:00+05:00', updatedAt: '2026-12-20T01:45:00+05:00',
+      sourceMessageId: 'rev-orig', lastInboundAt: '2026-12-20T01:45:00+05:00', lastActivityAt: '2026-12-20T01:45:00+05:00',
+      messages: [{ id: 'rev-orig', sender: 'Client East', isOperator: false, sentAt: '2026-12-20T01:45:00+05:00', text: 'Can you look at the draft logo?' }],
+    };
+    store.upsertCommsItem(baseInbound);
+    store.updateCommsState('ci-edit', 'archived');
+    store.upsertCommsItem({ ...baseInbound, fullText: 'Can you look at the draft logo?  ', messages: [{ ...baseInbound.messages![0], text: 'Can you look at the draft logo?  ' }] });
+    expect(store.getCommsById('ci-edit')?.state).toBe('archived');
+    store.upsertCommsItem({ ...baseInbound, fullText: 'Could you please approve the new budget before Friday?', messages: [{ ...baseInbound.messages![0], text: 'Could you please approve the new budget before Friday?' }] });
+    expect(store.getCommsById('ci-edit')?.state).toBe('needs_reply');
   });
 });

@@ -284,6 +284,7 @@ export function CardDetail({
     askMessageId: string | null;
     message: string;
     keptUnansweredCount: number;
+    nonRetryable?: boolean;
   } | null>(null);
 
   const clearAfterEnqueueRef = useRef<() => void>(() => undefined);
@@ -374,17 +375,22 @@ export function CardDetail({
         ? failedConflict.errorMessage
         : 'Another tab or sync already answered or updated one or more items on this card.';
 
+    const isNonRetryable = failedConflict.nonRetryable === true;
     messageQueue.cancelQueued(failedConflict.id);
     setDecisionConflict({
       cardId: conflictCardId,
       askMessageId: conflictAskId,
       message: detailMessage,
       keptUnansweredCount: 0,
+      nonRetryable: isNonRetryable,
     });
-    cardToast.warning('Decision conflict — nothing was sent', {
-      ...toastLink,
-      description: `${detailMessage} Refreshed the latest answers.`,
-    });
+    cardToast.warning(
+      isNonRetryable ? 'Check original thread in T3' : 'Decision conflict — nothing was sent',
+      {
+        ...toastLink,
+        description: isNonRetryable ? detailMessage : `${detailMessage} Refreshed the latest answers.`,
+      }
+    );
 
     void api
       .getSnapshot()
@@ -447,6 +453,20 @@ export function CardDetail({
     setAwaitingReplySince(messageQueue.agentWorking ? messageQueue.agentWorkingSince : null);
   }, [messageQueue.agentWorking, messageQueue.agentWorkingSince]);
 
+  const siblingAskSummaries = useMemo(() => {
+    if (!card.threadId) return [];
+    const out: string[] = [];
+    for (const other of snapshot.cards) {
+      if (other.id === card.id || other.threadId !== card.threadId || other.status !== 'open') continue;
+      const base = (other.summary || other.title || '').trim();
+      if (base) out.push(base);
+      for (const it of other.items ?? []) {
+        if (it?.ask?.trim()) out.push(it.ask.trim());
+      }
+    }
+    return out;
+  }, [card.id, card.threadId, snapshot.cards]);
+
   const reply = useCardReply({
     card,
     decision,
@@ -457,9 +477,10 @@ export function CardDetail({
     includeAskContext: Boolean(card.threadId) && needsReplyContext(
       card,
       hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
-        snapshot.cards.some((other) => other.id !== card.id && other.threadId === card.threadId && other.status === 'open'),
+        siblingAskSummaries.length > 0,
       timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
     ),
+    siblingAskSummaries,
     queue: messageQueue,
   });
   clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
@@ -517,6 +538,26 @@ export function CardDetail({
     draftBody: serverDraftBody,
     confirmKey: cardDraftConfirmKey,
   };
+  const activeSendingItem = useMemo(
+    () => messageQueue.items.find((entry) => entry.delivery === 'sending') ?? null,
+    [messageQueue.items]
+  );
+  const [sendingNowMs, setSendingNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!activeSendingItem) return;
+    setSendingNowMs(Date.now());
+    const id = window.setInterval(() => setSendingNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(id);
+  }, [activeSendingItem?.id]);
+  const activeSendingStartedAt = activeSendingItem
+    ? activeSendingItem.payload.startedAt ?? Date.parse(activeSendingItem.createdAt)
+    : null;
+  const activeSendingSlow = Boolean(
+    activeSendingStartedAt !== null &&
+      Number.isFinite(activeSendingStartedAt) &&
+      sendingNowMs - activeSendingStartedAt >= 12_000
+  );
+
   const isDraftCard = card.kind === 'outbound_draft';
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -1589,7 +1630,9 @@ export function CardDetail({
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="font-medium">
-                    Another tab or sync already answered or updated one or more items — nothing was sent.
+                    {decisionConflict.nonRetryable
+                      ? 'Check original thread in T3 — nothing was sent.'
+                      : 'Another tab or sync already answered or updated one or more items — nothing was sent.'}
                   </p>
                   <p className="opacity-85">
                     {decisionConflict.message}
@@ -1626,6 +1669,21 @@ export function CardDetail({
             />
           )}
           <div data-composer-dock className="shrink-0">
+            {activeSendingItem && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-composer-sending-status
+                className="mb-1.5 flex items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--hairline)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[12px] leading-[16px] text-[var(--ink-secondary)]"
+              >
+                <Loader2 className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin" aria-hidden />
+                <span className="truncate font-medium text-[var(--ink)]">
+                  {activeSendingSlow
+                    ? 'Sending (still waiting for T3...)'
+                    : 'Sending reply to T3...'}
+                </span>
+              </div>
+            )}
             <PromptComposer
               ref={composerRef}
               card={card}

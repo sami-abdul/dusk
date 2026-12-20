@@ -46,12 +46,15 @@ import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
-import type { DashboardSnapshot, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
+import type { DashboardSnapshot, InboxCard, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
 import {
+  formatDueChip,
+  getRemainingDecisionItems,
   getUrgencyLevel,
   getUrgencyStyle,
   getWorkstreamBlockingMap,
   sortBlockedWorkstreams,
+  sortOpenCards,
   type UrgencyLevel,
 } from '@/lib/urgency';
 import { cn } from '@/lib/utils';
@@ -358,22 +361,85 @@ export function WorkstreamsView({
     return m;
   }, [snapshot.workspaces]);
 
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const matchedOpenCardByThread = useMemo(() => {
+    const map = new Map<string, { card: InboxCard; effectiveCard: InboxCard; matchedItemAsk: string | null }>();
+    if (!normalizedQuery) return map;
+    const openByThread = new Map<string, InboxCard[]>();
+    for (const c of snapshot.cards) {
+      if (c.status !== 'open' || !c.threadId) continue;
+      const list = openByThread.get(c.threadId);
+      if (list) list.push(c);
+      else openByThread.set(c.threadId, [c]);
+    }
+    for (const [threadId, threadCards] of openByThread) {
+      const sorted = sortOpenCards(threadCards, effectiveNowMs);
+      for (const c of sorted) {
+        const remainingItems = getRemainingDecisionItems(c);
+        const searchableItems = remainingItems.length > 0 ? remainingItems : (c.items ?? []);
+        const matchedItem = searchableItems.find((it) =>
+          `${it.ask} ${it.defaultAction}`.toLowerCase().includes(normalizedQuery)
+        );
+        if (matchedItem) {
+          const effectiveCard: InboxCard =
+            searchableItems.length > 1
+              ? {
+                  ...c,
+                  summary: matchedItem.ask,
+                  items: [matchedItem],
+                  dueAt: matchedItem.deadlineAt ?? null,
+                  defaultDeadlinePkt: matchedItem.deadlinePkt ?? null,
+                }
+              : c;
+          map.set(threadId, { card: c, effectiveCard, matchedItemAsk: matchedItem.ask });
+          break;
+        }
+        if (`${c.summary} ${c.title}`.toLowerCase().includes(normalizedQuery)) {
+          map.set(threadId, { card: c, effectiveCard: c, matchedItemAsk: null });
+          break;
+        }
+      }
+    }
+    return map;
+  }, [snapshot.cards, normalizedQuery, effectiveNowMs]);
+
+  const effectiveBlockingCards = useMemo(() => {
+    if (!normalizedQuery || matchedOpenCardByThread.size === 0) return snapshot.cards;
+    const out: InboxCard[] = [];
+    const replaced = new Set<string>();
+    for (const c of snapshot.cards) {
+      if (c.status === 'open' && c.threadId) {
+        const match = matchedOpenCardByThread.get(c.threadId);
+        if (match) {
+          if (!replaced.has(c.threadId)) {
+            replaced.add(c.threadId);
+            out.push(match.effectiveCard);
+          }
+          continue;
+        }
+      }
+      out.push(c);
+    }
+    return out;
+  }, [snapshot.cards, normalizedQuery, matchedOpenCardByThread]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return snapshot.workstreams.filter((w) => {
       if (workspaceFilter !== 'all' && w.workspace !== workspaceFilter) return false;
       if (!matchesStreamFilter(w, statusFilter)) return false;
-      if (!q) return true;
+      if (!normalizedQuery) return true;
+      if (matchedOpenCardByThread.has(w.threadId)) return true;
       const prText = w.openPrs.map((p) => `${p.repository}#${p.number} ${p.title ?? ''}`).join(' ');
       return `${w.title} ${w.activeModel} ${prText} ${w.blockedOnMeSummary.join(' ')}`
         .toLowerCase()
-        .includes(q);
+        .includes(normalizedQuery);
     });
-  }, [snapshot.workstreams, workspaceFilter, statusFilter, query]);
+  }, [snapshot.workstreams, workspaceFilter, statusFilter, normalizedQuery, matchedOpenCardByThread]);
 
   const blockingByThread = useMemo(
-    () => getWorkstreamBlockingMap(snapshot.cards, effectiveNowMs),
-    [snapshot.cards, effectiveNowMs]
+    () => getWorkstreamBlockingMap(effectiveBlockingCards, effectiveNowMs),
+    [effectiveBlockingCards, effectiveNowMs]
   );
 
   const groups = useMemo(() => {
@@ -390,12 +456,12 @@ export function WorkstreamsView({
       else idle.push(w);
     }
     return {
-      blocked: sortBlockedWorkstreams(blocked, snapshot.cards, effectiveNowMs),
+      blocked: sortBlockedWorkstreams(blocked, effectiveBlockingCards, effectiveNowMs),
       running,
       waiting,
       idle,
     };
-  }, [filtered, statusFilter, snapshot.cards, effectiveNowMs]);
+  }, [filtered, statusFilter, effectiveBlockingCards, effectiveNowMs]);
 
   const healthySubs = useMemo(
     () => snapshot.subscriptions.filter((s) => s.canServe),
@@ -525,21 +591,13 @@ export function WorkstreamsView({
     const settling = Object.hasOwn(settlingThreadIds, ws.threadId) || localSettlingIds.has(ws.threadId);
     const settleNotice = settleNotices[ws.threadId] ?? null;
     const isPeekOpen = peekThreadId === ws.threadId;
-    const normalizedQuery = query.trim().toLowerCase();
-    const matchedOpenCard = normalizedQuery
-      ? snapshot.cards.find(
-          (c) =>
-            c.status === 'open' &&
-            c.threadId === ws.threadId &&
-            `${c.summary} ${c.title} ${(c.items ?? []).map((it) => `${it.ask} ${it.defaultAction}`).join(' ')}`
-              .toLowerCase()
-              .includes(normalizedQuery)
-        )
-      : undefined;
+    const matchedOpenEntry = normalizedQuery ? (matchedOpenCardByThread.get(ws.threadId) ?? null) : null;
+    const matchedOpenCard = matchedOpenEntry?.card;
     const matchedSummary = normalizedQuery
       ? ws.blockedOnMeSummary.find((s) => s.toLowerCase().includes(normalizedQuery))
       : undefined;
     const topAsk =
+      matchedOpenEntry?.matchedItemAsk ??
       (matchedOpenCard ? matchedOpenCard.summary || matchedOpenCard.title : null) ??
       matchedSummary ??
       ws.blockedOnMeSummary[0] ??
@@ -548,10 +606,15 @@ export function WorkstreamsView({
     const isBlockedStream =
       ws.status === 'failed' || ws.status === 'needs_you' || ws.blockedOnMeCount > 0;
     const blockingMeta = isBlockedStream ? (blockingByThread.get(ws.threadId) ?? null) : null;
-    const due = blockingMeta?.due ?? null;
+    const displayCard = matchedOpenEntry?.effectiveCard ?? blockingMeta?.primaryCard ?? null;
+    const due = isBlockedStream
+      ? displayCard
+        ? formatDueChip(displayCard, effectiveNowMs)
+        : (blockingMeta?.due ?? null)
+      : null;
     const blockingUrgency: UrgencyLevel | null = isBlockedStream
-      ? blockingMeta?.primaryCard
-        ? getUrgencyLevel(blockingMeta.primaryCard, effectiveNowMs)
+      ? displayCard
+        ? getUrgencyLevel(displayCard, effectiveNowMs)
         : ws.status === 'failed'
           ? 'urgent'
           : 'normal'
@@ -770,7 +833,7 @@ export function WorkstreamsView({
         {topAsk && (
           <button
             type="button"
-            onClick={() => onJumpToCard(ws.threadId)}
+            onClick={() => onJumpToCard(ws.threadId, matchedOpenCard?.id)}
             className="mt-3 flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--u-high)]/20 bg-[var(--u-high-soft)]/50 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--u-high-soft)]"
           >
             <span className="line-clamp-1 font-medium">{topAsk}</span>

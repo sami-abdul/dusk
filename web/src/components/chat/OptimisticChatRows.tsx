@@ -65,10 +65,11 @@ export function OptimisticChatRows({
   const reducedMotion = useReducedMotion();
   const showWorking = agentWorking || Boolean(activeRun);
   const effectiveStartedAt = activeRun?.startedAt ?? workingStartedAt ?? null;
+  const hasSending = items.some((entry) => entry.delivery === 'sending');
   const [liveNowMs, setLiveNowMs] = useState<number>(() => nowMs ?? Date.now());
 
   useEffect(() => {
-    if (nowMs !== undefined || !showWorking || !effectiveStartedAt) return;
+    if (nowMs !== undefined || (!hasSending && (!showWorking || !effectiveStartedAt))) return;
     setLiveNowMs(Date.now());
     const timer = setInterval(() => {
       setLiveNowMs(Date.now());
@@ -76,7 +77,7 @@ export function OptimisticChatRows({
     return () => {
       clearInterval(timer);
     };
-  }, [nowMs, showWorking, effectiveStartedAt]);
+  }, [nowMs, showWorking, effectiveStartedAt, hasSending]);
 
   if (items.length === 0 && !showWorking) return null;
   const pendingItems = items.filter((entry) => entry.delivery !== 'sent');
@@ -86,7 +87,7 @@ export function OptimisticChatRows({
   let resumableCount = 0;
   for (const entry of pendingItems) {
     if (entry.delivery === 'sending') break;
-    if (entry.delivery === 'failed' && entry.timedOut) break;
+    if (entry.delivery === 'failed' && (entry.timedOut || entry.nonRetryable)) break;
     if (editingItemId && entry.id === editingItemId) break;
     resumableCount += 1;
   }
@@ -148,12 +149,18 @@ export function OptimisticChatRows({
                 <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2 font-mono text-[10.5px] leading-[14px] tabular-nums text-[var(--ink-tertiary)]">
                   {clock && <time dateTime={item.createdAt}>{clock}</time>}
 
-                  {sending && (
-                    <span className="inline-flex items-center gap-1 text-[var(--brand-ink)]">
-                      <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
-                      <span>Sending</span>
-                    </span>
-                  )}
+                  {sending && (() => {
+                    const sendingStartedAt = item.payload.startedAt ?? Date.parse(item.createdAt);
+                    const isSlowSend =
+                      Number.isFinite(sendingStartedAt) &&
+                      (nowMs ?? liveNowMs) - sendingStartedAt >= 12_000;
+                    return (
+                      <span className="inline-flex items-center gap-1 text-[var(--brand-ink)]">
+                        <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+                        <span>{isSlowSend ? 'Sending (still waiting for T3...)' : 'Sending'}</span>
+                      </span>
+                    );
+                  })()}
 
                   {queued && (
                     <span className="inline-flex items-center gap-1.5">
@@ -259,7 +266,7 @@ export function OptimisticChatRows({
                   </span>
                   {!item.timedOut && (
                     <div className="flex items-center gap-1">
-                      {isHeadPending && !isEditing && resumableCount > 0 && (
+                      {!item.nonRetryable && isHeadPending && !isEditing && resumableCount > 0 && (
                         <Button
                           type="button"
                           size="compact"

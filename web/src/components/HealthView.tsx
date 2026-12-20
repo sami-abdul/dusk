@@ -39,6 +39,16 @@ export function HealthView({
   const [passingOpen, setPassingOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [syncSlow, setSyncSlow] = useState(false);
+
+  useEffect(() => {
+    if (!syncing) {
+      setSyncSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSyncSlow(true), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [syncing]);
   const [activityOpen, setActivityOpen] = useState(false);
 
   const {
@@ -102,6 +112,16 @@ export function HealthView({
             <p className="mt-0.5 font-mono text-[11.5px] tabular-nums text-[var(--ink-tertiary)]">
               Last synced {formatRelativeTime(snapshot.syncedAt)}
             </p>
+            {syncing && syncSlow && (
+              <p
+                role="status"
+                aria-live="polite"
+                data-health-sync-slow
+                className="mt-1 text-xs text-[var(--ink-secondary)]"
+              >
+                Still syncing, taking longer than usual.
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {onSyncNow && (

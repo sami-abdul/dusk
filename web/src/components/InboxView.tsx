@@ -296,6 +296,142 @@ export function handleInboxQueueNavigationKey(args: {
  * The Inbox: the queue on the left, the open card on the right. This container owns which
  * cards are listed and which one is open; the queue and the card each own their own surface.
  */
+const REPLACEMENT_STOP_WORDS = new Set([
+  'to', 'in', 'on', 'at', 'of', 'by', 'or', 'is', 'as', 'be', 'we', 'it', 'no', 'so', 'do', 'if',
+  'up', 'my', 'an', 'he', 'us', 'sign', 'signin', 'login', 'log', 'aws', 'the', 'for', 'profile',
+  'via', 'grant', 'file', 'complete', 'approve', 'account', 'use', 'with', 'this', 'that', 'from',
+  'into', 'today', 'tomorrow', 'hour', 'hours', 'minute', 'minutes', 'mins', 'min', 'and', 'you',
+  'your', 'please', 'again', 'still', 'now', 'fresh', 'refreshed', 'updated', 'replacement', 'new',
+  'latest', 'link', 'url', 'page', 'device', 'code', 'only', 'start', 'time', 'window', 'slot',
+  'pkt', 'utc', 'gmt', 'need', 'needs', 'operator', 'wait', 'until',
+]);
+
+const URL_IDENTITY_PARAM_RE =
+  /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id|profile|role|access|permission|permissions|env|environment|region)$/i;
+
+const STABLE_LOGIN_SEGMENTS = new Set([
+  'prod', 'production', 'live', 'staging', 'stage', 'dev', 'development', 'qa', 'uat',
+  'sandbox', 'test', 'testing', 'preview', 'local', 'admin', 'administrator', 'readonly',
+  'read-only', 'reader', 'writer', 'editor', 'viewer', 'owner', 'member', 'billing',
+  'ops', 'infra', 'root', 'north', 'south', 'east', 'west', 'central', 'eu', 'us', 'uk',
+  'ap', 'apac', 'emea', 'latam', 'default', 'primary', 'secondary', 'personal', 'work',
+  'team', 'org', 'enterprise', 'sso', 'oauth', 'oidc', 'saml', 'callback', 'device',
+]);
+
+function isStableLoginSegment(seg: string): boolean {
+  const lower = seg.toLowerCase();
+  if (STABLE_LOGIN_SEGMENTS.has(lower)) return true;
+  const parts = lower.split(/[-_]+/).filter(Boolean);
+  return parts.length > 1 && parts.every((p) => STABLE_LOGIN_SEGMENTS.has(p));
+}
+
+/** Matches server `canonicalLoginUrlIdentity`: preserves host, stable path, and identity params while stripping one-time tokens. */
+function canonicalReplacementUrlIdentity(raw: string): string {
+  const cleaned = raw.replace(/[.,!?;:)'"`*\]>]+$/g, '');
+  try {
+    const url = new URL(cleaned);
+    const idParams = [...url.searchParams]
+      .filter(([k]) => URL_IDENTITY_PARAM_RE.test(k))
+      .map(([k, v]) => `${k.toLowerCase()}=${v.toLowerCase()}`)
+      .sort()
+      .join('&');
+    let basePath = url.pathname.replace(/\/+$/, '');
+    const hostLower = url.host.toLowerCase();
+    // Strip Tailscale one-time `/a/<token>` auth codes ONLY on tailscale.com hosts so generic
+    // tenant/account paths like `/a/amber` and `/a/birch` stay distinct.
+    if (/(?:^|\.)tailscale\.com$/i.test(hostLower) && /^\/a\/[^/]+$/i.test(basePath)) {
+      basePath = '/a';
+    } else {
+      const m = basePath.match(/^(.*\/(?:device|activate|login|verify|authorize|auth|link))\/([^/]+)$/i);
+      if (m && !isStableLoginSegment(m[2])) {
+        basePath = m[1];
+      }
+    }
+    return `${hostLower}${basePath.toLowerCase()}|${idParams}`;
+  } catch {
+    return cleaned.toLowerCase();
+  }
+}
+
+function extractReplacementUrlScopes(text: string): string[] {
+  const urls = [...text.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) => m[0]);
+  return [...new Set(urls.map(canonicalReplacementUrlIdentity))].sort();
+}
+
+function normalizeReplacementSummary(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/https?:\/\/[^\s)]+/gi, ' ')
+    .replace(/\b\d{1,2}:\d{2}(?:\s*(?:am|pm|pkt|utc|gmt))?\b/gi, ' ')
+    .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest|link|url|page|please|again)\b/gi, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function replacementTargetTokens(text: string): Set<string> {
+  const norm = normalizeReplacementSummary(text);
+  const tokens = new Set<string>();
+  for (const word of norm.split(/\s+/)) {
+    if (word.length >= 2 && !REPLACEMENT_STOP_WORDS.has(word)) {
+      tokens.add(word);
+    }
+  }
+  return tokens;
+}
+
+/**
+ * When the currently selected card disappears because the agent superseded/refreshed it
+ * (e.g. a refreshed AWS sign-in device link for the Amber profile while Birch is also open),
+ * find the unique unambiguous newly arrived replacement card for the exact same target
+ * (including host + URL identity parameters, account numbers, and 2-letter profile codes)
+ * on the same thread so the reader never silently jumps to an unrelated sibling account.
+ */
+export function findReplacementCard(
+  prevCard: InboxCard,
+  nextCards: readonly InboxCard[],
+  prevIds: ReadonlySet<string>
+): InboxCard | null {
+  if (!prevCard.threadId) return null;
+  const prevText = prevCard.summary || prevCard.title;
+  const prevNorm = normalizeReplacementSummary(prevText);
+  const prevTokens = replacementTargetTokens(prevText);
+  const prevUrlScopes = extractReplacementUrlScopes(`${prevCard.summary}\n${prevCard.body}`);
+
+  const candidates = nextCards.filter((c) => {
+    if (c.id === prevCard.id) return false;
+    if (c.threadId !== prevCard.threadId || c.kind !== prevCard.kind) return false;
+    // Never mistake an already-open sibling card for a newly arrived replacement.
+    if (prevIds.size > 0 && prevIds.has(c.id)) return false;
+    return true;
+  });
+  if (candidates.length === 0) return null;
+
+  const matches = candidates.filter((c) => {
+    const candUrlScopes = extractReplacementUrlScopes(`${c.summary}\n${c.body}`);
+    if (prevUrlScopes.length > 0 || candUrlScopes.length > 0) {
+      if (
+        prevUrlScopes.length === 0 ||
+        prevUrlScopes.length !== candUrlScopes.length ||
+        !prevUrlScopes.every((scope, idx) => scope === candUrlScopes[idx])
+      ) {
+        return false;
+      }
+    }
+    const candText = c.summary || c.title;
+    const candNorm = normalizeReplacementSummary(candText);
+    if (prevNorm.length >= 8 && candNorm === prevNorm) return true;
+    if (prevTokens.size === 0) return false;
+    const candTokens = replacementTargetTokens(candText);
+    if (candTokens.size !== prevTokens.size) return false;
+    for (const tok of prevTokens) {
+      if (!candTokens.has(tok)) return false;
+    }
+    return true;
+  });
+
+  return matches.length === 1 ? matches[0] : null;
+}
+
 export function InboxView({
   snapshot,
   workspaceFilter,
@@ -571,6 +707,9 @@ export function InboxView({
     onJumpHandled?.();
   }, [jumpRequest, snapshot.cards, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
 
+  const lastActiveCardRef = useRef<InboxCard | null>(null);
+  const prevFilteredIdsRef = useRef<Set<string>>(new Set());
+
   const activeCard: InboxCard | null = useMemo(() => {
     if (missingJumpCardId) return null;
     if (filteredCards.length === 0) return null;
@@ -579,14 +718,29 @@ export function InboxView({
       if (pendingMatch) return pendingMatch;
     }
     if (selectedCardId) {
-      return filteredCards.find((c) => c.id === selectedCardId) ?? filteredCards[0];
+      const direct = filteredCards.find((c) => c.id === selectedCardId);
+      if (direct) return direct;
+      const prevCard =
+        lastActiveCardRef.current?.id === selectedCardId
+          ? lastActiveCardRef.current
+          : snapshot.cards.find((c) => c.id === selectedCardId) ?? null;
+      if (prevCard) {
+        const replacement = findReplacementCard(prevCard, filteredCards, prevFilteredIdsRef.current);
+        if (replacement) return replacement;
+      }
+      return filteredCards[0];
     }
     if (restoredReloadCardId) {
       const restoredMatch = filteredCards.find((c) => c.id === restoredReloadCardId);
       if (restoredMatch) return restoredMatch;
     }
     return filteredCards[0];
-  }, [filteredCards, selectedCardId, restoredReloadCardId, missingJumpCardId]);
+  }, [filteredCards, selectedCardId, restoredReloadCardId, missingJumpCardId, snapshot.cards]);
+
+  useEffect(() => {
+    lastActiveCardRef.current = activeCard;
+    prevFilteredIdsRef.current = new Set(filteredCards.map((c) => c.id));
+  }, [activeCard, filteredCards]);
 
   useEffect(() => {
     if (jumpRequest) {

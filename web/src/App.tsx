@@ -1144,7 +1144,17 @@ export function App() {
             ) : error && !snapshot ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
                 <div className="max-w-sm space-y-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] p-6 text-sm text-[var(--u-urgent-ink)]">
-                  <p>Could not connect to Command Inbox backend: {error}</p>
+                  <p>
+                    {/incomplete or malformed/i.test(error)
+                      ? 'Could not load Command Inbox: the server returned an unexpected response while starting up. Please retry.'
+                      : /failed to fetch|networkerror|load failed|network request failed/i.test(error)
+                        ? 'Could not reach Command Inbox. Check that the server is running and retry.'
+                        : /^HTTP\s*50[234]\b/i.test(error)
+                          ? 'Command Inbox is temporarily unavailable. Please retry in a moment.'
+                          : /^HTTP\s*5\d\d\b/i.test(error)
+                            ? 'Command Inbox hit a temporary server error while loading. Please retry.'
+                            : `Could not connect to Command Inbox: ${error}`}
+                  </p>
                   <div className="flex justify-center">
                     <Button
                       type="button"

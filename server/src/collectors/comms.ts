@@ -88,7 +88,7 @@ const AUTOMATED_LOCAL_PARTS = new Set([
 ]);
 
 /** "Nobody reads replies" markers, wherever they sit in the address or the display name. */
-const AUTOMATED_SENDER_TOKEN_RE = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon/i;
+const AUTOMATED_SENDER_TOKEN_RE = /no[\s-_.]?reply|do[\s-_.]?not[\s-_.]?reply|mailer[\s-_.]?daemon/i;
 
 const AUTOMATED_DISPLAY_NAME_RE =
   /^(?:automated\b.*|.*\bautomated (?:message|email|alert|notification|reminder|report)s?)$/i;
@@ -127,8 +127,13 @@ const AUTOMATED_SUBJECT_RE = new RegExp(
 );
 
 /** Bulk-mail and do-not-reply footers. Checked on email bodies only, never on chat messages. */
-const AUTOMATED_BODY_RE =
-  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|^\s*(?:click\s+here\s+to\s+)?unsubscribe\.?\s*$|\bclick\s+here\s+to\s+unsubscribe\b|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences|\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/im;
+const HARD_AUTOMATED_BODY_RE =
+  /\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/im;
+
+const UNSUBSCRIBE_BODY_RE =
+  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|^\s*(?:click\s+here\s+to\s+)?unsubscribe\.?\s*$|\bclick\s+here\s+to\s+unsubscribe\b|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences/im;
+
+const AUTOMATED_BODY_RE = new RegExp(`${HARD_AUTOMATED_BODY_RE.source}|${UNSUBSCRIBE_BODY_RE.source}`, 'im');
 
 /** True when the sender is a machine mailbox or a notification service, never a person. */
 export function isAutomatedSender(sender: string): boolean {
@@ -158,15 +163,47 @@ const AUTO_REPLY_SUBJECT_RE = /^(?:(?:automatic reply|auto[- ]?reply|ooo)\s*:|ou
 const AUTO_REPLY_BODY_RE =
   /\b(?:this is an automatic (?:reply|response)|(?:i(?:['’]m| am| will be)|we(?:['’]re| are| will be)) (?:currently )?(?:out of (?:the )?office|ooo|away|on (?:annual leave|vacation|holiday))|(?:out of (?:the )?office|ooo|away) (?:until|through)|(?:reply|respond) (?:when i return|(?:up)?on my return))\b/i;
 
+function stripForwardedAndQuoted(text: string): string {
+  const withoutQuoted = stripQuotedPlainText(text);
+  const fwdCut = withoutQuoted.search(
+    /(?:^|\n)\s*(?:[-_]{3,}\s*Forwarded message\s*[-_]{3,}|Begin forwarded message\s*:)/i
+  );
+  if (fwdCut > 0) {
+    return withoutQuoted.slice(0, fwdCut).trim();
+  }
+  return withoutQuoted;
+}
+
+const DIRECT_HUMAN_REQUEST_RE =
+  /[?？؟]|\b(?:(?:can|could|would|will)\s+you\b|please\s+(?:review|approve|check|confirm|fix|send|share|cover|update|unsubscribe|remove|take\s+me\s+off|let\s+me\s+know|advise|help)\b)/i;
+
+function isAutomatedEmailBody(rawText: string, sender?: string): boolean {
+  if (!rawText) return false;
+  if (sender && isAutomatedSender(sender)) return true;
+  const current = stripForwardedAndQuoted(rawText);
+  if (!current) return AUTOMATED_BODY_RE.test(rawText);
+  if (HARD_AUTOMATED_BODY_RE.test(current)) return true;
+  if (!UNSUBSCRIBE_BODY_RE.test(current)) return false;
+  if (DIRECT_HUMAN_REQUEST_RE.test(current) || ACTIVE_ASK_RE.test(current)) return false;
+  return true;
+}
+
 /** True when the subject or the body marks machine-generated mail. */
-export function isAutomatedContent(input: { subject?: string | null; text?: string | null }): boolean {
+export function isAutomatedContent(input: { subject?: string | null; text?: string | null; sender?: string | null }): boolean {
   const subject = (input.subject ?? '').trim();
-  if (subject && AUTOMATED_SUBJECT_RE.test(subject)) return true;
   const text = input.text ?? '';
-  if (AUTOMATED_BODY_RE.test(text)) return true;
+  const senderAutomated = Boolean(input.sender && isAutomatedSender(input.sender));
+  if (subject && AUTOMATED_SUBJECT_RE.test(subject)) {
+    const isHumanReplyOrForward =
+      !senderAutomated &&
+      /^(?:re|fwd?|fw)\s*:/i.test(subject) &&
+      DIRECT_HUMAN_REQUEST_RE.test(stripForwardedAndQuoted(text));
+    if (!isHumanReplyOrForward) return true;
+  }
+  if (isAutomatedEmailBody(text, input.sender ?? undefined)) return true;
   if (!AUTO_REPLY_SUBJECT_RE.test(subject) || !AUTO_REPLY_BODY_RE.test(text)) return false;
   return !APPROVAL_REPLY_RE.test(text) && !DECISION_VERDICT_RE.test(text) &&
-    !/[?？؟]|\b(?:(?:can|could|would|will) you|please (?:review|approve|check|confirm|send|share|cover))\b/i.test(text);
+    !DIRECT_HUMAN_REQUEST_RE.test(text);
 }
 
 const ACK_EMOJI_RE = /[👍🙏👌✅✔☑🙌👏🤝💯😊🙂😀😃😄😁😇🥰❤♥💙💚🫡🤗✨🎉]/gu;
@@ -793,7 +830,27 @@ const JOINED_QUESTION_RE = /,?\s+and\s+(?=(?:who|what|which|where|when|why|how|c
 const TEAM_DECISION_REQUEST_RE =
   /\b(?:needs? (?:your |a )?(?:decision|approval|sign[ -]?off|review|input)|(?:decision|approval|sign[ -]?off) (?:is )?(?:needed|required)|waiting (?:on|for) your (?:approval|decision|sign[ -]?off)|(?:please|(?:can|could|will|would) you) (?:approve|authorize|decide|sign[ -]?off))\b/i;
 const CLIENT_REPLY_HANDOFF_RE =
-  /\b(?:send|reply(?:\s+to)?|respond(?:\s+to)?|answer|email|message|write(?:\s+to)?|let|tell|get\s+back\s+to|follow\s+up\s+with)\s+(?:the\s+)?(?:client|customer|contact|prospect|sender|them|him|her)\b/i;
+  /\b(?:(?:send|reply(?:\s+to)?|respond(?:\s+to)?|answer|email|message|write(?:\s+to)?|let|tell|get\s+back\s+to|follow\s+up\s+with|handle)\s+(?:(?:the|this|that)\s+(?:reply|response|answer|email|message|draft|update)\s+to\s+)?(?:the\s+)?(?:client|customer|contact|prospect|sender|them|him|her)|send\s+(?:the|this|that)\s+(?:reply|response|answer|draft)\b|reply\s+approved\b)/i;
+
+const GENERIC_HANDOFF_WORDS_RE =
+  /\b(?:please|kindly|can|could|would|will|you|reply|replies|respond|answer|send|sending|email|message|write|tell|let|know|get|back|follow|up|with|handle|approve|approved|approval|confirm|confirmed|draft|response|update|client|customer|contact|prospect|sender|them|him|her|the|this|that|to|for|and|it|now|asap|ready|go|ahead|directly|publicly|externally|on|in|here|when|able|free|possible)\b/gi;
+
+function isGenericClientReplyHandoff(text: string, operatorNames: string[] = []): boolean {
+  if (!CLIENT_REPLY_HANDOFF_RE.test(text)) return false;
+  let remainder = text;
+  for (const name of operatorNames) {
+    const clean = name.trim();
+    if (!clean) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    remainder = remainder.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), ' ');
+    const first = clean.split(/\s+/)[0];
+    if (first && first.length >= 2 && first !== clean) {
+      remainder = remainder.replace(new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ');
+    }
+  }
+  remainder = remainder.replace(GENERIC_HANDOFF_WORDS_RE, ' ');
+  return contentTopics(remainder, false).size === 0;
+}
 
 interface PendingAsk {
   sender: string;
@@ -814,7 +871,9 @@ function analyzeMessageAsks(
 ): { asks: PendingAsk[]; selfWithdrawn: boolean } {
   const { sender, text } = message;
   const isAsk = (part: string) => ACTIVE_ASK_RE.test(part) || (teamAsk && TEAM_DECISION_REQUEST_RE.test(part));
-  if (!isAsk(text) || isAutomatedSender(sender)) return { asks: [], selfWithdrawn: false };
+  if (!isAsk(text) || isAutomatedSender(sender) || message.automatedEvidence) {
+    return { asks: [], selfWithdrawn: false };
+  }
 
   const rawParts = text.split(SENTENCE_BREAK_RE).map((part) => part.trim()).filter(Boolean);
   const localAsks: string[] = [];
@@ -958,6 +1017,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
   for (const [messageIndex, message] of messages.entries()) {
     const { text, sender, isOperator } = message;
     if (isBridgeStubText(text)) continue;
+    if (!isOperator && (isAutomatedSender(sender) || message.automatedEvidence)) continue;
     const isInternalComment = message.external === false;
     // Repeating the same reply on the same visibility cannot answer a different outstanding question.
     // An external reply following an internal comment with identical wording is a real external send.
@@ -1084,6 +1144,11 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       : undefined;
     const direct = isOperator && participants.size === 1 && pending.length === 1;
     const role = teammate ? 'teammate' : direct ? 'direct' : 'operator';
+    const isSubstantiveExternalOperatorReply =
+      isOperator &&
+      !isInternalComment &&
+      answerText.trim().length > 0 &&
+      !isClosingAcknowledgment(answerText, operatorNames);
     for (const answer of answers) {
       const affirmative = (answers.length === 1 ? scope : affirmativeScope(answer)) === 'one';
       const namedSenders = matchedAskSenders(answer, candidates);
@@ -1100,7 +1165,14 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       const ask = affirmative
         ? decision
         : scopedCandidates.findLast((candidate) => topicMatch(candidate.text, answer) === true) ?? scopedFallback;
-      if (!ask || (!affirmative && !answersAsk(ask.text, answer, role))) continue;
+      const answersGenericHandoffDirectly = Boolean(
+        isSubstantiveExternalOperatorReply &&
+          ask &&
+          'clientReplyHandoff' in ask &&
+          ask.clientReplyHandoff &&
+          isGenericClientReplyHandoff(ask.text, operatorNames)
+      );
+      if (!ask || (!affirmative && !answersGenericHandoffDirectly && !answersAsk(ask.text, answer, role))) continue;
       if (!isInternalComment) {
         resolution = teammate ? 'handled_by_team' : null;
         lastExternal = undefined;
@@ -1112,10 +1184,13 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       const clearedAskIndex = 'messageIndex' in ask ? ask.messageIndex : -1;
       pending = pending.filter((item) => {
         if (
-          clearedExternalAsk &&
+          isSubstantiveExternalOperatorReply &&
           item.clientReplyHandoff &&
-          item.messageIndex > clearedAskIndex &&
-          topicMatch(item.text, answer) !== false
+          item.messageIndex < messageIndex &&
+          (isGenericClientReplyHandoff(item.text, operatorNames) ||
+            (clearedExternalAsk &&
+              item.messageIndex > clearedAskIndex &&
+              (topicMatch(item.text, answer) !== false || topicMatch(item.text, ask.text) === true)))
         ) {
           return false;
         }
@@ -1126,8 +1201,13 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
         );
       });
     }
+    if (isSubstantiveExternalOperatorReply && pending.some((item) => item.clientReplyHandoff && isGenericClientReplyHandoff(item.text, operatorNames))) {
+      pending = pending.filter(
+        (item) => !(item.clientReplyHandoff && item.messageIndex < messageIndex && isGenericClientReplyHandoff(item.text, operatorNames))
+      );
+    }
   }
-  return { pending, resolution, hasUnansweredExternal: Boolean(lastExternal) };
+  return { pending, resolution, hasUnansweredExternal: Boolean(lastExternal), lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1 };
 }
 
 interface CommsAttentionInput {
@@ -1167,11 +1247,15 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     .filter((m) => !(hasExternalMessages && m.isOperator && m.external === false));
   const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
 
-  const { pending, resolution, hasUnansweredExternal } = conversationReplies(
+  const { pending, resolution, hasUnansweredExternal, lastExternalIndex } = conversationReplies(
     parsed.messages, input.teamMemberNames ?? [], input.operatorNames ?? []
   );
   const unanswered = pending.length > 0;
   const unansweredMissiveExternal = hasExternalMessages && hasUnansweredExternal;
+  const lastMsgIdx = parsed.messages.length - 1;
+  const hasEarlierUnanswered =
+    pending.some((p) => p.messageIndex < lastMsgIdx) ||
+    (unansweredMissiveExternal && lastExternalIndex >= 0 && lastExternalIndex < lastMsgIdx);
   if (!unanswered && !unansweredMissiveExternal && channel === 'WhatsApp' && isBridgeStubText(newestRaw)) {
     if (parsed.messages.length === 0 || substantiveRun.length === 0) {
       return { direction: 'inbound', state: 'waiting', waitReason: 'bridge_stub' };
@@ -1211,20 +1295,22 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
   }
 
   if (
-    isAutomatedSender(effectiveLastSender) ||
-    isAutomatedSender(parsed.lastSenderAddress ?? '') ||
-    isAutomatedContent({
-      subject: parsed.subjectOverride,
-      text: channel === 'Email' ? stripLeadingEmailHeaders(newest) : undefined,
-    }) ||
-    parsed.bodyLooksAutomated === true
+    !hasEarlierUnanswered &&
+    (isAutomatedSender(effectiveLastSender) ||
+      isAutomatedSender(parsed.lastSenderAddress ?? '') ||
+      isAutomatedContent({
+        subject: parsed.subjectOverride,
+        text: channel === 'Email' ? stripLeadingEmailHeaders(newest) : undefined,
+      }) ||
+      parsed.bodyLooksAutomated === true)
   ) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'automated' };
   }
 
-  // An unparsed summary/container note with no real person sender must never raise the Comms badge.
+  // An unparsed summary/container note with no real person sender must never raise the Comms badge,
+  // unless an earlier real person's question in the thread is still unanswered.
   const cleanSender = effectiveLastSender.trim();
-  if (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender)) {
+  if (!hasEarlierUnanswered && (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'unparsed' };
   }
 
@@ -1236,12 +1322,14 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     channel === 'Email'
       ? run.map((m, idx) =>
           stripEmailSignOff(
-            stripLeadingEmailHeaders(
-              idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+            stripForwardedAndQuoted(
+              stripLeadingEmailHeaders(
+                idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+              )
             )
           )
         )
-      : run.map((m) => m.text);
+      : run.map((m) => stripForwardedAndQuoted(m.text));
   if (!unanswered && runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
   }
@@ -1685,19 +1773,21 @@ function parseMissiveBody(
         const text = bodyClean || previewClean;
         const bodyText = bodyRawLines.replace(/\s+/g, ' ').trim() || previewClean;
         if (!text) continue;
+        const entrySender = m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact';
+        const entryAddress = m.from_field?.address?.trim() || undefined;
+        const senderForAuto = entryAddress || entrySender;
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
           ts: Number(m.delivered_at ?? 0),
-          sender: m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact',
+          sender: entrySender,
           text,
           bodyText,
           external: true,
           automatedEvidence:
-            AUTOMATED_BODY_RE.test(bodyRawLines) ||
-            AUTOMATED_BODY_RE.test(previewLines) ||
-            AUTOMATED_BODY_RE.test(bodyText) ||
-            AUTOMATED_BODY_RE.test(text),
-          address: m.from_field?.address?.trim() || undefined,
+            isAutomatedSender(entrySender) ||
+            (entryAddress ? isAutomatedSender(entryAddress) : false) ||
+            isAutomatedEmailBody(bodyRawLines || previewLines, senderForAuto),
+          address: entryAddress,
         });
       }
 
@@ -1908,7 +1998,7 @@ function parseEmailBody(
     subjectOverride: subject || undefined,
     recipient: recipient || undefined,
     attentionText: decodedBody || proseSummary,
-    bodyLooksAutomated: AUTOMATED_BODY_RE.test(combined),
+    bodyLooksAutomated: isAutomatedEmailBody(decodedBody || combined, resolvedSender),
     messages: [
       {
         id: sourceId || makeStableCommsMsgId('email', resolvedSender, parsedReceived, combined),
@@ -1992,14 +2082,23 @@ export function extractLastMessages(
   if (rawLines.length === 0) return null;
 
   // Parse timestamped bridge lines: [2026-12-17 22:47:55 +03:00] [id HEX] Sender Name: text
-  const messages: { id: string; time: string; sentAt: string | null; sender: string; text: string }[] = [];
+  const messages: {
+    id: string;
+    hasExplicitId: boolean;
+    time: string;
+    sentAt: string | null;
+    sender: string;
+    text: string;
+  }[] = [];
   for (const line of rawLines) {
     const waMatch = line.match(
       /^\[(\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})(?::\d{2})?(?:\s+[+-]\d{2}:\d{2})?)\]\s*(?:\[id\s+([^\]]+)\]\s*)?([^:]{1,64}):\s*(.+)$/
     );
     if (waMatch) {
+      const explicitId = waMatch[3]?.trim() ?? '';
       messages.push({
-        id: waMatch[3]?.trim() || `wa_${messages.length}`,
+        id: explicitId || `wa_${messages.length}`,
+        hasExplicitId: Boolean(explicitId),
         time: waMatch[2],
         sentAt: parseWaTimestampToIso(waMatch[1]),
         sender: waMatch[4].trim(),
@@ -2015,6 +2114,7 @@ export function extractLastMessages(
       if (simpleMatch.length === 3) {
         messages.push({
           id: `wa_${messages.length}`,
+          hasExplicitId: false,
           time: '',
           sentAt: null,
           sender: simpleMatch[1].trim(),
@@ -2023,6 +2123,7 @@ export function extractLastMessages(
       } else {
         messages.push({
           id: `wa_${messages.length}`,
+          hasExplicitId: false,
           time: simpleMatch[1].trim(),
           sentAt: parseWaTimestampToIso(simpleMatch[1]),
           sender: simpleMatch[2].trim(),
@@ -2035,7 +2136,7 @@ export function extractLastMessages(
     if (messages.length > 0) {
       messages[messages.length - 1].text += `\n${line}`;
     } else {
-      messages.push({ id: 'wa_0', time: '', sentAt: null, sender: 'Contact', text: line });
+      messages.push({ id: 'wa_0', hasExplicitId: false, time: '', sentAt: null, sender: 'Contact', text: line });
     }
   }
 
@@ -2050,7 +2151,7 @@ export function extractLastMessages(
   const structured: CommsMessage[] = messages.map((m) => {
     const boundedText = m.text.slice(0, MAX_COMMS_MSG_CHARS);
     return {
-      id: m.id.startsWith('wa_') ? makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText) : m.id,
+      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText),
       sender: m.sender,
       isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
       sentAt: m.sentAt,
@@ -2183,8 +2284,8 @@ export function classifyStoredCommsItem(
         scansBody &&
         (Boolean(last?.automatedEvidence) ||
           (item.channel === 'Email'
-            ? AUTOMATED_BODY_RE.test(item.fullText) || AUTOMATED_BODY_RE.test(lastText)
-            : AUTOMATED_BODY_RE.test(lastText))),
+            ? isAutomatedEmailBody(lastText || item.fullText, lastSender)
+            : isAutomatedEmailBody(lastText, lastSender))),
     },
   });
 }
@@ -2322,13 +2423,22 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       // and unanswered-question burst stay intact across snapshots and days. Preserve distinct
       // event/message IDs and distinct timestamps (never collapsing two separate "Yes." replies),
       // while deduplicating replayed identical IDs across snapshots.
-      let messages = parsed.messages.map((m) => ({
-        ...m,
-        sentAt: m.sentAt ?? new Date(entry.mtimeMs).toISOString(),
-        _hasExplicitSentAt: Boolean(m.sentAt),
-      }));
       const isSyntheticCommsId = (msgId: string) =>
         /^(?:wa|email|missive|call)_[a-f0-9]{12}$/i.test(msgId) || /^missive_\d+$/i.test(msgId);
+      const initialSeen = new Set<string>();
+      let messages = parsed.messages
+        .filter((m) => {
+          if (!isSyntheticCommsId(m.id)) {
+            if (initialSeen.has(m.id)) return false;
+            initialSeen.add(m.id);
+          }
+          return true;
+        })
+        .map((m) => ({
+          ...m,
+          sentAt: m.sentAt ?? new Date(entry.mtimeMs).toISOString(),
+          _hasExplicitSentAt: Boolean(m.sentAt),
+        }));
       if (channel === 'WhatsApp' || channel === 'Email') {
         const maxMergeFiles = channel === 'Email' ? MAX_EMAIL_MERGE_FILES : MAX_WHATSAPP_MERGE_FILES;
         const older = group.slice(winnerIndex + 1, winnerIndex + 1 + maxMergeFiles * 2);
@@ -2351,12 +2461,23 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           const prevMessages = prevLoaded.parsed.messages
             .filter((m) => {
               if (seen.has(m.id)) return false;
-              if (!isSyntheticCommsId(m.id)) return true;
+              if (!isSyntheticCommsId(m.id)) {
+                seen.add(m.id);
+                return true;
+              }
               const normText = m.text.replace(/\s+/g, ' ').trim();
               if (m.sentAt) {
-                return !seenSyntheticTimed.has(`${m.sender.toLowerCase()}|${m.sentAt}|${normText}`);
+                const key = `${m.sender.toLowerCase()}|${m.sentAt}|${normText}`;
+                if (seenSyntheticTimed.has(key)) return false;
+                seen.add(m.id);
+                seenSyntheticTimed.add(key);
+                return true;
               }
-              return !seenUndatedBodies.has(`${m.sender.toLowerCase()}|${normText}`);
+              const key = `${m.sender.toLowerCase()}|${normText}`;
+              if (seenUndatedBodies.has(key)) return false;
+              seen.add(m.id);
+              seenUndatedBodies.add(key);
+              return true;
             })
             .map((m) => ({
               ...m,

@@ -139,6 +139,39 @@ const LIST_REQUEST_WAITING_STATUSES = new Set(['waiting', 'pending', 'in_progres
 
 function isStrictValidQuestions(questions: unknown): questions is unknown[] {
   if (!Array.isArray(questions) || questions.length === 0) return false;
+  for (const entry of questions) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+    const item = entry as Record<string, unknown>;
+    const q = item.question ?? item.prompt ?? item.title;
+    if (typeof q !== 'string' || !q.trim()) return false;
+    if ('multiSelect' in item && item.multiSelect !== undefined && typeof item.multiSelect !== 'boolean') {
+      return false;
+    }
+    if (
+      'is_multi_select' in item &&
+      item.is_multi_select !== undefined &&
+      typeof item.is_multi_select !== 'boolean'
+    ) {
+      return false;
+    }
+    if ('options' in item && item.options !== undefined) {
+      if (!Array.isArray(item.options)) return false;
+      for (const opt of item.options) {
+        if (typeof opt === 'string') {
+          if (!opt.trim()) return false;
+        } else if (opt && typeof opt === 'object' && !Array.isArray(opt)) {
+          const o = opt as Record<string, unknown>;
+          const lbl = o.label ?? o.value;
+          if (typeof lbl !== 'string' || !lbl.trim()) return false;
+          if ('description' in o && o.description !== undefined && typeof o.description !== 'string') {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
+    }
+  }
   return normalizeRuntimeQuestions(questions).length === questions.length;
 }
 
@@ -693,7 +726,12 @@ export async function createApp(opts?: {
   async function blockStaleLiveT3Ask(
     reply: FastifyReply,
     card: InboxCard,
-    opts: { selectedIndices?: number[]; checkAllItems?: boolean }
+    opts: {
+      selectedIndices?: number[];
+      checkAllItems?: boolean;
+      rejectAppendedItems?: boolean;
+      confirmSent?: boolean;
+    }
   ): Promise<boolean> {
     if (!card.threadId || !card.askMessageId || card.sourceRef !== `t3:${card.threadId}`) {
       return false;
@@ -708,6 +746,15 @@ export async function createApp(opts?: {
         error:
           'Could not verify the current ask in T3 right now because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.',
         dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
+    if (live.status === 'beyond_window') {
+      reply.code(409).send({
+        error:
+          'This ask is too far back in thread history to verify automatically. Open the original thread in T3 to check whether it is still open before replying. Nothing was sent.',
+        dispatchFailedBeforeDelivery: true,
+        retryable: false,
       });
       return true;
     }
@@ -727,7 +774,40 @@ export async function createApp(opts?: {
       });
       return true;
     }
+    if (opts.confirmSent || card.kind === 'outbound_draft') {
+      const expectedDraftBody =
+        typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
+      const expectedDraftContact =
+        typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact.trim().toLowerCase() : '';
+      const expectedDraftChannel =
+        typeof card.metadata.draftChannel === 'string'
+          ? normalizeCommsChannel(card.metadata.draftChannel).toLowerCase()
+          : '';
+      if (expectedDraftBody) {
+        const liveDrafts = extractDraftBlocks(live.ask.bodyText);
+        const matchingDraft = liveDrafts.find(
+          (d) =>
+            d.body.trim() === expectedDraftBody &&
+            (!expectedDraftContact || d.contact.trim().toLowerCase() === expectedDraftContact) &&
+            (!expectedDraftChannel || normalizeCommsChannel(d.channel).toLowerCase() === expectedDraftChannel)
+        );
+        if (!matchingDraft) {
+          reply.code(409).send({
+            error: 'The draft content, recipient, or channel changed in T3 before confirmation. Refresh and review first.',
+            dispatchFailedBeforeDelivery: true,
+          });
+          return true;
+        }
+      }
+    }
     const liveItems = live.ask.block?.items ?? [];
+    if (opts.rejectAppendedItems && card.items.length > 0 && liveItems.length !== card.items.length) {
+      reply.code(409).send({
+        error: 'New or updated decision items appeared in T3 before dispatch. Refresh and review all items first.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      return true;
+    }
     if (opts.selectedIndices && opts.selectedIndices.length > 0 && card.items.length > 0) {
       for (const idx of opts.selectedIndices) {
         const expected = card.items[idx];
@@ -764,10 +844,16 @@ export async function createApp(opts?: {
     const answered = extractValidAnsweredDecisions(card);
     const pending = new Set(selectedIndices);
     card.items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
-    const otherOpen = pending.size > 1 || store.hasOtherOpenAsk(card.threadId, card.id);
+    const otherOpenSummaries = store.listOtherOpenAskSummaries(card.threadId, card.id);
+    const otherOpen = pending.size > 1 || otherOpenSummaries.length > 0;
     const latest = otherOpen || card.buriedTurns > 0 ? undefined : await latestAssistantAt(config, card.threadId);
-    const ask = selectedIndices.length ? { ...card, summary: card.items[Math.min(...selectedIndices)].ask } : card;
-    return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest));
+    const primaryIdx = selectedIndices.length ? Math.min(...selectedIndices) : -1;
+    const ask = primaryIdx >= 0 ? { ...card, summary: card.items[primaryIdx].ask } : card;
+    const siblingSummaries = [
+      ...otherOpenSummaries,
+      ...card.items.filter((_, idx) => idx !== primaryIdx).map((it) => it.ask),
+    ];
+    return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest), siblingSummaries);
   }
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
   const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
@@ -1826,8 +1912,10 @@ export async function createApp(opts?: {
         if (
           !messageId &&
           !isNativeRuntimeReq &&
-          !body.confirmSent &&
-          (await blockStaleLiveT3Ask(reply, card, { checkAllItems: true }))
+          (await blockStaleLiveT3Ask(reply, card, {
+            checkAllItems: true,
+            confirmSent: Boolean(body.confirmSent),
+          }))
         ) {
           return reply;
         }
@@ -2055,6 +2143,7 @@ export async function createApp(opts?: {
               overrideText: z.string().max(4000).optional(),
               expectedDefaultAction: z.string().max(4000).optional(),
               expectedAsk: z.string().max(4000).optional(),
+              expectedContext: z.string().max(4000).nullable().optional(),
               expectedItemHash: z.string().max(64).optional(),
               expectedPriorAnsweredAt: z.string().max(128).nullable().optional(),
             })
@@ -2141,6 +2230,8 @@ export async function createApp(opts?: {
           !retry?.messageId &&
           (await blockStaleLiveT3Ask(reply, card, {
             selectedIndices: body.decisions.map(({ index }) => index),
+            checkAllItems: body.decisions.length === 0,
+            rejectAppendedItems: composed.allResolved,
           }))
         ) {
           return reply;
@@ -2265,6 +2356,18 @@ export async function createApp(opts?: {
     const body = z
       .object({
         expectedAskMessageId: z.string().max(200).nullable().optional(),
+        expectedItems: z
+          .array(
+            z.object({
+              index: z.number().int().min(0).max(50),
+              expectedAsk: z.string().max(4000).optional(),
+              expectedContext: z.string().max(4000).nullable().optional(),
+              expectedDefaultAction: z.string().max(4000).optional(),
+              expectedItemHash: z.string().max(64).optional(),
+            })
+          )
+          .max(50)
+          .optional(),
       })
       .optional()
       .parse(req.body ?? {});
@@ -2295,6 +2398,10 @@ export async function createApp(opts?: {
       const expectedAskMsgId = card.askMessageId ?? null;
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
 
+      if (card.threadId) {
+        if (await blockWaitingPrompt(reply, card.threadId)) return reply;
+      }
+
       let dispatchMsg: string;
       let nextAnswered: unknown = null;
       const initialProgress = extractDecisionProgress(card);
@@ -2310,14 +2417,68 @@ export async function createApp(opts?: {
         if (pendingIndices.length === 0) {
           return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
         }
+        const expectedByIdx = new Map(
+          (body?.expectedItems ?? []).map((entry) => [entry.index, entry])
+        );
+        const changedItemIndices = Array.isArray(card.metadata?.changedItemIndices)
+          ? (card.metadata.changedItemIndices as unknown[]).filter(
+              (n): n is number => typeof n === 'number' && Number.isInteger(n)
+            )
+          : [];
+        for (const idx of pendingIndices) {
+          const item = card.items[idx];
+          const itemNum = item.itemNumber ?? idx + 1;
+          const exp = expectedByIdx.get(idx);
+          if (changedItemIndices.includes(idx) && !exp) {
+            return reply.code(409).send({
+              error: `Item ${itemNum} changed since this card was loaded; refresh and review before taking defaults.`,
+            });
+          }
+          if (exp) {
+            if (exp.expectedItemHash !== undefined && exp.expectedItemHash !== hashDecisionItem(item)) {
+              return reply.code(409).send({
+                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+              });
+            }
+            if (exp.expectedAsk !== undefined && exp.expectedAsk.trim() !== item.ask.trim()) {
+              return reply.code(409).send({
+                error: `Item ${itemNum} changed since you viewed it; refresh before taking defaults.`,
+              });
+            }
+            if (
+              exp.expectedContext !== undefined &&
+              (exp.expectedContext ?? '').trim() !== (item.context ?? '').trim()
+            ) {
+              return reply.code(409).send({
+                error: `Item ${itemNum} context changed since you viewed it; refresh before taking defaults.`,
+              });
+            }
+            if (
+              exp.expectedDefaultAction !== undefined &&
+              exp.expectedDefaultAction.trim() !== item.defaultAction.trim()
+            ) {
+              return reply.code(409).send({
+                error: `Item ${itemNum} proposed default changed since you viewed it; refresh before taking defaults.`,
+              });
+            }
+          }
+        }
         const composed = validateAndComposeDecisions(
           card,
           {
-            decisions: pendingIndices.map((idx) => ({
-              index: idx,
-              choice: 'default' as const,
-              expectedAsk: card.items[idx].ask,
-            })),
+            decisions: pendingIndices.map((idx) => {
+              const exp = expectedByIdx.get(idx);
+              return {
+                index: idx,
+                choice: 'default' as const,
+                expectedAsk: exp?.expectedAsk ?? card.items[idx].ask,
+                ...(exp?.expectedContext !== undefined ? { expectedContext: exp.expectedContext } : {}),
+                ...(exp?.expectedDefaultAction !== undefined
+                  ? { expectedDefaultAction: exp.expectedDefaultAction }
+                  : {}),
+                ...(exp?.expectedItemHash !== undefined ? { expectedItemHash: exp.expectedItemHash } : {}),
+              };
+            }),
             markDone: true,
           },
           uploadsDir
@@ -2354,6 +2515,7 @@ export async function createApp(opts?: {
           await blockStaleLiveT3Ask(reply, card, {
             selectedIndices: card.items.map((_it, idx) => idx).filter((idx) => !initialProgress.items[idx]),
             checkAllItems: card.items.length === 0,
+            rejectAppendedItems: true,
           })
         ) {
           return reply;

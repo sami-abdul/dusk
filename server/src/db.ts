@@ -41,16 +41,45 @@ function nextCardVersion(previous: string, nowMs = Date.now()): string {
   return new Date(previousMs >= nowMs ? previousMs + 1 : nowMs).toISOString();
 }
 
-// File timestamps change when a snapshot is copied. Use the source event, including repeated text.
-export function commsEventKey(item: CommsItem): string {
+function normalizeCommsEventText(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
+}
+
+function legacyCommsEventKey(item: CommsItem): string {
   const message = item.messages?.findLast((m) => !m.isOperator);
+  const id = item.sourceMessageId || message?.id;
+  const latestId = message?.id && message.id !== id ? message.id : null;
+  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
+  return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+// File timestamps change when a snapshot is copied. Use the source event, including repeated text
+// and material edits to inbound text at a stable event ID and timestamp.
+export function commsEventKey(item: CommsItem): string {
+  const msgs = item.messages ?? [];
+  const message = msgs.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
   // An appended transcript can be newer than the envelope copied from the previous snapshot.
   const latestId = message?.id && message.id !== id ? message.id : null;
   const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  let inboundTexts: string[] | null = null;
+  if (msgs.length > 0) {
+    let runStart = msgs.length;
+    while (runStart > 0 && !msgs[runStart - 1].isOperator) runStart--;
+    const latestInboundRun = msgs.slice(runStart).filter((m) => !m.isOperator);
+    if (latestInboundRun.length > 0) {
+      inboundTexts = latestInboundRun.map((m) => normalizeCommsEventText(m.text));
+    } else if (message) {
+      inboundTexts = [normalizeCommsEventText(message.text)];
+    }
+  }
+  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
   // Legacy rows have no source clock. Keep their source body and attention state independent
   // of the display preview and archive flag.
-  const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
+  const identity = id || at
+    ? [id, latestId, at, contentFingerprint]
+    : [item.contact, normalizeCommsEventText(item.fullText), item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
@@ -585,6 +614,28 @@ export class Store {
     ).get(threadId, cardId));
   }
 
+  listOtherOpenAskSummaries(threadId: string, cardId: string): string[] {
+    const rows = this.db.prepare(
+      "SELECT summary, title, items_json FROM cards WHERE thread_id = ? AND id != ? AND status = 'open'"
+    ).all(threadId, cardId) as Array<{ summary: string; title: string; items_json: string }>;
+    const out: string[] = [];
+    for (const row of rows) {
+      const base = (row.summary || row.title || '').trim();
+      if (base) out.push(base);
+      try {
+        const items = JSON.parse(row.items_json || '[]') as Array<{ ask?: string }>;
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            if (typeof it?.ask === 'string' && it.ask.trim()) out.push(it.ask.trim());
+          }
+        }
+      } catch {
+        // Ignore malformed items_json
+      }
+    }
+    return out;
+  }
+
   hasWaitingNativePrompt(threadId: string, targetCardId = ''): boolean {
     return Boolean(this.db.prepare(
       `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status IN ('open', 'snoozed', 'hidden')
@@ -920,8 +971,41 @@ export class Store {
             return nextIds.some((id) => !prevIds.has(id));
           })());
 
+      const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
+      const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
+      const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
+      const preservedForReopenCheck =
+        sameAskMessageEarly
+          ? extractDecisionProgress({
+              askMessageId: input.askMessageId ?? null,
+              items: input.items,
+              metadata: existing.metadata,
+            }, existing.items)
+          : null;
+      const terminalExternalClosures = new Set([
+        'answered_in_t3',
+        'settled_in_t3',
+        'pr_closed',
+        'superseded_duplicate',
+        't3_request_completed',
+        'manual_done',
+        'archived_or_deleted',
+      ]);
+      const hasAddedOrUpdatedUnansweredItems =
+        !input.metadata.t3RuntimeRequest &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        sameAskMessageEarly &&
+        !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
+        input.items.length > 0 &&
+        (input.items.length > existing.items.length ||
+          nextItemHashes.some((h, idx) => existingItemHashes[idx] !== h)) &&
+        (!preservedForReopenCheck ||
+          input.items.some((_, idx) => !preservedForReopenCheck.items[String(idx)]));
+
       const isReopenedEpisode =
         isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || replacedRequest ||
+        hasAddedOrUpdatedUnansweredItems ||
         (input.status === 'open' && Boolean(input.threadId) && existing.resolutionNote === 'settled_in_t3');
 
       const snoozeExpired =
@@ -952,14 +1036,10 @@ export class Store {
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? existing.snoozedUntil : null;
 
-      const sameAskMessage = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
+      const sameAskMessage = sameAskMessageEarly;
       const preserved =
-        !isReopenedEpisode && sameAskMessage
-          ? extractDecisionProgress({
-              askMessageId: input.askMessageId ?? null,
-              items: input.items,
-              metadata: existing.metadata,
-            }, existing.items)
+        (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && sameAskMessage
+          ? preservedForReopenCheck
           : null;
       const allPreservedAnswered = Boolean(
         !isReopenedEpisode &&
@@ -987,18 +1067,17 @@ export class Store {
         : nextResolvedAt;
       const finalSnoozedUntil = allPreservedAnswered ? null : nextSnoozedUntil;
 
-      const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
-      const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
       const prevChangedIndices =
-        sameAskMessage && !isReopenedEpisode && Array.isArray(existing.metadata.changedItemIndices)
+        sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && Array.isArray(existing.metadata.changedItemIndices)
           ? (existing.metadata.changedItemIndices as unknown[]).filter(
               (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
             )
           : [];
       const changedIndexSet = new Set<number>(prevChangedIndices);
-      if (sameAskMessage && !isReopenedEpisode && existingItemHashes.length > 0) {
-        for (let idx = 0; idx < nextItemHashes.length; idx++) {
-          if (idx < existingItemHashes.length && existingItemHashes[idx] !== nextItemHashes[idx]) {
+      if (sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && existingItemHashes.length > 0) {
+        const maxLen = Math.max(existingItemHashes.length, nextItemHashes.length);
+        for (let idx = 0; idx < maxLen; idx++) {
+          if (existingItemHashes[idx] !== nextItemHashes[idx]) {
             changedIndexSet.add(idx);
           }
         }
@@ -2389,13 +2468,28 @@ export class Store {
     const existing = prior && this.getCommsById(prior.id);
     const eventKey = commsEventKey(item);
     const inbound = item.direction === 'inbound' && item.state === 'needs_reply' && normalizedChannel !== 'Calls';
-    const changed = existing && (prior?.event_key ?? commsEventKey(existing)) !== eventKey;
+    // Treat rows saved before content hashing upgraded as equivalent when their stored key matches
+    // the legacy formula, so upgrades preserve archived/suppressed rows unless content actually changed.
+    const existingEventKey = existing
+      ? (prior?.event_key && prior.event_key !== legacyCommsEventKey(existing)
+          ? prior.event_key
+          : commsEventKey(existing))
+      : null;
+    const changed = Boolean(existing && existingEventKey !== eventKey);
     const priorAt = existing?.lastInboundAt ?? existing?.lastActivityAt;
     const incomingAt = item.lastInboundAt ?? item.lastActivityAt;
     if (changed && priorAt && incomingAt && Date.parse(incomingAt) < Date.parse(priorAt)) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    const suppressed = inbound && this.getMeta(suppression) === eventKey;
+    const storedSuppression = this.getMeta(suppression);
+    const suppressed = Boolean(
+      inbound &&
+      (storedSuppression === eventKey ||
+        (storedSuppression !== null &&
+          existing &&
+          storedSuppression === legacyCommsEventKey(existing) &&
+          commsEventKey(existing) === eventKey))
+    );
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
     const revisedDraft = item.direction === 'outbound_draft' && existing && existing.fullText !== item.fullText;

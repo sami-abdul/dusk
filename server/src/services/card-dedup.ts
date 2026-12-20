@@ -307,6 +307,47 @@ function scopeBuckets(text: string): Map<string, Set<string>> {
   return out;
 }
 
+const NON_ENTITY_CAPITALIZED = new Set([
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'their', 'his', 'her', 'its',
+  'i', 'we', 'you', 'they', 'he', 'she', 'it', 'yes', 'no', 'none', 'null', 'true', 'false', 'ok', 'okay',
+  'today', 'tomorrow', 'yesterday', 'now', 'soon', 'asap', 'urgent', 'high', 'normal', 'low', 'default',
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun',
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+  'pkt', 'utc', 'gmt', 'est', 'edt', 'cst', 'cdt', 'mst', 'mdt', 'pst', 'pdt', 'bst', 'cet', 'cest', 'ist',
+  'prod', 'production', 'staging', 'stage', 'preview', 'sandbox', 'dev', 'development', 'local', 'live', 'qa',
+  'east', 'west', 'north', 'south', 'central', 'primary', 'secondary', 'canary', 'stable', 'blue', 'green',
+  'ios', 'android', 'web', 'mobile', 'desktop',
+  'choose', 'confirm', 'approve', 'please', 'review', 'reply', 'select', 'pick', 'decide', 'check', 'file',
+  'send', 'run', 'use', 'update', 'merge', 'deploy', 'release', 'wait', 'needs', 'type', 'sign', 'log',
+  'open', 'close', 'keep', 'set', 'add', 'remove', 'delete', 'fix', 'verify', 'test', 'schedule', 'done',
+  'running', 'failed', 'note', 'pull', 'request', 'issue', 'ticket', 'grant', 'account', 'profile',
+  'workspace', 'team', 'report', 'window', 'draft', 'message', 'email', 'thread', 'card', 'item', 'task',
+]);
+
+function namedTargetEntities(text: string): Set<string> {
+  const entities = new Set<string>();
+  const add = (raw: string) => {
+    const low = raw.toLowerCase();
+    if (low.length < 2 || NON_ENTITY_CAPITALIZED.has(low) || /^[a-z]{2,10}-\d+$/i.test(raw)) return;
+    entities.add(low);
+  };
+  // Capitalized targets after a sentence-leading preposition (e.g. "For Amber on QA-148")
+  for (const m of text.matchAll(
+    /(?:^|[.!?]\s+)(?:For|On|In|To|From|Of|With|About|Against|Under|By|Per)\s+(?:the\s+)?([A-Z][a-z][A-Za-z0-9_-]{1,28})\b/g
+  )) {
+    add(m[1]);
+  }
+  // Mid-sentence capitalized entities (e.g. "for the France report", "for Amber on QA-148")
+  for (const m of text.matchAll(
+    /(?<=[a-z0-9,;:)\]"'”’]\s+)([A-Z][a-z][A-Za-z0-9_-]{1,28})\b/g
+  )) {
+    add(m[1]);
+  }
+  return entities;
+}
+
 // A shared workstream is insufficient when the source names different issues, environments, regions, or accounts.
 export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
   const olderText = asks(older).join(' ');
@@ -316,6 +357,13 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
   if (olderEnvs.size > 0 && newerEnvs.size > 0) {
     for (const env of olderEnvs) {
       if (!newerEnvs.has(env)) return false;
+    }
+  }
+  const olderEntities = namedTargetEntities(olderText);
+  const newerEntities = namedTargetEntities(newerText);
+  if (olderEntities.size > 0 && newerEntities.size > 0) {
+    for (const ent of olderEntities) {
+      if (!newerEntities.has(ent)) return false;
     }
   }
   const olderScopes = scopeBuckets(olderText);
@@ -434,7 +482,16 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
       if (matchedBigrams / totalBigrams < 0.6) return false;
     }
     const sharedKey = [...prior].some((word) => /[a-z]+-\d+/.test(word) && current.has(word));
-    if (sharedKey && prior.size >= 2 && missing.length / prior.size <= 0.25) return true;
+    if (sharedKey && prior.size >= 2 && missing.length / prior.size <= 0.25) {
+      const missingDomain = missing.filter(
+        (word) => !GENERIC_SUPERSEDE_WORDS.has(word) && !/[a-z]+-\d+/.test(word)
+      );
+      const addedDomain = [...current].filter(
+        (word) => !prior.has(word) && !GENERIC_SUPERSEDE_WORDS.has(word) && !/[a-z]+-\d+/.test(word)
+      );
+      if (missingDomain.length > 0 && addedDomain.length > 0) return false;
+      return true;
+    }
     if (prior.size < 3 || missing.length !== 0) return false;
     // Prevent distinct compound names (e.g. "the Copper label" vs "the Copper East/Studio label")
     // from falsely collapsing when a new content modifier is inserted inside the older ask phrase.

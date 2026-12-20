@@ -225,11 +225,7 @@ export function useDecisionDraft(card: InboxCard | null) {
                 ? sel.overrideText
                 : '',
             baseAnsweredAt,
-            ...(sel.expectedAsk !== undefined
-              ? { baseAsk: sel.expectedAsk }
-              : rowModel
-                ? { baseAsk: rowAskText(rowModel) }
-                : {}),
+            ...(sel.expectedAsk !== undefined ? { baseAsk: sel.expectedAsk } : {}),
           };
           if (sel.choice === 'approve' || sel.choice === 'default') {
             const explicitBase = opts?.baseDefaults?.[String(sel.index)];

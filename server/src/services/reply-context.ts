@@ -3,18 +3,50 @@ type ReplyAsk = { summary: string; title: string; buriedTurns: number; askCreate
 
 const MAX_REPLY_CONTEXT_CHARS = 100;
 
-export function formatReplyContextSummary(raw: string): string {
-  const expanded = raw
+const GENERIC_URL_TAIL_RE =
+  /^(?:\d+|preview|staging|stage|prod|production|dev|deploy|deployment|index|home|view|edit|new|latest|status|details|overview|settings|review|diff|files|checks|runs|jobs|build|builds|release|releases|commit|commits|tree|blob|raw|app|web|site|doc|docs|page|item|ticket|file|spec|plan|report|issue|issues|pull|pulls|api|v\d+)$/i;
+
+function extractSafeUrlRef(url: string, extraDepth = 0): string {
+  const pathOnly = url
+    .replace(/[?#].*$/, '')
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '')
+    .replace(/^\/+|\/+$/g, '');
+  if (!pathOnly) return '';
+  const segs = pathOnly
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segs.length === 0) return '';
+  const last = segs[segs.length - 1];
+  const prev = segs.length >= 2 ? segs[segs.length - 2] : '';
+  const prev2 = segs.length >= 3 ? segs[segs.length - 3] : '';
+  if (extraDepth === 0) {
+    if (prev2 && /^(?:pull|pulls|issues?|merge_requests)$/i.test(prev) && /^\d+$/.test(last)) {
+      return `${prev2}#${last}`;
+    }
+    if (prev && GENERIC_URL_TAIL_RE.test(last)) {
+      return `${prev}/${last}`;
+    }
+    return last;
+  }
+  const count = Math.min(segs.length, 2 + extraDepth);
+  return segs.slice(-count).join('/');
+}
+
+export function expandReplyContextLinks(raw: string, extraDepth = 0): string {
+  return raw
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, url: string) => {
       const cleanLabel = label.trim();
-      const tailMatch = url.replace(/[?#].*$/, '').replace(/\/+$/, '').match(/([^/]+)$/);
-      const tail = tailMatch?.[1]?.trim() ?? '';
-      if (!tail || cleanLabel.toLowerCase().includes(tail.toLowerCase())) return cleanLabel;
-      return `${cleanLabel} (${tail})`;
+      const ref = extractSafeUrlRef(url, extraDepth).replace(/[\[\]]/g, '').trim();
+      if (!ref || cleanLabel.toLowerCase().includes(ref.toLowerCase())) return cleanLabel;
+      return `${cleanLabel} (${ref})`;
     })
     .replace(/[\[\]]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function condenseReplySummary(expanded: string): string {
   const chars = Array.from(expanded);
   if (chars.length <= MAX_REPLY_CONTEXT_CHARS) return expanded;
 
@@ -40,16 +72,115 @@ export function formatReplyContextSummary(raw: string): string {
   return chars.slice(0, MAX_REPLY_CONTEXT_CHARS).join('').trimEnd();
 }
 
+function buildDiffCenteredSummary(expanded: string, diffStart: number): string {
+  const chars = Array.from(expanded);
+  if (chars.length <= MAX_REPLY_CONTEXT_CHARS) return expanded;
+
+  // Back up to include a short readable phrase around the first differing token.
+  let windowStart = Math.max(0, diffStart - 12);
+  if (windowStart > 0) {
+    const preSpace = expanded.lastIndexOf(' ', windowStart);
+    if (preSpace >= 0 && diffStart - preSpace <= 24) {
+      windowStart = preSpace + 1;
+    }
+  }
+
+  if (windowStart <= 28) {
+    return chars.slice(0, MAX_REPLY_CONTEXT_CHARS).join('').trimEnd();
+  }
+
+  const headRaw = chars.slice(0, 26).join('').trimEnd();
+  const headCut = headRaw.lastIndexOf(' ');
+  const head = headCut >= 12 ? headRaw.slice(0, headCut).trimEnd() : headRaw;
+  const prefix = `${head} ... `;
+  const remainingBudget = MAX_REPLY_CONTEXT_CHARS - Array.from(prefix).length;
+  if (remainingBudget < 20) {
+    return chars.slice(0, MAX_REPLY_CONTEXT_CHARS).join('').trimEnd();
+  }
+
+  const rest = chars.slice(windowStart).join('');
+  if (Array.from(rest).length <= remainingBudget) {
+    return `${prefix}${rest}`.trim();
+  }
+
+  const midBudget = remainingBudget - 4; // " ..."
+  const midRaw = Array.from(rest).slice(0, Math.max(12, midBudget)).join('').trimEnd();
+  const midCut = midRaw.lastIndexOf(' ');
+  const diffOffsetInMid = Math.max(0, diffStart - windowStart);
+  const mid = midCut > diffOffsetInMid + 4 ? midRaw.slice(0, midCut).trimEnd() : midRaw;
+  return `${prefix}${mid} ...`.trim();
+}
+
+export function formatReplyContextSummary(raw: string, siblingSummaries?: readonly string[]): string {
+  let expanded = expandReplyContextLinks(raw, 0);
+  if (siblingSummaries && siblingSummaries.length > 0) {
+    // If deeper safe URL path segments are needed to distinguish sibling links (never query/hash),
+    // try 1..2 additional path segments before condensing.
+    for (let depth = 1; depth <= 2; depth++) {
+      const hasRawDiffSameExpanded = siblingSummaries.some(
+        (sibRaw) => Boolean(sibRaw) && sibRaw !== raw && expandReplyContextLinks(sibRaw, depth - 1) === expanded
+      );
+      if (!hasRawDiffSameExpanded) break;
+      const deeper = expandReplyContextLinks(raw, depth);
+      if (deeper !== expanded) expanded = deeper;
+    }
+  }
+  const defaultConcise = condenseReplySummary(expanded);
+  if (
+    !siblingSummaries ||
+    siblingSummaries.length === 0 ||
+    Array.from(expanded).length <= MAX_REPLY_CONTEXT_CHARS
+  ) {
+    return defaultConcise;
+  }
+
+  const collidingSiblings: string[] = [];
+  for (const sibRaw of siblingSummaries) {
+    if (!sibRaw) continue;
+    const sibExpanded = expandReplyContextLinks(sibRaw);
+    if (!sibExpanded || sibExpanded === expanded) continue;
+    if (condenseReplySummary(sibExpanded) === defaultConcise) {
+      collidingSiblings.push(sibExpanded);
+    }
+  }
+  if (collidingSiblings.length === 0) return defaultConcise;
+
+  const selfChars = Array.from(expanded);
+  let earliestDiff = selfChars.length;
+  for (const sib of collidingSiblings) {
+    const sibChars = Array.from(sib);
+    const limit = Math.min(selfChars.length, sibChars.length);
+    let idx = 0;
+    while (idx < limit && selfChars[idx] === sibChars[idx]) idx++;
+    if (idx < earliestDiff) earliestDiff = idx;
+  }
+  if (earliestDiff >= selfChars.length) return defaultConcise;
+
+  const focused = buildDiffCenteredSummary(expanded, earliestDiff);
+  if (
+    Array.from(focused).length <= MAX_REPLY_CONTEXT_CHARS &&
+    collidingSiblings.every((sib) => buildDiffCenteredSummary(sib, earliestDiff) !== focused)
+  ) {
+    return focused;
+  }
+  return defaultConcise;
+}
+
 export function needsReplyContext(card: ReplyAsk, otherOpen: boolean, latestAssistantAt?: string): boolean {
   return otherOpen || card.buriedTurns > 0 ||
     Date.parse(latestAssistantAt ?? '') > Date.parse(card.askCreatedAt);
 }
 
-export function withReplyContext(card: ReplyAsk, message: string, needed: boolean): string {
+export function withReplyContext(
+  card: ReplyAsk,
+  message: string,
+  needed: boolean,
+  siblingSummaries?: readonly string[]
+): string {
   if (!needed || !message.trim() || /^(?:(?:min|max) lane\s+)?(?:Confirmed sent\.|(?:\[Re: [^\n]+\]))(?:\s|$)/i.test(message)) {
     return message;
   }
-  const concise = formatReplyContextSummary(card.summary.trim() || card.title.trim());
+  const concise = formatReplyContextSummary(card.summary.trim() || card.title.trim(), siblingSummaries);
   if (!concise) return message;
   const body = message.replace(/\s+/g, ' ').trim().toLowerCase();
   if (body.includes(concise.toLowerCase()) && (concise.length >= 12 || /^(?:>|["“'])/.test(body))) {
