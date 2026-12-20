@@ -1,3 +1,4 @@
+import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EnvironmentList, EnvironmentView, T3McpBridge, T3McpReuseEntry } from '@dusk/shared';
 import {
@@ -204,9 +205,42 @@ describe('setup with live sources', () => {
     expect(sources.environments?.map((env) => env.id)).toEqual(['env-build', 'env-lab']);
     expect(sources.onSignInT3Connect).toBeUndefined();
     expect(sources.onDirectPair).toBeUndefined();
-    expect(sources.onEnvironmentsChange).toBeUndefined();
-    await call(() => sources.applyChoices());
+    // A preview keeps the map's choices so its screens stay consistent, and applies none of them.
+    await call(() => sources.onEnvironmentsChange({ routes: { 'env-build': 'lan' }, excluded: ['env-lab'] }));
+    expect(box.sources!.selection).toEqual({ routes: { 'env-build': 'lan' }, excluded: ['env-lab'] });
+    await call(() => box.sources!.applyChoices());
     expect(sent.filter(({ name }) => name !== 'GET /api/environments' && name !== 'GET /api/connectors')).toEqual([]);
+  });
+
+  it('keeps the map\'s choices while setup is open, and starts the next setup without them', async () => {
+    const box: { sources: OnboardingSources | null; setMode: (mode: OnboardingMode | null) => void } = {
+      sources: null,
+      setMode: () => undefined,
+    };
+    await mount(() => {
+      const [mode, setMode] = useState<OnboardingMode | null>('first-run');
+      box.setMode = setMode;
+      box.sources = useOnboardingSources(mode);
+      return null;
+    });
+    await settle();
+    const choice = { routes: { 'env-build': 'lan' as const }, excluded: ['env-lab'] };
+    await call(() => box.sources!.onEnvironmentsChange(choice));
+    expect(box.sources!.selection).toEqual(choice);
+
+    // Closed without finishing: the next setup shows the machines as they are.
+    await act(async () => box.setMode(null));
+    expect(box.sources!.selection).toEqual(choice);
+    await act(async () => box.setMode('first-run'));
+    await settle();
+    expect(box.sources!.selection).toEqual({ routes: {}, excluded: [] });
+
+    // Applied once, then cleared, so a second apply changes nothing.
+    await call(() => box.sources!.onEnvironmentsChange(choice));
+    await call(() => box.sources!.applyChoices());
+    expect(box.sources!.selection).toEqual({ routes: {}, excluded: [] });
+    await call(() => box.sources!.applyChoices());
+    expect(sent.filter(({ name }) => name.startsWith('PATCH'))).toHaveLength(2);
   });
 
   it('reads nothing while setup is closed', async () => {

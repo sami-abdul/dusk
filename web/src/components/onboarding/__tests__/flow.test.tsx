@@ -11,6 +11,7 @@ import {
   type OnboardingMode,
   type OnboardingStateDto,
 } from '../onboarding-types';
+import { useOnboardingSources } from '../live-sources';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
 import { SampleInboxStep } from '../SampleInboxStep';
 import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
@@ -265,6 +266,30 @@ describe('the setup flow', () => {
     await settle();
     expect(sent('POST /api/onboarding/complete').map((body) => body.expectedVersion)).toEqual([1, 5]);
     expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('shows the map\'s choices again when the operator comes back to the connect screen', async () => {
+    const flow = await mount(() => {
+      const sources = useOnboardingSources('first-run');
+      return OnboardingFlow({
+        mode: 'first-run',
+        state: stateDto({ status: 'in_progress', currentStep: 2 }),
+        dark: false,
+        onToggleTheme,
+        onDone: (r) => done.push(r),
+        environmentSelection: sources.selection,
+        onEnvironmentsChange: sources.onEnvironmentsChange,
+      });
+    });
+    await settle();
+    const choice = { routes: { 'env-build': 'lan' as const }, excluded: ['env-lab'] };
+    await call(byType(flow.view(), ConnectT3Step).onEnvironmentsChange!, choice);
+    expect(byType(flow.view(), ConnectT3Step).selection).toEqual(choice);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect(step(flow)).toBe(3);
+    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    expect(step(flow)).toBe(2);
+    expect(byType(flow.view(), ConnectT3Step).selection).toEqual(choice);
   });
 
   it('jumps back through the step dashes but not ahead', async () => {

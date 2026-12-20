@@ -68,6 +68,7 @@ export function ConnectT3Step({
   environments,
   onSignInT3Connect,
   onDirectPair,
+  selection: keptSelection,
   onEnvironmentsChange,
   touch,
   onContinue,
@@ -78,12 +79,18 @@ export function ConnectT3Step({
   environments?: readonly OnboardingEnvironment[];
   onSignInT3Connect?: ConnectSignInHandler;
   onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
+  /**
+   * The map's choices, kept by the caller so they last when the operator leaves this screen and
+   * comes back. Without it the screen keeps them only while it is shown.
+   */
+  selection?: MapSelection;
   onEnvironmentsChange?: (selection: MapSelection) => void;
   touch: boolean;
   onContinue: () => void;
   onBack: () => void;
 }) {
-  const [selection, setSelection] = useState<MapSelection>(emptyMapSelection);
+  const [ownSelection, setOwnSelection] = useState<MapSelection>(emptyMapSelection);
+  const selection = keptSelection ?? ownSelection;
   const [pairOpen, setPairOpen] = useState(false);
   const [pairKind, setPairKind] = useState<DirectPairRequest['kind']>('link');
   const [pairValue, setPairValue] = useState('');
@@ -102,7 +109,7 @@ export function ConnectT3Step({
 
   const update = (next: MapSelection) => {
     if (next === selection) return;
-    setSelection(next);
+    if (!keptSelection) setOwnSelection(next);
     onEnvironmentsChange?.(next);
   };
 

@@ -139,7 +139,12 @@ export interface OnboardingSources {
   environments?: OnboardingEnvironment[];
   /** T3 servers, or undefined while loading or when a preview should show its samples. */
   t3Mcps?: T3McpSummary[];
-  onEnvironmentsChange?: (selection: MapSelection) => void;
+  /**
+   * The map's choices. They live here, not on the connect screen, so leaving the screen and coming
+   * back shows the choices that will be applied. A preview keeps them too and applies none.
+   */
+  selection: MapSelection;
+  onEnvironmentsChange: (selection: MapSelection) => void;
   onSignInT3Connect?: ConnectSignInHandler;
   onDirectPair?: (request: DirectPairRequest) => Promise<string>;
   /** Applies the map's choices after a first run is committed. Resolves with a problem, or null. */
@@ -150,7 +155,11 @@ export interface OnboardingSources {
 export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSources {
   const [list, setList] = useState<EnvironmentList | null>(null);
   const [bridge, setBridge] = useState<T3McpBridge | null>(null);
-  const selection = useRef<MapSelection>(emptyMapSelection);
+  const [selection, setSelection] = useState<MapSelection>(emptyMapSelection);
+  // The latest choices for applyChoices, which runs before the next render.
+  const selectionRef = useRef<MapSelection>(emptyMapSelection);
+  // Whether the setup that was opened last may change machines. Only a first run may.
+  const appliesRef = useRef(false);
   const machinesRef = useRef<OnboardingEnvironment[]>([]);
   const listRef = useRef<EnvironmentList | null>(null);
   listRef.current = list;
@@ -168,7 +177,9 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
   useEffect(() => {
     if (!mode) return;
     let cancelled = false;
-    selection.current = emptyMapSelection;
+    selectionRef.current = emptyMapSelection;
+    setSelection(emptyMapSelection);
+    appliesRef.current = mode === 'first-run';
     environmentsApi.list().then((next) => !cancelled && setList(next), () => undefined);
     connectorsApi.getOverview().then((next) => !cancelled && setBridge(next.t3Bridge), () => undefined);
     return () => {
@@ -182,7 +193,8 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
   const firstRun = mode === 'first-run';
 
   const onEnvironmentsChange = useCallback((next: MapSelection) => {
-    selection.current = next;
+    selectionRef.current = next;
+    setSelection(next);
   }, []);
 
   const onSignInT3Connect = useCallback<ConnectSignInHandler>(
@@ -211,8 +223,9 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
   );
 
   const applyChoices = useCallback(async () => {
-    const patches = selectionPatches(selection.current, machinesRef.current);
-    selection.current = emptyMapSelection;
+    const patches = appliesRef.current ? selectionPatches(selectionRef.current, machinesRef.current) : [];
+    selectionRef.current = emptyMapSelection;
+    setSelection(emptyMapSelection);
     const failed: string[] = [];
     for (const { id, patch } of patches) {
       try {
@@ -231,7 +244,8 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
   return {
     environments: showLive(machines),
     t3Mcps: showLive(servers),
-    onEnvironmentsChange: firstRun ? onEnvironmentsChange : undefined,
+    selection,
+    onEnvironmentsChange,
     onSignInT3Connect: firstRun ? onSignInT3Connect : undefined,
     onDirectPair: firstRun ? onDirectPair : undefined,
     applyChoices,

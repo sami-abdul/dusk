@@ -56,6 +56,8 @@ export interface OnboardingFlowProps {
   onDone: (result: OnboardingFinish) => void;
   /** Other machines for the map, from the environments work. */
   environments?: readonly OnboardingEnvironment[];
+  /** The map's choices, kept outside the connect screen so they last across screens. */
+  environmentSelection?: MapSelection;
   onEnvironmentsChange?: (selection: MapSelection) => void;
   onSignInT3Connect?: ConnectSignInHandler;
   onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
@@ -81,6 +83,7 @@ export function OnboardingFlow({
   onToggleTheme,
   onDone,
   environments,
+  environmentSelection,
   onEnvironmentsChange,
   onSignInT3Connect,
   onDirectPair,
@@ -288,6 +291,7 @@ export function OnboardingFlow({
           environments={environments}
           onSignInT3Connect={onSignInT3Connect}
           onDirectPair={onDirectPair}
+          selection={environmentSelection}
           onEnvironmentsChange={onEnvironmentsChange}
           touch={touch}
           onContinue={next}

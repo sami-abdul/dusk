@@ -372,6 +372,18 @@ describe('screen 2: connect T3', () => {
     expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
   });
 
+  it('draws the choices its caller kept, and leaves keeping a change to the caller', async () => {
+    const onEnvironmentsChange = vi.fn();
+    const kept = { routes: {}, excluded: ['sample-lab'] };
+    const screen = await mountConnect({ mode: 'preview', selection: kept, onEnvironmentsChange });
+    expect(screen.markup()).toContain('2 live');
+    expect(byAttr(screen.view(), 'data-onb-env', 'sample-lab')['aria-pressed']).toBe(false);
+    await click(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan'));
+    expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
+    // The caller has not passed the change back, so the map still shows what it holds.
+    expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(false);
+  });
+
   it('is honest about T3 Connect and direct pairing when this build lacks them', async () => {
     const screen = await mountConnect();
     await click(byAttr(screen.view(), 'data-onb-signin', true));

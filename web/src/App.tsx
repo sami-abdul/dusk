@@ -1480,6 +1480,7 @@ export function App() {
                     onToggleTheme={toggleTheme}
                     onDone={handleOnboardingDone}
                     environments={onboardingSources.environments}
+                    environmentSelection={onboardingSources.selection}
                     onEnvironmentsChange={onboardingSources.onEnvironmentsChange}
                     onSignInT3Connect={onboardingSources.onSignInT3Connect}
                     onDirectPair={onboardingSources.onDirectPair}
