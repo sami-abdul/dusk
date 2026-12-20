@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { T3_MCP_SERVER_NAME_PATTERN } from '@dusk/shared/types';
 import type { ConnectorStore } from './store.js';
 import type {
   DiscoveredT3McpServer,
@@ -8,7 +9,7 @@ import type {
   WorkspaceRouteMode,
 } from './types.js';
 
-const T3_SERVER_NAME_RE = /^[A-Za-z0-9._:@/-]{1,80}$/;
+const T3_SERVER_NAME_RE = T3_MCP_SERVER_NAME_PATTERN;
 const DEFAULT_T3_QUERY_TIMEOUT_MS = 2_500;
 
 export interface T3McpListResult {
@@ -281,6 +282,28 @@ export class T3McpReuseService {
       ...(discovered.error ? { error: discovered.error } : {}),
       servers: entries,
     };
+  }
+
+  /**
+   * Turns on the T3 servers the operator picked in setup. Servers already on, and servers T3 no
+   * longer lists, are left alone; nothing is ever turned off here. Returns the names that failed.
+   */
+  async reuseServers(names: readonly string[]): Promise<string[]> {
+    const wanted = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+    if (wanted.length === 0) return [];
+    const { servers } = await this.listServers();
+    const listed = new Map(servers.map((server) => [server.name, server]));
+    const failed: string[] = [];
+    for (const name of wanted) {
+      const server = listed.get(name);
+      if (!server || server.enabled) continue;
+      try {
+        await this.toggleServer(name, true);
+      } catch {
+        failed.push(name);
+      }
+    }
+    return failed;
   }
 
   async toggleServer(

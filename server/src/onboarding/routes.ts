@@ -17,6 +17,9 @@ import {
 } from './types.js';
 
 export const PAIR_CODE_TTL_SECONDS = 10 * 60;
+
+/** A choice that was saved but could not be carried out, with a message the operator can act on. */
+export class OnboardingApplyError extends Error {}
 const PAIR_CODES_PER_MINUTE = 6;
 
 export interface OnboardingEnvironment {
@@ -155,9 +158,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
     if (result.committedChanged && result.committed && deps.onCommit) {
       try {
         await deps.onCommit(result.committed);
-      } catch {
+      } catch (err) {
         applied = false;
-        applyError = 'Your choices are saved, but the inbox could not apply all of them yet. They apply on the next restart.';
+        applyError = err instanceof OnboardingApplyError
+          ? err.message
+          : 'Your choices are saved, but the inbox could not apply all of them yet. They apply on the next restart.';
         app.log.warn('Onboarding preferences were saved but not fully applied');
       }
     }

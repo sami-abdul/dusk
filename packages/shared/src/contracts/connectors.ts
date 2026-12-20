@@ -59,6 +59,12 @@ export interface ConnectorPrivacyPolicy {
 
 // ---- Tier A: tools the paired T3 server already has ----
 
+/**
+ * A T3 MCP server's name as both the tools screen in setup and Settings accept it. Names may hold
+ * a scope such as `@team/server`.
+ */
+export const T3_MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9._:@/-]{1,80}$/;
+
 export interface DiscoveredT3McpServer {
   name: string;
   transport: 'http' | 'sse' | 'stdio' | 'unknown';

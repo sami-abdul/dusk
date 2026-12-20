@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import {
   INSTALL_KINDS, OAUTH_CONNECTOR_IDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT, findMergeCycle,
-  normalizeClusterLabel,
+  normalizeClusterLabel, T3_MCP_SERVER_NAME_PATTERN,
   type AlertPreferences, type ConnectorIntents, type MaintenanceModelConfig, type OnboardingCompleteInput,
   type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
   type ScanPreviewRequest, type WorkspaceClusterOverride,
@@ -143,7 +143,7 @@ const uniqueStrings = <T extends string>(values: T[]) => Array.from(new Set(valu
 export const connectorIntentsSchema = z
   .object({
     reuseT3: z
-      .array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/, 'Invalid MCP id'))
+      .array(z.string().regex(T3_MCP_SERVER_NAME_PATTERN, 'Invalid MCP id'))
       .max(50)
       .transform(uniqueStrings),
     oauth: z.array(z.enum(OAUTH_CONNECTOR_IDS)).max(OAUTH_CONNECTOR_IDS.length).transform(uniqueStrings),

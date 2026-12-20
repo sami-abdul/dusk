@@ -94,6 +94,7 @@ import { isValidPushEndpoint } from './services/push.js';
 import {
   applyQuietHours,
   maintenanceToAutomationPatch,
+  OnboardingApplyError,
   OnboardingAwarePushService,
   OnboardingScanner,
   OnboardingStore,
@@ -1572,7 +1573,7 @@ export async function createApp(opts?: {
       },
     }),
     config,
-    onCommit: (preferences) => {
+    onCommit: async (preferences) => {
       applyQuietHours(config, preferences);
       const maintenance = maintenanceToAutomationPatch(preferences.maintenanceModel);
       if (maintenance) {
@@ -1580,6 +1581,14 @@ export async function createApp(opts?: {
         configureAutomationTimer();
       }
       sync.emitSnapshot();
+      // T3 servers picked on the tools screen are turned on now, the same as one tap in Settings.
+      // OAuth accounts wait for their own consent screen in Settings, Connectors.
+      const failed = await connectorRuntime.t3McpReuse.reuseServers(preferences.connectorIntents.reuseT3);
+      if (failed.length > 0) {
+        throw new OnboardingApplyError(
+          `Your choices are saved, but ${failed.join(', ')} could not be turned on. Turn them on in Settings, Connectors.`
+        );
+      }
     },
   });
 

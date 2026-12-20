@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
+import { t3HistoryAvailable } from './adapters/t3-history.js';
 import { classifyStoredCommsItem } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
@@ -1339,18 +1340,20 @@ export class SyncEngine {
     for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
     this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
     if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(inactive.nonUser);
-    if (runtime.error) {
+    // Without the history reader there is nothing to repair: T3 is read through its own interface.
+    const historyReader = t3HistoryAvailable(this.config);
+    if (runtime.error && historyReader) {
       extraHealth.push({
         id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
-    } else {
+    } else if (!runtime.error) {
       reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
       await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
     }
 
-    if (t3Res.t3Error) {
+    if (t3Res.t3Error && historyReader) {
       extraHealth.push({
         id: 't3:history-reader',
         category: 'connector',
@@ -1371,7 +1374,7 @@ export class SyncEngine {
           'T3 History'
         )
       );
-    } else {
+    } else if (!t3Res.t3Error) {
       reportRecovery('t3:history-reader', 'T3 History Connector', 'connector');
     }
 
@@ -1398,18 +1401,9 @@ export class SyncEngine {
         return;
       }
       if (/not configured/i.test(error)) {
+        // An optional tracker nobody set up is a choice, not a fault: no Health row, no warning.
+        // Settings, Connectors offers it.
         this.trackerFailureSince.delete(id);
-        extraHealth.push({
-          id,
-          category: 'connector',
-          name,
-          state: 'unknown',
-          summary: error,
-          detail: null,
-          repairHint,
-          lastCheckedAt: nowIso,
-          lastSuccessAt: null,
-        });
         return;
       }
       const isPartialWarning = /\bpartial\b/i.test(error);
