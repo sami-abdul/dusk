@@ -40,6 +40,7 @@ import {
 import {
   computeQuestionsHash,
   isValidRuntimeRequestId,
+  type LiveRuntimeRequestLookup,
   lookupT3RuntimeRequest,
   matchesPendingQuestion,
   normalizeRuntimeQuestions,
@@ -50,6 +51,7 @@ import { isExcludedThreadTitle, loadConfig } from './config.js';
 import { normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask } from './services/automation.js';
 import {
+  extractDecisionProgress,
   extractValidAnsweredDecisions,
   hashDecisionItem,
   mergeDecisionProgress,
@@ -81,10 +83,6 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const MAX_SSE_CLIENTS = 20;
 const FAST_T3_WATCH_INTERVAL_MS = 2500;
 const modelOptions = z.custom<Record<string, string>>(isValidT3Options, 'Invalid model options').optional();
-const nativeInputConflict = {
-  error: 'A native T3 prompt is waiting on this thread. Answer it before replying to another card.',
-  dispatchFailedBeforeDelivery: true,
-};
 
 const cardStatus = z.enum(['open', 'snoozed', 'done', 'hidden']);
 const expectedCardState = z.object({
@@ -139,6 +137,19 @@ function listConfirmsAbsent(result: unknown, threadId: string, requestId: string
     }
   }
   return verified;
+}
+
+function formatThreadAnswer(
+  questions: ReturnType<typeof normalizeRuntimeQuestions>, answers: Record<string, string>
+): string | null {
+  // Thread send has no question IDs. Require an exact, unambiguous mapping.
+  if (!questions.length || questions.length !== Object.keys(answers).length ||
+      new Set(questions.map((q) => q.id)).size !== questions.length ||
+      questions.some((q) => !Object.hasOwn(answers, q.id))) return null;
+  if (questions.length === 1) return answers[questions[0].id];
+  return questions.map(({ id, question }) =>
+    `${question.replace(/\s+/g, ' ')}: ${answers[id].replace(/[\r\n]+/g, ' ')}`
+  ).join('\n');
 }
 
 function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
@@ -377,15 +388,28 @@ export async function createApp(opts?: {
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
-  async function contextualReply(card: InboxCard, message: string, askLabelOverride?: string): Promise<string> {
+  // T3 treats a thread message as the answer to a waiting question. Check
+  // after async preflight and before any durable reservation or dispatch.
+  function blockWaitingPrompt(reply: FastifyReply, threadId: string, targetCardId?: string): boolean {
+    if (!store.hasWaitingNativePrompt(threadId, targetCardId)) return false;
+    reply.code(409).send({
+      error: 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
+      dispatchFailedBeforeDelivery: true,
+    });
+    return true;
+  }
+
+  async function contextualReply(card: InboxCard, message: string, selectedIndices: number[] = []): Promise<string> {
     const request = card.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
     if (!card.threadId || message === 'Confirmed sent.' || (request?.type ?? request?.kind) === 'user_input_request') {
       return message;
     }
-    const otherOpen = store.hasOtherOpenAsk(card.threadId, card.id) ||
-      card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length > 1;
+    const answered = extractValidAnsweredDecisions(card);
+    const pending = new Set(selectedIndices);
+    card.items.forEach((_, index) => { if (!answered[index]) pending.add(index); });
+    const otherOpen = pending.size > 1 || store.hasOtherOpenAsk(card.threadId, card.id);
     const latest = otherOpen || card.buriedTurns > 0 ? undefined : await latestAssistantAt(config, card.threadId);
-    const ask = askLabelOverride === undefined ? card : { ...card, summary: askLabelOverride };
+    const ask = selectedIndices.length ? { ...card, summary: card.items[Math.min(...selectedIndices)].ask } : card;
     return withReplyContext(ask, message, needsReplyContext(card, otherOpen, latest));
   }
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
@@ -1295,11 +1319,7 @@ export async function createApp(opts?: {
         }
       }
       if (!alreadyNotifiedT3) {
-        // T3 routes a thread message to its waiting prompt. Check after all
-        // asynchronous preflight work and before reserving the reply.
-        if (store.hasOtherOpenNativeInput(card.threadId, card.id)) {
-          return reply.code(409).send(nativeInputConflict);
-        }
+        if (blockWaitingPrompt(reply, card.threadId, card.id)) return reply;
         if (!reserveRequest(requestKey, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined)) {
           return reply.code(409).send({ error: 'This reply was already dispatched. Check the thread before retrying.' });
         }
@@ -1524,16 +1544,17 @@ export async function createApp(opts?: {
         return reply.code(composed.status).send({ error: composed.error });
       }
 
+      const validated = extractDecisionProgress(card);
       const progressFor = (latest: InboxCard) => {
-        const current = extractValidAnsweredDecisions(latest);
-        for (const { index, expectedPriorAnsweredAt } of body.decisions) {
-          if ((current[index]?.answeredAt ?? null) !== (expectedPriorAnsweredAt ?? null)) {
+        const current = extractDecisionProgress(latest);
+        for (const { index } of body.decisions) {
+          if (current.revisions[index] !== validated.revisions[index]) {
             return staleDecisionError(latest.items[index].itemNumber ?? index + 1);
           }
         }
         return {
           ok: true as const,
-          ...mergeDecisionProgress(latest, payload, current, composed.nextAnsweredDecisions.items),
+          ...mergeDecisionProgress(latest, payload, current, composed.nextAnsweredDecisions),
         };
       };
 
@@ -1550,8 +1571,7 @@ export async function createApp(opts?: {
         if (decideExclusion === 'excluded') {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
-        const first = body.decisions.toSorted((a, b) => a.index - b.index)[0];
-        composed.message = await contextualReply(card, composed.message, first && card.items[first.index].ask);
+        composed.message = await contextualReply(card, composed.message, body.decisions.map(({ index }) => index));
         // Recheck the ask after both asynchronous history reads.
         const beforeDispatch = store.getCardById(id);
         if (
@@ -1561,9 +1581,7 @@ export async function createApp(opts?: {
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
-        if (store.hasOtherOpenNativeInput(card.threadId, card.id)) {
-          return reply.code(409).send(nativeInputConflict);
-        }
+        if (blockWaitingPrompt(reply, card.threadId, card.id)) return reply;
         const progress = progressFor(beforeDispatch);
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
@@ -1705,12 +1723,16 @@ export async function createApp(opts?: {
 
       let dispatchMsg: string;
       let nextAnswered: unknown = null;
+      const initialProgress = extractDecisionProgress(card);
+      const sameRevisions = (latest: InboxCard) => {
+        const { revisions } = extractDecisionProgress(latest);
+        return card.items.every((_, index) => revisions[index] === initialProgress.revisions[index]);
+      };
       if (card.items.length > 0) {
         // Preserve previously answered items and dispatch defaults ONLY for remaining pending items
-        const alreadyAnswered = extractValidAnsweredDecisions(card);
         const pendingIndices = card.items
           .map((_it, idx) => idx)
-          .filter((idx) => !alreadyAnswered[String(idx)]);
+          .filter((idx) => !initialProgress.items[idx]);
         if (pendingIndices.length === 0) {
           return reply.code(400).send({ error: 'All decision items on this card are already answered.' });
         }
@@ -1723,7 +1745,7 @@ export async function createApp(opts?: {
           uploadsDir
         );
         if (!composed.ok) {
-          return reply.code(400).send({ error: composed.error });
+          return reply.code(composed.status).send({ error: composed.error });
         }
         dispatchMsg = composed.message;
         nextAnswered = composed.nextAnsweredDecisions;
@@ -1753,10 +1775,12 @@ export async function createApp(opts?: {
         if (
           !beforeDispatch ||
           beforeDispatch.status !== 'open' ||
-          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes)
+          !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
+          !sameRevisions(beforeDispatch)
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
+        if (blockWaitingPrompt(reply, card.threadId)) return reply;
         const dispatchedAt = new Date().toISOString();
         let dispatchId: string;
         try {
@@ -1798,7 +1822,8 @@ export async function createApp(opts?: {
       }
 
       const freshCard = store.getCardById(card.id);
-      const stillSameAsk = cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes);
+      const stillSameAsk = freshCard !== null && cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes) &&
+        sameRevisions(freshCard);
       if (freshCard && stillSameAsk) {
         if (nextAnswered) {
           store.updateCardMetadata(card.id, {
@@ -2312,6 +2337,11 @@ export async function createApp(opts?: {
       }
 
       const result = await settleT3Thread(mcpClient, threadId);
+      if (!result.ok && result.requiresT3Action) {
+        return reply.code(403).send({
+          error: result.error, requiresT3Action: true, threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${threadId}`,
+        });
+      }
       if (!result.ok) return reply.code(result.timedOut ? 504 : 502).send({ error: result.error });
       try {
         store.recordAudit({
@@ -2408,6 +2438,7 @@ export async function createApp(opts?: {
         detail: err instanceof Error ? err.message : String(err),
       });
     }
+    if (blockWaitingPrompt(reply, threadId)) return reply;
     const res = await dispatchToT3Thread(config, threadId, `${body.lane} lane`);
     if (!res.ok) {
       return reply
@@ -2558,6 +2589,16 @@ export async function createApp(opts?: {
         return reply.code(409).send({ error: 'The pending request changed. Refresh before answering.', staleQuestions: true });
       }
       const expectedTurnItemId = sqliteTurnId || cardTurnId || undefined;
+      const matchesInput = (live: LiveRuntimeRequestLookup) =>
+        live.found && live.type === 'user_input_request' && live.requestId === requestId &&
+        (!expectedTurnItemId || live.turnItemId === expectedTurnItemId) && live.questionsHash === expectedHash;
+      const waitingForInput = (live: LiveRuntimeRequestLookup) =>
+        matchesInput(live) && live.terminal === false &&
+        (!live.status || ['waiting', 'pending', 'in_progress'].includes(live.status));
+      const unverifiedInput = () => reply.code(409).send({
+        error: 'Could not verify the pending T3 question. Refresh before answering.',
+        staleQuestions: true, dispatchFailedBeforeDelivery: true,
+      });
 
       // Inspect the current live pending request via documented MCP `t3_pending_request` (read)
       // BEFORE submitting answers, rejecting stale questions with 409 Conflict.
@@ -2566,7 +2607,7 @@ export async function createApp(opts?: {
         { action: 'read', threadId, requestId },
         { timeoutMs: 8_000, rawResult: true }
       );
-      if (!readRes.ok) {
+      if (!readRes.ok && !readRes.runtimeModeEscalationDenied) {
         if (readRes.unavailable) {
           return reply.code(503).send({
             error: 'T3 MCP endpoint is unavailable right now. Open the thread in T3 to respond.',
@@ -2591,7 +2632,12 @@ export async function createApp(opts?: {
         });
       }
 
-      const inspected = inspectT3Result(readRes.data);
+      // A scoped session can be denied access to a full-access thread. Require
+      // the exact live question in the projection before relying on that read.
+      if (!readRes.ok && !waitingForInput(sqliteLookup)) return unverifiedInput();
+      const inspected = inspectT3Result(readRes.ok ? readRes.data : {
+        ...sqliteLookup, questions: sqliteLookup.questions ?? localReqMeta?.questions,
+      });
       const { parts, failed, malformed } = inspected;
       const directAction = parts.map(directActionType).find(Boolean);
       if (directAction) {
@@ -2660,24 +2706,42 @@ export async function createApp(opts?: {
           dispatchFailedBeforeDelivery: true,
         });
       }
-      const respondRes = await mcpClient.callTool<Record<string, unknown>>(
-        't3_pending_request',
-        { action: 'respond', threadId, requestId, answers: normalizedAnswers },
-        { timeoutMs: 12_000, expectedQuestionsHash: expectedHash, expectedTurnItemId }
-      );
-      // A rejection did not consume the client ID. On success, persist its
-      // receipt before releasing the broader lock. Lost responses keep it.
-      const releaseQuestion = respondRes.ok
-        ? store.recordT3ConfirmReceipts([idempKey], 'confirmed')
-        : respondRes.rejected;
-      if (releaseQuestion) {
+      const releaseQuestion = () => {
         try {
           store.clearT3ConfirmReceipts([uncertainKey]);
         } catch {
           console.warn('[requests/respond] Kept the broader answer reservation');
         }
-      }
-      if (!respondRes.ok) {
+      };
+      const respondRes = await mcpClient.callTool<Record<string, unknown>>(
+        't3_pending_request',
+        { action: 'respond', threadId, requestId, answers: normalizedAnswers },
+        { timeoutMs: 12_000, expectedQuestionsHash: expectedHash, expectedTurnItemId }
+      );
+      if (!respondRes.ok && respondRes.runtimeModeEscalationDenied && respondRes.definitiveRefusal) {
+        // Only a definitive refusal permits another transport. Thread send
+        // targets the waiting prompt, so recheck it after the MCP round trip.
+        const live = await lookupT3RuntimeRequest(config, threadId, requestId);
+        if (!waitingForInput(live) || store.hasWaitingNativePrompt(threadId, matchingCard?.id)) {
+          releaseQuestion();
+          return unverifiedInput();
+        }
+        const answer = formatThreadAnswer(normalizeRuntimeQuestions(questions[0].questions), normalizedAnswers);
+        if (!answer) {
+          releaseQuestion();
+          return reply.code(400).send({ error: 'Answer each pending question once.', dispatchFailedBeforeDelivery: true });
+        }
+        const sent = await dispatchToT3Thread(config, threadId, answer);
+        if (!sent.ok) {
+          const preDelivery = sent.failedBeforeDelivery === true && !sent.timedOut && !extractDispatchedMessageId(sent.stdout);
+          if (preDelivery) releaseQuestion();
+          return reply.code(sent.timedOut ? 504 : 502).send({
+            error: preDelivery ? 'Could not reach T3. Retry the answer.' : 'Check the thread in T3 before retrying the answer.',
+            dispatchFailedBeforeDelivery: preDelivery, threadLink,
+          });
+        }
+      } else if (!respondRes.ok) {
+        if (respondRes.rejected) releaseQuestion();
         if (respondRes.unavailable) {
           return reply.code(503).send({
             error: respondRes.rejected
@@ -2705,6 +2769,9 @@ export async function createApp(opts?: {
         });
       }
 
+      // Persist the client receipt before releasing the broader lock. Lost responses keep it.
+      if (store.recordT3ConfirmReceipts([idempKey], 'confirmed')) releaseQuestion();
+
       // Check whether T3 still lists the request as pending; keep native card open until T3 marks it resolved.
       const listRes = await mcpClient.callTool(
         't3_pending_request',
@@ -2713,6 +2780,9 @@ export async function createApp(opts?: {
       );
       let stillPending = !listRes.ok || !listConfirmsAbsent(listRes.data, threadId, requestId, expectedTurnItemId);
       const afterLookup = await lookupT3RuntimeRequest(config, threadId, requestId);
+      if (!listRes.ok && listRes.runtimeModeEscalationDenied) {
+        stillPending = !matchesInput(afterLookup) || !afterLookup.terminal;
+      }
       if (afterLookup.found &&
           (afterLookup.requestId !== requestId || afterLookup.questionsHash !== expectedHash ||
            (expectedTurnItemId && afterLookup.turnItemId && afterLookup.turnItemId !== expectedTurnItemId))) {
@@ -2976,6 +3046,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
+        if (blockWaitingPrompt(reply, item.threadId)) return reply;
         if (!reserveRequest(commsRequestKey)) {
           return reply.code(409).send({ error: 'This revision request was already dispatched.' });
         }
@@ -3016,6 +3087,8 @@ export async function createApp(opts?: {
         }
       }
       if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+      if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 &&
+          blockWaitingPrompt(reply, item.threadId)) return reply;
       if (!alreadyNotifiedT3 && !reserveRequest(commsRequestKey, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined)) {
         return reply.code(409).send({ error: 'This comms action was already submitted. Check the thread before retrying.' });
       }

@@ -70,6 +70,23 @@ export function isValidGitRef(ref: string): boolean {
   return true;
 }
 
+/** A nonzero exit alone cannot tell us whether T3 received a write. */
+function serverConnectionFailed(code: number | null, stdout: string, stderr: string): boolean {
+  if (!code || code === 124) return false; // Success, signal, or CLI timeout.
+  // Even a failed command can emit a receipt, including in an earlier JSON line.
+  const hasId = /\b(?:(?:message|thread)_?)?id\b["']?\s*[:=]\s*(?!null\b|""|'')\S/i;
+  if (hasId.test(stdout) || /\b(?:ok|success)\b["']?\s*:\s*true/i.test(stdout) || parseStartedThreadOutput(stdout).threadId) {
+    return false;
+  }
+  const diagnostic = stderr + '\n' + stdout;
+  if (/\b(?:timed?\s*out|ETIMEDOUT|ECONNRESET|connected|delivered|submitted|accepted|sent|reconnect(?:ing)?)\b/i.test(diagnostic) ||
+      /\bafter (?:connect|dispatch|send|writ)/i.test(diagnostic)) {
+    return false;
+  }
+  return /\b(?:ECONNREFUSED|connection refused|server is not running|no running (?:T3 )?server|failed to connect|cannot connect|socket hang up)\b/i.test(diagnostic) ||
+    (/\bENOENT\b/i.test(diagnostic) && /(?:\.sock\b|\bsocket\b|\bconnect ENOENT\b)/i.test(diagnostic));
+}
+
 export async function dispatchToT3Thread(
   config: RuntimeConfig,
   threadId: string,
@@ -79,7 +96,7 @@ export async function dispatchToT3Thread(
   stdout: string;
   stderr: string;
   timedOut?: boolean;
-  /** True ONLY when dispatch failed before the CLI process could start (e.g. invalid ID or spawn ENOENT). */
+  /** Only validation, spawn or definitive connection failures can safely release a reservation. */
   failedBeforeDelivery?: boolean;
 }> {
   if (!isValidThreadId(threadId)) {
@@ -128,6 +145,7 @@ export async function dispatchToT3Thread(
       finish({
         ok: false,
         timedOut: true,
+        failedBeforeDelivery: false,
         stdout,
         stderr:
           'T3 send timed out after 60s; check the thread in T3 before retrying to avoid sending twice.',
@@ -172,7 +190,7 @@ export async function dispatchToT3Thread(
         ok: code === 0,
         stdout: stdout.trim(),
         stderr: stderr.trim(),
-        failedBeforeDelivery: false,
+        failedBeforeDelivery: serverConnectionFailed(code, stdout, stderr),
       });
     });
 
@@ -349,7 +367,7 @@ export async function startT3Thread(
   stdout: string;
   stderr: string;
   timedOut?: boolean;
-  /** True ONLY when launch failed before the CLI process ever started (validation error or pre-spawn error). */
+  /** Only validation, spawn or definitive connection failures can safely release a reservation. */
   failedBeforeDelivery?: boolean;
 }> {
   if (!isValidProjectId(opts.projectId)) {
@@ -537,7 +555,7 @@ export async function startT3Thread(
           threadId: null,
           stdout: trimmedOut,
           stderr: trimmedErr || (!parsed.ok && parsed.error ? parsed.error : 'Failed to start T3 thread'),
-          failedBeforeDelivery: false,
+          failedBeforeDelivery: serverConnectionFailed(code, trimmedOut, trimmedErr),
         });
         return;
       }
@@ -591,11 +609,17 @@ export async function getT3ThreadMessages(
 
 export async function settleT3Thread(
   client: T3McpClient, threadId: string
-): Promise<{ ok: true } | { ok: false; error: string; timedOut?: boolean }> {
+): Promise<{ ok: true } | { ok: false; error: string; timedOut?: boolean; requiresT3Action?: boolean }> {
   if (!isValidThreadId(threadId)) return { ok: false, error: 'Invalid thread identifier' };
   const result = await client.callTool('t3_thread_organize', { threadId, action: 'settle' }, {
     timeoutMs: 15_000, rawResult: true,
   });
+  if (!result.ok && result.runtimeModeEscalationDenied) {
+    return {
+      ok: false, requiresT3Action: true,
+      error: 'T3 requires settling full-access threads directly in T3. Open the thread in T3 to settle it.',
+    };
+  }
   if (!result.ok && result.timedOut) {
     return { ok: false, timedOut: true, error: 'T3 MCP timed out. Check the thread in T3 before retrying.' };
   }

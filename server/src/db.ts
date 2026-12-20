@@ -14,7 +14,7 @@ import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3
 import { classifyWorkspace } from './config.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
-import { extractValidAnsweredDecisions, remainingDecisionSummary } from './services/decisions.js';
+import { extractDecisionProgress, remainingDecisionSummary } from './services/decisions.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -575,13 +575,13 @@ export class Store {
     ).get(threadId, cardId));
   }
 
-  hasOtherOpenNativeInput(threadId: string, cardId: string): boolean {
+  hasWaitingNativePrompt(threadId: string, targetCardId = ''): boolean {
     return Boolean(this.db.prepare(
-      `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status = 'open'
+      `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status IN ('open', 'snoozed', 'hidden')
          AND COALESCE(json_extract(metadata_json, '$.t3RuntimeRequest.type'),
                       json_extract(metadata_json, '$.t3RuntimeRequest.kind')) = 'user_input_request'
        LIMIT 1`
-    ).get(threadId, cardId));
+    ).get(threadId, targetCardId));
   }
 
   // The unique insert is both the check and the reservation, even across
@@ -893,23 +893,18 @@ export class Store {
         nextStatus === 'snoozed' ? existing.snoozedUntil : null;
 
       const sameAskMessage = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
-      const preservedAnswered =
+      const preserved =
         !isReopenedEpisode && sameAskMessage
-          ? extractValidAnsweredDecisions({
+          ? extractDecisionProgress({
               askMessageId: input.askMessageId ?? null,
               items: input.items,
               metadata: existing.metadata,
-            })
-          : {};
+            }, existing.items)
+          : null;
       const mergedMetadata: Record<string, unknown> = {
         ...input.metadata,
-        ...(Object.keys(preservedAnswered).length > 0
-          ? {
-              answeredDecisions: {
-                askMessageId: input.askMessageId ?? null,
-                items: preservedAnswered,
-              },
-            }
+        ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length)
+          ? { answeredDecisions: preserved }
           : {}),
       };
 

@@ -43,6 +43,8 @@ type McpFailure = {
   status?: number;
   unavailable?: boolean;
   rejected?: boolean;
+  runtimeModeEscalationDenied?: boolean;
+  definitiveRefusal?: boolean;
   timedOut?: boolean;
 };
 
@@ -365,6 +367,41 @@ export function pendingRequestIdentity(
     (turnItemId !== undefined && 'turnItemId' in part && part.turnItemId !== turnItemId)
   ) || envelopeIds.some((id) => id !== requestId && (turnItemId === undefined || id !== turnItemId))) return 'conflict';
   return envelopeIds.length || parts.some((part) => part.requestId === requestId) ? 'match' : 'missing';
+}
+
+const modeDenied = (value: unknown) =>
+  typeof value === 'string' && /\bruntime_mode_escalation_denied\b/i.test(value);
+
+// T3 can return this refusal as a JSON-RPC error, a structured tool error,
+// or an isError text block. Never infer it from question text or a generic 403.
+function runtimeModeFailure(
+  envelope: { error?: unknown; result?: unknown }, args: Record<string, unknown>,
+  expectedQuestionsHash?: string, expectedTurnItemId?: string
+): McpFailure | undefined {
+  const inspected = inspectT3Result(envelope.error ?? envelope.result);
+  const { parts, failed } = inspected;
+  const diagnostic = failed || Boolean(envelope.error);
+  const refusal = parts.some((part) => {
+    if (modeDenied(part.code) || modeDenied(part.errorCode) || modeDenied(part.error)) return true;
+    if (!diagnostic) return false;
+    if (modeDenied(part.message) || modeDenied(part.type) || modeDenied(part.data) || modeDenied(part.reason)) return true;
+    return typeof part.text === 'string' && !/^\s*[\[{]/.test(part.text) && modeDenied(part.text);
+  });
+  if (!refusal && !modeDenied(envelope.error)) return;
+  // A contradictory acknowledgement or a different target cannot authorize a second write.
+  if ((envelope.error && envelope.result) ||
+      (typeof args.requestId === 'string' &&
+        pendingRequestIdentity(inspected, args.requestId, expectedTurnItemId) === 'conflict') ||
+      parts.some((part) => part.responded === true || part.settled === true || part.success === true ||
+        part.ok === true || typeof part.sequence === 'number' ||
+        ('threadId' in part && part.threadId !== args.threadId) ||
+        (expectedQuestionsHash && 'questionsHash' in part && part.questionsHash !== expectedQuestionsHash))) {
+    return { ok: false, error: 'T3 returned conflicting evidence. Check the thread in T3.' };
+  }
+  return {
+    ok: false, error: 'T3 denied the requested runtime mode.', rejected: true,
+    runtimeModeEscalationDenied: true, definitiveRefusal: true,
+  };
 }
 
 export function t3MutationStatus(
@@ -713,6 +750,16 @@ export class T3McpClient {
       const posted = await this.postWithAuthRetry(url, payload, true, timeoutMs);
       if (!posted.ok) return posted;
       const { response } = posted;
+      const envelope = parseMcpRpcResponse(response.body, getHeader(response.headers, 'content-type'), rpcId);
+      if (modeDenied(response.body) && (toolName === 't3_pending_request' || toolName === 't3_thread_organize')) {
+        // A bare HTTP refusal has no RPC ID. Never use another call's error.
+        const bareRefusal = response.status === 403 && envelope?.id == null;
+        if (envelope?.id === rpcId || bareRefusal) {
+          const result = bareRefusal ? { error: envelope ?? response.body } : envelope!;
+          const denied = runtimeModeFailure(result, args, expectedQuestionsHash, expectedTurnItemId);
+          if (denied) return denied;
+        }
+      }
 
       // Session expired, auth refreshed, or unknown session on server -> re-initialize once and retry.
       if (
@@ -746,11 +793,6 @@ export class T3McpClient {
         };
       }
 
-      const envelope = parseMcpRpcResponse(
-        response.body,
-        getHeader(response.headers, 'content-type'),
-        rpcId
-      );
       if (!envelope || envelope.id !== rpcId) {
         return { ok: false, error: 'Malformed JSON-RPC response from T3 MCP' };
       }

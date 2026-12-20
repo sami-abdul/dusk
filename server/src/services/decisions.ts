@@ -14,12 +14,13 @@ export interface DecisionSelectionInput {
   awaitOperator?: boolean;
   expectedDefaultAction?: string;
   expectedItemHash?: string;
-  /** An omitted or null timestamp can only answer a previously unanswered item. */
+  /** The last observed revision, including a deferral, or null for an untouched item. */
   expectedPriorAnsweredAt?: string | null;
 }
 
 export interface DecisionRequestPayload {
   decisions: DecisionSelectionInput[];
+  clientRequestId?: string;
   note?: string;
   lane?: 'min' | 'max' | null;
   attachments?: { path: string }[];
@@ -38,13 +39,18 @@ export interface StoredAnsweredDecision {
 export interface StoredAnsweredDecisionsState {
   askMessageId: string | null;
   items: Record<string, StoredAnsweredDecision>;
+  revisions?: Record<string, string>;
+  /** Older clients could defer an untouched item without sending any version fields. */
+  legacyPending?: number[];
 }
+
+type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
 
 export interface DecisionCompositionResult {
   ok: true;
   message: string;
   allResolved: boolean;
-  nextAnsweredDecisions: StoredAnsweredDecisionsState;
+  nextAnsweredDecisions: DecisionProgress;
   summaryLines: string[];
 }
 
@@ -70,38 +76,49 @@ export function hashDecisionItem(item: Pick<NeedsOperatorItem, 'ask' | 'defaultA
     .slice(0, 16);
 }
 
-export function extractValidAnsweredDecisions(
-  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
-): Record<string, StoredAnsweredDecision> {
+export function extractDecisionProgress(
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
+  previousItems = card.items
+): DecisionProgress {
+  const progress: DecisionProgress = { askMessageId: card.askMessageId ?? null, items: {}, revisions: {} };
   const raw = card.metadata?.answeredDecisions;
-  if (!raw || typeof raw !== 'object') return {};
+  if (!raw || typeof raw !== 'object') return progress;
 
-  const obj = raw as Record<string, unknown>;
-  let entries: Record<string, StoredAnsweredDecision> = {};
-  if ('items' in obj && obj.items && typeof obj.items === 'object') {
-    const storedAskId = typeof obj.askMessageId === 'string' ? obj.askMessageId : null;
-    const currentAskId = card.askMessageId ?? null;
-    if (storedAskId !== currentAskId) return {};
-    entries = obj.items as Record<string, StoredAnsweredDecision>;
-  } else {
-    // Backward-compatible fallback for older flat shape without askMessageId binding
-    if (card.askMessageId) return {};
-    entries = obj as Record<string, StoredAnsweredDecision>;
-  }
+  // Older flat records have neither an ask binding nor a separate revision map.
+  const state = 'items' in raw && raw.items && typeof raw.items === 'object'
+    ? raw as StoredAnsweredDecisionsState : null;
+  if ((state?.askMessageId ?? null) !== progress.askMessageId) return progress;
+  const entries = state?.items ?? (raw as Record<string, StoredAnsweredDecision>);
 
-  const valid: Record<string, StoredAnsweredDecision> = {};
   for (let i = 0; i < card.items.length; i++) {
-    const stored = entries[String(i)];
-    if (!stored || typeof stored !== 'object') continue;
+    const stored = entries[i];
+    const revision = state?.revisions?.[i] ?? stored?.answeredAt;
+    if (!stored && !revision) continue;
     const expectedHash = hashDecisionItem(card.items[i]);
-    if (stored.itemHash && stored.itemHash !== expectedHash) continue;
-    valid[String(i)] = {
+    if (stored?.itemHash && stored.itemHash !== expectedHash) continue;
+    // A held item has no stored answer hash. Bind its revision to the same
+    // question and proposal when a collector refreshes the card.
+    if (previousItems !== card.items && (!previousItems[i] || hashDecisionItem(previousItems[i]) !== expectedHash)) continue;
+    if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
+    if (!stored || typeof stored !== 'object') {
+      if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(i)) {
+        (progress.legacyPending ??= []).push(i);
+      }
+      continue;
+    }
+    progress.items[i] = {
       ...stored,
       itemHash: expectedHash,
       itemNumber: card.items[i].itemNumber ?? i + 1,
     };
   }
-  return valid;
+  return progress;
+}
+
+export function extractValidAnsweredDecisions(
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+): Record<string, StoredAnsweredDecision> {
+  return extractDecisionProgress(card).items;
 }
 
 export function isDecisionItemSensitive(
@@ -117,9 +134,9 @@ export function isDecisionItemSensitive(
 
 // Keep the original item indices for subsequent decisions and stale-ask checks.
 export function remainingDecisionSummary(card: InboxCard) {
-  const answered = extractValidAnsweredDecisions(card);
+  const { items: answered, revisions } = extractDecisionProgress(card);
   // Reopening the last answer must also restore the first ask and full count.
-  if (!Object.keys(answered).length && card.remainingCount === undefined) return null;
+  if (!Object.keys(answered).length && !Object.keys(revisions).length && card.remainingCount === undefined) return null;
   const remaining = card.items.filter((_, i) => !answered[String(i)]);
   const first = remaining[0];
   const earliest = remaining.filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
@@ -146,22 +163,39 @@ export function remainingDecisionSummary(card: InboxCard) {
   };
 }
 
+function unversionedSelection(payload: DecisionRequestPayload, selection: DecisionSelectionInput) {
+  return !payload.clientRequestId && selection.expectedPriorAnsweredAt === undefined &&
+    selection.expectedItemHash === undefined;
+}
+
 /** Apply only the selected indices, preserving other answers that arrived during dispatch. */
 export function mergeDecisionProgress(
   card: InboxCard,
   payload: DecisionRequestPayload,
-  current: Record<string, StoredAnsweredDecision>,
-  selected: Record<string, StoredAnsweredDecision>
+  current: DecisionProgress,
+  selected: Pick<DecisionProgress, 'items' | 'revisions'>
 ): Pick<DecisionCompositionResult, 'allResolved' | 'nextAnsweredDecisions'> {
-  const items = { ...current };
-  for (const { index } of payload.decisions ?? []) {
-    if (selected[index]) items[index] = selected[index];
+  const items = { ...current.items };
+  const revisions = { ...current.revisions };
+  const legacyPending = new Set(current.legacyPending);
+  for (const selection of payload.decisions ?? []) {
+    const { index } = selection;
+    revisions[index] = selected.revisions[index];
+    if (selected.items[index]) items[index] = selected.items[index];
     else delete items[index]; // Deferred or waiting for the operator.
+    // Only an entirely unversioned, never-answered flow can stay in legacy mode.
+    if (!items[index] && unversionedSelection(payload, selection) &&
+        (!current.revisions[index] || legacyPending.has(index))) {
+      legacyPending.add(index);
+    } else legacyPending.delete(index);
   }
   // Validation already requires a note or attachment when there are no items.
   return {
     allResolved: payload.markDone !== false && card.items.every((_, index) => Boolean(items[index])),
-    nextAnsweredDecisions: { askMessageId: card.askMessageId ?? null, items },
+    nextAnsweredDecisions: {
+      askMessageId: card.askMessageId ?? null, items, revisions,
+      ...(legacyPending.size ? { legacyPending: [...legacyPending].sort((a, b) => a - b) } : {}),
+    },
   };
 }
 
@@ -202,7 +236,7 @@ export function validateAndComposeDecisions(
 
   const seenIndices = new Set<number>();
   const decisions = payload.decisions ?? [];
-  const prevAnswered = extractValidAnsweredDecisions(card);
+  const previous = extractDecisionProgress(card);
   let answeredAtMs = Date.now();
   for (const d of decisions) {
     if (!Number.isInteger(d.index) || d.index < 0 || d.index >= card.items.length) {
@@ -223,13 +257,14 @@ export function validateAndComposeDecisions(
 
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
-    const prev = prevAnswered[String(d.index)] ?? null;
-    if ((prev?.answeredAt ?? null) !== (d.expectedPriorAnsweredAt ?? null)) {
+    const revision = previous.revisions[d.index] ?? null;
+    if (revision !== (d.expectedPriorAnsweredAt ?? null) &&
+        !(previous.legacyPending?.includes(d.index) && unversionedSelection(payload, d))) {
       return staleDecisionError(itemNum);
     }
     // An intentional change needs a fresh version even in the same clock tick.
-    if (prev) {
-      const previousMs = Date.parse(prev.answeredAt);
+    if (revision) {
+      const previousMs = Date.parse(revision);
       if (previousMs >= answeredAtMs) answeredAtMs = previousMs + 1;
     }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
@@ -331,7 +366,7 @@ export function validateAndComposeDecisions(
 
   const sortedDecisions = decisions.slice().sort((a, b) => a.index - b.index);
   const nowIso = new Date(answeredAtMs).toISOString();
-  const selected: Record<string, StoredAnsweredDecision> = {};
+  const selected: Pick<DecisionProgress, 'items' | 'revisions'> = { items: {}, revisions: {} };
 
   const summaryLines: string[] = [];
   const multi = card.items.length > 1;
@@ -366,8 +401,9 @@ export function validateAndComposeDecisions(
 
     if (line) summaryLines.push(line);
 
+    selected.revisions[d.index] = nowIso;
     if (d.choice !== 'hold' && !d.awaitOperator) {
-      selected[String(d.index)] = {
+      selected.items[d.index] = {
         choice: d.choice,
         text: storedText,
         answeredAt: nowIso,
@@ -395,7 +431,7 @@ export function validateAndComposeDecisions(
   return {
     ok: true,
     message,
-    ...mergeDecisionProgress(card, payload, prevAnswered, selected),
+    ...mergeDecisionProgress(card, payload, previous, selected),
     summaryLines,
   };
 }
