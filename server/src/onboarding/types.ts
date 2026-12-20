@@ -1,18 +1,30 @@
 import { z } from 'zod';
+import {
+  INSTALL_KINDS, OAUTH_CONNECTOR_IDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT, findMergeCycle,
+  normalizeClusterLabel,
+  type AlertPreferences, type ConnectorIntents, type MaintenanceModelConfig, type OnboardingCompleteInput,
+  type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
+  type ScanPreviewRequest, type WorkspaceClusterOverride,
+} from '@dusk/shared/types';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { EFFORT_PATTERN } from '../services/automation-llm.js';
 
-/** The five onboarding screens, in order. Step numbers in the API are 1-based. */
-export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'import', 'connectors', 'alerts'] as const;
-export const ONBOARDING_STEP_COUNT = ONBOARDING_STEP_IDS.length;
-export type OnboardingStepId = (typeof ONBOARDING_STEP_IDS)[number];
+/*
+ * The records and the rules both sides apply live in `@dusk/shared` (contracts/onboarding.ts). This
+ * file holds the server's request validation, and `satisfies` keeps each schema equal to its type.
+ */
+export {
+  ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, OAUTH_CONNECTOR_IDS, defaultOnboardingPreferences, findMergeCycle,
+} from '@dusk/shared/types';
+export type {
+  AlertPreferences, ConnectorIntents, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
+  MobilePairSession, OAuthConnectorId, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
+  OnboardingStateDto, OnboardingStatePatch, OnboardingStatus, OnboardingStepId, QuietHoursConfig,
+  ScanPreviewRequest, ScanPreviewResult, WorkspaceCluster, WorkspaceClusterOverride,
+} from '@dusk/shared/types';
 
-export const onboardingStatusSchema = z.enum(['not_started', 'in_progress', 'completed', 'skipped']);
-export type OnboardingStatus = z.infer<typeof onboardingStatusSchema>;
-
-/** `fresh`: the database held no live usage when onboarding first ran. `existing`: it did. */
-export const installKindSchema = z.enum(['fresh', 'existing']);
-export type InstallKind = z.infer<typeof installKindSchema>;
+export const onboardingStatusSchema = z.enum(ONBOARDING_STATUSES);
+export const installKindSchema = z.enum(INSTALL_KINDS);
 
 const identifier = z
   .string()
@@ -40,8 +52,7 @@ export const maintenanceModelConfigSchema = z.discriminatedUnion('rulesOnly', [
       effort: effort.nullable(),
     })
     .strict(),
-]);
-export type MaintenanceModelConfig = z.infer<typeof maintenanceModelConfigSchema>;
+]) satisfies z.ZodType<MaintenanceModelConfig>;
 
 export function isValidTimeZone(value: string): boolean {
   try {
@@ -69,8 +80,7 @@ export const quietHoursConfigSchema = z
     end: clockTime,
     timezone: timeZone.nullable(),
   })
-  .strict();
-export type QuietHoursConfig = z.infer<typeof quietHoursConfigSchema>;
+  .strict() satisfies z.ZodType<QuietHoursConfig>;
 
 /** Tier-1 push alerts. Routine agent turns stay muted unless the operator opts in. */
 export const alertPreferencesSchema = z
@@ -79,8 +89,7 @@ export const alertPreferencesSchema = z
     urgentFailures: z.boolean(),
     routineAgentTurnsMuted: z.boolean(),
   })
-  .strict();
-export type AlertPreferences = z.infer<typeof alertPreferencesSchema>;
+  .strict() satisfies z.ZodType<AlertPreferences>;
 
 const CLUSTER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,95}$/;
 const clusterId = z.string().regex(CLUSTER_ID_RE, 'Invalid workspace id');
@@ -88,7 +97,7 @@ const clusterId = z.string().regex(CLUSTER_ID_RE, 'Invalid workspace id');
 // The label shows in the sidebar. Collapse whitespace and refuse control characters.
 const clusterLabel = z
   .string()
-  .transform((value) => value.normalize('NFKC').replace(/\s+/g, ' ').trim())
+  .transform(normalizeClusterLabel)
   .pipe(
     z
       .string()
@@ -106,24 +115,7 @@ export const workspaceClusterOverrideSchema = z
   })
   .strict()
   .refine((o) => o.label !== undefined || o.mergeInto !== undefined, 'Give a new name or a workspace to merge into.')
-  .refine((o) => o.mergeInto !== o.clusterId, 'A workspace cannot merge into itself.');
-export type WorkspaceClusterOverride = z.infer<typeof workspaceClusterOverrideSchema>;
-
-/** Follows merge chains and reports a cycle, which would make a cluster vanish. */
-export function findMergeCycle(overrides: readonly WorkspaceClusterOverride[]): string | null {
-  const next = new Map<string, string>();
-  for (const o of overrides) if (o.mergeInto) next.set(o.clusterId, o.mergeInto);
-  for (const start of next.keys()) {
-    const seen = new Set<string>([start]);
-    let cursor = next.get(start);
-    while (cursor !== undefined) {
-      if (seen.has(cursor)) return start;
-      seen.add(cursor);
-      cursor = next.get(cursor);
-    }
-  }
-  return null;
-}
+  .refine((o) => o.mergeInto !== o.clusterId, 'A workspace cannot merge into itself.') satisfies z.ZodType<WorkspaceClusterOverride>;
 
 export const workspaceOverridesSchema = z
   .array(workspaceClusterOverrideSchema)
@@ -142,9 +134,6 @@ export const workspaceOverridesSchema = z
     }
   });
 
-export const OAUTH_CONNECTOR_IDS = ['github', 'linear', 'gmail', 'slack'] as const;
-export type OAuthConnectorId = (typeof OAUTH_CONNECTOR_IDS)[number];
-
 const uniqueStrings = <T extends string>(values: T[]) => Array.from(new Set(values));
 
 /**
@@ -160,8 +149,7 @@ export const connectorIntentsSchema = z
     oauth: z.array(z.enum(OAUTH_CONNECTOR_IDS)).max(OAUTH_CONNECTOR_IDS.length).transform(uniqueStrings),
     mcpFileImportRequested: z.boolean(),
   })
-  .strict();
-export type ConnectorIntents = z.infer<typeof connectorIntentsSchema>;
+  .strict() satisfies z.ZodType<ConnectorIntents>;
 
 export const onboardingPreferencesSchema = z
   .object({
@@ -171,19 +159,7 @@ export const onboardingPreferencesSchema = z
     workspaceOverrides: workspaceOverridesSchema,
     connectorIntents: connectorIntentsSchema,
   })
-  .strict();
-export type OnboardingPreferences = z.infer<typeof onboardingPreferencesSchema>;
-
-/** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
-export function defaultOnboardingPreferences(): OnboardingPreferences {
-  return {
-    maintenanceModel: null,
-    quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: null },
-    alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
-    workspaceOverrides: [],
-    connectorIntents: { reuseT3: [], oauth: [], mcpFileImportRequested: false },
-  };
-}
+  .strict() satisfies z.ZodType<OnboardingPreferences>;
 
 export const onboardingPreferencesPatchSchema = z
   .object({
@@ -200,8 +176,7 @@ export const onboardingPreferencesPatchSchema = z
       .strict()
       .optional(),
   })
-  .strict();
-export type OnboardingPreferencesPatch = z.infer<typeof onboardingPreferencesPatchSchema>;
+  .strict() satisfies z.ZodType<OnboardingPreferencesPatch>;
 
 export const onboardingStatePatchSchema = onboardingPreferencesPatchSchema
   .extend({
@@ -210,8 +185,7 @@ export const onboardingStatePatchSchema = onboardingPreferencesPatchSchema
     /** Optimistic concurrency: reject the write when another tab saved first. */
     expectedVersion: z.number().int().min(0).optional(),
   })
-  .strict();
-export type OnboardingStatePatch = z.infer<typeof onboardingStatePatchSchema>;
+  .strict() satisfies z.ZodType<OnboardingStatePatch>;
 
 export const onboardingCompleteSchema = z
   .object({
@@ -223,8 +197,7 @@ export const onboardingCompleteSchema = z
     mobileNudgeDismissed: z.boolean().optional(),
     expectedVersion: z.number().int().min(0).optional(),
   })
-  .strict();
-export type OnboardingCompleteInput = z.infer<typeof onboardingCompleteSchema>;
+  .strict() satisfies z.ZodType<OnboardingCompleteInput>;
 
 export const scanPreviewRequestSchema = z
   .object({
@@ -233,110 +206,4 @@ export const scanPreviewRequestSchema = z
     /** Skip the short-lived scan cache. */
     refresh: z.boolean().optional(),
   })
-  .strict();
-export type ScanPreviewRequest = z.infer<typeof scanPreviewRequestSchema>;
-
-export interface WorkspaceCluster {
-  id: string;
-  /** Name after renames. */
-  label: string;
-  /** Name Dusk derived from the T3 project. */
-  suggestedLabel: string;
-  threadCount: number;
-  buriedAskCount: number;
-  projectCount: number;
-  /** Clusters folded into this one by merges. */
-  mergedFrom: string[];
-}
-
-export interface MaintenanceModelCandidate {
-  providerInstanceId: string;
-  displayName: string;
-  shortBadge: string;
-  accentColor: string | null;
-  driver: string;
-  status: 'ok' | 'limited' | 'signed_out' | 'unknown';
-  quota: {
-    /** 100 minus the higher of the 5-hour and 7-day usage. Null when the host reports no usage. */
-    headroomPct: number | null;
-    fiveHourUsedPct: number | null;
-    sevenDayUsedPct: number | null;
-    exhausted: boolean;
-    healthy: boolean;
-  };
-  models: { id: string; label: string }[];
-  recommendedModel: string;
-  effortOptionId: string | null;
-  effortChoices: { value: string; label: string }[];
-  recommendedEffort: string | null;
-}
-
-export interface ScanPreviewResult {
-  /** `live` read T3 now, `cached` reused a scan from the last few seconds, `synthetic` is a sample. */
-  source: 'live' | 'cached' | 'synthetic';
-  readOnly: true;
-  scannedAt: string;
-  t3Connected: boolean;
-  totals: {
-    userThreads: number;
-    buriedAsks: number;
-    excluded: {
-      subagents: number;
-      settled: number;
-      archived: number;
-      filtered: number;
-      total: number;
-    };
-  };
-  clusters: WorkspaceCluster[];
-  maintenance: {
-    candidates: MaintenanceModelCandidate[];
-    smartDefault: MaintenanceModelConfig;
-    reason: string;
-  };
-  notes: string[];
-}
-
-export interface MobilePairSession {
-  shortCode: string;
-  expiresAt: string;
-  ttlSeconds: number;
-  /** The deep link inside the QR code. */
-  payload: string;
-  qr: {
-    version: number;
-    size: number;
-    /** One string per row, `1` for a dark module, without the quiet zone. */
-    modules: string[];
-    svgDataUri: string;
-  };
-  install: {
-    appStore: string | null;
-    testFlight: string | null;
-    android: string | null;
-  };
-}
-
-export interface OnboardingStateDto {
-  status: OnboardingStatus;
-  installKind: InstallKind;
-  currentStep: number;
-  /** Open onboarding on load: a fresh install, or a replay the operator asked for. */
-  shouldAutoStart: boolean;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-  preferences: OnboardingPreferences;
-  committedPreferences: OnboardingPreferences | null;
-  mobile: {
-    paired: boolean;
-    nudgeDismissed: boolean;
-    /** Show the sidebar "Pair Dusk Mobile" pill. */
-    showPill: boolean;
-  };
-  environment: {
-    localT3Detected: boolean;
-    hostLabel: string;
-  };
-}
+  .strict() satisfies z.ZodType<ScanPreviewRequest>;

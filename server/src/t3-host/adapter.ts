@@ -11,7 +11,8 @@ import { RouteManager } from './route-manager.js';
 import { RpcClient } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { describe, target, verifySession, type Target } from './transport.js';
-import { HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
+import type { EnvironmentView } from '@dusk/shared/types';
+import { HostError, dispatchPayload, environmentId, pairingCredential,
   type Dispatch, type Environment, type HostStatus, type Patch, type Route, type StreamEvent } from './types.js';
 
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
@@ -79,20 +80,11 @@ export class T3HostAdapter {
       ? 'degraded' : 'connecting';
   }
 
-  publicView() {
-    const host = this.host;
-    const status = this.status;
-    const kind = host.activeRoute ?? host.routes[0]?.kind;
+  /** The shared `EnvironmentView`: the stored environment, its status and nothing secret. */
+  publicView(): EnvironmentView {
     return {
-      ...host, status, label: host.name, activeRouteId: host.activeRoute, lastSyncedAt: this.lastSyncedAt,
-      authMethod: kind === 'local' || kind === 't3_connect' ? kind : 'direct_pairing',
-      authState: status === 'sign_in' ? 'expired' : status === 'connecting' ? 'pairing' : 'connected',
-      suggestedRoutes: this.hints,
-      routes: host.routes.map((r) => ({
-        ...r, id: r.kind, url: r.origin, priority: routeOrder.indexOf(r.kind), consecutiveSuccesses: r.successes,
-        lastCheckedAt: r.checkedAt, state: r.health === 'unauthorized' ? 'degraded' : r.health === 'offline' ? 'down' : r.health,
-        problem: r.health === 'unauthorized' ? 'Pair again' : r.health === 'offline' ? 'Unreachable' : null,
-      })),
+      ...this.host, routes: this.host.routes.map((r) => ({ ...r })), status: this.status,
+      lastSyncedAt: this.lastSyncedAt, suggestedRoutes: this.hints.map(({ kind, origin }) => ({ kind, origin })),
     };
   }
 

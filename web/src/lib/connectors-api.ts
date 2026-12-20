@@ -1,186 +1,19 @@
 import { ApiError, notifyUnauthorized } from './api';
 
-export type ConnectorCategory = 'code_and_trackers' | 'client_and_team_comms';
-export type ConnectorSendPolicy = 'confirm_before_send' | 'read_only';
-export type ConnectorConnectionStatus =
-  | 'disconnected'
-  | 'connected'
-  | 'expired'
-  | 'error'
-  | 'disabled';
-export type WorkspaceRouteMode = 'all' | 'selected';
-export type RemoteMcpTransport = 'http' | 'sse' | 'stdio';
+import type {
+  ConnectorHealthResponse, ConnectorProbeResponse, ConnectorsOverviewResponse, DismissNudgeResponse,
+  McpImportPreviewResponse, OAuthStartResponse, RemoteMcpServer, RemoteMcpTransport, T3McpReuseEntry,
+  WorkspaceRoute, WorkspaceRouteMode,
+} from '@dusk/shared';
 
-export interface WorkspaceRoute {
-  mode: WorkspaceRouteMode;
-  workspaceIds: string[];
-  updatedAt: string | null;
-}
-
-export interface ConnectorScopeDetail {
-  scope: string;
-  label: string;
-  access: 'read' | 'draft';
-}
-
-export interface ConnectorNudgeRule {
-  mentionLabel: string;
-  ctaLabel: string;
-  keywords: string[];
-  regexSources: string[];
-}
-
-export interface ConnectorPrivacyPolicy {
-  diskSweepEnabled: false;
-  encryptedTokenStore: true;
-  storageCipher: 'AES-256-GCM';
-  confirmBeforeSendRequired: true;
-  zeroUnattendedExternalSends: true;
-}
-
-export interface T3McpReuseEntry {
-  name: string;
-  connectorKey: string;
-  transport: 'http' | 'sse' | 'stdio' | 'unknown';
-  endpointSummary: string;
-  capabilities: string[];
-  status: 'available' | 'degraded' | 'unavailable';
-  source: 't3_api';
-  enabled: boolean;
-  routing: WorkspaceRoute;
-  updatedAt: string | null;
-}
-
-export interface ConnectorPublicItem {
-  id: string;
-  name: string;
-  category: ConnectorCategory;
-  description: string;
-  scopes: string[];
-  scopeDetails: ConnectorScopeDetail[];
-  sendPolicy: ConnectorSendPolicy;
-  oauthConfigured: boolean;
-  clientIdEnvVar: string;
-  status: ConnectorConnectionStatus;
-  accountLabel: string | null;
-  grantedScopes: string[];
-  tokenExpiresAt: string | null;
-  connectedAt: string | null;
-  authMode: 'oauth_pkce' | 'local_demo' | 't3_reuse' | 'remote_oauth' | null;
-  probe: {
-    ok: boolean | null;
-    checkedAt: string | null;
-    latencyMs: number | null;
-    error: string | null;
-    label: string;
-  };
-  routing: WorkspaceRoute;
-  nudge: ConnectorNudgeRule;
-}
-
-export interface RemoteMcpServerItem {
-  id: string;
-  name: string;
-  transport: RemoteMcpTransport;
-  endpoint: string;
-  source: 'remote_oauth' | 'imported_mcp';
-  oauthIssuer: string | null;
-  oauthAuthorizationEndpoint: string | null;
-  oauthTokenEndpoint: string | null;
-  oauthScopes: string[];
-  requiresAuth: boolean;
-  status: 'needs_auth' | 'connected' | 'error' | 'disabled';
-  redactedSecretsCount: number;
-  enabled: boolean;
-  routing: WorkspaceRoute;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface ConnectorRecoveryAlertCard {
-  id: string;
-  fingerprint: string;
-  connectorId: string;
-  connectorName: string;
-  kind: 'connector_alert';
-  priority: 'high';
-  status: 'open';
-  title: string;
-  summary: string;
-  reason: 'token_expired' | 'token_revoked' | 'probe_auth_failed';
-  createdAt: string;
-  updatedAt: string;
-  actionLabel: string;
-  actionConnectorId: string;
-}
-
-export interface ConnectorsOverviewResponse {
-  privacy: ConnectorPrivacyPolicy;
-  t3Bridge: {
-    available: boolean;
-    error?: string;
-    servers: T3McpReuseEntry[];
-  };
-  connectors: ConnectorPublicItem[];
-  remoteMcps: RemoteMcpServerItem[];
-  dismissedNudges: string[];
-  healthAlerts: ConnectorRecoveryAlertCard[];
-}
-
-export interface OAuthStartResponse {
-  ok: true;
-  connectorId: string;
-  authorizationUrl: string;
-  state: string;
-  codeChallengeMethod: 'S256';
-  redirectUri: string;
-  scopes: string[];
-  expiresAt: string;
-  oauthConfigured: boolean;
-  demoMode: boolean;
-  warning: string | null;
-}
-
-export interface ConnectorProbeResponse {
-  ok: boolean;
-  probe: {
-    connectorId: string;
-    ok: boolean;
-    status: 'connected' | 'disconnected' | 'expired' | 'error';
-    latencyMs: number;
-    checkedAt: string;
-    summary: string;
-    needsReconnect: boolean;
-    alertCard: ConnectorRecoveryAlertCard | null;
-  };
-}
-
-export interface McpImportPreviewServer {
-  name: string;
-  transport: RemoteMcpTransport;
-  endpoint: string;
-  redactedSecretsCount: number;
-  redactedCategories: string[];
-  requiresAuth: true;
-  authGuidance: string;
-}
-
-export interface McpImportPreviewResponse {
-  ok: true;
-  servers: McpImportPreviewServer[];
-  redactedSecretsCount: number;
-  redactedCategories: string[];
-  notice: string;
-  warnings: string[];
-}
-
-export interface ConnectorHealthResponse {
-  ok: boolean;
-  privacy: ConnectorPrivacyPolicy;
-  checkedCount: number;
-  expiredConnectorIds: string[];
-  alerts: ConnectorRecoveryAlertCard[];
-}
+// The records are shared contracts. These names stay so the connector views keep reading as before.
+export type {
+  ConnectorCategory, ConnectorConnectionStatus, ConnectorHealthResponse, ConnectorNudgeRule, ConnectorPrivacyPolicy,
+  ConnectorProbeResponse, ConnectorPublicItem, ConnectorRecoveryAlertCard, ConnectorScopeDetail, ConnectorSendPolicy,
+  ConnectorsOverviewResponse, McpImportPreviewResponse, McpImportPreviewServer, OAuthStartResponse,
+  RemoteMcpTransport, T3McpReuseEntry, WorkspaceRoute, WorkspaceRouteMode,
+} from '@dusk/shared';
+export type RemoteMcpServerItem = RemoteMcpServer;
 
 async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -277,7 +110,7 @@ export const connectorsApi = {
     workspaceIds?: string[];
     oauthIssuer?: string | null;
   }) =>
-    connectorFetch<{ ok: true; server: RemoteMcpServerItem }>('/api/connectors/mcp/remote', {
+    connectorFetch<{ ok: true; server: RemoteMcpServer }>('/api/connectors/mcp/remote', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -306,7 +139,7 @@ export const connectorsApi = {
       redactedSecretsCount?: number;
     }>;
   }) =>
-    connectorFetch<{ ok: true; imported: RemoteMcpServerItem[] }>(
+    connectorFetch<{ ok: true; imported: RemoteMcpServer[] }>(
       '/api/connectors/mcp/import-confirm',
       {
         method: 'POST',
@@ -317,7 +150,7 @@ export const connectorsApi = {
   getHealth: () => connectorFetch<ConnectorHealthResponse>('/api/connectors/health'),
 
   dismissNudge: (connectorId: string, reason?: string) =>
-    connectorFetch<{ ok: true; connectorId: string; dismissedNudges: string[] }>(
+    connectorFetch<DismissNudgeResponse>(
       '/api/connectors/nudges/dismiss',
       {
         method: 'POST',

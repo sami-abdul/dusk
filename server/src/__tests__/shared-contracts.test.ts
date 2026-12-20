@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { dashboardSnapshotSchema, healthResponseSchema } from '@dusk/shared/schemas';
+import {
+  CONNECTOR_CATEGORIES, CONNECTOR_SEND_POLICIES, CONNECTOR_STATUSES, OAUTH_CONNECTOR_IDS, type ConnectorsOverviewResponse,
+} from '@dusk/shared/types';
+import { dashboardSnapshotSchema, healthResponseSchema, onboardingStateSchema } from '@dusk/shared/schemas';
+import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
 import { createApp } from '../index.js';
 
 const NOW = '2026-12-20T09:00:00.000Z';
@@ -108,4 +112,26 @@ it('drops a credential that was attached to a row by mistake', () => {
   const leaking = { ...snapshot, apiToken: 'secret', workspaces: snapshot.workspaces.map((ws) => ({ ...ws, token: 'secret' })) };
   expect(snapshot.workspaces.length).toBeGreaterThan(0);
   expect(JSON.stringify(dashboardSnapshotSchema.parse(leaking))).not.toContain('secret');
+});
+
+it('sends the onboarding record in exactly its shared shape', async () => {
+  const { state } = (await running.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json();
+  expect(state.status).toBeDefined();
+  expect(onboardingStateSchema.parse(state)).toEqual(state);
+});
+
+it('offers in onboarding only accounts the connectors catalog can connect', () => {
+  const catalog = new Set(CONNECTOR_CATALOG.map((entry) => entry.id));
+  expect(OAUTH_CONNECTOR_IDS.filter((id) => !catalog.has(id))).toEqual([]);
+});
+
+it('describes each connector with the shared vocabulary and no credential', async () => {
+  const overview = (await running.app.inject({ method: 'GET', url: '/api/connectors' })).json() as ConnectorsOverviewResponse;
+  expect(overview.connectors.map((c) => c.id).sort()).toEqual(CONNECTOR_CATALOG.map((entry) => entry.id).sort());
+  for (const connector of overview.connectors) {
+    expect(CONNECTOR_CATEGORIES, connector.id).toContain(connector.category);
+    expect(CONNECTOR_SEND_POLICIES, connector.id).toContain(connector.sendPolicy);
+    expect(CONNECTOR_STATUSES, connector.id).toContain(connector.status);
+  }
+  expect(JSON.stringify(overview)).not.toMatch(/accessToken|refreshToken|client_secret|clientSecret/i);
 });

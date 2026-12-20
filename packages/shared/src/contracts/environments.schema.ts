@@ -1,44 +1,81 @@
 import { z } from 'zod';
 import {
-  ENVIRONMENT_AUTH_METHODS, ENVIRONMENT_AUTH_STATES, ROUTE_KINDS, ROUTE_STATES,
-  type EnvironmentRoute, type T3Environment,
+  LINK_OUT_TARGETS, MACHINE_KINDS, ROUTE_HEALTHS, ROUTE_KINDS, ROUTE_MODES,
+  type EnvironmentPatch, type EnvironmentRoute, type PairRequest, type T3Environment,
 } from './environments.js';
 
-/** An address cannot smuggle a credential: no user name, password, query or fragment. */
-const routeUrl = z.string().max(2048).regex(
-  /^https?:\/\/[^\s/?#@]+(?:\/[^\s?#@]*)?$/i,
-  'Use an http or https address without a user name, password, query or fragment'
+export const routeKindSchema = z.enum(ROUTE_KINDS);
+
+/** T3's own environment identifier. */
+export const environmentIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/);
+
+/** A machine name the operator sees: one line with no control characters. */
+export const environmentNameSchema = z.string().trim().min(1).max(80).regex(/^[^\u0000-\u001f\u007f]+$/);
+
+export const machineKindSchema = z.enum(MACHINE_KINDS);
+
+/** An origin cannot smuggle a credential: no user name, password, path, query or fragment. */
+const routeOrigin = z.string().url().regex(
+  /^https?:\/\/[^\s/?#@\\]+$/i,
+  'Use an http or https origin without a user name, password, path, query or fragment'
 );
 
 export const environmentRouteSchema = z.object({
-  id: z.string().min(1).max(200),
-  kind: z.enum(ROUTE_KINDS),
-  url: routeUrl,
-  priority: z.number().int().min(0),
-  state: z.enum(ROUTE_STATES),
-  latencyMs: z.number().min(0).nullable(),
-  consecutiveSuccesses: z.number().int().min(0),
-  lastCheckedAt: z.string().nullable(),
+  kind: routeKindSchema,
+  origin: routeOrigin.nullable(),
+  health: z.enum(ROUTE_HEALTHS),
+  latencyMs: z.number().nonnegative().nullable(),
+  checkedAt: z.string().nullable(),
   lastSuccessAt: z.string().nullable(),
-  problem: z.string().max(500).nullable(),
+  successes: z.number().int().nonnegative(),
+  mode: z.enum(ROUTE_MODES),
 }) satisfies z.ZodType<EnvironmentRoute>;
 
 export const t3EnvironmentSchema = z.object({
-  id: z.string().min(1).max(200),
-  label: z.string().min(1).max(200),
-  authState: z.enum(ENVIRONMENT_AUTH_STATES),
-  authMethod: z.enum(ENVIRONMENT_AUTH_METHODS).nullable(),
-  activeRouteId: z.string().nullable(),
-  routes: z.array(environmentRouteSchema).max(32),
-  t3Version: z.string().max(100).nullable(),
+  id: environmentIdSchema,
+  name: environmentNameSchema,
+  kind: machineKindSchema,
+  enabled: z.boolean(),
+  localFallback: z.boolean(),
+  linkOut: z.enum(LINK_OUT_TARGETS),
+  preferredRoute: routeKindSchema.nullable(),
+  activeRoute: routeKindSchema.nullable(),
   addedAt: z.string(),
-  lastSyncedAt: z.string().nullable(),
-}).superRefine((env, ctx) => {
-  const ids = new Set(env.routes.map((route) => route.id));
-  if (ids.size !== env.routes.length) {
-    ctx.addIssue({ code: 'custom', path: ['routes'], message: 'Two routes share an id' });
-  }
-  if (env.activeRouteId !== null && !ids.has(env.activeRouteId)) {
-    ctx.addIssue({ code: 'custom', path: ['activeRouteId'], message: 'Not a route of this environment' });
-  }
+  t3Version: z.string().nullable(),
+  switchedAt: z.number(),
+  routes: z.array(environmentRouteSchema),
 }) satisfies z.ZodType<T3Environment>;
+
+export const environmentPatchSchema = t3EnvironmentSchema
+  .pick({ name: true, enabled: true, preferredRoute: true, linkOut: true, localFallback: true })
+  .partial()
+  .strict()
+  .refine((patch) => Object.keys(patch).length > 0, 'Change at least one setting') satisfies z.ZodType<EnvironmentPatch>;
+
+/** A pairing secret in T3's own token alphabet. */
+export const pairingCredentialSchema = z.string().trim().min(6).max(4096).regex(/^[a-zA-Z0-9_.~-]+$/);
+
+const pairingFields = {
+  name: environmentNameSchema.optional(),
+  environmentId: environmentIdSchema.optional(),
+  kind: machineKindSchema.optional(),
+};
+
+export const pairRequestSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('local'), ...pairingFields, compatibility: z.boolean().optional() }).strict(),
+  z.object({
+    mode: z.literal('direct'),
+    ...pairingFields,
+    route: routeKindSchema.optional(),
+    link: z.string().trim().max(8192).optional(),
+    url: z.string().trim().max(2048).optional(),
+    code: pairingCredentialSchema.optional(),
+  }).strict(),
+  z.object({
+    mode: z.literal('connect'),
+    name: pairingFields.name,
+    kind: pairingFields.kind,
+    flowId: z.string().uuid(),
+    environmentId: environmentIdSchema,
+  }).strict(),
+]) satisfies z.ZodType<PairRequest>;

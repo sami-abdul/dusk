@@ -16,7 +16,6 @@ import {
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream,
 } from './types.js';
 
-export * from './contracts/connectors.schema.js';
 export * from './contracts/environments.schema.js';
 export * from './contracts/onboarding.schema.js';
 

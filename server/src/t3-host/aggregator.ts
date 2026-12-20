@@ -2,6 +2,7 @@ import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import type { T3HostAdapter } from './adapter.js';
+import type { EnvironmentSource } from '@dusk/shared/types';
 import type { Provider, ShellThread, StreamEvent } from './types.js';
 
 type Pending = NonNullable<ShellThread['pendingRuntimeRequest']>;
@@ -61,7 +62,8 @@ function reduce(host: Host, event: StreamEvent) {
   }
 }
 
-function tags(adapter: T3HostAdapter) {
+/** The card's `metadata.environment`, as the shared `EnvironmentSource` describes it. */
+function tags(adapter: T3HostAdapter): Omit<EnvironmentSource, 'threadId' | 'request' | 'signIn'> {
   const { host, status } = adapter;
   return { environmentId: host.id, environmentName: host.name, environmentKind: host.kind,
     activeRoute: host.activeRoute, stale: status !== 'online' && status !== 'compatibility', linkOut: host.linkOut };

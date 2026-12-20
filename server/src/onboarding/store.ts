@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import { mergePreferences as mergeDraft } from '@dusk/shared/types';
 import type { Store } from '../db.js';
 import type { CardKind } from '../types.js';
 import {
@@ -142,18 +143,12 @@ function parseStoredPreferences(json: string | null): OnboardingPreferences | nu
   }
 }
 
-/** Applies a partial edit. Lists and the maintenance model are replaced whole. */
+/** Applies a partial edit with the browser's own rule, then validates the result. */
 export function mergePreferences(
   base: OnboardingPreferences,
   patch: OnboardingPreferencesPatch
 ): OnboardingPreferences {
-  return onboardingPreferencesSchema.parse({
-    maintenanceModel: patch.maintenanceModel !== undefined ? patch.maintenanceModel : base.maintenanceModel,
-    quietHours: { ...base.quietHours, ...patch.quietHours },
-    alerts: { ...base.alerts, ...patch.alerts },
-    workspaceOverrides: patch.workspaceOverrides ?? base.workspaceOverrides,
-    connectorIntents: { ...base.connectorIntents, ...patch.connectorIntents },
-  });
+  return onboardingPreferencesSchema.parse(mergeDraft(base, patch));
 }
 
 /** Which committed alert toggle governs a card kind. Kinds without a toggle are always allowed. */

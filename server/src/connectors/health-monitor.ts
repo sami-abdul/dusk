@@ -1,7 +1,7 @@
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry } from './catalog.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
-import type { ConnectorHealthEventRow, ConnectorRecoveryAlertCard } from './types.js';
+import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard } from './types.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
 
@@ -39,16 +39,7 @@ export function createDefaultHealthProbeTransport(): HealthProbeTransport {
   };
 }
 
-export interface ConnectorProbeResult {
-  connectorId: string;
-  ok: boolean;
-  status: 'connected' | 'disconnected' | 'expired' | 'error';
-  latencyMs: number;
-  checkedAt: string;
-  summary: string;
-  needsReconnect: boolean;
-  alertCard: ConnectorRecoveryAlertCard | null;
-}
+export type { ConnectorProbeResult };
 
 export interface ConnectorHealthMonitorOptions {
   connectorStore: ConnectorStore;

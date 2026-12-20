@@ -6,7 +6,7 @@ export const ROUTE_LABELS: Record<RouteId, string> = {
   local: 'Local',
   lan: 'LAN',
   tailscale: 'Tailscale',
-  connect: 'T3 Connect',
+  t3_connect: 'T3 Connect',
 };
 
 /** Line colors on the map, one per kind of route. */
@@ -14,7 +14,7 @@ export const ROUTE_COLORS: Record<RouteId, string> = {
   local: '#2E8540',
   lan: '#3F5F9A',
   tailscale: '#6B5BB5',
-  connect: '#C2410C',
+  t3_connect: '#C2410C',
 };
 
 export const MAP_MAX_ENVIRONMENTS = 4;
@@ -37,7 +37,7 @@ export const SAMPLE_ENVIRONMENTS: readonly OnboardingEnvironment[] = [
     id: 'sample-build',
     label: 'Build server',
     detail: '9 threads',
-    routes: ['lan', 'tailscale', 'connect'],
+    routes: ['lan', 'tailscale', 't3_connect'],
     activeRoute: 'tailscale',
     online: true,
   },
@@ -45,8 +45,8 @@ export const SAMPLE_ENVIRONMENTS: readonly OnboardingEnvironment[] = [
     id: 'sample-lab',
     label: 'Home lab',
     detail: '2 threads',
-    routes: ['lan', 'connect'],
-    activeRoute: 'connect',
+    routes: ['lan', 't3_connect'],
+    activeRoute: 't3_connect',
     online: true,
   },
 ];

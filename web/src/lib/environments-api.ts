@@ -1,31 +1,25 @@
-import type { Environment, HostStatus, PairRequest, Patch, RouteKind } from '../../../server/src/t3-host/types';
+import {
+  ROUTE_LABELS,
+  type ConnectedMachine, type ConnectPoll, type ConnectSignIn, type EnvironmentList, type EnvironmentPatch,
+  type EnvironmentSource, type EnvironmentView, type HostStatus, type LocalDiscovery, type PairRequest,
+  type RouteKind, type RouteSuggestion,
+} from '@dusk/shared';
 import { apiFetch } from './api';
 import type { ThreadMessageItem } from './types';
 
-export type { PairRequest, Patch, RouteKind };
-export const routeLabels = { local: 'This device', lan: 'LAN', tailscale: 'Tailscale', t3_connect: 'T3 Connect' };
+// The records come from the shared contracts, so the server and the browser cannot drift apart.
+export type { ConnectedMachine, PairRequest, RouteKind };
+export type Patch = EnvironmentPatch;
+export type Suggestion = RouteSuggestion;
+export type Machine = EnvironmentView;
+export type MachineList = EnvironmentList;
+export type Discovery = LocalDiscovery;
+export type SignIn = ConnectSignIn;
+export type Source = EnvironmentSource;
+export const routeLabels = ROUTE_LABELS;
 export const statusLabel: Record<HostStatus, string> = {
   online: 'Online', connecting: 'Connecting', degraded: 'Offline', disabled: 'Off',
   sign_in: 'Pair again', compatibility: 'Local history',
-};
-export type Suggestion = { kind: RouteKind; origin: string };
-export type Machine = Environment & { status: HostStatus; suggestedRoutes: Suggestion[]; lastSyncedAt: string | null };
-export type MachineList = {
-  environments: Machine[];
-  connectAvailable: boolean;
-  summary: { total: number; links: number; online: number; degraded: number; disabled: number };
-};
-export type Discovery = { name: string; environmentId: string; mode: 'rpc' | 'compatibility' };
-export type SignIn = { flowId: string; userCode: string; verificationUrl: string; retryMs: number };
-export type ConnectedMachine = { environmentId: string; label: string };
-export type Source = {
-  environmentId: string;
-  environmentName: string;
-  threadId: string;
-  request: boolean;
-  signIn: boolean;
-  stale: boolean;
-  linkOut: 'web' | 'app';
 };
 export function openThread(link: string, source: unknown) {
   if ((source as Partial<Source>).linkOut !== 'web') return link;
@@ -43,7 +37,7 @@ export const environmentsApi = {
   discover: () => post<Discovery>('/discover-local'),
   pair: (input: PairRequest) => post<{ environment: Machine }>('/pair', input),
   start: () => post<SignIn>('/connect/start'),
-  poll: (flowId: string) => post<{ machines?: ConnectedMachine[]; retryMs?: number }>('/connect/poll', { flowId }),
+  poll: (flowId: string) => post<ConnectPoll>('/connect/poll', { flowId }),
   patch: (id: string, patch: Patch) => apiFetch<{ environment: Machine }>(base + path(id), {
     method: 'PATCH', body: JSON.stringify(patch),
   }),

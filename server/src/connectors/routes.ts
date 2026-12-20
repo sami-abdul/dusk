@@ -15,9 +15,14 @@ import type { ConnectorStore } from './store.js';
 import { isValidT3ServerName, type T3McpReuseService } from './t3-mcp-reuse.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type {
+  ConnectorHealthResponse,
   ConnectorPrivacyPolicy,
+  ConnectorProbeResponse,
   ConnectorPublicItem,
   ConnectorsOverviewResponse,
+  DismissNudgeResponse,
+  McpImportPreviewResponse,
+  OAuthStartResponse,
 } from './types.js';
 
 export const CONNECTOR_PRIVACY_POLICY: ConnectorPrivacyPolicy = {
@@ -229,7 +234,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         redirectUri: body.redirectUri ?? defaultRedirectUri,
         scopes: body.scopes,
       });
-      return { ok: true, ...started };
+      return { ok: true, ...started } satisfies OAuthStartResponse;
     } catch (err) {
       return sendConnectorError(reply, err);
     }
@@ -302,7 +307,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       return reply.code(404).send({ error: `Unknown connector: ${id}`, code: 'UNKNOWN_CONNECTOR' });
     }
     const probe = await deps.healthMonitor.probeConnector(id);
-    return { ok: probe.ok, probe };
+    return { ok: probe.ok, probe } satisfies ConnectorProbeResponse;
   });
 
   // PATCH /api/connectors/:id/routing — assigns connector (Tier A/B/C) to specific workspaces or `all`
@@ -382,7 +387,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     const body = importPreviewSchema.parse(req.body ?? {});
     try {
       const preview = previewMcpImport(body.content);
-      return { ok: true, ...preview };
+      return { ok: true, ...preview } satisfies McpImportPreviewResponse;
     } catch (err) {
       return sendConnectorError(reply, err);
     }
@@ -421,7 +426,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       connectors,
       alerts: scan.alerts,
       recentEvents: deps.connectorStore.listHealthEvents(undefined, 30),
-    };
+    } satisfies ConnectorHealthResponse;
   });
 
   // POST /api/connectors/nudges/dismiss — persists dismissal of a contextual in-card nudge
@@ -438,7 +443,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       ok: true,
       ...saved,
       dismissedNudges: deps.connectorStore.listDismissedNudges(),
-    };
+    } satisfies DismissNudgeResponse;
   });
 
   // POST /api/connectors/:id/send/confirm-token — issues single-use human confirmation token bound to payload

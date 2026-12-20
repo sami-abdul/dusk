@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { ConnectorStore } from './store.js';
 import type {
   DiscoveredT3McpServer,
+  T3McpBridge,
   T3McpReuseEntry,
   WorkspaceRoute,
   WorkspaceRouteMode,
@@ -226,11 +227,7 @@ export class T3McpReuseService {
     this.provider = provider;
   }
 
-  async listServers(): Promise<{
-    available: boolean;
-    error?: string;
-    servers: T3McpReuseEntry[];
-  }> {
+  async listServers(): Promise<T3McpBridge> {
     const discovered = await this.provider.listRegisteredServers();
     const persistedRows = this.store.listConnectors('tier_a');
     const persistedByKey = new Map(persistedRows.map((row) => [row.id, row]));

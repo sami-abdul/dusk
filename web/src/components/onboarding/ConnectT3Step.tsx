@@ -19,7 +19,7 @@ import {
 import type { OnboardingEnvironment, OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
-const ROUTE_PILLS: Record<RouteId, string> = { local: 'Local', lan: 'LAN', tailscale: 'Tailscale', connect: 'Connect' };
+const ROUTE_PILLS: Record<RouteId, string> = { local: 'Local', lan: 'LAN', tailscale: 'Tailscale', t3_connect: 'Connect' };
 
 export interface DirectPairRequest {
   kind: 'link' | 'code';

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { onboardingStateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance } from 'fastify';
 import { getT3DbChangeSignature } from '../collectors/t3.js';
 import type { RuntimeConfig } from '../types.js';
@@ -38,10 +39,11 @@ export interface OnboardingRouteDeps {
   now?: () => Date;
 }
 
+/** The record as the browser sees it. The shared schema drops anything the contract does not list. */
 export function toStateDto(record: OnboardingRecord, environment: OnboardingEnvironment): OnboardingStateDto {
   const finished = record.status === 'completed' || record.status === 'skipped';
   const shouldAutoStart = record.autoStart && !finished;
-  return {
+  return onboardingStateSchema.parse({
     status: record.status,
     installKind: record.installKind,
     currentStep: record.currentStep,
@@ -58,7 +60,7 @@ export function toStateDto(record: OnboardingRecord, environment: OnboardingEnvi
       showPill: !record.mobilePaired && !record.mobileNudgeDismissed && !shouldAutoStart,
     },
     environment,
-  };
+  });
 }
 
 /** Whether T3 runs on this machine: its database or its CLI is present. */

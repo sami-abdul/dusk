@@ -18,7 +18,10 @@ const host: Machine = {
   ],
 };
 const initialData: MachineList = {
-  environments: [host], connectAvailable: true,
+  environments: [host], connectAvailable: true, links: [
+    { environmentId: host.id, route: 'lan', active: false, health: 'offline' },
+    { environmentId: host.id, route: 'tailscale', active: true, health: 'healthy' },
+  ],
   summary: { total: 1, online: 1, links: 2, degraded: 0, disabled: 0 },
 };
 const render = (child: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{child}</FluidProvider>);

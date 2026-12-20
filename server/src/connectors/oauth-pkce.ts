@@ -3,7 +3,7 @@ import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from './catalog.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
-import type { StoredOAuthToken, TokenMetadataSummary } from './types.js';
+import type { OAuthStartResult, StoredOAuthToken, TokenMetadataSummary } from './types.js';
 
 const DEFAULT_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 256;
@@ -174,18 +174,7 @@ interface PendingPkceTransaction {
   demoMode: boolean;
 }
 
-export interface StartOAuthResult {
-  connectorId: string;
-  authorizationUrl: string;
-  state: string;
-  codeChallengeMethod: 'S256';
-  redirectUri: string;
-  scopes: string[];
-  expiresAt: string;
-  oauthConfigured: boolean;
-  demoMode: boolean;
-  warning: string | null;
-}
+export type StartOAuthResult = OAuthStartResult;
 
 export interface CompleteOAuthResult {
   connectorId: string;

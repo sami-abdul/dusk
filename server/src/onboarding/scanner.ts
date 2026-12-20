@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { applyClusterOverrides } from '@dusk/shared/types';
 import { runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
@@ -48,51 +49,8 @@ export function clusterIdFor(name: string): string {
 
 const UNSORTED_LABEL = 'Unsorted';
 
-/**
- * Renames clusters, then folds merged clusters into their targets. A merge whose target no longer
- * exists is ignored rather than hiding threads.
- */
-export function applyClusterOverrides(
-  clusters: readonly WorkspaceCluster[],
-  overrides: readonly WorkspaceClusterOverride[]
-): WorkspaceCluster[] {
-  const byId = new Map(clusters.map((c) => [c.id, { ...c, mergedFrom: [...c.mergedFrom] }]));
-  const mergeInto = new Map<string, string>();
-  for (const o of overrides) {
-    const cluster = byId.get(o.clusterId);
-    if (!cluster) continue;
-    if (o.label) cluster.label = o.label;
-    if (o.mergeInto) mergeInto.set(o.clusterId, o.mergeInto);
-  }
-  const finalTarget = (id: string): string | null => {
-    const seen = new Set<string>([id]);
-    let cursor = mergeInto.get(id);
-    let last: string | null = null;
-    while (cursor !== undefined && byId.has(cursor) && !seen.has(cursor)) {
-      seen.add(cursor);
-      last = cursor;
-      cursor = mergeInto.get(cursor);
-    }
-    return last;
-  };
-  const removed = new Set<string>();
-  for (const id of mergeInto.keys()) {
-    const target = finalTarget(id);
-    if (!target) continue;
-    const source = byId.get(id)!;
-    const into = byId.get(target)!;
-    into.threadCount += source.threadCount;
-    into.buriedAskCount += source.buriedAskCount;
-    into.projectCount += source.projectCount;
-    into.mergedFrom.push(source.id);
-    removed.add(id);
-  }
-  for (const cluster of byId.values()) {
-    // Report every cluster folded in, including those folded into a cluster that merged later.
-    cluster.mergedFrom = cluster.mergedFrom.filter((id) => removed.has(id));
-  }
-  return sortClusters([...byId.values()].filter((c) => !removed.has(c.id)));
-}
+// The browser applies the same rule, so it lives in @dusk/shared.
+export { applyClusterOverrides };
 
 function sortClusters(clusters: WorkspaceCluster[]): WorkspaceCluster[] {
   return clusters.sort((a, b) => b.threadCount - a.threadCount || a.label.localeCompare(b.label));
