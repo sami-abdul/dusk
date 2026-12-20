@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import {
   dedupeKeyForVaultFilename,
   deriveStoredConversationKey,
@@ -32,6 +33,12 @@ import type {
 
 function normalizeContact(value: unknown): string {
   return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
+}
+
+function nextCardVersion(previous: string, nowMs = Date.now()): string {
+  // A sync and an answer can land in the same millisecond.
+  const previousMs = Date.parse(previous);
+  return new Date(previousMs >= nowMs ? previousMs + 1 : nowMs).toISOString();
 }
 
 // File timestamps change when a snapshot is copied. Use the source event, including repeated text.
@@ -517,19 +524,6 @@ export class Store {
     return row ? this.rowToCard(row) : null;
   }
 
-  private getCardRowByFingerprint(
-    fingerprint: string
-  ): (InboxCard & { manualPriorityOverride: boolean }) | null {
-    const row = this.db
-      .prepare('SELECT * FROM cards WHERE fingerprint = ?')
-      .get(fingerprint) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    return {
-      ...this.rowToCard(row),
-      manualPriorityOverride: Boolean(row.manual_priority_override),
-    };
-  }
-
   getCardById(id: string): InboxCard | null {
     const row = this.db
       .prepare('SELECT * FROM cards WHERE id = ?')
@@ -765,35 +759,44 @@ export class Store {
     });
   }
 
-  private refreshDecisionSummary(card: InboxCard): InboxCard {
-    if (card.status !== 'open' || !card.metadata.answeredDecisions) return card;
+  private decisionSummaryColumns(card: InboxCard) {
+    if (card.status !== 'open' || !card.metadata.answeredDecisions) return null;
     const fields = remainingDecisionSummary(card);
-    if (!fields) return card;
+    if (!fields) return null;
     const evaluated = evaluateCardWithRules({ ...card, ...fields }, this.listRules());
-    this.db.prepare(`UPDATE cards SET title = ?, summary = ?, due_at = ?, default_deadline_pkt = ?,
-      recommended_default = ?, base_priority = ?, priority = ?, score = ?, metadata_json = ? WHERE id = ?`)
-      .run(fields.title, fields.summary, fields.dueAt, fields.defaultDeadlinePkt,
-        fields.recommendedDefault, fields.basePriority, card.manualPriorityOverride ? card.priority : evaluated.priority,
-        card.manualPriorityOverride ? card.score : evaluated.score,
-        JSON.stringify({ ...card.metadata, remainingCount: fields.remainingCount }), card.id);
-    return this.getCardById(card.id)!;
+    return {
+      title: fields.title, summary: fields.summary, due_at: fields.dueAt,
+      default_deadline_pkt: fields.defaultDeadlinePkt, recommended_default: fields.recommendedDefault,
+      base_priority: fields.basePriority,
+      priority: card.manualPriorityOverride ? card.priority : evaluated.priority,
+      score: card.manualPriorityOverride ? card.score : evaluated.score,
+      metadata_json: JSON.stringify({ ...card.metadata, remainingCount: fields.remainingCount }),
+    };
+  }
+
+  private updateCardColumns(id: string, columns: Record<string, string | number | null>): void {
+    // Column names come only from the fixed mappings here. Bind all input values.
+    const assignments = Object.keys(columns).map((name) => name + ' = ?').join(', ');
+    this.db.prepare(`UPDATE cards SET ${assignments} WHERE id = ?`).run(...Object.values(columns), id);
   }
 
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
-    const now = new Date().toISOString();
-    this.db
-      .prepare(`UPDATE cards SET metadata_json = ?, updated_at = ? WHERE id = ?`)
-      .run(JSON.stringify(metadata), now, id);
     const card = this.getCardById(id);
-    return card ? this.refreshDecisionSummary(card) : null;
+    if (!card) return null;
+    this.updateCardColumns(id, {
+      metadata_json: JSON.stringify(metadata),
+      updated_at: nextCardVersion(card.updatedAt),
+      ...this.decisionSummaryColumns({ ...card, metadata }),
+    });
+    return this.getCardById(id);
   }
 
   upsertCard(
     input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string }
-  ): { card: InboxCard; isNew: boolean } {
-    const now = new Date().toISOString();
+  ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
-    let existing = this.getCardRowByFingerprint(input.fingerprint);
+    const now = new Date(nowMs).toISOString();
+    let existing = this.getCardByFingerprint(input.fingerprint);
     if (!existing && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
@@ -803,17 +806,9 @@ export class Store {
              AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL LIMIT 1`
         )
         .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
-      if (migratedRow) {
-        this.db
-          .prepare(`UPDATE cards SET fingerprint = ? WHERE id = ?`)
-          .run(input.fingerprint, String(migratedRow.id));
-        existing = {
-          ...this.rowToCard(migratedRow),
-          fingerprint: input.fingerprint,
-          manualPriorityOverride: Boolean(migratedRow.manual_priority_override),
-        };
-      }
+      if (migratedRow) existing = this.rowToCard(migratedRow);
     }
+    let isNew = !existing;
     if (existing) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
@@ -893,8 +888,7 @@ export class Store {
         nextStatus === 'done' || nextStatus === 'hidden'
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : input.resolutionNote
           : null;
-      const nextResolvedAt =
-        nextStatus === 'done' ? existing.resolvedAt ?? now : null;
+      const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? existing.snoozedUntil : null;
 
@@ -927,97 +921,43 @@ export class Store {
           : input.askCreatedAt
         : existing.askCreatedAt;
 
-      this.db
-        .prepare(
-          `UPDATE cards SET
-            kind = ?, workspace = ?, priority = ?, base_priority = ?, score = ?, status = ?,
-            title = ?, summary = ?, body = ?, recommended_default = ?, default_deadline_pkt = ?,
-            due_at = ?, ask_message_id = ?, reversible_default = ?, items_json = ?, thread_id = ?,
-            thread_title = ?, thread_link = ?, source_ref = ?, sender = ?, channel = ?,
-            buried_turns = ?, ask_created_at = ?, snoozed_until = ?, resolved_at = ?,
-            resolution_note = ?, applied_rule_ids_json = ?, metadata_json = ?, updated_at = ?
-           WHERE id = ?`
-        )
-        .run(
-          input.kind,
-          input.workspace,
-          nextPriority,
-          input.basePriority,
-          nextScore,
-          nextStatus,
-          input.title,
-          input.summary,
-          input.body,
-          input.recommendedDefault,
-          input.defaultDeadlinePkt,
-          input.dueAt ?? null,
-          input.askMessageId ?? null,
-          input.reversibleDefault ? 1 : 0,
-          JSON.stringify(input.items),
-          input.threadId,
-          input.threadTitle,
-          input.threadLink,
-          input.sourceRef,
-          input.sender,
-          input.channel,
-          input.buriedTurns,
-          nextAskCreatedAt,
-          nextSnoozedUntil,
-          nextResolvedAt,
-          nextResolutionNote,
-          JSON.stringify(input.appliedRuleIds),
-          JSON.stringify(mergedMetadata),
-          now,
-          existing.id
-        );
-      return { card: this.refreshDecisionSummary(this.getCardById(existing.id)!), isNew: isReopenedEpisode };
+      isNew = isReopenedEpisode;
+      input = {
+        ...input, priority: nextPriority, score: nextScore, status: nextStatus,
+        askCreatedAt: nextAskCreatedAt, snoozedUntil: nextSnoozedUntil,
+        resolvedAt: nextResolvedAt, resolutionNote: nextResolutionNote, metadata: mergedMetadata,
+      };
     }
 
-    const id = input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
-    this.db
-      .prepare(
-        `INSERT INTO cards (
-          id, fingerprint, kind, workspace, priority, base_priority, manual_priority_override, score, status,
-          title, summary, body, recommended_default, default_deadline_pkt, due_at, ask_message_id, reversible_default,
-          items_json, thread_id, thread_title, thread_link, source_ref, sender, channel,
-          buried_turns, ask_created_at, snoozed_until, resolved_at, resolution_note,
-          applied_rule_ids_json, metadata_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        input.fingerprint,
-        input.kind,
-        input.workspace,
-        input.priority,
-        input.basePriority,
-        input.score,
-        input.status,
-        input.title,
-        input.summary,
-        input.body,
-        input.recommendedDefault,
-        input.defaultDeadlinePkt,
-        input.dueAt ?? null,
-        input.askMessageId ?? null,
-        input.reversibleDefault ? 1 : 0,
-        JSON.stringify(input.items),
-        input.threadId,
-        input.threadTitle,
-        input.threadLink,
-        input.sourceRef,
-        input.sender,
-        input.channel,
-        input.buriedTurns,
-        input.askCreatedAt,
-        input.snoozedUntil,
-        input.resolvedAt,
-        input.resolutionNote,
-        JSON.stringify(input.appliedRuleIds),
-        JSON.stringify(input.metadata),
-        now
-      );
-    return { card: this.refreshDecisionSummary(this.getCardById(id)!), isNew: true };
+    const id = existing?.id ?? input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
+    const columns = {
+      fingerprint: input.fingerprint, kind: input.kind, workspace: input.workspace,
+      priority: input.priority, base_priority: input.basePriority, score: input.score, status: input.status,
+      title: input.title, summary: input.summary, body: input.body,
+      recommended_default: input.recommendedDefault, default_deadline_pkt: input.defaultDeadlinePkt,
+      due_at: input.dueAt ?? null, ask_message_id: input.askMessageId ?? null,
+      reversible_default: input.reversibleDefault ? 1 : 0, items_json: JSON.stringify(input.items),
+      thread_id: input.threadId, thread_title: input.threadTitle, thread_link: input.threadLink,
+      source_ref: input.sourceRef, sender: input.sender, channel: input.channel,
+      buried_turns: input.buriedTurns, ask_created_at: input.askCreatedAt,
+      snoozed_until: input.snoozedUntil, resolved_at: input.resolvedAt, resolution_note: input.resolutionNote,
+      applied_rule_ids_json: JSON.stringify(input.appliedRuleIds), metadata_json: JSON.stringify(input.metadata),
+      updated_at: existing?.updatedAt ?? now,
+    };
+    // Compare the final card as it would be read, including normalized legacy
+    // items and the summary of any decisions the operator has yet to answer.
+    const asCard = () => this.rowToCard({ ...columns, id, manual_priority_override: existing?.manualPriorityOverride });
+    if (input.metadata.answeredDecisions) Object.assign(columns, this.decisionSummaryColumns(asCard()));
+    if (existing) {
+      if (isDeepStrictEqual(existing, asCard())) return { card: existing, isNew: false, changed: false };
+      columns.updated_at = nextCardVersion(existing.updatedAt, nowMs);
+      this.updateCardColumns(id, columns);
+    } else {
+      const names = Object.keys(columns);
+      this.db.prepare(`INSERT INTO cards (id, ${names.join(', ')}) VALUES (?, ${names.map(() => '?').join(', ')})`)
+        .run(id, ...Object.values(columns));
+    }
+    return { card: this.getCardById(id)!, isNew, changed: true };
   }
 
   updateCardStatus(

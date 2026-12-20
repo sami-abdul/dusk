@@ -47,7 +47,12 @@ type McpFailure = {
 };
 
 type InitResult = { ok: true } | McpFailure;
-type CallOptions = { timeoutMs?: number; rawResult?: boolean; expectedQuestionsHash?: string };
+type CallOptions = {
+  timeoutMs?: number;
+  rawResult?: boolean;
+  expectedQuestionsHash?: string;
+  expectedTurnItemId?: string;
+};
 export type T3McpCallResult<T> = { ok: true; data: T } | McpFailure;
 
 function isSafeMcpUrl(raw: string): string | null {
@@ -296,7 +301,15 @@ function isRecord(value: unknown): value is ToolPart {
 // JSON text can disagree, and either one can contain further result wrappers.
 export function inspectT3Result(result: unknown) {
   const parts: ToolPart[] = [];
-  const queue: unknown[] = [result];
+  const queue: unknown[] = [];
+  const envelopeIds: unknown[] = [];
+  // Only envelopes can use "id" as a request alias. Questions and options
+  // have independent IDs, but still need all the other nested checks.
+  const enqueueEnvelope = (value: unknown) => {
+    if (isRecord(value) && 'id' in value) envelopeIds.push(value.id);
+    queue.push(value);
+  };
+  enqueueEnvelope(result);
   let malformed = !isRecord(result);
   let failed = false;
   for (const value of queue) {
@@ -311,7 +324,11 @@ export function inspectT3Result(result: unknown) {
     if ('structuredContent' in value && !isRecord(value.structuredContent)) malformed = true;
     for (const [key, child] of Object.entries(value)) {
       if (key !== 'content') {
-        if (child && typeof child === 'object') queue.push(child);
+        if (child && typeof child === 'object') {
+          if (['structuredContent', 'request', 'result', 'payload', 'data', 'response'].includes(key)) {
+            enqueueEnvelope(child);
+          } else queue.push(child);
+        }
         continue;
       }
       if (!Array.isArray(child)) {
@@ -326,7 +343,7 @@ export function inspectT3Result(result: unknown) {
         queue.push(block);
         try {
           const parsed: unknown = JSON.parse(block.text);
-          if (isRecord(parsed)) queue.push(parsed);
+          if (isRecord(parsed)) enqueueEnvelope(parsed);
           else malformed = true;
         } catch {
           // A structured result may include a plain-language summary.
@@ -335,7 +352,19 @@ export function inspectT3Result(result: unknown) {
       }
     }
   }
-  return { parts, malformed, failed };
+  return { parts, malformed, failed, envelopeIds };
+}
+
+export function pendingRequestIdentity(
+  { parts, envelopeIds }: ReturnType<typeof inspectT3Result>,
+  requestId: string,
+  turnItemId?: string
+): 'match' | 'conflict' | 'missing' {
+  if (parts.some((part) =>
+    ('requestId' in part && part.requestId !== requestId) ||
+    (turnItemId !== undefined && 'turnItemId' in part && part.turnItemId !== turnItemId)
+  ) || envelopeIds.some((id) => id !== requestId && (turnItemId === undefined || id !== turnItemId))) return 'conflict';
+  return envelopeIds.length || parts.some((part) => part.requestId === requestId) ? 'match' : 'missing';
 }
 
 export function t3MutationStatus(
@@ -343,15 +372,18 @@ export function t3MutationStatus(
   operation: 'responded' | 'settled',
   threadId: string,
   requestId?: string,
-  expectedQuestionsHash?: string
+  expectedQuestionsHash?: string,
+  expectedTurnItemId?: string
 ): 'confirmed' | 'rejected' | 'unknown' {
-  const { parts, malformed, failed } = inspectT3Result(result);
+  const inspected = inspectT3Result(result);
+  const { parts, malformed, failed } = inspected;
+  if (requestId !== undefined && pendingRequestIdentity(inspected, requestId, expectedTurnItemId) === 'conflict') {
+    return 'unknown';
+  }
   if (parts.some((part) =>
     ('threadId' in part && part.threadId !== threadId) ||
     (expectedQuestionsHash && 'questionsHash' in part &&
-      (typeof part.questionsHash !== 'string' || part.questionsHash.toLowerCase() !== expectedQuestionsHash)) ||
-    (requestId !== undefined && (('requestId' in part && part.requestId !== requestId) ||
-      ('turnItemId' in part && part.turnItemId !== requestId)))
+      (typeof part.questionsHash !== 'string' || part.questionsHash.toLowerCase() !== expectedQuestionsHash))
   )) return 'unknown';
   // MCP tool errors can carry a plain-text diagnostic instead of JSON.
   if (failed || parts.some((part) => part.settled === false || part.responded === false)) return 'rejected';
@@ -581,7 +613,7 @@ export class T3McpClient {
       if (!posted.ok) return posted;
       const { response } = posted;
       if (response.status === 401 || response.status === 403) {
-        return { ok: false, error: 'T3 MCP authentication rejected', status: response.status, unavailable: true };
+        return { ok: false, error: 'T3 MCP authentication rejected', status: response.status, unavailable: true, rejected: true };
       }
       if (response.status < 200 || response.status >= 300) {
         return {
@@ -655,7 +687,7 @@ export class T3McpClient {
 
   private async invoke<T>(
     toolName: string, args: Record<string, unknown>,
-    { timeoutMs = DEFAULT_CALL_TIMEOUT_MS, rawResult, expectedQuestionsHash }: CallOptions
+    { timeoutMs = DEFAULT_CALL_TIMEOUT_MS, rawResult, expectedQuestionsHash, expectedTurnItemId }: CallOptions
   ): Promise<T3McpCallResult<T>> {
     const url = await this.resolveUrl(false);
     if (!url) {
@@ -695,11 +727,13 @@ export class T3McpClient {
       }
 
       if (response.status === 401 || response.status === 403) {
+        // Authentication failed before tool execution. Leave retry to the caller.
         return {
           ok: false,
           error: 'T3 MCP authentication rejected',
           status: response.status,
           unavailable: true,
+          rejected: true,
         };
       }
       if (response.status < 200 || response.status >= 300) {
@@ -736,7 +770,7 @@ export class T3McpClient {
       }
       if (responding) {
         const status = t3MutationStatus(
-          envelope.result, 'responded', String(args.threadId), String(args.requestId), expectedQuestionsHash
+          envelope.result, 'responded', String(args.threadId), String(args.requestId), expectedQuestionsHash, expectedTurnItemId
         );
         if (status !== 'confirmed') {
           return { ok: false, rejected: status === 'rejected', error: 'T3 did not confirm the answer. Check the request in T3.' };

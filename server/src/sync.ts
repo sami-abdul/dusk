@@ -150,7 +150,7 @@ export class SyncEngine {
       if (c.threadId) cardThreadById.set(c.id, c.threadId);
       cardById.set(
         c.id,
-        `${c.status}|${c.askMessageId ?? ''}|${c.priority}|${c.buriedTurns}|${c.summary}|${JSON.stringify(c.metadata.t3RuntimeRequest ?? null)}`
+        `${c.updatedAt}|${c.status}|${c.askMessageId ?? ''}|${c.priority}|${c.buriedTurns}|${c.summary}|${JSON.stringify(c.metadata.t3RuntimeRequest ?? null)}`
       );
     }
     const workstreamSig = JSON.stringify(
@@ -506,10 +506,11 @@ export class SyncEngine {
         ...(t3Res.t3Error ? [] : t3Res.cards),
         ...(runtime.error ? [] : runtime.cards.map(runtimeCardForStorage)),
       ];
+      let upsertChanged = false;
       for (const rawCard of candidateCards) {
         if (rawCard.threadId && this.settledDuringSync.has(rawCard.threadId)) continue;
         const evaluated = evaluateCardWithRules(rawCard, rules);
-        this.store.upsertCard({
+        const { changed } = this.store.upsertCard({
           ...rawCard,
           priority: evaluated.priority,
           score: evaluated.score,
@@ -517,6 +518,7 @@ export class SyncEngine {
           resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
           appliedRuleIds: evaluated.appliedRuleIds,
         });
+        if (changed) upsertChanged = true;
       }
 
       if (!t3Res.t3Error && autoReconcileEnabled) {
@@ -568,6 +570,7 @@ export class SyncEngine {
         before.cardById.size !== after.cardById.size ||
         Array.from(after.cardById.entries()).some(([id, sig]) => before.cardById.get(id) !== sig);
       const snapshotChanged =
+        upsertChanged ||
         cardsChanged ||
         before.workstreamSig !== after.workstreamSig ||
         before.activeRunSig !== after.activeRunSig ||

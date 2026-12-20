@@ -14,6 +14,8 @@ export interface DecisionSelectionInput {
   awaitOperator?: boolean;
   expectedDefaultAction?: string;
   expectedItemHash?: string;
+  /** null means the operator saw this item unanswered. Omitted by older clients. */
+  expectedPriorAnsweredAt?: string | null;
 }
 
 export interface DecisionRequestPayload {
@@ -50,6 +52,14 @@ export interface DecisionCompositionError {
   ok: false;
   status: 400 | 409;
   error: string;
+}
+
+export function staleDecisionError(itemNumber: number): DecisionCompositionError {
+  return {
+    ok: false,
+    status: 409,
+    error: `Item ${itemNumber} was already answered or changed in another tab or sync. Refresh to review the latest decision before sending.`,
+  };
 }
 
 export function hashDecisionItem(item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>): string {
@@ -108,7 +118,8 @@ export function isDecisionItemSensitive(
 // Keep the original item indices for subsequent decisions and stale-ask checks.
 export function remainingDecisionSummary(card: InboxCard) {
   const answered = extractValidAnsweredDecisions(card);
-  if (Object.keys(answered).length === 0) return null;
+  // Reopening the last answer must also restore the first ask and full count.
+  if (!Object.keys(answered).length && card.remainingCount === undefined) return null;
   const remaining = card.items.filter((_, i) => !answered[String(i)]);
   const first = remaining[0];
   const earliest = remaining.filter((item) => item.deadlineAt && Number.isFinite(Date.parse(item.deadlineAt)))
@@ -132,6 +143,25 @@ export function remainingDecisionSummary(card: InboxCard) {
     remainingCount: remaining.length,
     priority,
     basePriority: priority,
+  };
+}
+
+/** Apply only the selected indices, preserving other answers that arrived during dispatch. */
+export function mergeDecisionProgress(
+  card: InboxCard,
+  payload: DecisionRequestPayload,
+  current: Record<string, StoredAnsweredDecision>,
+  selected: Record<string, StoredAnsweredDecision>
+): Pick<DecisionCompositionResult, 'allResolved' | 'nextAnsweredDecisions'> {
+  const items = { ...current };
+  for (const { index } of payload.decisions ?? []) {
+    if (selected[index]) items[index] = selected[index];
+    else delete items[index]; // Deferred or waiting for the operator.
+  }
+  // Validation already requires a note or attachment when there are no items.
+  return {
+    allResolved: payload.markDone !== false && card.items.every((_, index) => Boolean(items[index])),
+    nextAnsweredDecisions: { askMessageId: card.askMessageId ?? null, items },
   };
 }
 
@@ -172,6 +202,8 @@ export function validateAndComposeDecisions(
 
   const seenIndices = new Set<number>();
   const decisions = payload.decisions ?? [];
+  const prevAnswered = extractValidAnsweredDecisions(card);
+  let answeredAtMs = Date.now();
   for (const d of decisions) {
     if (!Number.isInteger(d.index) || d.index < 0 || d.index >= card.items.length) {
       return {
@@ -191,6 +223,16 @@ export function validateAndComposeDecisions(
 
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
+    const prev = prevAnswered[String(d.index)] ?? null;
+    if (d.expectedPriorAnsweredAt !== undefined &&
+        (prev?.answeredAt ?? null) !== (d.expectedPriorAnsweredAt ?? null)) {
+      return staleDecisionError(itemNum);
+    }
+    // An intentional change needs a fresh version even in the same clock tick.
+    if (prev) {
+      const previousMs = Date.parse(prev.answeredAt);
+      if (previousMs >= answeredAtMs) answeredAtMs = previousMs + 1;
+    }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
     if (d.choice === 'approve' && !hasRealDefault && requiresExplicitAnswer(item.ask)) {
@@ -289,8 +331,8 @@ export function validateAndComposeDecisions(
   }
 
   const sortedDecisions = decisions.slice().sort((a, b) => a.index - b.index);
-  const nowIso = new Date().toISOString();
-  const prevAnswered = extractValidAnsweredDecisions(card);
+  const nowIso = new Date(answeredAtMs).toISOString();
+  const selected: Record<string, StoredAnsweredDecision> = {};
 
   const summaryLines: string[] = [];
   const multi = card.items.length > 1;
@@ -325,10 +367,8 @@ export function validateAndComposeDecisions(
 
     if (line) summaryLines.push(line);
 
-    if (d.choice === 'hold' || d.awaitOperator) {
-      delete prevAnswered[String(d.index)];
-    } else {
-      prevAnswered[String(d.index)] = {
+    if (d.choice !== 'hold' && !d.awaitOperator) {
+      selected[String(d.index)] = {
         choice: d.choice,
         text: storedText,
         answeredAt: nowIso,
@@ -353,21 +393,10 @@ export function validateAndComposeDecisions(
   }
 
   const message = sections.join('\n\n').trim();
-  const hasHold = sortedDecisions.some((d) => d.choice === 'hold' || d.awaitOperator);
-  const everyItemAnswered =
-    card.items.length === 0
-      ? Boolean(note || canonicalAttachmentPaths.length > 0)
-      : card.items.every((_it, idx) => Boolean(prevAnswered[String(idx)]));
-  const allResolved = !hasHold && everyItemAnswered && payload.markDone !== false;
-
   return {
     ok: true,
     message,
-    allResolved,
-    nextAnsweredDecisions: {
-      askMessageId: card.askMessageId ?? null,
-      items: prevAnswered,
-    },
+    ...mergeDecisionProgress(card, payload, prevAnswered, selected),
     summaryLines,
   };
 }

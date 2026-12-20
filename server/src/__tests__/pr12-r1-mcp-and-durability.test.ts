@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,12 +9,14 @@ import * as dispatch from '../actions/t3-dispatch.js';
 import * as t3 from '../collectors/t3.js';
 import * as runtime from '../collectors/t3-runtime-requests.js';
 import { createApp } from '../index.js';
+import { extractValidAnsweredDecisions, hashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { getProviderCatalog, ProviderCatalogService } from '../services/provider-catalog.js';
 import { createDefaultT3McpTransport, t3MutationStatus, T3McpClient, type T3McpTransport } from '../services/t3-mcp.js';
 import type { InboxCard, ThreadMessageItem } from '../types.js';
 
 const threadId = 'thread-one';
 const requestId = 'request-one';
+const turnItemId = 'turn-one';
 const questions = [{ id: 'target', question: 'Choose a target' }];
 const hash = (input: unknown) => runtime.computeQuestionsHash(runtime.normalizeRuntimeQuestions(input));
 const expectedQuestionsHash = hash(questions);
@@ -86,11 +88,11 @@ afterEach(async () => {
 });
 
 describe('pending request validation across MCP representations', () => {
-  async function pending(overrides: Record<string, unknown>, id = requestId) {
+  async function pending(overrides: Record<string, unknown>, id = requestId, dbPath = ':memory:') {
     const calls: string[] = [];
     const request = { ...read, requestId: id };
     const lookup = vi.spyOn(runtime, 'lookupT3RuntimeRequest').mockResolvedValue({
-      found: true, type: 'user_input_request', requestId: id, questionsHash: expectedQuestionsHash, terminal: false,
+      found: true, type: 'user_input_request', requestId: id, turnItemId, questionsHash: expectedQuestionsHash, terminal: false,
     });
     const results: Record<string, unknown> = {
       read: textResult({ result: { payload: { request } } }),
@@ -104,16 +106,52 @@ describe('pending request validation across MCP representations', () => {
       if (results[action] instanceof Error) throw results[action];
       return results[action];
     });
-    const { app, store } = await open(mcp);
+    const { store } = await open(mcp, dbPath);
     const { card } = store.upsertCard({
       ...cardInput(), metadata: { t3RuntimeRequest: { ...request, questionsHash: expectedQuestionsHash } },
     });
     const post = (clientRequestId = 'answer', url = '/api/threads/thread-one/requests/' + id + '/respond') =>
-      app.inject({
+      server!.app.inject({
         method: 'POST', url, payload: { answers: { target: 'test' }, expectedQuestionsHash, clientRequestId },
       });
-    return { post, calls, lookup, results, mcp, state: () => store.getCardById(card.id)?.status };
+    return { post, calls, lookup, results, mcp, state: () => server!.store.getCardById(card.id)?.status };
   }
+
+  it.each(['projection', 'card', 'unknown'])('accepts distinct request and turn IDs with turn ID from %s', async (source) => {
+    const identity = { threadId, requestId, turnItemId };
+    const { post, lookup, calls, state } = await pending({
+      read: textResult({ payload: { request: { ...read, turnItemId } } }),
+      respond: { structuredContent: { responded: true, result: identity } },
+    });
+    if (source !== 'projection') lookup.mockResolvedValue({ found: false });
+    if (source === 'card') {
+      server!.store.updateCardMetadata('card-one', {
+        t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash },
+      });
+    }
+    expect((await post()).statusCode).toBe(200);
+    expect(state()).toBe('done');
+    expect((await post()).statusCode).toBe(409);
+    expect(calls).toEqual(['read', 'respond', 'list']);
+  });
+
+  it.each([requestId, turnItemId])('recognizes request envelope id %s independently of question IDs', async (id) => {
+    const { post, calls } = await pending({
+      read: textResult({ request: { id, threadId, questions } }),
+      respond: textResult({ result: { id, threadId, responded: true } }),
+    });
+    expect((await post()).statusCode).toBe(200);
+    expect(calls).toEqual(['read', 'respond', 'list']);
+  });
+
+  it.each(['read', 'respond'])('rejects a nested requestId equal to the turn ID on %s', async (action) => {
+    const { post, calls, state } = await pending({
+      [action]: textResult({ ...read, turnItemId, responded: true, payload: { requestId: turnItemId } }),
+    });
+    expect((await post()).statusCode).toBe(action === 'read' ? 409 : 502);
+    expect(calls).toEqual(action === 'read' ? ['read'] : ['read', 'respond']);
+    expect(state()).toBe('open');
+  });
 
   it.each(['/api/runtime-requests/thread-one/', '/api/threads/thread-one/requests/'])(
     'accepts a 250-character ID and a sequence-only response on %s', async (prefix) => {
@@ -165,6 +203,31 @@ describe('pending request validation across MCP representations', () => {
   });
 
   it.each([
+    [401, 'answer'], [401, 'fresh'], [403, 'answer'], [403, 'fresh'],
+  ] as const)('allows retry after HTTP %i and restart with ID %s', async (status, retryId) => {
+    const dbPath = file('pending.sqlite');
+    const { post, mcp, state } = await pending({ respond: sequenceResult }, requestId, dbPath);
+    const send = mcp.postJson;
+    let attempts = 0;
+    mcp.postJson = async (...args) => {
+      if (JSON.parse(args[2]).params?.arguments?.action === 'respond' && ++attempts === 1) {
+        return { status, headers: {}, body: '' };
+      }
+      return send(...args);
+    };
+    const refused = await post();
+    expect(refused.statusCode).toBe(503);
+    expect(refused.json().dispatchFailedBeforeDelivery).toBe(true);
+    expect(state()).toBe('open');
+    expect(attempts).toBe(1);
+    await open(mcp, dbPath);
+    expect((await post(retryId)).statusCode).toBe(200);
+    expect((await post(retryId)).statusCode).toBe(409);
+    expect(attempts).toBe(2);
+    expect(state()).toBe('done');
+  });
+
+  it.each([
     new Error('Connection lost'), new DOMException('Timed out', 'TimeoutError'), {},
     textResult({ sequence: 989, payload: { requestId: 'other' } }),
     textResult({ sequence: 989, result: { threadId: 'other' } }),
@@ -192,6 +255,7 @@ describe('pending request validation across MCP representations', () => {
     ['empty payload', { ...read, payload: {} }, 502],
     ['no payload', {}, 409],
     ['replaced request', { ...read, data: { request: { requestId: 'other' } } }, 409],
+    ['other request alias', { ...read, data: { request: { id: 'other' } } }, 409],
     ['other turn item', textResult({ ...read, payload: { turnItemId: 'other' } }), 409],
     ['outer request conflict', { requestId: 'other', structuredContent: read }, 409],
     ['outer thread conflict', { threadId: 'other', structuredContent: read }, 409],
@@ -256,9 +320,49 @@ describe('pending request validation across MCP representations', () => {
     expect((await post()).json()).toMatchObject({ stillPending: false, resolved: true });
     expect(state()).toBe('done');
   });
+
+  it.each([true, false])('keeps the prompt open on a turn-only list entry, local turn known: %s', async (known) => {
+    const { post, state, lookup } = await pending({ list: { items: [{ turnItemId }] } });
+    if (!known) lookup.mockResolvedValue({ found: false });
+    expect((await post()).json()).toMatchObject({ stillPending: true, resolved: false });
+    expect(state()).toBe('open');
+  });
 });
 
 describe('free-text replies while T3 is waiting for input', () => {
+  it('blocks a sibling approval before reserving it when a prompt appears during preflight', async () => {
+    const { app, store } = await open();
+    const input = cardInput();
+    input.items[0].ask = 'May I proceed?';
+    const { card } = store.upsertCard(input);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const reserve = vi.spyOn(store, 'reserveClientRequest');
+    vi.spyOn(t3, 'latestAssistantAt').mockImplementationOnce(async () => {
+      store.upsertCard({ ...cardInput(), id: 'native', fingerprint: 'native', metadata: { t3RuntimeRequest: read } });
+      return now;
+    }).mockResolvedValue(now);
+    const approve = () => app.inject({
+      method: 'POST', url: '/api/cards/card-one/decide',
+      payload: {
+        decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }],
+        expectedAskMessageId: card.askMessageId, clientRequestId: 'approval',
+      },
+    });
+    const conflict = await approve();
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json()).toMatchObject({
+      error: expect.stringMatching(/native T3 prompt/i), dispatchFailedBeforeDelivery: true,
+    });
+    expect(store.getCardById(card.id)).toEqual(card);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    store.updateCardStatus('native', 'done');
+    expect((await approve()).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][2]).toContain('Approved. Please proceed.');
+    expect(store.getCardById(card.id)?.status).toBe('done');
+  });
+
   it.each(['type', 'kind'])('blocks sibling replies and sends native answers verbatim using %s', async (field) => {
     const { app, store } = await open();
     const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
@@ -312,7 +416,7 @@ describe('MCP transport and settlement', () => {
   });
 
   it.each(['responded', 'settled'] as const)('checks the sequence and all nested evidence for %s', (operation) => {
-    const status = (result: unknown) => t3MutationStatus(result, operation, threadId, requestId);
+    const status = (result: unknown) => t3MutationStatus(result, operation, threadId, requestId, undefined, turnItemId);
     expect(status(textResult({ sequence: 0 }))).toBe('confirmed');
     for (const sequence of [-1, 0.1, '989', null, NaN, Infinity]) {
       expect(status({ sequence })).toBe('unknown');
@@ -525,6 +629,108 @@ process.stdout.write(JSON.stringify(rows));
 }
 
 describe('sync reconciliation', () => {
+  it('preserves the version of an unchanged card after applying manual priority and partial decisions', async () => {
+    const { store, app } = await open();
+    const input = cardInput();
+    input.items.push({ ...input.items[0], ask: 'Second question' });
+    input.metadata = { nested: { first: 1, second: 2 } };
+    const inserted = store.upsertCard(input);
+    expect(inserted.changed).toBe(true);
+    expect(store.upsertCard(input)).toMatchObject({ changed: false, isNew: false, card: inserted.card });
+    vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(inserted.card.updatedAt));
+    const answer = await app.inject({
+      method: 'POST', url: '/api/cards/card-one/decide',
+      payload: { decisions: [{ index: 0, choice: 'override', overrideText: 'First answer' }] },
+    });
+    expect(answer.statusCode).toBe(200);
+    const stale = await app.inject({
+      method: 'POST', url: '/api/cards/card-one/status',
+      payload: { status: 'done', expectedStatus: 'open', expectedUpdatedAt: inserted.card.updatedAt },
+    });
+    expect(stale.statusCode).toBe(409);
+    const current = store.updateCardPriorityAndScore(input.id, 'high', 85, [], true)!;
+    expect(current).toMatchObject({ summary: 'Second question', remainingCount: 1 });
+    const repeated = store.upsertCard({ ...input, metadata: { nested: { second: 2, first: 1 } } });
+    expect(repeated).toMatchObject({ isNew: false, changed: false, card: current });
+    const updated = store.upsertCard({ ...input, sender: 'Other source' });
+    expect(updated).toMatchObject({ isNew: false, changed: true, card: { priority: 'high', sender: 'Other source' } });
+    expect(updated.card.updatedAt).not.toBe(current.updatedAt);
+  });
+
+  it('emits the new version when only decision items change during a fast sync', async () => {
+    fixtureProjection();
+    const { sync, store, config } = await open();
+    const collection = await t3.collectFromT3(config);
+    const input = cardInput();
+    collection.cards = [input];
+    vi.spyOn(t3, 'collectFromT3').mockResolvedValue(collection);
+    const fast = () => sync.syncT3Fast({ force: true });
+    await fast();
+    const before = store.getCardById(input.id)!;
+    const listener = vi.fn();
+    sync.subscribe(listener);
+    await fast();
+    expect(listener).not.toHaveBeenCalled();
+    input.items[0].context = 'New detail';
+    const pass = await fast();
+    const after = store.getCardById(input.id)!;
+    expect(after.updatedAt).not.toBe(before.updatedAt);
+    expect(pass.changedThreadIds).toContain(threadId);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(listener.mock.calls[0][0].cards[0]).toMatchObject({
+      id: input.id, updatedAt: after.updatedAt, items: [{ context: 'New detail' }],
+    });
+  }, 15_000);
+
+  it('keeps Status, Undo, Priority and Batch usable across unrelated project syncs but rejects stale tabs', async () => {
+    const db = fixtureProjection();
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'assistant', ?, ?)")
+      .run('ask-one', threadId, now, JSON.stringify({
+        createdBy: 'agent', text: 'NEEDS YOU\nNeeds operator: Choose a color.\nDefault: Wait.',
+      }));
+    const { app, store, sync } = await open();
+    await sync.syncT3Fast();
+    const [card] = sync.buildSnapshot().cards;
+    db.exec("INSERT INTO projection_projects VALUES ('project-two', 'Unrelated', NULL, NULL, NULL)");
+    const unrelatedSync = async (title: string) => {
+      db.prepare("UPDATE projection_projects SET title = ? WHERE project_id = 'project-two'").run(title);
+      await sync.syncT3Fast({ force: true });
+      expect(store.listProjects().find((p) => p.id === 'project-two')?.title).toBe(title);
+    };
+    const post = (path: string, payload: object) => app.inject({ method: 'POST', url: '/api/cards/' + path, payload });
+    const edit = (current: InboxCard, action: string, patch: object) => post(current.id + '/' + action, {
+      expectedStatus: current.status, expectedUpdatedAt: current.updatedAt,
+      expectedAskMessageId: current.askMessageId, ...patch,
+    });
+    const snooze = { status: 'snoozed', snoozedUntil: new Date(Date.now() + 3600_000).toISOString() };
+    await unrelatedSync('Status');
+    const snoozed = await edit(card, 'status', snooze);
+    expect(snoozed.statusCode).toBe(200);
+    expect((await edit(card, 'priority', { priority: 'high' })).statusCode).toBe(409);
+    await unrelatedSync('Undo');
+    const undo = await edit(snoozed.json().snapshot.cards[0], 'status', { status: 'open' });
+    expect(undo.statusCode).toBe(200);
+    await unrelatedSync('Priority');
+    const ranked = await edit(undo.json().snapshot.cards[0], 'priority', { priority: 'urgent', remember: false });
+    expect(ranked.statusCode).toBe(200);
+    await unrelatedSync('Batch');
+    const current = ranked.json().snapshot.cards[0];
+    const batch = () => post('batch-status', {
+      ids: [card.id], status: 'done',
+      expectedCardStates: { [card.id]: { status: current.status, updatedAt: current.updatedAt, askMessageId: current.askMessageId } },
+    });
+    const completed = await batch();
+    expect(completed.statusCode).toBe(200);
+    expect((await edit(current, 'status', snooze)).statusCode).toBe(409);
+    expect((await batch()).statusCode).toBe(409);
+    await unrelatedSync('Batch undo');
+    const restored = await post('batch-restore', { entries: completed.json().previousStates });
+    expect(restored.statusCode).toBe(200);
+    expect(restored.json()).toMatchObject({ restoredCount: 1, skippedCount: 0 });
+    expect(store.getCardById(card.id)).toMatchObject({ status: 'open', priority: 'urgent' });
+  }, 20_000);
+
   it('skips unchanged fast ticks during an active run and picks up completion on the next write', async () => {
     const db = fixtureProjection();
     db.prepare(`INSERT INTO orchestration_v2_projection_runs
@@ -636,6 +842,158 @@ describe('sync reconciliation', () => {
     expect(store.listWorkstreams()).toHaveLength(1);
     expect(store.listCards('open')).toHaveLength(2);
   }, 15_000);
+});
+
+describe('individual decisions from two tabs', () => {
+  const asks = [
+    'May I start the cutover?', 'May I enable logging?', 'May I run the rehearsal?',
+    'Who is on call during the window?',
+  ];
+  const approve = (index: number, expectedPriorAnsweredAt: string | null = null) => ({
+    index, choice: 'approve' as const, expectedDefaultAction: '', expectedPriorAnsweredAt,
+    expectedItemHash: hashDecisionItem({ ask: asks[index], defaultAction: '' }),
+  });
+  const override = { ...approve(0), choice: 'override' as const, overrideText: 'Do not run the cutover.' };
+  const conflict = 'Item 1 was already answered or changed in another tab or sync. Refresh to review the latest decision before sending.';
+
+  async function decisionsFixture() {
+    const { app, store } = await open();
+    const input = cardInput();
+    const { card } = store.upsertCard({
+      ...input, threadTitle: 'Release Thread', summary: asks[0],
+      items: asks.map((ask) => ({ ...input.items[0], ask })),
+    });
+    const policy = vi.spyOn(t3, 'checkThreadExclusionStatus').mockResolvedValue('allowed');
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const post = (decisions: object[], clientRequestId = randomUUID()) => app.inject({
+      method: 'POST', url: '/api/cards/card-one/decide',
+      payload: { decisions, clientRequestId, expectedAskMessageId: card.askMessageId },
+    });
+    const current = () => store.getCardById(card.id)!;
+    const answers = () => extractValidAnsweredDecisions(current());
+    return { card, current, answers, store, post, policy, send };
+  }
+
+  it.each([
+    ['same', approve(0), [approve(0)]],
+    ['contradict', override, [approve(0)]],
+    ['reopen', approve(0), [{ ...approve(0), choice: 'hold' }]],
+    ['defer', approve(0), [{ ...approve(0), choice: 'defer' }]],
+    ['mixed', override, [approve(1), approve(0)]],
+  ] as const)('rejects the whole stale submission before reserving or sending it (%s)', async (_, first, delayed) => {
+    const { post, send, current, policy, store } = await decisionsFixture();
+    expect((await post([first])).statusCode).toBe(200);
+    const saved = current();
+    const reserve = vi.spyOn(store, 'reserveClientRequest');
+    const response = await post([...delayed]);
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toBe(conflict);
+    expect(current()).toEqual(saved);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(policy).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('accepts different items from the same snapshot and preserves both answers', async () => {
+    const { post, send, answers, current } = await decisionsFixture();
+    expect((await post([override])).statusCode).toBe(200);
+    const first = answers()[0];
+    expect((await post([approve(1)])).statusCode).toBe(200);
+    expect(answers()).toEqual({ 0: first, 1: expect.objectContaining({ choice: 'approve' }) });
+    expect(current()).toMatchObject({ status: 'open', remainingCount: 2, summary: asks[2] });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('distinguishes a missing prior timestamp from null and versions a same-tick change', async () => {
+    const { post, answers, current } = await decisionsFixture();
+    expect((await post([override])).statusCode).toBe(200);
+    const card = current();
+    const prior = answers()[0].answeredAt;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(prior));
+    const compose = (expectedPriorAnsweredAt?: string | null) => validateAndComposeDecisions(card, {
+      decisions: [{ ...approve(0), expectedPriorAnsweredAt }], expectedAskMessageId: card.askMessageId,
+    }, dir);
+    expect(compose(null)).toEqual({ ok: false, status: 409, error: conflict });
+    expect(compose().ok).toBe(true);
+    const changed = compose(prior);
+    if (!changed.ok) throw new Error(changed.error);
+    expect(changed.nextAnsweredDecisions.items[0].answeredAt).not.toBe(prior);
+  });
+
+  it('only reopens an answered item with its current timestamp and rejects reusing the old timestamp', async () => {
+    const { post, answers, current, send } = await decisionsFixture();
+    expect((await post([override])).statusCode).toBe(200);
+    const prior = answers()[0].answeredAt;
+    const reopen = { ...approve(0, prior), choice: 'defer' };
+    expect((await post([reopen])).statusCode).toBe(200);
+    expect(answers()).toEqual({});
+    expect(current()).toMatchObject({ status: 'open', remainingCount: 4, summary: asks[0] });
+    expect((await post([reopen])).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('labels item four and an explicit change to item one with the selected question', async () => {
+    const { post, send, answers, current } = await decisionsFixture();
+    const fourth = { ...approve(3), choice: 'override', overrideText: 'Use the duty roster.' };
+    expect((await post([fourth])).statusCode).toBe(200);
+    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[3] + ']\n\n4. Override: Use the duty roster.');
+    expect((await post([override])).statusCode).toBe(200);
+    expect(current().summary).toBe(asks[1]);
+    const prior = answers()[0].answeredAt;
+    expect((await post([approve(0, prior)])).statusCode).toBe(200);
+    expect(send.mock.calls[2][2]).toBe('[Re: ' + asks[0] + ']\n\n1. Approved. Please proceed.');
+    expect(answers()[0].answeredAt).not.toBe(prior);
+    expect((await post([approve(0, prior)])).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses the first selected item in card order for a multi-item label', async () => {
+    const { post, send } = await decisionsFixture();
+    expect((await post([approve(2), approve(1)])).statusCode).toBe(200);
+    expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[1] + ']\n\n2. Approved. Please proceed.\n3. Approved. Please proceed.');
+  });
+
+  it.each(['target', 'different'])('rechecks the %s item after asynchronous policy lookup', async (mode) => {
+    const { card, current, answers, post, send, policy, store } = await decisionsFixture();
+    const concurrent = validateAndComposeDecisions(card, { decisions: [override] }, dir);
+    if (!concurrent.ok) throw new Error(concurrent.error);
+    policy.mockImplementationOnce(async () => {
+      store.updateCardMetadata(card.id, { answeredDecisions: concurrent.nextAnsweredDecisions });
+      return 'allowed';
+    });
+    const reserve = vi.spyOn(store, 'reserveClientRequest');
+    const client = randomUUID();
+    const response = await post([approve(mode === 'target' ? 0 : 1)], client);
+    expect(answers()[0]?.text).toBe(override.overrideText);
+    if (mode === 'target') {
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error).toBe(conflict);
+      expect(reserve).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect((await post([approve(0, answers()[0].answeredAt)], client)).statusCode).toBe(200);
+    } else {
+      expect(response.statusCode).toBe(200);
+      expect(answers()[1].choice).toBe('approve');
+      expect(current().remainingCount).toBe(2);
+    }
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each([0, 1])('preserves a concurrent answer when dispatch of item %i completes', async (index) => {
+    const { card, post, answers, send, store } = await decisionsFixture();
+    const concurrent = validateAndComposeDecisions(card, { decisions: [override] }, dir);
+    if (!concurrent.ok) throw new Error(concurrent.error);
+    send.mockImplementationOnce(async () => {
+      store.updateCardMetadata(card.id, { answeredDecisions: concurrent.nextAnsweredDecisions });
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    const response = await post([approve(index)]);
+    expect(response.statusCode).toBe(200);
+    expect(response.json().askSuperseded).toBe(index === 0);
+    expect(answers()[0].text).toBe(override.overrideText);
+    if (index === 1) expect(answers()[1].choice).toBe('approve');
+    expect(send).toHaveBeenCalledOnce();
+  });
 });
 
 describe('card edits from two tabs', () => {
@@ -838,6 +1196,62 @@ describe('durable client request IDs', () => {
     };
     return { send, launch, submit, keys, restart: start };
   }
+
+  it.each(['Inbox', 'Comms'])('reuses the saved %s confirmation ID only after an explicit, validated retry', async (view) => {
+    const { send, submit, keys, restart } = await fixture();
+    server!.store.upsertCard({
+      ...cardInput(), kind: 'outbound_draft',
+      metadata: { draftId: 'draft-one', draftBody: 'Body', draftChannel: 'Email', draftContact: 'Recipient' },
+    });
+    vi.spyOn(t3, 'getThreadTimelineMessages').mockResolvedValue([]);
+    const inbox = view === 'Inbox';
+    const url = inbox ? '/api/cards/card-one/reply' : '/api/comms/draft-one/action';
+    const key = inbox ? 'reply:card-one:one' : 'comms:draft-one:approved_sent:one';
+    const body = inbox
+      ? { message: 'Confirmed sent.', confirmSent: true, expectedAskMessageId: 'ask-one' }
+      : { action: 'approved_sent', expectedBodyHash: createHash('sha256').update('Body').digest('hex') };
+    const confirm = (extra = {}) => submit({ url, body: { ...body, ...extra } });
+    const retry = { confirmNotDelivered: true };
+    send.mockResolvedValueOnce({ ok: false, timedOut: true, stdout: '', stderr: 'Timeout' });
+    expect((await confirm()).statusCode).toBe(504);
+    expect((await confirm()).statusCode).toBe(409);
+    await restart();
+    expect((await confirm()).statusCode).toBe(409);
+    const stale = inbox ? { expectedAskMessageId: 'old' } : { expectedBodyHash: 'old' };
+    expect((await confirm({ ...retry, ...stale })).statusCode).toBe(409);
+    vi.spyOn(t3, 'checkThreadExclusionStatus').mockResolvedValueOnce('excluded');
+    expect((await confirm(retry)).statusCode).toBe(403);
+    expect((await confirm()).statusCode).toBe(409);
+    expect(keys()).toEqual([key]);
+    vi.spyOn(server!.store, 'reserveClientRequest').mockImplementationOnce(() => {
+      throw new Error('Reservation write failed');
+    });
+    expect((await confirm(retry)).statusCode).toBe(503);
+    expect(keys()).toEqual([key]);
+    expect((await confirm()).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledOnce();
+    send.mockImplementationOnce(async () => {
+      expect(keys()).toEqual([key]);
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    expect((await confirm(retry)).statusCode).toBe(200);
+    expect(keys()).toEqual([key]);
+    expect((await confirm(retry)).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not use confirmNotDelivered to retry an ordinary reply or a previously used client ID', async () => {
+    const { send, submit } = await fixture();
+    const reply = mutations[1];
+    expect((await submit(reply)).statusCode).toBe(200);
+    const retry = { ...reply.body, confirmNotDelivered: true };
+    expect((await submit({ ...reply, body: retry })).statusCode).toBe(409);
+    const confirmation = { ...reply, body: { message: 'Confirmed sent.', confirmSent: true } };
+    send.mockResolvedValueOnce({ ok: false, timedOut: true, stdout: '', stderr: 'Timeout' });
+    expect((await submit(confirmation, 'different')).statusCode).toBe(504);
+    expect((await submit({ ...confirmation, body: { ...confirmation.body, confirmNotDelivered: true } })).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
 
   it.each(mutations)('commits $key before dispatch and refuses a replay after restart', async (mutation) => {
     const { send, launch, submit, restart, keys } = await fixture();
