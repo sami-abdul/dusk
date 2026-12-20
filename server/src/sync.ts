@@ -22,7 +22,6 @@ import {
   getT3DbChangeSignature,
   isNoOpAsk,
   matchDispatchedReplies,
-  parseDeadlineToIso,
   PER_THREAD_OPEN_ASK_CAP,
   resolveStoredCardsFromThreadEval,
   type T3CollectionResult,
@@ -36,6 +35,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import { classifyWorkspace } from './config.js';
 import type { Store } from './db.js';
@@ -1775,66 +1775,28 @@ export class SyncEngine {
         byWorkspace.set(t.workspace, arr);
       }
       for (const [ws, list] of byWorkspace.entries()) {
-        const overdueCount = list.filter((x) => x.isOverdue).length;
-        const hasUrgent = list.some((x) => x.priority === 'urgent');
-        const hasHigh = list.some((x) => x.priority === 'high');
-        const trackerPriority = hasUrgent
-          ? ('urgent' as const)
-          : overdueCount > 0 || hasHigh
-            ? ('high' as const)
-            : ('normal' as const);
-        const trackerScore = hasUrgent ? 88 : overdueCount > 0 || hasHigh ? 68 : 55;
-        const summary = list
-          .slice(0, 3)
-          .map((x) => `${x.issueKey}: ${x.title}`)
-          .join(' · ');
-        const earliestDueIso =
-          list
-            .map((x) => parseDeadlineToIso(x.dueDate, nowIso))
-            .filter((d): d is string => Boolean(d))
-            .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
+        const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
         trackerCards.push({
+          ...content,
           fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
           kind: 'tracker_triage' as const,
           workspace: ws,
-          priority: trackerPriority,
-          basePriority: trackerPriority,
-          score: trackerScore,
+          basePriority: content.priority,
           status: 'open' as const,
-          title: `${list.length} tracker item${list.length === 1 ? '' : 's'} due (${overdueCount} overdue)`,
-          summary,
-          body: list
-            .map(
-              (x) =>
-                `- [${x.issueKey}] ${x.title} (${x.stateName}, due ${x.dueDate ?? 'none'})`
-            )
-            .join('\n'),
           recommendedDefault: null,
-          defaultDeadlinePkt: list[0]?.dueDate ?? null,
-          dueAt: earliestDueIso,
           askMessageId: null,
           reversibleDefault: false,
-          items: list.map((x) => ({
-            ask: `${x.issueKey}: ${x.title} (${x.stateName})`,
-            defaultAction: '',
-            hasDefault: false,
-            reversible: false,
-            deadlinePkt: x.dueDate,
-            deadlineAt: parseDeadlineToIso(x.dueDate, nowIso),
-          })),
           threadId: null,
           threadTitle: null,
           threadLink: null,
           sourceRef: `tracker:${ws}`,
-          sender: list[0].source === 'plane' ? 'Plane' : 'Linear',
-          channel: list[0].source === 'plane' ? 'Plane' : 'Linear',
           buriedTurns: 0,
           askCreatedAt: nowIso,
           snoozedUntil: null,
           resolvedAt: null,
           resolutionNote: null,
           appliedRuleIds: [],
-          metadata: { trackerItemIds: list.map((x) => x.id) },
+          metadata: { trackerItemIds },
         });
       }
     }
@@ -1896,7 +1858,8 @@ export class SyncEngine {
       }
     }
     const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
-    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, failedTrackerSources);
+    const currentTrackerItems = new Map(trackerCards.map((c) => [c.workspace, new Set(c.metadata.trackerItemIds)]));
+    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, failedTrackerSources, currentTrackerItems);
 
     // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
     const nowMs = Date.now();

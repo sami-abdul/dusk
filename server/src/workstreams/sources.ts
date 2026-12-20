@@ -271,6 +271,13 @@ export const PLANE_MAX_WAIT_MS = 15_000;
 
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms).unref?.());
 
+/** The lists a Plane read asks for. A log line names only one of these, never a path with an ID in it. */
+const PLANE_LISTS = new Set(['projects', 'members', 'work-items', 'issues', 'states', 'labels', 'modules', 'module-issues']);
+const planeList = (route: string) => {
+  const name = route.slice(route.lastIndexOf('/') + 1);
+  return PLANE_LISTS.has(name) ? name : 'other';
+};
+
 /** Plane's `Retry-After`, in seconds or as a date, as a wait in milliseconds, or null when absent or bad. */
 export function retryAfterMs(value: string | null, now = Date.now()): number | null {
   if (!value) return null;
@@ -307,10 +314,12 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
         const after = retryAfterMs(res.headers.get('retry-after'), now());
         const waitMs = after ?? 1000 * 2 ** attempt;
         if (attempt >= PLANE_RATE_RETRIES || waitMs > PLANE_MAX_WAIT_MS) {
-          warn('Plane rate limit: source unavailable for now', { status: 429, route, attempts: attempt + 1, retryAfterMs: after });
+          warn('Plane rate limit: source unavailable for now', {
+            status: 429, route: planeList(route), attempts: attempt + 1, retryAfterMs: after,
+          });
           throw new TrackerReadError('Plane rate limited', 'plane_rate_limited', 429, after);
         }
-        warn('Plane rate limit: waiting before retrying', { status: 429, route, attempt: attempt + 1, waitMs });
+        warn('Plane rate limit: waiting before retrying', { status: 429, route: planeList(route), attempt: attempt + 1, waitMs });
         await sleep(waitMs);
       }
     });

@@ -962,3 +962,70 @@ describe('Workstreams after a failed read, Codex R3', () => {
     }
   });
 });
+
+describe('Workstreams after Codex R4', () => {
+  const placed = <T extends { id: string; workspaceId: string; workspaceLabel: string }>(rows: readonly T[]) =>
+    rows.map(row => ({ ...row, contextId: row.workspaceId, contextLabel: row.workspaceLabel }));
+
+  it('names only the list in a rate-limit warning, never the project ID Plane sent', async () => {
+    const projectId = 'synthetic-project-7731';
+    const sleep = vi.fn(async () => undefined);
+    const warn = vi.fn();
+    let limited = 0;
+    const request: typeof fetch = async (url, init) => {
+      const { pathname } = new URL(String(url));
+      if (pathname.endsWith('/projects/')) return Response.json({ results: [{ ...project, id: projectId }] });
+      if (pathname.includes('/' + projectId + '/work-items/')) {
+        // Plane limits this project's work items: first with a short wait, then past the cap.
+        limited++;
+        return new Response(null, { status: 429, headers: { 'Retry-After': limited === 1 ? '1' : String(PLANE_MAX_WAIT_MS / 1000 + 1) } });
+      }
+      return planeFetch(url, init);
+    };
+    await expect(readPlane(config, readKey(), request, { sleep, warn })).rejects.toThrow('Plane rate limited');
+    expect(warn.mock.calls).toEqual([
+      ['Plane rate limit: waiting before retrying', { status: 429, route: 'work-items', attempt: 1, waitMs: 1000 }],
+      ['Plane rate limit: source unavailable for now', {
+        status: 429, route: 'work-items', attempts: 2, retryAfterMs: PLANE_MAX_WAIT_MS + 1000,
+      }],
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(projectId);
+  });
+
+  it('reads nothing on the server\'s schedule while a cold failure waits out a 45-second Retry-After', async () => {
+    vi.useFakeTimers();
+    let now = Date.parse(timestamp);
+    let limited = true;
+    const broadcast = vi.fn();
+    const request = vi.fn<typeof fetch>(async (url, init) => limited
+      ? new Response(null, { status: 429, headers: { 'Retry-After': '45' } })
+      : planeFetch(url, init));
+    const app = Fastify();
+    registerTrackerWorkstreamsRoutes(app, {
+      config: planeOnly, request, runGh: async () => noPrs(), broadcast, listening: () => true, refreshMs: 5_000,
+      now: () => now, plane: { ...quick, sleep: async () => undefined }, warn: () => undefined,
+      readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: placed },
+    });
+    const tick = async (ms: number) => { now += ms; await vi.advanceTimersByTimeAsync(ms); };
+    try {
+      // The first scheduled read meets a 429 that asks for 45 seconds, with nothing cached.
+      await tick(5_000);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: null });
+      // The schedule comes round 5 seconds later, inside that wait, and asks Plane nothing.
+      await tick(5_000);
+      expect(request).toHaveBeenCalledTimes(1);
+      await tick(39_999);
+      expect(request).toHaveBeenCalledTimes(1);
+      // Once the wait is over, Plane is read again.
+      limited = false;
+      await tick(1);
+      expect(request.mock.calls.length).toBeGreaterThan(1);
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: new Date(now).toISOString() });
+    } finally {
+      await app.close();
+      vi.useRealTimers();
+    }
+  });
+});

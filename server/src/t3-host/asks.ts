@@ -186,8 +186,9 @@ export interface ThreadEvidence {
   /** The messages seen, oldest first. */
   marks: MessageMark[];
   /**
-   * The span of the last full window T3 sent: the times of its oldest and newest messages. Both are
-   * null once that window has lost messages to the size limit, since what it no longer holds then
+   * The span of the last full window T3 sent: the times of its oldest and newest messages. A window
+   * longer than the size limit keeps its span, since T3 sent every message in it. Both are null once
+   * a message that arrived on its own pushed marks out, since what the window no longer holds then
    * shows nothing.
    */
   windowStart: number | null;
@@ -289,9 +290,12 @@ export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[
   });
   const later = evidence.marks.filter((m) => !inWindow.has(m.id) && time(m.updatedAt) > end);
   evidence.marks = chronological([...merged, ...later]);
+  keepLatest(evidence, limit);
+  // T3 sent every message of the span, so an ask missing from it was removed, even when the oldest
+  // marks were then dropped to the size limit. A dropped ask is older than the latest closing block,
+  // which stays and replaces it either way.
   evidence.windowStart = window.reduce((min, m) => Math.min(min, m.at), Infinity);
   evidence.windowEnd = end;
-  keepLatest(evidence, limit);
 }
 
 export function noteHuman(evidence: ThreadEvidence, at: string | null | undefined): void {
@@ -326,18 +330,22 @@ export function latestClosing(evidence: ThreadEvidence): MessageMark | null {
 export function closedBy(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed' },
   evidence: ThreadEvidence, stillFailed = true): string | null {
   const askAt = time(ask.askAt);
+  const index = evidence.marks.findIndex((m) => m.id === ask.askId);
+  // A person's message answers the ask when written after it, or at the same moment and listed after
+  // it, in T3's order. One written before it answers an earlier ask, never this one, wherever it sits.
+  const answers = (mark: MessageMark, at: number) =>
+    mark.human && (mark.at > askAt || (mark.at === askAt && index >= 0 && at > index));
   if (ask.kind === 'failed') {
     if (!stillFailed) return 'run_recovered';
-    return evidence.humanAt > askAt || evidence.marks.some((m) => m.human && m.at > askAt) ? 'answered_in_t3' : null;
+    return evidence.humanAt > askAt || evidence.marks.some(answers) ? 'answered_in_t3' : null;
   }
-  const index = evidence.marks.findIndex((m) => m.id === ask.askId);
   if (index >= 0) {
     const own = evidence.marks[index];
     // The ask message itself was edited into something else.
     if (!own.streaming && own.closing?.state !== 'NEEDS YOU') return 'superseded_in_t3';
-    for (const later of evidence.marks.slice(index + 1)) {
-      // A person's message written before the ask answers an earlier one, never this one.
-      if (later.human && later.at > askAt) return 'answered_in_t3';
+    for (let at = index + 1; at < evidence.marks.length; at++) {
+      const later = evidence.marks[at];
+      if (answers(later, at)) return 'answered_in_t3';
       if (!later.streaming && later.closing) return 'superseded_in_t3';
     }
   } else {

@@ -59,6 +59,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const warn = deps.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   let snapshot: SourceSnapshot | undefined;
   let expiresAt = 0;
+  /** Until when a source that failed with nothing cached is left alone, as its tracker asked. */
+  let coolUntil = 0;
   let pending: Promise<SourceSnapshot> | undefined;
   const previous = new Map<Tracker, { rows: SourceWorkstream[]; at: number }>();
   let previousPrs: GitHubPr[] = [];
@@ -124,6 +126,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     pending = refresh().then(({ result, cold, retryMs }) => {
       snapshot = result;
       expiresAt = now() + retryMs;
+      coolUntil = cold ? expiresAt : 0;
       if (cold) deps.retrySoon?.(retryMs);
       return result;
     }).finally(() => { pending = undefined; });
@@ -134,5 +137,10 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     get,
     /** The last read, however old. Asks the trackers only when there has been none. */
     latest: () => snapshot ? Promise.resolve(snapshot) : get(),
+    /**
+     * Whether a source that failed with nothing cached is still waiting out its retry. Only a
+     * person's refresh asks the trackers before then; the server's own schedule waits.
+     */
+    coolingDown: () => now() < coolUntil,
   };
 }

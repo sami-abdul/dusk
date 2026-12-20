@@ -373,10 +373,12 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
   /**
    * Every row of one paged Plane list, or why it could not be read whole. Pages follow a cursor or a
    * `next` URL's page number, as in the Workstreams reader, and a page that repeats or does not say
-   * where the next one starts ends the read as incomplete.
+   * where the next one starts ends the read as incomplete. Pages can overlap: a row listed twice is
+   * kept once, as its later copy.
    */
   async function readAll<T>(route: string): Promise<{ rows: T[] } | { status: number | null; error: string }> {
     const rows: T[] = [];
+    const at = new Map<string, number>();
     const seen = new Set<string>();
     let next: PlaneNextPage | null = null;
     for (let pages = 1; pages <= 10; pages++) {
@@ -391,7 +393,15 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       const json = (await res.json()) as T[] | ({ results?: T[] } & PlanePageInfo);
       const results = Array.isArray(json) ? json : json?.results;
       if (!Array.isArray(results)) return { status: res.status, error: 'response malformed' };
-      rows.push(...results);
+      for (const row of results) {
+        const id = (row as { id?: unknown } | null)?.id;
+        const index = typeof id === 'string' ? at.get(id) : undefined;
+        if (index !== undefined) rows[index] = row;
+        else {
+          if (typeof id === 'string') at.set(id, rows.length);
+          rows.push(row);
+        }
+      }
       try {
         next = Array.isArray(json) ? null : nextPlanePage(json, url, seen);
       } catch {
@@ -459,15 +469,16 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
 
   try {
     type PlaneProjectRaw = { id: string; name: string; identifier: string };
-    const projects: PlaneProjectRaw[] = [];
+    // By ID: overlapping pages list a project twice, and its work items must be read once.
+    const projectsById = new Map<string, PlaneProjectRaw>();
     let projNext: PlaneNextPage | null = null;
     let projPages = 0;
     const seenProjPages = new Set<string>();
     while (projPages < 10) {
       projPages++;
-      const projUrl = projNext
-        ? `${base}/projects/?per_page=100&${projNext[0]}=${encodeURIComponent(projNext[1])}`
-        : `${base}/projects/`;
+      // Every page asks for the same page size. A first page at the server's default size would make
+      // page 2 start past the projects page 1 left out.
+      const projUrl = `${base}/projects/?per_page=100${projNext ? `&${projNext[0]}=${encodeURIComponent(projNext[1])}` : ''}`;
       const projRes = await fetch(projUrl, {
         headers,
         redirect: 'error',
@@ -480,7 +491,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       if (!Array.isArray(projData?.results)) {
         return { items: [], error: 'Plane projects response malformed (missing results)' };
       }
-      projects.push(...projData.results);
+      for (const proj of projData.results) projectsById.set(proj.id, proj);
       try {
         projNext = nextPlanePage(projData, projUrl, seenProjPages);
       } catch {
@@ -595,7 +606,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
     const failedProjects: string[] = [];
 
     // A project no workspace could own is not read, as in the Workstreams view.
-    for (const proj of projects.filter((p) => planeProjectWanted(config.workspaces, p))) {
+    for (const proj of [...projectsById.values()].filter((p) => planeProjectWanted(config.workspaces, p))) {
       const statesMap = new Map<string, { name: string; group: string }>();
       const states = await readAll<{ id: string; name: string; group: string }>(`projects/${proj.id}/states`);
       if ('error' in states) {

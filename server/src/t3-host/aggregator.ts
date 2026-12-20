@@ -269,11 +269,20 @@ export class EnvironmentAggregator {
       const live = liveAsks(host.adapter, state).map((ask) => {
         // A thread list without message bodies names a failed run by the run alone. The agent's own
         // report on that run, already stored and open, stays the run's card, so the bodyless list
-        // after a restart neither closes it nor files the run a second time.
-        if (ask.kind !== 'failed' || !ask.askId.startsWith('failed:') || !ask.content.runId) return ask;
-        return stored.findLast((s) => s.kind === 'failed' && !s.askId.startsWith('failed:')
-          && failedRunOf(s) === ask.content.runId) ?? ask;
-      });
+        // after a restart neither closes it nor files the run a second time. When the list or the
+        // report names no run, the report is on the latest run if written since that run started,
+        // as `reportsOn` decides; without a start time nothing shows a newer failure.
+        if (ask.kind !== 'failed' || !ask.askId.startsWith('failed:')) return ask;
+        const runId = ask.content.runId;
+        return stored.findLast((s) => {
+          if (s.kind !== 'failed' || s.askId.startsWith('failed:')) return false;
+          const reported = failedRunOf(s);
+          return runId && reported ? reported === runId : time(s.askAt) >= time(state.row.latestRunStartedAt);
+        }) ?? ask;
+      })
+        // A person who wrote after the failure answered it, as a reply check would find: the thread
+        // no longer waits on that run, whatever a full read shows of its report.
+        .filter((ask) => ask.kind !== 'failed' || !closedBy({ ...ask, kind: 'failed' }, state.evidence));
       for (const ask of live) {
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's

@@ -10,6 +10,7 @@ import {
   extractVaultFileDate,
 } from './collectors/comms.js';
 import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } from './collectors/t3.js';
+import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import {
@@ -2125,13 +2126,19 @@ export class Store {
 
   /**
    * Closes the tracker triage cards that no current card replaces. `failedSources` names, for each
-   * workspace, the trackers that could not be read: a card holding an item from one of them stays as
-   * it is until that tracker answers again. A card whose items all come from trackers that answered
-   * closes as usual, whatever happened to another tracker in the same workspace.
+   * workspace, the trackers that could not be read, and `current` the items each workspace's current
+   * card holds. A card holding an item from a tracker that could not be read first drops its other
+   * items: they came from trackers read just now, so they cleared, moved to another workspace, hidden
+   * or not, or sit on the current card, and the card must not show them, open or closed. It then
+   * stays until that tracker answers again, unless the workspace's current card holds every item it
+   * kept: that card replaces it, and keeping both would show the items twice. A card whose items all
+   * come from trackers that answered closes as usual, whatever happened to another tracker in the
+   * same workspace.
    */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
-    failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map()
+    failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+    current: ReadonlyMap<string, ReadonlySet<string>> = new Map()
   ): void {
     const now = new Date().toISOString();
     // A snoozed card closes too. Its items may have moved to another workspace, hidden or not, and
@@ -2143,9 +2150,15 @@ export class Store {
       if (activeFingerprints.has(row.fingerprint)) continue;
       const failed = failedSources.get(row.workspace);
       if (failed?.size) {
-        const sources = this.trackerSourcesOfCard(row.metadata_json);
+        const items = this.trackerItemsOfCard(row.metadata_json);
         // A card that does not say where its items came from waits for every tracker.
-        if (!sources || sources.some((source) => failed.has(source))) continue;
+        if (!items) continue;
+        const waiting = items.filter((item) => failed.has(item.source)).map((item) => item.id);
+        if (waiting.length > 0) {
+          if (waiting.length < items.length) this.keepTrackerItems(row.id, waiting);
+          const onCurrent = current.get(row.workspace);
+          if (!waiting.every((id) => onCurrent?.has(id))) continue;
+        }
       }
       this.db
         .prepare(
@@ -2155,8 +2168,8 @@ export class Store {
     }
   }
 
-  /** The trackers a triage card's items came from, or null when the card does not say for each one. */
-  private trackerSourcesOfCard(metadataJson: string): string[] | null {
+  /** A triage card's items, each with the tracker it came from, or null when the card does not say for each one. */
+  private trackerItemsOfCard(metadataJson: string): { id: string; source: string }[] | null {
     let ids: unknown;
     try {
       ids = (JSON.parse(metadataJson) as { trackerItemIds?: unknown } | null)?.trackerItemIds;
@@ -2164,14 +2177,39 @@ export class Store {
       return null;
     }
     if (!Array.isArray(ids) || ids.length === 0) return null;
-    const sources = new Set<string>();
-    for (const id of ids) {
-      const prefix = String(id).split(':')[0];
-      const source = this.getTrackerItemById(String(id))?.source ?? (prefix === 'linear' || prefix === 'plane' ? prefix : null);
+    const items: { id: string; source: string }[] = [];
+    for (const raw of ids) {
+      const id = String(raw);
+      const prefix = id.split(':')[0];
+      const source = this.getTrackerItemById(id)?.source ?? (prefix === 'linear' || prefix === 'plane' ? prefix : null);
       if (!source) return null;
-      sources.add(source);
+      items.push({ id, source });
     }
-    return [...sources];
+    return items;
+  }
+
+  /**
+   * Writes a triage card again with only the items `keep` names, from what the store holds of them,
+   * so nothing it showed of its other items stays on it. An item the store no longer holds cannot be
+   * described; a card none of whose items can be shows only their count.
+   */
+  private keepTrackerItems(id: string, keep: readonly string[]): void {
+    const card = this.getCardById(id);
+    if (!card) return;
+    const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
+    const count = `${keep.length} tracker item${keep.length === 1 ? '' : 's'} due`;
+    const content = rows.length > 0 ? trackerTriageContent(rows, new Date().toISOString()) : null;
+    this.updateCardColumns(id, {
+      title: content?.title ?? count,
+      summary: content?.summary ?? count,
+      body: content?.body ?? '',
+      items_json: JSON.stringify(content?.items ?? []),
+      default_deadline_pkt: content?.defaultDeadlinePkt ?? null,
+      due_at: content?.dueAt ?? null,
+      ...(content ? { sender: content.sender, channel: content.channel } : {}),
+      metadata_json: JSON.stringify({ ...card.metadata, trackerItemIds: [...keep] }),
+      updated_at: nextCardVersion(card.updatedAt),
+    });
   }
 
   resolveAnsweredT3Cards(

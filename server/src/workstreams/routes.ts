@@ -18,15 +18,16 @@ export function registerTrackerWorkstreamsRoutes(
   app: FastifyInstance,
   { contexts, broadcast, listening, refreshMs, ...deps }: Dependencies,
 ) {
-  // Set while the server reads the trackers on its own schedule.
-  let scheduled: (() => void) | undefined;
+  // Set while the server reads the trackers on its own schedule. `due` marks the retry set for the
+  // moment a failed source's wait ends.
+  let scheduled: ((due?: boolean) => void) | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const tracker = createTrackerWorkstreamsService({
     ...deps,
     // A source that failed with nothing cached is read again soon, not at the next scheduled read.
     retrySoon: (delayMs) => {
       if (!scheduled || retry) return;
-      retry = setTimeout(() => { retry = undefined; scheduled?.(); }, delayMs);
+      retry = setTimeout(() => { retry = undefined; scheduled?.(true); }, delayMs);
       retry.unref?.();
     },
   });
@@ -58,8 +59,11 @@ export function registerTrackerWorkstreamsRoutes(
   // The server decides when the board is read again, so open windows only fetch what it holds.
   if (refreshMs && refreshMs > 0) {
     let running = false;
-    scheduled = () => {
+    scheduled = (due = false) => {
       if (running || !listening?.()) return;
+      // A tracker that failed with nothing cached asked to be left alone for a while. The schedule
+      // waits for the retry set for when that wait ends, so a Retry-After is never cut short.
+      if (!due && tracker.coolingDown()) return;
       running = true;
       tracker.get(true)
         .then((snapshot) => broadcast?.({ changed: [], syncedAt: snapshot.syncedAt }))
