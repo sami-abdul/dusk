@@ -48,16 +48,14 @@ import type {
 } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
+import { sectionFromLocation, SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
 
 const ConnectorsView = lazy(() =>
   import('@/components/connectors/ConnectorsView').then((m) => ({ default: m.ConnectorsView }))
 );
 
-export type SettingsSectionId = 'general' | 'connections' | 'connectors';
-
-/** Tab order in the Settings header. */
-export const SETTINGS_SECTIONS: readonly SettingsSectionId[] = ['general', 'connections', 'connectors'];
+export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 
 const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   general: 'Automation & cleanup, push notifications, local voice, and inbox priority rules.',
@@ -65,11 +63,9 @@ const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
   connectors: 'Bring trackers, mail and chat into the inbox, each only after you agree to its access.',
 };
 
-/** The section a `?tab=` link names, such as an environment card's "Manage connections". */
-function sectionFromLocation(): SettingsSectionId | null {
-  if (typeof window === 'undefined') return null;
-  const tab = new URLSearchParams(window.location?.search).get('tab');
-  return SETTINGS_SECTIONS.find((id) => id === tab) ?? null;
+/** The section a `?tab=` link in the address names, when the view is shown on its own. */
+function linkedSection(): SettingsSectionId | null {
+  return typeof window === 'undefined' ? null : sectionFromLocation(window.location?.search ?? '');
 }
 
 const INTERVAL_OPTIONS: { value: AutomationIntervalMinutes; label: string }[] = [
@@ -467,7 +463,7 @@ export interface AutomationSettingsViewProps {
   onOpenHealth?: () => void;
   /** A section shown under the page header, such as the setup tour entry. */
   intro?: ReactNode;
-  /** The tab to open on. A `?tab=` link in the address wins over it. */
+  /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
   /** Accounts picked on setup's tools screen, marked in Connectors until they are connected. */
   connectorSetupPicks?: readonly string[];
@@ -488,11 +484,12 @@ export function AutomationSettingsView({
   onSnapshot,
   onOpenHealth,
   intro,
-  initialSection = 'general',
+  initialSection,
   connectorSetupPicks,
 }: AutomationSettingsViewProps) {
+  // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
-    () => sectionFromLocation() ?? initialSection
+    () => initialSection ?? linkedSection() ?? 'general'
   );
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);

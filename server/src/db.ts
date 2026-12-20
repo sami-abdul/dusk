@@ -12,6 +12,9 @@ import {
 import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } from './collectors/t3.js';
 import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
+import {
+  parseStoredGroups, storedGroups, trackerItemWorkspace, trackerOwners, isScoped, type TrackerGroup,
+} from './collectors/tracker-ownership.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
 import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
@@ -449,6 +452,11 @@ export class Store {
       }
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_comms_conversation_key ON comms_items (conversation_key)');
+    const trackerCols = this.db.prepare('PRAGMA table_info(tracker_items)').all() as { name: string }[];
+    if (!trackerCols.some((c) => c.name === 'owner_scopes_json')) {
+      // The groups an item's workspace was worked out from. Rows from older builds have none.
+      this.db.exec('ALTER TABLE tracker_items ADD COLUMN owner_scopes_json TEXT');
+    }
     const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
     if (!subCols.some((c) => c.name === 'quota_exhausted')) {
       this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
@@ -504,9 +512,20 @@ export class Store {
         const update = this.db.prepare(`UPDATE ${table} SET workspace = ? WHERE id = ?`);
         for (const row of rows) update.run(classifyWorkspace(config, String(row.title)), row.id);
       }
-      const trackers = this.db.prepare(`SELECT id, source FROM tracker_items WHERE ${retired}`).all(...ids);
+      // A tracker row moves by the same owner rule the collectors use. One that no workspace owns now,
+      // or that an older build stored without its groups while selectors are in use, is dropped until
+      // the next tracker read files it again, so it never lands in a context that does not claim it.
+      const trackers = this.db.prepare(`SELECT id, source, owner_scopes_json FROM tracker_items WHERE ${retired}`).all(...ids);
       const moveTracker = this.db.prepare('UPDATE tracker_items SET workspace = ? WHERE id = ?');
-      for (const row of trackers) moveTracker.run(classifyWorkspace(config, String(row.source), 'tracker'), row.id);
+      const dropTracker = this.db.prepare('DELETE FROM tracker_items WHERE id = ?');
+      for (const row of trackers) {
+        const source = row.source === 'plane' ? 'plane' : 'linear';
+        const scoped = trackerOwners(config.workspaces, source).some((ws) => isScoped(ws, source));
+        const groups = parseStoredGroups(row.owner_scopes_json) ?? (scoped ? null : []);
+        const workspace = groups ? trackerItemWorkspace(config, source, groups) : null;
+        if (workspace) moveTracker.run(workspace, row.id);
+        else dropTracker.run(row.id);
+      }
 
       const cards = this.db.prepare(`SELECT id, kind, thread_title, title, channel, metadata_json FROM cards
         WHERE status IN ('open', 'snoozed') AND ${retired}`).all(...ids);
@@ -518,10 +537,17 @@ export class Store {
         }
 
         // The daily triage fingerprint includes the workspace. Reuse the card when the source
-        // is offline so the same cached issues do not open a second card after a split.
+        // is offline so the same cached issues do not open a second card after a split. A card none
+        // of whose items has an owner any more is closed, not handed to another context.
         const itemIds = JSON.parse(String(row.metadata_json)).trackerItemIds;
-        const first = Array.isArray(itemIds) && itemIds.length ? this.getTrackerItemById(String(itemIds[0])) : null;
-        const workspace = first?.workspace ?? classifyWorkspace(config, String(row.channel).toLowerCase(), 'tracker');
+        const first = (Array.isArray(itemIds) ? itemIds : [])
+          .map((id: unknown) => this.getTrackerItemById(String(id)))
+          .find((item): item is TrackerItem => Boolean(item));
+        if (!first) {
+          this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'all_due_items_cleared' });
+          continue;
+        }
+        const workspace = first.workspace;
         const source = `tracker:${workspace}`;
         const fingerprint = fingerprintAsk(source, 'tracker_triage', todayPkt);
         const existing = this.getCardByFingerprint(fingerprint);
@@ -2889,14 +2915,18 @@ export class Store {
     return r ? this.rowToTracker(r) : null;
   }
 
-  replaceTrackerItems(source: 'linear' | 'plane', items: TrackerItem[]): void {
+  replaceTrackerItems(
+    source: 'linear' | 'plane',
+    items: (TrackerItem & { ownerScopes?: readonly TrackerGroup[] })[]
+  ): void {
     this.runInTransaction(() => {
       this.db.prepare('DELETE FROM tracker_items WHERE source = ?').run(source);
       const stmt = this.db.prepare(
         `INSERT INTO tracker_items (
           id, source, workspace, issue_key, title, state_name, state_group, priority,
-          assignee_name, owner_bucket, due_date, is_overdue, is_due_today, url, project_name, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          assignee_name, owner_bucket, due_date, is_overdue, is_due_today, url, project_name, updated_at,
+          owner_scopes_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const t of items) {
         stmt.run(
@@ -2915,7 +2945,8 @@ export class Store {
           t.isDueToday ? 1 : 0,
           t.url,
           t.projectName,
-          t.updatedAt
+          t.updatedAt,
+          t.ownerScopes ? storedGroups(t.ownerScopes) : null
         );
       }
     });

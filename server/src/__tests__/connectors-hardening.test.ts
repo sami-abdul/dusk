@@ -236,21 +236,21 @@ describe('OAuth grants stay inside the consented scopes', () => {
         error: 'access_denied',
         errorDescription: '<script>alert(1)</script> attacker text',
       })
-      .catch((e: unknown) => e as Error & { details?: unknown });
+      .then(() => new Error('no error'), (e: unknown) => e as Error & { details?: unknown });
     expect(err1).toMatchObject({ code: 'PROVIDER_AUTH_ERROR', details: { providerError: 'access_denied' } });
     expect(err1.message).not.toMatch(/attacker|script/);
 
     const odd = oauth.startAuthorization({ connectorId: 'linear', redirectUri: redirectFor('linear') });
     const err2 = await oauth
       .handleCallback({ connectorId: 'linear', state: odd.state, error: 'evil_code<b>', errorDescription: 'x' })
-      .catch((e: unknown) => e as Error);
+      .then(() => new Error('no error'), (e: unknown) => e as Error);
     expect(err2).toMatchObject({ details: { providerError: 'other' } });
     expect(err2.message).not.toContain('evil');
 
     const exchange = oauth.startAuthorization({ connectorId: 'linear', redirectUri: redirectFor('linear') });
     const err3 = await oauth
       .handleCallback({ connectorId: 'linear', state: exchange.state, code: 'c' })
-      .catch((e: unknown) => e as Error);
+      .then(() => new Error('no error'), (e: unknown) => e as Error);
     expect(err3).toMatchObject({ code: 'TOKEN_EXCHANGE_FAILED', details: { providerError: 'other' } });
     expect(err3.message).not.toMatch(/weird|attacker/);
   });

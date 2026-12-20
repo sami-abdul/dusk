@@ -37,7 +37,6 @@ import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSetti
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { useOnboardingSources } from '@/components/onboarding/live-sources';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
-import type { SettingsSectionId } from '@/components/AutomationSettingsView';
 import type { OnboardingFinish } from '@/components/onboarding/onboarding-types';
 import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
@@ -54,10 +53,14 @@ import { openThread } from '@/lib/environments-api';
 import {
   notifyLiveSnapshot,
   notifyTimelineUpdated,
+  notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
   startManagedSseStream,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
+import {
+  sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
+} from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
 import {
@@ -108,7 +111,6 @@ const OnboardingFlow = lazy(() =>
   import('@/components/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
 );
 
-type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings';
 
 const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
   crimson: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)] ring-1 ring-inset ring-[var(--u-urgent)]/25',
@@ -278,13 +280,17 @@ export function App() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const authLockRef = useRef(false);
   const [authNonce, setAuthNonce] = useState(0);
-  const [view, setView] = useState<ViewId>(() => {
-    const v = new URLSearchParams(window.location.search).get('view');
-    if (v === 'inbox' || v === 'workstreams' || v === 'comms' || v === 'health' || v === 'settings') return v;
-    return 'inbox';
-  });
+  const [view, setView] = useState<ViewId>(() => viewFromLocation(window.location.search));
   // Settings opens on Automation & Rules unless a link, such as a connector suggestion, names a section.
-  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
+    viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
+  );
+  // A link's `?view=` and `?tab=` are read once. Left in the address, they would override every later
+  // choice, such as a connector suggestion opening Settings on Connectors.
+  useEffect(() => {
+    const href = withoutParams(window.location.href, ['view', 'tab']);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  }, []);
   useEffect(() => {
     if (view !== 'settings') setSettingsSection('general');
   }, [view]);
@@ -659,6 +665,13 @@ export function App() {
               updatedAt: typeof next.updatedAt === 'string' ? next.updatedAt : new Date().toISOString(),
             });
           }
+        } catch {
+          // ignore parse glitch
+        }
+      },
+      onWorkstreamsUpdatedData: (rawData) => {
+        try {
+          if (active) notifyWorkstreamsUpdated(JSON.parse(rawData) as unknown);
         } catch {
           // ignore parse glitch
         }

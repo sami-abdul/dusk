@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { ViewSkeleton } from '@/components/LoadingSkeleton';
 import { formatRelativeTime } from '@/lib/api';
+import { subscribeWorkstreamsUpdated } from '@/lib/live-events';
 import { assignContext, fetchWorkstreams, type Tracker, type TrackerSnapshot } from '@/lib/workstreams-api';
 import type { AssignContext } from './workstreams/ContextPicker';
 import { WorkstreamList } from './workstreams/WorkstreamRow';
@@ -37,13 +38,25 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     }
   }, []);
 
+  // The server reads the trackers on its own schedule and says so on the live stream, so this view
+  // fetches only what the server already holds.
+  const syncedAt = useRef<string | null>(null);
+  useEffect(() => { syncedAt.current = data?.syncedAt ?? null; }, [data]);
   useEffect(() => {
     const sync = () => { if (!document.hidden) void load(); };
     void load();
-    const interval = window.setInterval(sync, 120_000);
     document.addEventListener('visibilitychange', sync);
+    const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read }) => {
+      if (changed.length) {
+        const moved = new Map(changed.map(row => [row.id, row]));
+        setData(shown => shown && {
+          ...shown, workstreams: shown.workstreams.map(w => moved.has(w.id) ? { ...w, ...moved.get(w.id) } : w),
+        });
+      }
+      if (read !== syncedAt.current && !document.hidden) void load();
+    });
     return () => {
-      window.clearInterval(interval);
+      stop();
       document.removeEventListener('visibilitychange', sync);
       current.current?.abort();
       current.current = null;

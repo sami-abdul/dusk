@@ -6,6 +6,7 @@
  */
 
 import type { ContextVisibilityState } from './contracts/contexts.js';
+import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
 
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
@@ -404,6 +405,7 @@ export interface DashboardSnapshot {
 export interface LiveEventMap {
   snapshot: DashboardSnapshot;
   timeline_updated: TimelineUpdatedEvent;
+  workstreams_updated: WorkstreamsUpdatedEvent;
   catalog: { providers: unknown[] };
   heartbeat: { ts: string };
 }
@@ -411,7 +413,7 @@ export interface LiveEventMap {
 export type LiveEventName = keyof LiveEventMap;
 
 export const LIVE_EVENT_NAMES = [
-  'snapshot', 'timeline_updated', 'catalog', 'heartbeat',
+  'snapshot', 'timeline_updated', 'workstreams_updated', 'catalog', 'heartbeat',
 ] as const satisfies readonly LiveEventName[];
 
 // ---- Optional host integrations (GET /api/health) ----

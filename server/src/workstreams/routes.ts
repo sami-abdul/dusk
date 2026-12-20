@@ -1,12 +1,23 @@
 import { workstreamContextUpdateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { ContextService } from '../contexts/service.js';
-import type { TrackerSnapshot, WorkstreamContext } from '../types.js';
+import type { TrackerSnapshot, WorkstreamContext, WorkstreamsUpdatedEvent } from '../types.js';
 import { createTrackerWorkstreamsService, type SourceSnapshot, type TrackerDependencies } from './service.js';
 
-type Dependencies = TrackerDependencies & { contexts: Pick<ContextService, 'assignWorkstream' | 'placeWorkstreams'> };
+type Dependencies = TrackerDependencies & {
+  contexts: Pick<ContextService, 'assignWorkstream' | 'placeWorkstreams'>;
+  /** Sends `workstreams_updated` to every open live stream. */
+  broadcast?: (event: WorkstreamsUpdatedEvent) => void;
+  /** Whether a client has a live stream open. The trackers are read on schedule only then. */
+  listening?: () => boolean;
+  /** How often the server reads the trackers on its own. Zero or unset leaves it to requests. */
+  refreshMs?: number;
+};
 
-export function registerTrackerWorkstreamsRoutes(app: FastifyInstance, { contexts, ...deps }: Dependencies) {
+export function registerTrackerWorkstreamsRoutes(
+  app: FastifyInstance,
+  { contexts, broadcast, listening, refreshMs, ...deps }: Dependencies,
+) {
   const tracker = createTrackerWorkstreamsService(deps);
   const url = '/api/workstreams/tracker';
 
@@ -22,10 +33,29 @@ export function registerTrackerWorkstreamsRoutes(app: FastifyInstance, { context
   app.patch(url + '/:workstreamId/context', async (req, reply): Promise<WorkstreamContext> => {
     const { workstreamId } = req.params as { workstreamId: string };
     const { contextId } = workstreamContextUpdateSchema.parse(req.body);
-    const row = (await tracker.latest()).workstreams.find(({ id }) => id === workstreamId);
+    const snapshot = await tracker.latest();
+    const row = snapshot.workstreams.find(({ id }) => id === workstreamId);
     if (!row) return reply.code(404).send({ error: 'This workstream is no longer listed. Refresh and try again.' });
     contexts.assignWorkstream(workstreamId, contextId);
     const [placed] = contexts.placeWorkstreams([row]);
-    return { id: placed.id, contextId: placed.contextId, contextLabel: placed.contextLabel };
+    const saved = { id: placed.id, contextId: placed.contextId, contextLabel: placed.contextLabel };
+    // Other open windows move the row too, without asking the trackers again.
+    broadcast?.({ changed: [saved], syncedAt: snapshot.syncedAt });
+    return saved;
   });
+
+  // The server decides when the board is read again, so open windows only fetch what it holds.
+  if (refreshMs && refreshMs > 0) {
+    let running = false;
+    const timer = setInterval(() => {
+      if (running || !listening?.()) return;
+      running = true;
+      tracker.get(true)
+        .then((snapshot) => broadcast?.({ changed: [], syncedAt: snapshot.syncedAt }))
+        .catch((err) => app.log.warn({ err }, 'scheduled tracker read failed'))
+        .finally(() => { running = false; });
+    }, refreshMs);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
 }

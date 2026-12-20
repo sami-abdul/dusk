@@ -355,6 +355,12 @@ describe('committed preferences in the running inbox', () => {
     });
     expect(quietHoursToPkt({ enabled: false, start: '22:00', end: '08:00', timezone: null }, at)).toEqual({ start: 0, end: 0 });
     expect(quietHoursToPkt({ enabled: true, start: '09:00', end: '09:00', timezone: null }, at)).toEqual({ start: 0, end: 0 });
+    // A window just short of a day rounds to the whole day, never to equal hours the gate reads as never quiet.
+    const always = { start: 0, end: 24 };
+    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at)).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '00:00', end: '23:30', timezone: null }, at)).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '21:30', timezone: 'Asia/Kolkata' }, at)).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at)).toEqual({ start: 23, end: 0 });
     expect(timeZoneOffsetMinutes('America/New_York', new Date('2026-07-01T12:00:00.123Z'))).toBe(-240);
   });
 

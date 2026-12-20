@@ -1,10 +1,40 @@
-import type { DashboardSnapshot, TimelineUpdatedEvent } from './types';
+import type { DashboardSnapshot, TimelineUpdatedEvent, WorkstreamsUpdatedEvent } from './types';
 
 type TimelineListener = (event: TimelineUpdatedEvent) => void;
 type SnapshotListener = (snapshot: DashboardSnapshot) => void;
+type WorkstreamsListener = (event: WorkstreamsUpdatedEvent) => void;
 
 const timelineListeners = new Set<TimelineListener>();
 const snapshotListeners = new Set<SnapshotListener>();
+const workstreamsListeners = new Set<WorkstreamsListener>();
+
+export function subscribeWorkstreamsUpdated(listener: WorkstreamsListener): () => void {
+  workstreamsListeners.add(listener);
+  return () => {
+    workstreamsListeners.delete(listener);
+  };
+}
+
+/** Passes on a `workstreams_updated` event. Malformed fields are dropped, never guessed. */
+export function notifyWorkstreamsUpdated(raw: unknown): void {
+  if (!raw || typeof raw !== 'object') return;
+  const { changed, syncedAt } = raw as Partial<Record<keyof WorkstreamsUpdatedEvent, unknown>>;
+  const event: WorkstreamsUpdatedEvent = {
+    changed: (Array.isArray(changed) ? changed : []).filter(
+      (row): row is WorkstreamsUpdatedEvent['changed'][number] =>
+        Boolean(row) && typeof row.id === 'string' && typeof row.contextId === 'string' &&
+        typeof row.contextLabel === 'string'
+    ).map(({ id, contextId, contextLabel }) => ({ id, contextId, contextLabel })),
+    syncedAt: typeof syncedAt === 'string' ? syncedAt : null,
+  };
+  for (const listener of workstreamsListeners) {
+    try {
+      listener(event);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
 
 export function subscribeTimelineUpdated(listener: TimelineListener): () => void {
   timelineListeners.add(listener);
@@ -61,6 +91,7 @@ export interface ManagedSseStreamOptions {
   /** Returns `true` when the snapshot event was valid and counts as live stream activity. */
   onSnapshotData: (rawData: string) => boolean;
   onTimelineUpdatedData?: (rawData: string) => void;
+  onWorkstreamsUpdatedData?: (rawData: string) => void;
   onCatalogData?: (rawData: string) => void;
   onFetchSnapshot: () => Promise<void> | void;
   onDisconnectedChange: (disconnected: boolean) => void;
@@ -164,6 +195,12 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
       opts.onTimelineUpdatedData?.((ev as MessageEvent).data);
     });
 
+    source.addEventListener('workstreams_updated', (ev) => {
+      if (!active || es !== source) return;
+      recordLiveActivity();
+      opts.onWorkstreamsUpdatedData?.((ev as MessageEvent).data);
+    });
+
     source.addEventListener('catalog', (ev) => {
       if (!active || es !== source) return;
       recordLiveActivity();
@@ -205,4 +242,5 @@ export function startManagedSseStream(opts: ManagedSseStreamOptions): () => void
 export function clearLiveEventListeners(): void {
   timelineListeners.clear();
   snapshotListeners.clear();
+  workstreamsListeners.clear();
 }

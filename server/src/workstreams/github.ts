@@ -40,11 +40,18 @@ function aliases(user: Reviewer) {
   return [user.login, user.name, user.teamName, user.slug].filter((name): name is string => !!name?.trim());
 }
 
+const GENERIC_OPERATOR = /^(me|you|operator)$/i;
+
 export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullRequest {
   const pills: ReviewPill[] = [];
   const add = (kind: ReviewPill['kind'], text: string) => pills.push({ kind, label: 'PR open · ' + text });
-  const operators = config.operatorNames.map(normalize).filter(name => name && !['me', 'you', 'operator'].includes(name));
-  if (pr.viewerLogin) operators.push(normalize(pr.viewerLogin));
+  // A GitHub account is the operator only by its login: the signed-in account, or a configured `@login`.
+  // Other operator names are compared only with reviewers named by a rule, never with a person's
+  // display name or someone else's login.
+  const handles = new Set(config.operatorNames.filter(name => name.trim().startsWith('@')).map(normalize).filter(Boolean));
+  if (pr.viewerLogin?.trim()) handles.add(normalize(pr.viewerLogin));
+  const names = new Set(config.operatorNames.filter(name => !name.trim().startsWith('@')).map(normalize)
+    .filter(name => name && !GENERIC_OPERATOR.test(name)));
   const requested = (pr.reviewRequests ?? []).filter(r => aliases(r).length);
   const reviewers = new Set(requested.flatMap(aliases));
   const opinions = new Map<string, string>();
@@ -73,8 +80,12 @@ export function describePr(pr: GitHubPr, config: ReviewConfig): TrackerPullReque
         reviewers.add(label);
       }
     }
-    const isMe = (r: Reviewer) => !r.slug && aliases(r).some(name =>
-      operators.includes(normalize(name)) || (!r.login && /^(me|you|operator)$/i.test(name)));
+    const isMe = (r: Reviewer) => {
+      if (r.slug || r.teamName) return false;
+      if (r.login?.trim()) return handles.has(normalize(r.login));
+      const label = r.name?.trim();
+      return Boolean(label && (names.has(normalize(label)) || GENERIC_OPERATOR.test(label)));
+    };
     if (requested.some(isMe)) add('review_by_you', 'Review by you');
     const others = requested.filter(r => !isMe(r)).map(r => r.name?.trim() || r.teamName || r.login || r.slug);
     if (others.length) add('blocked_on_reviewer', 'Code review blocked on ' + [...new Set(others)].join(', '));
@@ -201,7 +212,7 @@ function matchingStreams(streams: SourceWorkstream[], repository: string) {
 /** Mutates only this refresh's copies. PR bodies, branches and raw reviews never enter the response. */
 export function attachReviews(
   streams: SourceWorkstream[], prs: GitHubPr[], config: TrackerConfig,
-  workspaceForRepo?: (repo: string) => string,
+  workspaceForRepo?: (repo: string) => string | null | undefined,
 ) {
   const issues = new Map<string, { stream: SourceWorkstream; issue: SourceWorkstream['issues'][number] }[]>();
   for (const stream of streams) {
@@ -223,7 +234,9 @@ export function attachReviews(
     for (const key of keys) {
       const candidates = issues.get(key) ?? [];
       const workspaceIds = new Set(candidates.map(c => c.stream.workspaceId));
-      const id = owner?.id ?? (workspaceIds.size > 1 ? workspaceForRepo?.(pr.repository) : undefined);
+      // A key found in several workspaces goes to the one that claims the repository, or that names it
+      // in its patterns. Nothing else decides, so an unclaimed repository's PR stays unlinked.
+      const id = owner?.id ?? (workspaceIds.size > 1 ? workspaceForRepo?.(pr.repository) ?? undefined : undefined);
       for (const { stream, issue } of candidates) {
         if ((id || workspaceIds.size > 1) && stream.workspaceId !== id) continue;
         issue.pullRequests.push(pr);
@@ -244,8 +257,9 @@ export function attachReviews(
     const ids = new Set(candidates.map(s => s.workspaceId));
     const inferred = ids.size === 1 ? candidates[0].workspaceId : undefined;
     const trackerOwners = config.workspaces.filter(w => w.trackerSources?.length);
-    const fallback = trackerOwners.length === 1 ? trackerOwners[0].id : workspaceForRepo?.(pr.repository);
-    const ws = owner ?? config.workspaces.find(w => w.id === (inferred ?? fallback)) ?? trackerOwners[0];
+    const fallback = trackerOwners.length === 1 ? trackerOwners[0].id : workspaceForRepo?.(pr.repository) ?? undefined;
+    // No first-listed workspace takes a PR nothing places, since that context may not own the repository.
+    const ws = owner ?? config.workspaces.find(w => w.id === (inferred ?? fallback));
     if (!ws) continue;
     const scoped = (candidates.length ? candidates : streams).filter(s => s.workspaceId === ws.id);
     if (scoped.length === 1) {

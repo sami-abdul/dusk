@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { contextVisibilityStateSchema } from './contracts/contexts.schema.js';
+import { workstreamsUpdatedEventSchema } from './contracts/workstreams.schema.js';
 import {
   HOST_CAPABILITY_NAMES,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
@@ -404,6 +405,7 @@ export const timelineUpdatedEventSchema = z.object({
 export const liveEventSchemas = {
   snapshot: dashboardSnapshotSchema,
   timeline_updated: timelineUpdatedEventSchema,
+  workstreams_updated: workstreamsUpdatedEventSchema,
   catalog: z.object({ providers: z.array(z.unknown()) }),
   heartbeat: z.object({ ts: z.string() }),
 } satisfies { [Name in LiveEventName]: z.ZodType<LiveEventMap[Name]> };

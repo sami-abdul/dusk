@@ -65,9 +65,9 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { classifyWorkspace, isExcludedThreadTitle, loadConfig } from './config.js';
+import { isExcludedThreadTitle, loadConfig, matchWorkspace } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
-import type { TrackerDependencies } from './workstreams/service.js';
+import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask } from './services/automation.js';
 import {
@@ -1540,7 +1540,13 @@ export async function createApp(opts?: {
   });
 
   registerTrackerWorkstreamsRoutes(app, {
-    config, contexts, workspaceForRepo: repo => classifyWorkspace(config, repo), ...opts?.trackerDeps,
+    config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
+    broadcast: (event) => {
+      for (const client of Array.from(sseClients)) client.sendEvent('workstreams_updated', event);
+    },
+    listening: () => sseClients.size > 0,
+    refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
+    ...opts?.trackerDeps,
   });
 
   // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.

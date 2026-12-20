@@ -426,6 +426,48 @@ describe('snapshot of a hidden context', () => {
   });
 });
 
+describe('tracker issues a hidden context claims', () => {
+  it('stay with that context, and never reach a visible context that reads the same tracker', async () => {
+    fs.writeFileSync(file('linear.env'), 'LINEAR_API_KEY=lin_test\n');
+    // The visible context is listed first and claims nothing by name, which is where issues used to land.
+    configure([
+      workspace('alpha', 'Context Alpha', { trackerSources: ['linear'] }),
+      workspace('services', 'Studio: Services', { context: 'Studio', trackerSources: ['linear'], linearProjects: ['Invoices'] }),
+    ], { linearEnvFile: file('linear.env') });
+    await restart();
+    const due = new Date(Date.now() + 5 * 3_600_000).toISOString().slice(0, 10);
+    const issue = (key: string, projectId: string, projectName: string) => ({
+      id: key, identifier: key, title: `${key} private title`, dueDate: due, priority: 2, url: null,
+      updatedAt: minutesAgo(30), state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+      team: { id: 't1', key: 'APP', name: 'Platform' }, project: { id: projectId, name: projectName },
+    });
+    const page = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
+    const network = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: {
+      viewer: { id: 'v1', name: 'Operator' },
+      myIssues: page([issue('INV-1', 'p1', 'Invoices'), issue('WEB-1', 'p2', 'Website')]),
+      teamIssues: page([]),
+    } }));
+    const real = await vi.importActual<typeof import('../collectors/trackers.js')>('../collectors/trackers.js');
+    const { items, error } = await real.collectLinearTrackers(server.config);
+    network.mockRestore();
+    expect(error).toBeNull();
+    sources.trackers = items;
+
+    await setHidden('Studio', true);
+    const synced = await server.sync.syncNow();
+    expect(synced.trackers.map((t) => [t.issueKey, t.workspace])).toEqual([['WEB-1', 'alpha']]);
+    const triage = synced.cards.filter((c) => c.kind === 'tracker_triage');
+    expect(triage.map((c) => [c.workspace, c.title])).toEqual([['alpha', '1 tracker item due (0 overdue)']]);
+    expect(JSON.stringify(synced)).not.toContain('INV-1');
+    expect(synced.counts.dueTrackerMe).toBe(1);
+
+    // The hidden context still holds its own issue and card, ready for when it is shown.
+    const everything = await snapshot('?includeHidden=1');
+    expect(everything.trackers.map((t) => [t.issueKey, t.workspace]).sort()).toEqual([['INV-1', 'services'], ['WEB-1', 'alpha']]);
+    expect(everything.cards.filter((c) => c.kind === 'tracker_triage').map((c) => c.workspace).sort()).toEqual(['alpha', 'services']);
+  });
+});
+
 describe('background work of a hidden context', () => {
   /** Everything the collectors can bring in for one workspace. */
   function newWorkFor(ws: string) {
@@ -575,7 +617,7 @@ describe('the context of a workstream', () => {
       id: name, identifier: 'APP-1', title: name, url: `https://linear.example.test/${name}`, priority: 0,
       updatedAt: minutesAgo(30), team: { id: 'team', name: 'Team' }, project: { id: name, name },
       state: { name: stateName, type: 'started', color: '#888888' },
-    })) } } }));
+    })), pageInfo: { hasNextPage: false, endCursor: null } } } }));
   const tab = async (refresh = false): Promise<TrackerSnapshot> =>
     (await server.app.inject(refresh ? { url: `${url}/refresh`, method: 'POST' } : url)).json();
   const placed = async () =>

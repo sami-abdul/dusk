@@ -30,7 +30,9 @@ export function timeZoneOffsetMinutes(timeZone: string, at: Date): number {
 /**
  * Converts quiet hours in the operator's zone to the whole PKT hours the push gate reads. The
  * window only grows when rounding: the start rounds down and the end rounds up. Disabled quiet
- * hours, or a start equal to the end, map to `{0, 0}`, which the gate reads as never quiet.
+ * hours, or a start equal to the end, map to `{0, 0}`, which the gate reads as never quiet. A
+ * window that rounding grows to the whole day maps to `{0, 24}`, which the gate reads as always
+ * quiet, since equal hours would read as never quiet.
  */
 export function quietHoursToPkt(quiet: QuietHoursConfig, at = new Date()): { start: number; end: number } {
   if (!quiet.enabled || quiet.start === quiet.end) return { start: 0, end: 0 };
@@ -41,6 +43,7 @@ export function quietHoursToPkt(quiet: QuietHoursConfig, at = new Date()): { sta
   };
   const start = Math.floor(toPktMinutes(quiet.start) / 60);
   const end = Math.ceil(toPktMinutes(quiet.end) / 60) % 24;
+  if (start === end) return { start: 0, end: 24 };
   return { start, end };
 }
 

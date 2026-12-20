@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { MenuItem } from '@/components/ui/menu-item';
 import { FluidProvider } from '@/lib/fluid-provider';
+import { notifyWorkstreamsUpdated } from '@/lib/live-events';
 import type { ContextVisibilityEntry } from '@/lib/types';
 import { fetchWorkstreams, type TrackerIssue, type TrackerPullRequest, type TrackerSnapshot, type TrackerWorkstream } from '@/lib/workstreams-api';
 import { WorkstreamsBoard, WorkstreamsView } from '../WorkstreamsView';
@@ -270,8 +271,10 @@ describe('contexts in the Workstreams tab', () => {
   let receive: (contexts: ContextVisibilityEntry[]) => void;
 
   const labels = new Map(contexts.map(context => [context.contextId, context.label]));
+  /** When the server last read the trackers. Each scheduled read moves it on. */
+  let readAt = data.syncedAt;
   const respond: typeof fetch = async (path, init) => {
-    if (init?.method !== 'PATCH') return Response.json({ ...data, workstreams: saved });
+    if (init?.method !== 'PATCH') return Response.json({ ...data, syncedAt: readAt, workstreams: saved });
     const { contextId } = JSON.parse(String(init.body)) as { contextId: string | null };
     const target = saved.find(r => path === `${url}/${encodeURIComponent(r.id)}/context`)!;
     const next = contextId ?? 'one';
@@ -282,6 +285,7 @@ describe('contexts in the Workstreams tab', () => {
 
   async function open() {
     saved = [row, sibling];
+    readAt = data.syncedAt;
     http.mockReset().mockImplementation(respond);
     vi.useFakeTimers();
     vi.stubGlobal('fetch', http);
@@ -296,7 +300,12 @@ describe('contexts in the Workstreams tab', () => {
     });
   }
   const hide = (...ids: string[]) => act(async () => receive(contextsHiding(...ids)));
-  const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  /** The server reads the trackers on its schedule and says so on the live stream. */
+  const poll = () => act(async () => {
+    readAt = new Date(Date.parse(readAt!) + 120_000).toISOString();
+    notifyWorkstreamsUpdated({ changed: [], syncedAt: readAt });
+    await vi.advanceTimersByTimeAsync(0);
+  });
   const move = (contextId: string | null, target = saved[0]) => act(async () => (view as Board).props.assign(target, contextId));
   /** The titles on screen, each with its context. */
   const shown = () => {
@@ -306,7 +315,7 @@ describe('contexts in the Workstreams tab', () => {
     return titles.map((title, i) => `${title} in ${badges[i]}`);
   };
 
-  it('takes a hidden context’s workstreams out at once, keeps polling, and shows them again at once', async () => {
+  it('takes a hidden context’s workstreams out at once, follows the server’s reads, and shows them again at once', async () => {
     await open();
     expect(shown()).toEqual(['Payments in Studio', 'Tickets in Care']);
     await hide('one');
@@ -361,6 +370,20 @@ describe('contexts in the Workstreams tab', () => {
     await act(async () => answer(before));
     expect(shown()).toEqual(['Payments in Care', 'Tickets in Care']);
     expect(requests().slice(1)).toEqual(['GET ' + url, expect.stringContaining('PATCH'), 'GET ' + url]);
+  });
+
+  it('asks for nothing on a timer, and moves a row another window moved without a read', async () => {
+    await open();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10 * 120_000); });
+    expect(requests()).toEqual(['GET ' + url]);
+    await act(async () => {
+      notifyWorkstreamsUpdated({ changed: [{ id: row.id, contextId: 'care', contextLabel: 'Care' }], syncedAt: readAt });
+    });
+    expect(shown()).toEqual(['Payments in Care', 'Tickets in Care']);
+    expect(requests()).toEqual(['GET ' + url]);
+    // A malformed event moves nothing.
+    await act(async () => notifyWorkstreamsUpdated({ changed: [{ id: row.id, contextId: 7 }], syncedAt: readAt }));
+    expect(shown()).toEqual(['Payments in Care', 'Tickets in Care']);
   });
 
   it('leaves a workstream where it was when the save is refused', async () => {

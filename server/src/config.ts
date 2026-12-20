@@ -154,7 +154,7 @@ export function workspaceContextName(ws: WorkspaceDefinition): string | null {
 }
 
 export function classifyWorkspace(
-  config: RuntimeConfig,
+  config: Pick<RuntimeConfig, 'workspaces'>,
   text: string,
   kind: 'thread' | 'comms' | 'tracker' = 'thread'
 ): string {
@@ -162,10 +162,20 @@ export function classifyWorkspace(
     return config.workspaces.find((ws) => ws.trackerSources.includes(text))?.id ??
       config.workspaces[text === 'plane' ? 0 : 1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   }
+  return matchWorkspace(config, text, kind === 'comms' ? 'comms' : 'thread') ??
+    config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+}
+
+/** The first workspace whose patterns name this text, or null when none does. No default is chosen. */
+export function matchWorkspace(
+  config: Pick<RuntimeConfig, 'workspaces'>,
+  text: string,
+  kind: 'thread' | 'comms' = 'thread'
+): string | null {
   const hay = text.toLowerCase();
   for (const ws of config.workspaces) {
     const patterns = kind === 'comms' ? ws.commsFilePatterns : ws.threadTitlePatterns;
-    for (const pat of patterns) {
+    for (const pat of Array.isArray(patterns) ? patterns : []) {
       try {
         if (new RegExp(pat, 'i').test(hay)) {
           return ws.id;
@@ -177,7 +187,7 @@ export function classifyWorkspace(
       }
     }
   }
-  return config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+  return null;
 }
 
 export function isExcludedThreadTitle(config: RuntimeConfig, title: string): boolean {

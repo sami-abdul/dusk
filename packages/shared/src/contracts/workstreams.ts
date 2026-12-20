@@ -65,3 +65,14 @@ export interface WorkstreamContextUpdate {
 }
 
 export type WorkstreamContext = Pick<TrackerWorkstream, 'id' | 'contextId' | 'contextLabel'>;
+
+/**
+ * `workstreams_updated` on the live stream. Sent when a workstream is moved to another context, and
+ * after each read the server makes of the trackers on its own schedule.
+ */
+export interface WorkstreamsUpdatedEvent {
+  /** Workstreams whose context changed. Empty after a scheduled read. */
+  changed: WorkstreamContext[];
+  /** When the trackers were last read, as `GET /api/workstreams/tracker` reports it. */
+  syncedAt: string | null;
+}

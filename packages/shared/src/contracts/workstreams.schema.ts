@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import type {
   TrackerIssue, TrackerPullRequest, TrackerSnapshot, TrackerWorkstream, WorkstreamContextUpdate,
+  WorkstreamsUpdatedEvent,
 } from './workstreams.js';
 
 const tracker = z.enum(['plane', 'linear']);
@@ -62,3 +63,8 @@ export const workstreamContextUpdateSchema = z.object(
   { contextId: z.string().nullable() },
   { errorMap: () => ({ message: 'Send { contextId }, or null for the default.' }) }
 ).strict() satisfies z.ZodType<WorkstreamContextUpdate>;
+
+export const workstreamsUpdatedEventSchema = z.object({
+  changed: z.array(z.object({ id: z.string(), contextId: z.string(), contextLabel: z.string() })),
+  syncedAt: z.string().nullable(),
+}) satisfies z.ZodType<WorkstreamsUpdatedEvent>;

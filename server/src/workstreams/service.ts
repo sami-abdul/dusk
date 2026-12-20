@@ -7,7 +7,8 @@ export interface TrackerDependencies {
   config: TrackerConfig;
   request?: typeof fetch;
   runGh?: Gh;
-  workspaceForRepo?: (repository: string) => string;
+  /** The workspace whose patterns name a repository, or nothing when none does. */
+  workspaceForRepo?: (repository: string) => string | null | undefined;
   readKey?: typeof readEnvValue;
   now?: () => number;
 }
