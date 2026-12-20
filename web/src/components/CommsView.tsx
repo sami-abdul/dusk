@@ -727,7 +727,8 @@ export function CommsView({
   const [revisionNote, setRevisionNoteState] = useState<string>(() => {
     if (!revisionStorageKey) return '';
     const savedRev = readScopedDraft(revisionStorageKey, activeBodyHash);
-    if (savedRev) return savedRev.value;
+    if (savedRev && !savedRev.sourceChanged) return savedRev.value;
+    if (savedRev?.sourceChanged) clearScopedDraft(revisionStorageKey);
     const savedUncertain = activeId
       ? readUncertainCommsRevision(activeWorkspace, activeId, activeBodyHash, activePendingDraft)
       : null;
@@ -761,7 +762,11 @@ export function CommsView({
       activePendingDraft
     );
     const savedRev = readScopedDraft(revisionStorageKey, activeBodyHash);
-    const nextNote = savedRev ? savedRev.value : savedUncertain ? savedUncertain.note : '';
+    if (savedRev?.sourceChanged) {
+      clearScopedDraft(revisionStorageKey);
+    }
+    const nextNote =
+      savedRev && !savedRev.sourceChanged ? savedRev.value : savedUncertain ? savedUncertain.note : '';
     setRevisionNoteState(nextNote);
     setUncertainRevision(
       savedUncertain && nextNote.trim() === savedUncertain.note ? savedUncertain : null
@@ -1340,7 +1345,7 @@ export function CommsView({
                     )}
                     {active.threadId && (
                       <InputMessage
-                        key={`${active.id}:${active.sourceMessageId ?? ''}`}
+                        key={activeDraftConfirmKey}
                         data-revision-composer
                         value={revisionNote}
                         onValueChange={setRevisionNote}

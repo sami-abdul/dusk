@@ -18,6 +18,10 @@ import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 
 export const NEW_WORKSTREAM_DRAFT_KEY = scopedDraftKey('global', 'new-workstream', 'modal');
+export function newWorkstreamDraftKey(workspaceFilter?: string): string {
+  const scope = workspaceFilter && workspaceFilter !== 'all' ? workspaceFilter : 'global';
+  return scopedDraftKey(scope, 'new-workstream', 'modal');
+}
 export const NEW_WORKSTREAM_PENDING_LAUNCH_KEY = scopedDraftKey(
   'global',
   'new-workstream',
@@ -29,6 +33,7 @@ const RELOAD_UNCERTAIN_DETAIL =
   'A previous launch was interrupted before confirmation (for example, by a page reload). Check Workstreams before retrying to avoid starting a duplicate.';
 
 interface PersistedNewWorkstreamDraft {
+  workspace?: string;
   projectId: string;
   title: string;
   message: string;
@@ -47,6 +52,7 @@ interface PersistedNewWorkstreamDraft {
 }
 
 export interface PendingWorkstreamLaunchPayload {
+  workspace?: string;
   projectId: string;
   title: string;
   prompt: string;
@@ -133,6 +139,9 @@ export function readPendingWorkstreamLaunch(): PersistedPendingWorkstreamLaunch 
         ? { duplicateConflict: Boolean(parsed.duplicateConflict) }
         : {}),
       payload: {
+        ...(typeof rawPayload.workspace === 'string' && rawPayload.workspace
+          ? { workspace: rawPayload.workspace }
+          : {}),
         projectId,
         title: typeof rawPayload.title === 'string' ? rawPayload.title : '',
         prompt,
@@ -172,8 +181,8 @@ export function resetNewWorkstreamLaunchTrackerForTest(): void {
   latestLaunchSnapshotHandler = null;
 }
 
-export function readNewWorkstreamDraft(): PersistedNewWorkstreamDraft | null {
-  const saved = readScopedDraft(NEW_WORKSTREAM_DRAFT_KEY, NEW_WORKSTREAM_DRAFT_VERSION);
+export function readNewWorkstreamDraft(workspaceFilter?: string): PersistedNewWorkstreamDraft | null {
+  const saved = readScopedDraft(newWorkstreamDraftKey(workspaceFilter), NEW_WORKSTREAM_DRAFT_VERSION);
   if (!saved) return null;
   try {
     const parsed = JSON.parse(saved.value) as Partial<PersistedNewWorkstreamDraft>;
@@ -194,6 +203,9 @@ export function readNewWorkstreamDraft(): PersistedNewWorkstreamDraft | null {
         : null;
     if (!title.trim() && !message.trim() && !uncertainLaunch) return null;
     return {
+      ...(typeof parsed.workspace === 'string' && parsed.workspace
+        ? { workspace: parsed.workspace }
+        : {}),
       projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
       title,
       message,
@@ -213,20 +225,24 @@ export function readNewWorkstreamDraft(): PersistedNewWorkstreamDraft | null {
   }
 }
 
-export function writeNewWorkstreamDraft(draft: PersistedNewWorkstreamDraft): void {
+export function writeNewWorkstreamDraft(
+  draft: PersistedNewWorkstreamDraft,
+  workspaceFilter?: string
+): void {
+  const key = newWorkstreamDraftKey(workspaceFilter ?? draft.workspace);
   const hasUnsent =
     draft.message.trim().length > 0 ||
     draft.title.trim().length > 0 ||
     draft.uncertainLaunch !== null;
   if (!hasUnsent) {
-    clearScopedDraft(NEW_WORKSTREAM_DRAFT_KEY);
+    clearScopedDraft(key);
     return;
   }
-  writeScopedDraft(NEW_WORKSTREAM_DRAFT_KEY, JSON.stringify(draft), NEW_WORKSTREAM_DRAFT_VERSION, '');
+  writeScopedDraft(key, JSON.stringify(draft), NEW_WORKSTREAM_DRAFT_VERSION, '');
 }
 
-export function clearNewWorkstreamDraft(): void {
-  clearScopedDraft(NEW_WORKSTREAM_DRAFT_KEY);
+export function clearNewWorkstreamDraft(workspaceFilter?: string): void {
+  clearScopedDraft(newWorkstreamDraftKey(workspaceFilter));
 }
 
 export function createWorkstreamClientRequestId(): string {
@@ -327,20 +343,25 @@ function startTrackedWorkstreamLaunch(
 
   // Persist BEFORE dispatching POST /api/threads/start so a page reload or Escape+reopen
   // before the response returns never loses the in-flight request identity or payload.
+  const draftScope = pendingRecord.payload.workspace;
   writePendingWorkstreamLaunch(pendingRecord);
-  writeNewWorkstreamDraft({
-    projectId: pendingRecord.payload.projectId,
-    title: pendingRecord.payload.title,
-    message: pendingRecord.payload.prompt,
-    selectedSub: pendingRecord.payload.provider,
-    model: pendingRecord.payload.model,
-    effort: pendingRecord.payload.effort,
-    effortOptionId: pendingRecord.payload.effortOptionId,
-    useWorktree: pendingRecord.payload.useWorktree,
-    worktreeRef: pendingRecord.payload.worktree,
-    branchName: pendingRecord.payload.branch,
-    uncertainLaunch: null,
-  });
+  writeNewWorkstreamDraft(
+    {
+      workspace: draftScope,
+      projectId: pendingRecord.payload.projectId,
+      title: pendingRecord.payload.title,
+      message: pendingRecord.payload.prompt,
+      selectedSub: pendingRecord.payload.provider,
+      model: pendingRecord.payload.model,
+      effort: pendingRecord.payload.effort,
+      effortOptionId: pendingRecord.payload.effortOptionId,
+      useWorktree: pendingRecord.payload.useWorktree,
+      worktreeRef: pendingRecord.payload.worktree,
+      branchName: pendingRecord.payload.branch,
+      uncertainLaunch: null,
+    },
+    draftScope
+  );
 
   const requestPayload = buildWorkstreamLaunchPayload({
     projectId: pendingRecord.payload.projectId,
@@ -362,7 +383,8 @@ function startTrackedWorkstreamLaunch(
     .then((res) => {
       inFlightLaunchesByRequestId.delete(pendingRecord.clientRequestId);
       clearPendingWorkstreamLaunch();
-      clearNewWorkstreamDraft();
+      clearNewWorkstreamDraft(draftScope);
+      if (draftScope && draftScope !== 'all') clearNewWorkstreamDraft('all');
       const validSnap = isValidDashboardSnapshot(res.snapshot) ? res.snapshot : null;
       if (validSnap) {
         latestLaunchSnapshotHandler?.(validSnap);
@@ -394,23 +416,27 @@ function startTrackedWorkstreamLaunch(
           duplicateConflict: classified.duplicateConflict,
         };
         writePendingWorkstreamLaunch(uncertainRecord);
-        writeNewWorkstreamDraft({
-          projectId: pendingRecord.payload.projectId,
-          title: pendingRecord.payload.title,
-          message: pendingRecord.payload.prompt,
-          selectedSub: pendingRecord.payload.provider,
-          model: pendingRecord.payload.model,
-          effort: pendingRecord.payload.effort,
-          effortOptionId: pendingRecord.payload.effortOptionId,
-          useWorktree: pendingRecord.payload.useWorktree,
-          worktreeRef: pendingRecord.payload.worktree,
-          branchName: pendingRecord.payload.branch,
-          uncertainLaunch: {
-            clientRequestId: pendingRecord.clientRequestId,
-            detail: classified.message,
-            duplicateConflict: classified.duplicateConflict,
+        writeNewWorkstreamDraft(
+          {
+            workspace: draftScope,
+            projectId: pendingRecord.payload.projectId,
+            title: pendingRecord.payload.title,
+            message: pendingRecord.payload.prompt,
+            selectedSub: pendingRecord.payload.provider,
+            model: pendingRecord.payload.model,
+            effort: pendingRecord.payload.effort,
+            effortOptionId: pendingRecord.payload.effortOptionId,
+            useWorktree: pendingRecord.payload.useWorktree,
+            worktreeRef: pendingRecord.payload.worktree,
+            branchName: pendingRecord.payload.branch,
+            uncertainLaunch: {
+              clientRequestId: pendingRecord.clientRequestId,
+              detail: classified.message,
+              duplicateConflict: classified.duplicateConflict,
+            },
           },
-        });
+          draftScope
+        );
         toast.warning('Workstream launch could not be confirmed', {
           description: classified.duplicateConflict
             ? classified.message
@@ -425,19 +451,23 @@ function startTrackedWorkstreamLaunch(
         // Definite pre-delivery rejection (4xx or dispatchFailedBeforeDelivery): clear pending launch,
         // keep the draft intact so the operator can edit and retry cleanly.
         clearPendingWorkstreamLaunch();
-        writeNewWorkstreamDraft({
-          projectId: pendingRecord.payload.projectId,
-          title: pendingRecord.payload.title,
-          message: pendingRecord.payload.prompt,
-          selectedSub: pendingRecord.payload.provider,
-          model: pendingRecord.payload.model,
-          effort: pendingRecord.payload.effort,
-          effortOptionId: pendingRecord.payload.effortOptionId,
-          useWorktree: pendingRecord.payload.useWorktree,
-          worktreeRef: pendingRecord.payload.worktree,
-          branchName: pendingRecord.payload.branch,
-          uncertainLaunch: null,
-        });
+        writeNewWorkstreamDraft(
+          {
+            workspace: draftScope,
+            projectId: pendingRecord.payload.projectId,
+            title: pendingRecord.payload.title,
+            message: pendingRecord.payload.prompt,
+            selectedSub: pendingRecord.payload.provider,
+            model: pendingRecord.payload.model,
+            effort: pendingRecord.payload.effort,
+            effortOptionId: pendingRecord.payload.effortOptionId,
+            useWorktree: pendingRecord.payload.useWorktree,
+            worktreeRef: pendingRecord.payload.worktree,
+            branchName: pendingRecord.payload.branch,
+            uncertainLaunch: null,
+          },
+          draftScope
+        );
         toast.error('Could not start workstream', {
           description: classified.message,
         });
@@ -474,7 +504,7 @@ interface HydratedModalState {
   orphanedPendingToPromote: PersistedPendingWorkstreamLaunch | null;
 }
 
-function readHydratedModalState(): HydratedModalState {
+function readHydratedModalState(workspaceFilter: string): HydratedModalState {
   const pending = readPendingWorkstreamLaunch();
   if (pending) {
     const isLiveInFlight =
@@ -529,7 +559,7 @@ function readHydratedModalState(): HydratedModalState {
     };
   }
 
-  const saved = readNewWorkstreamDraft();
+  const saved = readNewWorkstreamDraft(workspaceFilter);
   return {
     projectId: saved?.projectId,
     title: saved?.title ?? '',
@@ -599,17 +629,24 @@ export function NewWorkstreamModal({
     return nonEmpty?.id ?? projects[0].id;
   }, [projects, workspaceFilter]);
 
-  const initialHydration = useMemo(() => (open ? readHydratedModalState() : null), []);
-  const resolveRestoredProjectId = useCallback(
-    (savedProjectId: string | undefined, hasResumableDraft = false) => {
-      if (
-        hasResumableDraft &&
-        savedProjectId &&
-        (projects.length === 0 || projects.some((p) => p.id === savedProjectId))
-      ) {
-        return savedProjectId;
+  const initialHydration = useMemo(() => (open ? readHydratedModalState(workspaceFilter) : null), []);
+  const resolveRestoredProject = useCallback(
+    (savedProjectId: string | undefined, hasResumableDraft = false): {
+      projectId: string;
+      missingSavedProjectId: string | null;
+    } => {
+      if (hasResumableDraft) {
+        if (savedProjectId) {
+          if (projects.length === 0 || projects.some((p) => p.id === savedProjectId)) {
+            return { projectId: savedProjectId, missingSavedProjectId: null };
+          }
+          // Saved target project disappeared (e.g. archived): NEVER silently pair an existing
+          // unsent brief with defaultProjectId; require an explicit project selection.
+          return { projectId: '', missingSavedProjectId: savedProjectId };
+        }
+        return { projectId: '', missingSavedProjectId: null };
       }
-      return defaultProjectId;
+      return { projectId: defaultProjectId, missingSavedProjectId: null };
     },
     [projects, defaultProjectId]
   );
@@ -621,8 +658,13 @@ export function NewWorkstreamModal({
         initialHydration.title.trim().length > 0 ||
         initialHydration.message.trim().length > 0)
   );
-  const [projectId, setProjectId] = useState(() =>
-    resolveRestoredProjectId(initialHydration?.projectId, initialHasResumableDraft)
+  const initialProjectResolution = resolveRestoredProject(
+    initialHydration?.projectId,
+    initialHasResumableDraft
+  );
+  const [projectId, setProjectId] = useState(() => initialProjectResolution.projectId);
+  const [missingSavedProjectId, setMissingSavedProjectId] = useState<string | null>(
+    () => initialProjectResolution.missingSavedProjectId
   );
   const [title, setTitle] = useState(() => initialHydration?.title ?? '');
   const [selectedSub, setSelectedSub] = useState<string>(
@@ -709,11 +751,11 @@ export function NewWorkstreamModal({
   const handleClose = useCallback(() => {
     if (!hasTrackedPendingOrInFlightLaunch()) {
       hasUnsentWorkRef.current = false;
-      clearNewWorkstreamDraft();
+      clearNewWorkstreamDraft(workspaceFilter);
     }
     setChunkReloadBlocked(false);
     onClose();
-  }, [onClose]);
+  }, [onClose, workspaceFilter]);
 
   const clearUncertainAttempt = () => {
     if (uncertainLaunch) {
@@ -724,14 +766,18 @@ export function NewWorkstreamModal({
   };
 
   const handleDiscardUncertainLaunch = () => {
+    const pending = readPendingWorkstreamLaunch();
     clearPendingWorkstreamLaunch();
-    clearNewWorkstreamDraft();
+    clearNewWorkstreamDraft(workspaceFilter);
+    if (pending?.payload.workspace) clearNewWorkstreamDraft(pending.payload.workspace);
+    clearNewWorkstreamDraft('all');
     activePendingRequestIdRef.current = null;
     attemptClientRequestIdRef.current = null;
     hasUnsentWorkRef.current = false;
     setUncertainLaunch(null);
     setSubmitting(false);
     setProjectId(defaultProjectId);
+    setMissingSavedProjectId(null);
     setTitle('');
     setSelectedSub('default');
     setModel('');
@@ -821,7 +867,7 @@ export function NewWorkstreamModal({
     if (open && !wasOpenRef.current) {
       openSessionRef.current += 1;
       hydratedForOpenRef.current = false;
-      const hydrated = readHydratedModalState();
+      const hydrated = readHydratedModalState(workspaceFilter);
       if (hydrated.orphanedPendingToPromote) {
         writePendingWorkstreamLaunch(hydrated.orphanedPendingToPromote);
       }
@@ -834,7 +880,9 @@ export function NewWorkstreamModal({
           hydrated.title.trim().length > 0 ||
           hydrated.message.trim().length > 0
       );
-      setProjectId(resolveRestoredProjectId(hydrated.projectId, hasResumableDraft));
+      const resolvedProj = resolveRestoredProject(hydrated.projectId, hasResumableDraft);
+      setProjectId(resolvedProj.projectId);
+      setMissingSavedProjectId(resolvedProj.missingSavedProjectId);
       setTitle(hydrated.title);
       setSelectedSub(hydrated.selectedSub);
       setModel(hydrated.model);
@@ -856,8 +904,9 @@ export function NewWorkstreamModal({
         activePendingRequestIdRef.current = null;
         attemptClientRequestIdRef.current = null;
         hasUnsentWorkRef.current = false;
-        clearNewWorkstreamDraft();
+        clearNewWorkstreamDraft(workspaceFilter);
         setProjectId('');
+        setMissingSavedProjectId(null);
         setTitle('');
         setSelectedSub('default');
         setModel('');
@@ -876,11 +925,11 @@ export function NewWorkstreamModal({
       voiceStopRef.current();
     }
     wasOpenRef.current = open;
-  }, [open, resolveRestoredProjectId]);
+  }, [open, workspaceFilter, resolveRestoredProject]);
 
-  // Persist unsent modal prompt so even a manual/unexpected reload preserves it; clear when empty.
-  // Skips the stale transition commit right as the modal reopens so already-launched state cannot
-  // be written back over cleared sessionStorage before the freshly hydrated state renders.
+  // Persist unsent modal prompt scoped to the active workspace so even a reload preserves it;
+  // clear when empty. Skips the stale transition commit right as the modal reopens so
+  // already-launched state cannot be written back over cleared sessionStorage.
   useEffect(() => {
     if (!open) return;
     if (!hydratedForOpenRef.current) {
@@ -888,24 +937,30 @@ export function NewWorkstreamModal({
       return;
     }
     if (submitting || uncertainLaunch) return;
-    writeNewWorkstreamDraft({
-      projectId,
-      title,
-      message,
-      selectedSub,
-      model,
-      effort,
-      effortOptionId,
-      useWorktree,
-      worktreeRef,
-      branchName,
-      uncertainLaunch: null,
-    });
+    writeNewWorkstreamDraft(
+      {
+        workspace: workspaceFilter,
+        projectId: projectId || missingSavedProjectId || '',
+        title,
+        message,
+        selectedSub,
+        model,
+        effort,
+        effortOptionId,
+        useWorktree,
+        worktreeRef,
+        branchName,
+        uncertainLaunch: null,
+      },
+      workspaceFilter
+    );
   }, [
     open,
+    workspaceFilter,
     submitting,
     uncertainLaunch,
     projectId,
+    missingSavedProjectId,
     title,
     message,
     selectedSub,
@@ -926,11 +981,23 @@ export function NewWorkstreamModal({
   }, [open, submitting, uncertainLaunch]);
 
   // If projects finish syncing while modal is open and no project was selected yet, pre-fill default
+  // ONLY for a fresh blank form (never silently pair an existing unsent brief whose saved project vanished).
   useEffect(() => {
-    if (open && !projectId && defaultProjectId) {
+    if (!open) return;
+    if (projectId && projects.length > 0 && !projects.some((p) => p.id === projectId)) {
+      if (message.trim() || title.trim() || submitting || uncertainLaunch) {
+        setMissingSavedProjectId(projectId);
+        setProjectId('');
+      } else {
+        setProjectId(defaultProjectId);
+      }
+      return;
+    }
+    const hasDraftText = message.trim().length > 0 || title.trim().length > 0;
+    if (!projectId && defaultProjectId && !missingSavedProjectId && !hasDraftText && !submitting && !uncertainLaunch) {
       setProjectId(defaultProjectId);
     }
-  }, [open, projectId, defaultProjectId]);
+  }, [open, projectId, projects, defaultProjectId, missingSavedProjectId, message, title, submitting, uncertainLaunch]);
 
   // Immediately clear or replace retired models/providers from in-memory launcher state on catalog update.
   useEffect(() => {
@@ -999,6 +1066,7 @@ export function NewWorkstreamModal({
         status: 'pending',
         startedAt: new Date().toISOString(),
         payload: {
+          workspace: workspaceFilter,
           projectId,
           title: trimmedTitle,
           prompt: trimmedMessage,
@@ -1105,14 +1173,17 @@ export function NewWorkstreamModal({
                         onChange={(e) => {
                           clearUncertainAttempt();
                           setProjectId(e.target.value);
+                          if (e.target.value) setMissingSavedProjectId(null);
                         }}
                         className="h-9 w-full rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-xs text-[var(--ink)] focus:border-[var(--brand)] focus:outline-none disabled:opacity-60"
                       >
                         {!projectId && (
                           <option value="">
-                            {workspaceFilter !== 'all'
-                              ? `Select a project (none in ${wsLabelMap.get(workspaceFilter) ?? workspaceFilter})`
-                              : 'Select a T3 project...'}
+                            {missingSavedProjectId
+                              ? 'Saved project unavailable — select a target project...'
+                              : workspaceFilter !== 'all'
+                                ? `Select a project (none in ${wsLabelMap.get(workspaceFilter) ?? workspaceFilter})`
+                                : 'Select a T3 project...'}
                           </option>
                         )}
                         {projects.map((p) => (
@@ -1121,6 +1192,14 @@ export function NewWorkstreamModal({
                           </option>
                         ))}
                       </select>
+                      {missingSavedProjectId && !projectId && (
+                        <p
+                          data-missing-project-warning="true"
+                          className="mt-1 text-[11px] text-[var(--u-high-ink)]"
+                        >
+                          The saved project is no longer available. Choose a target project before launching.
+                        </p>
+                      )}
                     </div>
 
                     <div>

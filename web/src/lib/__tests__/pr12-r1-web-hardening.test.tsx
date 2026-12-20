@@ -5765,7 +5765,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
 
     // Verify source guards for both CommsView & CardDetail: slider + revision editor keyed by identity + recipient/channel + server body hash
     const commsSrc = readFileSync(new URL('../../components/CommsView.tsx', import.meta.url), 'utf8');
-    expect(commsSrc).toContain('key={`${active.id}:${active.sourceMessageId ?? \'\'}`}');
+    expect(commsSrc).toContain('key={activeDraftConfirmKey}');
     expect(commsSrc).toContain('confirmKey={activeDraftConfirmKey}');
     expect(commsSrc).toContain('expectedEventId: targetEventId');
     expect(commsSrc).toContain('expectedContact: targetContact');
@@ -6124,5 +6124,114 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(startSpy.mock.calls[1][0].message).toBe('Run Alpha task.');
 
     await act(async () => root.unmount());
+  });
+
+  it('11. launch-archived & workspace-scoped unsent drafts: isolates unsent drafts per workspace and never silently pairs a disappeared project with defaultProjectId', async () => {
+    installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    resetNewWorkstreamLaunchTrackerForTest();
+
+    const fullSnapshot = makeSnapshot({
+      workspaces: [
+        { id: 'ws-alpha', label: 'Alpha' },
+        { id: 'ws-beta', label: 'Beta' },
+      ],
+      projects: [
+        { id: 'proj-alpha', title: 'Alpha QA', workspace: 'ws-alpha', defaultProvider: null, defaultModel: null },
+        { id: 'proj-beta', title: 'Beta Ops', workspace: 'ws-beta', defaultProvider: null, defaultModel: null },
+      ],
+    });
+    const betaArchivedSnapshot = makeSnapshot({
+      ...fullSnapshot,
+      projects: [
+        { id: 'proj-alpha', title: 'Alpha QA', workspace: 'ws-alpha', defaultProvider: null, defaultModel: null },
+      ],
+    });
+
+    // 1. User writes an unsent Beta brief under ws-beta (saved to sessionStorage, no launch yet)
+    writeNewWorkstreamDraft(
+      {
+        workspace: 'ws-beta',
+        projectId: 'proj-beta',
+        title: 'Beta only title',
+        message: 'Beta-only confidential brief.',
+        useWorktree: false,
+        worktreeRef: 'main',
+        branchName: '',
+        uncertainLaunch: null,
+      },
+      'ws-beta'
+    );
+
+    const mountModal = async (snap: DashboardSnapshot, ws: string) => {
+      let modalTree: ReactNode;
+      function Harness() {
+        modalTree = NewWorkstreamModal({
+          open: true,
+          onClose: () => {},
+          snapshot: snap,
+          workspaceFilter: ws,
+          onSnapshot: () => {},
+        });
+        return null;
+      }
+      const root = createRoot({
+        nodeType: 1,
+        tagName: 'DIV',
+        ownerDocument: new EventTarget(),
+        addEventListener() {},
+      } as unknown as HTMLElement);
+      await act(async () => root.render(<Harness />));
+      return {
+        tree: () => modalTree,
+        unmount: () => act(async () => root.unmount()),
+      };
+    };
+
+    // 2. Reload -> switch to Alpha (both when Beta still exists AND after Beta is archived):
+    // Alpha MUST open completely clean targeting proj-alpha, NEVER showing the Beta brief!
+    const alphaWhileBetaExists = await mountModal(fullSnapshot, 'ws-alpha');
+    expect(findElementByProp(alphaWhileBetaExists.tree(), (p) => p.id === 'nw-project')?.value).toBe('proj-alpha');
+    expect(findElementByProp(alphaWhileBetaExists.tree(), (p) => p.id === 'nw-message')?.value).toBe('');
+    await alphaWhileBetaExists.unmount();
+
+    const alphaAfterBetaArchived = await mountModal(betaArchivedSnapshot, 'ws-alpha');
+    expect(findElementByProp(alphaAfterBetaArchived.tree(), (p) => p.id === 'nw-project')?.value).toBe('proj-alpha');
+    expect(findElementByProp(alphaAfterBetaArchived.tree(), (p) => p.id === 'nw-message')?.value).toBe('');
+    await alphaAfterBetaArchived.unmount();
+
+    // 3. Resume the unsent Beta brief AFTER proj-beta is archived (under ws-beta OR under 'all'):
+    // MUST restore the Beta brief, leave projectId EMPTY (never silently pair with proj-alpha),
+    // show the missing-project warning, and DISABLE Launch until user picks a target project!
+    const betaAfterArchived = await mountModal(betaArchivedSnapshot, 'ws-beta');
+    expect(findElementByProp(betaAfterArchived.tree(), (p) => p.id === 'nw-message')?.value).toBe(
+      'Beta-only confidential brief.'
+    );
+    expect(findElementByProp(betaAfterArchived.tree(), (p) => p.id === 'nw-project')?.value).toBe('');
+    expect(
+      findElementByProp(betaAfterArchived.tree(), (p) => p['data-missing-project-warning'] === 'true')
+    ).toBeTruthy();
+    const launchBtn = findElementByProp(betaAfterArchived.tree(), (p) => p.type === 'submit');
+    expect(launchBtn?.disabled).toBe(true);
+    await betaAfterArchived.unmount();
+
+    // Also verify the 'all' scope draft when saved project disappears
+    writeNewWorkstreamDraft(
+      {
+        workspace: 'all',
+        projectId: 'proj-beta',
+        title: 'All-scope Beta brief',
+        message: 'Beta brief started from All view.',
+        useWorktree: false,
+        worktreeRef: 'main',
+        branchName: '',
+        uncertainLaunch: null,
+      },
+      'all'
+    );
+    const allAfterArchived = await mountModal(betaArchivedSnapshot, 'all');
+    expect(findElementByProp(allAfterArchived.tree(), (p) => p.id === 'nw-project')?.value).toBe('');
+    expect(findElementByProp(allAfterArchived.tree(), (p) => p.type === 'submit')?.disabled).toBe(true);
+    await allAfterArchived.unmount();
   });
 });
