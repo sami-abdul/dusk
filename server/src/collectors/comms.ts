@@ -589,6 +589,10 @@ function topicMatch(ask: string, reply: string, schedule = false): boolean | nul
 const APPROVAL_ASK_RE = /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i;
 const DETAIL_QUESTION_RE = /\b(?:when|where|what|which|who|why|how)\b/i;
 const APPROVAL_REPLY_RE = /\b(?:approved|signed\s+off)\b/i;
+const DECISION_VERDICT_RE = /^(?:i|we) (?:approve|decline|reject)\b|\b(?:denied|declined|rejected)\b/i;
+const SCHEDULE_RE =
+  /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i;
+const FUTURE_TIME_RE = /\b(?:tomorrow|later today|next week)\b/i;
 const EXCLUDED_TOPIC_RE = /\b(?:except(?:\s+for)?|but\s+not(?!\s+more\s+than)|apart\s+from|other\s+than|not\s+the)\s+(.+)/i;
 
 function asksForDecision(ask: string): boolean {
@@ -631,15 +635,27 @@ function approvalIsConditional(reply: string): boolean {
   // approved" and "I had it approved" report a completed action.
   const inverted =
     /\bhad\s+(?:it|this|that|these|those|they|we|you|he|she|the|a|an|my|our|your|their|his|her|its|both|all|any|either|each|every|some)\b[^,.;:!?\n]{0,40}?\bbeen\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
-  // A leading condition can span a comma, but never a separate sentence.
+  // Check the lead-in to the first approval in each sentence. In "was
+  // approved after finance signed off", the sign-off is already complete.
   const condition =
-    /\b(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|in\s+case)\b[^.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
+    /\b(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|in\s+case)\b.{0,160}$/i;
   const before =
     /\b(?:the\s+moment|upon|should|would|could|might|will|['’]ll|going\s+to|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
   const after =
-    /\b(?:approved|signed\s+off)\b[^,.;:!?\n]{0,80}?(?:,\s*(?:but\s+)?(?:only\s+)?)?\b(?:if|once|when|unless|provided|assuming|as\s+long\s+as|subject\s+to|contingent\s+on|on\s+condition)\b/i;
-  return inverted.test(reply) || condition.test(reply) || before.test(reply) || after.test(reply) ||
-    /\b(?:provisionally|tentatively|conditionally)\s+approved\b/i.test(reply);
+    /^[^,]{0,80}?(?:,\s*(?:but\s+)?(?:only\s+)?)?\b(?:if|once|when|only\s+after|not\s+until|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|contingent\s+on|on\s+condition)\b/i;
+  // A bare "after review" reports timing. "After finance signs off" sets a condition.
+  const completed = /\b(?:was|were|had|have|has)(?:\s+(?:already|been|since|just))*\s+$/i;
+  const pendingAction =
+    /^.{0,80}?\bafter\s+(?:[\w'-]+\s+){1,3}(?:[a-z]+s|are|have|sign|confirm|agree|approve|accept|receive|get|give|clear|complete|respond|send)\b/i;
+  return inverted.test(reply) || before.test(reply) ||
+    /\b(?:provisionally|tentatively|conditionally)\s+approved\b/i.test(reply) ||
+    reply.split(/[.;:!?\n]/).some((sentence) => {
+      const approval = APPROVAL_REPLY_RE.exec(sentence);
+      if (!approval) return false;
+      const prefix = sentence.slice(0, approval.index);
+      const suffix = sentence.slice(approval.index + approval[0].length);
+      return condition.test(prefix) || after.test(suffix) || (!completed.test(prefix) && pendingAction.test(suffix));
+    });
 }
 
 function teamDefers(newest: string, operatorNames: string[]): boolean {
@@ -675,7 +691,7 @@ function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | '
   if (explicitApproval && approvalIsConditional(newest)) return false;
   if (decision && !explicitApproval && /\b(?:if|unless|once|when(?:ever)?|after|until|before|provided|assuming|pending|waiting|as (?:soon|long) as|subject to)\b/i.test(newest)) return false;
   if (/[?？؟]|\b(?:maybe|(?:let me|need to|have to) check|checking|not sure|no idea|don['’]t know|please approve)\b/i.test(newest)) return false;
-  const futureTime = /\b(?:tomorrow|later today|next week)\b/i.test(newest);
+  const futureTime = FUTURE_TIME_RE.test(newest);
   const proposesTime = /\b(?:works(?: for me)?|let['’]s do)\b/i.test(newest);
   if (!asksWhen && futureTime && !(decision && proposesTime)) return false;
   const sendingNow = role === 'direct' && !decision && /\b(?:now|right away)\b/i.test(newest);
@@ -684,8 +700,7 @@ function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | '
 
   const match = topicMatch(ask, newest, asksWhen || (futureTime && proposesTime));
   const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
-  const mentionsSchedule = futureTime ||
-    /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i.test(newest);
+  const mentionsSchedule = futureTime || SCHEDULE_RE.test(newest);
   if (role !== 'teammate' && !decision && !explicitApproval) {
     if (asksWhen && !mentionsSchedule && ACTION_RESULT_RE.test(newest)) return false;
     return match !== false || (role === 'direct' && (!asksWhen || mentionsSchedule) && implicitDirectAnswer(ask, newest));
@@ -694,11 +709,15 @@ function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | '
   // For a decision, even the operator must give an answer. Merely promising
   // a review or repeating the subject does not settle the request.
   if (decision) {
-    const verdict = ASSENT_RE.test(newest) || PERMISSION_RE.test(newest) ||
-      /^(?:no(?=[,.!]|$)|(?:i|we) (?:approve|decline|reject)\b)|\b(?:denied|declined|rejected)\b/i.test(newest) ||
-      (mentionsSchedule && proposesTime);
-    return explicitApproval || verdict ||
-      (closure && (!mentionsSchedule || topicMatch(ask, newest, true) === true));
+    if (explicitApproval || PERMISSION_RE.test(newest) || DECISION_VERDICT_RE.test(newest)) return true;
+    if (closure && (!mentionsSchedule || topicMatch(ask, newest, true) === true)) return true;
+    // "Yes, Monday works" can settle a launch date, but gives no budget verdict.
+    if (mentionsSchedule) {
+      const scheduling = SCHEDULE_RE.test(ask) || FUTURE_TIME_RE.test(ask) ||
+        /\b(?:launch|meet|call|schedule|reschedule|date|time)\b/i.test(ask);
+      if (APPROVAL_ASK_RE.test(ask) || !scheduling) return false;
+    }
+    return ASSENT_RE.test(newest) || /^no(?=[,.!]|$)/i.test(newest) || (mentionsSchedule && proposesTime);
   }
   if (asksWhen) return mentionsSchedule;
   return TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(ask, newest);
@@ -735,6 +754,18 @@ function asksInMessage(message: CommsMessage, messageIndex: number, teamAsk: boo
     sender, text: part, messageIndex,
     requiresOperator: teamAsk && (mentionsOperatorDirectly(part, operatorNames) || TEAM_DECISION_REQUEST_RE.test(part)),
   }));
+}
+
+// Keep a joint request intact for a single "yes". Once a reply distinguishes
+// its objects, each one needs its own answer, just like two separate questions.
+function splitApprovalObjects(ask: PendingAsk, topic: string, both: boolean): PendingAsk[] {
+  const match = /^(.*?\b(?:approve|authorize|sign[ -]?off on)\s+)([^.!?;]+?)\s+and\s+([^.!?;]+)([.!?;]?)$/i.exec(ask.text);
+  if (!match || !asksForDecision(ask.text)) return [ask];
+  const [, request, first, second, ending] = match;
+  if (ACTIVE_ASK_RE.test(second) || !contentTopics(first, false).size || !contentTopics(second, false).size) return [ask];
+  const objects = [first, second];
+  if (!both && objects.filter((object) => topicMatch(object, topic) === true).length !== 1) return [ask];
+  return objects.map((object) => ({ ...ask, text: request + object + ending }));
 }
 
 // Identical questions can be repeated by different people. Keep the sources
@@ -807,6 +838,11 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     }
 
     if (isOperator) lastExternal = undefined;
+    if (scope === 'both' || exception || APPROVAL_REPLY_RE.test(answerText) || DECISION_VERDICT_RE.test(answerText)) {
+      pending = pending.flatMap((ask) => isOperator || !ask.requiresOperator
+        ? splitApprovalObjects(ask, exception?.[1] ?? answerText, scope === 'both')
+        : [ask]);
+    }
     const excluded = exception && new Set(pending.filter((ask) => topicMatch(ask.text, exception[1]) === true));
     if (excluded && !excluded.size) continue;
     const canAnswer = (ask: PendingAsk) => (isOperator || !ask.requiresOperator) && !excluded?.has(ask);

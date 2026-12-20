@@ -463,11 +463,31 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
       expectWithThanks(needsReply, budgetRequest, reply(text));
     });
 
+    it.each([
+      'The budget is approved only after finance signs off.',
+      'The budget is approved as soon as finance signs off.',
+      'The budget is approved only when finance signs off.',
+      'The budget is approved only once finance signs off.',
+      'The budget is approved, but not until finance signs off.',
+      'The budget is approved after finance signs off.',
+      'The budget is approved after we receive confirmation.',
+      'The budget is approved after accounting checks the figures.',
+      'The budget is approved after payment goes through.',
+      'The budget is signed off, but only after review.',
+    ])('waits for the outstanding condition in "%s"', (text) => {
+      expectWithThanks(needsReply, budgetRequest, reply(text));
+      expectWithThanks(resolved, budgetRequest, reply(text), reply(approval));
+    });
+
     it('distinguishes a confirmed approval from a hypothetical one', () => {
       const purchaseOrder: Turn = ['Client D', 'Can you approve the PO?'];
       expectWithThanks(needsReply, purchaseOrder, reply('We would have sent it had the PO been approved.'));
       expectWithThanks(resolved, budgetRequest, reply('The budget was already approved.'));
       expectWithThanks(resolved, budgetRequest, reply('The budget was approved after review.'));
+      expectWithThanks(resolved, budgetRequest, reply('The budget was approved after a review.'));
+      expectWithThanks(resolved, budgetRequest, reply('The budget was approved after the finance review.'));
+      expectWithThanks(resolved, budgetRequest, reply('The budget was approved after two revisions.'));
+      expectWithThanks(resolved, budgetRequest, reply('The budget was approved after finance signed off.'));
       expectWithThanks(resolved, budgetRequest, reply('The budget is approved. If the client agrees, we will send the PO.'));
       expectWithThanks(resolved, budgetRequest, reply('Approved.'));
       for (const text of [
@@ -519,6 +539,45 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
       expectWithThanks(needsReply, budgetRequest, invoice, reply(text), reply(approval));
       expectWithThanks(needsReply, invoice, budgetRequest, reply(text), reply(approval));
       expectWithThanks(resolved, budgetRequest, invoice, reply(text), reply('The invoice is approved.'));
+    });
+
+    it.each([
+      'Can you approve the budget and the invoice?',
+      'Can you approve the invoice and budget?',
+      'Can you approve the budget? Can you approve the invoice?',
+    ])('keeps the invoice separate when one sender asks "%s"', (text) => {
+      const ask: Turn = ['Client A', text];
+      const partial = reply('Both approved, except the invoice.');
+      const invoice = reply('The invoice is approved.');
+      expectWithThanks(needsReply, ask, partial);
+      expectWithThanks(needsReply, ask, partial, reply(approval));
+      expectWithThanks(resolved, ask, partial, invoice);
+      expectWithThanks(resolved, ask, partial, reply(approval), invoice);
+      expectWithThanks(resolved, ask, reply('Both approved.'));
+    });
+
+    it('distinguishes joint approval from a reply naming just one object', () => {
+      const ask: Turn = ['Client A', 'Can you approve the budget and the invoice?'];
+      expectWithThanks(resolved, ask, reply('The budget and the invoice are approved.'));
+      expectWithThanks(resolved, ask, reply('Sure thing.'));
+      expectWithThanks(needsReply, ask, reply(approval));
+      expectWithThanks(needsReply, ask, reply('I approve the budget.'));
+      expectWithThanks(resolved, ask, reply(approval), reply('The invoice is approved.'));
+    });
+
+    it.each([
+      ['I am free on Monday.', 'Monday works for me.'],
+      ['I am free on Monday.', 'Yes, Monday works for me.'],
+      ['I am free on Tuesday at 3pm.', 'Tuesday at 3pm works.'],
+    ])('keeps a budget request open across "%s" and "%s"', (availability, answer) => {
+      const client: Turn = ['Client B', availability];
+      const teamRequest: Turn = ['Team North', approvalQuestion];
+      expectWithThanks(needsReply, request, client, reply(answer));
+      expectWithThanks(needsReply, teamRequest, client, reply(answer));
+      expectWithThanks(needsReply, budgetRequest, reply(answer));
+      expectWithThanks(needsReply, spending, client, reply(answer));
+      expectWithThanks(resolved, request, client, reply(answer), reply(approval));
+      expectWithThanks(operatorReplied, teamRequest, client, reply(answer), ['Operator', approval]);
     });
 
     it.each([
