@@ -1,6 +1,6 @@
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -440,6 +440,8 @@ export interface AutomationSettingsViewProps {
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth?: () => void;
+  /** A section shown under the page header, such as the setup tour entry. */
+  intro?: ReactNode;
 }
 
 /**
@@ -455,6 +457,7 @@ export function AutomationSettingsView({
   onRefreshCatalog,
   onSnapshot,
   onOpenHealth,
+  intro,
 }: AutomationSettingsViewProps) {
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
@@ -638,6 +641,8 @@ export function AutomationSettingsView({
         </Tabs>
         <TabsPanel index={1} selectedIndex={section} idPrefix="settings" className="pt-5"><EnvironmentsMapView /></TabsPanel>
         <TabsPanel index={0} selectedIndex={section} idPrefix="settings" className="space-y-6">
+
+        {intro}
 
         {notice && (
           <div

@@ -1,0 +1,463 @@
+import { act, useState } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConnectorsStep } from '../ConnectorsStep';
+import { ConnectT3Step } from '../ConnectT3Step';
+import { ImportPreviewStep } from '../ImportPreviewStep';
+import { idleScan, candidateChoice, type ScanState } from '../import-plan';
+import { MobilePairDialog, MobilePairPill } from '../MobilePairPill';
+import { MobilePairQr } from '../MobilePairQr';
+import {
+  defaultOnboardingPreferences,
+  mergePreferences,
+  type OnboardingMode,
+  type OnboardingPreferences,
+  type OnboardingPreferencesPatch,
+} from '../onboarding-types';
+import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
+import { candidates, pairSession, scanResult } from './fixtures';
+import {
+  byAttr,
+  byType,
+  call,
+  click,
+  findAll,
+  hasAttr,
+  key,
+  mount,
+  press,
+  reply,
+  settle,
+  stubWindow,
+  type,
+  unmountAll,
+} from './harness';
+
+const http = vi.fn<typeof fetch>();
+let win: ReturnType<typeof stubWindow>;
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', http);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  win = stubWindow();
+});
+
+afterEach(async () => {
+  await unmountAll();
+  http.mockReset();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** Mounts a screen with its preferences held in state, the way the flow holds them. */
+function withPrefs(initial: OnboardingPreferences) {
+  const changes: OnboardingPreferencesPatch[] = [];
+  const box = { prefs: initial, changes };
+  const usePrefs = () => {
+    const [prefs, setPrefs] = useState(initial);
+    box.prefs = prefs;
+    const onPrefsChange = (patch: OnboardingPreferencesPatch) => {
+      changes.push(patch);
+      setPrefs((current) => mergePreferences(current, patch));
+    };
+    return { prefs, onPrefsChange };
+  };
+  return { box, usePrefs };
+}
+
+describe('screen 3: import preview', () => {
+  const ready: ScanState = { status: 'ready', result: scanResult(), error: null };
+  const smart = scanResult().maintenance.smartDefault;
+  const onRescan = vi.fn();
+  const onContinue = vi.fn();
+
+  function mountImport(scan: ScanState = ready, maintenanceModel: OnboardingPreferences['maintenanceModel'] = smart) {
+    const { box, usePrefs } = withPrefs({ ...defaultOnboardingPreferences(), maintenanceModel });
+    return mount(() => {
+      const { prefs, onPrefsChange } = usePrefs();
+      return ImportPreviewStep({ scan, prefs, onPrefsChange, onRescan, touch: false, onContinue, onBack: vi.fn() });
+    }).then((screen) => ({ screen, box }));
+  }
+
+  it('shows what the read-only scan found and the smart default', async () => {
+    const { screen } = await mountImport();
+    const html = screen.markup();
+    expect(html).toContain('4 asks were buried under worker turns.');
+    expect(html).toContain('38 subagents excluded');
+    expect(html).toContain('Read-only until you send');
+    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', 'Healthy · 82%', 'Low · 12%', 'Recommended']) {
+      expect(html).toContain(label);
+    }
+    expect(html).toContain('Codex has the most quota left.');
+    expect(html).toContain('data-onb-model="codex-main" aria-checked="true"');
+  });
+
+  it('renames a workspace inline, and Escape cancels without leaving setup', async () => {
+    const { screen, box } = await mountImport();
+    await click(byAttr(screen.view(), 'data-onb-rename', 'ws:payments-api'));
+    const input = byAttr(screen.view(), 'data-onb-rename-input', true);
+    expect(input.value).toBe('Payments API');
+    await type(input, '  Payments   Core ');
+    expect(await key(byAttr(screen.view(), 'data-onb-rename-input', true), 'Enter')).toMatchObject({ prevented: true });
+    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: 'ws:payments-api', label: 'Payments Core' }]);
+    expect(screen.markup()).toContain('Payments Core');
+
+    await click(byAttr(screen.view(), 'data-onb-rename', 'ws:mobile-checkout'));
+    await type(byAttr(screen.view(), 'data-onb-rename-input', true), 'Nope');
+    expect(await key(byAttr(screen.view(), 'data-onb-rename-input', true), 'Escape')).toEqual({ prevented: true, stopped: true });
+    expect(box.prefs.workspaceOverrides).toHaveLength(1);
+    expect(hasAttr(screen.view(), 'data-onb-rename-input')).toBe(false);
+  });
+
+  it('merges one workspace into another and splits it back', async () => {
+    const { screen, box } = await mountImport();
+    await click(byAttr(screen.view(), 'data-onb-merge', 'ws:design-system'));
+    await click(byAttr(screen.view(), 'data-onb-merge-into', 'ws:design-system>ws:payments-api'));
+    expect(box.prefs.workspaceOverrides).toEqual([{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }]);
+    expect(hasAttr(screen.view(), 'data-onb-cluster', 'ws:design-system')).toBe(false);
+    expect(screen.markup()).toContain('10 threads');
+    await click(byAttr(screen.view(), 'data-onb-split', 'ws:payments-api'));
+    expect(box.prefs.workspaceOverrides).toEqual([]);
+    expect(hasAttr(screen.view(), 'data-onb-cluster', 'ws:design-system')).toBe(true);
+  });
+
+  it('closes the merge menu with Escape before setup sees the key', async () => {
+    const { screen } = await mountImport();
+    await click(byAttr(screen.view(), 'data-onb-merge', 'ws:design-system'));
+    const menu = findAll(screen.view(), (el) => el.props.role === 'menu')[0].props;
+    expect(await key(menu, 'Escape')).toEqual({ prevented: true, stopped: true });
+    expect(findAll(screen.view(), (el) => el.props.role === 'menu')).toHaveLength(0);
+  });
+
+  it('picks a maintenance model, its model and effort, and toggles rules-only', async () => {
+    const { screen, box } = await mountImport();
+    await type(byAttr(screen.view(), 'data-onb-effort-select', true), 'medium');
+    expect(box.prefs.maintenanceModel).toEqual({ ...smart, effort: 'medium' });
+    await type(byAttr(screen.view(), 'data-onb-model-select', true), 'model-large');
+    expect(box.prefs.maintenanceModel).toMatchObject({ model: 'model-large', effort: 'medium' });
+
+    await click(byAttr(screen.view(), 'data-onb-model', 'claude-side'));
+    expect(box.prefs.maintenanceModel).toEqual(candidateChoice(candidates[1]));
+    expect(screen.markup()).not.toContain('Codex has the most quota left.');
+
+    await click(byAttr(screen.view(), 'data-onb-rules-only', true));
+    expect(box.prefs.maintenanceModel).toEqual({ rulesOnly: true });
+    // Rules-only folds the subscription list away; the switch stays where it was.
+    expect(hasAttr(screen.view(), 'data-onb-model')).toBe(false);
+    expect(screen.markup()).toMatch(/data-onb-rules-only="true" aria-checked="true"/);
+
+    // Turning rules-only off returns to the model picked before it.
+    await click(byAttr(screen.view(), 'data-onb-rules-only', true));
+    expect(box.prefs.maintenanceModel).toEqual(candidateChoice(candidates[1]));
+  });
+
+  it('moves between subscriptions with the arrow keys', async () => {
+    const { screen, box } = await mountImport();
+    const group = findAll(screen.view(), (el) => el.props.role === 'radiogroup')[0].props;
+    expect(await key(group, 'ArrowDown')).toMatchObject({ prevented: true });
+    expect(box.prefs.maintenanceModel).toMatchObject({ providerInstanceId: 'claude-side' });
+  });
+
+  it('falls back to rules-only when no subscription can run cleanup', async () => {
+    const none = scanResult({
+      maintenance: { candidates: [], smartDefault: { rulesOnly: true }, reason: 'No subscription on this host can run maintenance.' },
+    });
+    const { screen } = await mountImport({ status: 'ready', result: none, error: null }, { rulesOnly: true });
+    expect(screen.markup()).toContain('No subscription on this host can run maintenance.');
+    expect(byAttr(screen.view(), 'data-onb-rules-only', true).disabled).toBe(true);
+    expect(findAll(screen.view(), (el) => el.props.role === 'radiogroup')).toHaveLength(0);
+  });
+
+  it('lists three subscriptions, healthiest first, and shows the rest on request', async () => {
+    const extra = (id: string, headroomPct: number, healthy: boolean) => ({
+      ...candidates[1],
+      providerInstanceId: id,
+      displayName: id,
+      quota: { ...candidates[1].quota, headroomPct, healthy },
+    });
+    const many = scanResult({
+      maintenance: {
+        ...scanResult().maintenance,
+        candidates: [extra('spare-a', 30, false), ...candidates, extra('spare-b', 64, true), extra('spare-c', 5, false)],
+      },
+    });
+    const { screen, box } = await mountImport({ status: 'ready', result: many, error: null });
+    const order = () => findAll(screen.view(), (el) => typeof el.props['data-onb-model'] === 'string').map((el) => el.props['data-onb-model']);
+    expect(order()).toEqual(['codex-main', 'spare-b', 'spare-a']);
+    const more = byAttr(screen.view(), 'data-onb-more-models', true);
+    expect(more.children).toContain('2 more plans');
+    expect(more['aria-expanded']).toBe(false);
+
+    await click(more);
+    expect(order()).toEqual(['codex-main', 'spare-b', 'spare-a', 'claude-side', 'spare-c']);
+    await click(byAttr(screen.view(), 'data-onb-model', 'spare-c'));
+    expect(box.prefs.maintenanceModel).toMatchObject({ providerInstanceId: 'spare-c' });
+
+    // Folding the list back keeps the chosen subscription on show.
+    await click(byAttr(screen.view(), 'data-onb-more-models', true));
+    expect(order()).toEqual(['codex-main', 'spare-b', 'spare-a', 'spare-c']);
+    expect(byAttr(screen.view(), 'data-onb-more-models', true).children).toContain('1 more plan');
+  });
+
+  it('shows loading, a failed scan with retry, and a sample', async () => {
+    const loading = await mountImport({ ...idleScan, status: 'loading' }, null);
+    expect(loading.screen.markup()).toContain('onb-skeleton');
+    expect(loading.screen.markup()).toContain('Reading your T3 threads. Nothing is changed.');
+
+    const failed = await mountImport({ status: 'error', result: null, error: 'T3 did not answer' }, null);
+    expect(failed.screen.markup()).toContain('T3 did not answer');
+    await click(byAttr(failed.screen.view(), 'data-onb-retry', true));
+    expect(onRescan).toHaveBeenCalled();
+    await click(byAttr(failed.screen.view(), 'data-onb-continue', true));
+    expect(onContinue).toHaveBeenCalled();
+
+    const sample = scanResult({ source: 'synthetic', notes: ['T3 is not connected on this host, so this preview shows a sample.'] });
+    const synthetic = await mountImport({ status: 'ready', result: sample, error: null });
+    expect(synthetic.screen.markup()).toContain('data-onb-sample');
+    expect(synthetic.screen.markup()).toContain('this preview shows a sample');
+  });
+});
+
+describe('screen 4: connectors', () => {
+  function mountConnectors(mode: OnboardingMode, t3Mcps?: { id: string; label: string; detail: string }[]) {
+    const { box, usePrefs } = withPrefs(defaultOnboardingPreferences());
+    const onContinue = vi.fn();
+    return mount(() => {
+      const { prefs, onPrefsChange } = usePrefs();
+      return ConnectorsStep({ mode, intents: prefs.connectorIntents, t3Mcps, onPrefsChange, touch: false, onContinue, onBack: vi.fn() });
+    }).then((screen) => ({ screen, box, onContinue }));
+  }
+
+  it('promises no disk sweep and records OAuth and MCP file intent only', async () => {
+    const { screen, box } = await mountConnectors('first-run');
+    const html = screen.markup();
+    expect(html).toContain('Dusk never sweeps your disk or reads hidden credentials.');
+    expect(html).toContain('No MCP servers are paired in T3 yet.');
+    for (const scope of ['Read-only', 'Draft-only']) expect(html).toContain(scope);
+    await click(byAttr(screen.view(), 'data-onb-oauth', 'github'));
+    await click(byAttr(screen.view(), 'data-onb-oauth', 'gmail'));
+    await click(byAttr(screen.view(), 'data-onb-mcp-file', true));
+    expect(box.prefs.connectorIntents).toEqual({ reuseT3: [], oauth: ['github', 'gmail'], mcpFileImportRequested: true });
+    expect(screen.markup()).toContain('3 selected. Dusk asks for consent after setup.');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('reuses an MCP server T3 already has with one tap', async () => {
+    const { screen, box } = await mountConnectors('first-run', [{ id: 'tracker', label: 'Issue tracker', detail: 'Read and triage' }]);
+    expect(screen.markup()).toContain('1 ready in T3');
+    await click(byAttr(screen.view(), 'data-onb-reuse', 'tracker'));
+    expect(box.prefs.connectorIntents.reuseT3).toEqual(['tracker']);
+    await click(byAttr(screen.view(), 'data-onb-reuse', 'tracker'));
+    expect(box.prefs.connectorIntents.reuseT3).toEqual([]);
+  });
+
+  it('shows sample T3 servers only in a replay', async () => {
+    const { screen } = await mountConnectors('preview');
+    expect(hasAttr(screen.view(), 'data-onb-reuse', 'sample-tracker')).toBe(true);
+  });
+
+  it('skips for now by clearing every choice', async () => {
+    const { screen, box, onContinue } = await mountConnectors('first-run');
+    await click(byAttr(screen.view(), 'data-onb-oauth', 'slack'));
+    await click(byAttr(screen.view(), 'data-onb-skip-connectors', true));
+    expect(box.prefs.connectorIntents).toEqual({ reuseT3: [], oauth: [], mcpFileImportRequested: false });
+    expect(onContinue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('screen 5: alerts, quiet hours and mobile', () => {
+  function mountAlerts(extra: Partial<Parameters<typeof QuietHoursMobileStep>[0]> = {}) {
+    const { box, usePrefs } = withPrefs(defaultOnboardingPreferences());
+    const onFinish = vi.fn();
+    return mount(() => {
+      const { prefs, onPrefsChange } = usePrefs();
+      return QuietHoursMobileStep({
+        prefs,
+        timeZone: 'Asia/Karachi',
+        onPrefsChange,
+        touch: false,
+        finishing: false,
+        finishError: null,
+        onFinish,
+        onBack: vi.fn(),
+        ...extra,
+      });
+    }).then((screen) => ({ screen, box, onFinish }));
+  }
+
+  it('keeps routine agent turns muted and toggles the Tier-1 alerts', async () => {
+    const { screen, box } = await mountAlerts();
+    expect(screen.markup()).toContain('Routine agent turns · Muted');
+    expect(byAttr(screen.view(), 'data-onb-routine-muted', true).onClick).toBeUndefined();
+    await click(byAttr(screen.view(), 'data-onb-alert', 'humanBlockingAsks'));
+    await click(byAttr(screen.view(), 'data-onb-alert', 'urgentFailures'));
+    expect(box.prefs.alerts).toEqual({ humanBlockingAsks: false, urgentFailures: false, routineAgentTurnsMuted: true });
+  });
+
+  it('sets quiet hours in the browser zone and ignores half-typed times', async () => {
+    const { screen, box } = await mountAlerts();
+    await type(byAttr(screen.view(), 'data-onb-quiet-start', true), '21:30');
+    expect(box.prefs.quietHours).toEqual({ enabled: true, start: '21:30', end: '08:00', timezone: 'Asia/Karachi' });
+    await type(byAttr(screen.view(), 'data-onb-quiet-end', true), '7:');
+    expect(box.prefs.quietHours.end).toBe('08:00');
+    await click(byAttr(screen.view(), 'data-onb-quiet-toggle', true));
+    expect(box.prefs.quietHours.enabled).toBe(false);
+    expect(byAttr(screen.view(), 'data-onb-quiet-start', true).disabled).toBe(true);
+    expect(screen.markup()).toContain('Alerts can arrive at any hour.');
+  });
+
+  it('opens Dusk, and shows saving and errors', async () => {
+    const { screen, onFinish } = await mountAlerts();
+    await click(byAttr(screen.view(), 'data-onb-finish', true));
+    expect(onFinish).toHaveBeenCalled();
+    const saving = await mountAlerts({ finishing: true, finishError: 'Setup was not saved. Try again.' });
+    expect(byAttr(saving.screen.view(), 'data-onb-finish', true).disabled).toBe(true);
+    expect(saving.screen.markup()).toContain('Setup was not saved. Try again.');
+  });
+
+  it('puts the pairing code off until later and brings it back', async () => {
+    const { screen } = await mountAlerts();
+    await call(byType(screen.view(), MobilePairQr).onLater);
+    expect(screen.markup()).toContain('Pair later from the sidebar.');
+    await click(byAttr(screen.view(), 'data-onb-show-code', true));
+    expect(hasAttr(screen.view(), 'data-onb-qr-collapsed')).toBe(false);
+  });
+
+  it('plays the lock screen alert without sending anything', async () => {
+    const { screen } = await mountAlerts();
+    await click(byAttr(screen.view(), 'data-onb-push-approve', true));
+    expect(screen.markup()).toContain('Approved from the lock screen');
+    expect(http).not.toHaveBeenCalled();
+  });
+});
+
+describe('screen 2: connect T3', () => {
+  function mountConnect(extra: Partial<Parameters<typeof ConnectT3Step>[0]> = {}) {
+    return mount(() =>
+      ConnectT3Step({
+        mode: 'first-run',
+        environment: { localT3Detected: true, hostLabel: 'build-host' },
+        touch: false,
+        onContinue: vi.fn(),
+        onBack: vi.fn(),
+        ...extra,
+      })
+    );
+  }
+
+  it('finds the local T3 and draws it on the map', async () => {
+    const screen = await mountConnect();
+    const html = screen.markup();
+    expect(html).toContain('build-host');
+    expect(html).toContain('1 live');
+    expect(html).not.toContain('Build server');
+    expect(hasAttr(screen.view(), 'data-onb-no-local')).toBe(false);
+  });
+
+  it('says so when no local T3 answers', async () => {
+    const screen = await mountConnect({ environment: { localT3Detected: false, hostLabel: 'x' } });
+    expect(hasAttr(screen.view(), 'data-onb-no-local', true)).toBe(true);
+    expect(screen.markup()).toContain('0 live');
+  });
+
+  it('switches routes and machines on the map in a replay', async () => {
+    const onEnvironmentsChange = vi.fn();
+    const screen = await mountConnect({ mode: 'preview', onEnvironmentsChange });
+    expect(screen.markup()).toContain('3 live');
+    await click(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan'));
+    expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(true);
+    expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:tailscale')['aria-pressed']).toBe(false);
+    await click(byAttr(screen.view(), 'data-onb-env', 'sample-lab'));
+    expect(screen.markup()).toContain('2 live');
+    expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
+  });
+
+  it('is honest about T3 Connect and direct pairing when this build lacks them', async () => {
+    const screen = await mountConnect();
+    await click(byAttr(screen.view(), 'data-onb-signin', true));
+    expect(screen.markup()).toContain('T3 Connect sign-in is not in this build yet.');
+    await click(byAttr(screen.view(), 'data-onb-pair-toggle', true));
+    await click(byAttr(screen.view(), 'data-onb-pair-submit', true));
+    expect(screen.markup()).toContain('Paste a pairing link first.');
+    await type(byAttr(screen.view(), 'data-onb-pair-input', true), 'abc');
+    await click(byAttr(screen.view(), 'data-onb-pair-submit', true));
+    expect(screen.markup()).toContain('Direct pairing is not in this build yet.');
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('hands sign-in and a pairing code to the environments work when it is there', async () => {
+    const onSignInT3Connect = vi.fn(async () => undefined);
+    const onDirectPair = vi.fn(async () => undefined);
+    const screen = await mountConnect({ onSignInT3Connect, onDirectPair });
+    await click(byAttr(screen.view(), 'data-onb-signin', true));
+    expect(onSignInT3Connect).toHaveBeenCalled();
+    expect(screen.markup()).toContain('Signed in to T3 Connect.');
+    await click(byAttr(screen.view(), 'data-onb-pair-toggle', true));
+    await click(byAttr(screen.view(), 'data-onb-pair-kind', 'code'));
+    await type(byAttr(screen.view(), 'data-onb-pair-input', true), ' K7Q2-9XPA ');
+    expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Enter')).toMatchObject({ prevented: true });
+    expect(onDirectPair).toHaveBeenCalledWith({ kind: 'code', value: 'K7Q2-9XPA' });
+    expect(screen.markup()).toContain('Machine paired.');
+    // Escape closes the pairing panel, not setup.
+    expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Escape')).toEqual({ prevented: true, stopped: true });
+    expect(hasAttr(screen.view(), 'data-onb-pair-input')).toBe(false);
+  });
+});
+
+describe('Dusk Mobile pairing', () => {
+  it('draws a real QR from the server rows, counts down, and renews after expiry', async () => {
+    vi.useFakeTimers();
+    http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
+    const qr = await mount(() => MobilePairQr({}));
+    await settle();
+    expect(http).toHaveBeenCalledWith('/api/onboarding/mobile-pair-code', expect.objectContaining({ method: 'POST' }));
+    let html = qr.markup();
+    expect(html).toContain('data-onb-qr-svg');
+    expect(html).toContain('viewBox="0 0 29 29"');
+    expect(html).toContain('<path d="M4 4h1v1h-1z');
+    expect(html).toContain('ABCD-EF23');
+    expect(html).toContain('Scan to pair · 10:00');
+    expect(html).not.toContain('code=secret');
+    expect(html).toContain('href="https://example.test/beta"');
+    expect(html).toContain('aria-disabled="true"');
+
+    await act(async () => vi.advanceTimersByTime(61_000));
+    expect(qr.markup()).toContain('Scan to pair · 8:59');
+    await act(async () => vi.advanceTimersByTime(540_000));
+    expect(qr.markup()).toContain('Code expired. Make a new one.');
+    await click(byAttr(qr.view(), 'data-onb-qr-retry', true));
+    await settle();
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(qr.markup()).toContain('Scan to pair · 10:00');
+  });
+
+  it('shows the server error when a code cannot be made', async () => {
+    http.mockResolvedValue(reply({ ok: false, error: 'Too many pairing codes. Wait a minute and try again.' }, 429));
+    const qr = await mount(() => MobilePairQr({}));
+    await settle();
+    expect(qr.markup()).toContain('Too many pairing codes. Wait a minute and try again.');
+    expect(hasAttr(qr.view(), 'data-onb-qr-retry', true)).toBe(true);
+  });
+
+  it('opens the quick dialog from the sidebar pill and hides the pill on request', async () => {
+    const onDismiss = vi.fn();
+    http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
+    const pill = await mount(() => MobilePairPill({ onDismiss }));
+    expect(pill.markup()).toContain('Pair Dusk Mobile');
+    await click(byAttr(pill.view(), 'data-onb-pair-open', true));
+    expect(pill.markup()).toContain('role="dialog"');
+    await call(byType(pill.view(), MobilePairDialog).onClose);
+    expect(pill.markup()).not.toContain('role="dialog"');
+    await click(byAttr(pill.view(), 'data-onb-pair-dismiss', true));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the dialog with Escape', async () => {
+    http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
+    const onClose = vi.fn();
+    await mount(() => MobilePairDialog({ onClose }));
+    await settle();
+    const { prevented } = await press(win, 'keydown', { key: 'Escape' });
+    expect(prevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

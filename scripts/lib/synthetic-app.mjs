@@ -1429,6 +1429,8 @@ export async function bootSyntheticApp() {
     uploadsDir: dirs.uploads,
     disableTimer: true,
     configOverride: config,
+    // The fixture seeds after startup, so the empty database would otherwise open onboarding.
+    onboardingAutoStart: false,
   });
 
   seedCards(store, nowMs, threads);
