@@ -534,6 +534,12 @@ export function ConnectorsView({
                     Picked in setup
                   </ToneBadge>
                 )}
+                {/* Without an OAuth client ID the server links a local stand-in that reaches no provider. */}
+                {connector.status !== 'disconnected' && connector.authMode === 'local_demo' && (
+                  <ToneBadge tone="neutral" data-local-demo={connector.id}>
+                    Local demo, not linked to {connector.name}
+                  </ToneBadge>
+                )}
                 {connector.sendPolicy === 'confirm_before_send' ? (
                   <ToneBadge
                     tone="high"

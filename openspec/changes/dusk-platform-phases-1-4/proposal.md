@@ -18,14 +18,24 @@ The work has four phases. Phase 1 lays the shared base, so Phases 2, 3 and 4 can
 **Phase 2: T3 connectivity**
 
 - Several T3 environments in one inbox, each reachable over Local, LAN, Tailscale or T3 Connect, with automatic failover between routes.
+- Pairing by T3 Connect sign-in or directly, with credentials sealed on the server, and threads read through T3's own stream so the kit's `t3-history` command is optional.
+- Settings, Connections shows each machine, its routes and its status.
 
 **Phase 3: onboarding**
 
-- A five-screen first run: sample inbox, connect T3, import preview, connectors, alerts and phone.
+- A five-screen first run: sample inbox, connect T3, import preview, connectors, alerts and phone. Progress is stored on the server, and nothing is committed until the last screen.
+- Phone pairing by QR code or a short typed code, each used once and valid for ten minutes.
 
 **Phase 4: connectors**
 
-- Linear, Plane, GitHub, Gmail, Missive and WhatsApp, each connected only after the operator agrees. Dusk never searches the disk for accounts.
+- A catalog of trackers, code hosts, mail and chat, each connected only after the operator agrees, with read-only or confirm-before-send access. Dusk never searches the disk for accounts.
+- Three ways to connect: reuse an MCP server T3 already holds, link an account with OAuth, or add a remote MCP server.
+- A suggestion to connect a service that an open card mentions.
+
+**Joining the phases**
+
+- Setup reads live machines and T3 servers, applies its choices when it is committed, and marks the accounts it picked in Connectors.
+- A fresh host stays quiet: no alert for a missing `t3-history` command or an unconfigured tracker.
 
 Nothing here is a breaking change. Storage keys, the database, environment variables, the service unit and the existing settings folder keep their names.
 
@@ -38,7 +48,7 @@ Nothing here is a breaking change. Storage keys, the database, environment varia
 - `host-adapters`: optional host integrations, how they behave when absent, and how the server reports them.
 - `t3-environments`: T3 environments, their routes, failover, sign-in and pairing.
 - `onboarding`: the five-screen first run and its saved progress.
-- `connectors`: consent, access limits and disconnection for outside accounts.
+- `connectors`: consent, the ways to connect, access limits, confirmation of outbound messages, suggestions and disconnection for outside accounts.
 
 ### Modified Capabilities
 
@@ -48,7 +58,8 @@ Nothing here is a breaking change. Storage keys, the database, environment varia
 
 - **New code:** `packages/shared/`, `server/src/adapters/`, `web/src/components/DuskLogo.tsx`, and a build step that fills in the brand.
 - **Changed code:** `server/src/config.ts`, the health collector, the sync engine, the app shell, and the type and helper modules that now re-export the shared package.
-- **Reserved for later phases:** `server/src/t3-host/` and `web/src/components/environments/` (Phase 2), `server/src/onboarding/` and `web/src/components/onboarding/` (Phase 3), `server/src/connectors/` and `web/src/components/connectors/` (Phase 4).
-- **API:** one added field on `GET /api/health`. `POST /api/voice/transcribe` answers 503 instead of 500 when dictation is not installed.
-- **Dependencies:** no new third-party package. `@dusk/shared` reuses the `zod` version the server already has.
-- **Deployment:** after merging, run `pnpm install` and `pnpm build` before restarting the service, because the server now loads a workspace package.
+- **Later phases:** `server/src/t3-host/` and `web/src/components/environments/` for Phase 2, `server/src/onboarding/` and `web/src/components/onboarding/` for Phase 3, `server/src/connectors/` and `web/src/components/connectors/` for Phase 4.
+- **API:** one added field on `GET /api/health`. `POST /api/voice/transcribe` answers 503 instead of 500 when dictation is not installed. New routes under `/api/environments`, `/api/onboarding` and `/api/connectors`.
+- **Storage:** new tables for environments, onboarding and connectors in the existing database, a key file next to the database for route credentials, and an encrypted vault under the data folder for connector tokens.
+- **Dependencies:** Phase 2 adds `ws` for T3's WebSocket stream. `@dusk/shared` reuses the `zod` version the server already has.
+- **Deployment:** after merging, run `pnpm install` and `pnpm build` before restarting the service, because the server now loads a workspace package and `ws`. T3 Connect sign-in and each OAuth connector need their client IDs in the service environment.

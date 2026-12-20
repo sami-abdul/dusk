@@ -43,6 +43,8 @@ Constraints that shape the design:
 
 `packages/shared/src/contracts/` has one file pair per phase: `environments`, `onboarding` and `connectors`. `types.ts` and `schemas.ts` re-export them. A phase edits only its own pair, so parallel branches do not meet in one file.
 
+When the phases merged, each draft contract was replaced by the shapes its phase built, and the server and web modules that had their own copies now import them. `connectors` keeps types only: the browser never parses a connector record, and the server checks its own requests with schemas that stay in `server/src/connectors`. The same applies to request shapes that only one side reads.
+
 ### 4. The build fills in the brand
 
 `packages/shared/src/brand.ts` holds the name, tagline, links, colours and logo geometry. A small Vite plugin fills the placeholders in `index.html` and the service worker, and writes `manifest.json` and `icon.svg` from the same module, in development and in the build. The 192 px and 512 px PNG icons are the exception: they contain no text, and `scripts/render-brand-icons.mjs` draws them again when the logo changes.
@@ -81,12 +83,21 @@ A vault folder named in the settings is read as before. The default `~/vault` is
 
 Each settings file is looked up in `~/.config/command-inbox`, then in `~/.config/dusk`. The first folder wins, so an existing host never changes behaviour because a second folder appears. `COMMAND_INBOX_CONFIG` still overrides both. The folder list sits in the brand module, so a later rename adds a folder instead of dropping one.
 
-### 10. Direction for Phases 2 to 4
+### 10. Phases 2 to 4 as built
 
-- **Environments:** T3's own environment ID is the identity, and routes hang off it. Moving to a better route needs several good checks in a row, and moving away from a failed one is immediate.
-- **Onboarding:** progress is stored on the server, so a phone and a desktop see the same state. The sample inbox is fixed data in the browser with no call to the action endpoints.
-- **Connectors:** a fixed list states what each connector may do. The server checks that list before every outgoing request, so a connector cannot gain access through a settings change.
-- **Credentials:** kept in server-side storage. The shared contracts have no field for them, and the schemas drop unknown fields.
+- **Environments:** T3's own environment ID is the identity, and routes hang off it in a fixed order: Local, LAN, Tailscale, T3 Connect, with a route the operator prefers tried first. Moving away from a failed route is immediate. Moving back needs three good checks in a row and 15 seconds since the last switch. Each check gives up after 3.5 seconds. T3 Connect uses a device code, and the browser holds only a short-lived handle to the sign-in. Route credentials are sealed with AES-256-GCM, bound to the environment, route and address, under a key file next to the database. Threads, runs and requests arrive over T3's authenticated WebSocket stream, so a host without `t3-history` still fills the inbox.
+- **Onboarding:** progress is stored on the server, so a phone and a desktop see the same state. Choices stay a draft until the last screen commits them, and every write carries the version it read. The sample inbox is fixed data in the browser with no call to the server, and its voice answer is a rehearsal that records nothing.
+- **Connectors:** a fixed catalog states each connector's scopes and send policy. Trackers and code hosts are read only. Mail and chat may send only what a person confirmed, through a single-use token bound to the exact recipient, subject and body. There are three ways to connect: reuse an MCP server T3 already holds, link an account with OAuth and PKCE, or add a remote MCP server by address or from one imported settings file.
+- **Credentials:** kept in server-side storage. Connector tokens live in an encrypted vault under the data folder. The shared contracts have no field for them, and the schemas drop unknown fields.
+
+### 11. How the phases meet
+
+- **Setup reads live data.** The connect screen draws the machines from Connections, and the connectors screen lists the MCP servers from Connectors. A first run pairs through the same service as Settings. A replay reads the same live data but pairs nothing, and shows samples only when nothing is linked.
+- **Setup choices apply at commit.** T3 servers picked in setup are turned on by the server when the first run is committed, and a failure names the server while the other choices stay saved. Machines left out and routes picked on the map are applied by the browser after the commit. Skip and Escape change nothing. *Considered:* applying them during setup. That would break the rule that leaving setup changes nothing.
+- **OAuth picks stay requests.** An account picked in setup is marked "Picked in setup" in Connectors and still waits for its own consent. *Considered:* starting OAuth from setup. Consent belongs on the screen that lists the access.
+- **Suggestions sit in the card's dock.** A card that mentions an unconnected service shows a small chip under the conversation, with the role `group`. *Considered:* above the conversation. The UI smoke check and the card's scroll code take the first `region` in the card for the conversation.
+- **A fresh host is quiet.** A missing `t3-history` command raises no Health row and no repair card, through a check in `server/src/adapters/t3-history.ts`. An installed reader that fails still raises one urgent alert. An unconfigured Linear or Plane adds no Health row. *Considered:* a new "not configured" health state. It would widen the shared health contract for a case that needs no row at all.
+- **One name rule for T3 servers.** Onboarding accepts the same MCP server names as the connectors platform, including `@` and `/`.
 
 ## Risks / Trade-offs
 
@@ -94,12 +105,15 @@ Each settings file is looked up in `~/.config/command-inbox`, then in `~/.config
 - **The service now depends on a workspace link.** A host that runs only `pnpm build` after pulling would fail to start. The migration steps say to run `pnpm install` first.
 - **Pure JavaScript hashing is slower than Node's.** Measured on the host: a decision takes 9.9 µs instead of 2.3 µs, and a draft of 5,340 characters takes 67 µs instead of 14 µs. By estimate, not by measurement, that adds about 30 ms to a full sync. The server uses the shared functions, and tests compare them with Node's.
 - **A snapshot still carries each workspace's routing patterns,** as it did before. Nothing in the browser reads them, and the schema drops them. Taking them out of the response is left to a later change.
-- **The contracts for Phases 2 to 4 are written before the code that uses them.** Nothing outside their own phase depends on them yet, so each phase can still change its own file.
-- **Without the kit's `t3-history` command, the T3 reader still raises a broken-connector alert.** T3 access is the core of the product, so a missing reader is a real fault today. Phase 2 replaces the reader.
+- **Linked accounts do not feed the inbox yet.** Connectors link, check and alert on accounts, and the inbox still reads trackers from their settings and messages from the local logs. Reading through linked accounts is an open task.
+- **A confirmed send is checked but not delivered.** The send endpoint enforces the confirmation rules and then stops. Delivery through Missive or WhatsApp, and Gmail drafts, are open tasks, so no connector can reach another person today.
+- **T3 Connect and OAuth need client IDs.** Sign-in through T3 Connect needs `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`, and each OAuth connector needs its own client ID in the environment. Without the first, the interface says sign-in is not available and offers direct pairing. Without the second, linking an account makes a local demo stand-in that reaches no provider. Connectors labels it "Local demo, not linked" for as long as it exists, so it cannot pass for a real account.
+- **Two new key files hold secrets.** `<database>.t3-key` seals route credentials and `connectors/connectors.key` seals connector tokens. Losing either one means pairing machines or linking accounts again.
 
 ## Migration Plan
 
-1. Merge, then run `pnpm install` and `pnpm build` in the host's checkout.
+1. Merge, then run `pnpm install` and `pnpm build` in the host's checkout. `pnpm install` is required because the server now loads a workspace package and `ws`.
 2. Restart `command-inbox.service`. The settings folder, database, cookies and browser storage keep their names, so no data moves.
 3. Check `GET /api/health`: the earlier fields are unchanged and `capabilities` lists what this host has.
-4. To roll back, check out the previous commit and repeat step 1. Nothing is written in a new format.
+4. The existing local cards now belong to the local environment. Check that their count is unchanged, and that onboarding does not open by itself on this install.
+5. To roll back, check out the previous commit and repeat step 1. The new tables for environments, onboarding and connectors are left in place and ignored, and no existing table changes format.

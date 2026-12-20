@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getActionableHealthSummary } from '@dusk/shared/sorting';
 import type { ConnectorsOverviewResponse } from '@dusk/shared/types';
-import type { T3McpProvider } from '../connectors/index.js';
+import type { HealthProbeTransport, OAuthHttpTransport, T3McpProvider } from '../connectors/index.js';
 import { createApp } from '../index.js';
 
 // Checks that span the phases: a fresh host's Health (Phases 1, 2 and 4) and setup choices that
@@ -31,7 +31,15 @@ const server = (name: string) => ({
   status: 'available' as const, source: 't3_api' as const,
 });
 
-async function start(options: { historyReader?: string; t3McpProvider?: T3McpProvider } = {}) {
+type StartOptions = {
+  historyReader?: string;
+  t3McpProvider?: T3McpProvider;
+  connectorEnv?: Record<string, string>;
+  oauthTransport?: OAuthHttpTransport;
+  probeTransport?: HealthProbeTransport;
+};
+
+async function start(options: StartOptions = {}) {
   running = await createApp({
     dbPath: ':memory:', disableTimer: true, webDistDir: path.join(dir, 'no-web-build'),
     configOverride: {
@@ -39,7 +47,10 @@ async function start(options: { historyReader?: string; t3McpProvider?: T3McpPro
       wattsonDir: '', vaultDir: '', t3WatchEntry: '',
       linearEnvFile: path.join(dir, 'no-linear.env'), planeEnvFile: path.join(dir, 'no-plane.env'),
     },
-    connectors: { vaultDir: null, masterKey: crypto.randomBytes(32), t3McpProvider: options.t3McpProvider },
+    connectors: {
+      vaultDir: null, masterKey: crypto.randomBytes(32), t3McpProvider: options.t3McpProvider,
+      env: options.connectorEnv, oauthTransport: options.oauthTransport, probeTransport: options.probeTransport,
+    },
   });
   return running;
 }
@@ -111,5 +122,69 @@ describe('setup choices on the tools screen', () => {
       applyError: expect.stringContaining('linear could not be turned on'),
       state: { status: 'completed', committedPreferences: { connectorIntents: { reuseT3: ['linear'] } } },
     });
+  });
+});
+
+describe('a linked account', () => {
+  it('keeps its token out of responses, live snapshots and every log the server writes', async () => {
+    const access = 'gho_CROSS_PHASE_ACCESS_STAYS_ON_THE_SERVER';
+    const refresh = 'ghr_CROSS_PHASE_REFRESH_STAYS_ON_THE_SERVER';
+    const oauthTransport: OAuthHttpTransport = {
+      async postForm() {
+        return { status: 200, body: JSON.stringify({
+          access_token: access, refresh_token: refresh, token_type: 'Bearer', scope: 'read:user notifications', expires_in: 3600,
+        }) };
+      },
+    };
+    // The provider refuses the token, so the sign-in alert path runs too.
+    const probeTransport: HealthProbeTransport = { probe: async () => ({ status: 401, ok: false }) };
+
+    const written: string[] = [];
+    const keep = (chunk: unknown) => { written.push(String(chunk)); return true; };
+    const restore = [
+      vi.spyOn(process.stdout, 'write').mockImplementation(keep as typeof process.stdout.write),
+      vi.spyOn(process.stderr, 'write').mockImplementation(keep as typeof process.stderr.write),
+      ...(['log', 'info', 'warn', 'error', 'debug'] as const).map((level) =>
+        vi.spyOn(console, level).mockImplementation((...args: unknown[]) => { written.push(args.map(String).join(' ')); })),
+    ];
+    try {
+      const { app, sync } = await start({
+        connectorEnv: { DUSK_OAUTH_GITHUB_CLIENT_ID: 'cross-phase-client' }, oauthTransport, probeTransport,
+      });
+      // Fastify's logger writes to its own stream, not through process.stdout.
+      const loggerStream = Object.getOwnPropertySymbols(app.log)
+        .map((symbol) => (app.log as unknown as Record<symbol, unknown>)[symbol])
+        .find((value): value is { write: (chunk: string) => boolean } =>
+          typeof (value as { write?: unknown } | null)?.write === 'function');
+      expect(loggerStream).toBeDefined();
+      loggerStream!.write = keep;
+      const live: string[] = [];
+      sync.subscribe((snapshot) => live.push(JSON.stringify(snapshot)));
+
+      const bodies: string[] = [];
+      const call = async (method: 'GET' | 'POST', url: string, payload?: object) => {
+        const res = await app.inject({ method, url, payload });
+        bodies.push(res.body);
+        return res;
+      };
+      const started = (await call('POST', '/api/connectors/github/oauth/start', {})).json() as { state: string };
+      const linked = await call('GET',
+        `/api/connectors/github/oauth/callback?code=cross_phase_code&state=${encodeURIComponent(started.state)}&format=json`);
+      expect(linked.statusCode).toBe(200);
+      await call('POST', '/api/connectors/github/probe', {});
+      await call('GET', '/api/connectors');
+      await call('GET', '/api/connectors/health');
+      await sync.syncNow(false);
+      await call('GET', '/api/snapshot');
+      await call('POST', '/api/connectors/github/revoke', {});
+
+      expect(live.length).toBeGreaterThan(0);
+      for (const text of [...bodies, ...live, ...written]) {
+        expect(text).not.toContain(access);
+        expect(text).not.toContain(refresh);
+      }
+    } finally {
+      for (const spy of restore) spy.mockRestore();
+    }
   });
 });

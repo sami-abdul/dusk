@@ -37,35 +37,48 @@
 
 ## 6. Phase 2: T3 environments
 
-- [ ] 6.1 Build the environment and route store in `server/src/t3-host`, and test that one server added over two routes stays one environment
-- [ ] 6.2 Probe routes and fail over between them, and test failure, recovery and an unstable route
-- [ ] 6.3 Connect by T3 Connect sign-in and by direct pairing, and test that no credential reaches a response, live event or log
-- [ ] 6.4 Read threads and asks through T3's own interface without the kit's `t3-history` command, and test on a host that lacks it
-- [ ] 6.5 Carry the environment identity on threads, cards and replies, and test two environments that share a thread identifier
-- [ ] 6.6 Add environment and route status to the interface in `web/src/components/environments`
-- [ ] 6.7 Upgrade a single-host database, and check that no card is lost or duplicated
+- [x] 6.1 Build the environment and route store in `server/src/t3-host`, and test that one server added over two routes stays one environment
+- [x] 6.2 Probe routes and fail over between them, and test failure, recovery and an unstable route
+- [x] 6.3 Connect by T3 Connect sign-in and by direct pairing, and test that no credential reaches a response, live event or log
+- [x] 6.4 Read threads and asks through T3's own interface without the kit's `t3-history` command, and test on a host that lacks it
+- [x] 6.5 Carry the environment identity on threads, cards and replies, and test two environments that share a thread identifier
+- [x] 6.6 Add environment and route status to the interface in `web/src/components/environments`
+- [x] 6.7 Upgrade a single-host database, and check that no card is lost or duplicated
 
 ## 7. Phase 3: onboarding
 
-- [ ] 7.1 Store onboarding progress in `server/src/onboarding`, and test that it resumes after a reload and a restart
-- [ ] 7.2 Build the sample inbox, and test that no action endpoint is called
-- [ ] 7.3 Build the connect screen on the Phase 2 environment service
-- [ ] 7.4 Build the import preview and cleanup choice, and test that leaving the preview changes nothing
-- [ ] 7.5 Build the connectors screen on the Phase 4 registry
-- [ ] 7.6 Build alerts and phone pairing, and test that a used or expired code is refused
-- [ ] 7.7 Check that an existing install does not open onboarding by itself
+- [x] 7.1 Store onboarding progress in `server/src/onboarding`, and test that it resumes after a reload and a restart
+- [x] 7.2 Build the sample inbox, and test that no action endpoint is called
+- [x] 7.3 Build the connect screen on the Phase 2 environment service
+- [x] 7.4 Build the import preview and cleanup choice, and test that leaving the preview changes nothing
+- [x] 7.5 Build the connectors screen on the Phase 4 registry
+- [x] 7.6 Build alerts and phone pairing, and test that a used or expired code is refused
+- [x] 7.7 Check that an existing install does not open onboarding by itself
 
 ## 8. Phase 4: connectors
 
-- [ ] 8.1 Build the connector registry and consent records in `server/src/connectors`, and test that nothing is fetched before consent
-- [ ] 8.2 Reuse connections T3 already holds
-- [ ] 8.3 Link accounts with OAuth, and test that no credential reaches a response, live event or log
-- [ ] 8.4 Import one chosen MCP settings file, and test that its secret values are never kept, shown or logged
-- [ ] 8.5 Add Linear, Plane, GitHub, Gmail, Missive and WhatsApp with their access limits, and test that each forbidden action is refused
-- [ ] 8.6 Require confirmation of the exact message before a Missive or WhatsApp send, and test an edit made during confirmation
-- [ ] 8.7 Disconnect an account, and test that its credential, sync and open alerts are gone
+- [x] 8.1 Build the connector registry and consent records in `server/src/connectors`, and test that nothing is fetched before consent
+- [x] 8.2 Reuse connections T3 already holds
+- [x] 8.3 Link accounts with OAuth, and test that no credential reaches a response, live event or log
+- [x] 8.4 Import one chosen MCP settings file, and test that its secret values are never kept, shown or logged
+- [x] 8.5 Add Linear, Plane, GitHub, Gmail, Missive and WhatsApp with their access limits, and test that each forbidden action is refused
+- [x] 8.6 Require confirmation of the exact message before a Missive or WhatsApp send, and test an edit made during confirmation
+- [x] 8.7 Disconnect an account, and test that its credential, sync and open alerts are gone
+- [ ] 8.8 Deliver a confirmed Missive or WhatsApp send, and save Gmail replies as drafts, through the linked account behind the send guard
+- [ ] 8.9 Read tracker, mail and chat items through linked accounts into the inbox, and raise their sign-in alerts in Needs You
 
-## 9. Release
+## 9. Joining the phases
 
-- [ ] 9.1 Merge the phases and walk through the five screens on a host that has only T3
-- [ ] 9.2 Upgrade the existing host, and check that its settings, drafts, cards and alerts are intact
+- [x] 9.1 Merge the four phase branches in order and resolve their conflicts
+- [x] 9.2 Read the product name, logo and sky from the brand module in every phase
+- [x] 9.3 Replace the draft contracts with the ones each phase built, and test the server's answers against them
+- [x] 9.4 Feed setup's connect and connectors screens from Connections and Connectors, apply setup's choices at commit, and test a failed apply
+- [x] 9.5 Suggest connecting a service an open card mentions, mark setup's account picks in Connectors, and label a local demo connection
+- [x] 9.6 Keep a fresh host quiet without `t3-history` or tracker settings, and test it
+- [x] 9.7 Test that a linked account's token stays out of responses, live snapshots and logs
+- [ ] 9.8 Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui` and `openspec validate --all --strict`, and check that `web/src/components/liquid-glass/` is unchanged and that no private name, path or secret is in the diff
+
+## 10. Release
+
+- [ ] 10.1 Merge to `main` and walk through the five screens on a host that has only T3
+- [ ] 10.2 Upgrade the existing host, and check that its settings, drafts, cards and alerts are intact

@@ -336,6 +336,23 @@ describe('ConnectorsView', () => {
     expect(html.match(/Picked in setup/g)).toHaveLength(1);
   });
 
+  it('labels a local demo connection so it never passes for a linked account', () => {
+    const overview: ConnectorsOverviewResponse = {
+      ...SAMPLE_OVERVIEW,
+      connectors: SAMPLE_OVERVIEW.connectors.map((c) =>
+        c.id === 'github' ? { ...c, authMode: 'local_demo' as const } : c
+      ),
+    };
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <ConnectorsView workspaces={WORKSPACES} initialOverview={overview} />
+      </FluidProvider>
+    );
+    expect(html).toContain('data-local-demo="github"');
+    expect(html).toContain('Local demo, not linked to GitHub');
+    expect(html.match(/data-local-demo=/g)).toHaveLength(1);
+  });
+
   it('renders Privacy Trust Banner, Tier A T3 MCP reuse, Tier B Code & Comms cards, expired recovery alert, and Tier C MCPs', () => {
     const html = renderToStaticMarkup(
       <FluidProvider>
