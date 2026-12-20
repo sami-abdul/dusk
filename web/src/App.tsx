@@ -30,6 +30,7 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
+import { AllVenturesHidden } from '@/components/settings/AllVenturesHidden';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
@@ -63,6 +64,7 @@ import { normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
+import { areAllVenturesHidden } from '@/lib/visibility-api';
 
 // Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
 const WorkstreamsView = lazy(() =>
@@ -809,7 +811,9 @@ export function App() {
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
   const workspaceTabs = useMemo(() => {
-    const base = [{ value: 'all', label: 'All' }];
+    const base = [
+      { value: 'all', label: snapshot?.ventureVisibility?.hiddenVentureIds.length ? 'All visible' : 'All' },
+    ];
     if (!snapshot) return base;
     return [
       ...base,
@@ -1181,6 +1185,8 @@ export function App() {
                   setAuthNonce((n) => n + 1);
                 }}
               />
+            ) : view !== 'health' && view !== 'settings' && areAllVenturesHidden(snapshot) ? (
+              <AllVenturesHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
               <InboxView
                 snapshot={snapshot}

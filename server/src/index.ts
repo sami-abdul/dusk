@@ -80,6 +80,8 @@ import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTranspo
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { SyncEngine } from './sync.js';
 import type { CommsItem, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent } from './types.js';
+import { registerVentureVisibilityRoutes } from './visibility/routes.js';
+import { VentureVisibilityService } from './visibility/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -550,7 +552,8 @@ export async function createApp(opts?: {
   const store = new Store(dbPath);
   const push = new PushService(store, config, dbPath === ':memory:' ? null : dataDir);
   const voice = new VoiceService(REPO_ROOT);
-  const sync = new SyncEngine(store, config, push, voice);
+  const visibility = new VentureVisibilityService(store, config);
+  const sync = new SyncEngine(store, config, push, voice, visibility);
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
@@ -1490,11 +1493,14 @@ export async function createApp(opts?: {
     return { ok: true, authRequired: true };
   });
 
-  // Full live snapshot
-  app.get('/api/snapshot', async (_req, reply) => {
+  // Full live snapshot. `?includeHidden=1` returns the rows of hidden ventures too.
+  app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
-    return sync.buildSnapshot();
+    const { includeHidden } = req.query as { includeHidden?: string };
+    return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
   });
+
+  registerVentureVisibilityRoutes(app, { visibility, emitSnapshot: () => sync.emitSnapshot() });
 
   const automation = new AutomationService(store, config, () => sync.emitSnapshot());
   let automationInterval: NodeJS.Timeout | undefined;

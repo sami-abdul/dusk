@@ -123,6 +123,15 @@ export function loadConfig(): RuntimeConfig {
   };
 }
 
+/** The venture a workspace names in workspaces.json, or null when it stands on its own. */
+export function workspaceVentureName(ws: WorkspaceDefinition): string | null {
+  for (const name of [ws.venture, ws.group]) {
+    // The file is written by hand and read without a schema.
+    if (typeof name === 'string' && name.trim()) return name.trim();
+  }
+  return null;
+}
+
 export function classifyWorkspace(
   config: RuntimeConfig,
   text: string,

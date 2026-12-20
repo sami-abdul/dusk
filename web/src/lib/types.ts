@@ -271,6 +271,25 @@ export interface T3Coverage {
   asksOmitted: number;
 }
 
+/** One venture from the server's workspaces.json: a workspace, or several grouped under a name. */
+export interface VentureVisibilityEntry {
+  ventureId: string;
+  label: string;
+  description: string | null;
+  workspaceIds: string[];
+  hidden: boolean;
+  backgroundSyncActive: true;
+  /** Open cards and conversations waiting on a reply. */
+  activeItemCount: number;
+  updatedAt: string | null;
+}
+
+export interface VentureVisibilityState {
+  ventures: VentureVisibilityEntry[];
+  hiddenVentureIds: string[];
+  hiddenWorkspaceIds: string[];
+}
+
 export interface DashboardSnapshot {
   t3Coverage?: T3Coverage;
   activeRunsByThread?: Record<string, ActiveRunInfo>;
@@ -280,6 +299,8 @@ export interface DashboardSnapshot {
   hostName: string;
   tailscaleUrl: string;
   workspaces: WorkspaceDefinition[];
+  /** Lists hidden ventures too. The server leaves their rows out of everything else here. */
+  ventureVisibility?: VentureVisibilityState;
   counts: {
     needsYou: number;
     urgent: number;

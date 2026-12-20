@@ -152,6 +152,24 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
   if (!isValidArrayOf(value.recentAudit, (a) => typeof a.id === 'string')) {
     return false;
   }
+  const visibility = value.ventureVisibility;
+  if (
+    visibility !== undefined &&
+    !(
+      isPlainRecord(visibility) &&
+      Array.isArray(visibility.hiddenVentureIds) &&
+      isValidArrayOf(
+        visibility.ventures,
+        (v) =>
+          typeof v.ventureId === 'string' &&
+          typeof v.label === 'string' &&
+          typeof v.hidden === 'boolean' &&
+          Array.isArray(v.workspaceIds)
+      )
+    )
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -204,7 +222,7 @@ export function assertStartThreadResult<
   return data as T & { ok: true; threadId: string };
 }
 
-async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...init,

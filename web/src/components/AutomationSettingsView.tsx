@@ -26,6 +26,7 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
+import { VentureVisibilitySection } from '@/components/settings/VentureVisibilitySection';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
@@ -626,6 +627,8 @@ export function AutomationSettingsView({
             </Button>
           </div>
         </div>
+
+        <VentureVisibilitySection visibility={snapshot.ventureVisibility} onSnapshot={onSnapshot} />
 
         {notice && (
           <div

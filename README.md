@@ -36,6 +36,22 @@ pnpm start
 
 Runtime workspace routing lives outside git at `~/.config/command-inbox/workspaces.json`.
 
+### Ventures
+
+Settings lists every venture with a switch that shows or hides it. Each workspace is its own venture unless it names one, and workspaces with the same `venture` are shown and hidden together:
+
+```json
+{
+  "workspaces": [
+    { "id": "alpha", "label": "Venture Alpha", "threadTitlePatterns": ["^alpha"], "commsFilePatterns": ["alpha"], "trackerSources": [] },
+    { "id": "services", "label": "Studio: Services", "venture": "Studio", "threadTitlePatterns": ["services"], "commsFilePatterns": ["services"], "trackerSources": ["linear"] },
+    { "id": "launch", "label": "Studio: Launch", "venture": "Studio", "threadTitlePatterns": ["launch"], "commsFilePatterns": ["launch"], "trackerSources": [] }
+  ]
+}
+```
+
+Hiding a venture takes its cards, conversations, workstreams, tracker items, activity and counts out of the app, and its cards send no push alerts. Nothing else changes: sync, automation and storage treat it like any other, so it is up to date the moment you show it again. Alerts about the host, such as a broken connector, show whatever is hidden. `GET /api/snapshot?includeHidden=1` returns hidden rows too.
+
 ## Keyboard Shortcuts
 
 Press `?` in the app for the same list.

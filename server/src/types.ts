@@ -1,3 +1,5 @@
+import type { VentureVisibilityState } from './visibility/types.js';
+
 export type Priority = 'urgent' | 'high' | 'normal' | 'low';
 export type CardStatus = 'open' | 'snoozed' | 'done' | 'hidden';
 export type CardKind =
@@ -13,6 +15,10 @@ export interface WorkspaceDefinition {
   id: string;
   label: string;
   description?: string;
+  /** Workspaces with the same venture are shown and hidden together. Unset, a workspace is its own venture. */
+  venture?: string;
+  /** Another name for `venture`, which wins when both are set. */
+  group?: string;
   threadTitlePatterns: string[];
   commsFilePatterns: string[];
   teamMemberNames?: string[];
@@ -364,6 +370,8 @@ export interface DashboardSnapshot {
   hostName: string;
   tailscaleUrl: string;
   workspaces: WorkspaceDefinition[];
+  /** Every configured venture, hidden ones too. Rows and counts below leave hidden ventures out. */
+  ventureVisibility: VentureVisibilityState;
   counts: {
     needsYou: number;
     urgent: number;
