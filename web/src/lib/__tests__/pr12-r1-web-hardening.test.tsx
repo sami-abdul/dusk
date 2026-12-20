@@ -43,7 +43,24 @@ import {
   useCardReply,
   type CardReplyState,
 } from '@/components/composer/useCardReply';
-import type { MessageQueueState } from '@/components/composer/useMessageQueue';
+import {
+  clearAllCardOutboxes,
+  createQueuedMessageItem,
+  getCardEditingItemId,
+  getCardOutboxItems,
+  isCardOutboxPaused,
+  markQueueItemFailed,
+  markQueueItemSending,
+  markQueueItemSent,
+  nextDispatchableItem,
+  resetOutboxMemoryForTest,
+  setCardOutboxItems,
+  updateQueueItemInPlace,
+  useMessageQueue,
+  type MessageQueueState,
+  type QueueDispatchPayload,
+} from '@/components/composer/useMessageQueue';
+import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
@@ -281,6 +298,7 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
 afterEach(() => {
   clearAllScopedDrafts();
   clearAllCommsRequestIds();
+  clearAllCardOutboxes();
   clearSettleT3Notices();
   setActiveChunkRecoveryCardId(null);
   vi.useRealTimers();
@@ -4094,5 +4112,204 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     );
     expect(snoozedHtml).toContain('Snoozed report details preserved across reload');
     expect(snoozedHtml).toMatch(/aria-current="true"[^>]*data-card-id="card-snoozed-report"/);
+  });
+
+  it('4. preserves queue slot order on edit (head failed, middle while #1 sending, and across reload) and clarifies OptimisticChatRows queue resume controls', async () => {
+    installSessionStorage();
+    vi.spyOn(toast, 'info').mockReturnValue('info-q');
+    vi.spyOn(toast, 'success').mockReturnValue('ok-q');
+    vi.spyOn(toast, 'error').mockReturnValue('err-q');
+
+    const card = makeCard({
+      id: 'card-r4-queue-edit',
+      askMessageId: 'ask-r4-q',
+      threadId: 'th-r4-q',
+    });
+    const makeReplyPayload = (text: string): QueueDispatchPayload => ({
+      kind: 'reply',
+      text,
+      outgoingText: text,
+      expectedAskMessageId: card.askMessageId ?? null,
+      markDone: false,
+      lane: null,
+      attachments: [],
+    });
+
+    // 1. Pure FIFO order preservation: head failed item (#1 of 2) updated IN PLACE at index 0
+    const q1 = createQueuedMessageItem(card.id, makeReplyPayload('1. Only review page one.'), '2026-12-20T05:00:00.000Z', 'opt-1');
+    const q2 = createQueuedMessageItem(card.id, makeReplyPayload('2. Start that review.'), '2026-12-20T05:00:01.000Z', 'opt-2');
+    const failedQueue = markQueueItemFailed(
+      [q1, q2],
+      'opt-1',
+      { message: 'Pre-dispatch error (503)', status: 503, timedOut: false }
+    );
+    const updatedHead = updateQueueItemInPlace(
+      failedQueue,
+      'opt-1',
+      makeReplyPayload('1. Only review page two.'),
+      'req-1-edited'
+    );
+    expect(updatedHead.map((i) => [i.id, i.text, i.delivery])).toEqual([
+      ['opt-1', '1. Only review page two.', 'queued'],
+      ['opt-2', '2. Start that review.', 'queued'],
+    ]);
+    expect(updatedHead[0].payload.clientRequestId).toBe('req-1-edited');
+    expect(updatedHead[0].errorMessage).toBeNull();
+
+    // 2. Pure FIFO order preservation: middle item (#2 of 3) while #1 is in flight stays at index 1
+    //    and nextDispatchableItem holds #2 and #3 while #2 is being edited even after #1 finishes
+    const m1 = createQueuedMessageItem(card.id, makeReplyPayload('1. First in flight.'), '2026-12-20T05:01:00.000Z', 'mid-1');
+    const m2 = createQueuedMessageItem(card.id, makeReplyPayload('2. Original middle.'), '2026-12-20T05:01:01.000Z', 'mid-2');
+    const m3 = createQueuedMessageItem(card.id, makeReplyPayload('3. Third trailing.'), '2026-12-20T05:01:02.000Z', 'mid-3');
+    let midQueue = markQueueItemSending([m1, m2, m3], 'mid-1');
+    expect(nextDispatchableItem(midQueue, 'mid-2')).toBeNull();
+    // Even if #1 finishes while #2 is still open in composer, #2 and #3 wait for the edit
+    const afterM1Sent = markQueueItemSent(midQueue, 'mid-1', Date.now());
+    expect(nextDispatchableItem(afterM1Sent, 'mid-2')).toBeNull();
+    // Submitting edited #2 replaces index 1 in place between #1 and #3
+    midQueue = updateQueueItemInPlace(midQueue, 'mid-2', makeReplyPayload('2. Edited middle.'));
+    expect(midQueue.map((i) => [i.id, i.text, i.delivery])).toEqual([
+      ['mid-1', '1. First in flight.', 'sending'],
+      ['mid-2', '2. Edited middle.', 'queued'],
+      ['mid-3', '3. Third trailing.', 'queued'],
+    ]);
+    // Once #1 finishes, FIFO dispatches #2 (edited) BEFORE #3
+    const afterM1Done = markQueueItemSent(midQueue, 'mid-1', Date.now());
+    expect(nextDispatchableItem(afterM1Done, null)?.id).toBe('mid-2');
+    const afterM2Done = markQueueItemSent(afterM1Done, 'mid-2', Date.now());
+    expect(nextDispatchableItem(afterM2Done, null)?.id).toBe('mid-3');
+
+    // 3. End-to-end hook + sessionStorage reload test for #1 failed + #2 queued -> Edit #1 -> reload mid-edit -> submit -> reload -> Send delivers #1 then #2
+    setCardOutboxItems(card.id, () => failedQueue);
+    const restoredCalls: Array<{ text: string; replaceExisting?: boolean }> = [];
+    const dispatchedTexts: string[] = [];
+    const snap = makeSnapshot({ cards: [card] });
+    const replySpy = vi.spyOn(api, 'replyCard').mockImplementation(async (_cardId, text) => {
+      dispatchedTexts.push(text);
+      return { ok: true, askSuperseded: false, dispatchedMessage: text, snapshot: snap };
+    });
+
+    let queueState!: MessageQueueState;
+    function QueueHarness() {
+      queueState = useMessageQueue({
+        card,
+        timelineMessages: [],
+        onSnapshot: () => {},
+        onRestoreDraft: (text, _files, _decisions, _attachments, opts) => {
+          restoredCalls.push({ text, replaceExisting: opts?.replaceExisting });
+        },
+        disableInternalPolling: true,
+      });
+      return null;
+    }
+
+    renderToStaticMarkup(<QueueHarness />);
+    // Click Edit on failed head item #1
+    queueState.editItem('opt-1');
+    expect(restoredCalls).toEqual([{ text: '1. Only review page one.', replaceExisting: false }]);
+    expect(getCardEditingItemId(card.id)).toBe('opt-1');
+    expect(isCardOutboxPaused(card.id)).toBe(true);
+    expect(getCardOutboxItems(card.id).map((i) => i.id)).toEqual(['opt-1', 'opt-2']);
+
+    // Simulate reload MID-EDIT: slot order and editingItemId survive reload cleanly
+    resetOutboxMemoryForTest();
+    expect(getCardOutboxItems(card.id).map((i) => [i.id, i.text])).toEqual([
+      ['opt-1', '1. Only review page one.'],
+      ['opt-2', '2. Start that review.'],
+    ]);
+    expect(getCardEditingItemId(card.id)).toBe('opt-1');
+    expect(isCardOutboxPaused(card.id)).toBe(true);
+
+    // Re-mount after reload and submit edited #1 -> updates slot 0 IN PLACE (NOT behind #2!)
+    renderToStaticMarkup(<QueueHarness />);
+    queueState.enqueue(makeReplyPayload('1. Only review page two.'));
+    expect(getCardEditingItemId(card.id)).toBeNull();
+    expect(isCardOutboxPaused(card.id)).toBe(true);
+    expect(getCardOutboxItems(card.id).map((i) => [i.id, i.text, i.delivery])).toEqual([
+      ['opt-1', '1. Only review page two.', 'queued'],
+      ['opt-2', '2. Start that review.', 'queued'],
+    ]);
+
+    // Simulate reload AFTER editing #1 (before clicking Send queue) -> order still #1 then #2!
+    resetOutboxMemoryForTest();
+    expect(getCardOutboxItems(card.id).map((i) => [i.id, i.text])).toEqual([
+      ['opt-1', '1. Only review page two.'],
+      ['opt-2', '2. Start that review.'],
+    ]);
+    expect(isCardOutboxPaused(card.id)).toBe(true);
+
+    // Click Send queue (2) on head item -> delivers #1 FIRST, then #2 SECOND!
+    renderToStaticMarkup(<QueueHarness />);
+    queueState.retryItem('opt-1');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dispatchedTexts).toEqual(['1. Only review page two.', '2. Start that review.']);
+    expect(replySpy).toHaveBeenCalledTimes(2);
+
+    // 4. OptimisticChatRows resume/send button rules & multi-item labels
+    const renderRows = (opts: {
+      items: ReturnType<typeof createQueuedMessageItem>[];
+      paused?: boolean;
+      editingItemId?: string | null;
+    }) =>
+      renderToStaticMarkup(
+        <FluidProvider>
+          <OptimisticChatRows
+            items={opts.items}
+            paused={opts.paused ?? false}
+            editingItemId={opts.editingItemId ?? null}
+            agentWorking={false}
+            onRetry={() => {}}
+            onEdit={() => {}}
+            onCancelEdit={() => {}}
+            onCancelQueued={() => {}}
+          />
+        </FluidProvider>
+      );
+
+    // (a) 2 paused items -> Send queue (2) ONLY on head #1, NOT on #2; Edit & Cancel on BOTH
+    const pausedTwoHtml = renderRows({ items: updatedHead, paused: true });
+    expect(pausedTwoHtml).toContain('data-resume-queued="opt-1"');
+    expect(pausedTwoHtml).toContain('Send queue (2)');
+    expect(pausedTwoHtml).not.toContain('data-resume-queued="opt-2"');
+    expect(pausedTwoHtml).toContain('data-edit-queued="opt-1"');
+    expect(pausedTwoHtml).toContain('data-cancel-queued="opt-1"');
+    expect(pausedTwoHtml).toContain('data-edit-queued="opt-2"');
+    expect(pausedTwoHtml).toContain('data-cancel-queued="opt-2"');
+
+    // (b) 1 paused item -> plain "Send" (no queue count)
+    const pausedOneHtml = renderRows({ items: [updatedHead[0]], paused: true });
+    expect(pausedOneHtml).toContain('data-resume-queued="opt-1"');
+    expect(pausedOneHtml).toContain('>Send<');
+    expect(pausedOneHtml).not.toContain('Send queue (');
+
+    // (c) Failed head + 1 trailing queued -> Retry queue (2) ONLY on head #1; NO Send on #2; Edit & Cancel on both
+    const failedTwoHtml = renderRows({ items: failedQueue, paused: false });
+    expect(failedTwoHtml).toContain('data-retry-message="opt-1"');
+    expect(failedTwoHtml).toContain('Retry queue (2)');
+    expect(failedTwoHtml).not.toContain('data-resume-queued="opt-2"');
+    expect(failedTwoHtml).toContain('data-edit-message="opt-1"');
+    expect(failedTwoHtml).toContain('data-edit-queued="opt-2"');
+    expect(failedTwoHtml).toContain('data-cancel-queued="opt-2"');
+
+    // (d) Single failed item -> plain "Retry"
+    const failedOneHtml = renderRows({ items: [failedQueue[0]], paused: false });
+    expect(failedOneHtml).toContain('data-retry-message="opt-1"');
+    expect(failedOneHtml).toContain('>Retry<');
+    expect(failedOneHtml).not.toContain('Retry queue (');
+
+    // (e) Actively editing head #1 -> shows Editing in composer + Cancel edit, hides Send/Retry on #1 and #2
+    const editingHeadHtml = renderRows({ items: updatedHead, paused: true, editingItemId: 'opt-1' });
+    expect(editingHeadHtml).toContain('data-editing-queued="true"');
+    expect(editingHeadHtml).toContain('Editing in composer');
+    expect(editingHeadHtml).toContain('data-cancel-edit="opt-1"');
+    expect(editingHeadHtml).not.toContain('data-resume-queued=');
+    expect(editingHeadHtml).toContain('data-edit-queued="opt-2"');
+    expect(editingHeadHtml).toContain('data-cancel-queued="opt-2"');
+
+    // (f) Paused #1 while #2 is being edited -> head #1 shows "Send" (count 1, stops before #2)
+    const editingSecondHtml = renderRows({ items: updatedHead, paused: true, editingItemId: 'opt-2' });
+    expect(editingSecondHtml).toContain('data-resume-queued="opt-1"');
+    expect(editingSecondHtml).not.toContain('Send queue (2)');
+    expect(editingSecondHtml).toContain('data-cancel-edit="opt-2"');
   });
 });

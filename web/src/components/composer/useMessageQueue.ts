@@ -161,16 +161,59 @@ export function createQueuedMessageItem(
 
 /**
  * Returns the next FIFO item eligible to dispatch.
- * Holds queued items behind any currently `'sending'` or head-of-line `'failed'` item so
- * message order is preserved until the failed message is retried, edited, or cancelled.
+ * Holds queued items behind any currently `'sending'`, head-of-line `'failed'`, or actively
+ * edited item so message order is strictly preserved until that item settles or finishes editing.
  */
-export function nextDispatchableItem(items: QueuedMessageItem[]): QueuedMessageItem | null {
+export function nextDispatchableItem(
+  items: QueuedMessageItem[],
+  editingItemId?: string | null
+): QueuedMessageItem | null {
   for (const item of items) {
     if (item.delivery === 'sending') return null;
     if (item.delivery === 'failed') return null;
+    if (editingItemId && item.id === editingItemId) return null;
     if (item.delivery === 'queued') return item;
   }
   return null;
+}
+
+/**
+ * Updates an existing `'queued'` or `'failed'` item IN PLACE at its exact slot index so editing
+ * a head or middle queue entry never removes its slot or reorders it behind later messages.
+ */
+export function updateQueueItemInPlace(
+  items: QueuedMessageItem[],
+  id: string,
+  payload: QueueDispatchPayload,
+  freshClientRequestId?: string
+): QueuedMessageItem[] {
+  return items.map((item) => {
+    if (item.id !== id || (item.delivery !== 'queued' && item.delivery !== 'failed')) {
+      return item;
+    }
+    const nextRequestId =
+      freshClientRequestId ??
+      (payload.clientRequestId && payload.clientRequestId !== item.payload.clientRequestId
+        ? payload.clientRequestId
+        : nextOptimisticId());
+    return {
+      ...item,
+      text: payload.text,
+      outgoingText: payload.outgoingText,
+      needle: replyNeedle(payload.outgoingText),
+      sentAtMs: null,
+      delivery: 'queued',
+      errorMessage: null,
+      errorStatus: null,
+      timedOut: false,
+      payload: {
+        ...payload,
+        clientRequestId: nextRequestId,
+        messageId: undefined,
+        startedAt: undefined,
+      },
+    };
+  });
 }
 
 export function markQueueItemSending(
@@ -318,6 +361,7 @@ const OUTBOX_STORAGE_KEY = 'command-inbox:outbox:v1';
 interface PersistedOutboxPayload {
   itemsByCard: Record<string, QueuedMessageItem[]>;
   pausedCards: string[];
+  editingByCard?: Record<string, string>;
 }
 
 function saveOutboxToStorage(): void {
@@ -340,9 +384,23 @@ function saveOutboxToStorage(): void {
       window.sessionStorage.removeItem(OUTBOX_STORAGE_KEY);
       return;
     }
+    const editingByCard: Record<string, string> = {};
+    for (const [cardId, itemId] of outboxEditingItemByCard.entries()) {
+      const cardItems = itemsByCard[cardId];
+      if (
+        cardItems &&
+        cardItems.some(
+          (entry) =>
+            entry.id === itemId && (entry.delivery === 'queued' || entry.delivery === 'failed')
+        )
+      ) {
+        editingByCard[cardId] = itemId;
+      }
+    }
     const payload: PersistedOutboxPayload = {
       itemsByCard,
       pausedCards: Array.from(outboxPausedCards),
+      ...(Object.keys(editingByCard).length > 0 ? { editingByCard } : {}),
     };
     window.sessionStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(payload));
   } catch {
@@ -390,6 +448,22 @@ function ensureOutboxHydrated(): void {
         if (outboxByCard.has(id)) outboxPausedCards.add(id);
       }
     }
+    if (parsed.editingByCard && typeof parsed.editingByCard === 'object') {
+      for (const [cardId, itemId] of Object.entries(parsed.editingByCard)) {
+        if (typeof itemId !== 'string') continue;
+        const cardItems = outboxByCard.get(cardId);
+        if (
+          cardItems &&
+          cardItems.some(
+            (entry) =>
+              entry.id === itemId &&
+              (entry.delivery === 'queued' || (entry.delivery === 'failed' && !entry.timedOut))
+          )
+        ) {
+          outboxEditingItemByCard.set(cardId, itemId);
+        }
+      }
+    }
     saveOutboxToStorage();
   } catch {
     // ignore malformed storage
@@ -399,6 +473,7 @@ function ensureOutboxHydrated(): void {
 const outboxByCard = new Map<string, QueuedMessageItem[]>();
 const outboxDispatching = new Set<string>();
 const outboxPausedCards = new Set<string>();
+const outboxEditingItemByCard = new Map<string, string>();
 const outboxListeners = new Set<() => void>();
 
 function notifyOutboxListeners(): void {
@@ -421,6 +496,11 @@ export function isCardOutboxPaused(cardId: string): boolean {
   return outboxPausedCards.has(cardId);
 }
 
+export function getCardEditingItemId(cardId: string): string | null {
+  ensureOutboxHydrated();
+  return outboxEditingItemByCard.get(cardId) ?? null;
+}
+
 export function setCardOutboxItems(
   cardId: string,
   updater: (prev: QueuedMessageItem[]) => QueuedMessageItem[]
@@ -431,8 +511,20 @@ export function setCardOutboxItems(
   if (next.length === 0) {
     outboxByCard.delete(cardId);
     outboxPausedCards.delete(cardId);
+    outboxEditingItemByCard.delete(cardId);
   } else {
     outboxByCard.set(cardId, next);
+    const editingId = outboxEditingItemByCard.get(cardId);
+    if (
+      editingId &&
+      !next.some(
+        (item) =>
+          item.id === editingId &&
+          (item.delivery === 'queued' || (item.delivery === 'failed' && !item.timedOut))
+      )
+    ) {
+      outboxEditingItemByCard.delete(cardId);
+    }
   }
   saveOutboxToStorage();
   notifyOutboxListeners();
@@ -444,8 +536,18 @@ export function clearAllCardOutboxes(): void {
   outboxByCard.clear();
   outboxDispatching.clear();
   outboxPausedCards.clear();
+  outboxEditingItemByCard.clear();
   saveOutboxToStorage();
   notifyOutboxListeners();
+}
+
+/** Resets in-memory outbox cache without touching `sessionStorage` (simulates a browser reload in tests). */
+export function resetOutboxMemoryForTest(): void {
+  outboxHydrated = false;
+  outboxByCard.clear();
+  outboxDispatching.clear();
+  outboxPausedCards.clear();
+  outboxEditingItemByCard.clear();
 }
 
 /** Clears timed-out unconfirmed bubbles for a card once Verify, Retry, or Dismiss resolves them. */
@@ -536,7 +638,8 @@ export interface UseMessageQueueArgs {
     text: string,
     files: File[],
     decisions?: DecisionSelection[],
-    attachments?: ReplyAttachment[]
+    attachments?: ReplyAttachment[],
+    opts?: { replaceExisting?: boolean }
   ) => void;
   /** Updates the app's live DashboardSnapshot after each reply/decide response. */
   onSnapshot: (snapshot: DashboardSnapshot) => void;
@@ -580,7 +683,7 @@ export function useMessageQueue({
   onRefreshTimeline,
   onUnconfirmedTimeout,
   onDelivered,
-  online = typeof navigator !== 'undefined' ? navigator.onLine : true,
+  online = typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true,
   activeRun = null,
   hasQueuedMessages = false,
   disableInternalPolling = false,
@@ -589,6 +692,7 @@ export function useMessageQueue({
 }: UseMessageQueueArgs) {
   const [items, setItems] = useState<QueuedMessageItem[]>(() => getCardOutboxItems(card.id));
   const [paused, setPaused] = useState<boolean>(() => isCardOutboxPaused(card.id));
+  const [editingItemId, setEditingItemId] = useState<string | null>(() => getCardEditingItemId(card.id));
   const [agentWorking, setAgentWorking] = useState(false);
   const [agentWorkingSince, setAgentWorkingSince] = useState<number | null>(null);
 
@@ -649,6 +753,7 @@ export function useMessageQueue({
       if (mountedRef.current) {
         setItems(getCardOutboxItems(card.id));
         setPaused(isCardOutboxPaused(card.id));
+        setEditingItemId(getCardEditingItemId(card.id));
       }
     };
     outboxListeners.add(sync);
@@ -764,7 +869,10 @@ export function useMessageQueue({
   const pumpQueue = useCallback(async (targetCard: Pick<InboxCard, 'id' | 'title' | 'summary' | 'threadId' | 'askMessageId'> = cardRef.current) => {
     const dispatchCardId = targetCard.id;
     if (outboxDispatching.has(dispatchCardId) || outboxPausedCards.has(dispatchCardId)) return;
-    const candidate = nextDispatchableItem(getCardOutboxItems(dispatchCardId));
+    const candidate = nextDispatchableItem(
+      getCardOutboxItems(dispatchCardId),
+      getCardEditingItemId(dispatchCardId)
+    );
     if (!candidate) return;
 
     outboxDispatching.add(dispatchCardId);
@@ -910,7 +1018,12 @@ export function useMessageQueue({
       }
     } finally {
       outboxDispatching.delete(dispatchCardId);
-      if (nextDispatchableItem(getCardOutboxItems(dispatchCardId))) {
+      if (
+        nextDispatchableItem(
+          getCardOutboxItems(dispatchCardId),
+          getCardEditingItemId(dispatchCardId)
+        )
+      ) {
         queueMicrotask(() => {
           void pumpQueue(targetCard);
         });
@@ -919,14 +1032,52 @@ export function useMessageQueue({
   }, [startAgentPolling]);
 
   /**
-   * Immediately appends an optimistic outgoing bubble (`'sending'` if idle, `'queued'` if busy),
+   * Immediately updates the edited bubble IN PLACE at its original slot when `editingItemId` is
+   * active, or appends a new optimistic outgoing bubble (`'sending'` if idle, `'queued'` if busy),
    * clears the composer, and kicks the FIFO dispatcher unless the card's queue is paused.
    */
   const enqueue = useCallback(
     (payload: QueueDispatchPayload): QueuedMessageItem => {
       const targetCard = cardRef.current;
-      const item = createQueuedMessageItem(targetCard.id, payload);
       const existing = getCardOutboxItems(targetCard.id);
+      const activeEditId = getCardEditingItemId(targetCard.id);
+      const editingTarget = activeEditId
+        ? existing.find(
+            (entry) =>
+              entry.id === activeEditId &&
+              (entry.delivery === 'queued' || (entry.delivery === 'failed' && !entry.timedOut))
+          )
+        : undefined;
+
+      if (editingTarget) {
+        outboxEditingItemByCard.delete(targetCard.id);
+        const nextList = updateItems(
+          (prev) => updateQueueItemInPlace(prev, editingTarget.id, payload),
+          targetCard.id
+        );
+        onClearComposer?.();
+        const stillPaused =
+          outboxPausedCards.has(targetCard.id) &&
+          nextList.some((entry) => entry.delivery === 'queued' || entry.delivery === 'failed');
+        if (stillPaused) {
+          const pendingCount = nextList.filter(
+            (entry) => entry.delivery === 'queued' || entry.delivery === 'failed'
+          ).length;
+          cardToast.info('Updated queued message', {
+            ...cardToastRef(targetCard),
+            description:
+              pendingCount > 1
+                ? `Kept in its original queue slot. Send queue (${pendingCount}) to dispatch in order.`
+                : 'Send the paused message when ready.',
+          });
+        } else {
+          outboxPausedCards.delete(targetCard.id);
+          void pumpQueue(targetCard);
+        }
+        return nextList.find((entry) => entry.id === editingTarget.id) ?? editingTarget;
+      }
+
+      const item = createQueuedMessageItem(targetCard.id, payload);
       const hasPausedHold =
         outboxPausedCards.has(targetCard.id) &&
         existing.some((entry) => entry.delivery === 'queued' || entry.delivery === 'failed');
@@ -954,6 +1105,9 @@ export function useMessageQueue({
   const retryItem = useCallback(
     (id: string) => {
       const targetCard = cardRef.current;
+      if (outboxEditingItemByCard.get(targetCard.id) === id) {
+        outboxEditingItemByCard.delete(targetCard.id);
+      }
       outboxPausedCards.delete(targetCard.id);
       updateItems((prev) => resetFailedItemForRetry(prev, id), targetCard.id);
       void pumpQueue(targetCard);
@@ -961,34 +1115,66 @@ export function useMessageQueue({
     [updateItems, pumpQueue]
   );
 
-  /** Removes a failed or queued bubble and restores its text, decisions, and attachments back into the composer.
-   *  Pauses any subsequent queued items so message #2 never jumps ahead of an edited message #1. */
+  /**
+   * Opens a failed or queued bubble for editing IN PLACE (keeping its exact slot index in the
+   * queue and persisting `editingItemId` across reloads) and restores its text, decisions, and
+   * attachments into the composer. Pauses dispatch behind a failed/paused edit so subsequent
+   * queued messages never jump ahead.
+   */
   const editItem = useCallback(
     (id: string) => {
       const targetCard = cardRef.current;
       const list = getCardOutboxItems(targetCard.id);
-      const found = list.find((item) => item.id === id);
+      const found = list.find(
+        (item) =>
+          item.id === id &&
+          (item.delivery === 'queued' || (item.delivery === 'failed' && !item.timedOut))
+      );
       if (!found) return;
-      const remaining = list.filter((item) => item.id !== id);
-      if (remaining.some((item) => item.delivery === 'queued')) {
+      const prevEditingId = outboxEditingItemByCard.get(targetCard.id) ?? null;
+      const hasSending = list.some((item) => item.delivery === 'sending');
+      const hasOtherPending = list.some(
+        (item) => item.id !== id && (item.delivery === 'queued' || item.delivery === 'failed')
+      );
+      if (!hasSending && hasOtherPending) {
         outboxPausedCards.add(targetCard.id);
       }
-      updateItems(() => remaining, targetCard.id);
-      onRestoreDraft?.(
-        found.text,
-        found.payload.files ?? [],
-        found.payload.decisions,
-        found.payload.attachments
-      );
+      outboxEditingItemByCard.set(targetCard.id, id);
+      saveOutboxToStorage();
+      notifyOutboxListeners();
+      if (prevEditingId !== id) {
+        onRestoreDraft?.(
+          found.text,
+          found.payload.files ?? [],
+          found.payload.decisions,
+          found.payload.attachments,
+          { replaceExisting: prevEditingId !== null }
+        );
+      }
     },
-    [updateItems, onRestoreDraft]
+    [onRestoreDraft]
   );
+
+  /** Exits in-place edit mode without removing or reordering the queued bubble. */
+  const cancelEdit = useCallback(() => {
+    const targetCard = cardRef.current;
+    if (!outboxEditingItemByCard.has(targetCard.id)) return;
+    outboxEditingItemByCard.delete(targetCard.id);
+    saveOutboxToStorage();
+    notifyOutboxListeners();
+    if (!outboxPausedCards.has(targetCard.id)) {
+      void pumpQueue(targetCard);
+    }
+  }, [pumpQueue]);
 
   /** Cancels a queued (or dismisses a failed) bubble before it dispatches. */
   const cancelQueued = useCallback(
     (id: string) => {
       const targetCard = cardRef.current;
       const wasPaused = outboxPausedCards.has(targetCard.id);
+      if (outboxEditingItemByCard.get(targetCard.id) === id) {
+        outboxEditingItemByCard.delete(targetCard.id);
+      }
       const next = updateItems((prev) => removeRemovableQueueItem(prev, id), targetCard.id);
       if (!wasPaused && !next.some((item) => item.delivery === 'failed')) {
         outboxPausedCards.delete(targetCard.id);
@@ -1010,6 +1196,7 @@ export function useMessageQueue({
     items: items.filter((item) => item.delivery !== 'sending' ||
       !timelineMessages.some((turn) => matchesQueueItem(item, turn))),
     paused,
+    editingItemId,
     sending,
     queuedCount,
     failedCount,
@@ -1018,6 +1205,7 @@ export function useMessageQueue({
     enqueue,
     retryItem,
     editItem,
+    cancelEdit,
     cancelQueued,
     stopAgentPolling,
   };

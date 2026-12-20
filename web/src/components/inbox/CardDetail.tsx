@@ -291,10 +291,14 @@ export function CardDetail({
       decision.clear();
       clearAfterEnqueueRef.current();
     },
-    onRestoreDraft: (text, files, decisions, attachments) => {
-      // Preserve any separate unsent text already typed in the composer rather than overwriting it.
+    onRestoreDraft: (text, files, decisions, attachments, opts) => {
+      // Preserve any separate unsent text already typed in the composer rather than overwriting it,
+      // unless switching directly from editing another queued bubble.
       const existing = decision.draft.note.trim();
-      const merged = existing && existing !== text.trim() ? `${text}\n\n${existing}` : text;
+      const merged =
+        !opts?.replaceExisting && existing && existing !== text.trim()
+          ? `${text}\n\n${existing}`
+          : text;
       decision.setNote(merged);
       if (Array.isArray(decisions) && decisions.length > 0) {
         const latestAnswered = readAnswered(card);
@@ -1326,6 +1330,7 @@ export function CardDetail({
           <OptimisticChatRows
             items={messageQueue.items}
             paused={messageQueue.paused}
+            editingItemId={messageQueue.editingItemId}
             agentWorking={messageQueue.agentWorking || Boolean(timeline.activeRun)}
             activeRun={timeline.activeRun}
             workingStartedAt={
@@ -1336,6 +1341,7 @@ export function CardDetail({
             }
             onRetry={messageQueue.retryItem}
             onEdit={messageQueue.editItem}
+            onCancelEdit={messageQueue.cancelEdit}
             onCancelQueued={messageQueue.cancelQueued}
           />
           {timeline.state === 'loading' && (
