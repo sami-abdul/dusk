@@ -1,7 +1,11 @@
 import { useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { AlertCircle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
-import { useCardOutboxBadges, type CardOutboxBadge } from '@/components/composer/useMessageQueue';
+import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
+import {
+  getCardOutboxItems,
+  useCardOutboxBadges,
+  type CardOutboxBadge,
+} from '@/components/composer/useMessageQueue';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { InlineMarkdown } from '@/components/MarkdownText';
 import { SectionLabel, type SectionTone } from '@/components/SectionLabel';
@@ -27,6 +31,19 @@ import { cn } from '@/lib/utils';
 export type QueueStatusTab = 'open' | 'later' | 'closed';
 const TAB_ORDER: QueueStatusTab[] = ['open', 'later', 'closed'];
 const TAB_LABELS: Record<QueueStatusTab, string> = { open: 'Open', later: 'Later', closed: 'Closed' };
+
+function hasPersistedUnconfirmedSend(card: Pick<InboxCard, 'id' | 'askMessageId'>): boolean {
+  if (typeof window === 'undefined' || !window.sessionStorage) return false;
+  try {
+    const raw = window.sessionStorage.getItem(`ci.unconfirmed.${card.id}`);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { expectedAskMessageId?: string | null; outgoing?: unknown } | null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.outgoing !== 'string') return false;
+    return (parsed.expectedAskMessageId ?? null) === (card.askMessageId ?? null);
+  } catch {
+    return false;
+  }
+}
 
 function QueueRow({
   card,
@@ -68,6 +85,11 @@ function QueueRow({
       : card.items.length > 1
         ? getRemainingDecisionItems(card).length
         : card.items.length;
+  const outboxUnconfirmed =
+    (outboxBadge?.status === 'failed' &&
+      getCardOutboxItems(card.id).some((item) => item.delivery === 'failed' && item.timedOut)) ||
+    (!outboxBadge && hasPersistedUnconfirmedSend(card));
+  const outboxDefiniteFailed = outboxBadge?.status === 'failed' && !outboxUnconfirmed;
 
   return (
     <motion.button
@@ -144,7 +166,7 @@ function QueueRow({
         >
           <InlineMarkdown plainLinks text={cardHeadline(card)} />
         </span>
-        {(due || workspaceLabel || remainingDecisions > 1 || outboxBadge) && (
+        {(due || workspaceLabel || remainingDecisions > 1 || outboxBadge || outboxUnconfirmed) && (
           <span className="mt-0.5 flex flex-wrap items-center gap-1">
             {outboxBadge?.status === 'sending' && (
               <ToneBadge
@@ -160,7 +182,16 @@ function QueueRow({
                 {outboxBadge.count} queued
               </ToneBadge>
             )}
-            {outboxBadge?.status === 'failed' && (
+            {outboxUnconfirmed && (
+              <ToneBadge
+                tone="high"
+                data-queue-outbox="unconfirmed"
+                icon={<AlertTriangle className="size-2.5" strokeWidth={2.2} aria-hidden />}
+              >
+                Unconfirmed
+              </ToneBadge>
+            )}
+            {outboxDefiniteFailed && (
               <ToneBadge
                 tone="urgent"
                 data-queue-outbox="failed"

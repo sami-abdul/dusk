@@ -4312,4 +4312,195 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     expect(editingSecondHtml).not.toContain('Send queue (2)');
     expect(editingSecondHtml).toContain('data-cancel-edit="opt-2"');
   });
+
+  it('5. renders amber Unconfirmed pill on InboxQueue for uncertain 504/connection timeouts and reserves red Send failed for definite failures', () => {
+    installSessionStorage();
+    const unconfirmedCard = makeCard({
+      id: 'card-r4-unconfirmed',
+      askMessageId: 'ask-r4-unc',
+      title: 'Timeout Thread: Approve plan',
+      summary: 'Waiting on uncertain 504 reply',
+    });
+    const definiteFailedCard = makeCard({
+      id: 'card-r4-definite-fail',
+      askMessageId: 'ask-r4-def',
+      title: 'Definite Fail Thread: Approve plan',
+      summary: 'Definite pre-delivery rejection',
+    });
+    const persistedOnlyCard = makeCard({
+      id: 'card-r4-persisted-unc',
+      askMessageId: 'ask-r4-pers',
+      title: 'Persisted Unconfirmed Thread',
+      summary: 'Persisted unconfirmed record only',
+    });
+    const stalePersistedCard = makeCard({
+      id: 'card-r4-stale-unc',
+      askMessageId: 'ask-r4-new',
+      title: 'Stale Unconfirmed Thread',
+      summary: 'Newer ask supersedes old unconfirmed record',
+    });
+
+    const mkPayload = (text: string, askMessageId: string): QueueDispatchPayload => ({
+      kind: 'reply',
+      text,
+      outgoingText: text,
+      expectedAskMessageId: askMessageId,
+      markDone: false,
+      lane: null,
+      attachments: [],
+    });
+
+    setCardOutboxItems(unconfirmedCard.id, () =>
+      markQueueItemFailed(
+        [createQueuedMessageItem(unconfirmedCard.id, mkPayload('Proceed', 'ask-r4-unc'), '2026-12-20T05:00:00Z', 'opt-unc')],
+        'opt-unc',
+        { message: 'Timed out waiting for T3 (504)', status: 504, timedOut: true }
+      )
+    );
+    setCardOutboxItems(definiteFailedCard.id, () =>
+      markQueueItemFailed(
+        [createQueuedMessageItem(definiteFailedCard.id, mkPayload('Proceed', 'ask-r4-def'), '2026-12-20T05:00:00Z', 'opt-def')],
+        'opt-def',
+        { message: 'Pre-dispatch storage unavailable', status: 503, timedOut: false }
+      )
+    );
+    window.sessionStorage.setItem(
+      `ci.unconfirmed.${persistedOnlyCard.id}`,
+      JSON.stringify({ expectedAskMessageId: 'ask-r4-pers', outgoing: 'Proceed' })
+    );
+    window.sessionStorage.setItem(
+      `ci.unconfirmed.${stalePersistedCard.id}`,
+      JSON.stringify({ expectedAskMessageId: 'ask-r4-older', outgoing: 'Proceed' })
+    );
+
+    const snap = makeSnapshot({
+      cards: [unconfirmedCard, definiteFailedCard, persistedOnlyCard, stalePersistedCard],
+    });
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <InboxView
+          snapshot={snap}
+          workspaceFilter="all"
+          selectedCardId={unconfirmedCard.id}
+          jumpRequest={null}
+          paletteOpen={false}
+          onSelectCard={() => {}}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+        />
+      </FluidProvider>
+    );
+
+    const rowFor = (cardId: string) => {
+      const m = html.match(new RegExp(`<button[^>]*data-card-id="${cardId}"[\\s\\S]*?</button>`));
+      return m?.[0] ?? '';
+    };
+
+    const uncRow = rowFor(unconfirmedCard.id);
+    expect(uncRow).toContain('data-queue-outbox="unconfirmed"');
+    expect(uncRow).toContain('data-tone="high"');
+    expect(uncRow).toContain('Unconfirmed');
+    expect(uncRow).not.toContain('Send failed');
+
+    const defRow = rowFor(definiteFailedCard.id);
+    expect(defRow).toContain('data-queue-outbox="failed"');
+    expect(defRow).toContain('data-tone="urgent"');
+    expect(defRow).toContain('Send failed');
+    expect(defRow).not.toContain('data-queue-outbox="unconfirmed"');
+
+    const persRow = rowFor(persistedOnlyCard.id);
+    expect(persRow).toContain('data-queue-outbox="unconfirmed"');
+    expect(persRow).toContain('Unconfirmed');
+    expect(persRow).not.toContain('Send failed');
+
+    const staleRow = rowFor(stalePersistedCard.id);
+    expect(staleRow).not.toContain('data-queue-outbox="unconfirmed"');
+    expect(staleRow).not.toContain('Send failed');
+  });
+
+  it('6. renders distinct priority SignalMeter and ToneBadge urgency cues on Workstreams Blocked on you rows matching Needs you', () => {
+    const priorities = [
+      { priority: 'urgent' as const, bars: '4', label: 'Urgent', fill: 'var(--u-urgent)' },
+      { priority: 'high' as const, bars: '3', label: 'High', fill: 'var(--u-high)' },
+      { priority: 'normal' as const, bars: '2', label: 'Normal', fill: 'var(--u-normal)' },
+      { priority: 'low' as const, bars: '1', label: 'Low', fill: 'var(--u-low)' },
+    ];
+
+    const cards = priorities.map(({ priority }, i) =>
+      makeCard({
+        id: `card-prio-${priority}`,
+        threadId: `th-prio-${priority}`,
+        priority,
+        basePriority: priority,
+        dueAt: null,
+        items: [],
+        title: `Undated ${priority} thread`,
+        summary: `Undated ${priority} decision`,
+        askCreatedAt: `2026-12-20T0${i + 1}:00:00.000Z`,
+      })
+    );
+    const blockedStreams = priorities.map(({ priority }) =>
+      makeWorkstream({
+        id: `ws-prio-${priority}`,
+        threadId: `th-prio-${priority}`,
+        title: `Stream ${priority}`,
+        status: 'needs_you',
+        blockedOnMeCount: 1,
+        blockedOnMeSummary: [`Undated ${priority} decision`],
+      })
+    );
+    const runningStream = makeWorkstream({
+      id: 'ws-running-clean',
+      threadId: 'th-running-clean',
+      title: 'Background Stream',
+      status: 'running',
+      hasActiveRun: true,
+      blockedOnMeCount: 0,
+      blockedOnMeSummary: [],
+    });
+
+    const snap = makeSnapshot({
+      cards,
+      workstreams: [...blockedStreams, runningStream],
+    });
+
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <WorkstreamsView
+          snapshot={snap}
+          workspaceFilter="all"
+          onSnapshot={() => {}}
+          onJumpToCard={() => {}}
+          onSettle={() => {}}
+          settlingThreadIds={{}}
+          nowMs={Date.parse('2026-12-20T05:00:00.000Z')}
+        />
+      </FluidProvider>
+    );
+
+    const streamChunk = (wsId: string) => {
+      const idx = html.indexOf(`data-workstream-id="${wsId}"`);
+      expect(idx, wsId).toBeGreaterThan(-1);
+      const nextIdx = html.indexOf('data-workstream-id="', idx + 25);
+      return nextIdx === -1 ? html.slice(idx) : html.slice(idx, nextIdx);
+    };
+
+    for (const { priority, bars, label, fill } of priorities) {
+      const row = streamChunk(`ws-prio-${priority}`);
+      expect(row).toContain(`data-urgency="${priority}"`);
+      expect(row).toContain(`data-signal-level="${priority}"`);
+      expect(row).toContain(`data-signal-bars="${bars}"`);
+      expect(row).toContain(`background-color:${fill}`);
+      expect(row).toContain(`data-workstream-urgency="${priority}"`);
+      expect(row).toContain(`data-tone="${priority}"`);
+      expect(row).toContain(`>${label}<`);
+      expect(row).toContain('data-workstream-deadline');
+      expect(row).toContain('No deadline');
+    }
+
+    // Running (non-blocked) stream keeps its active dot without a blocking urgency badge
+    const runningRow = streamChunk('ws-running-clean');
+    expect(runningRow).not.toContain('data-workstream-urgency=');
+    expect(runningRow).not.toContain('data-signal-level=');
+  });
 });

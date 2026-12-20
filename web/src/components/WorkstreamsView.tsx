@@ -30,8 +30,10 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { InlineMediaSkeleton, TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { MarkdownText } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
+import { SignalMeter } from '@/components/SignalMeter';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { ToneBadge } from '@/components/ToneBadge';
+import { URGENCY_TONE } from '@/lib/card-kinds';
 import {
   api,
   assertMutationResult,
@@ -45,7 +47,13 @@ import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
 import type { DashboardSnapshot, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
-import { getWorkstreamBlockingMap, sortBlockedWorkstreams } from '@/lib/urgency';
+import {
+  getUrgencyLevel,
+  getUrgencyStyle,
+  getWorkstreamBlockingMap,
+  sortBlockedWorkstreams,
+  type UrgencyLevel,
+} from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 
 /** One fact in a workstream's meta line, led by its own separator dot. */
@@ -521,22 +529,20 @@ export function WorkstreamsView({
     const extraAsks = Math.max(0, ws.blockedOnMeSummary.length - 1);
     const isBlockedStream =
       ws.status === 'failed' || ws.status === 'needs_you' || ws.blockedOnMeCount > 0;
-    const due = isBlockedStream ? (blockingByThread.get(ws.threadId)?.due ?? null) : null;
+    const blockingMeta = isBlockedStream ? (blockingByThread.get(ws.threadId) ?? null) : null;
+    const due = blockingMeta?.due ?? null;
+    const blockingUrgency: UrgencyLevel | null = isBlockedStream
+      ? blockingMeta?.primaryCard
+        ? getUrgencyLevel(blockingMeta.primaryCard, effectiveNowMs)
+        : ws.status === 'failed'
+          ? 'urgent'
+          : 'normal'
+      : null;
+    const blockingUrgencyStyle = blockingUrgency ? getUrgencyStyle(blockingUrgency) : null;
 
     const statusDot =
-      ws.status === 'failed' ? (
-        <span className="relative flex size-2.5 shrink-0 items-center justify-center">
-          <span className="ci-urgent-ring absolute inset-0 rounded-full bg-[var(--u-urgent)]" />
-          <span
-            className="relative size-2 rounded-full bg-[var(--u-urgent)]"
-            style={{ boxShadow: '0 0 10px var(--u-urgent-glow)' }}
-          />
-        </span>
-      ) : ws.status === 'needs_you' ? (
-        <span
-          className="size-2 shrink-0 rounded-full bg-[var(--u-high)]"
-          style={{ boxShadow: '0 0 8px var(--u-high-glow)' }}
-        />
+      isBlockedStream && blockingUrgency ? (
+        <SignalMeter level={blockingUrgency} pulse={ws.status === 'failed'} />
       ) : ws.hasActiveRun ? (
         <span className="ci-breathe size-2 shrink-0 rounded-full bg-[var(--brand)]" />
       ) : (
@@ -547,7 +553,13 @@ export function WorkstreamsView({
       <div
         key={ws.id}
         data-workstream-id={ws.id}
-        className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--hairline-strong)]"
+        data-urgency={blockingUrgency ?? undefined}
+        className={cn(
+          'rounded-2xl border p-4 transition-colors hover:border-[var(--hairline-strong)]',
+          blockingUrgency === 'urgent'
+            ? 'border-[var(--u-urgent-edge)] bg-[var(--u-urgent-wash)]'
+            : 'border-[var(--hairline)] bg-[var(--surface)]'
+        )}
       >
         {/* The title column asks for 14rem before it shares the line, so on a phone the actions
             drop under it instead of squeezing the title into a sliver */}
@@ -565,6 +577,14 @@ export function WorkstreamsView({
                 <span className="rounded-full bg-[var(--u-urgent-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--u-urgent-ink)]">
                   Failed
                 </span>
+              )}
+              {blockingUrgency && blockingUrgencyStyle && (
+                <ToneBadge
+                  data-workstream-urgency={blockingUrgency}
+                  tone={URGENCY_TONE[blockingUrgency]}
+                >
+                  {blockingUrgencyStyle.label}
+                </ToneBadge>
               )}
               {due && (
                 <ToneBadge
