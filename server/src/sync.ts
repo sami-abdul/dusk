@@ -423,7 +423,8 @@ export class SyncEngine {
   /**
    * Lightweight T3-only watch pass for live SSE clients (~2.5s cadence).
    * Skips external collectors (Linear, Plane, Wattson, Vault comms) and short-circuits
-   * with zero subprocesses when the T3 SQLite/WAL signature is unchanged and no run is active.
+   * with zero subprocesses when the T3 SQLite/WAL signature is unchanged.
+   * Run progress and completion are writes to the same projection.
    */
   async syncT3Fast(opts?: { force?: boolean }): Promise<T3FastWatchResult> {
     if (this.inFlight || this.fastInFlight) {
@@ -437,9 +438,7 @@ export class SyncEngine {
     if (
       !opts?.force &&
       currentSig !== null &&
-      this.lastT3DbSignature !== null &&
-      currentSig === this.lastT3DbSignature &&
-      this.activeRunsByThread.size === 0
+      currentSig === this.lastT3DbSignature
     ) {
       return { ran: false, changed: false, dbChanged: false, changedThreadIds: [] };
     }

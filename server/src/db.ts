@@ -581,6 +581,15 @@ export class Store {
     ).get(threadId, cardId));
   }
 
+  hasOtherOpenNativeInput(threadId: string, cardId: string): boolean {
+    return Boolean(this.db.prepare(
+      `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status = 'open'
+         AND COALESCE(json_extract(metadata_json, '$.t3RuntimeRequest.type'),
+                      json_extract(metadata_json, '$.t3RuntimeRequest.kind')) = 'user_input_request'
+       LIMIT 1`
+    ).get(threadId, cardId));
+  }
+
   // The unique insert is both the check and the reservation, even across
   // server processes. An interrupted dispatch stays reserved after restart.
   reserveClientRequest(key: string): boolean {

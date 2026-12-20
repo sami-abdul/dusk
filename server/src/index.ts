@@ -80,6 +80,24 @@ const MAX_SSE_CLIENTS = 20;
 const FAST_T3_WATCH_INTERVAL_MS = 2500;
 const modelOptions = z.custom<Record<string, string>>(isValidT3Options, 'Invalid model options').optional();
 
+const cardStatus = z.enum(['open', 'snoozed', 'done', 'hidden']);
+const expectedCardState = z.object({
+  status: cardStatus.optional(),
+  updatedAt: z.string().nullable().optional(),
+  askMessageId: z.string().max(200).nullable().optional(),
+});
+const cardExpectations = z.object({
+  expectedStatus: expectedCardState.shape.status,
+  expectedUpdatedAt: expectedCardState.shape.updatedAt,
+  expectedAskMessageId: expectedCardState.shape.askMessageId,
+});
+
+function matchesCardExpectations(card: InboxCard, expected: z.infer<typeof cardExpectations>): boolean {
+  return (expected.expectedStatus === undefined || card.status === expected.expectedStatus) &&
+    (expected.expectedUpdatedAt === undefined || card.updatedAt === expected.expectedUpdatedAt) &&
+    (expected.expectedAskMessageId === undefined || (card.askMessageId ?? null) === expected.expectedAskMessageId);
+}
+
 export { isAuthFollowUp } from './collectors/t3.js';
 
 function directActionType(part: Record<string, unknown>): 'secret_request' | 'approval_request' | null {
@@ -352,7 +370,10 @@ export async function createApp(opts?: {
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
   async function contextualReply(card: InboxCard, message: string): Promise<string> {
-    if (!card.threadId || message === 'Confirmed sent.') return message;
+    const request = card.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
+    if (!card.threadId || message === 'Confirmed sent.' || (request?.type ?? request?.kind) === 'user_input_request') {
+      return message;
+    }
     const otherOpen = store.hasOtherOpenAsk(card.threadId, card.id) ||
       card.items.length - Object.keys(extractValidAnsweredDecisions(card)).length > 1;
     const latest = otherOpen || card.buriedTurns > 0 ? undefined : await latestAssistantAt(config, card.threadId);
@@ -361,7 +382,7 @@ export async function createApp(opts?: {
   const allowedOrigins = buildAllowedOrigins(config.port, config.tailscaleUrl);
   const allowedHostnames = buildAllowedHostnames(config.tailscaleUrl);
 
-  const app = Fastify({ logger: { level: 'warn' } });
+  const app = Fastify({ logger: { level: 'warn' }, routerOptions: { maxParamLength: 1024 } });
   await app.register(cors, {
     origin: (origin, cb) => {
       // Allow same-origin / non-browser requests with no Origin header, or explicit allowlist
@@ -960,9 +981,9 @@ export async function createApp(opts?: {
 
     const unsub = sync.subscribe(send);
     const unsubTimeline = sync.subscribeTimeline(sendTimeline);
-    const keepalive = setInterval(() => {
-      safeWrite(': keepalive\n\n');
-    }, 25000);
+    const heartbeat = setInterval(() => {
+      sendEvent('heartbeat', { ts: new Date().toISOString() });
+    }, 15_000);
 
     const clientEntry = {
       raw: reply.raw,
@@ -973,7 +994,7 @@ export async function createApp(opts?: {
     const cleanup = () => {
       if (closed) return;
       closed = true;
-      clearInterval(keepalive);
+      clearInterval(heartbeat);
       unsub();
       unsubTimeline();
       sseClients.delete(clientEntry);
@@ -1253,6 +1274,14 @@ export async function createApp(opts?: {
         }
       }
       if (!alreadyNotifiedT3) {
+        // T3 routes a thread message to its waiting prompt. Check after all
+        // asynchronous preflight work and before reserving the reply.
+        if (store.hasOtherOpenNativeInput(card.threadId, card.id)) {
+          return reply.code(409).send({
+            error: 'A native T3 prompt is waiting on this thread. Answer it before replying to another card.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
         if (!reserveRequest(requestKey)) {
           return reply.code(409).send({ error: 'This reply was already dispatched. Check the thread before retrying.' });
         }
@@ -1772,10 +1801,10 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/status', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = z
-      .object({
-        status: z.enum(['open', 'snoozed', 'done', 'hidden']),
-        expectedAskMessageId: z.string().max(200).nullable().optional(),
+    const body = cardExpectations
+      .extend({
+        status: cardStatus,
+        expectedResolutionNote: z.string().nullable().optional(),
         snoozedUntil: z.string().datetime().nullable().optional(),
         note: z.string().max(1000).nullable().optional(),
         rememberRule: z
@@ -1791,8 +1820,9 @@ export async function createApp(opts?: {
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
 
-    if (body.expectedAskMessageId !== undefined && (card.askMessageId ?? null) !== body.expectedAskMessageId) {
-      return reply.code(409).send({ error: 'The ask changed. Refresh before updating its status.' });
+    if (!matchesCardExpectations(card, body) ||
+        (body.expectedResolutionNote !== undefined && card.resolutionNote !== body.expectedResolutionNote)) {
+      return reply.code(409).send({ error: 'This card changed. Refresh before updating its status.' });
     }
 
     let createdRuleId: string | undefined;
@@ -1841,9 +1871,10 @@ export async function createApp(opts?: {
     const body = z
       .object({
         ids: z.array(z.string().min(1).max(120)).min(1).max(200),
+        expectedCardStates: z.record(expectedCardState).optional(),
         expectedAskMessageIds: z.record(z.string().max(200).nullable()).optional(),
-        status: z.enum(['open', 'snoozed', 'done', 'hidden']),
-        expectedAskMessageId: z.string().max(200).nullable().optional(),
+        status: cardStatus,
+        expectedAskMessageId: expectedCardState.shape.askMessageId,
         snoozedUntil: z.string().datetime().nullable().optional(),
         note: z.string().max(500).nullable().optional(),
       })
@@ -1853,19 +1884,29 @@ export async function createApp(opts?: {
       return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
     }
 
-    for (const id of body.ids) {
-      const expected = body.expectedAskMessageIds && Object.hasOwn(body.expectedAskMessageIds, id)
-        ? body.expectedAskMessageIds[id] : body.expectedAskMessageId;
-      if (expected === undefined) continue;
-      const current = store.getCardById(id);
-      if (!current || (current.askMessageId ?? null) !== expected) {
-        return reply.code(409).send({ error: 'One or more asks changed. Refresh before updating the batch.' });
+    const res = store.transaction(() => {
+      for (const id of body.ids) {
+        const state = body.expectedCardStates && Object.hasOwn(body.expectedCardStates, id)
+          ? body.expectedCardStates[id] : undefined;
+        const legacyAsk = body.expectedAskMessageIds && Object.hasOwn(body.expectedAskMessageIds, id)
+          ? body.expectedAskMessageIds[id] : body.expectedAskMessageId;
+        if (!state && legacyAsk === undefined) continue;
+        const current = store.getCardById(id);
+        if (!current || (legacyAsk !== undefined && (current.askMessageId ?? null) !== legacyAsk) ||
+            !matchesCardExpectations(current, {
+              expectedStatus: state?.status,
+              expectedUpdatedAt: state?.updatedAt,
+              expectedAskMessageId: state?.askMessageId,
+            })) return null;
       }
-    }
-    const res = store.batchUpdateCardStatus(body.ids, body.status, {
-      snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
-      resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
+      return store.batchUpdateCardStatus(body.ids, body.status, {
+        snoozedUntil: body.status === 'snoozed' ? (body.snoozedUntil ?? null) : null,
+        resolutionNote: body.note ?? `batch_${body.status}_in_inbox`,
+      });
     });
+    if (!res) {
+      return reply.code(409).send({ error: 'One or more cards changed. Refresh before updating the batch.' });
+    }
 
     if (res.updatedIds.length === 0) {
       return reply.code(404).send({ error: 'No matching cards found' });
@@ -1941,8 +1982,8 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/priority', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = z
-      .object({
+    const body = cardExpectations
+      .extend({
         priority: z.enum(['urgent', 'high', 'normal', 'low']),
         remember: z.boolean().optional().default(true),
       })
@@ -1950,6 +1991,10 @@ export async function createApp(opts?: {
 
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
+
+    if (!matchesCardExpectations(card, body)) {
+      return reply.code(409).send({ error: 'This card changed. Refresh before updating its priority.' });
+    }
 
     const priorityRank = { low: 0, normal: 1, high: 2, urgent: 3 } as const;
     if (body.remember && (card.threadId || card.sender)) {
@@ -2342,7 +2387,7 @@ export async function createApp(opts?: {
     return { ok: true, snapshot };
   });
 
-  app.post('/api/threads/:threadId/requests/:requestId/respond', async (req, reply) => {
+  const handlePendingResponse = async (req: FastifyRequest, reply: FastifyReply) => {
     const { threadId, requestId } = req.params as { threadId: string; requestId: string };
     if (!isValidThreadId(threadId) || !isValidRuntimeRequestId(requestId)) {
       return reply.code(400).send({ error: 'Invalid thread or pending request identifier' });
@@ -2575,15 +2620,16 @@ export async function createApp(opts?: {
         { action: 'respond', threadId, requestId, answers: normalizedAnswers },
         { timeoutMs: 12_000, expectedQuestionsHash: expectedHash }
       );
-      // Only a definite outcome permits a different answer for this question.
-      // Save the narrower receipt first so a storage failure cannot open a gap.
-      if (respondRes.ok || respondRes.rejected) {
-        if (store.recordT3ConfirmReceipts([idempKey], respondRes.ok ? 'confirmed' : 'uncertain')) {
-          try {
-            store.clearT3ConfirmReceipts([uncertainKey]);
-          } catch {
-            console.warn('[requests/respond] Kept the broader answer reservation');
-          }
+      // A rejection did not consume the client ID. On success, persist its
+      // receipt before releasing the broader lock. Lost responses keep it.
+      const releaseQuestion = respondRes.ok
+        ? store.recordT3ConfirmReceipts([idempKey], 'confirmed')
+        : respondRes.rejected;
+      if (releaseQuestion) {
+        try {
+          store.clearT3ConfirmReceipts([uncertainKey]);
+        } catch {
+          console.warn('[requests/respond] Kept the broader answer reservation');
         }
       }
       if (!respondRes.ok) {
@@ -2661,7 +2707,9 @@ export async function createApp(opts?: {
     } finally {
       inFlightPendingRequestResponses.delete(lockKey);
     }
-  });
+  };
+  app.post('/api/threads/:threadId/requests/:requestId/respond', handlePendingResponse);
+  app.post('/api/runtime-requests/:threadId/:requestId/respond', handlePendingResponse);
 
   // ---- Comms Human-Confirm Gate (NEVER auto-sends externally) ----
 

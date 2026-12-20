@@ -346,15 +346,19 @@ export function t3MutationStatus(
   expectedQuestionsHash?: string
 ): 'confirmed' | 'rejected' | 'unknown' {
   const { parts, malformed, failed } = inspectT3Result(result);
-  if (malformed || parts.some((part) =>
+  if (parts.some((part) =>
     ('threadId' in part && part.threadId !== threadId) ||
     (expectedQuestionsHash && 'questionsHash' in part &&
       (typeof part.questionsHash !== 'string' || part.questionsHash.toLowerCase() !== expectedQuestionsHash)) ||
     (requestId !== undefined && (('requestId' in part && part.requestId !== requestId) ||
       ('turnItemId' in part && part.turnItemId !== requestId)))
   )) return 'unknown';
+  // MCP tool errors can carry a plain-text diagnostic instead of JSON.
   if (failed || parts.some((part) => part.settled === false || part.responded === false)) return 'rejected';
-  return parts.some((part) => part[operation] === true || part.ok === true || part.success === true)
+  if (malformed) return 'unknown';
+  // Both respond and settle can acknowledge the write with just its event sequence.
+  return parts.some((part) => part[operation] === true || part.ok === true || part.success === true ||
+    (typeof part.sequence === 'number' && Number.isInteger(part.sequence) && part.sequence >= 0))
     ? 'confirmed' : 'unknown';
 }
 
@@ -703,6 +707,7 @@ export class T3McpClient {
           ok: false,
           error: `T3 MCP call failed (HTTP ${response.status})`,
           status: response.status,
+          rejected: responding && (response.status === 400 || response.status === 422),
           unavailable: response.status >= 500,
         };
       }
@@ -725,7 +730,9 @@ export class T3McpClient {
           this.mcpSessionId = null;
           continue;
         }
-        return { ok: false, error: msg };
+        // Invalid params fail validation before the tool runs. Other RPC errors
+        // can occur after the write and must keep duplicate protection.
+        return { ok: false, error: msg, rejected: responding && envelope.error.code === -32602 };
       }
       if (responding) {
         const status = t3MutationStatus(
