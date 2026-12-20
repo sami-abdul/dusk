@@ -3565,12 +3565,16 @@ if (args[0] === 'sql') {
       'Tell me where things stand.',
       'Summarize your progress so far.',
       'Let me know how long this will take.',
+      'Tell me how much longer this will take.',
+      'I want to know if we are still on track.',
       'Status?',
     ];
     const MUST_CLOSE_REPLIES = [
       'Use PostgreSQL. Any update on the rest?',
       'I chose Postgres. Any updates on the migration?',
       'Use SQLite. Give me an ETA.',
+      'Use PostgreSQL. Tell me how much longer this will take.',
+      'Use PostgreSQL. I want to know if we are still on track.',
       'Use SQLite.',
     ];
 
