@@ -722,5 +722,40 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
         }
       }
     });
+
+    it('classifies error_code auth failures as urgent auth_grant and ignores bogus future-dated OK watermarks', async () => {
+      const fx = createFixture();
+      try {
+        const futureIso = new Date(Date.now() + 24 * 3600_000).toISOString();
+        const nowIso = new Date(Date.now() - 30_000).toISOString();
+
+        fx.writeSyncState({
+          'missive:acct-a': {
+            status: 'ok',
+            last_attempt_at: futureIso,
+          },
+        });
+        const snap1 = await fx.engine.syncNow(false);
+        expect(snap1.counts.brokenHealth).toBe(0);
+
+        fx.writeSyncState({
+          'missive:acct-a': {
+            status: 'failed',
+            error_code: 'invalid_api_key',
+            last_attempt_at: nowIso,
+          },
+        });
+        const snap2 = await fx.engine.syncNow(false);
+        expect(snap2.counts.brokenHealth).toBe(1);
+        const loginCards = snap2.cards.filter(
+          (c) => c.status === 'open' && c.sourceRef === 'health:vault-connector:missive'
+        );
+        expect(loginCards).toHaveLength(1);
+        expect(loginCards[0].kind).toBe('auth_grant');
+        expect(loginCards[0].priority).toBe('urgent');
+      } finally {
+        fx.store.close();
+      }
+    });
   });
 });

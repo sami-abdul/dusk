@@ -94,7 +94,7 @@ export function isTrackerAuthError(errorMsg: string | null | undefined): boolean
 export const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
 
 const VAULT_AUTH_FAILURE_RE =
-  /\b(?:unauthori[sz]ed|token\s+expired|auth(?:entication)?\s+(?:expired|required|failed|invalid|error)|session\s+(?:expired|invalid|revoked)|credential(?:s)?\s+(?:expired|invalid|missing)|cookie\s+(?:expired|invalid|missing)|re\s*auth(?:entication|enticate)?(?:\s+(?:required|needed))?|invalid\s+(?:grant|token|credentials?)|bad\s+credentials?|log\s*in\s+(?:required|expired|failed|needed)|sign\s*in\s+(?:required|expired|failed|needed)|signed\s+out|logged\s+out|disconnected|revoked|forbidden|(?:http|status|error|code)\s*(?:401|403)|expired)\b|^(?:401|403)$/i;
+  /\b(?:unauthori[sz]ed|token\s+expired|auth(?:entication)?\s+(?:expired|required|failed|invalid|error)|session\s+(?:expired|invalid|revoked)|credential(?:s)?\s+(?:expired|invalid|missing)|cookie\s+(?:expired|invalid|missing)|re\s*auth(?:entication|enticate)?(?:\s+(?:required|needed))?|invalid\s+(?:grant|token|credentials?|(?:api\s+)?key)|bad\s+credentials?|log\s*in\s+(?:required|expired|failed|needed)|sign\s*in\s+(?:required|expired|failed|needed)|signed\s+out|logged\s+out|disconnected|revoked|forbidden|(?:http|status|error|code)\s*(?:401|403)|expired)\b|^(?:401|403)$/i;
 
 const VAULT_BROKEN_FAILURE_RE =
   /\b(?:failed|failure|errors?|errored|denied|broken|unsuccessful|unhealthy|unavailable|unreachable|crashed|fatal|offline|aborted|rejected|not\s+(?:ok|healthy|successful|succeeded)|non\s+(?:ok|healthy))\b/i;
@@ -297,8 +297,16 @@ export function reconcileVaultConnectorSources(
     if (prev) {
       const prevMs = prev.lastAttemptAt ? Date.parse(prev.lastAttemptAt) : NaN;
       const incMs = inc.lastAttemptAt ? Date.parse(inc.lastAttemptAt) : NaN;
+      const futureCutoffMs = Date.now() + 5 * 60_000;
+      const prevIsFutureOk = prev.state === 'ok' && Number.isFinite(prevMs) && prevMs > futureCutoffMs;
       if (Number.isFinite(prevMs) && Number.isFinite(incMs)) {
-        if (incMs < prevMs) {
+        if (prevIsFutureOk && inc.state === 'broken' && incMs <= futureCutoffMs) {
+          // Never let a bogus future-dated OK timestamp mask a real current failure.
+          resolved = {
+            ...inc,
+            lastSuccessAt: inc.lastSuccessAt,
+          };
+        } else if (incMs < prevMs) {
           // Incoming reading is strictly older than our stored watermark for this underlying source.
           resolved = prev;
         } else if (incMs === prevMs) {
@@ -962,12 +970,10 @@ export async function collectHealthAndUsage(
             continue;
           }
 
-          const rawError =
-            typeof val.error === 'string'
-              ? val.error
-              : typeof val.last_error === 'string'
-                ? val.last_error
-                : null;
+          const rawErrorParts = [val.error, val.last_error, val.error_code].filter(
+            (v): v is string => typeof v === 'string' && v.trim().length > 0
+          );
+          const rawError = rawErrorParts.length > 0 ? rawErrorParts.join(' | ') : null;
           const classified = classifyVaultSourceStatus(st, rawError);
           const rawAttemptAt = parseIsoOrNull(val.last_attempt_at);
           const rawSuccessAt = parseIsoOrNull(val.last_successful_ingestion);
