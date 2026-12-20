@@ -1,5 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { classifyCommsAttention, extractLastMessages } from '../collectors/comms.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import {
+  classifyCommsAttention, classifyStoredCommsItem, collectVaultComms, extractLastMessages, type CommsAttention,
+} from '../collectors/comms.js';
+import type { RuntimeConfig } from '../types.js';
 
 const budget = '**Client A**: Can you approve the budget?';
 const po = '**Client A**: Can you approve the PO?';
@@ -17,9 +23,10 @@ function classify(...lines: string[]) {
   return classifyCommsAttention({ channel: 'WhatsApp', parsed, operatorNames, teamMemberNames: ['Teammate'] });
 }
 
-const needsReply = { direction: 'inbound', state: 'needs_reply', waitReason: null };
-const handledByTeam = { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team' };
-const operatorReplied = { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
+const needsReply: CommsAttention = { direction: 'inbound', state: 'needs_reply', waitReason: null };
+const handledByTeam: CommsAttention = { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team' };
+const operatorReplied: CommsAttention = { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
+const acknowledged: CommsAttention = { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
 
 describe.each([
   { ending: 'without thanks', tail: [] },
@@ -131,18 +138,22 @@ const approvalQuestion = 'Operator, will you approve the budget today?';
 const demoQuestion = 'When is the next demo?';
 type Turn = [sender: string, text: string];
 
-function classifyTurns(channel: 'WhatsApp' | 'Missive', ...turns: Turn[]) {
-  const transcript = channel === 'WhatsApp'
+function transcript(channel: 'WhatsApp' | 'Missive', turns: Turn[]) {
+  return channel === 'WhatsApp'
     ? turns.map(([sender, text]) => `**${sender}**: ${text}`).join('\n')
     : `~~~json\n${JSON.stringify({
         external_messages: turns.map(([name, body], index) => ({
           from_field: { name }, body, delivered_at: index + 1,
         })),
       })}\n~~~`;
+}
+
+function classifyTurns(channel: 'WhatsApp' | 'Missive', ...turns: Turn[]) {
   const operatorNames = ['Operator'];
-  const parsed = extractLastMessages(transcript, channel, operatorNames)!;
+  const parsed = extractLastMessages(transcript(channel, turns), channel, operatorNames)!;
   const result = classifyCommsAttention({ channel, parsed, operatorNames, teamMemberNames: ['Teammate'] });
-  expect(parsed.messages.map(({ sender, text }) => [sender, text])).toEqual(turns);
+  const expected = channel === 'Missive' ? turns.map(([name, body]) => [name, body.replace(/\s+/g, ' ')]) : turns;
+  expect(parsed.messages.map(({ sender, text }) => [sender, text])).toEqual(expected);
   return result;
 }
 
@@ -185,14 +196,97 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
   const request: Turn = ['Client A', approvalQuestion];
   const timing: Turn = ['Client B', demoQuestion];
   const combined: Turn = ['Client A', `${approvalQuestion} ${demoQuestion}`];
+  const budgetRequest: Turn = ['Client D', 'Can you approve the budget?'];
   const acknowledgment: Turn = ['Client A', 'Thanks!'];
   const check = (...turns: Turn[]) => classifyTurns(channel, ...turns);
+  const expectWithThanks = (expected: CommsAttention, ...turns: Turn[]) => {
+    expect(check(...turns)).toEqual(expected);
+    expect(check(...turns, acknowledgment)).toEqual(expected.waitReason === 'operator_replied' ? acknowledged : expected);
+  };
+
+  it.each([
+    'Never mind, sorted both. No reply needed.', 'Sorted both.', 'Sorted all.',
+    'No reply needed.', 'All sorted.', 'Never mind.',
+  ])('withdraws only the sender’s own questions for "%s"', (text) => {
+    const withdrawal: Turn = ['Client A', text];
+    expectWithThanks(acknowledged, combined, withdrawal);
+    expectWithThanks(acknowledged, request, ['Client A', demoQuestion], withdrawal);
+    expectWithThanks(needsReply, combined, ['Client B', text]);
+    expectWithThanks(needsReply, budgetRequest, combined, withdrawal);
+    expectWithThanks(operatorReplied, budgetRequest, combined, withdrawal, ['Operator', approval]);
+  });
+
+  it('withdraws only the named topic even for questions in a single message', () => {
+    const withdrawal: Turn = ['Client A', 'Never mind the demo.'];
+    expectWithThanks(needsReply, combined, withdrawal);
+    expectWithThanks(needsReply, combined, withdrawal, ['Teammate', schedule]);
+    expectWithThanks(handledByTeam, combined, withdrawal, ['Teammate', approval]);
+  });
 
   describe.each([
     { sender: 'Operator', resolved: operatorReplied },
     { sender: 'Teammate', resolved: handledByTeam },
   ])('$sender replies', ({ sender, resolved }) => {
     const reply = (text: string): Turn => [sender, text];
+
+    it('leaves an unrelated ask open when a reply names a different subject', () => {
+      const demoRequest: Turn = ['Client A', 'When is the demo?'];
+      const invoice: Turn = ['Client C', 'The invoice is attached.'];
+      expectWithThanks(needsReply, demoRequest, discussion, reply('I have paid the invoice.'));
+      expectWithThanks(needsReply, budgetRequest, invoice, reply('The invoice is approved.'));
+      expectWithThanks(needsReply, budgetRequest, discussion, reply('The quote is approved.'));
+      expectWithThanks(needsReply, budgetRequest, reply('The invoice is approved.'));
+      expectWithThanks(resolved, budgetRequest, discussion, reply('Yes.'));
+      expectWithThanks(resolved, budgetRequest, invoice, reply(approval));
+    });
+
+    it('distinguishes different qualifiers on a shared topic', () => {
+      const hardware: Turn = ['Client A', 'Can you approve the hardware budget?'];
+      expectWithThanks(needsReply, hardware, reply('The travel budget is approved.'));
+      expectWithThanks(resolved, hardware, reply('The hardware budget is approved.'));
+      expectWithThanks(resolved, hardware, reply(approval));
+    });
+
+    it.each([
+      'If finance signs off, the budget is approved.',
+      'The budget is approved, but only if the client agrees.',
+    ])('keeps an approval conditional across a comma in "%s"', (text) => {
+      expectWithThanks(needsReply, budgetRequest, reply(text));
+    });
+
+    it('distinguishes a confirmed approval from a hypothetical one', () => {
+      const purchaseOrder: Turn = ['Client D', 'Can you approve the PO?'];
+      expectWithThanks(needsReply, purchaseOrder, reply('We would have sent it had the PO been approved.'));
+      expectWithThanks(resolved, budgetRequest, reply('The budget was already approved.'));
+      expectWithThanks(resolved, budgetRequest, reply('Approved.'));
+      for (const text of [
+        'I had already approved the PO.', 'The PO had already been approved.',
+        'The PO had  already been approved.', 'The PO had since been approved.',
+      ]) {
+        expectWithThanks(resolved, purchaseOrder, reply(`${text} It will be sent at 5pm.`));
+      }
+    });
+
+    it.each([
+      'Can you approve the budget, and when is the demo?',
+      'Can you approve the budget and when is the demo?',
+      'When is the demo and can you approve the budget?',
+    ])('requires an answer to both parts of "%s"', (text) => {
+      const questions: Turn = ['Client A', text];
+      expectWithThanks(needsReply, questions, reply(approval));
+      expectWithThanks(needsReply, questions, reply(schedule));
+      expectWithThanks(resolved, questions, reply(approval), reply(schedule));
+      expectWithThanks(resolved, questions, reply(schedule), reply(approval));
+    });
+
+    it.each(['Both approved.', 'Both are approved.', 'Approved all'])('applies "%s" only to approval requests', (text) => {
+      const timeline: Turn = ['Client B', 'Can you approve the timeline?'];
+      expectWithThanks(needsReply, budgetRequest, timing, reply(text));
+      expectWithThanks(needsReply, budgetRequest, ['Client B', 'Where is the recording?'], reply(text));
+      expectWithThanks(needsReply, ['Client A', 'Who is on call?'], reply(text));
+      expectWithThanks(resolved, budgetRequest, timeline, reply(text));
+      expectWithThanks(resolved, budgetRequest, timing, reply(text), reply(schedule));
+    });
 
     it.each([
       'Go ahead and spend it.',
@@ -204,7 +298,7 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
       'That works for me.',
       'Absolutely, go for it.',
     ])('accepts "%s" for the only open decision in a group', (text) => {
-      expect(check(spending, discussion, reply(text))).toEqual(resolved);
+      expectWithThanks(resolved, spending, discussion, reply(text));
       expect(check(discussion, request, reply(text))).toEqual(resolved);
       expect(check(request, timing, reply(schedule), reply(text))).toEqual(resolved);
     });
@@ -230,7 +324,7 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
     });
 
     it.each([
-      'Yes to both', 'Go ahead with both', 'Yes to all.', 'Both are approved.', 'Yes, please proceed with both.',
+      'Yes to both', 'Go ahead with both', 'Yes to all.', 'Yes, please proceed with both.',
     ])('applies "%s" to the whole request', (text) => {
       expect(check(request, timing, reply(text))).toEqual(resolved);
       expect(check(combined, discussion, reply(text))).toEqual(resolved);
@@ -270,4 +364,107 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
     expect(check(request, discussion, ['Teammate', 'Yes, please approve it.'])).toEqual(needsReply);
     expect(check(timing, ['Teammate', 'Sounds good.'])).toEqual(needsReply);
   });
+});
+
+function fixtureVault(channel: 'WhatsApp' | 'Missive') {
+  const vaultDir = fs.mkdtempSync(path.join(os.tmpdir(), 'comms-depth-'));
+  onTestFinished(() => fs.rmSync(vaultDir, { recursive: true, force: true }));
+  const meetings = path.join(vaultDir, 'meetings');
+  fs.mkdirSync(meetings);
+  const config: RuntimeConfig = {
+    port: 0, host: '', tailscaleUrl: '', apiToken: null, t3EnvironmentId: '',
+    t3HistoryBin: '', t3CliBin: '', t3WatchEntry: '', wattsonDir: '',
+    linearEnvFile: '', linearEnvVar: '', planeEnvFile: '', planeBaseUrl: '', planeWorkspaceSlug: '',
+    excludeThreadTitlePatterns: [], metaThreadTitlePatterns: [], prReviewerRules: [],
+    quietHoursPkt: { start: 0, end: 0 },
+    vaultDir, operatorNames: ['Operator'], operatorEmail: '',
+    workspaces: [{
+      id: 'test', label: 'Test', commsFilePatterns: [], threadTitlePatterns: [],
+      trackerSources: [], teamMemberNames: ['Teammate'],
+    }],
+  };
+  const write = (name: string, ...turns: Turn[]) => {
+    const file = `${name}-${channel.toLowerCase()}.md`;
+    fs.writeFileSync(path.join(meetings, file), transcript(channel, turns));
+    return file;
+  };
+  const scan = () => {
+    const result = collectVaultComms(config);
+    expect(result.scannedOk).toBe(true);
+    return result.items;
+  };
+  return { write, scan };
+}
+
+describe.each(['WhatsApp', 'Missive'] as const)('%s attention beyond the display window', (channel) => {
+  const request: Turn = ['Client A', 'Can you approve the budget?'];
+  const answer: Turn = ['Teammate', approval];
+  const chatter: Turn = ['Client B', 'Thanks!'];
+  const tail = Array<Turn>(45).fill(chatter);
+
+  it.each([
+    { status: 'unanswered', replies: [], expected: needsReply },
+    { status: 'answered', replies: [answer], expected: handledByTeam },
+  ])('keeps an $status request classified after 45 acknowledgments', ({ replies, expected }) => {
+    const { write, scan } = fixtureVault(channel);
+    const turns = [request, ...replies, ...tail];
+    write('group', ...turns);
+    const [item] = scan();
+    expect(item).toMatchObject(expected);
+    expect(item.messages).toHaveLength(40);
+    expect(item.messages!.every((message) => message.text === 'Thanks!')).toBe(true);
+    const stored = { ...item, messages: JSON.parse(JSON.stringify(item.messages)) };
+    expect(classifyStoredCommsItem(stored, ['Operator'], ['Teammate'])).toEqual(expected);
+    expect(classifyTurns(channel, ...turns)).toEqual(expected);
+  });
+
+  it('can reclassify a complete conversation of exactly 40 messages', () => {
+    const { write, scan } = fixtureVault(channel);
+    write('group', request, answer, ...tail.slice(0, 38));
+    const [item] = scan();
+    expect(item.messages).toHaveLength(40);
+    expect(classifyStoredCommsItem({ ...item, ...needsReply }, ['Operator'], ['Teammate'])).toEqual(handledByTeam);
+  });
+
+  it('keeps an open request and its subsequent resolution behind 45 newer conversations', () => {
+    const { write, scan } = fixtureVault(channel);
+    const file = write('2026-12-01-group', request);
+    for (let i = 0; i < 45; i++) write(`2026-12-02-chat-${i}`, chatter);
+    const open = scan().filter((item) => item.state === 'needs_reply');
+    expect(open).toHaveLength(1);
+    expect(open[0]).toMatchObject({ sourceFile: file, ...needsReply });
+    write('2026-12-01-group', request, answer);
+    expect(scan().find((item) => item.id === open[0].id)).toMatchObject(handledByTeam);
+  });
+
+  it('retains all 50 waiting conversations', () => {
+    const { write, scan } = fixtureVault(channel);
+    for (let i = 0; i < 50; i++) write(`chat-${i}`, request);
+    const open = scan().filter((item) => item.state === 'needs_reply');
+    expect(new Set(open.map((item) => item.id)).size).toBe(50);
+  });
+});
+
+it('merges an earlier WhatsApp question even when the latest day fills the preview', () => {
+  const { write, scan } = fixtureVault('WhatsApp');
+  write('2026-12-01-group', ['Client A', demoQuestion]);
+  write('2026-12-02-group', ...Array<Turn>(45).fill(['Client B', 'Thanks!']));
+  const [item] = scan();
+  expect(item).toMatchObject(needsReply);
+  expect(item.messages).toHaveLength(40);
+});
+
+it('prioritizes open requests and answers over a full window of newer chatter', () => {
+  const { write, scan } = fixtureVault('WhatsApp');
+  const request: Turn = ['Client A', approvalQuestion];
+  const chatter: Turn = ['Client B', 'Thanks!'];
+  const open = write('2026-12-01-open', request);
+  const team = write('2026-12-01-team', request, ['Teammate', approval]);
+  const replied = write('2026-12-01-answered', request, ['Operator', approval], chatter);
+  for (let i = 0; i < 501; i++) write(`2026-12-02-chat-${i}`, chatter);
+  const items = scan();
+  expect(items).toHaveLength(501);
+  expect(items.find((item) => item.sourceFile === open)).toMatchObject(needsReply);
+  expect(items.find((item) => item.sourceFile === team)).toMatchObject(handledByTeam);
+  expect(items.find((item) => item.sourceFile === replied)).toMatchObject(acknowledged);
 });

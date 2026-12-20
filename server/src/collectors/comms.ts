@@ -524,7 +524,7 @@ const TOPIC_STOP = new Set([
   'completed', 'complete', 'sent', 'send', 'ready', 'taken', 'care', 'signed', 'updated',
   'update', 'checked', 'check', 'pushed', 'merged', 'shared', 'answered', 'replied', 'team',
   'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
-  'yes', 'yep', 'yeah', 'nope', 'nah',
+  'yes', 'yep', 'yeah', 'nope', 'nah', 'works', 'resent', 'paid',
 ]);
 const DELIVERY_WORDS = new Set([
   'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
@@ -535,25 +535,47 @@ const SCHEDULE_CONTEXT_WORDS = new Set([
   'pkt', 'utc', 'est', 'edt', 'pst', 'pdt', 'cst', 'cdt', 'gmt', 'bst', 'ist', 'cet',
   'cest', 'room', 'office', 'main', 'zoom', 'meet', 'teams', 'calendar', 'call',
 ]);
-const contentTopicTokens = (text: string, allowScheduleWords: boolean): string[] =>
-  (text.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? []).filter(
-    (w) =>
-      !TOPIC_STOP.has(w) &&
-      !DELIVERY_WORDS.has(w) &&
-      !(allowScheduleWords && SCHEDULE_CONTEXT_WORDS.has(w))
-  );
+// Keep the adjacent modifier so "travel budget" cannot answer "hardware budget".
+// A plain "budget" still matches either when no modifier is supplied.
+function contentTopics(text: string, schedule: boolean): Map<string, string | undefined> {
+  const topics = new Map<string, string | undefined>();
+  let modifier: string | undefined;
+  for (const word of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    if (word.length < 3 || /^\d/.test(word) || TOPIC_STOP.has(word) || DELIVERY_WORDS.has(word) ||
+        (schedule && SCHEDULE_CONTEXT_WORDS.has(word))) {
+      modifier = undefined;
+      continue;
+    }
+    topics.set(word, modifier);
+    modifier = word;
+  }
+  return topics;
+}
 
-// A bare answer such as "3pm" has no topic of its own. Only named, disjoint
-// topics contradict each other.
+// A bare answer such as "3pm" has no topic of its own.
 function topicMatch(ask: string, reply: string, schedule = false): boolean | null {
-  const askTopics = new Set(contentTopicTokens(ask, schedule));
-  const replyTopics = contentTopicTokens(reply, schedule);
-  if (!askTopics.size || !replyTopics.length) return null;
-  return replyTopics.some((word) => askTopics.has(word));
+  const askTopics = contentTopics(ask, schedule);
+  const replyTopics = contentTopics(reply, schedule);
+  if (!askTopics.size || !replyTopics.size) return null;
+  for (const [word, modifier] of replyTopics) {
+    if (!askTopics.has(word)) continue;
+    const requested = askTopics.get(word);
+    if (!modifier || !requested || modifier === requested) return true;
+  }
+  return false;
 }
 
 const APPROVAL_ASK_RE = /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i;
 const DETAIL_QUESTION_RE = /\b(?:when|where|what|which|who|why|how)\b/i;
+const APPROVAL_REPLY_RE = /\b(?:approved|signed\s+off)\b/i;
+
+function asksForDecision(ask: string): boolean {
+  const approval = ask.search(APPROVAL_ASK_RE);
+  const detail = ask.search(DETAIL_QUESTION_RE);
+  // "Approve when you can" requests approval. "When will you approve" asks for a time.
+  if (detail >= 0) return approval >= 0 && approval < detail;
+  return approval >= 0 || /\b(?:can|could|may|should|shall)\s+(?:we|i)\b(?!\s+(?:get|receive|see)\b)/i.test(ask);
+}
 
 // Only a complete, unqualified reply can stand in for the topic. In particular,
 // "please proceed" is an answer here, while "please approve it" is a handoff.
@@ -575,11 +597,14 @@ function approvalIsConditional(reply: string): boolean {
   // approved" and "I had it approved" report a completed action.
   const inverted =
     /\bhad\s+(?:it|this|that|these|those|they|we|you|he|she|the|a|an|my|our|your|their|his|her|its|both|all|any|either|each|every|some)\b[^,.;:!?\n]{0,40}?\bbeen\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
+  // A leading condition can span a comma, but never a separate sentence.
+  const condition =
+    /\b(?:if|once|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|in\s+case)\b[^.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
   const before =
-    /\b(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|the\s+moment|upon|subject\s+to|in\s+case|should|would|could|might|will|['’]ll|going\s+to|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
+    /\b(?:when(?:ever)?|after|until|before|the\s+moment|upon|should|would|could|might|will|['’]ll|going\s+to|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
   const after =
-    /\b(?:approved|signed\s+off)\b[^,.;:!?\n]{0,80}?(?:,\s*(?:only\s+)?)?\b(?:if|once|when|unless|provided|assuming|as\s+long\s+as|subject\s+to|contingent\s+on|on\s+condition)\b/i;
-  return inverted.test(reply) || before.test(reply) || after.test(reply) ||
+    /\b(?:approved|signed\s+off)\b[^,.;:!?\n]{0,80}?(?:,\s*(?:but\s+)?(?:only\s+)?)?\b(?:if|once|when|unless|provided|assuming|as\s+long\s+as|subject\s+to|contingent\s+on|on\s+condition)\b/i;
+  return inverted.test(reply) || condition.test(reply) || before.test(reply) || after.test(reply) ||
     /\b(?:provisionally|tentatively|conditionally)\s+approved\b/i.test(reply);
 }
 
@@ -593,24 +618,21 @@ function teamDefers(newest: string, operatorNames: string[]): boolean {
     /[?？؟]|\b(?:can you|could you|please|need you to)\b/i.test(newest);
 }
 
-function answersAsk(ask: string, newest: string, responder: 'team' | 'operator' | 'direct'): boolean {
+function answersAsk(ask: string, newest: string, teammate: boolean): boolean {
   const negatedOrPending =
     /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
   // Future delivery can follow a completed approval in active or passive voice.
   const futureDelivery =
     /\b(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+sent\b/i.test(newest) ||
     /\b(?:(?:i|we)(?:['’]ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?send\b/i.test(newest);
-  const asksApproval = APPROVAL_ASK_RE.test(ask);
-  const asksWhen = !asksApproval &&
+  const decision = asksForDecision(ask);
+  const asksWhen = !decision &&
     /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time|which\s+day|what\s+date)\b/i.test(ask);
-  const explicitApproval = /\b(?:approved|signed\s+off)\b/i.test(newest);
-  const asksPermission = !DETAIL_QUESTION_RE.test(ask) &&
-    /\b(?:can|could|may|should|shall)\s+(?:we|i)\b(?!\s+(?:get|receive|see)\b)/i.test(ask);
-  const decision = asksApproval || asksPermission;
+  const explicitApproval = APPROVAL_REPLY_RE.test(newest);
   if (explicitApproval && approvalIsConditional(newest)) return false;
   if (decision && !explicitApproval && /\b(?:if|unless|once|provided|assuming|pending|waiting)\b/i.test(newest)) return false;
-  if (responder !== 'direct' && topicMatch(ask, newest, asksWhen) === false) return false;
-  if (responder !== 'team' && !decision && !explicitApproval) return true;
+  if (topicMatch(ask, newest, asksWhen) === false) return false;
+  if (!teammate && !decision && !explicitApproval) return true;
   if (negatedOrPending || (futureDelivery && !(decision && explicitApproval))) return false;
 
   const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
@@ -627,11 +649,12 @@ function answersAsk(ask: string, newest: string, responder: 'team' | 'operator' 
   return TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(ask, newest);
 }
 
-const CLOSURE_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|never\s?mind|found (?:them|it)|all sorted|disregard)\b/gi;
+const CLOSURE_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|never\s?mind|found (?:them|it)|all sorted|sorted (?:both|all)|disregard)\b/gi;
 const ACTIVE_ASK_RE =
   /[?？؟]|\b(?:please\s+(?!disregard\b|ignore\b)|need|can you|could you|would you|will you|let me know|waiting|update me)\b|(?:^|[,.!:]\s*)(?:confirm|send|share|approve|review|check)\b/i;
 
 const SENTENCE_BREAK_RE = /(?<=[.!?？؟;])\s+/;
+const JOINED_QUESTION_RE = /,?\s+and\s+(?=(?:who|what|which|where|when|why|how|can|could|will|would|do|does|did|is|are|should|may)\b)/i;
 type PendingAsk = Pick<CommsMessage, 'sender' | 'text'>;
 
 function asksInMessage(message: CommsMessage): PendingAsk[] {
@@ -640,14 +663,16 @@ function asksInMessage(message: CommsMessage): PendingAsk[] {
 
   // Keep the surrounding context for a single question. Multiple requests
   // share a sender, but each needs its own answer or withdrawal.
-  const asks = text.split(SENTENCE_BREAK_RE).filter((part) => ACTIVE_ASK_RE.test(part));
+  const asks = text.split(SENTENCE_BREAK_RE)
+    .filter((part) => ACTIVE_ASK_RE.test(part))
+    .flatMap((part) => part.split(JOINED_QUESTION_RE));
   return asks.length > 1 ? asks.map((text) => ({ sender, text })) : [message];
 }
 
 // Identical questions can be repeated by different people. Keep the sources
 // separate for withdrawals, but count the question once for a shared answer.
 function singleDecision(asks: PendingAsk[]): PendingAsk | undefined {
-  const choices = asks.filter(({ text }) => APPROVAL_ASK_RE.test(text) || !DETAIL_QUESTION_RE.test(text));
+  const choices = asks.filter(({ text }) => !DETAIL_QUESTION_RE.test(text) || asksForDecision(text));
   const first = choices[0];
   return first && choices.every((ask) => ask.text === first.text) ? first : undefined;
 }
@@ -662,7 +687,7 @@ function isWithdrawal(text: string): boolean {
 function conversationReplies(messages: CommsMessage[], team: string[], operatorNames: string[]) {
   let pending: PendingAsk[] = [];
   let lastExternal: PendingAsk | undefined;
-  let handledByTeam = false;
+  let resolution: 'handled_by_team' | 'acknowledged' | null = null;
   for (const message of messages) {
     const { text, sender, isOperator } = message;
     if (isBridgeStubText(text)) continue;
@@ -673,55 +698,52 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     const scope = !external && pending.length ? affirmativeScope(text) : null;
     if (scope === 'both' || scope === 'all') {
       if (scope === 'both' && new Set(pending.map((ask) => ask.text)).size !== 2) continue;
-      pending = [];
-      handledByTeam = teammate;
+      // "Both approved" can settle decisions, but cannot supply a time or place.
+      pending = APPROVAL_REPLY_RE.test(text) ? pending.filter((ask) => !asksForDecision(ask.text)) : [];
+      resolution = teammate ? 'handled_by_team' : null;
       lastExternal = undefined;
       continue;
     }
     if (!isOperator && !scope && isClosingAcknowledgment(text, operatorNames)) continue;
-    handledByTeam = false;
-    const withdrawal = isWithdrawal(text);
-    if (external && !withdrawal) {
+    resolution = null;
+    if (external) {
+      if (isWithdrawal(text)) {
+        const owner = senderIdentity(sender);
+        const topic = text.replace(CLOSURE_RE, '').replace(/\b(?:please|thanks|both|all|of|them|it)\b/gi, '');
+        const scoped = /[\p{L}\p{N}]/u.test(topic);
+        pending = pending.filter((ask) => senderIdentity(ask.sender) !== owner ||
+          (scoped && topicMatch(ask.text, topic) !== true));
+        if (lastExternal && senderIdentity(lastExternal.sender) === owner) lastExternal = undefined;
+        resolution = 'acknowledged';
+        continue;
+      }
       const asks = asksInMessage(message);
       pending.push(...asks);
       if (asks.length || !pending.length) lastExternal = asks.at(-1) ?? message;
       continue;
     }
 
-    // Other participants can add context without opening a competing request.
-    const singleDirectReply = isOperator && pending.length === 1 && pending[0] === lastExternal;
     if (isOperator) lastExternal = undefined;
-
-    const candidates = external
-      ? pending.filter((ask) => senderIdentity(ask.sender) === senderIdentity(sender))
-      : pending;
+    const candidates = pending;
     // Fix the target of a short answer before matching individual sentences.
     // A repeated "Approved." must not drift to a second decision.
     const decision = singleDecision(candidates);
-    const answers = !withdrawal && candidates.length > 1 ? text.split(SENTENCE_BREAK_RE) : [text];
+    const answers = candidates.length > 1 ? text.split(SENTENCE_BREAK_RE) : [text];
     // A handoff or follow-up question applies to the whole team message.
-    if (teammate && !withdrawal && answers.some((part) => !affirmativeScope(part) && teamDefers(part, operatorNames))) continue;
+    if (teammate && answers.some((part) => !affirmativeScope(part) && teamDefers(part, operatorNames))) continue;
     const fallback = answers.length === 1 ? candidates.at(-1) ?? (teammate ? lastExternal : undefined) : undefined;
     for (const answer of answers) {
-      const topic = withdrawal ? answer.replace(CLOSURE_RE, '') : answer;
-      const affirmative = !withdrawal && (answers.length === 1 ? scope : affirmativeScope(answer)) === 'one';
+      const affirmative = (answers.length === 1 ? scope : affirmativeScope(answer)) === 'one';
       const ask = affirmative
         ? decision
-        : candidates.findLast((candidate) => topicMatch(candidate.text, topic) === true) ?? fallback;
-      if (!ask) continue;
-      if (withdrawal) {
-        if (topicMatch(ask.text, topic) === false) continue;
-        pending = pending.filter((item) => item !== ask);
-      } else {
-        const responder = teammate ? 'team' : singleDirectReply ? 'direct' : 'operator';
-        if (!affirmative && !answersAsk(ask.text, answer, responder)) continue;
-        handledByTeam = teammate;
-        pending = pending.filter((item) => item.text !== ask.text);
-      }
-      if (!external || ask === lastExternal) lastExternal = undefined;
+        : candidates.findLast((candidate) => topicMatch(candidate.text, answer) === true) ?? fallback;
+      if (!ask || (!affirmative && !answersAsk(ask.text, answer, teammate))) continue;
+      resolution = teammate ? 'handled_by_team' : null;
+      pending = pending.filter((item) => item.text !== ask.text);
+      lastExternal = undefined;
     }
   }
-  return { unanswered: pending.length > 0, handledByTeam };
+  return { unanswered: pending.length > 0, resolution };
 }
 
 export function classifyCommsAttention(input: {
@@ -749,7 +771,7 @@ export function classifyCommsAttention(input: {
   const inboundRun = parsed.messages.slice(runStart);
   const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
 
-  const { unanswered, handledByTeam } = conversationReplies(
+  const { unanswered, resolution } = conversationReplies(
     parsed.messages, input.teamMemberNames ?? [], input.operatorNames ?? []
   );
   if (!unanswered && channel === 'WhatsApp' && isBridgeStubText(newestRaw)) {
@@ -778,8 +800,8 @@ export function classifyCommsAttention(input: {
         (/\b(?:already replied|replied\s+['"“‘]done[.!]?['"”’])/i.test(newest) && !/[?？]/.test(newest))) {
       return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
     }
-    if (handledByTeam) {
-      return { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team' };
+    if (resolution) {
+      return { direction: 'inbound', state: 'waiting', waitReason: resolution };
     }
     if (isWithdrawal(newest)) {
       return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
@@ -1264,7 +1286,7 @@ function parseMissiveBody(
           })
           .join('\n');
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
-        const structuredMessages: CommsMessage[] = entries.slice(-40).map((e) => {
+        const structuredMessages: CommsMessage[] = entries.map((e) => {
           const sentAt = e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null;
           const boundedText = e.text.slice(0, MAX_COMMS_MSG_CHARS);
           return {
@@ -1607,7 +1629,7 @@ export function extractLastMessages(
     .join('\n')
     .slice(0, 2400);
 
-  const structured: CommsMessage[] = messages.slice(-40).map((m) => {
+  const structured: CommsMessage[] = messages.map((m) => {
     const boundedText = m.text.slice(0, MAX_COMMS_MSG_CHARS);
     return {
       id: m.id.startsWith('wa_') ? makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText) : m.id,
@@ -1634,12 +1656,20 @@ export interface VaultCommsResult {
   supersededFiles: string[];
 }
 
-const MAX_VAULT_COMMS_ITEMS = 40;
-/** Email files must be parsed to learn their thread, so the scan is bounded. */
-const MAX_EMAIL_FILES_PARSED = 160;
+const MAX_RECENT_NON_WAITING = 500;
+const MAX_STORED_MESSAGES = 40;
+type StoredMessage = CommsMessage & { earlierMessagesOmitted?: true };
 /** WhatsApp logs are one file per day; older days are merged so a thread reads across midnight. */
 const MAX_WHATSAPP_MERGE_FILES = 6;
-const MAX_MERGED_MESSAGES = 40;
+
+function selectVaultConversations(items: CommsItem[], resolved: Set<string>): CommsItem[] {
+  const recent = items.filter((item) => item.state !== 'needs_reply');
+  if (recent.length <= MAX_RECENT_NON_WAITING) return items;
+  // Refresh real answers before incidental chatter so an older open row can close.
+  recent.sort((a, b) => Number(resolved.has(b.id)) - Number(resolved.has(a.id)) || b.updatedAt.localeCompare(a.updatedAt));
+  const keep = new Set(recent.slice(0, MAX_RECENT_NON_WAITING));
+  return items.filter((item) => item.state === 'needs_reply' || keep.has(item));
+}
 
 function senderDisplayName(sender: string): string {
   const display = sender
@@ -1677,7 +1707,12 @@ function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
 export function classifyStoredCommsItem(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): CommsAttention {
-  const messages = item.messages ?? [];
+  const messages: StoredMessage[] = item.messages ?? [];
+  // A clipped preview may omit the question or its answer. Only a fresh
+  // source scan can safely replace the full conversation's verdict.
+  if (messages[0]?.earlierMessagesOmitted && (item.state === 'needs_reply' || item.state === 'waiting')) {
+    return { direction: item.direction, state: item.state, waitReason: item.waitReason ?? null };
+  }
   const last = messages[messages.length - 1];
   const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
   const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? item.contact;
@@ -1719,6 +1754,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
   const cutoffMs = Date.now() - 7 * 24 * 3600 * 1000;
   const items: CommsItem[] = [];
+  const resolved = new Set<string>();
   const supersededFiles: string[] = [];
 
   interface Candidate {
@@ -1810,12 +1846,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     // group is newest first too, so an empty or half-written newest snapshot falls back to the
     // previous valid one for the same conversation.
     const groups = new Map<string, Candidate[]>();
-    let emailParsed = 0;
     for (const entry of candidates) {
       let key: string;
       if (entry.channel === 'Email') {
-        if (emailParsed >= MAX_EMAIL_FILES_PARSED) continue;
-        emailParsed++;
         const loaded = load(entry);
         if (!loaded) continue;
         key = conversationKeyForVaultFile(
@@ -1838,7 +1871,6 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     );
 
     for (const [conversationKey, group] of orderedGroups) {
-      if (items.length >= MAX_VAULT_COMMS_ITEMS) break;
       const winnerIndex = group.findIndex((entry) => load(entry) !== null);
       if (winnerIndex < 0) continue;
       const entry = group[winnerIndex];
@@ -1853,7 +1885,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         const older = group.slice(winnerIndex + 1, winnerIndex + 1 + 24);
         let mergedFiles = 0;
         for (const prev of older) {
-          if (messages.length >= MAX_MERGED_MESSAGES || mergedFiles >= MAX_WHATSAPP_MERGE_FILES) break;
+          if (mergedFiles >= MAX_WHATSAPP_MERGE_FILES) break;
           const prevLoaded = load(prev);
           if (!prevLoaded) continue;
           const seen = new Set(messages.map((m) => m.id));
@@ -1869,13 +1901,11 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
             .map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(prev.mtimeMs).toISOString() }));
           if (prevMessages.length === 0) continue;
           mergedFiles++;
-          messages = [...prevMessages, ...messages].slice(-MAX_MERGED_MESSAGES);
+          messages = [...prevMessages, ...messages];
         }
       }
 
-      for (let i = 0; i < group.length; i++) {
-        if (i !== winnerIndex) supersededFiles.push(group[i].f);
-      }
+      for (const candidate of group) loadedCache.delete(candidate.f);
 
       const id = `comm_${crypto.createHash('sha1').update(conversationKey).digest('hex').slice(0, 14)}`;
       const updatedIso = lastActivityIso(messages, entry.mtimeMs);
@@ -1916,6 +1946,12 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         operatorNames: config.operatorNames,
         teamMemberNames: config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames,
       });
+      if (attention.waitReason === 'handled_by_team' || attention.waitReason === 'operator_replied' ||
+          (attention.waitReason === 'acknowledged' && messages.some((m) => m.isOperator || isWithdrawal(m.text)))) {
+        resolved.add(id);
+      }
+      const preview: StoredMessage[] = messages.slice(-MAX_STORED_MESSAGES);
+      if (preview.length < messages.length) preview[0] = { ...preview[0], earlierMessagesOmitted: true };
       const inbound = parsed.messages.findLast((message) => !message.isOperator);
       items.push({
         id,
@@ -1934,7 +1970,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           : `${fm.title} · ${fm.date}`,
         preview: channel === 'Calls' ? parsed.lastLine : `${parsed.lastSender}: ${parsed.lastLine}`,
         fullText: parsed.tailBlock,
-        messages,
+        messages: preview,
         sourceFile: entry.f,
         threadId: null,
         threadLink: null,
@@ -1942,7 +1978,14 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         updatedAt: updatedIso,
       });
     }
-    return { items, scannedOk: true, supersededFiles };
+    const selected = selectVaultConversations(items, resolved);
+    // Only prune older snapshots when we are returning their replacement.
+    for (const item of selected) {
+      for (const candidate of groups.get(item.conversationKey!) ?? []) {
+        if (candidate.f !== item.sourceFile) supersededFiles.push(candidate.f);
+      }
+    }
+    return { items: selected, scannedOk: true, supersededFiles };
   } catch (err) {
     console.warn('[comms-collector] failed:', (err as Error).message);
     return { items, scannedOk: false, supersededFiles };
