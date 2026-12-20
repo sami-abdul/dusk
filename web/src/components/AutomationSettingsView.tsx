@@ -1,3 +1,5 @@
+import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
+import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
@@ -581,6 +583,9 @@ export function AutomationSettingsView({
     [settings]
   );
 
+  const [section, setSection] = useState(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location?.search).get('tab') === 'connections' ? 1 : 0
+  );
   const runAllBusy = busyKeys.has('run-all');
   const modelConfirm = actions.getConfirmation('model-effort');
   const intervalConfirm = actions.getConfirmation('interval');
@@ -598,10 +603,11 @@ export function AutomationSettingsView({
               Settings
             </h1>
             <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-              Automation &amp; cleanup, push notifications, local voice, and inbox priority rules.
+              {section === 1 ? 'Manage the machines that feed your inbox.' :
+                'Automation & cleanup, push notifications, local voice, and inbox priority rules.'}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          {section === 0 && <div className="flex flex-wrap items-center gap-2">
             {onOpenHealth && (
               <Button
                 type="button"
@@ -624,8 +630,14 @@ export function AutomationSettingsView({
             >
               Run all now
             </Button>
-          </div>
+          </div>}
         </div>
+        <Tabs selectedIndex={section} onSelect={setSection} size="compact" idPrefix="settings" aria-label="Settings">
+          <TabsItem index={0} label="General" />
+          <TabsItem index={1} label="Connections" />
+        </Tabs>
+        <TabsPanel index={1} selectedIndex={section} idPrefix="settings" className="pt-5"><EnvironmentsMapView /></TabsPanel>
+        <TabsPanel index={0} selectedIndex={section} idPrefix="settings" className="space-y-6">
 
         {notice && (
           <div
@@ -1215,6 +1227,7 @@ export function AutomationSettingsView({
             )}
           </div>
         </section>
+        </TabsPanel>
       </div>
     </div>
   );

@@ -87,6 +87,7 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 }
 
 export class SyncEngine {
+  environmentFeed?: (base: DashboardSnapshot) => DashboardSnapshot;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -2041,7 +2042,7 @@ export class SyncEngine {
     const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace();
 
     const coverage = this.store.getMeta('t3_coverage');
-    return {
+    const snapshot: DashboardSnapshot = {
       ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
       activeRunsByThread: Object.fromEntries(this.activeRunsByThread),
       syncedAt: this.lastSyncedAt,
@@ -2080,5 +2081,6 @@ export class SyncEngine {
       },
       voiceStatus: this.adapters.voice.getStatus(),
     };
+    return this.environmentFeed?.(snapshot) ?? snapshot;
   }
 }

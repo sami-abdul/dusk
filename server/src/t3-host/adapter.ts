@@ -1,0 +1,216 @@
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
+import { checkThreadExclusionStatus, getT3DbChangeSignature, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
+import { isExcludedThreadTitle } from '../config.js';
+import type { RuntimeConfig } from '../types.js';
+import { RouteManager } from './route-manager.js';
+import { RpcClient } from './rpc-client.js';
+import type { EnvironmentStore } from './store.js';
+import { describe, target, verifySession, type Target } from './transport.js';
+import { HostError, dispatchPayload, environmentId, pairingCredential, routeOrder,
+  type Dispatch, type Environment, type HostStatus, type Patch, type Route, type StreamEvent } from './types.js';
+
+export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
+  const directory = config.t3DataDir;
+  if (!directory) throw new HostError('Local T3 data is not configured.', 404);
+  const id = environmentId.parse((await readFile(path.join(directory, 'environment-id'), 'utf8')).trim());
+  if (config.t3EnvironmentId !== 'local' && config.t3EnvironmentId !== id) {
+    throw new HostError('The local T3 identity changed. Check the configured data directory.', 409);
+  }
+  const file = path.join(directory, 'server-runtime.json');
+  const runtime = z.object({ port: z.number().int().min(1024).max(65535) })
+    .parse(JSON.parse(await readFile(file, 'utf8')));
+  const to = target('http://127.0.0.1:' + runtime.port, 'local');
+  const info = await describe(to, signal, id);
+  return { target: to, info };
+}
+
+export async function localCredential(config: RuntimeConfig, signal: AbortSignal) {
+  if (!config.t3DataDir || path.basename(config.t3DataDir) !== 'userdata') throw new HostError('Use a direct pairing link.');
+  const { stdout } = await promisify(execFile)(config.t3CliBin, [
+    'auth', 'pairing', 'create', '--base-dir', path.dirname(config.t3DataDir), '--scope', 'orchestration:read',
+    '--scope', 'orchestration:operate', '--ttl', '5m', '--label', 'Inbox', '--json',
+  ], { timeout: 5000, maxBuffer: 16384, signal });
+  return z.object({ credential: pairingCredential }).parse(JSON.parse(stdout)).credential;
+}
+
+export class T3HostAdapter {
+  readonly manager: RouteManager;
+  private client?: RpcClient;
+  private selected?: Route;
+  private stopped = false;
+  private connected = false;
+  private lost = false;
+  private lastSyncedAt: string | null = null;
+  private hints: Target[] = [];
+
+  constructor(readonly host: Environment, private readonly config: RuntimeConfig,
+    private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void) {
+    this.manager = new RouteManager(host, async (route, signal) => {
+      if (route.mode === 'compatibility') {
+        if (!this.compatible()) throw new HostError('Local history is unavailable.', 503);
+        return;
+      }
+      const to = this.address(route);
+      await describe(to, signal, host.id);
+      await verifySession(to, store.session(host, route.kind), signal);
+    }, () => this.reconcile());
+  }
+
+  private address(route: Route) {
+    return target(route.origin!, route.kind, route.kind === 't3_connect');
+  }
+
+  private compatible() {
+    return this.host.localFallback && this.host.id === this.config.t3EnvironmentId &&
+      this.host.routes.some((r) => r.kind === 'local') && getT3DbChangeSignature(this.config) !== null;
+  }
+
+  get status(): HostStatus {
+    if (!this.host.enabled) return 'disabled';
+    if (this.connected) return 'online';
+    if (!this.host.activeRoute && this.host.routes.some((r) => r.health === 'unauthorized')) return 'sign_in';
+    if ((!this.host.activeRoute || this.selected?.mode === 'compatibility') && this.compatible()) return 'compatibility';
+    return this.lost || (!this.host.activeRoute && this.host.routes.every((r) => r.health !== 'unknown'))
+      ? 'degraded' : 'connecting';
+  }
+
+  publicView() {
+    const host = this.host;
+    const status = this.status;
+    const kind = host.activeRoute ?? host.routes[0]?.kind;
+    return {
+      ...host, status, label: host.name, activeRouteId: host.activeRoute, lastSyncedAt: this.lastSyncedAt,
+      authMethod: kind === 'local' || kind === 't3_connect' ? kind : 'direct_pairing',
+      authState: status === 'sign_in' ? 'expired' : status === 'connecting' ? 'pairing' : 'connected',
+      suggestedRoutes: this.hints,
+      routes: host.routes.map((r) => ({
+        ...r, id: r.kind, url: r.origin, priority: routeOrder.indexOf(r.kind), consecutiveSuccesses: r.successes,
+        lastCheckedAt: r.checkedAt, state: r.health === 'unauthorized' ? 'degraded' : r.health === 'offline' ? 'down' : r.health,
+        problem: r.health === 'unauthorized' ? 'Pair again' : r.health === 'offline' ? 'Unreachable' : null,
+      })),
+    };
+  }
+
+  patch(patch: Patch) {
+    if (patch.preferredRoute && !this.host.routes.some((r) => r.kind === patch.preferredRoute)) {
+      throw new HostError('Pair this route first.');
+    }
+    if (patch.localFallback && !this.host.routes.some((r) => r.kind === 'local')) {
+      throw new HostError('Only this device can use local history.');
+    }
+    Object.assign(this.host, patch);
+    if (!this.host.enabled) this.manager.stop();
+    this.manager.select('preferredRoute' in patch);
+    if (patch.enabled) void this.manager.refresh();
+  }
+
+  private reconcile() {
+    if (this.stopped) return;
+    this.store.save(this.host);
+    const next = this.host.routes.find((r) => r.kind === this.host.activeRoute);
+    // A single dropped socket retries with jitter. A healthy alternative takes over immediately.
+    const retrying = !next && !this.connected && this.host.enabled && this.selected?.health === 'offline' && this.client;
+    if (this.selected !== next && !retrying) {
+      this.client?.stop();
+      this.client = undefined;
+      this.connected = false;
+      this.selected = next;
+      if (next?.mode === 'rpc') {
+        try { this.attach(next); }
+        catch { this.manager.drop(next, true); return; }
+      }
+    }
+    this.event();
+  }
+
+  private attach(route: Route) {
+    const client: RpcClient = new RpcClient({
+      environmentId: this.host.id, target: this.address(route), session: this.store.session(this.host, route.kind),
+      accepts: (title) => !isExcludedThreadTitle(this.config, title),
+      onChange: (connected, unauthorized) => {
+        if (client !== this.client || this.stopped) return;
+        this.connected = connected;
+        this.lost = !connected;
+        if (!connected) this.manager.drop(route, unauthorized);
+        else {
+          route.health = 'healthy';
+          route.lastSuccessAt = new Date().toISOString();
+          this.manager.select();
+        }
+      },
+      onEvent: (update) => {
+        if (client !== this.client || this.stopped) return;
+        this.lastSyncedAt = new Date().toISOString();
+        this.event(update);
+      },
+      onDiscovery: (hints) => {
+        // Hints from a peer are untrusted. A new origin must earn its own session.
+        this.hints = hints.slice(0, 16).flatMap((hint) => {
+          const kind = hint.kind === 'tailnet' ? 'tailscale' : 'lan';
+          if (this.host.routes.some((r) => r.kind === kind)) return [];
+          try { return [target(hint.httpBaseUrl, kind)]; } catch { return []; }
+        });
+      },
+    });
+    this.client = client;
+    client.start();
+  }
+
+  async check() {
+    if (this.status === 'compatibility') {
+      const result = await runT3Sql<{ ok: number }>(this.config, 'SELECT 1 AS ok', 1);
+      if (result.error || result.rows[0]?.ok !== 1) throw new HostError('Local T3 history is unavailable.', 503);
+      return { ok: true, mode: 'compatibility', canDispatch: false };
+    }
+    if (!this.client?.ready || !this.connected) throw new HostError('Wait for the machine to connect.', 503);
+    const canDispatch = await this.client.check();
+    return { ok: true, mode: 'rpc', canDispatch };
+  }
+
+  async timeline(id: string) {
+    if (this.status === 'compatibility' && await checkThreadExclusionStatus(this.config, id) === 'allowed') {
+      return (await getThreadTimelineMessagesWithMeta(this.config, id))?.messages ?? [];
+    }
+    if (!this.connected || !this.client) throw new HostError('The machine is offline.', 503);
+    return (await this.client.timeline(id)).messages;
+  }
+
+  async dispatch(input: Dispatch, expectedMessageId?: string) {
+    const data = dispatchPayload.parse(input);
+    if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
+    if (this.status === 'compatibility') {
+      if (await checkThreadExclusionStatus(this.config, data.threadId) !== 'allowed') throw new HostError('Thread unavailable.', 403);
+      if (expectedMessageId && (await this.timeline(data.threadId)).at(-1)?.id !== expectedMessageId) {
+        throw new HostError('The thread changed. Review the latest message in T3.', 409);
+      }
+      const sent = await dispatchToT3Thread(this.config, data.threadId, data.text);
+      if (!sent.ok) throw new HostError('Check T3 before retrying.', 502);
+      return { messageId: null };
+    }
+    const client = this.client;
+    if (!client?.ready || !this.connected) throw new HostError('The machine is offline.', 503);
+    const live = await client.timeline(data.threadId);
+    if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
+        || live.thread.archivedAt || live.thread.settledAt)) throw new HostError('Thread unavailable.', 403);
+    if (expectedMessageId && live.messages.at(-1)?.id !== expectedMessageId) {
+      throw new HostError('The thread changed. Review the latest message in T3.', 409);
+    }
+    if (live.runtimeRequests.some((r) => r.status === 'pending')) {
+      throw new HostError('Answer the pending request in T3 first.', 409);
+    }
+    const busy = live.runs.some((r) => ['preparing', 'starting', 'running', 'waiting', 'queued'].includes(r.status));
+    return client.dispatch(data, busy);
+  }
+
+  stop() {
+    this.stopped = true;
+    this.manager.stop();
+    this.client?.stop();
+    this.connected = false;
+  }
+}

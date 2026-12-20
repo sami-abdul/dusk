@@ -1,0 +1,133 @@
+.env-view {
+  container-type: inline-size;
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+.env-view strong, .env-dialog strong { color: var(--ink); }
+.env-view :is(button, select):not(:disabled), .env-dialog :is(button, select):not(:disabled) { cursor: pointer; }
+.env-view :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+.env-view button:disabled { opacity: .55; }
+.env-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--brand-ink);
+  font-weight: 550;
+}
+.env-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.env-plot {
+  position: relative;
+  background: radial-gradient(var(--hairline-strong) .7px, transparent .9px) center / 16px 16px var(--surface-subtle);
+  border: 1px solid var(--hairline);
+  border-radius: 20px;
+}
+.env-graph { position: relative; }
+.env-graph > svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--hairline-strong); stroke-width: 1.6; }
+.env-narrow { display: none; }
+.env-graph path[data-active="true"] {
+  stroke: var(--success);
+  stroke-width: 2;
+  filter: drop-shadow(0 1px 3px color-mix(in srgb, var(--success) 36%, transparent));
+}
+.env-source {
+  position: absolute;
+  z-index: 1;
+  transform: translate(-50%, -50%);
+  left: 11%;
+  top: 50%;
+  white-space: nowrap;
+  text-align: center;
+}
+.env-source span { position: absolute; bottom: calc(100% + 7px); left: 0; width: 100%; font-size: 12px; }
+.env-source strong, .env-route, .env-machine {
+  background: var(--surface-raised);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+}
+.env-source strong, .env-route { padding: 10px 14px; border-radius: 999px; font-weight: 550; }
+.env-route { position: absolute; left: 41.5%; transform: translate(-50%, -50%); white-space: nowrap; }
+.env-route[data-active="true"], .env-route-badge[data-active="true"] {
+  border-color: color-mix(in srgb, var(--success) 60%, transparent);
+  background: color-mix(in srgb, var(--success) 9%, var(--surface-raised));
+  color: color-mix(in srgb, var(--success) 68%, var(--ink));
+}
+.env-route[data-active="true"] { box-shadow: 0 2px 13px color-mix(in srgb, var(--success) 18%, transparent); }
+.env-machine { position: absolute; left: 62%; right: 2%; transform: translateY(-50%); border-radius: 16px; padding: 13px; gap: 2px; }
+.env-detail { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.env-detail:hover strong { color: var(--brand-ink); }
+.env-machine-icon { position: relative; flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; background: var(--surface-subtle); border-radius: 10px; }
+.env-machine-icon i { position: absolute; right: -1px; bottom: -1px; border-radius: 50%; width: 10px; height: 10px; border: 2px solid var(--surface); background: var(--ink-tertiary); }
+.env-machine-icon i:is([data-status="online"], [data-status="compatibility"]) { background: var(--success); }
+.env-machine-icon i:is([data-status="degraded"], [data-status="sign_in"]) { background: var(--u-urgent-ink); }
+.env-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--ink-secondary); }
+.env-icon:hover { background: var(--hover); color: var(--ink); }
+.env-icon svg { width: 17px; height: 17px; }
+.env-switch { width: 31px; height: 18px; background: var(--ink-muted); padding: 2px; border-radius: 999px; }
+.env-switch span { display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--surface-raised); }
+.env-switch[aria-checked="true"] { background: var(--brand); }
+.env-switch[aria-checked="true"] span { transform: translateX(13px); }
+.env-empty { top: 50%; padding: 22px; flex-direction: column; align-items: start; gap: 10px; color: var(--ink-secondary); }
+.env-route-badge { border-radius: 999px; border: 1px solid var(--hairline-strong); padding: 4px 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.env-view fieldset label { color: var(--ink-secondary); font-size: 12px; font-weight: 550; }
+.env-view :is(input:not([type="checkbox"]), textarea, select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  margin-top: 5px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 9px;
+  font: 400 13px/1.4 var(--font-sans);
+}
+.env-view .env-search { position: relative; flex: 0 1 222px; }
+.env-search svg { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); }
+.env-view .env-search input[type="search"] { margin-top: 0; padding: 6px 10px 6px 32px; }
+.env-view input::placeholder { color: var(--ink-tertiary); }
+.env-dialog {
+  margin: auto;
+  position: fixed;
+  width: min(450px, calc(100% - 24px));
+  max-height: 90dvh;
+  padding: clamp(16px, 4vw, 24px);
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: var(--shadow-6);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 20px;
+}
+.env-dialog::backdrop { background: rgb(var(--overlay) / 28%); }
+.env-dialog [role="tabpanel"]:not([hidden]) { display: grid; gap: 14px; margin-top: 18px; }
+.env-dialog [role="tabpanel"] > :is(button, a) { justify-self: start; }
+.env-dialog p:not([role="alert"]) { color: var(--ink-secondary); text-wrap: pretty; }
+.env-detected { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.env-detected span { margin-left: auto; color: var(--ink-secondary); }
+@container (max-width: 640px) {
+  .env-wide { display: none; }
+  .env-narrow { display: block; }
+  .env-source { display: flex; position: relative; transform: none; left: 0; justify-content: start; gap: 9px; padding: 12px 10px 0; align-items: center; }
+  .env-source span { position: static; width: auto; order: 2; }
+  .env-route { left: 18%; }
+  .env-source strong, .env-route { font-size: 11.5px; gap: 5px; padding: 9px 8px; }
+  .env-machine { left: 41%; padding: 9px 11px; flex-wrap: wrap; }
+  .env-detail { flex-basis: 100%; gap: 7px; }
+  .env-machine-icon { width: 25px; height: 25px; }
+  .env-machine-icon svg { width: 16px; }
+  .env-machine .env-icon { height: 24px; }
+  .env-empty { padding: 15px; gap: 8px; }
+  .env-view .env-search { flex: 1 1 155px; }
+  .env-view :is(input, select, textarea) { font-size: 16px; }
+}
+@container (max-width: 305px) {
+  .env-route { left: 20%; }
+  .env-route svg { display: none; }
+  .env-machine { left: 40%; padding: 8px; }
+}
