@@ -8,6 +8,7 @@ import { encodeQr, qrRows, qrToSvg, svgDataUri } from './qr.js';
 import type { OnboardingScanner } from './scanner.js';
 import { OnboardingConflictError, type OnboardingRecord, type OnboardingStore } from './store.js';
 import {
+  mobilePairRedeemSchema,
   onboardingCompleteSchema,
   onboardingStatePatchSchema,
   scanPreviewRequestSchema,
@@ -21,6 +22,11 @@ export const PAIR_CODE_TTL_SECONDS = 10 * 60;
 /** A choice that was saved but could not be carried out, with a message the operator can act on. */
 export class OnboardingApplyError extends Error {}
 const PAIR_CODES_PER_MINUTE = 6;
+/**
+ * Redeem attempts the whole host accepts in a minute. The short code has 32^8 values and lives ten
+ * minutes, so this bounds a guesser to about a hundred tries per code.
+ */
+export const PAIR_REDEEMS_PER_MINUTE = 10;
 
 export interface OnboardingEnvironment {
   localT3Detected: boolean;
@@ -103,8 +109,9 @@ export function buildPairPayload(host: string, token: string): string {
 }
 
 /**
- * Onboarding API. Only `PATCH /state`, `/complete`, `/reset` and `/mobile-pair-code` write, and
- * only to onboarding's own tables. `/scan-preview` reads T3 and the inbox and writes nothing.
+ * Onboarding API. Only `PATCH /state`, `/complete`, `/reset`, `/mobile-pair-code` and
+ * `/mobile-pair-redeem` write, and only to onboarding's own tables. `/scan-preview` reads T3 and the
+ * inbox and writes nothing.
  */
 export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingRouteDeps): void {
   const now = deps.now ?? (() => new Date());
@@ -114,6 +121,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   const installLinks = deps.installLinks ?? installLinksFromEnv();
   const ttl = deps.pairTtlSeconds ?? PAIR_CODE_TTL_SECONDS;
   const pairIssuedAt: number[] = [];
+  const redeemAttemptsAt: number[] = [];
 
   const dto = (record: OnboardingRecord) => toStateDto(record, environment());
 
@@ -198,5 +206,27 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
       install: installLinks,
     };
     return { ok: true, session };
+  });
+
+  /**
+   * The phone app redeems the code it scanned or the operator typed. It has no session yet, so the
+   * API token gate lets this one route through: the single-use code is the credential. Every attempt
+   * counts toward the limit, and the reply never says why a code failed, so a guess learns nothing.
+   */
+  app.post('/api/onboarding/mobile-pair-redeem', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const nowMs = now().getTime();
+    while (redeemAttemptsAt.length && nowMs - redeemAttemptsAt[0] > 60_000) redeemAttemptsAt.shift();
+    if (redeemAttemptsAt.length >= PAIR_REDEEMS_PER_MINUTE) {
+      return reply.code(429).send({ ok: false, error: 'Too many pairing attempts. Wait a minute and try again.' });
+    }
+    redeemAttemptsAt.push(nowMs);
+    const { code } = mobilePairRedeemSchema.parse(req.body ?? {});
+    if (!deps.store.redeemPairCode(code)) {
+      return reply
+        .code(400)
+        .send({ ok: false, error: 'This pairing code does not work any more. Show a new code and try again.' });
+    }
+    return { ok: true, paired: true };
   });
 }

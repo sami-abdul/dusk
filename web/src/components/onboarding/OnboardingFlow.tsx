@@ -20,7 +20,7 @@ import {
   withTimeZone,
 } from './flow-state';
 import { ImportPreviewStep } from './ImportPreviewStep';
-import { onboardingApi } from './onboarding-api';
+import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
 import {
   browserTimeZone,
   combinePatches,
@@ -107,6 +107,15 @@ export function OnboardingFlow({
   const pending = useRef<OnboardingStatePatch | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scanSeq = useRef(0);
+  // The server's version of setup as this window last saw it. Every write names it, so a write
+  // based on an older read is refused with 409 instead of undoing another window's choices.
+  const version = useRef<number | undefined>(state?.version);
+  const track = useMemo<SaveHooks>(() => ({
+    onSaved: (next) => { version.current = next.version; },
+    onConflict: (current) => { version.current = current.version; },
+  }), []);
+  const withVersion = useCallback(<T extends object>(body: T): T & { expectedVersion?: number } =>
+    version.current === undefined ? body : { ...body, expectedVersion: version.current }, []);
 
   useFocusTrap(true, dialogRef, { autoFocus: false });
 
@@ -120,9 +129,10 @@ export function OnboardingFlow({
     const patch = pending.current;
     cancelSave();
     if (!patch || done.current) return;
-    // A lost draft save costs nothing: "Open Dusk" sends every choice again.
-    onboardingApi.patchState(patch).catch(() => undefined);
-  }, [cancelSave]);
+    // A lost draft save costs nothing: finishing sends every choice again. Saves leave in order and
+    // finishing waits for them, so none lands after the commit.
+    onboardingApi.patchState(() => withVersion(patch), track).catch(() => undefined);
+  }, [cancelSave, track, withVersion]);
 
   const queue = useCallback(
     (patch: OnboardingStatePatch) => {
@@ -199,14 +209,20 @@ export function OnboardingFlow({
     dispatch({ type: 'finish-start' });
     try {
       const prefs = withTimeZone(flowRef.current.prefs, timeZone);
-      const res = await onboardingApi.complete({ preferences: preferencesPatch(prefs) });
+      const res = await onboardingApi.complete(() => withVersion({ preferences: preferencesPatch(prefs) }), track);
       done.current = true;
       onDoneRef.current({ outcome: 'completed', state: res.state, applied: res.applied, applyError: res.applyError });
     } catch (err) {
       finishing.current = false;
-      if (mounted.current) dispatch({ type: 'finish-failed', error: errorMessage(err, 'Setup was not saved. Try again.') });
+      const conflict = err instanceof OnboardingConflictError;
+      // The next try commits what this window shows, on top of what the other window saved.
+      if (conflict) version.current = err.state.version;
+      const message = conflict
+        ? 'Setup was changed in another window. Check your choices here, then finish again.'
+        : errorMessage(err, 'Setup was not saved. Try again.');
+      if (mounted.current) dispatch({ type: 'finish-failed', error: message });
     }
-  }, [cancelSave, firstRun, state, timeZone]);
+  }, [cancelSave, firstRun, state, timeZone, track, withVersion]);
 
   const skip = useCallback(() => {
     if (done.current || finishing.current) return;

@@ -316,6 +316,22 @@ describe('onboarding store: mobile pairing codes', () => {
     store.close();
   });
 
+  it('marks the phone paired without making the setup window\'s draft look stale', () => {
+    const { store, onboarding } = clockStore();
+    const saved = onboarding.patch({ currentStep: 2, expectedVersion: 0 });
+    const code = onboarding.issuePairCode(600);
+    expect(onboarding.redeemPairCode(code.shortCode)).toBe(true);
+    expect(onboarding.read()).toMatchObject({ mobilePaired: true, version: saved.version });
+    // The setup window still holds the version it saved with, and its next save goes through.
+    expect(onboarding.patch({ currentStep: 3, expectedVersion: saved.version })).toMatchObject({ currentStep: 3, mobilePaired: true });
+
+    // A row deleted by hand is recreated before the flag is set.
+    store.db.exec('DELETE FROM onboarding_state');
+    expect(onboarding.redeemPairCode(onboarding.issuePairCode(600).token)).toBe(true);
+    expect(onboarding.read().mobilePaired).toBe(true);
+    store.close();
+  });
+
   it('builds a payload with the host and the token, URL-encoded', () => {
     expect(buildPairPayload('https://box.example.ts.net:8470', 'abc_-1')).toBe(
       'dusk://pair?v=1&host=https%3A%2F%2Fbox.example.ts.net%3A8470&code=abc_-1'
@@ -866,7 +882,7 @@ describe('onboarding API', () => {
   type Server = Awaited<ReturnType<typeof createApp>>;
   let server: Server | null = null;
 
-  const start = (options: { dbPath?: string; autoStart?: boolean; reader?: string } = {}) =>
+  const start = (options: { dbPath?: string; autoStart?: boolean; reader?: string; apiToken?: string } = {}) =>
     createApp({
       disableTimer: true,
       dbPath: options.dbPath ?? ':memory:',
@@ -877,7 +893,7 @@ describe('onboarding API', () => {
         t3HistoryBin: options.reader ?? file('missing-reader'),
         t3CliBin: file('missing-cli'),
         vaultDir: directory,
-        apiToken: null,
+        apiToken: options.apiToken ?? null,
         workspaces: [],
         operatorNames: ['Operator'],
         excludeThreadTitlePatterns: [],
@@ -1016,6 +1032,76 @@ describe('onboarding API', () => {
     expect(session.install).toEqual({ appStore: null, testFlight: null, android: null });
     for (let i = 0; i < 5; i++) expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(200);
     expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(429);
+  });
+
+  it('pairs a phone once by code without a session, and refuses replayed, replaced and expired codes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const token = 'operator-api-token-for-tests';
+    server = await start({ apiToken: token });
+    const authed = (method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) =>
+      server!.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
+    const redeem = (code: unknown) => inject('POST', '/api/onboarding/mobile-pair-redeem', { code });
+    const issue = async () => (await authed('POST', '/api/onboarding/mobile-pair-code', {})).json().session;
+    const secretOf = (payload: string) => new URL(payload).searchParams.get('code')!;
+
+    // Issuing a code and reading state still need the session; only the redeem is open.
+    expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(401);
+    expect((await inject('GET', '/api/onboarding/state')).statusCode).toBe(401);
+    expect((await inject('GET', '/api/onboarding/mobile-pair-redeem')).statusCode).toBe(401);
+    const before = (await authed('GET', '/api/onboarding/state')).json().state;
+    expect(before.mobile.paired).toBe(false);
+
+    const first = await issue();
+    const paired = await redeem(first.shortCode.toLowerCase());
+    expect(paired.statusCode).toBe(200);
+    expect(paired.headers['cache-control']).toContain('no-store');
+    expect(paired.json()).toEqual({ ok: true, paired: true });
+    expect(paired.body).not.toContain(token);
+    const after = (await authed('GET', '/api/onboarding/state')).json().state;
+    expect(after.mobile.paired).toBe(true);
+    expect(after.version).toBe(before.version);
+
+    // Replay: the same code, typed or scanned, works once.
+    expect((await redeem(first.shortCode)).statusCode).toBe(400);
+    expect((await redeem(secretOf(first.payload))).statusCode).toBe(400);
+
+    // Replacement: a newer code retires the older one.
+    const older = await issue();
+    const newer = await issue();
+    const refused = await redeem(secretOf(older.payload));
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json()).toMatchObject({ ok: false, error: expect.stringMatching(/new code/) });
+    expect((await redeem(secretOf(newer.payload))).statusCode).toBe(200);
+
+    // Expiry: ten minutes and the code is gone.
+    const late = await issue();
+    vi.setSystemTime(new Date(NOW.getTime() + 601_000));
+    expect((await redeem(secretOf(late.payload))).statusCode).toBe(400);
+
+    // Bad bodies never reach the store.
+    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', {})).statusCode).toBe(400);
+    expect((await redeem('   ')).statusCode).toBe(400);
+    expect((await redeem('x'.repeat(129))).statusCode).toBe(400);
+    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: 'ABCD-EFGH', token })).statusCode).toBe(400);
+  });
+
+  it('allows ten redeem attempts a minute across the host', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    server = await start();
+    const { session } = (await inject('POST', '/api/onboarding/mobile-pair-code', {})).json();
+    for (let i = 0; i < 10; i++) {
+      expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: `WRONG-${i}` })).statusCode).toBe(400);
+    }
+    // The eleventh is refused before the store sees it, so even the right code waits.
+    const limited = await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: session.shortCode });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json().error).toMatch(/Wait a minute/);
+    expect((await inject('GET', '/api/onboarding/state')).json().state.mobile.paired).toBe(false);
+
+    vi.setSystemTime(new Date(NOW.getTime() + 61_000));
+    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: session.shortCode })).statusCode).toBe(200);
   });
 
   it('dismisses the mobile pill without touching the flow', async () => {

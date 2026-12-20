@@ -537,7 +537,7 @@ describe('the app’s repository lookup', () => {
 });
 
 describe('Workstreams live updates', () => {
-  const placed = (rows: { id: string; workspaceId: string; workspaceLabel: string }[]) =>
+  const placed = <T extends { id: string; workspaceId: string; workspaceLabel: string }>(rows: readonly T[]) =>
     rows.map(row => ({ ...row, contextId: row.workspaceId, contextLabel: row.workspaceLabel }));
 
   it('tells every open window when a workstream moves to another context', async () => {

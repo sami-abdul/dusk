@@ -20,7 +20,7 @@ import { byAttr, byType, call, click, mount, press, reply, settle, stubWindow, t
 const http = vi.fn<typeof fetch>();
 let win: ReturnType<typeof stubWindow>;
 
-type Handler = (body: Record<string, unknown> | undefined) => Response;
+type Handler = (body: Record<string, unknown> | undefined) => Response | Promise<Response>;
 
 function route(handlers: Record<string, Handler>) {
   http.mockImplementation(async (url, init) => {
@@ -29,6 +29,17 @@ function route(handlers: Record<string, Handler>) {
     if (!handler) throw new Error(`Unexpected request ${name}`);
     return handler(init?.body ? JSON.parse(String(init.body)) : undefined);
   });
+}
+
+// Onboarding writes leave one at a time across the app, so a test that holds a response open must
+// let it go, or every later test's writes wait behind it.
+const held: Array<() => void> = [];
+
+function hold(): { response: Promise<Response>; release: (res: Response) => void } {
+  let release!: (res: Response) => void;
+  const response = new Promise<Response>((resolve) => { release = resolve; });
+  held.push(() => release(reply({ ok: false, error: 'released after the test' }, 503)));
+  return { response, release };
 }
 
 function sent(name: string): Record<string, unknown>[] {
@@ -46,6 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  for (const release of held.splice(0)) release();
   await unmountAll();
   http.mockReset();
   vi.useRealTimers();
@@ -87,7 +99,7 @@ describe('the setup flow', () => {
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     // One draft save: the step and the smart default together.
     expect(sent('PATCH /api/onboarding/state')).toEqual([
-      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault },
+      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, expectedVersion: 1 },
     ]);
 
     await call(byType(flow.view(), ConnectT3Step).onContinue);
@@ -110,6 +122,7 @@ describe('the setup flow', () => {
         workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
         connectorIntents: { reuseT3: [], oauth: ['github'], mcpFileImportRequested: false },
       },
+      expectedVersion: 1,
     });
     expect(done).toEqual([{ outcome: 'completed', state: completed, applied: true, applyError: null }]);
 
@@ -177,6 +190,81 @@ describe('the setup flow', () => {
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
     expect(done).toMatchObject([{ outcome: 'completed', applied: false, applyError: 'later' }]);
+  });
+
+  it('finishes only after a draft save on its way has landed, naming the version that save returned', async () => {
+    vi.useFakeTimers();
+    const save = hold();
+    route({
+      'PATCH /api/onboarding/state': () => save.response,
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state')).toEqual([
+      { alerts: { urgentFailures: false }, expectedVersion: 1 },
+    ]);
+
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    // The commit waits behind the save, so the save cannot land after it and undo it.
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+    expect(done).toEqual([]);
+
+    await act(async () => save.release(reply({ ok: true, state: stateDto({ status: 'in_progress', currentStep: 5, version: 2 }) })));
+    await settle();
+    expect(sent('POST /api/onboarding/complete')).toMatchObject([{ expectedVersion: 2 }]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('sends a refused draft save once more on top of the other window\'s save', async () => {
+    vi.useFakeTimers();
+    let patches = 0;
+    route({
+      'PATCH /api/onboarding/state': () => {
+        patches += 1;
+        return patches === 1
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: stateDto({ status: 'in_progress', version: 7 }) }, 409)
+          : reply({ ok: true, state: stateDto({ status: 'in_progress', currentStep: 5, version: 8 }) });
+      },
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state').map((body) => body.expectedVersion)).toEqual([1, 7]);
+
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(sent('POST /api/onboarding/complete')).toMatchObject([{ expectedVersion: 8 }]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('says another window changed setup when the finish is refused, then commits on the next try', async () => {
+    let refuse = true;
+    route({
+      'POST /api/onboarding/complete': () =>
+        refuse
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: stateDto({ status: 'in_progress', version: 5 }) }, 409)
+          : reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(byType(flow.view(), QuietHoursMobileStep)).toMatchObject({
+      finishing: false,
+      finishError: 'Setup was changed in another window. Check your choices here, then finish again.',
+    });
+    expect(done).toEqual([]);
+
+    refuse = false;
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(sent('POST /api/onboarding/complete').map((body) => body.expectedVersion)).toEqual([1, 5]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
   });
 
   it('jumps back through the step dashes but not ahead', async () => {

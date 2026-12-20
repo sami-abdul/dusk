@@ -465,7 +465,11 @@ export class OnboardingStore {
         .get(sha256(trimmed), shortHash ?? '-', nowIso) as { id: string } | undefined;
       if (!row) return false;
       this.db.prepare('UPDATE onboarding_pair_codes SET consumed_at = ? WHERE id = ?').run(nowIso, row.id);
-      this.write({ ...this.read(), mobilePaired: true });
+      // The version guards the draft. Pairing the phone mid-setup must not make the setup window's
+      // next save look stale, so the flag is written without moving it. read() recreates a row that
+      // was deleted by hand.
+      this.read();
+      this.db.prepare('UPDATE onboarding_state SET mobile_app_paired = 1, updated_at = ? WHERE id = 1').run(nowIso);
       return true;
     });
   }

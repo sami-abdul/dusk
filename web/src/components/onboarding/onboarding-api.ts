@@ -8,6 +8,13 @@ import type {
   WorkspaceClusterOverride,
 } from './onboarding-types';
 
+/** Another window, or the phone pairing, saved setup first. `state` is what the server holds now. */
+export class OnboardingConflictError extends ApiError {
+  constructor(message: string, readonly state: OnboardingStateDto) {
+    super(message, 409, true);
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'same-origin',
@@ -18,15 +25,18 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     if (res.status === 401) notifyUnauthorized();
     let message = `HTTP ${res.status}`;
     let serverMessage = false;
+    let current: unknown;
     try {
-      const body = (await res.json()) as { error?: unknown };
+      const body = (await res.json()) as { error?: unknown; state?: unknown };
       if (typeof body?.error === 'string' && body.error.trim()) {
         message = body.error;
         serverMessage = true;
       }
+      current = body?.state;
     } catch {
       // not JSON
     }
+    if (res.status === 409 && isOnboardingState(current)) throw new OnboardingConflictError(message, current);
     throw new ApiError(message, res.status, serverMessage);
   }
   try {
@@ -64,14 +74,59 @@ function state(body: { state?: unknown }): OnboardingStateDto {
   return body.state;
 }
 
+/** Called inside the write, before the next one leaves, so a version kept from them is never stale. */
+export interface SaveHooks {
+  onSaved?: (state: OnboardingStateDto) => void;
+  /** Another window or the phone pairing saved first. The patch is built again and sent once more. */
+  onConflict?: (state: OnboardingStateDto) => void;
+}
+
+interface CompleteBody {
+  skipped?: boolean;
+  preferences?: OnboardingPreferencesPatch;
+  mobileNudgeDismissed?: boolean;
+  /** Refuse the commit when another window saved setup since this one last read it. */
+  expectedVersion?: number;
+}
+
 const post = (body: unknown): RequestInit => ({ method: 'POST', body: JSON.stringify(body) });
+
+let writes: Promise<unknown> = Promise.resolve();
+/**
+ * Onboarding writes leave one at a time, in the order they were made, so a draft save still on its
+ * way never lands after `/complete` and undoes it.
+ */
+function inOrder<T>(write: () => Promise<T>): Promise<T> {
+  const run = writes.then(write, write);
+  writes = run.catch(() => undefined);
+  return run;
+}
 
 export const onboardingApi = {
   async getState(): Promise<OnboardingStateDto> {
     return state(await request<{ state?: unknown }>('/api/onboarding/state'));
   },
-  async patchState(patch: OnboardingStatePatch): Promise<OnboardingStateDto> {
-    return state(await request<{ state?: unknown }>('/api/onboarding/state', { method: 'PATCH', body: JSON.stringify(patch) }));
+  /**
+   * Saves a draft. A patch built by a function is built as it leaves, so it carries the newest
+   * `expectedVersion`. With `onConflict`, a refused patch is built and sent once more on top of what
+   * the server holds; without it, the refusal throws OnboardingConflictError.
+   */
+  patchState(patch: OnboardingStatePatch | (() => OnboardingStatePatch), hooks: SaveHooks = {}): Promise<OnboardingStateDto> {
+    return inOrder(async () => {
+      const send = async () => state(await request<{ state?: unknown }>('/api/onboarding/state', {
+        method: 'PATCH', body: JSON.stringify(typeof patch === 'function' ? patch() : patch),
+      }));
+      let next: OnboardingStateDto;
+      try {
+        next = await send();
+      } catch (err) {
+        if (!(err instanceof OnboardingConflictError) || !hooks.onConflict) throw err;
+        hooks.onConflict(err.state);
+        next = await send();
+      }
+      hooks.onSaved?.(next);
+      return next;
+    });
   },
   async scanPreview(body: { workspaceOverrides?: WorkspaceClusterOverride[]; refresh?: boolean } = {}): Promise<ScanPreviewResult> {
     const res = await request<{ preview?: ScanPreviewResult }>('/api/onboarding/scan-preview', post(body));
@@ -80,19 +135,22 @@ export const onboardingApi = {
     }
     return res.preview;
   },
-  async complete(body: {
-    skipped?: boolean;
-    preferences?: OnboardingPreferencesPatch;
-    mobileNudgeDismissed?: boolean;
-  }): Promise<{ state: OnboardingStateDto; applied: boolean; applyError: string | null }> {
-    const res = await request<{ state?: unknown; applied?: boolean; applyError?: string | null }>(
-      '/api/onboarding/complete',
-      post(body)
-    );
-    return { state: state(res), applied: res.applied !== false, applyError: res.applyError ?? null };
+  complete(
+    body: CompleteBody | (() => CompleteBody),
+    hooks: Pick<SaveHooks, 'onSaved'> = {}
+  ): Promise<{ state: OnboardingStateDto; applied: boolean; applyError: string | null }> {
+    return inOrder(async () => {
+      const res = await request<{ state?: unknown; applied?: boolean; applyError?: string | null }>(
+        '/api/onboarding/complete',
+        post(typeof body === 'function' ? body() : body)
+      );
+      const next = state(res);
+      hooks.onSaved?.(next);
+      return { state: next, applied: res.applied !== false, applyError: res.applyError ?? null };
+    });
   },
-  async reset(): Promise<OnboardingStateDto> {
-    return state(await request<{ state?: unknown }>('/api/onboarding/reset', post({})));
+  reset(): Promise<OnboardingStateDto> {
+    return inOrder(async () => state(await request<{ state?: unknown }>('/api/onboarding/reset', post({}))));
   },
   async mobilePairCode(): Promise<MobilePairSession> {
     const res = await request<{ session?: MobilePairSession }>('/api/onboarding/mobile-pair-code', post({}));

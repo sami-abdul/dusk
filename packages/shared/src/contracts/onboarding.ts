@@ -176,6 +176,14 @@ export interface MobilePairSession {
   install: { appStore: string | null; testFlight: string | null; android: string | null };
 }
 
+/**
+ * `POST /api/onboarding/mobile-pair-redeem`, sent by the phone app. `code` is the QR deep link's
+ * secret or the typed short code. A code works once, until it expires or a newer code replaces it.
+ */
+export interface MobilePairRedeemRequest {
+  code: string;
+}
+
 /** `GET /api/onboarding/state`. */
 export interface OnboardingStateDto {
   status: OnboardingStatus;

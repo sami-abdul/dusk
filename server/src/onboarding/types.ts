@@ -4,7 +4,7 @@ import {
   normalizeClusterLabel, T3_MCP_SERVER_NAME_PATTERN,
   type AlertPreferences, type ConnectorIntents, type MaintenanceModelConfig, type OnboardingCompleteInput,
   type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
-  type ScanPreviewRequest, type WorkspaceClusterOverride,
+  type MobilePairRedeemRequest, type ScanPreviewRequest, type WorkspaceClusterOverride,
 } from '@dusk/shared/types';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { EFFORT_PATTERN } from '../services/automation-llm.js';
@@ -18,7 +18,7 @@ export {
 } from '@dusk/shared/types';
 export type {
   AlertPreferences, ConnectorIntents, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
-  MobilePairSession, OAuthConnectorId, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
+  MobilePairRedeemRequest, MobilePairSession, OAuthConnectorId, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
   OnboardingStateDto, OnboardingStatePatch, OnboardingStatus, OnboardingStepId, QuietHoursConfig,
   ScanPreviewRequest, ScanPreviewResult, WorkspaceCluster, WorkspaceClusterOverride,
 } from '@dusk/shared/types';
@@ -207,3 +207,10 @@ export const scanPreviewRequestSchema = z
     refresh: z.boolean().optional(),
   })
   .strict() satisfies z.ZodType<ScanPreviewRequest>;
+
+export const mobilePairRedeemSchema = z
+  .object({
+    /** The QR secret or the typed short code. The store hashes it and never keeps it. */
+    code: z.string().trim().min(1).max(128),
+  })
+  .strict() satisfies z.ZodType<MobilePairRedeemRequest>;

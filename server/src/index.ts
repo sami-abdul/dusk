@@ -953,7 +953,10 @@ export async function createApp(opts?: {
     if (
       config.apiToken &&
       decodedPath !== '/api/health' &&
-      decodedPath !== '/api/auth/session'
+      decodedPath !== '/api/auth/session' &&
+      // The phone has no session before it pairs. The single-use pairing code it posts is the
+      // credential, the route is rate limited, and a redeem returns no token.
+      !(req.method === 'POST' && decodedPath === '/api/onboarding/mobile-pair-redeem')
     ) {
       const authHeader = req.headers.authorization ?? '';
       const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
