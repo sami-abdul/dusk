@@ -306,6 +306,44 @@ function normalizeDraftReceiptBodyHash(body: string): string {
     .digest('hex');
 }
 
+function matchesDraftBodyHash(text: string, hash: string): boolean {
+  const expected = hash.toLowerCase().replace(/^sha256:/, '');
+  return crypto.createHash('sha256').update(text).digest('hex') === expected ||
+    normalizeDraftReceiptBodyHash(text) === expected;
+}
+
+function cardDraft({ metadata }: InboxCard) {
+  const { draftId, commsId, draftContact, recipient, contact, draftChannel, draftBody, draftText } = metadata;
+  return {
+    id: typeof draftId === 'string' && draftId ? draftId : typeof commsId === 'string' && commsId ? commsId : null,
+    contact: typeof draftContact === 'string' ? draftContact : typeof recipient === 'string' ? recipient :
+      typeof contact === 'string' ? contact : null,
+    channel: typeof draftChannel === 'string' ? draftChannel : null,
+    body: typeof draftBody === 'string' ? draftBody : typeof draftText === 'string' ? draftText : null,
+  };
+}
+
+function draftContactKey(contact: string | null) {
+  return contact?.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ') ?? null;
+}
+
+function draftChannelKey(channel: string | null) {
+  return channel === null ? null : normalizeCommsChannel(channel).toLowerCase();
+}
+
+function matchesDraftRecipient(
+  draft: { contact: string | null; channel: string | null },
+  expectedContact?: string | null, expectedChannel?: string | null
+): boolean {
+  return (expectedContact === undefined || draftContactKey(draft.contact) === draftContactKey(expectedContact)) &&
+    (expectedChannel === undefined || draftChannelKey(draft.channel) === draftChannelKey(expectedChannel));
+}
+
+const changedDraft = {
+  error: 'This draft recipient, channel, or content changed. Review the latest version before confirming.',
+  dispatchFailedBeforeDelivery: true,
+};
+
 function buildCardConfirmReceiptKeys(
   card: InboxCard,
   requestKey: string | null,
@@ -313,12 +351,7 @@ function buildCardConfirmReceiptKeys(
 ): string[] {
   const keys: string[] = [];
   if (requestKey) keys.push(`req:${requestKey}`);
-  const draftId =
-    typeof card.metadata.draftId === 'string' && card.metadata.draftId
-      ? card.metadata.draftId
-      : typeof card.metadata.commsId === 'string' && card.metadata.commsId
-        ? card.metadata.commsId
-        : null;
+  const { id: draftId, contact, channel } = cardDraft(card);
   const draftBody =
     typeof card.metadata.draftBody === 'string' && card.metadata.draftBody.trim()
       ? card.metadata.draftBody
@@ -326,18 +359,8 @@ function buildCardConfirmReceiptKeys(
         ? card.metadata.draftText
         : null;
   const bodyHash = draftBody ? normalizeDraftReceiptBodyHash(draftBody) : null;
-  const draftContactRaw =
-    typeof card.metadata.draftContact === 'string'
-      ? card.metadata.draftContact
-      : typeof card.metadata.recipient === 'string'
-        ? card.metadata.recipient
-        : typeof card.metadata.contact === 'string'
-          ? card.metadata.contact
-          : '';
-  const contactKey = draftContactRaw.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-  const draftChannelRaw =
-    typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : '';
-  const channelKey = draftChannelRaw ? normalizeCommsChannel(draftChannelRaw).toLowerCase() : '';
+  const contactKey = draftContactKey(contact);
+  const channelKey = channel && draftChannelKey(channel);
 
   if (draftId) {
     // Cards with an explicit draftId scope receipts strictly to that draftId (and exact source ask)
@@ -1357,6 +1380,11 @@ export async function createApp(opts?: {
         lane: z.enum(['min', 'max']).nullable().optional(),
         expectedAskMessageId: z.string().max(200).nullable().optional(),
         expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
+        expectedBodyHash: z.string().min(1).max(128).optional(),
+        expectedDraftBody: z.string().max(50_000).optional(),
+        expectedDraftId: z.string().max(256).nullable().optional(),
+        expectedDraftContact: z.string().max(256).nullable().optional(),
+        expectedDraftChannel: z.string().max(128).nullable().optional(),
         expectedItems: z.array(z.object({
           ask: z.string(), defaultAction: z.string().optional().default(''), deadlinePkt: z.string().nullable().optional(),
         })).max(64).optional(),
@@ -1378,11 +1406,22 @@ export async function createApp(opts?: {
     const nativeLockState: { lock: NativePromptLock | null } = { lock: null };
     try {
       const card = store.getCardById(id);
-      // A sync can replace the proposal or prompt in place without changing
+      // A sync can replace a draft, proposal or prompt in place without changing
       // the ask message ID. Check the client's version again after each read.
       const clientItems = body.expectedItems?.map(hashDecisionItem);
       const clientHash = body.expectedQuestionsHash?.toLowerCase() ?? null;
       const originalPrompt = nativeInputRequest(card);
+      const checkRecipient = body.expectedDraftId !== undefined || body.expectedDraftContact !== undefined ||
+        body.expectedDraftChannel !== undefined;
+      const matchesExpectedDraft = (current: InboxCard) => {
+        if (!checkRecipient && body.expectedBodyHash === undefined && body.expectedDraftBody === undefined) return true;
+        const draft = cardDraft(current);
+        const text = draft.body ?? current.body;
+        return (body.expectedDraftId === undefined || body.expectedDraftId === draft.id) &&
+          matchesDraftRecipient(draft, body.expectedDraftContact, body.expectedDraftChannel) &&
+          (body.expectedDraftBody === undefined || body.expectedDraftBody.trim() === text.trim()) &&
+          (body.expectedBodyHash === undefined || matchesDraftBodyHash(text, body.expectedBodyHash));
+      };
       const rejectStaleReply = (current: InboxCard | null) => {
         const prompt = nativeInputRequest(current);
         if (body.expectedQuestionsHash !== undefined && (
@@ -1392,6 +1431,13 @@ export async function createApp(opts?: {
             prompt.requestId !== originalPrompt?.requestId || prompt.turnItemId !== originalPrompt?.turnItemId))
         )) {
           reply.code(409).send(staleReplyQuestions);
+          return true;
+        }
+        if (current && !matchesExpectedDraft(current)) {
+          reply.code(409).send(checkRecipient ? changedDraft : {
+            error: 'This draft changed. Review the latest version before confirming.',
+            dispatchFailedBeforeDelivery: true,
+          });
           return true;
         }
         if (current && ((clientItems && !cardItemsMatch(current, clientItems)) ||
@@ -1417,34 +1463,17 @@ export async function createApp(opts?: {
       }
 
       if (!card.threadId) return reply.code(400).send({ error: 'No T3 thread is linked to this card' });
+      const { id: draftId, contact: cardDraftContact, channel: cardDraftChannel, body: cardDraftBody } = cardDraft(card);
       if (body.confirmSent && card.kind === 'outbound_draft') {
-        const draftIdKey =
-          typeof card.metadata.draftId === 'string' && card.metadata.draftId
-            ? card.metadata.draftId
-            : typeof card.metadata.commsId === 'string' && card.metadata.commsId
-              ? card.metadata.commsId
-              : null;
-        const draftContactRaw =
-          typeof card.metadata.draftContact === 'string'
-            ? card.metadata.draftContact
-            : typeof card.metadata.recipient === 'string'
-              ? card.metadata.recipient
-              : typeof card.metadata.contact === 'string'
-                ? card.metadata.contact
-                : '';
-        const draftContactKey = draftContactRaw.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
-        const draftChannelRaw =
-          typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : '';
-        const draftChannelKey = draftChannelRaw
-          ? normalizeCommsChannel(draftChannelRaw).toLowerCase()
-          : '';
+        const contactKey = draftContactKey(cardDraftContact);
+        const channelKey = cardDraftChannel && draftChannelKey(cardDraftChannel);
         const keysToAcquire: string[] = [];
-        if (draftIdKey) keysToAcquire.push(`draft:${draftIdKey}`);
-        if (draftContactKey) {
-          if (draftChannelKey) {
-            keysToAcquire.push(`draft:${card.threadId}::${draftContactKey}::${draftChannelKey}`);
+        if (draftId) keysToAcquire.push(`draft:${draftId}`);
+        if (contactKey) {
+          if (channelKey) {
+            keysToAcquire.push(`draft:${card.threadId}::${contactKey}::${channelKey}`);
           }
-          keysToAcquire.push(`draft:${card.threadId}::${draftContactKey}`);
+          keysToAcquire.push(`draft:${card.threadId}::${contactKey}`);
         }
         if (keysToAcquire.some((k) => inFlightDraftConfirmKeys.has(k))) {
           return reply.code(409).send({ error: 'Confirmation for this draft is already in progress' });
@@ -1478,22 +1507,6 @@ export async function createApp(opts?: {
       const requestKey = clientRequestKey(body.clientRequestId, 'reply', id);
       // Keep the original draft receipt keys so earlier confirmations still reconcile.
       const draftRequestKey = body.clientRequestId ? JSON.stringify([id, body.clientRequestId]) : null;
-      const cardDraftContact =
-        typeof card.metadata.draftContact === 'string'
-          ? card.metadata.draftContact
-          : typeof card.metadata.recipient === 'string'
-            ? card.metadata.recipient
-            : typeof card.metadata.contact === 'string'
-              ? card.metadata.contact
-              : null;
-      const cardDraftChannel =
-        typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : null;
-      const cardDraftBody =
-        typeof card.metadata.draftBody === 'string'
-          ? card.metadata.draftBody
-          : typeof card.metadata.draftText === 'string'
-            ? card.metadata.draftText
-            : null;
       const hasLegacyCommsPartner =
         body.confirmSent &&
         card.kind === 'outbound_draft' &&
@@ -1792,7 +1805,7 @@ export async function createApp(opts?: {
       const freshCard = store.getCardById(card.id);
       // For explicit slide-to-confirm sends, allow completing even if another tab snoozed the card
       // while T3 notification was in flight so the card and paired Comms draft never desync.
-      const stillSameAsk = cardAskStillMatches(
+      const stillSameAsk = freshCard !== null && matchesExpectedDraft(freshCard) && cardAskStillMatches(
         freshCard,
         expectedAskMsgId,
         expectedItemHashes,
@@ -1806,12 +1819,6 @@ export async function createApp(opts?: {
             });
             // Only approve the exact matching draft when explicitly confirmed via slide-to-confirm
             if (body.confirmSent && card.kind === 'outbound_draft' && card.threadId) {
-              const draftId =
-                typeof card.metadata.draftId === 'string'
-                  ? card.metadata.draftId
-                  : typeof card.metadata.commsId === 'string'
-                    ? card.metadata.commsId
-                    : null;
               store.approvePendingDraftCommsForThread(card.threadId, cardDraftContact, {
                 draftId,
                 channel: cardDraftChannel,
@@ -3297,6 +3304,8 @@ export async function createApp(opts?: {
         action: z.enum(['approved_sent', 'archive', 'request_revision']),
         revisionNote: z.string().max(4000).optional(),
         expectedBodyHash: z.string().min(1).max(128).optional(),
+        expectedContact: z.string().max(256).nullable().optional(),
+        expectedChannel: z.string().max(128).nullable().optional(),
         expectedEventId: z.string().max(256).nullable().optional(),
         expectedLastInboundAt: z.string().max(128).nullable().optional(),
         clientRequestId: z.string().min(1).max(128).optional(),
@@ -3348,13 +3357,11 @@ export async function createApp(opts?: {
       };
       // Validate expected version hashes and event timestamps BEFORE inspecting or clearing
       // any uncertain confirmation reservation so a stale/rejected 409 can never clear a receipt.
-      if (body.expectedBodyHash !== undefined) {
-        const expected = body.expectedBodyHash.toLowerCase().replace(/^sha256:/, '');
-        const matches = [item.fullText, item.fullText.trim().replace(/\s+/g, ' ')].some((text) =>
-          crypto.createHash('sha256').update(text).digest('hex') === expected);
-        if (!matches) {
-          return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
-        }
+      if (!matchesDraftRecipient(item, body.expectedContact, body.expectedChannel)) {
+        return reply.code(409).send(changedDraft);
+      }
+      if (body.expectedBodyHash !== undefined && !matchesDraftBodyHash(item.fullText, body.expectedBodyHash)) {
+        return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
       }
       if (inboundChanged(item) || (body.expectedEventId !== undefined &&
           (item.sourceMessageId ?? null) !== body.expectedEventId)) {

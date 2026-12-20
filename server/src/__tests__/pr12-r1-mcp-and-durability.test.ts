@@ -2160,6 +2160,119 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it.each(['draftBody', 'draftText', 'body', 'during prompt read'])(
+    'rejects a replaced Inbox draft before dispatch and accepts the current version: %s', async (source) => {
+      const { send, submit, keys } = await fixture();
+      const { store } = server!;
+      const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+      const previous = 'Previous draft';
+      const current = '  New\n  draft  ';
+      const setDraft = (text: string) => store.upsertCard({
+        ...cardInput(), kind: 'outbound_draft', body: source === 'body' ? text : previous,
+        metadata: source === 'body' ? {} : { [source === 'draftText' ? 'draftText' : 'draftBody']: text },
+      });
+      const confirm = (version: { expectedBodyHash?: string; expectedDraftBody?: string }) => submit({
+        url: mutations[1].url,
+        body: { message: 'Confirmed sent.', confirmSent: true, expectedAskMessageId: 'ask-one', ...version },
+      });
+      if (source === 'during prompt read') {
+        setDraft(previous);
+        vi.spyOn(t3, 'runT3Sql').mockImplementationOnce(async () => {
+          setDraft(current);
+          return { rows: [], error: null };
+        });
+      } else setDraft(current);
+      for (const version of [
+        { expectedBodyHash: digest(previous) },
+        { expectedDraftBody: previous },
+        { expectedDraftBody: previous, expectedBodyHash: digest(current) },
+      ]) {
+        const stale = await confirm(version);
+        expect(stale.statusCode).toBe(409);
+        expect(stale.json()).toEqual({
+          error: 'This draft changed. Review the latest version before confirming.',
+          dispatchFailedBeforeDelivery: true,
+        });
+      }
+      expect(keys()).toEqual([]);
+      expect(store.db.prepare('SELECT * FROM t3_confirm_receipts').all()).toEqual([]);
+      expect(store.getCardById('card-one')?.status).toBe('open');
+      expect(send).not.toHaveBeenCalled();
+      const result = await confirm({
+        expectedBodyHash: source === 'draftBody' ? digest(current) : 'SHA256:' + digest('New draft').toUpperCase(),
+        expectedDraftBody: current.trim(),
+      });
+      expect(result.statusCode).toBe(200);
+      expect(send).toHaveBeenCalledOnce();
+      expect(store.getCardById('card-one')?.status).toBe('done');
+    }
+  );
+
+  it.each([
+    ['held-contact', { draftContact: 'Other recipient' }],
+    ['held-channel', { draftChannel: 'WhatsApp' }],
+    ['held-id', { draftId: 'draft-two' }],
+  ] as const)('blocks a transferred Inbox confirmation with unchanged text: %s', async (_, change) => {
+    const { send, submit, keys } = await fixture();
+    const { store } = server!;
+    const original = { draftId: 'draft-one', draftContact: 'Recipient', draftChannel: 'Email', draftBody: 'Body' };
+    store.upsertCard({ ...cardInput(), kind: 'outbound_draft', metadata: original });
+    const confirm = () => submit({ url: mutations[1].url, body: {
+      message: 'Confirmed sent.', confirmSent: true, expectedAskMessageId: 'ask-one',
+      expectedDraftId: 'draft-one', expectedDraftContact: '  ＲECIPIENT  ', expectedDraftChannel: 'Gmail',
+      expectedDraftBody: 'Body',
+    } });
+    vi.spyOn(t3, 'runT3Sql').mockImplementationOnce(async () => {
+      store.updateCardMetadata('card-one', { ...original, ...change });
+      return { rows: [], error: null };
+    });
+    for (const stage of ['during lookup', 'already replaced']) {
+      const result = await confirm();
+      expect(result.statusCode, stage).toBe(409);
+      expect(result.json()).toEqual({
+        error: 'This draft recipient, channel, or content changed. Review the latest version before confirming.',
+        dispatchFailedBeforeDelivery: true,
+      });
+    }
+    expect(send).not.toHaveBeenCalled();
+    expect(keys()).toEqual([]);
+    expect(store.getCardById('card-one')?.status).toBe('open');
+    expect(store.getCommsById('draft-one')?.state).toBe('pending_review');
+    store.updateCardMetadata('card-one', original);
+    expect((await confirm()).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a replacement draft open when it arrives after dispatch starts', async () => {
+    const { send, submit } = await fixture();
+    const { store } = server!;
+    store.upsertCard({ ...cardInput(), kind: 'outbound_draft', metadata: { draftBody: 'Original' } });
+    send.mockImplementationOnce(async () => {
+      store.updateCardMetadata('card-one', { draftBody: 'Replacement' });
+      return { ok: true, stdout: '', stderr: '' };
+    });
+    const result = await submit({ url: mutations[1].url, body: {
+      message: 'Confirmed sent.', confirmSent: true, expectedDraftBody: 'Original',
+    } });
+    expect(result.statusCode).toBe(200);
+    expect(result.json().askSuperseded).toBe(true);
+    expect(store.getCardById('card-one')).toMatchObject({ status: 'open', metadata: { draftBody: 'Replacement' } });
+  });
+
+  it('checks the recipient and channel on Comms confirmations before reserving the client ID', async () => {
+    const { send, submit, keys } = await fixture();
+    const confirm = (expectedContact: string | null, expectedChannel: string) => submit({
+      ...confirmDraft, body: { ...confirmDraft.body, expectedContact, expectedChannel },
+    });
+    expect((await confirm('Other', 'Email')).statusCode).toBe(409);
+    expect((await confirm(null, 'Email')).statusCode).toBe(409);
+    expect((await confirm('Recipient', 'Slack')).statusCode).toBe(409);
+    expect(keys()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    expect((await confirm(' recipient ', 'Mail')).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('keeps a generic late confirmation uncertain when the thread has a sibling draft', async () => {
     const db = fixtureProjection();
     const { send, submit } = await fixture();
