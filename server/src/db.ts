@@ -584,14 +584,22 @@ export class Store {
     ).get(threadId, targetCardId));
   }
 
-  // The unique insert is both the check and the reservation, even across
-  // server processes. An interrupted dispatch stays reserved after restart.
-  reserveClientRequest(key: string): boolean {
+  // A retry must claim an uncertain attempt atomically, including across
+  // processes. In-flight requests and successful sends stay reserved.
+  reserveClientRequest(key: string, retryUncertain = false): boolean {
     const result = this.db.prepare(
       `INSERT INTO client_request_reservations (request_key, created_at)
-       VALUES (?, ?) ON CONFLICT(request_key) DO NOTHING`
-    ).run(key, new Date().toISOString());
+       VALUES (?, ?) ON CONFLICT(request_key) DO UPDATE
+       SET status = 'reserved', created_at = excluded.created_at
+       WHERE ? = 1 AND client_request_reservations.status = 'uncertain'`
+    ).run(key, new Date().toISOString(), retryUncertain ? 1 : 0);
     return result.changes === 1;
+  }
+
+  markClientRequestUncertain(key: string): void {
+    this.db.prepare(
+      "UPDATE client_request_reservations SET status = 'uncertain' WHERE request_key = ? AND status = 'reserved'"
+    ).run(key);
   }
 
   releaseClientRequest(key: string): void {

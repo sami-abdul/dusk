@@ -1476,8 +1476,8 @@ describe('durable client request IDs', () => {
     return { send, launch, submit, keys, restart: start };
   }
 
-  it.each(['open', 'snoozed', 'hidden'] as const)(
-    'blocks all six non-native sends before reservation while a native question is %s', async (status) => {
+  it.each(['open', 'snoozed', 'hidden', 'done'] as const)(
+    'blocks all six non-native sends before reservation while a waiting question is locally %s', async (status) => {
       const { send, submit, keys } = await fixture();
       const { store } = server!;
       const input = cardInput();
@@ -1485,8 +1485,14 @@ describe('durable client request IDs', () => {
         ...input, items: [{ ...input.items[0], defaultAction: 'Use three retries', hasDefault: true, reversible: true }],
       });
       store.upsertCard({
-        ...cardInput(), id: 'native', fingerprint: 'native', status, metadata: { t3RuntimeRequest: read },
+        ...cardInput(), id: 'native', fingerprint: 'native', metadata: { t3RuntimeRequest: { ...read, turnItemId } },
       });
+      store.updateCardStatus('native', status);
+      if (status === 'done') {
+        const db = fixtureProjection();
+        db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)')
+          .run(turnItemId, threadId, 'user_input_request', 'waiting', now, JSON.stringify({ requestId, questions }));
+      }
       const reserve = vi.spyOn(store, 'reserveClientRequest');
       const receipt = vi.spyOn(store, 'recordT3ConfirmReceipts');
       const record = vi.spyOn(store, 'recordDispatchedReply');
@@ -1509,11 +1515,54 @@ describe('durable client request IDs', () => {
       expect(keys()).toEqual([]);
       expect(send).not.toHaveBeenCalled();
       expect(store.getCommsById('draft-one')?.state).toBe('pending_review');
-      store.updateCardStatus('native', 'done');
+      if (status === 'done') {
+        expect(store.getCardById('native')?.status).toBe('done');
+        projection!.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
+      } else store.updateCardStatus('native', 'done');
       for (const action of actions) expect((await submit(action)).statusCode, action.url).toBe(200);
       expect(send).toHaveBeenCalledTimes(actions.length);
     }
   );
+
+  it.each(['pending', 'in_progress'])('checks unsynced %s questions and allows only the matching native answer', async (status) => {
+    const db = fixtureProjection();
+    const { submit, send } = await fixture();
+    const insert = db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('other', 'thread-two', 'user_input_request', status, now, '{}');
+    insert.run('cancelled', threadId, 'user_input_request', 'cancelled', now, '{}');
+    insert.run('approval', threadId, 'approval_request', 'waiting', now, '{}');
+    expect((await submit(mutations[1], 'unrelated')).statusCode).toBe(200);
+    insert.run(turnItemId, threadId, 'user_input_request', status, now, JSON.stringify({ requestId, questions }));
+    expect((await submit(mutations[1])).statusCode).toBe(409);
+    server!.store.upsertCard({
+      ...cardInput(), id: 'native', fingerprint: 'native', metadata: { t3RuntimeRequest: { ...read, turnItemId } },
+    });
+    const answer = { url: '/api/cards/native/reply', body: { message: 'Blue' } };
+    expect((await submit(answer)).statusCode).toBe(200);
+    expect(send.mock.calls[1].slice(1)).toEqual([threadId, 'Blue']);
+    insert.run('replacement', threadId, 'user_input_request', 'waiting', now, '{}');
+    expect((await submit(answer, 'another')).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks the cached prompt and the target ask after a live prompt lookup', async () => {
+    const { submit, send, keys } = await fixture();
+    const { store } = server!;
+    const sql = vi.spyOn(t3, 'runT3Sql');
+    sql.mockImplementationOnce(async () => {
+      store.upsertCard({ ...cardInput(), id: 'native', fingerprint: 'native', metadata: { t3RuntimeRequest: read } });
+      return { rows: [], error: null };
+    });
+    expect((await submit(mutations[1])).statusCode).toBe(409);
+    store.updateCardStatus('native', 'done');
+    sql.mockImplementationOnce(async () => {
+      store.upsertCard({ ...cardInput(), askMessageId: 'new-ask' });
+      return { rows: [], error: null };
+    });
+    expect((await submit(mutations[1])).statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    expect(keys()).toEqual([]);
+  });
 
   it.each([...mutations, confirmDraft])('releases $key on CLI ECONNREFUSED and accepts the same ID once', async (mutation) => {
     const { send, launch, submit, keys, restart } = await fixture();
@@ -1535,6 +1584,8 @@ describe('durable client request IDs', () => {
     ['connection refused', '', true],
     ['server is not running', '', true],
     ['no running T3 server', '', true],
+    ['No running server', '', true],
+    ['No running T3 Code server found. Nothing was sent.', '', true],
     ['failed to connect', '', true],
     ['cannot connect', '', true],
     ['socket hang up', '', true],
@@ -1598,7 +1649,7 @@ describe('durable client request IDs', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('does not use confirmNotDelivered to retry an ordinary reply or a previously used client ID', async () => {
+  it('does not let confirmNotDelivered replay a successful reply or reuse it for a draft confirmation', async () => {
     const { send, submit } = await fixture();
     const reply = mutations[1];
     expect((await submit(reply)).statusCode).toBe(200);
@@ -1608,6 +1659,79 @@ describe('durable client request IDs', () => {
     send.mockResolvedValueOnce({ ok: false, timedOut: true, stdout: '', stderr: 'Timeout' });
     expect((await submit(confirmation, 'different')).statusCode).toBe(504);
     expect((await submit({ ...confirmation, body: { ...confirmation.body, confirmNotDelivered: true } })).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(mutations)('only reclaims uncertain $key on explicit retry after validation and restart', async (mutation) => {
+    const { send, launch, submit, keys, restart } = await fixture();
+    const retry = { ...mutation, body: { ...mutation.body, confirmNotDelivered: true } };
+    const lost = { ok: false, threadId: null, stdout: '', stderr: 'Connection lost', failedBeforeDelivery: false };
+    const attempt = mutation.key === 'thread-start' ? launch : send;
+    attempt.mockResolvedValueOnce({ ...lost, timedOut: true }).mockResolvedValueOnce(lost);
+    expect((await submit(mutation)).statusCode).toBe(504);
+    await restart();
+    expect((await submit(mutation)).statusCode).toBe(409);
+    if (mutation.key === 'thread-start') {
+      vi.mocked(t3.lookupActiveT3Project).mockResolvedValueOnce({ exists: true, excluded: true, title: 'Excluded' });
+    } else {
+      vi.spyOn(t3, 'checkThreadExclusionStatus').mockResolvedValueOnce('excluded');
+    }
+    expect((await submit(retry)).statusCode).toBe(403);
+    expect((await submit(mutation)).statusCode).toBe(409);
+    expect(attempt).toHaveBeenCalledOnce();
+    expect((await submit(retry)).statusCode).toBe(502);
+    expect((await submit(mutation)).statusCode).toBe(409);
+    await restart();
+    attempt.mockImplementationOnce(async () => {
+      expect(keys()).toEqual([mutation.key + ':one']);
+      expect((await submit(retry)).statusCode).toBe(409);
+      return { ok: true, threadId, stdout: '', stderr: '' };
+    });
+    expect((await submit(retry)).statusCode).toBe(200);
+    await restart();
+    expect((await submit(retry)).statusCode).toBe(409);
+    expect((await submit(mutation)).statusCode).toBe(409);
+    expect(attempt).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(mutations.slice(1))('preserves the uncertain $key reservation on stale or prompt-blocked retries', async (mutation) => {
+    const { send, submit } = await fixture();
+    const retry = { ...mutation, body: { ...mutation.body, confirmNotDelivered: true } };
+    send.mockResolvedValueOnce({ ok: false, timedOut: true, stdout: '', stderr: 'Timeout' });
+    expect((await submit(mutation)).statusCode).toBe(504);
+    const stale = { ...retry.body, expectedAskMessageId: 'old', expectedBodyHash: 'old' };
+    expect((await submit({ ...retry, body: stale })).statusCode).toBe(409);
+    expect((await submit(mutation)).statusCode).toBe(409);
+    const db = fixtureProjection();
+    db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)')
+      .run(turnItemId, threadId, 'user_input_request', 'waiting', now, '{}');
+    const conflict = await submit(retry);
+    expect(conflict.statusCode).toBe(409);
+    expect(conflict.json().error).toMatch(/native T3 prompt/);
+    db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
+    expect((await submit(mutation)).statusCode).toBe(409);
+    expect((await submit(retry)).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a revision reserved when a newer inbound message arrives during the live prompt check', async () => {
+    const { submit, send } = await fixture();
+    const action = mutations[3];
+    const retry = (expectedLastInboundAt: string) => submit({
+      ...action, body: { ...action.body, expectedLastInboundAt, confirmNotDelivered: true },
+    });
+    send.mockResolvedValueOnce({ ok: false, timedOut: true, stdout: '', stderr: 'Timeout' });
+    expect((await submit(action)).statusCode).toBe(504);
+    const newer = new Date(Date.parse(now) + 1000).toISOString();
+    const { store } = server!;
+    vi.spyOn(t3, 'runT3Sql').mockImplementationOnce(async () => {
+      store.upsertCommsItem({ ...store.getCommsById('draft-one')!, lastInboundAt: newer });
+      return { rows: [], error: null };
+    });
+    expect((await retry(now)).statusCode).toBe(409);
+    expect((await submit(action)).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledOnce();
+    expect((await retry(newer)).statusCode).toBe(200);
     expect(send).toHaveBeenCalledTimes(2);
   });
 

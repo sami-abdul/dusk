@@ -36,6 +36,7 @@ import {
   lookupActiveT3Project,
   markOperatorMessages,
   parseClosingBlock,
+  runT3Sql,
 } from './collectors/t3.js';
 import {
   computeQuestionsHash,
@@ -388,10 +389,28 @@ export async function createApp(opts?: {
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
-  // T3 treats a thread message as the answer to a waiting question. Check
-  // after async preflight and before any durable reservation or dispatch.
-  function blockWaitingPrompt(reply: FastifyReply, threadId: string, targetCardId?: string): boolean {
-    if (!store.hasWaitingNativePrompt(threadId, targetCardId)) return false;
+  // T3 treats a thread message as the answer to a waiting question. Local
+  // Done and a missed sync are both possible while T3 is still waiting.
+  async function blockWaitingPrompt(reply: FastifyReply, threadId: string, card?: InboxCard): Promise<boolean> {
+    const request = card?.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
+    const target = (request?.type ?? request?.kind) === 'user_input_request' ? request : undefined;
+    const cached = () => store.hasWaitingNativePrompt(threadId, target && card?.id);
+    if (!cached()) {
+      const requestColumn = target ? ", json_extract(payload_json, '$.requestId') AS request_id" : '';
+      const result = await runT3Sql<{ type: string; turn_item_id: string; request_id?: string }>(config, `
+        SELECT type, turn_item_id${requestColumn} FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = '${threadId.replaceAll("'", "''")}' AND type = 'user_input_request'
+          AND status IN ('waiting', 'pending', 'in_progress')
+        LIMIT 2`);
+      const rows = result.rows.filter((row) => row?.type === 'user_input_request');
+      // A direct answer may target exactly one matching native request.
+      const answeringTarget = target && rows.length === 1 &&
+        (target.turnItemId || target.requestId) &&
+        (!target.turnItemId || target.turnItemId === rows[0].turn_item_id) &&
+        (!target.requestId || target.requestId === (rows[0].request_id ?? rows[0].turn_item_id));
+      // Recheck the cache after the history read, including when it was unavailable.
+      if ((!rows.length || answeringTarget) && !cached()) return false;
+    }
     reply.code(409).send({
       error: 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
       dispatchFailedBeforeDelivery: true,
@@ -550,10 +569,12 @@ export async function createApp(opts?: {
   const inFlightSettleThreads = new Set<string>();
   const inFlightPendingRequestResponses = new Set<string>();
   const inFlightThreadStartRequests = new Set<string>();
-  function reserveRequest(key: string | null, retryReceipts?: readonly string[]): boolean {
+  function reserveRequest(
+    key: string | null, { retryUncertain, retryReceipts }: { retryUncertain?: boolean; retryReceipts?: readonly string[] } = {}
+  ): boolean {
     try {
       if (!key) return true;
-      if (!retryReceipts) return store.reserveClientRequest(key);
+      if (!retryReceipts) return store.reserveClientRequest(key, retryUncertain);
       // A draft can share receipts across views. Replace a reservation only
       // for this uncertain client ID and draft version, without a gap on disk.
       return store.transaction(() => {
@@ -575,6 +596,18 @@ export async function createApp(opts?: {
       if (key) store.releaseClientRequest(key);
     } catch {
       throw new ClientRequestStorageError();
+    }
+  }
+
+  function recordFailedAttempt(key: string | null, preDelivery: boolean) {
+    if (!key) return;
+    if (preDelivery) return releaseUndelivered(key);
+    try {
+      store.markClientRequestUncertain(key);
+    } catch {
+      // Leave the original reservation intact. A storage failure after
+      // dispatch cannot be reported as evidence that nothing was sent.
+      console.warn('[dispatch] Could not mark the request as uncertain. Check T3 before retrying.');
     }
   }
 
@@ -1319,8 +1352,15 @@ export async function createApp(opts?: {
         }
       }
       if (!alreadyNotifiedT3) {
-        if (blockWaitingPrompt(reply, card.threadId, card.id)) return reply;
-        if (!reserveRequest(requestKey, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined)) {
+        if (await blockWaitingPrompt(reply, card.threadId, card)) return reply;
+        const latest = store.getCardById(id);
+        if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
+          return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
+        }
+        if (!reserveRequest(requestKey, {
+          retryUncertain: !body.confirmSent && body.confirmNotDelivered,
+          retryReceipts: hadPriorUncertainReceipt ? confirmReceiptKeys : undefined,
+        })) {
           return reply.code(409).send({ error: 'This reply was already dispatched. Check the thread before retrying.' });
         }
         const dispatchedAt = new Date().toISOString();
@@ -1374,7 +1414,8 @@ export async function createApp(opts?: {
               // ignore cleanup error
             }
           }
-          if (preDelivery) {
+          if (!body.confirmSent) recordFailedAttempt(requestKey, preDelivery);
+          else if (preDelivery) {
             releaseUndelivered(requestKey);
             if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
               try {
@@ -1520,6 +1561,7 @@ export async function createApp(opts?: {
           .default([]),
         markDone: z.boolean().optional(),
         clientRequestId: z.string().min(1).max(128).optional(),
+        confirmNotDelivered: z.boolean().optional().default(false),
       })
       .parse(req.body);
 
@@ -1572,21 +1614,21 @@ export async function createApp(opts?: {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         composed.message = await contextualReply(card, composed.message, body.decisions.map(({ index }) => index));
-        // Recheck the ask after both asynchronous history reads.
+        if (await blockWaitingPrompt(reply, card.threadId, card)) return reply;
+        // Recheck the ask after all asynchronous history reads.
         const beforeDispatch = store.getCardById(id);
         if (
-          !beforeDispatch ||
+          beforeDispatch?.threadId !== card.threadId ||
           beforeDispatch.status !== 'open' ||
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes)
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
-        if (blockWaitingPrompt(reply, card.threadId, card.id)) return reply;
         const progress = progressFor(beforeDispatch);
         if (!progress.ok) return reply.code(progress.status).send({ error: progress.error });
         composed.allResolved = progress.allResolved;
       }
-      if (!reserveRequest(decideRequestKey)) {
+      if (!reserveRequest(decideRequestKey, { retryUncertain: body.confirmNotDelivered })) {
         return reply.code(409).send({ error: 'This decision was already dispatched. Check the thread before retrying.' });
       }
       if (card.threadId) {
@@ -1625,7 +1667,7 @@ export async function createApp(opts?: {
           if (!res.timedOut && !emittedId) {
             store.deleteDispatchedReply(dispatchId);
           }
-          if (preDelivery) releaseUndelivered(decideRequestKey);
+          recordFailedAttempt(decideRequestKey, preDelivery);
           return reply
             .code(res.timedOut ? 504 : 502)
             .send({
@@ -1771,16 +1813,16 @@ export async function createApp(opts?: {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
         dispatchMsg = await contextualReply(card, dispatchMsg);
+        if (await blockWaitingPrompt(reply, card.threadId)) return reply;
         const beforeDispatch = store.getCardById(id);
         if (
-          !beforeDispatch ||
+          beforeDispatch?.threadId !== card.threadId ||
           beforeDispatch.status !== 'open' ||
           !cardAskStillMatches(beforeDispatch, expectedAskMsgId, expectedItemHashes) ||
           !sameRevisions(beforeDispatch)
         ) {
           return reply.code(409).send({ error: 'The ask changed or closed before dispatch. Refresh first.' });
         }
-        if (blockWaitingPrompt(reply, card.threadId)) return reply;
         const dispatchedAt = new Date().toISOString();
         let dispatchId: string;
         try {
@@ -2137,6 +2179,7 @@ export async function createApp(opts?: {
           emptyToUndefined,
           z.string().trim().min(1).max(200).optional()
         ),
+        confirmNotDelivered: z.boolean().optional().default(false),
       })
       .superRefine((val, ctx) => {
         if (Boolean(val.provider) !== Boolean(val.model)) {
@@ -2195,7 +2238,8 @@ export async function createApp(opts?: {
 
     const startRequestKey = clientRequestKey(body.clientRequestId, 'thread-start');
     if (startRequestKey) {
-      if (inFlightThreadStartRequests.has(startRequestKey) || !reserveRequest(startRequestKey)) {
+      if (inFlightThreadStartRequests.has(startRequestKey) ||
+          !reserveRequest(startRequestKey, { retryUncertain: body.confirmNotDelivered })) {
         return reply.code(409).send({
           error: 'This workstream launch was already submitted. Check Workstreams before retrying.',
         });
@@ -2221,7 +2265,7 @@ export async function createApp(opts?: {
     if (!res.ok || !res.threadId) {
       const preDelivery = res.failedBeforeDelivery === true && !res.timedOut &&
         !res.threadId && !extractDispatchedMessageId(res.stdout) && !parseStartedThreadOutput(res.stdout).threadId;
-      if (preDelivery) releaseUndelivered(startRequestKey);
+      recordFailedAttempt(startRequestKey, preDelivery);
       return reply
         .code(res.timedOut ? 504 : 502)
         .send({
@@ -2438,7 +2482,7 @@ export async function createApp(opts?: {
         detail: err instanceof Error ? err.message : String(err),
       });
     }
-    if (blockWaitingPrompt(reply, threadId)) return reply;
+    if (await blockWaitingPrompt(reply, threadId)) return reply;
     const res = await dispatchToT3Thread(config, threadId, `${body.lane} lane`);
     if (!res.ok) {
       return reply
@@ -2879,9 +2923,14 @@ export async function createApp(opts?: {
         }
       }
 
+      const inboundChanged = (current: CommsItem) =>
+        body.expectedLastInboundAt !== undefined &&
+        (current.lastInboundAt ?? current.lastActivityAt ?? current.createdAt ?? null) !== body.expectedLastInboundAt;
       const draftChanged = () => {
         const cur = store.getCommsById(id);
-        return !cur || cur.fullText !== item.fullText || cur.state !== item.state;
+        return !cur || cur.fullText !== item.fullText || cur.state !== item.state ||
+          cur.threadId !== item.threadId || cur.sourceMessageId !== item.sourceMessageId ||
+          cur.contact !== item.contact || cur.channel !== item.channel || inboundChanged(cur);
       };
       // Validate expected version hashes and event timestamps BEFORE inspecting or clearing
       // any uncertain confirmation reservation so a stale/rejected 409 can never clear a receipt.
@@ -2893,17 +2942,9 @@ export async function createApp(opts?: {
           return reply.code(409).send({ error: 'This conversation changed. Review the latest version.' });
         }
       }
-      if (
-        body.expectedEventId !== undefined &&
-        (item.sourceMessageId ?? null) !== (body.expectedEventId ?? null)
-      ) {
+      if (inboundChanged(item) || (body.expectedEventId !== undefined &&
+          (item.sourceMessageId ?? null) !== body.expectedEventId)) {
         return reply.code(409).send({ error: 'A newer message arrived. Review the conversation first.' });
-      }
-      if (body.expectedLastInboundAt !== undefined) {
-        const currentObservedAt = item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null;
-        if (currentObservedAt !== (body.expectedLastInboundAt ?? null)) {
-          return reply.code(409).send({ error: 'A newer message arrived. Review the conversation first.' });
-        }
       }
       // Enforce exclusion policy BEFORE inspecting or touching any uncertain confirmation receipt
       // so an excluded thread or policy lookup failure can never clear duplicate protection.
@@ -3035,6 +3076,7 @@ export async function createApp(opts?: {
         if (revExclusion === 'excluded') {
           return reply.code(403).send({ error: 'Thread is excluded by policy' });
         }
+        if (await blockWaitingPrompt(reply, item.threadId)) return reply;
         if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
         try {
           store.assertWritable();
@@ -3046,8 +3088,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        if (blockWaitingPrompt(reply, item.threadId)) return reply;
-        if (!reserveRequest(commsRequestKey)) {
+        if (!reserveRequest(commsRequestKey, { retryUncertain: body.confirmNotDelivered })) {
           return reply.code(409).send({ error: 'This revision request was already dispatched.' });
         }
         const res = await dispatchToT3Thread(
@@ -3058,7 +3099,7 @@ export async function createApp(opts?: {
         if (!res.ok) {
           const emittedId = Boolean(extractDispatchedMessageId(res.stdout));
           const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !emittedId;
-          if (preDelivery) releaseUndelivered(commsRequestKey);
+          recordFailedAttempt(commsRequestKey, preDelivery);
           return reply.code(res.timedOut ? 504 : 502).send({
             error: res.stderr || 'Failed to dispatch revision request',
             dispatchFailedBeforeDelivery: preDelivery,
@@ -3086,10 +3127,12 @@ export async function createApp(opts?: {
           confirmReceiptPersisted = store.recordT3ConfirmReceipts(confirmReceiptKeys, 'confirmed');
         }
       }
-      if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3 &&
-          blockWaitingPrompt(reply, item.threadId)) return reply;
-      if (!alreadyNotifiedT3 && !reserveRequest(commsRequestKey, hadPriorUncertainReceipt ? confirmReceiptKeys : undefined)) {
+          await blockWaitingPrompt(reply, item.threadId)) return reply;
+      if (draftChanged()) return reply.code(409).send({ error: 'The draft changed. Review the latest version.' });
+      if (!alreadyNotifiedT3 && !reserveRequest(commsRequestKey, {
+        retryReceipts: hadPriorUncertainReceipt ? confirmReceiptKeys : undefined,
+      })) {
         return reply.code(409).send({ error: 'This comms action was already submitted. Check the thread before retrying.' });
       }
       if (body.action === 'approved_sent' && item.threadId && !alreadyNotifiedT3) {

@@ -78,12 +78,12 @@ function serverConnectionFailed(code: number | null, stdout: string, stderr: str
   if (hasId.test(stdout) || /\b(?:ok|success)\b["']?\s*:\s*true/i.test(stdout) || parseStartedThreadOutput(stdout).threadId) {
     return false;
   }
-  const diagnostic = stderr + '\n' + stdout;
+  const diagnostic = (stderr + '\n' + stdout).replace(/\bnothing (?:was )?(?:sent|delivered)\b/gi, '');
   if (/\b(?:timed?\s*out|ETIMEDOUT|ECONNRESET|connected|delivered|submitted|accepted|sent|reconnect(?:ing)?)\b/i.test(diagnostic) ||
       /\bafter (?:connect|dispatch|send|writ)/i.test(diagnostic)) {
     return false;
   }
-  return /\b(?:ECONNREFUSED|connection refused|server is not running|no running (?:T3 )?server|failed to connect|cannot connect|socket hang up)\b/i.test(diagnostic) ||
+  return /\b(?:ECONNREFUSED|connection refused|server is not running|no running (?:T3 (?:Code )?)?server|failed to connect|cannot connect|socket hang up)\b/i.test(diagnostic) ||
     (/\bENOENT\b/i.test(diagnostic) && /(?:\.sock\b|\bsocket\b|\bconnect ENOENT\b)/i.test(diagnostic));
 }
 
