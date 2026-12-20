@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Moon, Sun, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
+import { DuskLogo } from '@/components/DuskLogo';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { spring } from '@/lib/springs';
 import { ConnectorsStep } from './ConnectorsStep';
 import { ConnectT3Step, type DirectPairRequest } from './ConnectT3Step';
-import { DuskLogo } from './DuskLogo';
 import type { MapSelection } from './environments';
 import {
   clampStep,
@@ -37,6 +38,7 @@ import {
 import { QuietHoursMobileStep } from './QuietHoursMobileStep';
 import { completedCount } from './sample-inbox';
 import { SampleInboxStep } from './SampleInboxStep';
+import { SCENIC_SKY_STYLE } from './scenic';
 import { describeTarget, useSampleInbox } from './useSampleInbox';
 import './onboarding.css';
 
@@ -328,12 +330,13 @@ export function OnboardingFlow({
         aria-labelledby={`onb-title-${flow.step}`}
         tabIndex={-1}
         data-onboarding={mode}
+        style={SCENIC_SKY_STYLE}
       >
         <div className="onb-window">
           <header className="onb-chrome">
             <div className="onb-brand">
               <DuskLogo size={18} />
-              <span>Dusk</span>
+              <span>{BRAND.name}</span>
               <span className="onb-crumb" aria-hidden="true">
                 /
               </span>

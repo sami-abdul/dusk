@@ -1,4 +1,5 @@
 import { ArrowLeft, Check, FileUp, ShieldCheck } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import {
   chosenCount,
   monogram,
@@ -52,7 +53,7 @@ export function ConnectorsStep({
       extra={
         <p className="onb-privacy" data-onb-privacy>
           <ShieldCheck aria-hidden="true" />
-          Dusk never sweeps your disk or reads hidden credentials.
+          {BRAND.name} never sweeps your disk or reads hidden credentials.
         </p>
       }
       foot={
@@ -156,7 +157,7 @@ export function ConnectorsStep({
               <span className="min-w-0">
                 <strong>Import MCP file</strong>
                 <span className="onb-tile-sub">
-                  {intents.mcpFileImportRequested ? 'You pick the file after setup' : 'Opt-in. Dusk reads only the file you pick.'}
+                  {intents.mcpFileImportRequested ? 'You pick the file after setup' : `Opt-in. ${BRAND.name} reads only the file you pick.`}
                 </span>
               </span>
               {intents.mcpFileImportRequested && <Check className="onb-tile-check" aria-hidden="true" />}
@@ -165,7 +166,7 @@ export function ConnectorsStep({
 
           {chosen > 0 && (
             <p className="onb-status mt-2.5" data-tone="ok" role="status" data-onb-conn-summary>
-              <Check aria-hidden="true" /> {chosen} selected. Dusk asks for consent after setup.
+              <Check aria-hidden="true" /> {chosen} selected. {BRAND.name} asks for consent after setup.
             </p>
           )}
         </div>

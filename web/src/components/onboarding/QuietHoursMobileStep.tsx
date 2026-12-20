@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowLeft, BellOff, Check, CircleAlert, Clock, Mic, Smartphone } from 'lucide-react';
-import { DuskLogo } from './DuskLogo';
+import { BRAND } from '@dusk/shared';
+import { DuskLogo } from '@/components/DuskLogo';
 import { MobilePairQr } from './MobilePairQr';
 import { clockValue } from './mobile-pair';
 import type { OnboardingPreferences, OnboardingPreferencesPatch, QuietHoursConfig } from './onboarding-types';
@@ -32,7 +33,7 @@ export function QuietHoursMobileStep({
   touch,
   finishing,
   finishError,
-  finishLabel = 'Open Dusk',
+  finishLabel = `Open ${BRAND.name}`,
   onFinish,
   onBack,
 }: {
@@ -167,7 +168,7 @@ export function QuietHoursMobileStep({
             <div className="onb-lock-top">
               <span className="inline-flex items-center gap-1.5">
                 <DuskLogo size={12} />
-                <strong>Dusk</strong> · Tier-1 alert
+                <strong>{BRAND.name}</strong> · Tier-1 alert
               </span>
               <span>now</span>
             </div>

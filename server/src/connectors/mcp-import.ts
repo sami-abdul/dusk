@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { BRAND } from '@dusk/shared/brand';
 import path from 'node:path';
 import type { ConnectorStore } from './store.js';
 import type {
@@ -623,8 +624,8 @@ export function previewMcpImport(rawJsonText: string): McpImportPreviewResult {
 
   const notice =
     totalRedactedSecrets > 0
-      ? `Dusk stripped ${totalRedactedSecrets} credential/env/header field${totalRedactedSecrets === 1 ? '' : 's'} and will NEVER copy secrets from imported files. Authenticate cleanly via OAuth or paired T3 reuse.`
-      : 'Dusk imports only server names, transport types, and sanitized endpoints — never secrets or environment variables.';
+      ? `${BRAND.name} stripped ${totalRedactedSecrets} credential/env/header field${totalRedactedSecrets === 1 ? '' : 's'} and will NEVER copy secrets from imported files. Authenticate cleanly via OAuth or paired T3 reuse.`
+      : `${BRAND.name} imports only server names, transport types, and sanitized endpoints — never secrets or environment variables.`;
 
   return {
     servers,

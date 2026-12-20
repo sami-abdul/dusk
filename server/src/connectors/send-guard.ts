@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from './catalog.js';
 import type { ConnectorSendPolicy } from './types.js';
 
@@ -182,7 +183,7 @@ export class OutboundSendGuard {
         'CONFIRMATION_REQUIRED',
         entry.id,
         entry.sendPolicy,
-        `Blocked unattended send via ${entry.name}: Dusk forbids automated or background outbound sends. Explicit human confirmation is required.`
+        `Blocked unattended send via ${entry.name}: ${BRAND.name} forbids automated or background outbound sends. Explicit human confirmation is required.`
       );
     }
 

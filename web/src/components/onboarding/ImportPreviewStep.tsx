@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, CircleAlert, Lock, Merge, Pencil, RefreshCw, Split } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import { Led } from './DuskDemoCard';
 import {
   candidateChoice,
@@ -433,7 +434,7 @@ export function ImportPreviewStep({
                 </p>
               ) : (
                 candidates.length === 0 && (
-                  <p className="onb-note mt-1.5">No subscription on this host can run cleanup, so Dusk uses rules only.</p>
+                  <p className="onb-note mt-1.5">No subscription on this host can run cleanup, so {BRAND.name} uses rules only.</p>
                 )
               )}
             </>

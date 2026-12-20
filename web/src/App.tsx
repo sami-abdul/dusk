@@ -1447,7 +1447,7 @@ export function App() {
             )}
             {onboarding.mode && (
               <ChunkErrorBoundary
-                label="Dusk setup"
+                label={`${BRAND.name} setup`}
                 inline
                 onDismiss={() => onboarding.finish({ outcome: 'closed', state: null })}
               >

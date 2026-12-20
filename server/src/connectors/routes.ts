@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry, isKnownConnectorId } from './catalog.js';
@@ -256,14 +257,15 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         const entry = getConnectorCatalogEntry(id);
         const safeName = escapeHtml(entry?.name ?? id);
         const safeId = escapeHtml(id);
+        const safeBrand = escapeHtml(BRAND.name);
         reply.header('Content-Type', 'text/html; charset=utf-8');
         reply.header('X-Content-Type-Options', 'nosniff');
         return reply.send(`<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>${safeName} connected · Dusk</title></head>
+<head><meta charset="utf-8"><title>${safeName} connected · ${safeBrand}</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:440px;margin:64px auto;padding:0 16px;color:#12182A">
   <h1 style="font-size:18px;margin-bottom:8px">${safeName} connected</h1>
-  <p style="font-size:13px;color:#4A5266;line-height:1.5">Your OAuth session was stored in Dusk&apos;s encrypted local vault. You can close this window and return to Settings &rarr; Connectors.</p>
+  <p style="font-size:13px;color:#4A5266;line-height:1.5">Your OAuth session was stored in ${safeBrand}&apos;s encrypted local vault. You can close this window and return to Settings &rarr; Connectors.</p>
   <script>
     if (window.opener && typeof window.opener.postMessage === 'function') {
       try { window.opener.postMessage({ type: 'dusk:oauth-complete', connectorId: ${JSON.stringify(safeId)}, status: 'connected' }, window.location.origin); } catch {}

@@ -1,13 +1,14 @@
 /*
- * Dusk onboarding. Built on the app's Soft Light and Velvet Charcoal tokens (index.css); the only
- * new colors are the twilight scenery, the sunset logo and the LED tiles, each set for both themes.
+ * Onboarding. Built on the app's Soft Light and Velvet Charcoal tokens (index.css). The sky and the
+ * logo come from the brand module; the only new colors here are the scenery and the LED tiles.
  */
 
 .onb {
   --onb-serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
   --onb-glass: rgb(255 255 255 / 0.88);
   --onb-glass-border: rgb(255 255 255 / 0.72);
-  --onb-sky: linear-gradient(165deg, #6a85bc 0%, #9faed9 28%, #e4b9b3 60%, #f7ce9e 85%, #e8a67d 100%);
+  /* The sky is BRAND.scenic, set on the root element by scenicSkyStyle(). */
+  --onb-sky: var(--onb-sky-light);
   --onb-backdrop: linear-gradient(160deg, #56709f 0%, #8d97c4 34%, #d6a8a6 68%, #eab98c 100%);
   --onb-shadow: 0 24px 64px rgb(17 25 48 / 0.28), 0 2px 8px rgb(17 25 48 / 0.10);
   --onb-float-shadow: 0 18px 42px rgb(18 24 42 / 0.18), 0 2px 6px rgb(18 24 42 / 0.08);
@@ -16,7 +17,7 @@
 .dark .onb {
   --onb-glass: rgb(34 37 42 / 0.92);
   --onb-glass-border: rgb(255 255 255 / 0.14);
-  --onb-sky: linear-gradient(165deg, #1e2542 0%, #343763 32%, #6e4b6e 65%, #b86b5e 90%, #d98e63 100%);
+  --onb-sky: var(--onb-sky-dark);
   --onb-backdrop: linear-gradient(160deg, #141a2e 0%, #262a4b 38%, #4a3550 72%, #7d4a45 100%);
   --onb-shadow: 0 24px 64px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.3);
   --onb-float-shadow: 0 18px 42px rgb(0 0 0 / 0.36), 0 2px 6px rgb(0 0 0 / 0.2);
@@ -431,26 +432,6 @@
   height: 15px;
 }
 
-/* Logo: a sunset disc with a crescent cut */
-.onb-logo {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: conic-gradient(from 210deg, #ee6018, #f59e0b, #8b5cf6, #3f5f9a, #ee6018);
-  box-shadow: 0 1px 4px rgb(238 96 24 / 0.35);
-}
-.onb-logo::after {
-  content: "";
-  width: 42%;
-  height: 42%;
-  border-radius: 50%;
-  background: var(--onb-logo-cut, var(--surface));
-  transform: translateX(28%);
-}
-
 /* LED tiles: three warm-to-cool gradients with fixed dark text */
 .onb-led-strip {
   display: grid;
@@ -661,7 +642,6 @@
 }
 .onb-hub strong { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
 .onb-hub span { display: block; font-size: 10px; color: var(--ink-tertiary); margin-top: 2px; }
-.onb-hub .onb-logo { --onb-logo-cut: var(--surface-raised); }
 .onb-routes { display: flex; flex-direction: column; gap: 27px; align-items: center; }
 .onb-route-set { display: flex; gap: 3px; flex-wrap: nowrap; justify-content: center; }
 .onb-route {
@@ -1040,7 +1020,6 @@
   box-shadow: 0 20px 44px rgb(18 24 42 / 0.28);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
-  --onb-logo-cut: rgb(18 22 34);
 }
 .onb-notch {
   width: 60px;

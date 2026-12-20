@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectorsStep } from '../ConnectorsStep';
@@ -230,14 +231,14 @@ describe('screen 4: connectors', () => {
   it('promises no disk sweep and records OAuth and MCP file intent only', async () => {
     const { screen, box } = await mountConnectors('first-run');
     const html = screen.markup();
-    expect(html).toContain('Dusk never sweeps your disk or reads hidden credentials.');
+    expect(html).toContain(`${BRAND.name} never sweeps your disk or reads hidden credentials.`);
     expect(html).toContain('No MCP servers are paired in T3 yet.');
     for (const scope of ['Read-only', 'Draft-only']) expect(html).toContain(scope);
     await click(byAttr(screen.view(), 'data-onb-oauth', 'github'));
     await click(byAttr(screen.view(), 'data-onb-oauth', 'gmail'));
     await click(byAttr(screen.view(), 'data-onb-mcp-file', true));
     expect(box.prefs.connectorIntents).toEqual({ reuseT3: [], oauth: ['github', 'gmail'], mcpFileImportRequested: true });
-    expect(screen.markup()).toContain('3 selected. Dusk asks for consent after setup.');
+    expect(screen.markup()).toContain(`3 selected. ${BRAND.name} asks for consent after setup.`);
     expect(http).not.toHaveBeenCalled();
   });
 
@@ -305,7 +306,7 @@ describe('screen 5: alerts, quiet hours and mobile', () => {
     expect(screen.markup()).toContain('Alerts can arrive at any hour.');
   });
 
-  it('opens Dusk, and shows saving and errors', async () => {
+  it('opens the app, and shows saving and errors', async () => {
     const { screen, onFinish } = await mountAlerts();
     await click(byAttr(screen.view(), 'data-onb-finish', true));
     expect(onFinish).toHaveBeenCalled();
@@ -403,7 +404,7 @@ describe('screen 2: connect T3', () => {
   });
 });
 
-describe('Dusk Mobile pairing', () => {
+describe('mobile pairing', () => {
   it('draws a real QR from the server rows, counts down, and renews after expiry', async () => {
     vi.useFakeTimers();
     http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
@@ -442,7 +443,7 @@ describe('Dusk Mobile pairing', () => {
     const onDismiss = vi.fn();
     http.mockImplementation(async () => reply({ ok: true, session: pairSession(600_000) }));
     const pill = await mount(() => MobilePairPill({ onDismiss }));
-    expect(pill.markup()).toContain('Pair Dusk Mobile');
+    expect(pill.markup()).toContain(`Pair ${BRAND.name} Mobile`);
     await click(byAttr(pill.view(), 'data-onb-pair-open', true));
     expect(pill.markup()).toContain('role="dialog"');
     await call(byType(pill.view(), MobilePairDialog).onClose);

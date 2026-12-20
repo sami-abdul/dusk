@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { QrCode, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { MobilePairQr } from './MobilePairQr';
 import './onboarding.css';
@@ -32,13 +33,13 @@ export function MobilePairDialog({ onClose }: { onClose: () => void }) {
       <div ref={ref} className="onb-modal" role="dialog" aria-modal="true" aria-labelledby="onb-pair-title" tabIndex={-1}>
         <div className="mb-1.5 flex items-center justify-between gap-2">
           <h2 id="onb-pair-title" className="text-[15px] font-semibold">
-            Pair Dusk Mobile
+            Pair {BRAND.name} Mobile
           </h2>
           <button type="button" className="onb-icon-btn" aria-label="Close" data-onb-pair-close onClick={onClose}>
             <X aria-hidden="true" />
           </button>
         </div>
-        <p className="onb-note mb-3">Scan with the Dusk app. Each code works once and expires in 10 minutes.</p>
+        <p className="onb-note mb-3">Scan with the {BRAND.name} app. Each code works once and expires in 10 minutes.</p>
         <MobilePairQr variant="modal" />
       </div>
     </div>
@@ -58,14 +59,14 @@ export function MobilePairPill({ onDismiss }: { onDismiss: () => void }) {
         <button type="button" className="onb-pair-open" aria-haspopup="dialog" data-onb-pair-open onClick={() => setOpen(true)}>
           <QrCode aria-hidden="true" />
           <span className="min-w-0">
-            <span className="block truncate">Pair Dusk Mobile</span>
+            <span className="block truncate">Pair {BRAND.name} Mobile</span>
             <span className="onb-pair-sub">Blockers reach your phone</span>
           </span>
         </button>
         <button
           type="button"
           className="onb-icon-btn"
-          aria-label="Hide the Dusk Mobile reminder"
+          aria-label={`Hide the ${BRAND.name} Mobile reminder`}
           data-onb-pair-dismiss
           onClick={onDismiss}
         >

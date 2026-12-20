@@ -1,4 +1,5 @@
 import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { BRAND } from '@dusk/shared';
 import {
   Activity,
   AlertTriangle,
@@ -663,7 +664,7 @@ export function ConnectorsView({
                 </span>
               </div>
               <p className="mt-1 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
-                Dusk never scans ~/.config, ~/.aws, ~/.ssh, OS keychains, or browser profiles.
+                {BRAND.name} never scans ~/.config, ~/.aws, ~/.ssh, OS keychains, or browser profiles.
                 Every connector is added explicitly by you with minimal read-only or draft-only scopes.
               </p>
             </div>
@@ -792,7 +793,7 @@ export function ConnectorsView({
                       No paired-T3 MCP servers detected yet
                     </div>
                     <p className="mt-1 text-[12px] text-[var(--ink-tertiary)]">
-                      Dusk queries only the paired T3 bridge and never scans local dotfiles.
+                      {BRAND.name} queries only the paired T3 bridge and never scans local dotfiles.
                       When your paired T3 registers MCP servers (Linear, Plane, GitHub MCP),
                       they appear here for 1-tap reuse.
                     </p>
@@ -811,7 +812,7 @@ export function ConnectorsView({
                               {server.name}
                             </span>
                             <ToneBadge tone={server.enabled ? 'ok' : 'neutral'}>
-                              {server.enabled ? 'Enabled in Dusk' : 'Available in T3'}
+                              {server.enabled ? `Enabled in ${BRAND.name}` : 'Available in T3'}
                             </ToneBadge>
                             <span className="rounded-md bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
                               {server.transport}
@@ -1216,7 +1217,7 @@ export function ConnectorsView({
 
             <div className="mt-4 space-y-4">
               <p className="text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-                Select or paste an MCP JSON file (Claude Desktop, Codex, or T3 format). Dusk reads
+                Select or paste an MCP JSON file (Claude Desktop, Codex, or T3 format). {BRAND.name} reads
                 only what you explicitly provide here — and strips every <code className="font-mono">env</code>,{' '}
                 <code className="font-mono">headers</code>, <code className="font-mono">Authorization</code>, API
                 key, and URL credential before saving.
@@ -1360,7 +1361,7 @@ export function ConnectorsView({
                       onChange={(e) => setImportConsentChecked(e.target.checked)}
                       className="mt-0.5"
                     />
-                    I confirm Dusk should import only these server names and sanitized endpoints,
+                    I confirm {BRAND.name} should import only these server names and sanitized endpoints,
                     with zero copied secrets.
                   </label>
 

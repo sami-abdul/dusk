@@ -1,6 +1,7 @@
 import { PlayCircle, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { DuskLogo } from './DuskLogo';
+import { BRAND } from '@dusk/shared';
+import { DuskLogo } from '@/components/DuskLogo';
 import './onboarding.css';
 
 /**
@@ -17,7 +18,7 @@ export function OnboardingSettingsEntry({ onReplay, onRestart }: { onReplay: () 
       <DuskLogo size={22} />
       <div className="min-w-0 flex-1">
         <h2 id="onb-settings-title" className="text-[14px] leading-[20px] text-[var(--ink)]">
-          Dusk setup
+          {BRAND.name} setup
         </h2>
         <p className="mt-0.5 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
           Replay the tour without changing anything, or run setup again from your saved choices.

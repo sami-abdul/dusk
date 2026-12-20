@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { act, Children, isValidElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -427,7 +428,7 @@ describe('ConnectorsView', () => {
         ],
         redactedSecretsCount: 1,
         redactedCategories: ['HTTP headers'],
-        notice: 'Dusk stripped 1 credential/env/header field.',
+        notice: `${BRAND.name} stripped 1 credential/env/header field.`,
         warnings: [],
       })
     );

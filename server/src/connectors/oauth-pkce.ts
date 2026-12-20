@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { BRAND } from '@dusk/shared/brand';
 import { getConnectorCatalogEntry } from './catalog.js';
 import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
@@ -290,7 +291,7 @@ export class OAuthPkceManager {
         throw new OAuthPkceError(
           400,
           'DISALLOWED_SCOPE',
-          `Scope "${scope}" is not permitted for ${entry.name}. Dusk only allows minimal read-only or draft-only scopes.`
+          `Scope "${scope}" is not permitted for ${entry.name}. ${BRAND.name} only allows minimal read-only or draft-only scopes.`
         );
       }
     }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Apple, FlaskConical, RefreshCw, Smartphone } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
 import { onboardingApi } from './onboarding-api';
 import type { MobilePairSession } from './onboarding-types';
 import { formatCountdown, qrPath, QR_QUIET_ZONE } from './mobile-pair';
@@ -96,7 +97,7 @@ export function MobilePairQr({
           <svg
             viewBox={`0 0 ${size} ${size}`}
             role="img"
-            aria-label="Pairing code for Dusk Mobile"
+            aria-label={`Pairing code for ${BRAND.name} Mobile`}
             shapeRendering="crispEdges"
             data-onb-qr-svg
           >
@@ -113,7 +114,7 @@ export function MobilePairQr({
         )}
       </div>
       <div className="onb-qr-meta">
-        <span className="onb-qr-title">Get Dusk Mobile</span>
+        <span className="onb-qr-title">Get {BRAND.name} Mobile</span>
         <span className="onb-qr-sub" aria-live="polite" data-onb-qr-sub>
           {sub}
         </span>

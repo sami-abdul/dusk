@@ -1,4 +1,5 @@
 import type { UrgencyLevel } from '@/lib/urgency';
+import { BRAND } from '@dusk/shared';
 
 /**
  * The sample inbox behind screen 1 and the landing-page demo. Everything here is made up and
@@ -195,7 +196,7 @@ export const SAMPLE_COPY: Record<SampleView, { title: string; copy: string }> = 
     copy: 'Hold Space or tap the mic. Your reply queues for the thread.',
   },
   teach: {
-    title: 'Teach Dusk what to skip',
-    copy: 'Hide a noisy update once and say why. Dusk keeps similar ones quiet.',
+    title: `Teach ${BRAND.name} what to skip`,
+    copy: `Hide a noisy update once and say why. ${BRAND.name} keeps similar ones quiet.`,
   },
 };

@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { ArrowLeft, Check, CircleAlert, Link2, Plus, Sparkles } from 'lucide-react';
-import { DuskLogo } from './DuskLogo';
+import { BRAND } from '@dusk/shared';
+import { DuskLogo } from '@/components/DuskLogo';
 import {
   chooseRoute,
   emptyMapSelection,
@@ -222,7 +223,7 @@ export function ConnectT3Step({
           <div className="onb-map-grid">
             <div className="onb-hub">
               <strong>
-                <DuskLogo size={12} /> Dusk
+                <DuskLogo size={12} /> {BRAND.name}
               </strong>
               <span>This app</span>
             </div>

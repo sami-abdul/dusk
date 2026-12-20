@@ -2,6 +2,7 @@ import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { DuskDemoCard, SampleProgress } from './DuskDemoCard';
 import { SAMPLE_COPY } from './sample-inbox';
 import { ScenicBackdrop } from './ScenicBackdrop';
+import { SCENIC_SKY_STYLE } from './scenic';
 import { useSampleInbox } from './useSampleInbox';
 import './onboarding.css';
 
@@ -23,7 +24,11 @@ export function DuskInteractiveDemo({
   const { state, dispatch } = useSampleInbox({ listenOnWindow });
   const copy = SAMPLE_COPY[state.view];
   return (
-    <div className={['onb', touch ? 'onb-touch' : '', className].filter(Boolean).join(' ')} data-dusk-demo>
+    <div
+      className={['onb', touch ? 'onb-touch' : '', className].filter(Boolean).join(' ')}
+      style={SCENIC_SKY_STYLE}
+      data-dusk-demo
+    >
       <div className="grid gap-4 md:grid-cols-[minmax(220px,0.8fr)_1.2fr]">
         {showCopy && (
           <div className="flex flex-col justify-center gap-3">
