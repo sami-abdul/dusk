@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -969,6 +970,9 @@ export async function createApp(opts?: {
     sendEvent: (event: string, payload: unknown) => void;
     cleanup: () => void;
   }>();
+  const environments = registerEnvironmentRoutes(app, {
+    config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
+  });
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
     for (const client of Array.from(sseClients)) {
       client.sendEvent('catalog', { providers });
@@ -1992,7 +1996,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        const res = await dispatchToT3Thread(config, card.threadId, finalMessage);
+        const res = await environments.localReply(card.threadId, finalMessage);
         messageId = extractDispatchedMessageId(res.stdout);
         const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
         try {
