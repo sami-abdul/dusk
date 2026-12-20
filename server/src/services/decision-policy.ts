@@ -34,34 +34,45 @@ const PREP_WH_PREFIX_RE = new RegExp(
 );
 
 const VALUE_SLOT_NOUN =
-  '(?:region|regions|branch|branches|repo|repos|repository|repositories|workspace|workspaces|project(?:\\s+id)?|id|ids|name|names|owner|assignee|reviewer|contact|person|email|handle|account|profile|tenant|org|organization|environment|env|cluster|namespace|host|hostname|domain|url|endpoint|port|path|file|folder|directory|bucket|table|database|db|schema|column|key|token|secret|value|values|limit|limits|budget|cap|threshold|quota|rate|count|number|size|tier|plan|price|cost|version|tag|label|color|colour|theme|option|options|choice|choices|variant|channel|provider|model|slot|lane|target|destination|source|schedule|window|date|time|timezone|deadline|priority|scope|format|language|locale|mode|strategy|policy|rule|parameter|setting|config|configuration)';
+  '(?:region|regions|country|countries|currency|currencies|font|fonts|branch|branches|repo|repos|repository|repositories|workspace|workspaces|project(?:\\s+id)?|id|ids|name|names|owner|assignee|reviewer|contact|person|email|handle|account|profile|tenant|org|organization|environment|env|cluster|namespace|host|hostname|domain|url|endpoint|port|path|file|folder|directory|bucket|table|database|db|schema|column|key|token|secret|value|values|limit|limits|budget|cap|threshold|quota|rate|amount|count|number|size|tier|plan|price|cost|version|tag|label|color|colour|theme|option|options|choice|choices|variant|channel|provider|vendor|carrier|model|slot|lane|target|destination|source|schedule|window|date|time|timezone|deadline|priority|scope|format|language|locale|mode|strategy|policy|rule|parameter|setting|config|configuration|template|method|address|phone)';
 
 const SLOT_MODIFIER =
-  '(?:target|deployment|deploy|release|build|test|testing|staging|prod|production|spending|spend|budget|retry|default|preferred|desired|next|new|right|best|correct|final|primary|fallback|active|exact|full|specific|required|expected|needed|missing|on-?call|cutover|backup|destination|source|output|input|base|head|feature|working|current|selected|chosen|workspace|project|service|app|api)';
+  '(?:target|deployment|deploy|release|build|test|testing|staging|prod|production|spending|spend|ad|ads|advertising|marketing|billing|payment|monthly|annual|daily|weekly|budget|retry|default|preferred|desired|next|new|right|best|correct|final|primary|fallback|active|exact|full|specific|required|expected|needed|missing|on-?call|cutover|backup|destination|source|output|input|base|head|feature|working|current|selected|chosen|workspace|project|service|app|api|shipping|delivery)';
 
 const WH_LEAD_IN_RE = new RegExp(
-  `^(?:(?:tell\\s+(?:me|us)|let\\s+(?:me|us)\\s+know|say|specify|confirm|clarify|share|provide|supply|indicate|advise(?:\\s+(?:me|us))?|explain|name|state|choose|pick|select|decide(?:\\s+on)?|know|do\\s+you\\s+know)\\s+)?${WH_WORDS}\\b`,
+  `^(?:(?:tell\\s+(?:me|us)|let\\s+(?:me|us)\\s+know|say|specify|confirm|verify|clarify|share|provide|supply|indicate|advise(?:\\s+(?:me|us))?|explain|name|state|choose|pick|select|decide(?:\\s+on)?|set|know|do\\s+you\\s+know)\\s+)?${WH_WORDS}\\b`,
+  'i'
+);
+
+const POLITE_VALUE_REQUEST_RE = new RegExp(
+  `^(?:can|could|would|will)\\s+you\\s+(?:(?:please|kindly)\\s+)?(?:confirm|verify|share|provide|supply|specify|name|enter|give(?:\\s+(?:me|us))?|tell\\s+(?:me|us)|let\\s+(?:me|us)\\s+know|pick|choose|select|set|decide(?:\\s+on)?)\\s+(?:the\\s+|an?\\s+|our\\s+|your\\s+|${WH_WORDS}\\b)`,
   'i'
 );
 
 const SUPPLY_VERB_RE =
-  /^(?:provide|supply|specify|share|enter|paste|fill\s+in|name|state|indicate|list|give\s+(?:me|us)|send\s+(?:me|us)|advise(?:\s+(?:me|us))?|(?:tell\s+(?:me|us)|let\s+(?:me|us)\s+know)(?!\s+(?:if|whether)\b))\b/i;
+  /^(?:provide|supply|specify|share|enter|paste|fill\s+in|name|state|indicate|list|give(?:\s+(?:me|us))?|send\s+(?:me|us)|advise(?:\s+(?:me|us))?|(?:tell\s+(?:me|us)|let\s+(?:me|us)\s+know)(?!\s+(?:if|whether)\b))\b/i;
 
 const NEED_VALUE_RE =
-  /^(?:(?:i|we)\s+)?(?:still\s+|also\s+)?need\s+(?:to\s+know\b|(?:the|a|an|your)\s+(?!(?:approval|confirmation|go-?ahead|permission|green\s*light|sign-?off|ok(?:ay)?)(?:\s+(?:to|for|on)\b|[?.!]*$)))/i;
+  /^(?:(?:i|we)\s+)?(?:still\s+|also\s+)?need\s+(?:to\s+know\b|(?:the|a|an|your|our)\s+(?!(?:approval|confirmation|go-?ahead|permission|green\s*light|sign-?off|ok(?:ay)?)(?:\s+(?:to|for|on)\b|[?.!]*$)))/i;
+
+// Concrete option selectors like "Choose the blue branch" or "Choose the first option" name a specific
+// proposal that bare Approve can confirm, unlike open value slots ("Pick the font.", "Choose the currency.",
+// "Choose the deployment country.", "Select the target branch.").
+const CONCRETE_SELECTED_THE_PHRASE_RE =
+  /^(?:choose|pick|select|decide(?:\s+on)?)\s+the\s+(?:blue|red|green|amber|yellow|orange|purple|black|white|gr[ae]y|dark|light|first|second|third|fourth|last|1st|2nd|3rd|left|right|top|bottom|smaller|larger|shorter|longer|faster|slower|cheaper|simpler|recommended|proposed|existing|previous|older|newer)\s+(?:branch|option|one|plan|variant|path|route|version|approach|colou?r|theme|design|layout|size)\s*[?.!]*$/i;
 
 const SELECTION_VERB_RE = new RegExp(
-  `^(?:choose|pick|select|decide(?:\\s+on)?)\\s+(?:an?\\s+|one\\b|your\\b|${WH_WORDS}\\b|the\\s+(?:(?:${SLOT_MODIFIER}\\s+)*${VALUE_SLOT_NOUN}\\b|(?:\\S+\\s+){1,3}(?:to\\s+[a-z]|for\\s+|from\\s+|of\\s+)))`,
+  `^(?:(?:choose|pick|select|decide(?:\\s+on)?)\\s+(?:the\\s+|an?\\s+|one\\b|your\\b|our\\b|${WH_WORDS}\\b|(?:${SLOT_MODIFIER}\\s+)*${VALUE_SLOT_NOUN}\\b)|set\\s+(?:the\\s+|an?\\s+|your\\b|our\\b|${WH_WORDS}\\b)(?!.*\\s+(?:to|as|=)\\s+\\S))`,
   'i'
 );
 
 const CONFIRM_VALUE_RE = new RegExp(
-  `^confirm\\s+(?:the\\s+|your\\s+|a\\s+|an\\s+)?(?:(?:${SLOT_MODIFIER}\\s+)*${VALUE_SLOT_NOUN})(?:\\s+(?:for|of|to|on|in|during)\\b|[?.!]*$)`,
+  `^(?:confirm|verify)\\s+(?:the\\s+|your\\s+|our\\s+|a\\s+|an\\s+)(?:[a-z0-9_-]+\\s+){0,2}(?:${VALUE_SLOT_NOUN})(?:\\s+(?:for|of|to|on|in|during)\\b|[?.!]*$)`,
   'i'
 );
 
 const BARE_SLOT_QUESTION_RE = new RegExp(
-  `^(?:the\\s+|your\\s+)?(?:${SLOT_MODIFIER}\\s+)*${VALUE_SLOT_NOUN}\\s*\\?$`,
+  `^(?:the\\s+|your\\s+|our\\s+)?(?:${SLOT_MODIFIER}\\s+)*${VALUE_SLOT_NOUN}\\s*\\?$`,
   'i'
 );
 
@@ -71,11 +82,13 @@ const YES_NO_OR_ACTION_ALLOWLIST_RE =
 function isExplicitValueSeeking(clause: string): boolean {
   if (!clause) return false;
   if (/\sor\s(?!not\b)/i.test(clause) || /\b(?:choose|pick|select|decide)\s+between\b/i.test(clause)) return true;
+  if (POLITE_VALUE_REQUEST_RE.test(clause)) return true;
   if (NEED_VALUE_RE.test(clause)) return true;
   if (BARE_SLOT_QUESTION_RE.test(clause)) return true;
   if (PREP_WH_PREFIX_RE.test(clause)) return true;
   const body = clause.replace(POLITE_REQUEST_PREFIX, '').trim();
   if (!body) return false;
+  if (CONCRETE_SELECTED_THE_PHRASE_RE.test(body)) return false;
   return (
     WH_LEAD_IN_RE.test(body) ||
     PREP_WH_PREFIX_RE.test(body) ||
