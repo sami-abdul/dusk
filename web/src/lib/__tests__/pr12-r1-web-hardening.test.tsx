@@ -857,8 +857,8 @@ describe('PR #12 Round 1 — Fix 6: Responsive CardDetail header & short-viewpor
       </FluidProvider>
     );
 
-    // Header uses responsive flex-wrap + items-start + gap-y-2 + min-h-12 instead of rigid single-row h-12 clipping
-    expect(html).toMatch(/<header[^>]*data-card-header[^>]*min-h-12[^>]*flex-wrap[^>]*items-start[^>]*gap-y-2/);
+    // Header uses responsive flex-wrap + items-center + gap-y-1.5 + min-h-12 instead of rigid single-row h-12 clipping
+    expect(html).toMatch(/<header[^>]*data-card-header[^>]*min-h-12[^>]*flex-wrap[^>]*items-center[^>]*gap-y-1\.5/);
     expect(html).not.toMatch(/<header[^>]*data-card-header[^>]*[\s"]h-12[\s"]/);
 
     // Title/meta block guarantees min-w-[160px] flex-1 so source & context never collapse
