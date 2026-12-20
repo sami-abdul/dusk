@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
-import { needsReplyContext } from '../../../../server/src/services/reply-context';
+import { needsReplyContext } from '@dusk/shared';
 import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';

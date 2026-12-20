@@ -1,18 +1,8 @@
+import { isPendingDraft, isWaitingOnOperator } from '@dusk/shared';
 import type { CommsItem, CommsWaitReason } from './types';
 
-/**
- * The one rule behind the Comms rail badge, the server count and the default "Waiting on you"
- * tab: a real person wrote last and no reply has gone out. The collector decides who counts as
- * a real person (not a bot, a bulk sender, a closing "thanks", or a call record).
- */
-export function isWaitingOnOperator(item: Pick<CommsItem, 'direction' | 'state'>): boolean {
-  return item.direction === 'inbound' && item.state === 'needs_reply';
-}
-
-/** A drafted outbound message that still needs the operator to send and confirm it. */
-export function isPendingDraft(item: Pick<CommsItem, 'direction' | 'state'>): boolean {
-  return item.direction === 'outbound_draft' && item.state === 'pending_review';
-}
+// Who counts as waiting is a shared rule: the server count and the badge have to agree.
+export { countWaitingOnOperator, isPendingDraft, isWaitingOnOperator } from '@dusk/shared';
 
 export const WAIT_REASON_LABELS: Record<CommsWaitReason, string> = {
   operator_replied: 'You replied last',
@@ -70,14 +60,4 @@ export function normalizeChannelGroup(channel: string): CommsChannelGroup {
   if (low.includes('mail') || low.includes('zoho') || low.includes('gmail')) return 'Email';
   if (low.includes('call') || low.includes('fathom')) return 'Calls';
   return 'Other';
-}
-
-/** People waiting on the operator in the snapshot rows, scoped to a workspace filter. */
-export function countWaitingOnOperator(
-  comms: Pick<CommsItem, 'direction' | 'state' | 'workspace'>[],
-  workspaceFilter: string
-): number {
-  return comms.filter(
-    (c) => (workspaceFilter === 'all' || c.workspace === workspaceFilter) && isWaitingOnOperator(c)
-  ).length;
 }

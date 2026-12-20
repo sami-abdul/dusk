@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion } from '@dusk/shared/decisions';
 import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -7,6 +7,7 @@ import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
+export { computeQuestionsHash, normalizeRuntimeQuestions, type RuntimeQuestion };
 
 type CardInput = Omit<InboxCard, 'id' | 'updatedAt'>;
 export type RequestType = 'secret_request' | 'user_input_request' | 'approval_request';
@@ -28,14 +29,6 @@ interface RuntimeRow {
   prompt: string | null;
   request_kind: string | null;
   questions_json: string | null;
-}
-
-export interface RuntimeQuestion {
-  id: string;
-  header: string;
-  question: string;
-  options: { label: string; description: string }[];
-  multiSelect: boolean;
 }
 
 type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
@@ -66,53 +59,6 @@ function text(value: unknown, limit = 4000): string {
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {};
-}
-
-// The option description can change what a choice means. Keep it in both
-// the displayed question and the hash, including the legacy empty string.
-function normalizeRuntimeOption(raw: unknown) {
-  const option = record(raw);
-  return {
-    label: text(option.label ?? option.value ?? raw, 500),
-    description: text(option.description, 1000),
-  };
-}
-
-export function normalizeRuntimeQuestions(raw: unknown): RuntimeQuestion[] {
-  let value: unknown = raw;
-  if (typeof raw === 'string') {
-    try {
-      value = JSON.parse(raw);
-    } catch {
-      return [];
-    }
-  }
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((entry, index) => {
-    const item = record(entry);
-    const question = text(item.question ?? item.prompt ?? item.title ?? entry);
-    if (!question) return [];
-    const options = (Array.isArray(item.options) ? item.options : []).map(normalizeRuntimeOption).filter((opt) => opt.label);
-    return [{
-      id: text(item.id, 500) || String(index + 1),
-      header: text(item.header, 200),
-      question,
-      options,
-      multiSelect: item.multiSelect === true || item.is_multi_select === true,
-    }];
-  });
-}
-
-/** Deterministic SHA-256 hash of normalized pending user-input questions (used for stale-question 409 guards). */
-export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): string {
-  const canonical = questions.map((q, index) => ({
-    id: text(q.id, 500) || String(index + 1),
-    header: text(q.header, 200),
-    question: text(q.question, 4000),
-    multiSelect: q.multiSelect === true,
-    options: (Array.isArray(q.options) ? q.options : []).map(normalizeRuntimeOption),
-  }));
-  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
 function toItem(question: RuntimeQuestion, index: number, createdAt: string): NeedsOperatorItem {

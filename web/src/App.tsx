@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { BRAND, brandPageTitle } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -26,6 +27,7 @@ import {
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { clearAllSentHistory } from '@/components/composer/useCardReply';
+import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
@@ -99,7 +101,7 @@ const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
 };
 
 const THEME_KEY = 'command-inbox-theme-v2';
-const THEME_COLOR = { light: '#F7F5F0', dark: '#1A1C1F' } as const;
+const THEME_COLOR = { light: BRAND.theme.light.canvas, dark: BRAND.theme.dark.canvas } as const;
 
 function useIsDesktop(): boolean {
   const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 768px)').matches);
@@ -839,10 +841,10 @@ export function App() {
   // The open count rides in the browser tab title only when unlocked.
   useEffect(() => {
     if (authRequired) {
-      document.title = 'Command Inbox';
+      document.title = brandPageTitle();
       return;
     }
-    document.title = railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
+    document.title = brandPageTitle(railBadges.inbox.count);
   }, [authRequired, railBadges.inbox.count]);
 
   const healthSummary = useMemo(() => getActionableHealthSummary(snapshot), [snapshot]);
@@ -883,11 +885,11 @@ export function App() {
     ));
   const brand = (
     <span className="flex min-w-0 items-center gap-2">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--brand-soft)]">
-        <Inbox className="size-3.5 text-[var(--brand-ink)]" aria-hidden />
+      <span className="flex size-6 shrink-0 items-center justify-center">
+        <DuskLogo />
       </span>
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
-        Command Inbox
+        {BRAND.name}
       </span>
       {sseDisconnected && (
         <span
@@ -1105,7 +1107,8 @@ export function App() {
                   }}
                   className="w-full max-w-sm rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)]/95 p-6 shadow-xl backdrop-blur-md"
                 >
-                  <h2 className="font-display text-xl text-[var(--ink)]">Unlock Command Inbox</h2>
+                  <DuskLogo size={28} className="mb-3" />
+                  <h2 className="font-display text-xl text-[var(--ink)]">Unlock {BRAND.name}</h2>
                   <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                     This host requires an access token. Enter the configured API token to open a
                     same-origin browser session.
@@ -1146,14 +1149,14 @@ export function App() {
                 <div className="max-w-sm space-y-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] p-6 text-sm text-[var(--u-urgent-ink)]">
                   <p>
                     {/incomplete or malformed/i.test(error)
-                      ? 'Could not load Command Inbox: the server returned an unexpected response while starting up. Please retry.'
+                      ? `Could not load ${BRAND.name}: the server returned an unexpected response while starting up. Please retry.`
                       : /failed to fetch|networkerror|load failed|network request failed/i.test(error)
-                        ? 'Could not reach Command Inbox. Check that the server is running and retry.'
+                        ? `Could not reach ${BRAND.name}. Check that the server is running and retry.`
                         : /^HTTP\s*50[234]\b/i.test(error)
-                          ? 'Command Inbox is temporarily unavailable. Please retry in a moment.'
+                          ? `${BRAND.name} is temporarily unavailable. Please retry in a moment.`
                           : /^HTTP\s*5\d\d\b/i.test(error)
-                            ? 'Command Inbox hit a temporary server error while loading. Please retry.'
-                            : `Could not connect to Command Inbox: ${error}`}
+                            ? `${BRAND.name} hit a temporary server error while loading. Please retry.`
+                            : `Could not connect to ${BRAND.name}: ${error}`}
                   </p>
                   <div className="flex justify-center">
                     <Button

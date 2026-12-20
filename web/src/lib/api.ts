@@ -1,4 +1,5 @@
 import { pr11Api } from './pr11-api';
+import type { DecisionSelection } from '@dusk/shared';
 import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 let unauthorizedHandler: (() => void) | null = null;
@@ -254,23 +255,7 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   }
 }
 
-export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
-
-export interface DecisionSelection {
-  index: number;
-  choice: DecisionChoice;
-  overrideText?: string;
-  /** Approve the plan only. The operator still has to complete the external step. */
-  awaitOperator?: boolean;
-  /** Required for `default` and `approve`: the exact default the operator saw. */
-  expectedDefaultAction?: string;
-  /** Exact question text observed when this decision was staged, so edited/shifted items return 409. */
-  expectedAsk?: string;
-  /** Exact context text observed when this decision was staged, so context changes return 409. */
-  expectedContext?: string | null;
-  /** Optimistic two-tab guard: prior `answeredAt` observed on this item (`null` when unanswered). */
-  expectedPriorAnsweredAt?: string | null;
-}
+export type { DecisionChoice, DecisionSelection } from '@dusk/shared';
 
 export interface ReplyAttachment {
   path: string;

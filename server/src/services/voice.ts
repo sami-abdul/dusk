@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { isFile } from '../adapters/files.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +20,14 @@ export class VoiceBusyError extends Error {
   constructor() {
     super('Voice transcription is already running; try again in a few seconds');
     this.name = 'VoiceBusyError';
+  }
+}
+
+/** This host has no dictation worker. Dictation is optional, so this is not a fault. */
+export class VoiceUnavailableError extends Error {
+  constructor() {
+    super('Voice is not set up on this host');
+    this.name = 'VoiceUnavailableError';
   }
 }
 
@@ -42,7 +51,7 @@ export class VoiceService {
   private readonly voiceDir: string;
   private readonly pythonBin: string;
   private readonly scriptPath: string;
-  private readonly ffmpegBin: string;
+  private readonly ffmpegBin: string | undefined;
   private readonly tmpRoot: string;
   private readonly idleShutdownMs: number;
   private readonly readyTimeoutMs: number;
@@ -61,17 +70,26 @@ export class VoiceService {
     this.voiceDir = path.join(repoRoot, 'voice');
     this.pythonBin = opts?.pythonBin ?? path.join(this.voiceDir, '.venv', 'bin', 'python');
     this.scriptPath = opts?.scriptPath ?? path.join(this.voiceDir, 'transcribe.py');
-    const localFfmpeg = path.join(os.homedir(), '.local', 'bin', 'ffmpeg');
-    this.ffmpegBin = opts?.ffmpegBin ?? (fs.existsSync(localFfmpeg) ? localFfmpeg : 'ffmpeg');
+    this.ffmpegBin = opts?.ffmpegBin;
     this.tmpRoot = path.join(repoRoot, 'data', 'tmp');
     this.idleShutdownMs = opts?.idleShutdownMs ?? DEFAULT_IDLE_SHUTDOWN_MS;
     this.readyTimeoutMs = opts?.readyTimeoutMs ?? WORKER_READY_TIMEOUT_MS;
     this.jobTimeoutMs = opts?.jobTimeoutMs ?? WORKER_JOB_TIMEOUT_MS;
   }
 
+  /** The operator's own copy, then `PATH`. Looked up on each use, so installing it needs no restart. */
+  private findFfmpeg(): string | null {
+    if (this.ffmpegBin !== undefined) return isFile(this.ffmpegBin) ? this.ffmpegBin : null;
+    const folders = [
+      path.join(os.homedir(), '.local', 'bin'),
+      ...(process.env.PATH ?? '').split(path.delimiter).filter(Boolean),
+    ];
+    return folders.map((dir) => path.join(dir, 'ffmpeg')).find(isFile) ?? null;
+  }
+
   getStatus(): { available: boolean; model: string; warm: boolean } {
     return {
-      available: fs.existsSync(this.pythonBin) && fs.existsSync(this.scriptPath),
+      available: isFile(this.pythonBin) && isFile(this.scriptPath) && this.findFfmpeg() !== null,
       model: process.env.COMMAND_INBOX_WHISPER_MODEL ?? 'base.en',
       warm: Boolean(this.worker && this.workerReady && !this.worker.killed),
     };
@@ -338,8 +356,9 @@ export class VoiceService {
     audioBuffer: Buffer,
     ext = 'webm'
   ): Promise<{ text: string; durationSeconds: number; model: string }> {
-    if (!this.getStatus().available) {
-      throw new Error('Local faster-whisper environment is not installed yet');
+    const ffmpeg = this.getStatus().available ? this.findFfmpeg() : null;
+    if (ffmpeg === null) {
+      throw new VoiceUnavailableError();
     }
     const safeExt = ALLOWED_EXTS.has(ext) ? ext : 'webm';
     if (this.activeJobs >= MAX_CONCURRENT_JOBS) {
@@ -363,7 +382,7 @@ export class VoiceService {
       fs.writeFileSync(rawPath, audioBuffer, { mode: 0o600 });
       // Hardened ffmpeg invocation: file-only protocol, audio-only, bounded duration & output size
       await execFileAsync(
-        this.ffmpegBin,
+        ffmpeg,
         [
           '-y',
           '-nostdin',

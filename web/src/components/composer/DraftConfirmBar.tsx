@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared';
 import { Copy, ShieldCheck } from 'lucide-react';
 import { GlassSlideToConfirm } from '@/components/liquid-glass/glass-slide-to-confirm';
 import { toast } from '@/components/liquid-glass/glass-toast';
@@ -62,7 +63,7 @@ export function DraftConfirmBar({
           <span className="text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
             {contact ? `Draft for ${contact}, not sent.` : 'Draft, not sent.'}
           </span>{' '}
-          Command Inbox never messages people. Copy it, send it yourself, then slide to confirm.
+          {BRAND.name} never messages people. Copy it, send it yourself, then slide to confirm.
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">

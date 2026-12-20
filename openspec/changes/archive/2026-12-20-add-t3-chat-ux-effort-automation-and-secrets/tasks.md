@@ -17,4 +17,4 @@
 ## 4. Verification, Review, and Deployment
 - [x] 4.1 Pass `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui`, and `openspec validate --strict`
 - [x] 4.2 Verify zero edits to stock `liquid-glass/` and `ui/`, zero chunks > 500 kB, and visually inspect live screenshots
-- [ ] 4.3 Open PR #11, complete cross-provider adversarial review to approval, squash-merge, deploy live, and verify live endpoints
+- [x] 4.3 Open PR #11, complete cross-provider adversarial review to approval, squash-merge, deploy live, and verify live endpoints

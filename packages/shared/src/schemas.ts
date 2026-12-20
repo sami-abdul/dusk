@@ -1,0 +1,590 @@
+/**
+ * Runtime schemas for the shared contracts. They drop fields they do not know, so a record that
+ * picks up a token by mistake loses it when it is parsed.
+ *
+ * This file loads Zod. The browser should import it only where it validates something.
+ */
+
+import { z } from 'zod';
+import {
+  HOST_CAPABILITY_NAMES,
+  type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
+  type AutomationTaskConfig, type CommsItem, type CommsMessage, type DashboardSnapshot, type HealthCheck,
+  type HealthResponse, type HostCapabilities, type InboxCard, type LiveEventMap, type LiveEventName,
+  type NeedsOperatorItem, type OpenPullRequest, type PreferenceRule, type SubscriptionStatus,
+  type T3Coverage, type T3Project, type ThreadMessageItem, type TimelineUpdatedEvent, type TrackerItem,
+  type WorkspaceDefinition, type WorkspaceSummary, type Workstream,
+} from './types.js';
+
+export * from './contracts/connectors.schema.js';
+export * from './contracts/environments.schema.js';
+export * from './contracts/onboarding.schema.js';
+
+// ---- Building blocks ----
+
+const priority = z.enum(['urgent', 'high', 'normal', 'low']);
+const cardStatus = z.enum(['open', 'snoozed', 'done', 'hidden']);
+const cardKind = z.enum([
+  'decision', 'outbound_draft', 'auth_grant', 'pr_review', 'connector_alert', 'tracker_triage', 'failed_run',
+]);
+const nullableText = z.string().nullable();
+const nullableNumber = z.number().nullable();
+const count = z.number().int().min(0);
+
+// ---- Workspaces ----
+
+/** Drops the host's routing rules, which the browser does not need. */
+export const workspaceSummarySchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  isolated: z.boolean().optional(),
+}) satisfies z.ZodType<WorkspaceSummary>;
+
+export const workspaceDefinitionSchema = workspaceSummarySchema.extend({
+  threadTitlePatterns: z.array(z.string()),
+  commsFilePatterns: z.array(z.string()),
+  teamMemberNames: z.array(z.string()).optional(),
+  trackerSources: z.array(z.enum(['linear', 'plane'])),
+}) satisfies z.ZodType<WorkspaceDefinition>;
+
+// ---- Inbox ----
+
+export const needsOperatorItemSchema = z.object({
+  itemNumber: z.number().optional(),
+  ask: z.string(),
+  context: nullableText.optional(),
+  defaultAction: z.string(),
+  hasDefault: z.boolean().optional(),
+  reversible: z.boolean(),
+  sensitive: z.boolean().optional(),
+  deadlinePkt: nullableText,
+  deadlineAt: nullableText.optional(),
+}) satisfies z.ZodType<NeedsOperatorItem>;
+
+export const inboxCardSchema = z.object({
+  id: z.string(),
+  fingerprint: z.string(),
+  kind: cardKind,
+  workspace: z.string(),
+  priority,
+  basePriority: priority,
+  manualPriorityOverride: z.boolean().optional(),
+  score: z.number(),
+  status: cardStatus,
+  title: z.string(),
+  summary: z.string(),
+  body: z.string(),
+  recommendedDefault: nullableText,
+  defaultDeadlinePkt: nullableText,
+  dueAt: nullableText.optional(),
+  askMessageId: nullableText.optional(),
+  reversibleDefault: z.boolean(),
+  items: z.array(needsOperatorItemSchema),
+  threadId: nullableText,
+  threadTitle: nullableText,
+  threadLink: nullableText,
+  sourceRef: nullableText,
+  sender: nullableText,
+  channel: nullableText,
+  buriedTurns: z.number(),
+  askCreatedAt: z.string(),
+  snoozedUntil: nullableText,
+  resolvedAt: nullableText,
+  resolutionNote: nullableText,
+  resolutionReason: z.enum([
+    'superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically', 'settled_in_t3',
+  ]).optional(),
+  source: z.enum(['health', 't3']).optional(),
+  remainingCount: z.number().optional(),
+  appliedRuleIds: z.array(z.string()),
+  metadata: z.record(z.unknown()),
+  updatedAt: z.string(),
+}) satisfies z.ZodType<InboxCard>;
+
+// ---- Workstreams ----
+
+export const openPullRequestSchema = z.object({
+  repository: z.string(),
+  number: z.number(),
+  url: z.string(),
+  state: z.string(),
+  waitingOn: nullableText,
+  title: nullableText.optional(),
+  headBranch: nullableText.optional(),
+  isDraft: z.boolean().optional(),
+  checksState: z.enum(['passing', 'failing', 'pending', 'unknown']).optional(),
+  reviewDecision: nullableText.optional(),
+  mergeability: nullableText.optional(),
+  additions: nullableNumber.optional(),
+  deletions: nullableNumber.optional(),
+  changedFiles: nullableNumber.optional(),
+  updatedAt: nullableText.optional(),
+}) satisfies z.ZodType<OpenPullRequest>;
+
+export const activeRunInfoSchema = z.object({
+  runId: z.string(),
+  status: z.enum(['running', 'starting']),
+  startedAt: z.string(),
+  provider: nullableText.optional(),
+}) satisfies z.ZodType<ActiveRunInfo>;
+
+export const workstreamSchema = z.object({
+  id: z.string(),
+  workspace: z.string(),
+  title: z.string(),
+  threadId: z.string(),
+  threadLink: z.string(),
+  status: z.enum(['needs_you', 'running', 'waiting_others', 'idle', 'failed']),
+  activeProvider: z.string(),
+  activeModel: z.string(),
+  activeEffort: nullableText.optional(),
+  activeOptions: z.record(z.string()).optional(),
+  activeRun: activeRunInfoSchema.nullable().optional(),
+  lane: z.enum(['min', 'max', 'unknown']),
+  blockedOnMeCount: count,
+  waitingOnOthersCount: count,
+  hasActiveRun: z.boolean().optional(),
+  runningWorkersCount: count,
+  itemCount: count,
+  compactionRisk: z.boolean(),
+  openPrs: z.array(openPullRequestSchema),
+  blockedOnMeSummary: z.array(z.string()),
+  waitingOnOthersSummary: z.array(z.string()),
+  runningSummary: z.array(z.string()),
+  lastActivityAt: z.string(),
+}) satisfies z.ZodType<Workstream>;
+
+export const threadMessageItemSchema = z.object({
+  id: z.string(),
+  runId: nullableText.optional(),
+  role: z.enum(['user', 'assistant', 'system']),
+  createdBy: nullableText,
+  sentByOperator: z.boolean().optional(),
+  dispatchedCardId: nullableText.optional(),
+  dispatchedAskMessageId: nullableText.optional(),
+  dispatchedRequestId: nullableText.optional(),
+  createdAt: z.string(),
+  text: z.string(),
+  truncated: z.boolean().optional(),
+  deliveryState: z.enum(['queued', 'sent']).optional(),
+}) satisfies z.ZodType<ThreadMessageItem>;
+
+export const t3ProjectSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  workspace: z.string(),
+  defaultProvider: nullableText,
+  defaultModel: nullableText,
+}) satisfies z.ZodType<T3Project>;
+
+export const t3CoverageSchema = z.object({
+  incomplete: z.boolean(),
+  threadsScanned: count,
+  threadsOmitted: count,
+  messageWindowsTruncated: count,
+  asksOmitted: count,
+}) satisfies z.ZodType<T3Coverage>;
+
+// ---- Messages ----
+
+export const commsMessageSchema = z.object({
+  id: z.string(),
+  sender: z.string(),
+  isOperator: z.boolean(),
+  sentAt: nullableText,
+  text: z.string(),
+  external: z.boolean().optional(),
+  automatedEvidence: z.boolean().optional(),
+  truncated: z.boolean().optional(),
+  syntheticId: z.boolean().optional(),
+}) satisfies z.ZodType<CommsMessage>;
+
+export const commsItemSchema = z.object({
+  id: z.string(),
+  workspace: z.string(),
+  channel: z.string(),
+  direction: z.enum(['inbound', 'outbound_draft', 'waiting_external']),
+  state: z.enum(['needs_reply', 'pending_review', 'approved', 'waiting', 'archived']),
+  conversationKey: nullableText.optional(),
+  sourceMessageId: nullableText.optional(),
+  lastInboundAt: nullableText.optional(),
+  lastActivityAt: nullableText.optional(),
+  waitReason: z.enum([
+    'operator_replied', 'automated', 'acknowledged', 'call', 'unparsed',
+    'archive_backfill', 'bridge_stub', 'handled_by_team', 'resolved_by_reconciler',
+  ]).nullable().optional(),
+  contact: z.string(),
+  subject: z.string(),
+  preview: z.string(),
+  fullText: z.string(),
+  messages: z.array(commsMessageSchema).optional(),
+  sourceFile: nullableText,
+  threadId: nullableText,
+  threadLink: nullableText,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+}) satisfies z.ZodType<CommsItem>;
+
+// ---- Health, quota, trackers, rules ----
+
+export const healthCheckSchema = z.object({
+  id: z.string(),
+  category: z.enum(['connector', 'host', 'watch', 't3']),
+  name: z.string(),
+  state: z.enum(['ok', 'degraded', 'broken', 'unknown']),
+  summary: z.string(),
+  detail: nullableText,
+  repairHint: nullableText,
+  lastCheckedAt: z.string(),
+  lastSuccessAt: nullableText,
+}) satisfies z.ZodType<HealthCheck>;
+
+export const subscriptionStatusSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  provider: z.string(),
+  providerId: z.string(),
+  state: z.enum(['can_serve', 'limited', 'signed_out', 'unknown']),
+  canServe: z.boolean(),
+  quotaExhausted: z.boolean().optional(),
+  fiveHourPct: nullableNumber,
+  sevenDayPct: nullableNumber,
+  fiveHourResetsAt: nullableText,
+  sevenDayResetsAt: nullableText,
+  runs24h: z.number(),
+  failedRuns24h: z.number(),
+  routingOrder: nullableNumber,
+  isLastResort: z.boolean(),
+  updatedAt: z.string(),
+}) satisfies z.ZodType<SubscriptionStatus>;
+
+export const trackerItemSchema = z.object({
+  id: z.string(),
+  source: z.enum(['linear', 'plane']),
+  workspace: z.string(),
+  issueKey: z.string(),
+  title: z.string(),
+  stateName: z.string(),
+  stateGroup: z.string(),
+  priority,
+  assigneeName: nullableText,
+  ownerBucket: z.enum(['me', 'others', 'unassigned']),
+  dueDate: nullableText,
+  isOverdue: z.boolean(),
+  isDueToday: z.boolean(),
+  url: nullableText,
+  projectName: nullableText,
+  updatedAt: z.string(),
+}) satisfies z.ZodType<TrackerItem>;
+
+export const preferenceRuleSchema = z.object({
+  id: z.string(),
+  workspace: nullableText.optional(),
+  ruleType: z.enum(['boost', 'demote', 'suppress']),
+  matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
+  matchValue: z.string(),
+  priorityOverride: priority.nullable(),
+  reason: z.string(),
+  active: z.boolean(),
+  createdAt: z.string(),
+}) satisfies z.ZodType<PreferenceRule>;
+
+export const auditEntrySchema = z.object({
+  id: z.string(),
+  action: z.string(),
+  targetType: z.string(),
+  targetId: z.string(),
+  summary: z.string(),
+  detail: nullableText,
+  createdAt: z.string(),
+}) satisfies z.ZodType<AuditEntry>;
+
+// ---- Automation ----
+
+const automationRunStatus = z.enum(['ok', 'running', 'error', 'skipped', 'idle']);
+
+export const automationTaskConfigSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string(),
+  enabled: z.boolean(),
+  lastRunAt: nullableText,
+  lastStatus: automationRunStatus,
+  lastSummary: nullableText,
+  lastError: nullableText,
+  lastDurationMs: nullableNumber,
+}) satisfies z.ZodType<AutomationTaskConfig>;
+
+export const automationRunRecordSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  taskLabel: z.string(),
+  trigger: z.enum(['manual', 'scheduled', 'run_all']),
+  startedAt: z.string(),
+  finishedAt: nullableText,
+  status: automationRunStatus,
+  summary: nullableText,
+  error: nullableText,
+  durationMs: nullableNumber,
+  provider: nullableText,
+  model: nullableText,
+  effort: nullableText,
+}) satisfies z.ZodType<AutomationRunRecord>;
+
+export const automationSettingsStateSchema = z.object({
+  enabled: z.boolean(),
+  provider: z.string(),
+  model: z.string(),
+  effort: nullableText,
+  intervalMinutes: z.number(),
+  tasks: z.array(automationTaskConfigSchema),
+  recentRuns: z.array(automationRunRecordSchema),
+  updatedAt: nullableText,
+}) satisfies z.ZodType<AutomationSettingsState>;
+
+// ---- Snapshot and live events ----
+
+const quietHours = z.object({ start: z.number(), end: z.number() });
+
+export const dashboardSnapshotSchema = z.object({
+  t3Coverage: t3CoverageSchema.optional(),
+  activeRunsByThread: z.record(activeRunInfoSchema).optional(),
+  syncedAt: z.string(),
+  snapshotSeq: z.number().optional(),
+  serverBootId: z.string().optional(),
+  hostName: z.string(),
+  tailscaleUrl: z.string(),
+  workspaces: z.array(workspaceSummarySchema),
+  counts: z.object({
+    needsYou: count,
+    urgent: count,
+    buried: count,
+    brokenHealth: count,
+    healthIssues: count,
+    pendingDrafts: count,
+    commsActionableByWorkspace: z.record(count).optional(),
+    dueTrackerMe: count,
+    waitingOnOthers: count,
+  }),
+  cards: z.array(inboxCardSchema),
+  workstreams: z.array(workstreamSchema),
+  projects: z.array(t3ProjectSchema),
+  comms: z.array(commsItemSchema),
+  health: z.array(healthCheckSchema),
+  subscriptions: z.array(subscriptionStatusSchema),
+  trackers: z.array(trackerItemSchema),
+  rules: z.array(preferenceRuleSchema),
+  recentAudit: z.array(auditEntrySchema),
+  pushStatus: z.object({
+    enabled: z.boolean(),
+    subscriptionCount: count,
+    vapidPublicKey: nullableText,
+    quietHoursPkt: quietHours,
+  }),
+  voiceStatus: z.object({
+    available: z.boolean(),
+    model: z.string(),
+    warm: z.boolean().optional(),
+  }),
+}) satisfies z.ZodType<DashboardSnapshot>;
+
+export const timelineUpdatedEventSchema = z.object({
+  threadIds: z.array(z.string()),
+  dbChanged: z.boolean(),
+  updatedAt: z.string(),
+}) satisfies z.ZodType<TimelineUpdatedEvent>;
+
+/** One schema per server-sent event on `GET /api/events`. */
+export const liveEventSchemas = {
+  snapshot: dashboardSnapshotSchema,
+  timeline_updated: timelineUpdatedEventSchema,
+  catalog: z.object({ providers: z.array(z.unknown()) }),
+  heartbeat: z.object({ ts: z.string() }),
+} satisfies { [Name in LiveEventName]: z.ZodType<LiveEventMap[Name]> };
+
+// ---- Host capabilities ----
+
+const capability = z.boolean();
+
+export const hostCapabilitiesSchema = z.object({
+  quota: capability,
+  watch: capability,
+  vault: capability,
+  voice: capability,
+} satisfies Record<(typeof HOST_CAPABILITY_NAMES)[number], z.ZodBoolean>) satisfies z.ZodType<HostCapabilities>;
+
+/** `GET /api/health`. */
+export const healthResponseSchema = z.object({
+  ok: z.boolean(),
+  syncedAt: z.string(),
+  authRequired: z.boolean(),
+  capabilities: hostCapabilitiesSchema.optional(),
+}) satisfies z.ZodType<HealthResponse>;
+
+// ---- Requests that act on cards and drafts ----
+
+/** What the client last saw of a card. A mismatch is refused instead of overwriting newer state. */
+const expectedCardState = z.object({
+  status: cardStatus.optional(),
+  updatedAt: z.string().nullable().optional(),
+  askMessageId: z.string().max(200).nullable().optional(),
+});
+const cardExpectations = z.object({
+  expectedStatus: expectedCardState.shape.status,
+  expectedUpdatedAt: expectedCardState.shape.updatedAt,
+  expectedAskMessageId: expectedCardState.shape.askMessageId,
+});
+export type CardExpectations = z.output<typeof cardExpectations>;
+
+/** `POST /api/cards/:id/reply`. */
+export const cardReplyRequestSchema = z.object({
+  message: z.string().max(8000).trim().min(1),
+  clientRequestId: z.string().trim().min(1).max(200).optional(),
+  markDone: z.boolean().optional().default(true),
+  confirmSent: z.boolean().optional().default(false),
+  confirmNotDelivered: z.boolean().optional().default(false),
+  lane: z.enum(['min', 'max']).nullable().optional(),
+  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
+  expectedBodyHash: z.string().min(1).max(128).optional(),
+  expectedDraftBody: z.string().max(50_000).optional(),
+  expectedDraftId: z.string().max(256).nullable().optional(),
+  expectedDraftContact: z.string().max(256).nullable().optional(),
+  expectedDraftChannel: z.string().max(128).nullable().optional(),
+  expectedItems: z.array(z.object({
+    ask: z.string(),
+    context: z.string().nullable().optional(),
+    defaultAction: z.string().optional().default(''),
+    deadlinePkt: z.string().nullable().optional(),
+  })).max(64).optional(),
+  expectedItemHashes: z.array(z.string()).max(64).optional(),
+  attachments: z
+    .array(z.object({ path: z.string().min(1).max(512) }))
+    .max(10)
+    .optional()
+    .default([]),
+});
+
+/** `POST /api/cards/:id/decide`. */
+export const cardDecideRequestSchema = z.object({
+  decisions: z
+    .array(
+      z.object({
+        index: z.number().int().min(0).max(50),
+        choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done'])
+          .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
+        awaitOperator: z.boolean().optional(),
+        overrideText: z.string().max(4000).optional(),
+        expectedDefaultAction: z.string().max(4000).optional(),
+        expectedAsk: z.string().max(4000).optional(),
+        expectedContext: z.string().max(4000).nullable().optional(),
+        expectedItemHash: z.string().max(64).optional(),
+        expectedPriorAnsweredAt: z.string().max(128).nullable().optional(),
+      })
+    )
+    .max(50)
+    .default([]),
+  note: z.string().max(8000).optional(),
+  lane: z.enum(['min', 'max']).nullable().optional(),
+  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  attachments: z
+    .array(z.object({ path: z.string().min(1).max(512) }))
+    .max(10)
+    .optional()
+    .default([]),
+  markDone: z.boolean().optional(),
+  clientRequestId: z.string().min(1).max(128).optional(),
+  confirmNotDelivered: z.boolean().optional().default(false),
+});
+
+/** `POST /api/cards/:id/take-default`. The body is optional. */
+export const takeDefaultRequestSchema = z.object({
+  expectedAskMessageId: z.string().max(200).nullable().optional(),
+  expectedItems: z
+    .array(
+      z.object({
+        index: z.number().int().min(0).max(50),
+        expectedAsk: z.string().max(4000).optional(),
+        expectedContext: z.string().max(4000).nullable().optional(),
+        expectedDefaultAction: z.string().max(4000).optional(),
+        expectedItemHash: z.string().max(64).optional(),
+      })
+    )
+    .max(50)
+    .optional(),
+})
+.optional();
+
+/** `POST /api/cards/:id/status`. */
+export const cardStatusRequestSchema = cardExpectations.extend({
+  status: cardStatus,
+  expectedResolutionNote: z.string().nullable().optional(),
+  snoozedUntil: z.string().datetime().nullable().optional(),
+  note: z.string().max(1000).nullable().optional(),
+  rememberRule: z
+    .object({
+      matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
+      matchValue: z.string().min(1).max(200),
+      reason: z.string().min(1).max(300),
+    })
+    .optional(),
+});
+
+/** `POST /api/cards/batch-status`. */
+export const batchCardStatusRequestSchema = z.object({
+  ids: z.array(z.string().min(1).max(120)).min(1).max(200),
+  expectedCardStates: z.record(expectedCardState).optional(),
+  expectedAskMessageIds: z.record(z.string().max(200).nullable()).optional(),
+  status: cardStatus,
+  expectedAskMessageId: expectedCardState.shape.askMessageId,
+  snoozedUntil: z.string().datetime().nullable().optional(),
+  note: z.string().max(500).nullable().optional(),
+});
+
+/** `POST /api/cards/batch-restore`. */
+export const batchCardRestoreRequestSchema = z.object({
+  entries: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(120),
+        status: z.enum(['open', 'snoozed', 'done', 'hidden']),
+        snoozedUntil: z.string().max(128).nullable().optional(),
+        resolvedAt: z.string().max(128).nullable().optional(),
+        resolutionNote: z.string().max(16000).nullable().optional(),
+        expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
+        expectedSnoozedUntil: z.string().max(128).nullable().optional(),
+        expectedResolutionNote: z.string().max(16000).nullable().optional(),
+      })
+    )
+    .min(1)
+    .max(200),
+});
+
+/** `POST /api/cards/:id/priority`. */
+export const cardPriorityRequestSchema = cardExpectations.extend({
+  priority: z.enum(['urgent', 'high', 'normal', 'low']),
+  remember: z.boolean().optional().default(true),
+});
+
+/** `POST /api/comms/:id/action`. Records what the operator did. It never sends anything. */
+export const commsActionRequestSchema = z.object({
+  action: z.enum(['approved_sent', 'archive', 'request_revision']),
+  revisionNote: z.string().max(4000).optional(),
+  expectedBodyHash: z.string().min(1).max(128).optional(),
+  expectedContact: z.string().max(256).nullable().optional(),
+  expectedChannel: z.string().max(128).nullable().optional(),
+  expectedEventId: z.string().max(256).nullable().optional(),
+  expectedLastInboundAt: z.string().max(128).nullable().optional(),
+  clientRequestId: z.string().min(1).max(128).optional(),
+  confirmNotDelivered: z.boolean().optional().default(false),
+});
+
+export type CardReplyRequest = z.output<typeof cardReplyRequestSchema>;
+export type CardDecideRequest = z.output<typeof cardDecideRequestSchema>;
+export type TakeDefaultRequest = z.output<typeof takeDefaultRequestSchema>;
+export type CardStatusRequest = z.output<typeof cardStatusRequestSchema>;
+export type BatchCardStatusRequest = z.output<typeof batchCardStatusRequestSchema>;
+export type BatchCardRestoreRequest = z.output<typeof batchCardRestoreRequestSchema>;
+export type CardPriorityRequest = z.output<typeof cardPriorityRequestSchema>;
+export type CommsActionRequest = z.output<typeof commsActionRequestSchema>;

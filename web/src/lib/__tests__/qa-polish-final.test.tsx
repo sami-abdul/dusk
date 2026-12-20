@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from '@dusk/shared';
 import { BOOT_STALL_TIMEOUT_MS } from '@/App';
 import { AppBootSkeleton } from '@/components/LoadingSkeleton';
 import { CardDetail } from '@/components/inbox/CardDetail';
@@ -395,6 +396,6 @@ describe('Final QA polish: single-ask reply semantics, launch safety, snapshot v
     expect(stalledHtml).toContain('data-boot-stall-banner');
     expect(stalledHtml).toContain('data-retry-connection');
     expect(stalledHtml).toContain('Retry connection');
-    expect(stalledHtml).toContain('Still connecting to Command Inbox');
+    expect(stalledHtml).toContain(renderToStaticMarkup(<>{`Still connecting to ${BRAND.name}`}</>));
   });
 });

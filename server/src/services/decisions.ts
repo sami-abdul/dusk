@@ -1,24 +1,20 @@
-import crypto from 'node:crypto';
+import {
+  hashDecisionItem,
+  legacyHashDecisionItem,
+  type DecisionChoice,
+  type DecisionSelectionInput,
+  type StoredAnsweredDecision,
+  type StoredAnsweredDecisionsState,
+} from '@dusk/shared/decisions';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
 import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
-export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
-
-export interface DecisionSelectionInput {
-  index: number;
-  choice: DecisionChoice;
-  overrideText?: string;
-  /** Approve the plan only. The operator still has to complete the external step. */
-  awaitOperator?: boolean;
-  expectedDefaultAction?: string;
-  expectedAsk?: string;
-  expectedContext?: string | null;
-  expectedItemHash?: string;
-  /** The last observed revision, including a deferral, or null for an untouched item. */
-  expectedPriorAnsweredAt?: string | null;
-}
+export { hashDecisionItem, legacyHashDecisionItem };
+export type {
+  DecisionChoice, DecisionSelectionInput, StoredAnsweredDecision, StoredAnsweredDecisionsState,
+};
 
 export interface DecisionRequestPayload {
   decisions: DecisionSelectionInput[];
@@ -28,22 +24,6 @@ export interface DecisionRequestPayload {
   attachments?: { path: string }[];
   markDone?: boolean;
   expectedAskMessageId?: string | null;
-}
-
-export interface StoredAnsweredDecision {
-  choice: DecisionChoice;
-  text: string;
-  answeredAt: string;
-  itemHash: string;
-  itemNumber: number;
-}
-
-export interface StoredAnsweredDecisionsState {
-  askMessageId: string | null;
-  items: Record<string, StoredAnsweredDecision>;
-  revisions?: Record<string, string>;
-  /** Older clients could defer an untouched item without sending any version fields. */
-  legacyPending?: number[];
 }
 
 type DecisionProgress = StoredAnsweredDecisionsState & { revisions: Record<string, string> };
@@ -68,27 +48,6 @@ export function staleDecisionError(itemNumber: number): DecisionCompositionError
     status: 409,
     error: `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
   };
-}
-
-export function hashDecisionItem(
-  item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'> & { context?: string | null }
-): string {
-  return crypto
-    .createHash('sha1')
-    .update(`${item.ask.trim()}|${(item.context ?? '').trim()}|${(item.defaultAction ?? '').trim()}`)
-    .digest('hex')
-    .slice(0, 16);
-}
-
-/** Legacy pre-context case-insensitive item hash, accepted only when migrating stored receipts. */
-export function legacyHashDecisionItem(
-  item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>
-): string {
-  return crypto
-    .createHash('sha1')
-    .update(`${item.ask.trim().toLowerCase()}|${(item.defaultAction ?? '').trim().toLowerCase()}`)
-    .digest('hex')
-    .slice(0, 16);
 }
 
 export function extractDecisionProgress(

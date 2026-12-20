@@ -1,4 +1,8 @@
-# Command Inbox
+# Dusk
+
+Every agent decision, in one calm inbox.
+
+Dusk is a working name. The repository, the service and the settings folder are still called `command-inbox`, and a rename never touches them.
 
 Decision-first control plane and triage inbox sitting over unmodified T3 Code servers, host health probes, issue trackers, and local message logs.
 
@@ -17,6 +21,7 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 
 ## Stack
 
+- **Shared (`packages/shared/`):** `@dusk/shared` holds the brand, the API types and their Zod schemas, queue ordering, badge counts and decision hashing. The server and the web app both use it.
 - **Backend (`server/`):** Node 24 (`node:sqlite`), Fastify, TypeScript, Zod, `web-push`, Vitest.
 - **Frontend (`web/`):** React 19, Vite, Tailwind CSS v4, Fluid Functionalism components installed from the `@fluid` registry (`web/src/components/ui/`), verbatim Liquid Glass WebGL2 controls (`web/src/components/liquid-glass/`), `react-markdown` with `remark-gfm`, self-hosted Geist fonts, and Impeccable Operate mode restraint. Soft Light is the default theme and Soft Velvet Charcoal is the dark toggle. See `DESIGN.md`.
 - **Voice (`voice/`):** `uv`-managed Python `faster-whisper` helper (`base.en` int8 on CPU).
@@ -29,12 +34,41 @@ pnpm typecheck
 pnpm test
 pnpm build
 pnpm test:ui
+pnpm icons
 pnpm start
 ```
 
+The root scripts build `packages/shared` first. After editing it, run `pnpm build:shared` before running one package's own script.
+
 `pnpm test:ui` needs a build and a local Chrome. It boots the built server against synthetic data in a temporary folder, drives the app in headless Chrome and never touches real threads or messages. `node scripts/capture-screens.mjs [--out <dir>] [--prefix <name>]` uses the same synthetic data to write 2x screenshots of the main screens, to `data/screens` by default.
 
-Runtime workspace routing lives outside git at `~/.config/command-inbox/workspaces.json`.
+## Settings
+
+Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each file is looked up on its own, in this order:
+
+1. `~/.config/command-inbox/`
+2. `~/.config/dusk/`
+
+The first folder that has the file wins, so adding the second folder never changes a host that already works. `COMMAND_INBOX_CONFIG` names a settings file directly and overrides both.
+
+## Optional Host Tools
+
+The app needs T3 Code and, for now, the `t3-history` command from the `wattson-t3` kit, which reads the threads. Point `t3HistoryBin` at it if it is not in the kit's folder. Without it the inbox shows a broken-connector alert; Phase 2 replaces it with T3's own interface.
+
+Four more tools are optional. The app uses the ones a host has and stays quiet about the ones it lacks. `GET /api/health` lists what it found under `capabilities`.
+
+| Capability | Adds | Found at | Setting |
+|---|---|---|---|
+| `quota` | Account usage, sign-in alerts and host checks | `~/.config/wattson-t3` | `wattsonDir` |
+| `watch` | Status of the `t3-watch` monitor | `~/Projects/t3-watch/bin/t3-watch.js` | `t3WatchEntry` |
+| `vault` | Conversations, connector state and media from a local vault | the folder you name | `vaultDir` |
+| `voice` | Dictation | `voice/.venv`, created by `uv sync` in `voice/`, plus `ffmpeg` | none |
+
+Nothing searches the disk for these. With no `vaultDir` in the settings, the app uses `~/vault` only if it contains `_index/source-sync-state.json`, the file the vault updater writes. It leaves any other folder of that name alone. Set `vaultDir` to `""` to turn the vault off.
+
+## Renaming the Product
+
+Edit `BRAND` in `packages/shared/src/brand.ts` and run `pnpm build`. The tab title, sidebar, install name, notifications and messages follow. If you change the logo or the light canvas colour, also run `pnpm icons` and commit the two PNG files. This README, `DESIGN.md`, `PRODUCT.md` and `CLAUDE.md` name the product by hand.
 
 ## Keyboard Shortcuts
 

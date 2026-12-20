@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { BRAND } from '@dusk/shared';
 import { RefreshCw } from 'lucide-react';
 import { hasUnsentComposerInput } from '@/lib/draft-store';
 import { LoadingSpinner } from '@/components/LoadingSkeleton';
@@ -242,7 +243,7 @@ export class ChunkErrorBoundary extends Component<
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3.5 py-2 text-xs font-medium text-[var(--surface)] hover:opacity-90"
             >
               <RefreshCw className="size-3.5" aria-hidden="true" />
-              Reload Command Inbox
+              {`Reload ${BRAND.name}`}
             </button>
           </div>
         </div>

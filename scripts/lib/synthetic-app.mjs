@@ -449,7 +449,7 @@ function crc32(buf) {
   return ~crc >>> 0;
 }
 
-function pngChunk(type, data) {
+export function pngChunk(type, data) {
   const head = Buffer.alloc(8);
   head.writeUInt32BE(data.length, 0);
   head.write(type, 4, 'ascii');

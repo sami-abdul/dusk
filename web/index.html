@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Command Inbox</title>
+    <title>%BRAND_NAME%</title>
     <script>
       // This must run before Vite's entry script and module preloads.
       (function () {
@@ -34,8 +34,9 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="Command Inbox" />
-    <meta name="theme-color" content="#F7F5F0" />
+    <meta name="apple-mobile-web-app-title" content="%BRAND_SHORT_NAME%" />
+    <meta name="description" content="%BRAND_DESCRIPTION%" />
+    <meta name="theme-color" content="%BRAND_CANVAS_LIGHT%" />
     <script>
       (function () {
         try {
@@ -45,7 +46,7 @@
           var isDark = p === 'dark' ? true : p === 'light' ? false : s === 'dark';
           document.documentElement.classList.toggle('dark', isDark);
           var m = document.querySelector('meta[name="theme-color"]');
-          if (m) m.setAttribute('content', isDark ? '#1A1C1F' : '#F7F5F0');
+          if (m) m.setAttribute('content', isDark ? '%BRAND_CANVAS_DARK%' : '%BRAND_CANVAS_LIGHT%');
         } catch (_) {}
       })();
     </script>
@@ -53,7 +54,7 @@
   <body>
     <template id="boot-failure">
       <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
-        <p role="status">Command Inbox could not load. Check your connection and reload to try again.</p>
+        <p role="status">%BRAND_NAME% could not load. Check your connection and reload to try again.</p>
         <button type="button" data-chunk-reload style="margin-top:1rem;padding:.5rem 1rem;border:1px solid currentColor;border-radius:.5rem;cursor:pointer">Reload</button>
       </main>
     </template>

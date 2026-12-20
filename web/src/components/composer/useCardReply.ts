@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { withReplyContext } from '../../../../server/src/services/reply-context';
+import { withReplyContext } from '@dusk/shared';
 import { FILES_ONLY_MESSAGE, matchesDelivery, replyNeedle } from './reply-matching';
 import {
   decisionContextCard,

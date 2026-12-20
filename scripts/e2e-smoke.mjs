@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Headless Chrome smoke test for Command Inbox, with no test dependencies.
+ * Headless Chrome smoke test for the built app, with no test dependencies.
  *
  * It boots the built server on a loopback port against synthetic fixtures only (see
  * scripts/lib/synthetic-app.mjs: a temp vault read by the real Comms collector, stand-ins for
@@ -12,6 +12,8 @@
  */
 
 import assert from 'node:assert/strict';
+import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
+import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
 import { bootSyntheticApp, FIXTURE, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
 /** The fixture cards by fingerprint. The store issues the ids, so the run reads them once. */
@@ -117,6 +119,19 @@ async function main() {
       assert.ok(found, `the fixture card ${fingerprint} is in the snapshot`);
       [, CARD[name], ASK[name]] = found;
     }
+
+    // ── 0. The brand reaches the page, and the API matches the shared contracts ──
+    await section('brand and shared contracts', async () => {
+      equal(await js(`document.title`), brandPageTitle(FIXTURE.openCardCount), 'the tab shows the product name and the open count');
+      check((await js(`document.querySelector('[data-brand-logo]').parentElement.parentElement.innerText`)).includes(BRAND.name), 'the logo stands beside the product name');
+      equal(await js(`fetch('/manifest.json').then((r) => r.json()).then((m) => m.name)`), BRAND.name, 'the install name');
+      // A field the schema does not know is dropped by parse, so equality proves that none is missing.
+      const snapshot = await js(`fetch('/api/snapshot').then((r) => r.json())`);
+      const withoutWorkspaces = (value) => ({ ...value, workspaces: [] }); // They carry routing patterns, which the schema drops.
+      equal(withoutWorkspaces(dashboardSnapshotSchema.parse(snapshot)), withoutWorkspaces(snapshot), 'every field of a snapshot is in the shared schema');
+      const health = await js(`fetch('/api/health').then((r) => r.json())`);
+      equal(healthResponseSchema.parse(health), health, 'every field of the health answer is in the shared schema');
+    });
 
     // ── 1. Soft Light by default, Velvet Charcoal on the toggle, remembered across a reload ──
     await section('theme: light default, dark toggle, remembered', async () => {

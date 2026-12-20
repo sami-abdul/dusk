@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Captures the main screens of Command Inbox from synthetic fixtures, at 2x scale.
+ * Captures the app's main screens from synthetic fixtures, at 2x scale.
  *
  *   node scripts/capture-screens.mjs [--out <dir>] [--prefix <name>]
  *

@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { BRAND } from '@dusk/shared';
 import { ChunkErrorBoundary } from '../ChunkErrorBoundary';
 import {
   AppBootSkeleton,
@@ -289,7 +290,7 @@ describe('stale-chunk deploy recovery', () => {
       expect(fallbackHtml).toContain('Could not open Workstreams');
       expect(fallbackHtml).toContain('connection problem');
       expect(fallbackHtml).not.toMatch(/deployed|update ready/i);
-      expect(fallbackHtml).toContain('Reload Command Inbox');
+      expect(fallbackHtml).toContain(renderToStaticMarkup(<>{`Reload ${BRAND.name}`}</>));
       expect(fallbackHtml).not.toContain('WorkstreamsView-9f8e7d6c.js');
       expect(fallbackHtml).not.toContain('https://demo.example.test');
 

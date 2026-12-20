@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { classifyStoredCommsItem, collectVaultComms } from './collectors/comms.js';
+import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
+import { classifyStoredCommsItem } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
   collectHealthAndUsage,
@@ -104,13 +105,16 @@ export class SyncEngine {
   private lastThreadVersions = new Map<string, string>();
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
   private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
+  private readonly adapters: HostAdapterRegistry;
 
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
     private readonly push: PushService,
-    private readonly voice: VoiceService
+    voice: VoiceService,
+    adapters?: HostAdapterRegistry
   ) {
+    this.adapters = adapters ?? createHostAdapters(config, voice);
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
   }
 
@@ -1257,8 +1261,8 @@ export class SyncEngine {
     if (t3Res.t3Error) {
       this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
     }
-    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
-    const vaultCommsRes = collectVaultComms(this.config);
+    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const [linearRes, planeRes] = await Promise.all([
       collectLinearTrackers(this.config),
@@ -2074,7 +2078,7 @@ export class SyncEngine {
         vapidPublicKey: this.push.getPublicKey(),
         quietHoursPkt: this.config.quietHoursPkt,
       },
-      voiceStatus: this.voice.getStatus(),
+      voiceStatus: this.adapters.voice.getStatus(),
     };
   }
 }
