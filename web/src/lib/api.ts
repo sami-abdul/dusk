@@ -1,5 +1,5 @@
 import { pr11Api } from './pr11-api';
-import type { CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
+import type { ActiveRunInfo, CardStatus, DashboardSnapshot, Priority, ThreadMessageItem } from './types';
 
 let unauthorizedHandler: (() => void) | null = null;
 export function setUnauthorizedHandler(fn: (() => void) | null): void {
@@ -12,30 +12,157 @@ export function notifyUnauthorized(): void {
 export class ApiError extends Error {
   readonly dispatchFailedBeforeDelivery: boolean;
   readonly uncertainConfirmation: boolean;
+  readonly retryable: boolean;
   constructor(
     message: string,
     readonly status: number,
     readonly isServerJsonError = true,
     dispatchFailedBeforeDelivery = false,
-    uncertainConfirmation = false
+    uncertainConfirmation = false,
+    readonly messageId?: string,
+    retryable = true
   ) {
     super(message);
     this.name = 'ApiError';
     this.dispatchFailedBeforeDelivery = dispatchFailedBeforeDelivery;
     this.uncertainConfirmation = uncertainConfirmation;
+    this.retryable = retryable;
   }
 }
 
-function isValidSnapshot(value: unknown): value is DashboardSnapshot {
-  return Boolean(
-    value &&
-      typeof value === 'object' &&
-      Array.isArray((value as DashboardSnapshot).cards) &&
-      Array.isArray((value as DashboardSnapshot).comms)
-  );
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
-function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot?: unknown }>(
+function isValidArrayOf(
+  value: unknown,
+  itemGuard: (item: Record<string, unknown>) => boolean
+): boolean {
+  if (!Array.isArray(value)) return false;
+  for (const entry of value) {
+    if (!isPlainRecord(entry) || !itemGuard(entry)) return false;
+  }
+  return true;
+}
+
+export function isValidDashboardSnapshot(value: unknown): value is DashboardSnapshot {
+  if (!isPlainRecord(value)) return false;
+  if (typeof value.syncedAt !== 'string') return false;
+  if (!isPlainRecord(value.counts)) return false;
+  if (!isPlainRecord(value.pushStatus)) return false;
+  if (!isPlainRecord(value.voiceStatus)) return false;
+  if (
+    !isValidArrayOf(
+      value.workspaces,
+      (w) => typeof w.id === 'string' && typeof w.label === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.cards,
+      (c) =>
+        typeof c.id === 'string' &&
+        typeof c.status === 'string' &&
+        typeof c.kind === 'string' &&
+        typeof c.workspace === 'string' &&
+        typeof c.title === 'string' &&
+        typeof c.summary === 'string' &&
+        isValidArrayOf(c.items, (item) => typeof item.ask === 'string') &&
+        isPlainRecord(c.metadata)
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.workstreams,
+      (w) =>
+        typeof w.id === 'string' &&
+        typeof w.threadId === 'string' &&
+        typeof w.workspace === 'string' &&
+        typeof w.title === 'string' &&
+        typeof w.status === 'string' &&
+        (w.openPrs === undefined || isValidArrayOf(w.openPrs, (pr) => typeof pr.repository === 'string'))
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.comms,
+      (c) =>
+        typeof c.id === 'string' &&
+        typeof c.workspace === 'string' &&
+        typeof c.state === 'string' &&
+        typeof c.direction === 'string' &&
+        typeof c.contact === 'string' &&
+        (c.messages === undefined ||
+          isValidArrayOf(c.messages, (m) => typeof m.id === 'string' && typeof m.text === 'string'))
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.health,
+      (h) => typeof h.id === 'string' && typeof h.name === 'string' && typeof h.state === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.subscriptions,
+      (s) =>
+        typeof s.id === 'string' &&
+        s.id.trim().length > 0 &&
+        typeof s.name === 'string' &&
+        typeof s.provider === 'string' &&
+        typeof s.providerId === 'string' &&
+        s.providerId.trim().length > 0 &&
+        typeof s.state === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.projects,
+      (p) =>
+        typeof p.id === 'string' &&
+        typeof p.title === 'string' &&
+        typeof p.workspace === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (
+    !isValidArrayOf(
+      value.trackers,
+      (t) => typeof t.id === 'string' && typeof t.workspace === 'string'
+    )
+  ) {
+    return false;
+  }
+  if (!isValidArrayOf(value.rules, (r) => typeof r.id === 'string')) {
+    return false;
+  }
+  if (!isValidArrayOf(value.recentAudit, (a) => typeof a.id === 'string')) {
+    return false;
+  }
+  return true;
+}
+
+export function assertSnapshotResult(data: unknown): DashboardSnapshot {
+  if (!isValidDashboardSnapshot(data)) {
+    throw new ApiError('Incomplete or malformed snapshot from server', 200, false, false);
+  }
+  return data;
+}
+
+export function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot?: unknown }>(
   data: T
 ): T {
   if (!data || typeof data !== 'object') {
@@ -49,10 +176,32 @@ function assertMutationResult<T extends { ok?: boolean; error?: string; snapshot
       false
     );
   }
-  if (data.ok !== true || !isValidSnapshot(data.snapshot)) {
+  if (data.ok !== true || !isValidDashboardSnapshot(data.snapshot)) {
     throw new ApiError('Incomplete or malformed response from server', 200, false, false);
   }
   return data;
+}
+
+export function assertStartThreadResult<
+  T extends { ok?: boolean; error?: string; threadId?: unknown; snapshot?: unknown },
+>(data: T): T & { ok: true; threadId: string } {
+  if (!data || typeof data !== 'object') {
+    throw new ApiError('Incomplete or malformed response from server', 200, false, false);
+  }
+  if (data.ok === false) {
+    throw new ApiError(
+      typeof data.error === 'string' && data.error.trim()
+        ? data.error
+        : 'Workstream launch was rejected',
+      200,
+      true,
+      false
+    );
+  }
+  if (data.ok !== true || typeof data.threadId !== 'string' || !data.threadId.trim()) {
+    throw new ApiError('Server did not confirm a new workstream ID', 200, false, false);
+  }
+  return data as T & { ok: true; threadId: string };
 }
 
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -73,24 +222,30 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
     let isServerJsonError = false;
     let dispatchFailedBeforeDelivery = false;
     let uncertainConfirmation = false;
+    let retryable = true;
+    let messageId: string | undefined;
     if (contentType.includes('application/json')) {
       try {
         const err = (await res.json()) as {
           error?: string;
           dispatchFailedBeforeDelivery?: boolean;
           uncertainConfirmation?: boolean;
+          retryable?: boolean;
+          messageId?: string;
         };
         if (err && typeof err === 'object' && typeof err.error === 'string' && err.error.trim()) {
           msg = err.error;
           isServerJsonError = res.status !== 504;
           dispatchFailedBeforeDelivery = err.dispatchFailedBeforeDelivery === true;
           uncertainConfirmation = err.uncertainConfirmation === true;
+          if (err.retryable === false) retryable = false;
+          if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
         }
       } catch {
         isServerJsonError = false;
       }
     }
-    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation);
+    throw new ApiError(msg, res.status, isServerJsonError, dispatchFailedBeforeDelivery, uncertainConfirmation, messageId, retryable);
   }
   try {
     return (await res.json()) as T;
@@ -105,12 +260,27 @@ export interface DecisionSelection {
   index: number;
   choice: DecisionChoice;
   overrideText?: string;
+  /** Approve the plan only. The operator still has to complete the external step. */
+  awaitOperator?: boolean;
   /** Required for `default` and `approve`: the exact default the operator saw. */
   expectedDefaultAction?: string;
+  /** Exact question text observed when this decision was staged, so edited/shifted items return 409. */
+  expectedAsk?: string;
+  /** Exact context text observed when this decision was staged, so context changes return 409. */
+  expectedContext?: string | null;
+  /** Optimistic two-tab guard: prior `answeredAt` observed on this item (`null` when unanswered). */
+  expectedPriorAnsweredAt?: string | null;
 }
 
 export interface ReplyAttachment {
   path: string;
+}
+
+export interface ExpectedReplyItem {
+  ask: string;
+  context?: string | null;
+  defaultAction: string;
+  deadlinePkt: string | null;
 }
 
 export interface CardReplyResult {
@@ -118,6 +288,7 @@ export interface CardReplyResult {
   askSuperseded: boolean;
   keptOpen?: boolean;
   dispatchedMessage: string;
+  messageId?: string | null;
   snapshot: DashboardSnapshot;
 }
 
@@ -159,6 +330,13 @@ export interface CardStateSnapshot {
   expectedStatus?: CardStatus;
   expectedSnoozedUntil?: string | null;
   expectedResolutionNote?: string | null;
+  expectedUpdatedAt?: string | null;
+}
+
+export interface ExpectedCardState {
+  status: CardStatus;
+  updatedAt: string;
+  askMessageId: string | null;
 }
 
 export const api = {
@@ -167,8 +345,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ token }),
     }),
-  getSnapshot: () => apiFetch<DashboardSnapshot>('/api/snapshot'),
-  syncNow: () => apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }),
+  getSnapshot: (signal?: AbortSignal) =>
+    apiFetch<DashboardSnapshot>('/api/snapshot', signal ? { signal } : undefined).then(
+      assertSnapshotResult
+    ),
+  syncNow: () =>
+    apiFetch<DashboardSnapshot>('/api/sync', { method: 'POST', body: '{}' }).then(
+      assertSnapshotResult
+    ),
 
   /**
    * Free-text reply to the card's thread. Always pass `expectedAskMessageId` from the card the
@@ -179,6 +363,13 @@ export const api = {
     message: string,
     opts: {
       expectedAskMessageId: string | null;
+      expectedQuestionsHash?: string | null;
+      expectedItems?: ExpectedReplyItem[];
+      expectedDraftId?: string | null;
+      expectedDraftContact?: string | null;
+      expectedDraftChannel?: string | null;
+      expectedDraftBody?: string;
+      expectedBodyHash?: string;
       markDone?: boolean;
       confirmSent?: boolean;
       confirmNotDelivered?: boolean;
@@ -196,6 +387,21 @@ export const api = {
         ...(opts.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
+        ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
+        ...(opts.expectedItems && opts.expectedItems.length > 0
+          ? { expectedItems: opts.expectedItems }
+          : {}),
+        ...(opts.expectedDraftId !== undefined ? { expectedDraftId: opts.expectedDraftId } : {}),
+        ...(opts.expectedDraftContact !== undefined
+          ? { expectedDraftContact: opts.expectedDraftContact }
+          : {}),
+        ...(opts.expectedDraftChannel !== undefined
+          ? { expectedDraftChannel: opts.expectedDraftChannel }
+          : {}),
+        ...(opts.expectedDraftBody !== undefined
+          ? { expectedDraftBody: opts.expectedDraftBody }
+          : {}),
+        ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
@@ -217,6 +423,7 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       markDone?: boolean;
+      confirmNotDelivered?: boolean;
       clientRequestId?: string;
     }
   ) =>
@@ -229,6 +436,7 @@ export const api = {
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],
         markDone: payload.markDone,
+        ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
       }),
     }).then(assertMutationResult),
@@ -248,6 +456,8 @@ export const api = {
     opts?: {
       snoozedUntil?: string | null;
       note?: string | null;
+      expectedStatus?: CardStatus;
+      expectedUpdatedAt?: string | null;
       expectedAskMessageId?: string | null;
       rememberRule?: {
         matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
@@ -263,18 +473,39 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ status, ...opts }),
       }
-    ),
+    ).then(assertMutationResult),
 
-  setCardPriority: (id: string, priority: Priority, remember = true) =>
+  setCardPriority: (
+    id: string,
+    priority: Priority,
+    remember = true,
+    opts?: {
+      expectedStatus?: CardStatus;
+      expectedUpdatedAt?: string | null;
+      expectedAskMessageId?: string | null;
+    }
+  ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/priority`, {
       method: 'POST',
-      body: JSON.stringify({ priority, remember }),
-    }),
+      body: JSON.stringify({
+        priority,
+        remember,
+        ...(opts?.expectedStatus !== undefined ? { expectedStatus: opts.expectedStatus } : {}),
+        ...(opts?.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: opts.expectedUpdatedAt } : {}),
+        ...(opts?.expectedAskMessageId !== undefined
+          ? { expectedAskMessageId: opts.expectedAskMessageId }
+          : {}),
+      }),
+    }).then(assertMutationResult),
 
   batchSetCardStatus: (
     ids: string[],
     status: CardStatus,
-    opts?: { snoozedUntil?: string | null; note?: string | null }
+    opts?: {
+      snoozedUntil?: string | null;
+      note?: string | null;
+      expectedCardStates?: Record<string, ExpectedCardState>;
+    }
   ) =>
     apiFetch<{
       ok: boolean;
@@ -285,7 +516,7 @@ export const api = {
     }>('/api/cards/batch-status', {
       method: 'POST',
       body: JSON.stringify({ ids, status, ...opts }),
-    }),
+    }).then(assertMutationResult),
 
   batchRestoreCardStates: (entries: CardStateSnapshot[]) =>
     apiFetch<{
@@ -296,7 +527,7 @@ export const api = {
     }>('/api/cards/batch-restore', {
       method: 'POST',
       body: JSON.stringify({ entries }),
-    }),
+    }).then(assertMutationResult),
 
   startThread: (payload: {
     projectId: string;
@@ -306,6 +537,8 @@ export const api = {
     model?: string;
     worktree?: string;
     branch?: string;
+    clientRequestId?: string;
+    confirmNotDelivered?: boolean;
   }) =>
     apiFetch<{
       ok: boolean;
@@ -314,15 +547,30 @@ export const api = {
       snapshot: DashboardSnapshot;
     }>('/api/threads/start', {
       method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+      body: JSON.stringify({
+        projectId: payload.projectId,
+        message: payload.message,
+        title: payload.title,
+        provider: payload.provider,
+        model: payload.model,
+        worktree: payload.worktree,
+        branch: payload.branch,
+        ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
+        ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
+      }),
+    }).then(assertStartThreadResult),
 
   /** Oldest first. `before` is an ISO time: pass the oldest loaded message's time to page back. */
-  getThreadMessages: (threadId: string, limit = 16, before?: string) =>
-    apiFetch<{ ok: boolean; threadId: string; messages: ThreadMessageItem[] }>(
+  getThreadMessages: (threadId: string, limit = 16, before?: string, beforeId?: string) =>
+    apiFetch<{
+      ok: boolean;
+      threadId: string;
+      messages: ThreadMessageItem[];
+      activeRun?: ActiveRunInfo | null;
+    }>(
       `/api/threads/${encodeURIComponent(threadId)}/messages?limit=${limit}${
         before ? `&before=${encodeURIComponent(before)}` : ''
-      }`
+      }${before && beforeId ? `&beforeId=${encodeURIComponent(beforeId)}` : ''}`
     ),
 
   /** One message in full, for a timeline row the list endpoint returned truncated. */
@@ -331,6 +579,12 @@ export const api = {
       `/api/threads/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`
     ),
 
+  settleThread: (threadId: string) =>
+    apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
+      `/api/threads/${encodeURIComponent(threadId)}/settle`,
+      { method: 'POST', body: '{}' }
+    ).then(assertMutationResult),
+
   configureThread: (threadId: string, provider: string, model: string, skipSync = false) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
       `/api/threads/${encodeURIComponent(threadId)}/configure`,
@@ -338,7 +592,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ provider, model, skipSync }),
       }
-    ),
+    ).then(assertMutationResult),
 
   setThreadLane: (threadId: string, lane: 'min' | 'max') =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(
@@ -347,7 +601,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ lane }),
       }
-    ),
+    ).then(assertMutationResult),
 
   confirmComms: (
     id: string,
@@ -356,6 +610,8 @@ export const api = {
     opts?: {
       expectedBodyHash?: string;
       expectedEventId?: string | null;
+      expectedContact?: string | null;
+      expectedChannel?: string | null;
       expectedLastInboundAt?: string | null;
       clientRequestId?: string;
       confirmNotDelivered?: boolean;
@@ -368,6 +624,8 @@ export const api = {
         revisionNote,
         ...(opts?.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         ...(opts?.expectedEventId !== undefined ? { expectedEventId: opts.expectedEventId } : {}),
+        ...(opts?.expectedContact !== undefined ? { expectedContact: opts.expectedContact } : {}),
+        ...(opts?.expectedChannel !== undefined ? { expectedChannel: opts.expectedChannel } : {}),
         ...(opts?.expectedLastInboundAt !== undefined
           ? { expectedLastInboundAt: opts.expectedLastInboundAt }
           : {}),
@@ -383,24 +641,24 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(mutation),
       }
-    ),
+    ).then(assertMutationResult),
 
   toggleRule: (id: string, active: boolean) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/rules/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ active }),
-    }),
+    }).then(assertMutationResult),
 
   deleteRule: (id: string) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/rules/${id}`, {
       method: 'DELETE',
-    }),
+    }).then(assertMutationResult),
 
   subscribePush: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>('/api/push/subscribe', {
       method: 'POST',
       body: JSON.stringify(sub),
-    }),
+    }).then(assertMutationResult),
 
   testPush: () =>
     apiFetch<{ sent: number; failed: number }>('/api/push/test', {

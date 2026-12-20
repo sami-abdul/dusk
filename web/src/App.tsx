@@ -1,11 +1,9 @@
 import {
-  Component,
-  type ErrorInfo,
   lazy,
-  type ReactNode,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,122 +24,45 @@ import {
   Sun,
 } from 'lucide-react';
 import { CardGlassToaster } from '@/components/CardGlassToaster';
+import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { clearAllSentHistory } from '@/components/composer/useCardReply';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
+import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
+import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { ApiError, api, setUnauthorizedHandler } from '@/lib/api';
+import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
+import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import {
+  notifyLiveSnapshot,
+  notifyTimelineUpdated,
+  SSE_HEARTBEAT_WATCHDOG_MS,
+  startManagedSseStream,
+} from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
+import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+} from '@/lib/shortcut-guard';
 import {
   type BadgeTone,
   computeRailBadges,
   getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
-import { pr11Api } from '@/lib/pr11-api';
+import { normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
-import type { DashboardSnapshot, Workstream } from '@/lib/types';
-
-class ChunkErrorBoundary extends Component<
-  {
-    label: string;
-    resetKey?: string;
-    inline?: boolean;
-    onDismiss?: () => void;
-    children: ReactNode;
-  },
-  { hasError: boolean; message: string }
-> {
-  state = { hasError: false, message: '' };
-
-  static getDerivedStateFromError(error: Error) {
-    return { hasError: true, message: error?.message || 'Failed to load view' };
-  }
-
-  componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`[ChunkErrorBoundary:${this.props.label}]`, error, info.componentStack);
-  }
-
-  componentDidUpdate(prevProps: { resetKey?: string }) {
-    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
-      this.setState({ hasError: false, message: '' });
-      this.props.onDismiss?.();
-    }
-  }
-
-  render() {
-    if (this.state.hasError) {
-      if (this.props.inline) {
-        return (
-          <div
-            role="alert"
-            className="fixed right-4 bottom-4 z-50 max-w-xs rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-4 shadow-xl"
-          >
-            <div className="text-xs font-semibold text-[var(--ink)]">
-              Could not load {this.props.label}
-            </div>
-            <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-              Finish any draft first, then reload to load this dialog on the latest build.
-            </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3 py-1.5 text-xs font-medium text-[var(--surface)] hover:opacity-90"
-              >
-                <RefreshCw className="size-3" />
-                Reload
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  this.setState({ hasError: false, message: '' });
-                  this.props.onDismiss?.();
-                }}
-                className="rounded-lg px-2 py-1.5 text-xs text-[var(--ink-tertiary)] hover:text-[var(--ink)]"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        );
-      }
-      return (
-        <div className="flex h-full items-center justify-center p-8 text-center">
-          <div className="max-w-sm rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface)] p-6 shadow-sm">
-            <h2 className="font-display text-xl text-[var(--ink)]">
-              Could not load {this.props.label}
-            </h2>
-            <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
-              {this.state.message}. Reload once connected to pick up the latest build.
-            </p>
-            <div className="mt-4 flex items-center justify-center">
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3.5 py-2 text-xs font-medium text-[var(--surface)] hover:opacity-90"
-              >
-                <RefreshCw className="size-3.5" />
-                Reload Command Inbox
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
+import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
 
 // Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
 const WorkstreamsView = lazy(() =>
@@ -168,14 +89,6 @@ const NewWorkstreamModal = lazy(() =>
 const ShortcutsModal = lazy(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
 );
-
-function ViewFallback() {
-  return (
-    <div className="flex h-full items-center justify-center p-8 text-xs text-[var(--ink-tertiary)]">
-      Loading view...
-    </div>
-  );
-}
 
 type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings';
 
@@ -295,11 +208,19 @@ function NavItem({
   );
 }
 
+export const BOOT_STALL_TIMEOUT_MS = 12_000;
+
+export function resolveWorkspaceFilter(selected: string, workspaces?: DashboardSnapshot['workspaces']): string {
+  return selected === 'all' || !workspaces || workspaces.some((ws) => ws.id === selected) ? selected : 'all';
+}
+
 export function App() {
   const [snapshot, setSnapshotRaw] = useState<DashboardSnapshot | null>(null);
+  const hasSnapshotRef = useRef(false);
+  hasSnapshotRef.current = snapshot !== null;
   const retiredBootIdsRef = useRef<Set<string>>(new Set());
   const setSnapshot = useCallback((next: DashboardSnapshot) => {
-    if (!next || typeof next !== 'object' || !Array.isArray(next.cards)) return;
+    if (!isValidDashboardSnapshot(next)) return;
     setSnapshotRaw((prev) => {
       if (!prev) return next;
       const prevBoot = prev.serverBootId;
@@ -332,6 +253,8 @@ export function App() {
     });
   }, []);
   const [error, setError] = useState<string | null>(null);
+  const [bootStalled, setBootStalled] = useState(false);
+  const lastBadSseNoticeMsRef = useRef(0);
   const [authRequired, setAuthRequired] = useState(false);
   const [authTokenInput, setAuthTokenInput] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -343,8 +266,29 @@ export function App() {
     return 'inbox';
   });
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
+  // Keep the synchronous duplicate guard and pending state alive across view switches.
+  const { busyByKey: settlingThreadIds, runAction: runSettlement } = useActionFeedback();
+  const settleThread = (ws: Workstream) => {
+    void runSettlement(ws.threadId, 'Settle', async () => {
+      const result = await api.settleThread(ws.threadId);
+      setSnapshot(result.snapshot);
+      toast.success(`Settled ${ws.title}`);
+    }, {
+      onError: (error) => toast.error('Could not settle thread', {
+        description: error instanceof Error ? error.message : 'Check the T3 connection.',
+      }),
+    });
+  };
   const [highlightWorkstreamId, setHighlightWorkstreamId] = useState<string | null>(null);
-  const [workspaceFilter, setWorkspaceFilter] = useState<string>('all');
+  const [selectedWorkspace, setWorkspaceFilter] = useState('all');
+  // Derive the effective filter before children render so they never see a transient empty queue.
+  const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
+  const previousSnapshot = useRef<DashboardSnapshot | null>(null);
+  useLayoutEffect(() => {
+    if (snapshot && previousSnapshot.current) preserveRetiredWorkspaceDrafts(previousSnapshot.current, snapshot);
+    previousSnapshot.current = snapshot;
+    if (selectedWorkspace !== workspaceFilter) setWorkspaceFilter('all');
+  }, [snapshot, selectedWorkspace, workspaceFilter]);
   const [selectedCardId, setSelectedCardId] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('card');
@@ -370,6 +314,48 @@ export function App() {
   const [activityEverOpened, setActivityEverOpened] = useState(false);
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
+
+  const anyOverlayOpen = Boolean(
+    snapshot && !authRequired && (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen)
+  );
+  const appLayoutRef = useRef<HTMLDivElement>(null);
+  const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
+  const wasOverlayOpenRef = useRef(false);
+
+  // Capture focus synchronously before React commits `inert` onto the underlying app layout,
+  // so cancelling a loading or loaded overlay always returns focus to the active draft/control.
+  if (anyOverlayOpen && !wasOverlayOpenRef.current && !overlayReturnFocusRef.current) {
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body &&
+      document.activeElement !== document.documentElement
+    ) {
+      overlayReturnFocusRef.current = document.activeElement;
+    }
+  }
+
+  useLayoutEffect(() => {
+    const layoutEl = appLayoutRef.current;
+    if (layoutEl) {
+      if (anyOverlayOpen) {
+        layoutEl.setAttribute('inert', '');
+        layoutEl.inert = true;
+      } else {
+        layoutEl.removeAttribute('inert');
+        layoutEl.inert = false;
+      }
+    }
+    const wasOpen = wasOverlayOpenRef.current;
+    wasOverlayOpenRef.current = anyOverlayOpen;
+    if (wasOpen && !anyOverlayOpen) {
+      const target = overlayReturnFocusRef.current;
+      overlayReturnFocusRef.current = null;
+      if (target && document.contains(target)) {
+        target.focus();
+      }
+    }
+  }, [anyOverlayOpen]);
 
   useEffect(() => {
     if (paletteOpen && !paletteEverOpened) setPaletteEverOpened(true);
@@ -472,99 +458,194 @@ export function App() {
     toast.dismiss();
   }, [authRequired]);
 
-  // Fetch dynamic T3 provider + model + effort catalog once authenticated.
-  useEffect(() => {
-    if (authRequired) return;
-    let active = true;
-    void pr11Api
-      .getProviderCatalog()
-      .then((entries) => {
-        if (active && entries.length > 0) setProviderCatalog(entries);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [authRequired, authNonce]);
+  // Fetch dynamic T3 provider + model + effort catalog and refresh on SSE updates, sync, or picker open.
+  const catalogReqSeqRef = useRef(0);
+  const lastCatalogFetchMsRef = useRef(0);
+  const lastCatalogSyncedAtRef = useRef<string | null>(null);
+  const refreshProviderCatalog = useCallback(
+    (force = false) => {
+      if (authRequired) return;
+      const now = Date.now();
+      if (!force && now - lastCatalogFetchMsRef.current < 1_000) return;
+      lastCatalogFetchMsRef.current = now;
+      const reqSeq = ++catalogReqSeqRef.current;
+      void pr11Api
+        .getProviderCatalog()
+        .then((entries) => {
+          if (reqSeq === catalogReqSeqRef.current) {
+            setProviderCatalog(entries);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [authRequired]
+  );
 
-  // Initial load + live SSE subscription with automatic reconnect even after HTTP 503 closures.
+  useEffect(() => {
+    if (authRequired) {
+      catalogReqSeqRef.current += 1;
+      lastCatalogSyncedAtRef.current = null;
+      return;
+    }
+    refreshProviderCatalog(true);
+  }, [authRequired, authNonce, refreshProviderCatalog]);
+
+  useEffect(() => {
+    if (!authRequired && (view === 'settings' || newWorkstreamOpen)) {
+      refreshProviderCatalog(true);
+    }
+  }, [authRequired, view, newWorkstreamOpen, refreshProviderCatalog]);
+
+  // Initial load + live SSE subscription with heartbeat watchdog & automatic reconnect even after HTTP 503 closures.
   // Never keep an existing SSE stream open while locked on 401.
   useEffect(() => {
-    if (authRequired) return;
+    if (authRequired) {
+      setBootStalled(false);
+      return;
+    }
     let active = true;
+    let receivedValidSnapshot = hasSnapshotRef.current;
     let receivedSse = false;
-    let es: EventSource | null = null;
-    let reconnectTimer: number | null = null;
-    let retryDelayMs = 2_000;
+    let bootStallTimer: number | null = null;
+    const snapshotController = new AbortController();
 
-    const loadSnapshot = () =>
+    setBootStalled(false);
+    if (!receivedValidSnapshot) {
+      bootStallTimer = window.setTimeout(() => {
+        if (active && !receivedValidSnapshot) {
+          setBootStalled(true);
+        }
+      }, BOOT_STALL_TIMEOUT_MS);
+    }
+
+    const markSnapshotDelivered = () => {
+      receivedValidSnapshot = true;
+      if (bootStallTimer !== null) {
+        window.clearTimeout(bootStallTimer);
+        bootStallTimer = null;
+      }
+      setBootStalled(false);
+    };
+
+    const loadSnapshot = (signal?: AbortSignal) =>
       api
-        .getSnapshot()
+        .getSnapshot(signal)
         .then((snap) => {
           if (active) {
+            markSnapshotDelivered();
             setSnapshot(snap);
+            notifyLiveSnapshot(snap);
             setAuthRequired(false);
             setError(null);
           }
         })
         .catch((err) => {
-          if (!active || receivedSse) return;
+          if (!active) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
           if (err instanceof ApiError && err.status === 401) {
+            markSnapshotDelivered();
             setAuthRequired(true);
             setError(null);
-          } else {
+          } else if (!receivedSse && !hasSnapshotRef.current) {
+            if (bootStallTimer !== null) {
+              window.clearTimeout(bootStallTimer);
+              bootStallTimer = null;
+            }
+            setBootStalled(false);
             setError((err as Error).message);
           }
         });
 
-    void loadSnapshot();
+    void loadSnapshot(snapshotController.signal);
 
-    const connectSse = () => {
-      if (!active) return;
-      es?.close();
-      const source = new EventSource('/api/events');
-      es = source;
-      source.addEventListener('snapshot', (ev) => {
+    const stopSse = startManagedSseStream({
+      url: '/api/events',
+      watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
+      onFetchSnapshot: () => loadSnapshot(),
+      onDisconnectedChange: (disconnected) => {
+        if (active) setSseDisconnected(disconnected);
+      },
+      onActivity: () => {
+        receivedSse = true;
+      },
+      onSnapshotData: (rawData) => {
         try {
-          const next = JSON.parse((ev as MessageEvent).data) as DashboardSnapshot;
-          if (active) {
-            receivedSse = true;
-            retryDelayMs = 2_000;
-            setSnapshot(next);
-            setAuthRequired(false);
-            setError(null);
-            setSseDisconnected(false);
+          const parsed = JSON.parse(rawData) as unknown;
+          if (!active) return false;
+          if (!isValidDashboardSnapshot(parsed)) {
+            setSseDisconnected(true);
+            if (hasSnapshotRef.current) {
+              const now = Date.now();
+              if (now - lastBadSseNoticeMsRef.current > 8_000) {
+                lastBadSseNoticeMsRef.current = now;
+                toast.warning('Received an incomplete live update', {
+                  description: 'Kept the last valid view while reconnecting.',
+                });
+              }
+            }
+            return false;
+          }
+          const next = parsed;
+          const firstSse = !receivedSse;
+          receivedSse = true;
+          markSnapshotDelivered();
+          setSnapshot(next);
+          notifyLiveSnapshot(next);
+          setAuthRequired(false);
+          setError(null);
+          const syncedAtChanged =
+            typeof next.syncedAt === 'string' &&
+            next.syncedAt !== lastCatalogSyncedAtRef.current;
+          if (syncedAtChanged) {
+            lastCatalogSyncedAtRef.current = next.syncedAt;
+          }
+          if (!firstSse) {
+            refreshProviderCatalog(syncedAtChanged);
+          }
+          return true;
+        } catch {
+          // ignore parse glitch without dropping existing snapshot
+          if (active) setSseDisconnected(true);
+          return false;
+        }
+      },
+      onTimelineUpdatedData: (rawData) => {
+        try {
+          const next = JSON.parse(rawData) as Partial<TimelineUpdatedEvent>;
+          if (active && next && typeof next === 'object') {
+            notifyTimelineUpdated({
+              threadIds: Array.isArray(next.threadIds)
+                ? next.threadIds.filter((id): id is string => typeof id === 'string')
+                : [],
+              dbChanged: Boolean(next.dbChanged),
+              updatedAt: typeof next.updatedAt === 'string' ? next.updatedAt : new Date().toISOString(),
+            });
           }
         } catch {
           // ignore parse glitch
         }
-      });
-      source.onerror = () => {
-        if (!active) return;
-        setSseDisconnected(true);
-        // Browsers permanently close EventSource on non-200 responses (e.g. HTTP 503); explicitly reconnect with backoff.
-        if (source.readyState === EventSource.CLOSED) {
-          source.close();
-          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-          const delay = retryDelayMs;
-          retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.6));
-          reconnectTimer = window.setTimeout(() => {
-            reconnectTimer = null;
-            void loadSnapshot();
-            connectSse();
-          }, delay);
+      },
+      onCatalogData: (rawData) => {
+        try {
+          const parsed = JSON.parse(rawData) as unknown;
+          if (active) {
+            catalogReqSeqRef.current += 1;
+            lastCatalogFetchMsRef.current = Date.now();
+            setProviderCatalog(normalizeProviderCatalogPayload(parsed));
+          }
+        } catch {
+          // ignore malformed SSE catalog event
         }
-      };
-    };
-
-    connectSse();
+      },
+    });
 
     return () => {
       active = false;
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      es?.close();
+      snapshotController.abort();
+      if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
+      stopSse();
     };
-  }, [authNonce, authRequired, setSnapshot]);
+  }, [authNonce, authRequired, setSnapshot, refreshProviderCatalog]);
 
   // Listen for service-worker notification click deep-links
   useEffect(() => {
@@ -592,6 +673,7 @@ export function App() {
 
   // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-5 view switching outside inputs
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
       if (authRequired || !snapshot) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -602,6 +684,7 @@ export function App() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const target = e.target as HTMLElement | null;
       const inEditable = Boolean(
         target?.closest('input, textarea, select, [contenteditable="true"]')
@@ -655,13 +738,14 @@ export function App() {
     try {
       const snap = await api.syncNow();
       setSnapshot(snap);
+      refreshProviderCatalog(true);
       toast.success('Synced live state');
     } catch (err) {
       toast.error('Sync failed', { description: (err as Error).message });
     } finally {
       setSyncing(false);
     }
-  }, []);
+  }, [setSnapshot, refreshProviderCatalog]);
 
   const handleJumpToCard = useCallback(
     (cardId: string) => {
@@ -679,9 +763,13 @@ export function App() {
   );
 
   const handleJumpToThreadCard = useCallback(
-    (threadId: string) => {
+    (threadId: string, cardId?: string) => {
       if (!snapshot) return;
-      const found = snapshot.cards.find((c) => c.status === 'open' && c.threadId === threadId);
+      const found =
+        (cardId
+          ? snapshot.cards.find((c) => c.status === 'open' && c.id === cardId && c.threadId === threadId)
+          : undefined) ??
+        snapshot.cards.find((c) => c.status === 'open' && c.threadId === threadId);
       if (found) {
         handleJumpToCard(found.id);
       } else {
@@ -757,10 +845,9 @@ export function App() {
     document.title = railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
   }, [authRequired, railBadges.inbox.count]);
 
-  const actionableHealthAlerts = useMemo(
-    () => getActionableHealthSummary(snapshot).criticalLabels,
-    [snapshot]
-  );
+  const healthSummary = useMemo(() => getActionableHealthSummary(snapshot), [snapshot]);
+  const actionableHealthAlerts = healthSummary.criticalLabels;
+  const degradedOrUncheckedCount = healthSummary.nonOkConnectors.length;
 
   const isDesktop = useIsDesktop();
   const NAV_ITEMS: {
@@ -824,7 +911,7 @@ export function App() {
           </Tooltip>
           <Tooltip content="Sync now">
             <Button type="button" size="icon-compact" variant="ghost" aria-label="Sync now" disabled={syncing} onClick={() => void handleSync()}>
-              <RefreshCw className={syncing ? 'animate-spin' : ''} />
+              <RefreshCw className={syncing ? 'motion-safe:animate-spin' : ''} />
             </Button>
           </Tooltip>
         </>
@@ -857,6 +944,12 @@ export function App() {
           />
         )}
 
+        <div
+          ref={appLayoutRef}
+          data-app-layout
+          inert={anyOverlayOpen || undefined}
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row"
+        >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
           <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
@@ -916,6 +1009,18 @@ export function App() {
                         </button>
                       );
                     })}
+                    {!snapshot && (
+                      <div aria-hidden="true" className="space-y-0.5 pt-0.5">
+                        {[72, 58].map((w) => (
+                          <div key={w} className="flex h-[30px] items-center gap-2.5 px-2">
+                            <span className="flex size-4 shrink-0 items-center justify-center">
+                              <SkeletonBone className="size-1.5 rounded-full" />
+                            </span>
+                            <SkeletonBone className="h-3" style={{ width: `${w}%` }} />
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </>
@@ -971,6 +1076,9 @@ export function App() {
                       <span className="truncate">
                         {actionableHealthAlerts.length} connector or auth issue
                         {actionableHealthAlerts.length === 1 ? '' : 's'}: {actionableHealthAlerts.join(', ')}
+                        {degradedOrUncheckedCount > 0
+                          ? ` · ${degradedOrUncheckedCount} degraded or unchecked`
+                          : ''}
                       </span>
                     </div>
                     <Button type="button" size="compact" variant="tertiary" onClick={() => setView('health')}>
@@ -1036,7 +1144,17 @@ export function App() {
             ) : error && !snapshot ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
                 <div className="max-w-sm space-y-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] p-6 text-sm text-[var(--u-urgent-ink)]">
-                  <p>Could not connect to Command Inbox backend: {error}</p>
+                  <p>
+                    {/incomplete or malformed/i.test(error)
+                      ? 'Could not load Command Inbox: the server returned an unexpected response while starting up. Please retry.'
+                      : /failed to fetch|networkerror|load failed|network request failed/i.test(error)
+                        ? 'Could not reach Command Inbox. Check that the server is running and retry.'
+                        : /^HTTP\s*50[234]\b/i.test(error)
+                          ? 'Command Inbox is temporarily unavailable. Please retry in a moment.'
+                          : /^HTTP\s*5\d\d\b/i.test(error)
+                            ? 'Command Inbox hit a temporary server error while loading. Please retry.'
+                            : `Could not connect to Command Inbox: ${error}`}
+                  </p>
                   <div className="flex justify-center">
                     <Button
                       type="button"
@@ -1055,9 +1173,14 @@ export function App() {
                 </div>
               </div>
             ) : !snapshot ? (
-              <div className="flex h-full items-center justify-center p-8 text-sm text-[var(--ink-tertiary)]">
-                Loading live control plane...
-              </div>
+              <AppBootSkeleton
+                stalled={bootStalled}
+                onRetry={() => {
+                  setBootStalled(false);
+                  setError(null);
+                  setAuthNonce((n) => n + 1);
+                }}
+              />
             ) : view === 'inbox' ? (
               <InboxView
                 snapshot={snapshot}
@@ -1072,15 +1195,19 @@ export function App() {
                 onBusyChange={setInboxBusy}
                 sseDisconnected={sseDisconnected}
                 providerCatalog={providerCatalog}
+                onRefreshCatalog={refreshProviderCatalog}
                 onRetryConnection={() => void handleSync()}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
-                <Suspense fallback={<ViewFallback />}>
+                <Suspense fallback={<ViewSkeleton view="workstreams" />}>
                   <WorkstreamsView
+                    settlingThreadIds={settlingThreadIds}
+                    onSettle={settleThread}
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
                     providerCatalog={providerCatalog}
+                    onRefreshCatalog={refreshProviderCatalog}
                     highlightWorkstreamId={highlightWorkstreamId}
                     onHighlightHandled={() => setHighlightWorkstreamId(null)}
                     onSnapshot={setSnapshot}
@@ -1091,7 +1218,7 @@ export function App() {
               </ChunkErrorBoundary>
             ) : view === 'comms' ? (
               <ChunkErrorBoundary key="comms" label="Comms">
-                <Suspense fallback={<ViewFallback />}>
+                <Suspense fallback={<ViewSkeleton view="comms" />}>
                   <CommsView
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
@@ -1106,21 +1233,25 @@ export function App() {
               </ChunkErrorBoundary>
             ) : view === 'health' ? (
               <ChunkErrorBoundary key="health" label="Health">
-                <Suspense fallback={<ViewFallback />}>
+                <Suspense fallback={<ViewSkeleton view="health" />}>
                   <HealthView
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
                     onSnapshot={setSnapshot}
                     onOpenSettings={() => setView('settings')}
+                    onSyncNow={() => void handleSync()}
+                    syncing={syncing}
+                    onOpenActivity={() => setActivityOpen(true)}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
             ) : (
               <ChunkErrorBoundary key="settings" label="Settings">
-                <Suspense fallback={<ViewFallback />}>
+                <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
                     snapshot={snapshot}
                     providerCatalog={providerCatalog}
+                    onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
                     onOpenHealth={() => setView('health')}
                   />
@@ -1143,6 +1274,7 @@ export function App() {
             </div>
           </nav>
         )}
+        </div>
 
         {snapshot && !authRequired && (
           <>
@@ -1156,7 +1288,20 @@ export function App() {
                   setPaletteEverOpened(false);
                 }}
               >
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={
+                    paletteOpen ? (
+                      <ViewSkeleton
+                        view="overlay"
+                        label="Command Palette"
+                        onCancel={() => {
+                          setPaletteOpen(false);
+                          setPaletteEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <CommandPalette
                     open={paletteOpen}
                     onClose={() => setPaletteOpen(false)}
@@ -1183,7 +1328,20 @@ export function App() {
                   setActivityEverOpened(false);
                 }}
               >
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={
+                    activityOpen ? (
+                      <ViewSkeleton
+                        view="drawer"
+                        label="Activity Drawer"
+                        onCancel={() => {
+                          setActivityOpen(false);
+                          setActivityEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <ActivityDrawer
                     open={activityOpen}
                     onClose={() => setActivityOpen(false)}
@@ -1202,13 +1360,27 @@ export function App() {
                   setNewWorkstreamEverOpened(false);
                 }}
               >
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={
+                    newWorkstreamOpen ? (
+                      <ViewSkeleton
+                        view="modal"
+                        label="New Workstream"
+                        onCancel={() => {
+                          setNewWorkstreamOpen(false);
+                          setNewWorkstreamEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <NewWorkstreamModal
                     open={newWorkstreamOpen}
                     onClose={() => setNewWorkstreamOpen(false)}
                     snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
                     providerCatalog={providerCatalog}
+                    onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
                     onStarted={() => setView('workstreams')}
                   />
@@ -1225,7 +1397,20 @@ export function App() {
                   setShortcutsEverOpened(false);
                 }}
               >
-                <Suspense fallback={null}>
+                <Suspense
+                  fallback={
+                    shortcutsOpen ? (
+                      <ViewSkeleton
+                        view="modal"
+                        label="Keyboard shortcuts"
+                        onCancel={() => {
+                          setShortcutsOpen(false);
+                          setShortcutsEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
                 </Suspense>
               </ChunkErrorBoundary>

@@ -5,7 +5,15 @@ import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import type { DecisionChoice } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { CHOICE_LABELS, choicesFor, proposalLead, type RowDraft, type RowModel, type StoredAnswer } from './logic';
+import {
+  CHOICE_LABELS,
+  choicesFor,
+  proposalLead,
+  type RowDraft,
+  type RowModel,
+  type RowStaleReason,
+  type StoredAnswer,
+} from './logic';
 
 function answerSummary(answer: StoredAnswer): string {
   switch (answer.choice) {
@@ -16,9 +24,9 @@ function answerSummary(answer: StoredAnswer): string {
     case 'override':
       return answer.text ? `You said: ${answer.text}` : 'Your own answer';
     case 'done':
-      return 'Done on your side';
+      return 'Completed';
     case 'hold':
-      return 'On hold';
+      return 'Deferred';
   }
 }
 
@@ -71,6 +79,10 @@ export interface DecisionRowProps {
   draft: RowDraft;
   /** False for an item that is answered and not opened again: it shows as one closed line. */
   pending: boolean;
+  /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
+  stale?: boolean;
+  /** Why this row is stale (`'revision'` vs `'default_changed'`). */
+  staleReason?: RowStaleReason;
   /** The card has several items, so each shows its number. */
   multi: boolean;
   /** The row the keyboard is on. */
@@ -81,6 +93,7 @@ export interface DecisionRowProps {
   onText: (text: string) => void;
   onReopen: () => void;
   onKeepAnswer: () => void;
+  onReviewLatest?: () => void;
   onActivate: () => void;
   registerInput: (el: HTMLTextAreaElement | null) => void;
 }
@@ -91,7 +104,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onActivate, registerInput },
+  { row, draft, pending, stale = false, staleReason = null, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   if (!pending && row.answered) {
@@ -123,7 +136,6 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
   }
 
   const choices = choicesFor(row);
-  const ownWordsOnly = row.sensitive && row.hasDefault && row.accept === null;
 
   return (
     <div
@@ -204,15 +216,16 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                   variant={selected ? 'primary' : 'tertiary'}
                   aria-pressed={selected}
                   data-choice-button={choice}
+                  title={choice === 'hold' ? 'Defer for now, keep ask open' : undefined}
                   loading={sending && selected}
                   disabled={disabled || sending}
                   onClick={() => onChoice(choice)}
                 >
-                  {CHOICE_LABELS[choice]}
+                  {choice === 'approve' && row.hasDefault && !row.sensitive ? 'Approve default' : CHOICE_LABELS[choice]}
                 </Button>
               );
             })}
-            {row.answered && (
+            {row.answered && !stale && (
               <Button type="button" size="compact" variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
                 Keep my answer
               </Button>
@@ -227,12 +240,44 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               disabled={disabled}
               inputRef={registerInput}
               label={multi ? `Your answer for item ${row.number}` : 'Your answer'}
-              placeholder="What should the agent do instead?"
+              placeholder={row.requiresAnswer ? 'Enter your answer' : 'What should the agent do instead?'}
             />
           )}
-          {ownWordsOnly && (
+          {stale && (
+            <div
+              role="alert"
+              data-decision-row-conflict
+              data-conflict-reason={staleReason ?? undefined}
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-high-ink)]"
+            >
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                {staleReason === 'default_changed' ? (
+                  "The agent's proposed default changed — review before sending."
+                ) : staleReason === 'ask_changed' ? (
+                  'This question changed since you drafted your answer — review before sending.'
+                ) : row.answered ? (
+                  <>
+                    Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.
+                  </>
+                ) : (
+                  'Another tab deferred or updated this item — review the latest state before sending.'
+                )}
+              </span>
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                data-review-latest-decision
+                disabled={disabled}
+                onClick={onReviewLatest ?? onKeepAnswer}
+              >
+                Review latest
+              </Button>
+            </div>
+          )}
+          {row.sensitive && !row.requiresAnswer && (
             <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-              This step reaches a person, an account or money, so it takes your own answer, not a one-click default.
+              Approve stages a reply. This ask stays open until you complete the step.
             </p>
           )}
         </div>

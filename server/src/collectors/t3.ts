@@ -1,25 +1,34 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
+import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/decision-policy.js';
+import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
+import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import type {
+  ActiveRunInfo,
   CardKind,
   CommsItem,
   InboxCard,
   NeedsOperatorItem,
   OpenPullRequest,
+  PreferenceRule,
   Priority,
   RuntimeConfig,
   T3Coverage,
   T3Project,
   ThreadMessageItem,
+  UserMessageDeliveryState,
   Workstream,
 } from '../types.js';
 
 const execFileAsync = promisify(execFile);
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
@@ -82,158 +91,215 @@ function isValidExplicitCalendarDate(year: number, month0: number, day: number):
   return dt.getUTCFullYear() === year && dt.getUTCMonth() === month0 && dt.getUTCDate() === day;
 }
 
-export function extractDeadlineLabel(text: string): string | null {
-  if (!text) return null;
-  // 1. Explicit ISO date + optional time
-  const isoM = text.match(
-    /\b(?:(?:due|by|before|until)\s+)?(\d{4}-\d{2}-\d{2}(?:\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC))?)\b/i
-  );
-  if (isoM && (isoM[0].toLowerCase() !== isoM[1].toLowerCase() || isoM[1].includes(':') || /^\d{4}-\d{2}-\d{2}$/.test(text.trim()))) {
-    return isoM[1].trim();
-  }
-  // 2. Relative day + time or cue
-  const relM = text.match(
-    /\b((?:today|tomorrow)\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC)|(?:due|by|before|until)\s+(?:today|tomorrow)(?:\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])(?:\s*(?:PKT|UTC))?)?)\b/i
-  );
-  if (relM) return relM[1].trim();
-  // 3. Weekday + time (case-sensitive on 3-letter abbreviations to avoid matching "sat on staging")
-  const dowTimeM = text.match(
-    /\b((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun)(?:'s)?\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC)|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)(?:'s)?\s+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm]))\b/
-  );
-  if (dowTimeM) return dowTimeM[1].trim();
-  // 4. Day + capitalized Month (+ optional time)
-  const dmM = text.match(
-    /\b(\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?(?:[,\s]+(?:at\s+)?\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC))?)\b/
-  );
-  if (dmM) return dmM[1].trim();
-  // 5. Bare HH:MM PKT
-  const pktM = text.match(/\b(\d{1,2}(?::\d{2}(?:\s*[AaPp][Mm])?|\s*[AaPp][Mm])\s*(?:PKT|UTC))\b/i);
-  if (pktM) return pktM[1].trim();
-  // 6. Cue + full weekday name
-  const cueDowM = text.match(
-    /\b((?:due|by|before|until)\s+(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday))\b/i
-  );
-  if (cueDowM) return cueDowM[1].trim();
-  return null;
+const DAY_TOKEN = /\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+\d{4})?|today|tomorrow|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?=\b|T\d)/gi;
+const CLOCK_TOKEN = /(?:\b|(?<=\dT))(\d{1,2})(?::(\d{2})(?::\d{2}(?:\.\d+)?)?|(?=\s*(?:am|pm)\b))(?:\s*(am|pm))?(?:[*_`]*\s*[*_`]*((?:GMT|UTC)?[+-]\d{2}:?\d{2}|PKT|UTC|GMT|Z|[EPCM][SD]T|BST|CET|CEST|AEST|AEDT|IST))?\b/gi;
+const ZONE_HOURS: Record<string, number> = {
+  PKT: 5, UTC: 0, GMT: 0, Z: 0, EST: -5, EDT: -4, CST: -6, CDT: -5, MST: -7, MDT: -6,
+  PST: -8, PDT: -7, BST: 1, CET: 1, CEST: 2, AEST: 10, AEDT: 11, IST: 5.5,
+};
+const STRONG_FINISH_CUE = /\b(?:by|before|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const UNTIL_FINISH_CUE = /\buntil\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const BACKGROUND_UNTIL_CUE = /\b(?:runs?|running|lasts?|lasting|continues?|continuing|stays?\s+open|scheduled|active|ongoing)\s+until\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const FINISH_CUE = /\b(?:by|before|until|due|deadline|no later than)\s*:?\s*(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const START_CUE = /\b(?:from|since|starting|starts?|started|began|opened|merged|verified|shipped|deployed|published|created|ran|checked|landed|completed|finished|ended|stopped|arrived|occurred|happened|took\s+place|tested|last\s+update(?:d)?|updated|sent|posted|logged|recorded|captured|saved|built|generated|synced|exported|imported|fetched|no earlier than|not before|no sooner than)\s*(?:(?:was|were)\s+)?(?:yesterday\s+)?(?:(?:on|at)\s*)?[`"'*_(\[]*$/i;
+const PAST_EVENT_CUE = /\b(?:failed|crashed|broke|timed\s+out|expired|previous\s+deadline\s+was|deadline\s+was)\s*(?:yesterday\s+)?(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$|\byesterday\s*(?:(?:on|at|before|by|around)\s*)?[`"'*_(\[]*$/i;
+const CANCELLED_DEADLINE_SENTENCE_RE =
+  /\bdeadline(?:\s+(?:of|at|for|on)\s+[^,;.\n]{1,25})?\s+(?:was|is|has\s+been)\s+(?:cancelled|canceled|removed|dropped|lifted|waived|cleared|revoked)\b|\b(?:cancelled|canceled|removed|dropped|lifted|waived)\s+(?:the\s+)?(?:[\w: -]{0,20}\s+)?deadline\b/i;
+const NON_URGENT_NOW_SENTENCE_RE =
+  /\b(?:no\s+(?:deadline|rush|hurry|time\s+limit|need\s+to|action\s+(?:is\s+)?(?:needed|required))|(?:do|does|did)\s+not\s+(?:need|have)\s+to|don['’]?t\s+(?:need|have)\s+to|not\s+(?:needed|required)\s+(?:right\s+)?now|(?:is|are|was|were|seems?|looks?)\s+(?:ready|live|available|done|complete|completed|finished|open|closed|running|pending|active|green|healthy|working|fixed|resolved|clear|set|up)\s+(?:right\s+)?now)\b/i;
+const IMMEDIATE_DECISION_CUE =
+  /\b(?:(?:need(?:s|ed)?|require[sd]?|want(?:s)?)\s+(?:your\s+|an?\s+|operator\s+)?(?:decision|approval|answer|reply|response|confirmation|input|sign[- ]?off|choice|this|it)\s+(?:right\s+)?(?:now|immediately|asap)|(?:please\s+|kindly\s+)?(?:decide|approve|confirm|answer|reply|respond|choose|pick|select|grant|sign[- ]?in|log[- ]?in|authorize|review)(?:\s+(?:on\s+|for\s+)?(?:this|that|it|(?:the|this|that|my|our|your)\s+[\w-]+(?:\s+[\w-]+)?))?\s+(?:right\s+)?(?:now|immediately|asap)|(?:decision|approval|answer|reply|confirmation|input|sign[- ]?off)\s+(?:is\s+)?(?:needed|required)\s+(?:right\s+)?(?:now|immediately|asap))\b/i;
+const NON_DEADLINE_TODAY_PREFIX =
+  /(?:earlier|so\s+far|as\s+of|for|not|since|from)\s+[`"'*_(\[]*$|\b(?:started|failed|passed|merged|updated|created|opened|closed|happened|landed|ran|checked|received|completed|finished|occurred|broke|crashed|expired|timed\s+out|shipped|deployed|built|sent|published|released|fixed|reported|flagged|filed|was|were|did|had)\s+(?:[^.!?,;]{0,30}\s+)?[`"'*_(\[]*$/i;
+
+interface DeadlineToken {
+  label: string;
+  day?: string;
+  clock?: RegExpMatchArray;
 }
 
-export function parseDeadlineToIso(
-  text: string | null | undefined,
-  anchorIso?: string
-): string | null {
-  if (!text || !text.trim()) return null;
-  // Interpret the date, weekday and rollover in the same timezone as the clock.
-  const utc = /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*UTC\b/i.test(text);
-  const offset = utc ? 0 : PKT_OFFSET_MS;
-  const wallToUtcIso = (year: number, month: number, day: number, hour: number, minute: number) => {
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
-    return new Date(Date.UTC(year, month, day, hour, minute) - offset).toISOString();
-  };
-  const trimmed = text.trim().replace(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/gi,
-    (_, hour, minutes, period) => {
-      const h = Number(hour);
-      const hour24 = h < 1 || h > 12 ? 99 : h % 12 + (period.toLowerCase() === 'pm' ? 12 : 0);
-      return String(hour24) + ':' + (minutes ?? '00');
+/** Choose a single deadline before interpreting its date, AM/PM and time zone. */
+function selectDeadline(text: string): DeadlineToken | null {
+  let best: DeadlineToken | null = null;
+  let score = 0;
+  function consider(candidate: DeadlineToken, rank: number) {
+    if (rank > score) {
+      best = candidate;
+      score = rank;
+    }
+  }
+
+  // A weekday can scope a later clock in the same sentence, even across a comma.
+  // When a sentence mentions a cancelled deadline alongside a new deadline after a comma/semicolon
+  // (e.g. "The 12:00 PKT deadline was cancelled, please reply by 16:00 PKT today"), strip ONLY the
+  // cancelled clause so the replacement deadline is still captured.
+  for (const rawSentence of text.split(/[\r\n]+|(?<!\.)[.!?](?!\.)\s+/)) {
+    const sentenceParts = CANCELLED_DEADLINE_SENTENCE_RE.test(rawSentence)
+      ? rawSentence.split(/\s*[,;]\s*/).filter((part) => !CANCELLED_DEADLINE_SENTENCE_RE.test(part))
+      : [rawSentence];
+    for (const sentence of sentenceParts) {
+    if (!sentence.trim()) continue;
+    const days = [...sentence.matchAll(DAY_TOKEN)].filter(([word]) => {
+      // Short weekdays and month names are case sensitive to avoid "sat" and "3 may be 4".
+      if (/^[a-z]{3,5}$/i.test(word) && word.toLowerCase() !== 'today') return /^[A-Z]/.test(word);
+      return !/^\d+\s+[a-z]/.test(word);
     });
+    for (const clock of sentence.matchAll(CLOCK_TOKEN)) {
+      const prefix = sentence.slice(0, clock.index);
+      if (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix)) continue;
+      const clockStrongFinish = STRONG_FINISH_CUE.test(prefix);
+      const clockBackgroundUntil = BACKGROUND_UNTIL_CUE.test(prefix);
+      const clockUntilFinish = !clockStrongFinish && !clockBackgroundUntil && UNTIL_FINISH_CUE.test(prefix);
+      const clockFinish = clockStrongFinish || clockUntilFinish || clockBackgroundUntil;
+      const trailingDate = days.find(
+        (day) =>
+          day.index >= clock.index + clock[0].length &&
+          /^[`"'*_)\]]*\s*(?:on\s+)?[`"'*_(\[]*$/i.test(
+            sentence.slice(clock.index + clock[0].length, day.index)
+          )
+      );
+      const precedingDate = days.findLast((day) => day.index < clock.index);
+      const rawDate = trailingDate ?? precedingDate;
+      const dateStarted = Boolean(
+        !trailingDate &&
+          rawDate &&
+          (START_CUE.test(sentence.slice(0, rawDate.index)) || PAST_EVENT_CUE.test(sentence.slice(0, rawDate.index)))
+      );
+      if (dateStarted && !clockFinish) continue;
+      const date = dateStarted ? undefined : rawDate;
+      const day = date?.[0];
+      const datePrefix = date ? sentence.slice(0, date.index) : '';
+      const byDayStrong = Boolean(date && STRONG_FINISH_CUE.test(datePrefix));
+      const byDayBgUntil = Boolean(date && BACKGROUND_UNTIL_CUE.test(datePrefix));
+      const byDayUntil = Boolean(date && !byDayStrong && !byDayBgUntil && UNTIL_FINISH_CUE.test(datePrefix));
+      const strongFinish = clockStrongFinish || byDayStrong;
+      const untilFinish = clockUntilFinish || byDayUntil;
+      const finish = strongFinish || untilFinish || clockBackgroundUntil || byDayBgUntil;
+      const at = /\bat\s*[`"'*_(\[]*$/i.test(prefix);
+      if (!finish && !at && !clock[4] && !day) continue;
+      const cleanClock = clock[0].replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
+      const label = day ? day + ' ' + cleanClock : cleanClock;
+      const rank = strongFinish
+        ? 7
+        : untilFinish
+          ? 6
+          : clockBackgroundUntil || byDayBgUntil
+            ? 3
+            : day
+              ? 4
+              : at
+                ? 3
+                : 2;
+      consider({ day, clock, label }, rank);
+    }
+    for (const date of days) {
+      const prefix = sentence.slice(0, date.index);
+      const day = date[0];
+      if (START_CUE.test(prefix) || PAST_EVENT_CUE.test(prefix)) continue;
+      const finish = FINISH_CUE.test(prefix);
+      const onDay = /\bon\s+[`"'*_(\[]*$/i.test(prefix) && WEEKDAY_INDEX[day.toLowerCase()] !== undefined;
+      const suffix = sentence.slice(date.index + day.length);
+      const explicitToday =
+        day.toLowerCase() === 'today' &&
+        !/^['’]s\b|^\s+(?:is|was|will|has|had|looks|seems)\b/i.test(suffix) &&
+        !NON_DEADLINE_TODAY_PREFIX.test(prefix);
+      if (finish || onDay || explicitToday || day === sentence.trim()) {
+        consider({ day, label: day }, finish ? 5 : explicitToday ? 3 : 1);
+      }
+    }
+    if (!NON_URGENT_NOW_SENTENCE_RE.test(sentence)) {
+      if (IMMEDIATE_DECISION_CUE.test(sentence)) {
+        consider({ label: 'Now' }, 8);
+      } else if (/\b(?:immediately|asap|(?<!for |not |from |until |as of )now(?!\s+that\b))\b/i.test(sentence)) {
+        consider({ label: 'Now' }, 3);
+      }
+    }
+    }
+  }
+  return best;
+}
+
+function clockOffsetMs(zone: string | undefined): number {
+  if (!zone) return PKT_OFFSET_MS;
+  const offset = zone.match(/([+-])(\d{2}):?(\d{2})$/);
+  if (!offset) return ZONE_HOURS[zone.toUpperCase()] * 3600_000;
+  const minutes = Number(offset[2]) * 60 + Number(offset[3]);
+  return (offset[1] === '-' ? -1 : 1) * minutes * 60_000;
+}
+
+function deadlineInstant(token: DeadlineToken | null, anchorIso?: string): string | null {
+  // Immediate asks have a stable Now label, never an invented clock that turns overdue.
+  if (!token || token.label === 'Now') return null;
+  const { day, clock } = token;
+  const offset = clockOffsetMs(clock?.[4]);
   const anchorMs = anchorIso && Number.isFinite(Date.parse(anchorIso)) ? Date.parse(anchorIso) : Date.now();
-  const anchorDate = new Date(anchorMs + offset);
-  const aYear = anchorDate.getUTCFullYear();
-  const aMonth = anchorDate.getUTCMonth();
-  const aDay = anchorDate.getUTCDate();
-  const aDow = anchorDate.getUTCDay();
-
-  // 1. Explicit ISO date YYYY-MM-DD (+ optional HH:MM PKT), requiring a deadline cue, time, or bare date string
-  const isoMatch = trimmed.match(
-    /(?:^|\b(?:due|by|before|until|deadline(?:\s*:)?|at)\s+)(\d{4})-(\d{2})-(\d{2})(?:[T\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/i
-  ) ?? trimmed.match(/\b(\d{4})-(\d{2})-(\d{2})[T\s]+(\d{1,2}):(\d{2})\s*(?:PKT|UTC)\b/i);
-  if (isoMatch) {
-    const y = Number(isoMatch[1]);
-    const mo = Number(isoMatch[2]) - 1;
-    const d = Number(isoMatch[3]);
-    if (isValidExplicitCalendarDate(y, mo, d)) {
-      const h = isoMatch[4] !== undefined ? Number(isoMatch[4]) : 23;
-      const mi = isoMatch[5] !== undefined ? Number(isoMatch[5]) : 59;
-      return wallToUtcIso(y, mo, d, h, mi);
+  const local = new Date(anchorMs + offset);
+  let year = local.getUTCFullYear();
+  let month = local.getUTCMonth();
+  let date = local.getUTCDate();
+  const weekday = day ? WEEKDAY_INDEX[day.toLowerCase()] : undefined;
+  let hour = clock ? Number(clock[1]) : weekday === undefined ? 23 : 18;
+  const minute = clock ? Number(clock[2] ?? 0) : weekday === undefined ? 59 : 0;
+  if (clock?.[3]) {
+    if (hour < 1 || hour > 12) return null;
+    hour = hour % 12 + (clock[3].toLowerCase() === 'pm' ? 12 : 0);
+  }
+  if (hour > 23 || minute > 59) return null;
+  const instant = () => Date.UTC(year, month, date, hour, minute) - offset;
+  if (day && /^\d/.test(day)) {
+    if (day.includes('-')) {
+      const [y, m, d] = day.split('-').map(Number);
+      year = y;
+      month = m - 1;
+      date = d;
+    } else {
+      const [d, name, y] = day.split(/\s+/);
+      date = Number(d);
+      month = MONTH_INDEX[name.toLowerCase()];
+      if (y) year = Number(y);
+      else if (instant() < anchorMs - 180 * 86400_000) year++;
     }
+    if (!isValidExplicitCalendarDate(year, month, date)) return null;
+  } else if (weekday !== undefined) {
+    date += (weekday - local.getUTCDay() + 7) % 7;
+    if (instant() < anchorMs - 30 * 60_000) date += 7;
+  } else if (day?.toLowerCase() === 'tomorrow') {
+    date++;
+  } else if (!day && instant() < anchorMs - 30 * 60_000) {
+    date++;
   }
+  return new Date(instant()).toISOString();
+}
 
-  // 2. Explicit Day + Capitalized Month (+ optional Year + optional HH:MM PKT)
-  //    Require explicit time, year+cue, or an adjacent deadline cue ("by 19 Dec", "due 19 Dec")
-  //    so phrases like "Reviewed by Alex, merged 12 Dec" or "3 may be 4" never become due dates.
-  const dmMatch = trimmed.match(
-    /(?:(\b(?:due|by|before|until|deadline(?:\s*:)?)\s+(?:on\s+)?))?\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\s+(\d{4}))?(?:[,\s]+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/
-  );
-  if (dmMatch) {
-    const adjacentCue = Boolean(dmMatch[1]);
-    const day = Number(dmMatch[2]);
-    const month0 = MONTH_INDEX[dmMatch[3].toLowerCase()];
-    let year = dmMatch[4] ? Number(dmMatch[4]) : aYear;
-    const hasTime = dmMatch[5] !== undefined;
-    if (month0 !== undefined && (adjacentCue || hasTime) && isValidExplicitCalendarDate(year, month0, day)) {
-      const hour = hasTime ? Number(dmMatch[5]) : 23;
-      const minute = hasTime ? Number(dmMatch[6]) : 59;
-      let candidate = wallToUtcIso(year, month0, day, hour, minute);
-      if (candidate && !dmMatch[4] && Date.parse(candidate) < anchorMs - 180 * 24 * 3600 * 1000) {
-        year += 1;
-        candidate = wallToUtcIso(year, month0, day, hour, minute);
-      }
-      return candidate;
-    }
+export function extractDeadlineLabel(text: string): string | null {
+  return selectDeadline(text)?.label ?? null;
+}
+
+export function parseDeadlineToIso(text: string | null | undefined, anchorIso?: string): string | null {
+  return text ? deadlineInstant(selectDeadline(text), anchorIso) : null;
+}
+
+export function itemDeadline(ask: string, rawDefault: string | null, anchorIso?: string) {
+  const askToken = selectDeadline(ask);
+  if (askToken?.label === 'Now') {
+    return { deadlinePkt: 'Now', deadlineAt: null };
   }
-
-  // 3. Relative day (today / tomorrow) + optional HH:MM PKT (checked BEFORE bare HH:MM PKT)
-  const relDayMatch = trimmed.match(
-    /\b(today|tomorrow)(?:\s+(?:at|by|before)?\s*(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/i
-  );
-  if (
-    relDayMatch &&
-    (relDayMatch[2] !== undefined ||
-      /\b(?:due|by|before|until)\s+(?:today|tomorrow)\b/i.test(trimmed))
-  ) {
-    const offsetDays = relDayMatch[1].toLowerCase() === 'tomorrow' ? 1 : 0;
-    const hour = relDayMatch[2] !== undefined ? Number(relDayMatch[2]) : 23;
-    const minute = relDayMatch[3] !== undefined ? Number(relDayMatch[3]) : 59;
-    return wallToUtcIso(aYear, aMonth, aDay + offsetDays, hour, minute);
+  let token = selectDeadline(ask + '\n' + (rawDefault ?? ''));
+  if (rawDefault && token?.clock && !token.day) {
+    // The ask can name the day and leave its cutoff to the default.
+    const day = askToken?.day;
+    if (day) token = { ...token, day, label: day + ' ' + token.label };
   }
+  return { deadlinePkt: token?.label ?? null, deadlineAt: deadlineInstant(token, anchorIso) };
+}
 
-  // 4. Weekday + optional HH:MM PKT (case-sensitive for 3-letter forms so "sat on staging" never matches)
-  const dowMatch = trimmed.match(
-    /\b(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sun|Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat)(?:'s)?(?:\s+(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*(?:PKT|UTC))?)?\b/
-  );
-  if (dowMatch) {
-    const matchedWord = dowMatch[1];
-    const hasTime = dowMatch[2] !== undefined;
-    const isFullName = matchedWord.length > 4;
-    const hasCue = new RegExp(`\\b(?:due|by|before|until)\\s+${matchedWord}\\b`, 'i').test(trimmed);
-    if (hasTime || (isFullName && hasCue)) {
-      const targetDow = WEEKDAY_INDEX[matchedWord.toLowerCase()];
-      if (targetDow !== undefined) {
-        const hour = hasTime ? Number(dowMatch[2]) : 18;
-        const minute = hasTime ? Number(dowMatch[3]) : 0;
-        let deltaDays = (targetDow - aDow + 7) % 7;
-        let iso = wallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
-        if (iso && deltaDays === 0 && Date.parse(iso) < anchorMs - 30 * 60_000) {
-          deltaDays = 7;
-          iso = wallToUtcIso(aYear, aMonth, aDay + deltaDays, hour, minute);
-        }
-        return iso;
-      }
-    }
-  }
-
-  // 5. Bare HH:MM PKT (rolls over calendar day cleanly across month/year boundaries)
-  const timeMatch = trimmed.match(/\b(\d{1,2}):(\d{2})\s*(?:PKT|UTC)\b/i);
-  if (timeMatch) {
-    const hour = Number(timeMatch[1]);
-    const minute = Number(timeMatch[2]);
-    let iso = wallToUtcIso(aYear, aMonth, aDay, hour, minute);
-    if (iso && Date.parse(iso) < anchorMs - 30 * 60_000) {
-      iso = wallToUtcIso(aYear, aMonth, aDay + 1, hour, minute);
-    }
-    return iso;
-  }
-
-  return null;
+export function cardDeadline(items: Pick<NeedsOperatorItem, 'deadlineAt' | 'deadlinePkt'>[]) {
+  const earliest = items.filter((item) => item.deadlineAt)
+    .sort((a, b) => Date.parse(a.deadlineAt!) - Date.parse(b.deadlineAt!))[0];
+  return {
+    dueAt: earliest?.deadlineAt ?? null,
+    defaultDeadlinePkt: earliest?.deadlinePkt ?? items.find((item) => item.deadlinePkt)?.deadlinePkt ?? null,
+  };
 }
 
 export function classifyDefaultAction(
@@ -244,21 +310,9 @@ export function classifyDefaultAction(
   defaultAction: string;
   reversible: boolean;
 } {
-  const defText = (rawDef ?? '').trim();
+  const defText = proposedDefaultAction(rawDef);
+  if (!defText) return { hasDefault: false, defaultAction: '', reversible: false };
   const lowerDef = defText.toLowerCase();
-  if (
-    !defText ||
-    /^(?:none(?:\s+needed|\s+proposed)?|n\/a|no\s+default|(?:use|take|follow|apply|do|go\s+with|pick|choose|select)\s+(?:the\s+)?(?:stated\s+|listed\s+|recommended\s+|proposed\s+)?(?:defaults?|both|all(?:\s+of\s+them)?|above|below|table\s+above|options?\s+above|(?:option|choice|plan|variant|approach|item)\s+[a-z0-9#]+(?:\s+(?:from|in|per)\s+(?:the\s+\w+\s+)?above|\s+above)?)(?:\s+above|\s+below)?|see\s+(?:the\s+)?(?:\w+\s+){0,3}(?:above|below)|as\s+(?:noted|stated|described|shown|listed|above|below)(?:\s+(?:above|below))?|same\s+as\s+above)\.?$/i.test(lowerDef)
-  ) {
-    return { hasDefault: false, defaultAction: '', reversible: false };
-  }
-  // Explicit "wait" / "hold" / "do nothing" means the agent will not act autonomously
-  if (/^(?:wait|hold|pause|do\s+nothing)\.?$/i.test(lowerDef)) {
-    return { hasDefault: false, defaultAction: '', reversible: false };
-  }
-  if (/^(?:wait\b|hold\b|pause\b|stop\b|do\s+nothing\b|none\b)/i.test(lowerDef)) {
-    return { hasDefault: false, defaultAction: defText, reversible: false };
-  }
   // Strip optional leading agent subject/modal/politeness ("Please ", "I will ", "We should ", "Auto-")
   // before testing leading irreversible action verbs.
   const strippedLead = lowerDef
@@ -269,7 +323,7 @@ export function classifyDefaultAction(
     .trim();
 
   const nonReversibleRe =
-    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|dm\b|post\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|stale|user|customer|prod|production|snapshot|backup)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|upgrade\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|hosting|server|billing|order)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|merge\b|(?:squash|rebase)\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release|migration)|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|snapshots?|volumes?|data|files?|users?|accounts?|stack|cluster|bucket|infra|secrets?|keys?|tokens?)\b|(?:(?:squash|rebase)\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:(?:the|this|that|all|our|my)\s+)?(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?))|\bmerge\s+(?:this|that|it|them)\b|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service|paid\s+seat)\b|(?:upgrade|switch(?:ing)?)\b.{0,35}\b(?:annual|paid|pro|enterprise|business|team)\b.{0,20}\b(?:plan|tier|subscription|billing)?\b|(?:enable|turn\s+on|activate|set\s+up)\b.{0,25}\b(?:billing|autopay|auto-?pay|payment|charges?)\b|(?:automatic|auto)[- ]?billing\b|(?:\$|€|£)\s*\d+|\b\d+\s*(?:dollars?|usd)\b|\bper\s+(?:month|year|seat)\b|\bannual\s+plan\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance|hosting|server|billing|order)\b|(?:add|create|invite|make|promote|grant|give|assign)\b.{0,35}\b(?:admin(?:istrator)?|owner|superuser|sudo|root|access|permissions?|role)\b|post\b.{0,40}\b(?:tweet|customer\s+channel|public|slack|discord|social)\b|\b(?:by|via|over)\s+(?:email|whatsapp|missive|sms|text|slack|discord|phone)\b)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform|dm|respond\s+to)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|qa|her|him|them)\b/i;
+    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+(?:to|with)\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|dm\b|post\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|stale|user|customer|prod|production|snapshot|backup)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|upgrade\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|hosting|server|billing|order)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|merge\b|(?:squash|rebase)\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\b|rm\s+(?:--recursive\s+--force|--force\s+--recursive)\b|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release|migration)|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|snapshots?|volumes?|data|files?|users?|accounts?|stack|cluster|bucket|infra|secrets?|keys?|tokens?)\b|(?:(?:squash|rebase)\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:(?:the|this|that|all|our|my)\s+)?(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?))|\bmerge\s+(?:this|that|it|them)\b|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service|paid\s+seat)\b|(?:upgrade|switch(?:ing)?)\b.{0,35}\b(?:annual|paid|pro|enterprise|business|team)\b.{0,20}\b(?:plan|tier|subscription|billing)?\b|(?:enable|turn\s+on|activate|set\s+up)\b.{0,25}\b(?:billing|autopay|auto-?pay|payment|charges?)\b|(?:automatic|auto)[- ]?billing\b|(?:\$|€|£)\s*\d+|\b\d+\s*(?:dollars?|usd)\b|\bper\s+(?:month|year|seat)\b|\bannual\s+plan\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance|hosting|server|billing|order)\b|(?:add|create|invite|make|promote|grant|give|assign)\b.{0,35}\b(?:admin(?:istrator)?|owner|superuser|sudo|root|access|permissions?|role)\b|post\b.{0,40}\b(?:tweet|customer\s+channel|public|slack|discord|social)\b|\b(?:by|via|over)\s+(?:email|whatsapp|missive|sms|text|slack|discord|phone)\b)|(?<!\b(?:do\s+not|don['’]?t|never|without|won['’]?t|not\s+to)\s+)\b(?:(?:restart(?:ing)?|reboot(?:ing)?|shut\s*down|roll(?:ing)?[- ]?back)\b.{0,40}\b(?:prod(?:uction)?|live)\b|reset(?:ting)?\b.{0,35}\b(?:db|database|schema|tables?|cluster)\b|sign(?:ing)?\b.{0,35}\b(?:contract|agreement|nda|msa|sow|dpa|offer|lease|amendment|order\s+form)\b|clos(?:e|ing)\b.{0,35}\b(?:account|subscription|contract|org(?:anization)?|tenant|billing)\b|submit(?:ting)?\b.{0,35}\b(?:proposal|application|bid|quote|rfp|claim|filing|order|payment|invoice|expense)\b|repl(?:y|ying)\s+with\b|copy(?:ing)?\b.{0,35}\b(?:api\s+key|secret|password|credentials?|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])tokens?(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform|dm|respond\s+to|answer(?:ing)?)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|qa|her|him|them)\b)/i;
 
   const isIrreversibleDeploy = (text: string, hint: string): boolean => {
     if (!/\bdeploy(?:ing|ment)?\b/i.test(text)) return false;
@@ -372,8 +426,8 @@ function extractBodyNumberedDecisions(
   let currentBlock: RawBlock | null = null;
 
   for (const rawLine of lines) {
-    // Only match top-level numbered items (0-2 leading spaces) so nested sub-lists stay inside parent items
-    const numMatch = rawLine.match(/^ {0,2}(\d{1,2})\.\s+(.+)$/);
+    // Match top-level numbered items (`1. ...`, `**1.** ...`, `### 1. ...`) so nested sub-lists stay inside parent items
+    const numMatch = rawLine.match(/^ {0,2}(?:#{1,4}\s+)?(?:\*\*)?(\d{1,2})\.(?:\*\*)?\s+(.+)$/);
     if (numMatch) {
       const num = Number(numMatch[1]);
       if (num === 1) {
@@ -411,10 +465,10 @@ function extractBodyNumberedDecisions(
   if (currentBlock) currentRun.push(currentBlock);
   if (currentRun.length > 0) runs.push(currentRun);
 
-  // Require an explicit reference to numbered items/decisions (never bare "above" or PR ranges like "5-7")
+  // Require an explicit reference to numbered items/decisions/defaults (never bare "above" or PR ranges like "5-7")
   const referencesNumberedItems = Boolean(
     closingSummaryAsk &&
-      /\b(?:items?\s+\d|decisions?\s+\d|numbered\s+(?:items|decisions|options)|each\s+(?:item|decision|option)|(?:items|decisions|options)\s+above)\b/i.test(
+      /\b(?:items?\s+\d|decisions?\s+\d|numbered\s+(?:items|decisions|options|defaults)|each\s+(?:item|decision|option|default)|(?:items|decisions|options|defaults)\s+above)\b/i.test(
         closingSummaryAsk
       )
   );
@@ -426,6 +480,7 @@ function extractBodyNumberedDecisions(
     if (run.length < 2 || run.length > 12) continue;
 
     let explicitDefaultCount = 0;
+    let filteredInformationalCount = 0;
     const parsed: NeedsOperatorItem[] = [];
 
     for (const blk of run) {
@@ -474,11 +529,14 @@ function extractBodyNumberedDecisions(
 
       if (!askRaw || isNoOpAsk(askRaw)) continue;
       const defInfo = classifyDefaultAction(rawDefault, `${askRaw} ${ctxParts.join(' ')}`);
-      const itemFullText = `${defInfo.defaultAction} ${askRaw} ${ctxParts.join(' ')}`;
-      const ownDeadlineAt = parseDeadlineToIso(itemFullText, anchorIso);
-      const ownDeadlinePkt = extractDeadlineLabel(itemFullText);
-      const itemDeadlineAt = ownDeadlineAt ?? (defInfo.hasDefault ? closingDeadlineAt : null);
-      const itemDeadlinePkt = ownDeadlinePkt ?? (defInfo.hasDefault ? closingDeadlinePkt : null);
+      // Never turn an explicitly informational numbered update (e.g. "In-progress live updates
+      // (no decision needed yet)") into an actionable decision item when it has no proposed default.
+      if (!defInfo.hasDefault && isInformationalOnlyAsk(askRaw)) {
+        filteredInformationalCount++;
+        continue;
+      }
+      const own = itemDeadline([askRaw, ...ctxParts].join(' '), rawDefault, anchorIso);
+      const inherit = !own.deadlinePkt && defInfo.hasDefault;
 
       parsed.push({
         itemNumber: blk.num,
@@ -487,17 +545,56 @@ function extractBodyNumberedDecisions(
         defaultAction: defInfo.defaultAction,
         hasDefault: defInfo.hasDefault,
         reversible: defInfo.reversible,
-        deadlinePkt: itemDeadlinePkt,
-        deadlineAt: itemDeadlineAt,
+        deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
+        deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
       });
     }
 
-    if (parsed.length >= 2 && (explicitDefaultCount >= 1 || referencesNumberedItems)) {
+    if (
+      parsed.length >= 1 &&
+      (parsed.length >= 2 || filteredInformationalCount >= 1) &&
+      (explicitDefaultCount >= 1 || referencesNumberedItems)
+    ) {
       return parsed;
     }
   }
 
   return null;
+}
+
+const PARENTHETICAL_NON_DECISION_RE =
+  /\(\s*(?:no\s+(?:operator\s+)?(?:decision|action|approval|input|response|reply)\s+(?:is\s+)?(?:needed|required)(?:\s+(?:yet|now|for\s+now))?|fyi(?:\s+only)?|for\s+your\s+info(?:rmation)?|info\s+only|status\s+only|update\s+only|already\s+(?:resolved|done|completed))\s*\)\s*[.!]?$/i;
+
+const STANDALONE_INFO_SENTENCE_RE =
+  /^(?:for\s+(?:your\s+)?info(?:rmation)?\s+only|fyi|info(?:rmation)?\s+only|(?:status|progress|live)\s+updates?\s+only|update\s+only|nothing\s+(?:else\s+)?(?:for\s+you\s+)?(?:to\s+do|needed|required)(?:\s+(?:yet|now|for\s+now|here))?|no\s+(?:operator\s+)?(?:decision|action|approval|input|response|reply)\s+(?:is\s+)?(?:needed|required)(?:\s+(?:yet|now|for\s+now|here|(?:on|for|about)\s+[^.!?]+))?)\s*[.!]?$/i;
+
+function isInformationalSentence(sentence: string): boolean {
+  const s = sentence.trim();
+  if (!s) return true;
+  if (/[?？]/.test(s)) return false;
+  if (isNoOpAsk(s)) return true;
+  if (STANDALONE_INFO_SENTENCE_RE.test(s)) return true;
+  if (PARENTHETICAL_NON_DECISION_RE.test(s)) {
+    const beforeParen = s.replace(PARENTHETICAL_NON_DECISION_RE, '').trim();
+    if (
+      !/\b(?:please|choose|pick|select|approve|confirm|file|sign[- ]?in|log[- ]?in|send|reply|review|override|decide)\b/i.test(
+        beforeParen
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isInformationalOnlyAsk(ask: string): boolean {
+  const trimmed = ask.trim();
+  if (!trimmed) return true;
+  const sentences = trimmed
+    .split(/(?<=[.!?])\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return sentences.length > 0 && sentences.every(isInformationalSentence);
 }
 
 export function isNoOpAsk(ask: string): boolean {
@@ -527,61 +624,1493 @@ export function isNoOpAsk(ask: string): boolean {
 }
 
 const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
-  /\b(?:(?:not|never|nobody|no\s+one|don['’]?t|doesn['’]?t|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t)\b[^.!?;]{0,35}\b(?:signed|logged|done|approved|granted|renewed|completed|finished|did|re-?auth(?:ed|enticated)?|added|updated|rotated|set|saved|working|ready|able)|(?:will|shall|['’]ll)\s+(?:be\s+)?(?:all\s+)?(?:signed|logged|done|approved|granted|renewed|completed|finished|re-?auth(?:ed|enticated)?|ready|set|add|update|rotate|save|sign|log|approve|grant|renew|do|tell|let|ping|reply|confirm|look|check|handle|try|continue\s+(?:after|once|when)\b)|not\s+(?:yet|now|done)|never\s+(?:signed|logged|done|approved|granted|renewed|completed|finished|did)|nobody\b|no\s+one\b|don['’]?t\b|doesn['’]?t\b|isn['’]?t\b|wasn['’]?t\b|aren['’]?t\b|weren['’]?t\b|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|(?:logged|signed|kicked)\s+(?:me|us|you)\s+out\b|(?:got|been|was|am|were|are)\s+(?:logged|signed|kicked)\s+out\b|who\s+(?:approved|signed|logged|granted|renewed|did)\b|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user|role|project|env(?:ironment)?|subscription|region)|instead\s+of\b|except\b|done\s+for\s+(?:today|the\s+day|now)\b|(?:tell|ping|notify|let|get\s+back\s+to|back\s+to)\s+(?:me|you)\s+(?:know\s+)?(?:when|once)\b|(?:after|until|till|once|when)\s+(?:(?:i|we|you|it|they)(?:['’]?(?:m|re|s|ve)|\s+(?:am|are|is|have|has))?\s+)?(?:been\s+)?(?:done|signed(?:\s+in)?|logged(?:\s+in)?|ready|renewed|granted|approved|re-?auth(?:ed|enticated)?)\b|wait\s+(?:until|till)\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|tomorrow\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|wait(?:ing)?\s+for|hold(?:\s+on)?\s+(?:this|that|it|off)\b|before\s+(?:approving|signing|logging|granting|renewing))\b/i;
+  /\b(?:(?:not|never|nobody|no\s+one|don['’]?t|doesn['’]?t|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t)\b[^.!?;]{0,35}\b(?:signed|logged|done|approved|granted|requested|filed|submitted|renewed|complete(?:d)?|finished|did|re-?auth(?:ed|enticated)?|added|updated|rotated|set|saved|working|ready|able|succeeded|successful|verified|confirmed|active|live|restored|established|connected)|(?:will|shall|['’]ll)\s+(?:be\s+)?(?:all\s+)?(?:signed|logged|done|approved|granted|renewed|completed|finished|re-?auth(?:ed|enticated)?|ready|set|add|update|rotate|save|sign|log|approve|grant|renew|do|tell|let|ping|reply|confirm|look|check|handle|try|continue\s+(?:after|once|when)\b)|not\s+(?:yet|now|done)|never\s+(?:signed|logged|done|approved|granted|requested|filed|submitted|renewed|completed|finished|did)|nobody\b|no\s+one\b|don['’]?t\b|doesn['’]?t\b|isn['’]?t\b|wasn['’]?t\b|aren['’]?t\b|weren['’]?t\b|haven['’]?t|hasn['’]?t|didn['’]?t|won['’]?t|cannot|can['’]?t|couldn['’]?t|unable\s+to|still\s+(?:cannot|can['’]?t|not|broken|failing|blocked|stuck|unable|waiting|pending|need|wants?|asks?|asking|prompt(?:s|ing)?|shows?|showing|says?|saying|redirects?|redirecting|loads?|loading)|(?:wants?|asks?\s+for|asking\s+for|prompt(?:s|ing)?\s+for)\s+(?:a\s+|my\s+)?(?:password|login|sign-?in|code|otp|mfa|2fa|token|passkey)|(?:logged|signed|kicked)\s+(?:me|us|you)\s+out\b|(?:got|been|was|am|were|are)\s+(?:logged|signed|kicked)\s+out\b|who\s+(?:approved|signed|logged|granted|renewed|did)\b|you\s+said\b|it\s+said\b|wrong\s+(?:account|tenant|workspace|profile|email|org|user|role|project|env(?:ironment)?|subscription|region)|instead\s+of\b|except\b|done\s+for\s+(?:today|the\s+day|now)\b|(?:tell|ping|notify|let|get\s+back\s+to|back\s+to)\s+(?:me|you)\s+(?:know\s+)?(?:when|once)\b|(?:after|until|till|once|when)\s+(?:(?:i|we|you|it|they)(?:['’]?(?:m|re|s|ve)|\s+(?:am|are|is|have|has))?\s+)?(?:been\s+)?(?:done|signed(?:\s+in)?|logged(?:\s+in)?|ready|renewed|granted|approved|re-?auth(?:ed|enticated)?)\b|wait\s+(?:until|till)\b|going\s+to\b|about\s+to\b|do\s+(?:this|it)\s+later|later\b|tomorrow\b|blank\b|white\s+screen|empty\s+page|spinning|hangs?|hanging|freez(?:e|ing)|froze|says?\s+['"“‘]|but\s+(?:the\s+)?(?:page|screen|site|app|login|it|nothing)\b|failed|error|broken|blocked|stuck|nope|no\s+(?:luck|access|good|longer)|wait(?:ing)?\s+for|hold(?:\s+on)?\s+(?:this|that|it|off)\b|before\s+(?:approving|signing|logging|granting|renewing))\b/i;
+
+const REPORTED_SPEECH_RE =
+  /\b(?:you|it|agent|assistant|they|he|she)\s+(?:(?:previously|earlier|already|just|originally)\s+)?(?:said|wrote|suggested|recommended|proposed|mentioned|asked|quoted)\s*[:,-]?\s*(?:“[^”]*”|"[^"]*"|‘[^’]*’|'[^']*')/gi;
+
+function normalizeSpaces(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  return /\s{2,}|[\r\n\t]/.test(trimmed) ? trimmed.replace(/\s+/g, ' ') : trimmed;
+}
+
+function stripReportedSpeech(text: string): string {
+  return /["'“‘]/.test(text) ? text.replace(REPORTED_SPEECH_RE, ' ') : text;
+}
 
 const CONCRETE_DECISION_ACTION_RE =
-  /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
+  /\b(?:go\s+with|went\s+with|use\s+(?!this\s+to\s+explain\b)\w+|pick\s+\w+|picked\s+(?!not\b)\w+|choose\s+\w+|chose\s+(?!not\b)\w+|select\s+\w+|selected\s+(?!not\b)\w+|decided\s+on\s+(?!nothing\b|waiting\b|holding\b|deferring\b)\w+|(?:merge|deploy|approv(?:e|ed)|ship|publish|release|rebase|rollback|restart|migrate|enable|disable|confirmed?)\b|send\s+(?!me\b|us\b)(?:it|that|this|them|the\b|out\b|now\b|to\b)|do\s+(?:it|this|that)\b|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)\b|proceed(?:\s+with\b|\b)|keep\s+the\b(?!\s+(?:ask|card|item|decision|issue|question|request|thread|task)\s+(?:open|pending|waiting|on\s+hold|paused)\b)|(?:option|choice)\s+[a-z0-9]\b)|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
-const DEFERRED_CLAUSE_RE =
-  /\b(?:hold\s+off(?:\s+on)?|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|sure|ready(?:\s+to)?)|wait\s+(?:until|till)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+const HOLD_WORD_RE = /\bhold/i;
 
-const DECISION_DEFERRAL_RE =
-  /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b(?:not\s+(?:yet|sure\s+yet|decided\s+yet|ready\b)|hold\s+off|wait\s+(?:until|till)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should))\s+(?:decide(?=[.!,\s]*$|\s+(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)))|think\s+about\s+(?:it|this)\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you)|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|defer\s+(?:this|that|it|the\s+\w+))\b/i;
+const DEFERRED_CLAUSE_BASE_RE =
+  /\b(?:(?:is|are|stays?|remains?|put(?:ting)?|placing)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|on\s+hold\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:ring)?\b(?!\s+to\s+(?:you|your)\b)|paus(?:e|ing)\b|park(?:ing)?(?:\s+(?:the|this|that|it))?|no\s+(?:decision|choice|answer)\b|(?:more|additional|extra)\s+(?:context|info(?:rmation)?|details?)\b|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|clarity)\b|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|wait(?:ing)?\s+(?:until|till|for\b|on\b)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|(?:can(?:['’]?t|not)|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|shouldn['’]?t|should\s+not)\s+[a-z]+|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
-const DEFERRAL_PHRASE_CLAUSE_RE =
-  /\b(?:not\s+(?:yet|sure\s+yet|decided\s+yet|ready\b)|hold\s+off|wait\s+(?:until|till)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should))\s+(?:decide(?=[.!,\s]*$|\s+(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)))|think\s+about\s+(?:it|this)\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you)|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|defer\s+(?:this|that|it|the\s+\w+))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+const DEFERRED_CLAUSE_HOLD_RE =
+  /\b(?:hold\s+off(?:\s+on)?|hold(?:ing)?\s+on(?:\s+[\w-]+)?|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just)\s+))hold(?:ing)?\b|hold(?:ing)?\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now|pending|open)\b)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+
+const DEFERRED_CLAUSE_BASE_TEST_RE = new RegExp(DEFERRED_CLAUSE_BASE_RE.source, 'i');
+const DEFERRED_CLAUSE_HOLD_TEST_RE = new RegExp(DEFERRED_CLAUSE_HOLD_RE.source, 'i');
+
+function hasDeferredClause(text: string): boolean {
+  if (HOLD_WORD_RE.test(text) && DEFERRED_CLAUSE_HOLD_TEST_RE.test(text)) return true;
+  return DEFERRED_CLAUSE_BASE_TEST_RE.test(text);
+}
+
+function stripDeferredClauses(text: string): string {
+  let out = text.replace(DEFERRED_CLAUSE_BASE_RE, ' ');
+  if (HOLD_WORD_RE.test(out)) {
+    out = out.replace(DEFERRED_CLAUSE_HOLD_RE, ' ');
+  }
+  return out;
+}
+
+const DEFERRAL_STANDALONE_RE =
+  /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$/i;
+
+const DEFERRAL_HOLD_CORE_PATTERN =
+  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
+
+const DEFERRAL_BASE_CORE_PATTERN =
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+
+const DEFERRAL_BASE_RE = new RegExp(String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b`, 'i');
+const DEFERRAL_HOLD_RE = new RegExp(String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b`, 'i');
+
+const DEFERRAL_PHRASE_BASE_CLAUSE_RE = new RegExp(
+  String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
+  'gi'
+);
+const DEFERRAL_PHRASE_HOLD_CLAUSE_RE = new RegExp(
+  String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
+  'gi'
+);
+
+function hasDecisionDeferralCue(text: string): boolean {
+  if (text.length <= 48 && DEFERRAL_STANDALONE_RE.test(text)) return true;
+  if (HOLD_WORD_RE.test(text) && DEFERRAL_HOLD_RE.test(text)) return true;
+  return DEFERRAL_BASE_RE.test(text);
+}
+
+function stripDeferralPhraseClauses(text: string): string {
+  let out = text.replace(DEFERRAL_PHRASE_BASE_CLAUSE_RE, ' ');
+  if (HOLD_WORD_RE.test(out)) {
+    out = out.replace(DEFERRAL_PHRASE_HOLD_CLAUSE_RE, ' ');
+  }
+  return out;
+}
+
+const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
+  /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
+
+function evaluateDecisionDeferralUnquoted(unquoted: string): {
+  deferred: boolean;
+  hasDeferralCue: boolean;
+} {
+  if (!hasDecisionDeferralCue(unquoted)) {
+    return { deferred: false, hasDeferralCue: false };
+  }
+  const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/);
+  if (firstBreak && firstBreak.index !== undefined) {
+    const firstSentence = unquoted.slice(0, firstBreak.index).trim();
+    const restJoined = unquoted.slice(firstBreak.index + firstBreak[0].length).trim();
+    if (firstSentence && restJoined) {
+      if (
+        isExplicitConcreteDecisionSentence(firstSentence, true) &&
+        !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined)
+      ) {
+        return { deferred: false, hasDeferralCue: true };
+      }
+      if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
+        return { deferred: true, hasDeferralCue: true };
+      }
+    }
+  }
+  const sepMatch = unquoted.match(/\s*(?:[,;—–]|\s+-\s+)\s*/);
+  if (sepMatch && sepMatch.index !== undefined && sepMatch.index > 0) {
+    const firstClause = unquoted.slice(0, sepMatch.index).trim();
+    const restClause = unquoted.slice(sepMatch.index + sepMatch[0].length).trim();
+    if (
+      firstClause &&
+      restClause &&
+      isExplicitConcreteDecisionSentence(firstClause, true) &&
+      !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restClause)
+    ) {
+      return { deferred: false, hasDeferralCue: true };
+    }
+  }
+  if (!CONCRETE_DECISION_ACTION_RE.test(unquoted)) {
+    return { deferred: true, hasDeferralCue: true };
+  }
+  const stripped = stripDeferralPhraseClauses(stripDeferredClauses(unquoted));
+  return {
+    deferred: !CONCRETE_DECISION_ACTION_RE.test(stripped),
+    hasDeferralCue: true,
+  };
+}
 
 function isDecisionDeferral(text: string): boolean {
-  return (
-    DECISION_DEFERRAL_RE.test(text) &&
-    !CONCRETE_DECISION_ACTION_RE.test(
-      text.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
-    )
-  );
+  return evaluateDecisionDeferralUnquoted(stripReportedSpeech(text)).deferred;
 }
 
-const EXPLICIT_AUTH_COMPLETION_RE =
-  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$|^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b|\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:is\s+)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
+const EXPLICIT_AUTH_COMPLETION_FULL_RE =
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
+
+const EXPLICIT_AUTH_COMPLETION_PREFIX_RE =
+  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b/i;
+
+const EXPLICIT_AUTH_COMPLETION_BODY_RE =
+  /\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i(?:\s+have|['’]ve)?\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:i(?:\s+have|['’]ve)?\s+)?(?:filed|requested|submitted)\s+(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\b|(?:the\s+|that\s+|this\s+|my\s+|today['’]s\s+)?(?:(?!not\b|never\b|yet\b|whether\b|if\b)[\w:-]+\s+){0,5}grant\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+been\s+)?(?:filed|requested|submitted)\b|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:is\s+|has\s+(?:been\s+)?)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved|succeeded|successful)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
+
+const EXPLICIT_AUTH_BODY_PREFILTER_RE =
+  /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|filed|requested|submitted|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
 export function isExplicitAuthCompletion(message: string): boolean {
-  const text = message.trim().replace(/\s+/g, ' ');
-  if (!text || /^see the attached files\.?$/i.test(text)) return false;
-  if (isAuthFollowUp(text)) return false;
-  return EXPLICIT_AUTH_COMPLETION_RE.test(text);
+  const text = normalizeSpaces(message);
+  if (!text || (text.length <= 32 && /^see the attached files\.?$/i.test(text))) return false;
+  const matched =
+    (text.length <= 160 && EXPLICIT_AUTH_COMPLETION_FULL_RE.test(text)) ||
+    EXPLICIT_AUTH_COMPLETION_PREFIX_RE.test(text.length > 120 ? text.slice(0, 120) : text) ||
+    (EXPLICIT_AUTH_BODY_PREFILTER_RE.test(text) && EXPLICIT_AUTH_COMPLETION_BODY_RE.test(text));
+  if (!matched) return false;
+  return !isAuthFollowUp(text);
 }
+
+const LEADING_QUESTION_RE =
+  /^(?:how|when|where|which|what|why|who|is|are|does|did|(?:can|could|would|will|should)\s+(?:you|we|i|they|it)|do\s+(?:you|we|i|they))\b/i;
+
+const NON_ANSWER_LEAD_IN_RE =
+  /^(?:(?:quick|one|just\s+a|small|short|follow[- ]?up|clarifying|read[- ]?only|side|unrelated|dumb|silly|tiny|brief)\s+(?:question|thing|note|check|thought|clarification|ask|query|point|favor|favour)|read[- ]?only\b|no\s+(?:decision|choice|answer|idea|clue|update|news|rush|worries|hurry|thanks|action|change|changes)\b|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)\b|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|time|clarity|help)\b|(?:please\s+)?(?:wait|hold|defer|pause|skip|park|explain|clarify|summarize|compare|describe|show\s+(?:me|us)|tell\s+(?:me|us)|advise|check)\b|context|background|fyi|btw|by\s+the\s+way|sorry|excuse\s+me|pardon|hmm+|uh+|um+|well|so|actually|hang\s+on|one\s+(?:sec|second|min|minute|moment)|give\s+me\b|first\b|never\s+mind|interesting|makes\s+sense|fair\s+enough|good\s+point|good\s+question|not\s+(?:sure|yet|now|ready|decided)|unsure|undecided|uncertain|unclear|hesitant|maybe|perhaps|tbd|pending|status|update|updates|checking\s+in|still\s+(?:no\b|unsure\b|unclear\b|checking|looking|waiting|thinking|deciding|broken|failing|blocked)|just\s+checking|before\s+(?:i|we|you)\s+\w+|let\s+me\s+\w+|i\s+(?:am|was|have|had|need|want|don['’]?t|can['’]?t|will|would|might|still)\b|we\s+(?:are|were|have|had|need|want|don['’]?t|can['’]?t|will|would|might|still)\b|it\s+(?:is|was|looks|seems|says|failed|broke|keeps|won['’]?t|doesn['’]?t)\b|this\s+(?:is|was|looks|seems)\b|that\s+(?:is|was|looks|seems)\b)/i;
+
+const READ_ONLY_WORD_RE = /read[- ]?only/i;
+
+const READ_ONLY_DEFERRAL_RE =
+  /\bread[- ]?only\s+(?:question|query|check|request|inquiry|clarification|follow[- ]?up|discussion|exploration|chat)\b|\b(?:this|that|it)(?:['’]?s|\s+is)\s+(?:a\s+)?(?:strictly\s+|purely\s+|just\s+)?read[- ]?only\b(?!\s+(?:role|access|permissions?|scope|token|key|account|user|profile|replica|db|database|view|endpoint|mount|policy|tier|credentials?|grant|option|choice)\b)|(?:^|[.!?;]\s+)(?:(?:just|strictly|purely)\s+)?read[- ]?only(?:\s+(?:for\s+now|please|only)\b|\s*[.:;—–-]\s*(?=(?:explain|summarize|compare|describe|outline|list|walk|show|tell|check|clarify|what|how|why|which|who|where|when|can|could|would|do|does|is|are|don['’]?t|do\s+not|no\s+changes?|just\b|please\b)))|\b(?:keep\s+(?:this|that|it)|stay)\s+read[- ]?only\b/i;
+
+function hasReadOnlyDeferral(text: string): boolean {
+  return READ_ONLY_WORD_RE.test(text) && READ_ONLY_DEFERRAL_RE.test(text);
+}
+
+const EXPLICIT_YES_NO_OR_ACTION_OPENER_RE =
+  /^(?:(?:please\s+)?(?:yes|yep|yeah|no(?=$|[.,!]\s*(?:$|(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b))|approved?|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)|proceed|done|confirmed?|agreed|lgtm|do\s+(?:it|this|that)|ship\s+(?:it|this|that)|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|cancel\s+(?:it|this|that)|skip\s+(?:it|this|that))(?:[,.\s!]+(?:please\s+)?(?:do\s+(?:it|this|that)|go\s+ahead|proceed|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|ship\s+(?:it|this|that)|cancel\s+(?:it|this|that)|thanks|thank\s+you))*|(?:yes|yep|yeah),\s+(?:please\s+)?(?:do|go|use|pick|choose|select|merge|deploy|send|approve|proceed|ship|publish|release|run|enable|disable|keep|cancel|skip|drop|delete)\b|(?:no|nope),\s+(?:please\s+)?(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b)$/i;
+
+const EXPLICIT_CONCRETE_OPTION_PICK_RE =
+  /^(?:the\s+)?(?:(?:option|choice|plan|variant|path|route|branch|item|tier|approach)\s+[a-z0-9#_-]+|(?:first|second|third|fourth|1st|2nd|3rd|left|right|top|bottom|last|default)(?:\s+(?:one|option|choice|plan|branch))?|[a-d]|[1-9]|#[1-9]\d*|blue|red|green|amber|yellow|orange|purple|black|white|gr[ae]y|dark|light|staging|prod|production|dev|local|main|master|postgres(?:ql)?|mysql|sqlite|redis|slack|email|whatsapp|copper|paper|pearl|(?:[$€£¥]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|%|usd|eur|gbp|pkr|ms|s|secs?|mins?|hrs?|h|d|days?|weeks?|months?|gb|mb|kb|tb|px|rem|em|x|\/[a-z]+))?|(?=[a-z0-9_./#$%-]*[\d/_#$%-])[a-z0-9][a-z0-9_./#$%-]{1,40})$/i;
+
+function isExplicitConcreteDecisionSentence(
+  sentence: string,
+  skipDeferralCheck = false,
+  hints?: {
+    wholeHasReadOnly?: boolean;
+    wholeHasDeferral?: boolean;
+    wholeHasDeferredClause?: boolean;
+    wholeHasConcreteAction?: boolean;
+  }
+): boolean {
+  if (/[?？]/.test(sentence)) return false;
+  if (LEADING_QUESTION_RE.test(sentence)) return false;
+  if ((hints?.wholeHasReadOnly ?? true) && hasReadOnlyDeferral(sentence)) return false;
+  const mayHaveDeferral = (hints?.wholeHasDeferral ?? true) || sentence.length <= 48;
+  const hasDeferralCue = mayHaveDeferral && hasDecisionDeferralCue(sentence);
+  if (skipDeferralCheck) {
+    if (hasDeferralCue) return false;
+  } else if (hasDeferralCue && evaluateDecisionDeferralUnquoted(sentence).deferred) {
+    return false;
+  }
+  const withoutDeferred =
+    hints?.wholeHasDeferredClause === false ? sentence : stripDeferredClauses(sentence);
+  const effective = hasDeferralCue ? stripDeferralPhraseClauses(withoutDeferred) : withoutDeferred;
+  if ((hints?.wholeHasConcreteAction ?? true) || /^\d+\s*:/.test(effective)) {
+    if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+  }
+  const cleaned = effective.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
+  if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
+  const cleanedChoice = /(?:for\s+now|to\s+start|for\s+today)$/i.test(cleaned)
+    ? cleaned.replace(/\s+(?:for\s+now|to\s+start|for\s+today)$/i, '').trim()
+    : '';
+  const looksConcreteChoice =
+    EXPLICIT_YES_NO_OR_ACTION_OPENER_RE.test(cleaned) ||
+    EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleaned) ||
+    (cleanedChoice.length > 0 && EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleanedChoice));
+  if (!looksConcreteChoice) return false;
+  if (
+    isHousekeepingText(cleaned) ||
+    BARE_ACK_OR_RESUME_RE.test(cleaned) ||
+    NON_ANSWER_LEAD_IN_RE.test(cleaned) ||
+    /^read[- ]?only$/i.test(cleaned)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function hasDeclarativeConcreteDecision(
+  text: string,
+  precomputed?: { unquoted: string; wholeHasDeferral: boolean }
+): boolean {
+  const unquoted = precomputed ? precomputed.unquoted : stripReportedSpeech(text);
+  const wholeHasReadOnly = READ_ONLY_WORD_RE.test(unquoted);
+  const wholeHasDeferral = precomputed
+    ? precomputed.wholeHasDeferral
+    : hasDecisionDeferralCue(unquoted);
+  const wholeHasDeferredClause = hasDeferredClause(unquoted);
+  const wholeHasConcreteAction = CONCRETE_DECISION_ACTION_RE.test(unquoted);
+  const hints = {
+    wholeHasReadOnly,
+    wholeHasDeferral,
+    wholeHasDeferredClause,
+    wholeHasConcreteAction,
+  };
+  const sentences = unquoted
+    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length > 8) {
+    const seen = new Set<string>();
+    for (const sentence of sentences) {
+      if (seen.has(sentence)) continue;
+      seen.add(sentence);
+      if (isExplicitConcreteDecisionSentence(sentence, false, hints)) return true;
+    }
+    return false;
+  }
+  return sentences.some((sentence) => isExplicitConcreteDecisionSentence(sentence, false, hints));
+}
+
+const STATUS_OR_PROGRESS_PROMPT_RE =
+  /\b(?:any\s+updates?|status\s+update|progress\s+update|progress\s+report|(?:give|send|share|provide)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer)\b|where\s+(?:things|we)\s+stand\b|(?:if|whether)\s+we(?:['’]re|\s+are)\s+(?:still\s+)?on\s+track\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
 
 /**
  * Questions, clarifications, status pings, or explicit keep-open directives that apply to any
  * card kind (including ordinary decision cards) without blocking legitimate answers like
- * "Use Postgres instead of MySQL" or "Don't deploy, merge only".
+ * "Use Postgres instead of MySQL", "Don't deploy, merge only", "Use the read-only role.",
+ * "Use PostgreSQL. What else do you need?", or "Use PostgreSQL. Any update on the rest?".
  */
 export function isGeneralFollowUp(message: string): boolean {
-  const text = message.trim().replace(/\s+/g, ' ');
-  if (/^(?:status|updates?)[.!]*$/i.test(text)) return true;
-  if (/\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don't) mark|any updates?|status update)\b/i.test(text)) return true;
-  if (isDecisionDeferral(text)) return true;
-  if (/[?？]/.test(text)) return true;
-  if (/^(?:how|when|where|which|what|why|is|are|does|did|(?:can|could|would|will)\s+(?:you|we|i|they|it)|do\s+(?:you|we|i|they))\b/i.test(text)) return true;
+  const text = normalizeSpaces(message);
+  if (text.length <= 20 && /^(?:status|updates?)[.!]*$/i.test(text)) return true;
+  if (
+    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark)\b/i.test(
+      text
+    ) ||
+    hasReadOnlyDeferral(text)
+  ) {
+    return true;
+  }
+  const unquoted = stripReportedSpeech(text);
+  const deferral = evaluateDecisionDeferralUnquoted(unquoted);
+  if (deferral.deferred) return true;
+  const hasQuestionOrStatusPrompt =
+    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text);
+  if (hasQuestionOrStatusPrompt) {
+    return !hasDeclarativeConcreteDecision(text, {
+      unquoted,
+      wholeHasDeferral: deferral.hasDeferralCue,
+    });
+  }
   return false;
 }
 
 export function isAuthFollowUp(message: string): boolean {
-  const text = message.trim().replace(/\s+/g, ' ');
+  const text = normalizeSpaces(message);
   if (isGeneralFollowUp(text)) return true;
   if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
   if (/\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
   const asksForLink = /\b(?:new|latest|updated|fresh|another|replacement|refresh(?:ed)?|renew|regenerate|resend|reissue|re-send|send|share|generate|retry)\b/i;
   return asksForLink.test(text) && /\b(?:links?|urls?|codes?|sign[ -]?in|log[ -]?in)\b/i.test(text);
+}
+
+const AGENT_STILL_NEEDS_AUTH_RE =
+  /\b(?:still\s+(?:needs?|waiting\s+(?:for|on)|requires?|blocked\s+on|pending)|please\s+(?:sign[- ]?in|log[- ]?in|re-?auth(?:enticate)?|approve|grant|complete\s+(?:the\s+)?(?:sign[- ]?in|log[- ]?in|auth|grant))|waiting\s+(?:for|on)\s+(?:you\s+to\s+|your\s+)?(?:[\w-]+\s+){0,3}(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|re-?auth|approval)|blocked\s+until\s+(?:you(?:['’]?(?:re|ve)|\s+(?:are|have))?\s+)?(?:[\w-]+\s+){0,3}(?:sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|re-?auth(?:ed|enticated?)?|approv(?:e|ed)|grant(?:ed)?|auth(?:orized|enticated))|(?:cannot|can['’]?t|unable\s+to)\s+(?:continue|proceed|deploy|run|access|connect|fetch)\s+(?:until|without)\s+(?:you(?:['’]?(?:re|ve)|\s+(?:are|have))?\s+)?(?:[\w-]+\s+){0,3}(?:sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|re-?auth(?:ed|enticated?)?|approv(?:e|ed)|grant(?:ed)?|auth)|(?:once|after|when)\s+you\s+(?:(?:are|have)\s+(?:sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|re-?auth(?:ed|enticated?)?|approv(?:e|ed)|grant(?:ed)?)|sign[- ]?in|log[- ]?in|re-?auth(?:enticate)?|approve|complete\s+(?:the\s+)?(?:sign[- ]?in|log[- ]?in))|(?:once|after|when)\s+you['’](?:re|ve)\s+(?:signed[- ]?in|logged[- ]?in|re-?auth(?:ed|enticated)|approved|granted)|(?:session|token|login|sign[- ]?in|sso|oauth|auth(?:entication)?|credentials?)\s+(?:has\s+|is\s+)?expired\b|(?:sign[- ]?in|log[- ]?in)\s+again\b|you(?:['’]?re|\s+are)\s+not\s+(?:yet\s+)?(?:signed[- ]?in|logged[- ]?in|authenticated|authorized)\b|(?:needs?|requires?|awaiting|pending|blocked\s+on)\s+(?:you\s+to\s+|your\s+|operator\s+)?(?:[\w-]+\s+){0,3}(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code|re-?auth|credentials?)|(?:complete|finish)\s+(?:the\s+|your\s+)?(?:aws\s+|sso\s+|oauth\s+)?(?:sign[- ]?in|log[- ]?in|re-?auth(?:entication)?|grant))\b|\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b[^.\n]{0,35}\b(?:(?:is|was|has|did)\s+not|(?:isn['’]?t|wasn['’]?t|hasn['’]?t|didn['’]?t)|not)\s+(?:yet\s+)?(?:been\s+)?(?:complete(?:d)?|done|finished|granted|confirmed|verified|active|live|working|succeeded|successful|restored|established|connected)\b|(?<!\bno\s+)(?<!\bno\s+[a-z0-9_-]+\s+)\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b(?![^.\n]{0,35}\b(?:no\s+longer|not\s+(?:needed|required))\b)[^.\n]{0,35}\bstill\s+(?:needed|required|pending|missing|open|waiting)\b|(?<!\bno\s+)(?<!\bno\s+[a-z0-9_-]+\s+)\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b(?![^.,;\n]{0,25}\b(?:no\s+longer|not\s+(?:needed|required))\b)[^.,;\n]{0,25}\b(?:(?:is|remains?)\s+)?(?:needed|required|pending|waiting)\b/i;
+
+const ASSISTANT_AUTH_CONFIRMED_RE =
+  /\b(?:(?:login|sign[- ]?in|auth(?:entication|orization)?|sso|oauth|grants?|access|session|token|connection|connector)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:(?:is|are|was|were)\s+|(?:has|have)\s+(?:been\s+)?)?(?:still\s+)?(?:complete(?:d)?|done|verified|confirmed|active|live|working|ready|granted|approved|renewed|restored|succeeded|successful|established|connected|used|filed)|(?:verified|confirmed|completed|restored|established|renewed)\s+(?:the\s+|your\s+|this\s+)?(?:[\w-]+\s+){0,3}(?:login|sign[- ]?in|auth(?:entication|orization)?|sso|oauth|grants?|access|session|connection|connector)|(?:you(?:['’]re|\s+are)\s+|successfully\s+)(?:signed|logged)\s+in\b|(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grants?|card)\s+(?:(?:for|to|into|on|in)\s+(?:the\s+|your\s+|this\s+|my\s+|our\s+)?(?:(?!not\b|never\b|still\b|pending\b|needed\b|required\b|expired\b|failed\b|failing\b|waiting\b|blocked\b)[\w./-]+\s+){1,5})?(?:(?:is|are)\s+)?no\s+longer\s+(?:needed|required)|no\s+(?:[\w-]+\s+){0,2}(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grants?|card)\s+(?:is\s+)?(?:needed|required))\b/i;
+
+const COUNT_WORDS: Record<string, number> = {
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
+
+const COLLECTIVE_PLURAL_NOUNS =
+  String.raw`(?:asks|items|connectors|accounts|services|labels|logins|sign[- ]?ins|grants|decisions|tasks|options|deployments|deploys|changes|requests|cards|environments|envs|targets|jobs|releases|builds|branches|patches|updates|prs|pull\s+requests)`;
+
+const ASK_PLURAL_NOUNS =
+  String.raw`(?:asks?|items?|connectors?|accounts?|services?|labels?|logins?|sign[- ]?ins?|grants?|decisions?|tasks?|options?|deployments?|deploys?|changes?|requests?|cards?|environments?|envs?|targets?|jobs?|releases?|builds?|branches?|patches?|updates?|prs?|pull\s+requests?)`;
+
+const MULTI_ASK_EXPLICIT_BOTH_RE = new RegExp(
+  String.raw`\bboth(?:\s+of\s+(?:them|these|those)|\s+(?:(?:the|these|those|my|our)\s+)?${ASK_PLURAL_NOUNS}\b)`,
+  'i'
+);
+
+const MULTI_ASK_BARE_BOTH_RE =
+  /\bboth(?=$|[.,!?;:\s]+(?:$|and\b|or\b|now\b|here\b|too\b|as\s+well\b|already\b|thanks\b|thank\s+you\b|please\b|are\b|were\b|have\b|had\b|will\b|should\b|can\b|worked\b|done\b|ready\b|complete(?:d)?\b|verified\b|confirmed\b|signed\b|logged\b|approved\b|granted\b|for\b|to\b|in\b|on\b|with\b|at\b|by\b|from\b))/i;
+
+const ALL_COUNT_WORD = String.raw`(?:two|three|four|five|six|seven|eight|nine|ten|\d+)`;
+
+const MULTI_ASK_EXPLICIT_ALL_RE = new RegExp(
+  String.raw`\ball\s+(?:of\s+(?:them|these|those)|(?:(?:the|these|those|my|our)\s+)?(?:(${ALL_COUNT_WORD})(?:\s+(?:other\s+)?(?:${ASK_PLURAL_NOUNS}|pending|open)\b|(?=$|[.,!?;:\s]+(?:$|except\b|but\b|of\b|are\b|were\b|have\b|done\b|now\b|please\b|thanks\b)))|(?:other\s+)?(?:${ASK_PLURAL_NOUNS}|pending|open)\b))`,
+  'i'
+);
+
+const MULTI_ASK_BARE_ALL_RE =
+  /\b(?:for|to|on|with|in|approved|completed|finished|did)\s+all(?=$|[.,!?\s]+(?:of\s+(?:them|these|those)|$))/i;
+
+const COLLECTIVE_DEFINITE_NOUN_CORE = String.raw`(?:the|these|those|my|our)\s+(?:(?:${ALL_COUNT_WORD})\s+)?(?:(?:other|pending|open)\s+)?${COLLECTIVE_PLURAL_NOUNS}`;
+
+const ALL_QUANTIFIER_CORE_NC = String.raw`(?:all(?:\s+of\s+(?:them|these|those)|\s+(?:(?:the|these|those|my|our)\s+)?(?:${ALL_COUNT_WORD}(?:\s+(?:other\s+)?${ASK_PLURAL_NOUNS})?|(?:other\s+)?${ASK_PLURAL_NOUNS}))?|everything|${COLLECTIVE_DEFINITE_NOUN_CORE})`;
+
+const ALL_QUANTIFIER_COUNT_RE = new RegExp(
+  String.raw`\b(?:all\s+(?:(?:the|these|those|my|our)\s+)?(${ALL_COUNT_WORD})(?!-)\b|(?:the|these|those|my|our)\s+(${ALL_COUNT_WORD})(?!-)\s+(?:(?:other|pending|open)\s+)?${COLLECTIVE_PLURAL_NOUNS}\b)`,
+  'i'
+);
+
+const ALL_QUANTIFIER_TAIL_RE = new RegExp(
+  String.raw`\b${ALL_QUANTIFIER_CORE_NC}\s*$`,
+  'i'
+);
+
+const ALL_QUANTIFIER_ANYWHERE_RE = new RegExp(
+  String.raw`\b${ALL_QUANTIFIER_CORE_NC}\b`,
+  'i'
+);
+
+const ALL_EXCEPT_CLAUSE_RE = new RegExp(
+  String.raw`^(.*?\b${ALL_QUANTIFIER_CORE_NC}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+(?:except(?:\s+for)?|apart\s+from|other\s+than|aside\s+from|excluding|besides)\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE_NC}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+but\s+not\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE_NC}\b)\s+but\s+(.+)$`,
+  'i'
+);
+
+function matchesPluralAllQuantifier(
+  clauseText: string,
+  cycleAskCount: number,
+  eligibleOpenAskCount: number,
+  hasMatchedKeys: boolean
+): boolean {
+  // Scope "both" strictly to 2-ask threads and reject unrelated nouns (e.g. "both test dashboards").
+  if (cycleAskCount === 2 && eligibleOpenAskCount === 2) {
+    if (MULTI_ASK_EXPLICIT_BOTH_RE.test(clauseText)) return true;
+    if (!hasMatchedKeys && MULTI_ASK_BARE_BOTH_RE.test(clauseText)) return true;
+  }
+  const allMatch = clauseText.match(MULTI_ASK_EXPLICIT_ALL_RE);
+  if (allMatch) {
+    const rawCount = allMatch[1]?.toLowerCase();
+    if (!rawCount) return true;
+    const count = COUNT_WORDS[rawCount] ?? Number.parseInt(rawCount, 10);
+    if (Number.isFinite(count) && (count === cycleAskCount || count === eligibleOpenAskCount)) {
+      return true;
+    }
+  }
+  if (!hasMatchedKeys && MULTI_ASK_BARE_ALL_RE.test(clauseText)) {
+    return true;
+  }
+  return false;
+}
+
+const MULTI_ASK_CLARIFICATION_RE =
+  /^(?:status|updates?)\s+(?:on|for|about)\b|\b(?:(?:please\s+)?(?:explain|clarify|tell\s+me\s+(?:more|about)|walk\s+me\s+through|what\s+happens|how\s+does|can\s+you\s+(?:explain|clarify|check|send|resend|share)|could\s+you\s+(?:explain|clarify|check|send|resend|share))|still\s+waiting|waiting\s+(?:on|for))\b/i;
+
+const PURE_ACK_WORD_PATTERN =
+  String.raw`(?:ok(?:ay)?|k|got\s+it|understood|noted|thanks|thank\s+you(?:\s+(?:very\s+|so\s+)much)?|ty|thx|cool|sure|alright|roger|ack|cheers|appreciate\s+it|great|nice|awesome|sounds\s+good)`;
+
+const BARE_ACK_OR_RESUME_RE = new RegExp(
+  String.raw`^(?:${PURE_ACK_WORD_PATTERN}(?:[,.\s!]+(?:${PURE_ACK_WORD_PATTERN}|for\s+(?:the\s+|sending\s+(?:the\s+)?)?(?:link|url|code|info|update|heads\s+up|note)))*|resume|continue|proceed|go\s+ahead|ping|hello|hi|hey)[.!\s]*$`,
+  'i'
+);
+
+const ASK_TOPIC_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'these', 'those', 'your', 'you', 'our',
+  'their', 'his', 'her', 'its', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had',
+  'will', 'would', 'shall', 'should', 'can', 'could', 'may', 'might', 'must', 'not', 'nor',
+  'but', 'then', 'than', 'into', 'onto', 'over', 'under', 'about', 'after', 'before', 'until',
+  'till', 'while', 'when', 'where', 'which', 'what', 'who', 'whom', 'why', 'how', 'all', 'any',
+  'both', 'each', 'more', 'most', 'other', 'some', 'such', 'only', 'very', 'also', 'just',
+  'now', 'here', 'there', 'still', 'yet', 'again', 'already', 'please', 'kindly', 'thanks',
+  'thank', 'okay', 'yes', 'none', 'nothing', 'wait', 'waiting', 'need', 'needs', 'needed',
+  'operator', 'default', 'task', 'item', 'items', 'option', 'options', 'choice', 'choose',
+  'pick', 'select', 'use', 'using', 'decide', 'decision', 'confirm', 'confirmed', 'approve',
+  'approved', 'grant', 'granted', 'access', 'sign', 'signed', 'signin', 'log', 'logged',
+  'login', 'auth', 'authenticate', 'authenticated', 'reauth', 'connector', 'connection',
+  'account', 'session', 'token', 'link', 'url', 'code', 'resume', 'continue', 'proceed',
+  'complete', 'completed', 'finish', 'finished', 'done', 'ready', 'working', 'verified',
+  'verify', 'check', 'checking', 'update', 'updated', 'label', 'step', 'action', 'request',
+  'pending', 'blocked', 'required', 'status', 'fresh', 'new', 'another', 'want', 'wants',
+  'like', 'make', 'get', 'put', 'set', 'run', 'start', 'stop', 'keep', 'let', 'try', 'see',
+  'look', 'show', 'tell', 'ask', 'give', 'take', 'send', 'sent', 'reply', 'message', 'thread',
+  'file', 'files', 'http', 'https', 'www', 'com', 'org', 'net', 'example', 'invalid',
+]);
+
+const SHORT_KEEP_TOKENS = new Set(['db', 'pr', 'ci', 'qa', 'ui', 's3']);
+
+const LONG_HOUSEKEEPING_PREFIX_RE =
+  /^(?:sent\s+message\s+to\s+|revise\s+the\s+draft\s+for\s+|go\s+with\s+your\s+default:)/i;
+
+function isPureStatusOrLaneHousekeeping(txt: string): boolean {
+  const trimmedRaw = txt.trim();
+  if (!trimmedRaw) return false;
+  if (trimmedRaw.length > 240) {
+    if (!LONG_HOUSEKEEPING_PREFIX_RE.test(trimmedRaw)) return false;
+    if (/^sent\s+message\s+to\s+/i.test(trimmedRaw)) {
+      return trimmedRaw.endsWith('.') && trimmedRaw.length > 'Sent message to .'.length;
+    }
+    return true;
+  }
+  const trimmed = /\s{2,}|[\r\n\t]/.test(trimmedRaw) ? trimmedRaw.replace(/\s+/g, ' ') : trimmedRaw;
+  return (
+    /^(?:status|updates?|eta|ping|checking\s+in|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+(?:done|there)|hello[?!.,\s]*(?:are\s+you\s+there)?|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*$/i.test(
+      trimmed
+    ) ||
+    /^all\s+done\s*[?!]*\?[?!]*$/i.test(trimmed) ||
+    /^(?:use\s+|switch(?:\s+to)?\s+)?(?:min|max)\s+lane[.!]*$/i.test(trimmed) ||
+    /^Sent message to .+\.$/i.test(trimmed) ||
+    /^Revise the draft for /i.test(trimmed) ||
+    /^Go with your default:/i.test(trimmed) ||
+    /^Confirmed sent\.$/i.test(trimmed)
+  );
+}
+
+function isHousekeepingText(txt: string): boolean {
+  if (isPureStatusOrLaneHousekeeping(txt)) return true;
+  return /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i.test(txt);
+}
+
+function stripReplyEnvelope(txt: string): string {
+  return txt
+    .replace(/\n\nAttached files:\n[\s\S]*$/i, '')
+    .replace(/^(?:min|max)\s+lane\s*\n\n/i, '')
+    .trim();
+}
+
+function isUnresolvedProgressFollowUp(txt: string): boolean {
+  // Strip optional lane prefix and server-appended "Attached files:" block before evaluating
+  // so file-only inbox replies ("See the attached files.\n\nAttached files:\n- ...") never
+  // count as a substantive progress reply that closes an open sign-in card.
+  const trimmed = stripReplyEnvelope(txt).replace(/\s+/g, ' ');
+  return (
+    !trimmed ||
+    /^see the attached files\.?$/i.test(trimmed) ||
+    isHousekeepingText(trimmed) ||
+    isAuthFollowUp(trimmed) ||
+    /^(?:ok(?:ay)?|k|got\s+it|understood|noted|thanks|thank\s+you|ty|thx|cool|sure|alright|roger|ack)(?:[,.\s!]+(?:ok(?:ay)?|thanks|thank\s+you|for\s+(?:the\s+|sending\s+(?:the\s+)?)?(?:link|url|code|info|update|heads\s+up|note)))*[.!\s]*$/i.test(
+      trimmed
+    ) ||
+    /^(?:hold(?:\s+on)?|wait(?:\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment))?|one\s+(?:sec(?:ond)?|min(?:ute)?|moment)|give\s+me\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment)|just\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment)|on\s+it|brb)[.!,\s]*$/i.test(
+      trimmed
+    ) ||
+    /\b(?:working\s+on\s+(?:it|this|that|signing|logging)|while\s+i\s+(?:handle|do|sign|log|finish)|hold\s+on\b|hold(?:\s+on)?\s+(?:this|that|it|off)|give\s+me\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment)|pause\s+(?:this|that|it)|skip\s+(?:this|that|it)\s+for\s+now)\b/i.test(
+      trimmed
+    )
+  );
+}
+
+const TWO_LETTER_STOPWORDS = new Set([
+  'am', 'an', 'as', 'at', 'be', 'by', 'do', 'go', 'he', 'hi', 'if', 'in', 'is', 'it',
+  'me', 'my', 'no', 'of', 'oh', 'ok', 'on', 'or', 're', 'so', 'to', 'up', 'us', 'vs', 'we',
+]);
+
+function isKeepTopicToken(tok: string): boolean {
+  if (!tok || ASK_TOPIC_STOPWORDS.has(tok)) return false;
+  if (/^\d{1,2}$/.test(tok)) return false;
+  if (tok.length >= 3) return true;
+  if (SHORT_KEEP_TOKENS.has(tok)) return true;
+  if (tok.length === 2 && !TWO_LETTER_STOPWORDS.has(tok)) return true;
+  return /^(?:[a-z]\d|\d[a-z])$/.test(tok);
+}
+
+const LONG_TOKEN_CACHE_MAX = 256;
+const longTokenCache = new Map<string, Set<string>>();
+
+function tokenizeTopicText(text: string): Set<string> {
+  if (text.length >= 256) {
+    const cached = longTokenCache.get(text);
+    if (cached) return cached;
+  }
+  const tokens = new Set<string>();
+  const matches = text.toLowerCase().matchAll(/[a-z0-9]+(?:[-_./#][a-z0-9]+)*/g);
+  for (const [raw] of matches) {
+    if (isKeepTopicToken(raw)) tokens.add(raw);
+    if (/[-_./#]/.test(raw)) {
+      for (const part of raw.split(/[-_./#]+/)) {
+        if (isKeepTopicToken(part)) tokens.add(part);
+      }
+    }
+  }
+  if (text.length >= 256) {
+    if (longTokenCache.size >= LONG_TOKEN_CACHE_MAX) {
+      const oldest = longTokenCache.keys().next().value;
+      if (oldest !== undefined) longTokenCache.delete(oldest);
+    }
+    longTokenCache.set(text, tokens);
+  }
+  return tokens;
+}
+
+function cleanBodyForTokens(bodyText: string): string {
+  return stripFencedCodeBlocks(bodyText)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      const plain = line.replace(/^\*\*|\*\*$/g, '').trim();
+      if (/^(?:NEEDS YOU|DONE|RUNNING|FAILED)$/.test(plain)) return false;
+      if (/^(?:\*\*)?Default(?::\*\*|\*\*:|:)/i.test(line)) return false;
+      return true;
+    })
+    .map((line) => line.replace(/^(?:\*\*)?Needs operator(?::\*\*|\*\*:|:)\s*/i, ''))
+    .join('\n');
+}
+
+interface DistinctiveAskRule {
+  tokens: Set<string>;
+  /** Compound phrases belonging to more-specific sibling asks (e.g. "copper east") that must not match the shorter prefix ask ("copper"). */
+  excludePhrases: string[];
+  /** Precompiled phrase-masking regexes matching `excludePhrases`. */
+  excludeRegexes?: RegExp[];
+}
+
+interface AskTokenCacheEntry {
+  askText: string;
+  bodyText: string;
+  askOnly: Set<string>;
+  full: Set<string> | null;
+  cleanedBody: string | null;
+}
+
+const askTokenCache = new WeakMap<object, AskTokenCacheEntry>();
+
+function getAskTokenEntry(
+  ask: { dedupKey: string; askText: string; bodyText: string }
+): AskTokenCacheEntry {
+  const existing = askTokenCache.get(ask);
+  if (existing && existing.askText === ask.askText && existing.bodyText === ask.bodyText) {
+    return existing;
+  }
+  const entry: AskTokenCacheEntry = {
+    askText: ask.askText,
+    bodyText: ask.bodyText,
+    askOnly: tokenizeTopicText(ask.askText),
+    full: null,
+    cleanedBody: null,
+  };
+  askTokenCache.set(ask, entry);
+  return entry;
+}
+
+function getAskOnlyTokens(
+  ask: { dedupKey: string; askText: string; bodyText: string }
+): Set<string> {
+  return getAskTokenEntry(ask).askOnly;
+}
+
+function getAskCleanedBody(
+  ask: { dedupKey: string; askText: string; bodyText: string }
+): string {
+  const entry = getAskTokenEntry(ask);
+  if (entry.cleanedBody === null) {
+    entry.cleanedBody = cleanBodyForTokens(ask.bodyText);
+  }
+  return entry.cleanedBody;
+}
+
+function getAskFullTokens(
+  ask: { dedupKey: string; askText: string; bodyText: string }
+): Set<string> {
+  const entry = getAskTokenEntry(ask);
+  if (entry.full === null) {
+    const cleanedBody = getAskCleanedBody(ask);
+    entry.full = tokenizeTopicText(`${ask.askText}\n${cleanedBody}`);
+  }
+  return entry.full;
+}
+
+function orderedTopicWords(text: string): string[] {
+  return [...text.toLowerCase().matchAll(/[a-z0-9]+(?:[-_./#][a-z0-9]+)*/g)].map((m) => m[0]);
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function compileExcludeRegexes(phrases: readonly string[]): RegExp[] {
+  return phrases.map((phrase) => {
+    const pattern = phrase
+      .split(/\s+/)
+      .map(escapeRegExp)
+      .join('[\\s-]+');
+    return new RegExp(`\\b${pattern}\\b`, 'gi');
+  });
+}
+
+function adjustTokenFreq(freq: Map<string, number>, tokens: ReadonlySet<string>, delta: 1 | -1): void {
+  for (const tok of tokens) {
+    const next = (freq.get(tok) ?? 0) + delta;
+    if (next <= 0) freq.delete(tok);
+    else freq.set(tok, next);
+  }
+}
+
+class CycleDistinctiveTracker {
+  private readonly askOnlyByKey = new Map<string, Set<string>>();
+  private readonly askTokenFreq = new Map<string, number>();
+  private fullInitialized = false;
+  private readonly fullByKey = new Map<string, Set<string>>();
+  private readonly fullTokenFreq = new Map<string, number>();
+  private dirty = true;
+  private cachedMap: Map<string, DistinctiveAskRule> | null = null;
+
+  upsert(ask: { dedupKey: string; askText: string; bodyText: string }): void {
+    const prevAskOnly = this.askOnlyByKey.get(ask.dedupKey);
+    if (prevAskOnly) adjustTokenFreq(this.askTokenFreq, prevAskOnly, -1);
+    const nextAskOnly = getAskOnlyTokens(ask);
+    this.askOnlyByKey.set(ask.dedupKey, nextAskOnly);
+    adjustTokenFreq(this.askTokenFreq, nextAskOnly, 1);
+
+    if (this.fullInitialized) {
+      const prevFull = this.fullByKey.get(ask.dedupKey);
+      if (prevFull) adjustTokenFreq(this.fullTokenFreq, prevFull, -1);
+      const nextFull = getAskFullTokens(ask);
+      this.fullByKey.set(ask.dedupKey, nextFull);
+      adjustTokenFreq(this.fullTokenFreq, nextFull, 1);
+    }
+    this.dirty = true;
+  }
+
+  remove(dedupKey: string): void {
+    const prevAskOnly = this.askOnlyByKey.get(dedupKey);
+    if (prevAskOnly) {
+      adjustTokenFreq(this.askTokenFreq, prevAskOnly, -1);
+      this.askOnlyByKey.delete(dedupKey);
+    }
+    if (this.fullInitialized) {
+      const prevFull = this.fullByKey.get(dedupKey);
+      if (prevFull) {
+        adjustTokenFreq(this.fullTokenFreq, prevFull, -1);
+        this.fullByKey.delete(dedupKey);
+      }
+    }
+    this.dirty = true;
+  }
+
+  reset(): void {
+    this.askOnlyByKey.clear();
+    this.askTokenFreq.clear();
+    this.fullInitialized = false;
+    this.fullByKey.clear();
+    this.fullTokenFreq.clear();
+    this.dirty = true;
+    this.cachedMap = null;
+  }
+
+  private ensureFull(asks: readonly { dedupKey: string; askText: string; bodyText: string }[]): void {
+    if (this.fullInitialized) return;
+    this.fullInitialized = true;
+    for (const ask of asks) {
+      const prevFull = this.fullByKey.get(ask.dedupKey);
+      if (prevFull) adjustTokenFreq(this.fullTokenFreq, prevFull, -1);
+      const nextFull = getAskFullTokens(ask);
+      this.fullByKey.set(ask.dedupKey, nextFull);
+      adjustTokenFreq(this.fullTokenFreq, nextFull, 1);
+    }
+  }
+
+  getMap(
+    asks: readonly { dedupKey: string; askText: string; bodyText: string }[]
+  ): Map<string, DistinctiveAskRule> {
+    if (!this.dirty && this.cachedMap) return this.cachedMap;
+    const uniqueDedupKeyCount = this.askOnlyByKey.size;
+    const distinctive = new Map<string, DistinctiveAskRule>();
+    for (const ask of asks) {
+      const mineAsk = this.askOnlyByKey.get(ask.dedupKey) ?? new Set<string>();
+      const uniqueAsk = new Set<string>();
+      for (const tok of mineAsk) {
+        if ((this.askTokenFreq.get(tok) ?? 0) === 1) uniqueAsk.add(tok);
+      }
+      if (uniqueAsk.size > 0) {
+        distinctive.set(ask.dedupKey, { tokens: uniqueAsk, excludePhrases: [] });
+        continue;
+      }
+
+      this.ensureFull(asks);
+      const mineFull = this.fullByKey.get(ask.dedupKey) ?? new Set<string>();
+      const uniqueFull = new Set<string>();
+      for (const tok of mineFull) {
+        if ((this.fullTokenFreq.get(tok) ?? 0) === 1) uniqueFull.add(tok);
+      }
+      if (uniqueFull.size > 0) {
+        distinctive.set(ask.dedupKey, { tokens: uniqueFull, excludePhrases: [] });
+        continue;
+      }
+
+      const fallbackTokens = new Set<string>();
+      const excludePhrases = new Set<string>();
+      for (const other of asks) {
+        if (other.dedupKey === ask.dedupKey) continue;
+        const otherAsk = this.askOnlyByKey.get(other.dedupKey) ?? new Set<string>();
+        const isSuperset =
+          mineAsk.size > 0 &&
+          otherAsk.size > mineAsk.size &&
+          [...mineAsk].every((tok) => otherAsk.has(tok));
+        if (!isSuperset) continue;
+        const extraTokens = new Set([...otherAsk].filter((tok) => !mineAsk.has(tok)));
+        const words = orderedTopicWords(`${other.askText}\n${getAskCleanedBody(other)}`);
+        for (let i = 0; i + 1 < words.length; i++) {
+          const w1 = words[i];
+          const w2 = words[i + 1];
+          if (mineAsk.has(w1) && extraTokens.has(w2)) {
+            fallbackTokens.add(w1);
+            excludePhrases.add(`${w1} ${w2}`);
+          } else if (extraTokens.has(w1) && mineAsk.has(w2)) {
+            fallbackTokens.add(w2);
+            excludePhrases.add(`${w1} ${w2}`);
+          }
+        }
+      }
+      if (fallbackTokens.size === 0) {
+        for (const tok of mineAsk) {
+          if ((this.askTokenFreq.get(tok) ?? 0) < uniqueDedupKeyCount) fallbackTokens.add(tok);
+        }
+      }
+      const excludeList = Array.from(excludePhrases);
+      distinctive.set(ask.dedupKey, {
+        tokens: fallbackTokens,
+        excludePhrases: excludeList,
+        excludeRegexes: excludeList.length > 0 ? compileExcludeRegexes(excludeList) : undefined,
+      });
+    }
+    this.cachedMap = distinctive;
+    this.dirty = false;
+    return distinctive;
+  }
+}
+
+function computeDistinctiveTokens(
+  asks: readonly { dedupKey: string; askText: string; bodyText: string }[]
+): Map<string, DistinctiveAskRule> {
+  const tracker = new CycleDistinctiveTracker();
+  for (const ask of asks) tracker.upsert(ask);
+  return tracker.getMap(asks);
+}
+
+interface TextClause {
+  text: string;
+  sentenceIdx: number;
+  contrastive: boolean;
+}
+
+const CLAUSE_SPLIT_PREFILTER_RE =
+  /\b(?:but|however|though|although|yet|while|whereas|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not|except|apart\s+from|other\s+than|aside\s+from|excluding|besides|and)\b/i;
+
+const CLAUSE_CANDIDATE_RE =
+  /(,\s+|\s+)(but|however|though|although|yet|while|whereas|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not|except(?:\s+for)?|apart\s+from|other\s+than|aside\s+from|excluding|besides|and)\b/gi;
+
+const COMMA_ONLY_CLAUSE_KW_RE =
+  /^(?:yet|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not)$/i;
+
+const AND_SPLIT_FOLLOW_RE =
+  /^and\s+(?:(?:i|we|you|it|that|this)(?:['’](?:m|re|s|ve|ll|d))?\b|still\b|not\b|don['’]?t\b|do\s+not\b|haven['’]?t\b|hasn['’]?t\b|didn['’]?t\b|can['’]?t\b|cannot\b|won['’]?t\b|hold(?:ing)?\b|defer(?:ring)?\b|paus(?:e|ing)\b|wait(?:ing)?\b|park(?:ing)?\b|skip(?:ping)?\b|leave\b|need\b|please\b|use\b|pick\b|choose\b|go\s+with\b|keep\b|approve\b|merge\b|deploy\b|ship\b|sign(?:ed)?\b|log(?:ged)?\b|what\b|how\b|why\b|can\b|could\b|would\b|should\b|(?:[a-z0-9_-]+\s+){1,2}(?:is|isn['’]?t|are|aren['’]?t|was|wasn['’]?t|has|hasn['’]?t|have|haven['’]?t|still|needs?|failed|broken)\b)/i;
+
+function splitSentenceClauses(sentence: string): string[] {
+  if (!CLAUSE_SPLIT_PREFILTER_RE.test(sentence)) return [sentence];
+  const parts: string[] = [];
+  let lastIdx = 0;
+  CLAUSE_CANDIDATE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CLAUSE_CANDIDATE_RE.exec(sentence)) !== null) {
+    const sep = m[1];
+    const kw = m[2];
+    const hasComma = sep.includes(',');
+    const splitPos = m.index;
+    const afterPos = splitPos + sep.length;
+    if (!hasComma && COMMA_ONLY_CLAUSE_KW_RE.test(kw)) continue;
+    const remainder = sentence.slice(afterPos);
+    if (kw.toLowerCase() === 'and' && !AND_SPLIT_FOLLOW_RE.test(remainder)) continue;
+    const prefix = sentence.slice(lastIdx, splitPos);
+    // Keep "all/everything/the <plural> ... except(?: for)/apart from/other than/but not <target>"
+    // and "all/everything/the <plural> but <target>" intact so ALL_EXCEPT_CLAUSE_RE evaluates them.
+    if (
+      /^(?:except(?:\s+for)?|apart\s+from|other\s+than|aside\s+from|excluding|besides)\b/i.test(remainder) &&
+      ALL_QUANTIFIER_ANYWHERE_RE.test(prefix)
+    ) {
+      continue;
+    }
+    if (/^but\s+not\b/i.test(remainder) && ALL_QUANTIFIER_ANYWHERE_RE.test(prefix)) {
+      continue;
+    }
+    if (!hasComma && /^but\b/i.test(remainder) && ALL_QUANTIFIER_TAIL_RE.test(prefix)) {
+      continue;
+    }
+    const seg = prefix.trim();
+    if (seg) parts.push(seg);
+    lastIdx = afterPos;
+  }
+  const tail = sentence.slice(lastIdx).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function splitIntoClauses(text: string): TextClause[] {
+  const sentences = text
+    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const clauses: TextClause[] = [];
+  for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+    const parts = splitSentenceClauses(sentences[sIdx]);
+    for (const part of parts) {
+      clauses.push({
+        text: part,
+        sentenceIdx: sIdx,
+        contrastive: /^(?:but|however|though|although|yet|while|whereas)\b/i.test(part),
+      });
+    }
+  }
+  return clauses;
+}
+
+const distinctiveAnyTokenReCache = new WeakMap<
+  ReadonlyMap<string, DistinctiveAskRule>,
+  RegExp | null
+>();
+
+function getDistinctiveAnyTokenRe(
+  distinctiveMap: ReadonlyMap<string, DistinctiveAskRule>
+): RegExp | null {
+  if (distinctiveAnyTokenReCache.has(distinctiveMap)) {
+    return distinctiveAnyTokenReCache.get(distinctiveMap) ?? null;
+  }
+  const allTokens: string[] = [];
+  for (const rule of distinctiveMap.values()) {
+    for (const tok of rule.tokens) {
+      allTokens.push(escapeRegExp(tok));
+    }
+  }
+  const compiled =
+    allTokens.length > 0
+      ? new RegExp(`(?:^|[^a-z0-9])(?:${allTokens.join('|')})(?=$|[^a-z0-9])`, 'i')
+      : null;
+  distinctiveAnyTokenReCache.set(distinctiveMap, compiled);
+  return compiled;
+}
+
+function matchCycleAskKeys(clauseText: string, distinctiveMap: ReadonlyMap<string, DistinctiveAskRule>): string[] {
+  if (distinctiveMap.size === 0 || !clauseText) return [];
+  if (clauseText.length > 160) {
+    const anyRe = getDistinctiveAnyTokenRe(distinctiveMap);
+    if (!anyRe || !anyRe.test(clauseText)) return [];
+  }
+  const clauseTokens = tokenizeTopicText(clauseText);
+  if (clauseTokens.size === 0) return [];
+  const matched: string[] = [];
+  for (const [key, rule] of distinctiveMap.entries()) {
+    if (rule.tokens.size === 0) continue;
+    let effectiveTokens = clauseTokens;
+    if (rule.excludePhrases.length > 0) {
+      let masked = clauseText.toLowerCase();
+      const regexes = rule.excludeRegexes ?? compileExcludeRegexes(rule.excludePhrases);
+      for (const re of regexes) {
+        re.lastIndex = 0;
+        masked = masked.replace(re, ' ');
+      }
+      effectiveTokens = tokenizeTopicText(masked);
+    }
+    const [smaller, larger] =
+      effectiveTokens.size <= rule.tokens.size
+        ? [effectiveTokens, rule.tokens]
+        : [rule.tokens, effectiveTokens];
+    for (const tok of smaller) {
+      if (larger.has(tok)) {
+        matched.push(key);
+        break;
+      }
+    }
+  }
+  return matched;
+}
+
+function matchExplicitScopedAskKeys(
+  clauseText: string,
+  distinctiveMap: ReadonlyMap<string, DistinctiveAskRule>
+): string[] {
+  const matched = new Set<string>();
+  const scopeRe =
+    /(?<!\bexcept\s+)\b(?:for|to|into|on|about|regarding)\s+(?:(?:both|all|the|my|our|this|that)\s+){0,2}([a-z0-9][a-z0-9_./#-]{1,40}(?:\s+(?!and\b|or\b|but\b|then\b|until\b|till\b|tomorrow\b|today\b|later\b|now\b|only\b|is\b|are\b|was\b|were\b|has\b|have\b|still\b|not\b|yet\b|please\b)[a-z0-9][a-z0-9_./#-]{1,40}){0,2}(?:\s*(?:,\s*(?:and|&)|,|and|&)\s*(?:the\s+)?[a-z0-9][a-z0-9_./#-]{1,40}(?:\s+(?!and\b|or\b|but\b|then\b|until\b|till\b|tomorrow\b|today\b|later\b|now\b|only\b|is\b|are\b|was\b|were\b|has\b|have\b|still\b|not\b|yet\b|please\b)[a-z0-9][a-z0-9_./#-]{1,40}){0,2})*)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = scopeRe.exec(clauseText)) !== null) {
+    for (const key of matchCycleAskKeys(m[1], distinctiveMap)) {
+      matched.add(key);
+    }
+  }
+  return Array.from(matched);
+}
+
+function stripLeadingConjunction(clauseText: string): string {
+  return clauseText
+    .replace(/^(?:and|but|however|though|although|yet|while|whereas|also|plus|so)\s+/i, '')
+    .trim();
+}
+
+function isAnaphoricClause(clauseText: string): boolean {
+  return /\b(?:it|its|it['’]s|that|that['’]s|this|they|them)\b/i.test(clauseText);
+}
+
+const CLAUSE_HOLD_OR_DEFER_VERB_RE =
+  /^(?:(?:please|just)\s+)?(?:(?:(?:i|we)(?:['’]?ll|\s+(?:will|should|can|need\s+to|want\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))|let['’]?s|let\s+us)\s+)?(?:defer(?:ring)?|hold(?:ing)?(?:\s+off(?:\s+on)?|\s+on)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?\s+(?:on|for)|(?:leave|keep)\b[^.!?;]{0,40}\b(?:pending|open|on\s+hold))\b|\b(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|\b(?:put(?:ting)?|placing)\b[^.!?;]{0,30}\bon\s+hold\b/i;
+
+const GENERIC_REMAINDER_REF_RE =
+  /\b(?:the\s+)?(?:other|remaining|last|final|second|third|leftover)\s+(?:one|ones|ask|asks|item|items|decision|decisions|option|options)\b|\b(?:(?:for|on|to)\s+)?the\s+(?:other|others|remaining|last|rest)\b|\b(?:everything|anything)\s+else\b|\ball\s+others?\b/i;
+
+const DOMAIN_REMAINDER_REF_RE =
+  /\b(?:the\s+)?(?:other|remaining|last|final|second|third|leftover)\s+(label|labels|connector|connectors|account|accounts|task|tasks|deployment|deployments|service|services|pr|prs|branch|branches|env|envs|environment|environments)\b/i;
+
+const REMAINDER_DOMAIN_STEMS: Record<string, string> = {
+  label: 'label',
+  labels: 'label',
+  connector: 'connector',
+  connectors: 'connector',
+  account: 'account',
+  accounts: 'account',
+  task: 'task',
+  tasks: 'task',
+  deployment: 'deploy',
+  deployments: 'deploy',
+  service: 'service',
+  services: 'service',
+  pr: 'pr',
+  prs: 'pr',
+  branch: 'branch',
+  branches: 'branch',
+  env: 'env',
+  envs: 'env',
+  environment: 'env',
+  environments: 'env',
+};
+
+function matchesRemainderRefForAsk(clause: string, askText: string): boolean {
+  if (GENERIC_REMAINDER_REF_RE.test(clause)) {
+    const leadVerb = clause.match(/^(?:please\s+)?([a-z]+)\b/i)?.[1]?.toLowerCase();
+    if (
+      leadVerb &&
+      SOLE_ASK_GENERIC_ACTION_VERBS.has(leadVerb) &&
+      !askText.toLowerCase().includes(leadVerb)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  const domMatch = clause.match(DOMAIN_REMAINDER_REF_RE);
+  if (!domMatch) return false;
+  const stem = REMAINDER_DOMAIN_STEMS[domMatch[1].toLowerCase()];
+  return Boolean(stem && askText.toLowerCase().includes(stem));
+}
+
+const SOLE_ASK_GENERIC_ACTION_VERBS = new Set([
+  'deploy', 'merge', 'ship', 'release', 'publish', 'push', 'rebase', 'rollback', 'restart',
+  'delete', 'remove', 'drop', 'create', 'add', 'build', 'enable', 'disable', 'open', 'close',
+  'migrate', 'rotate', 'revoke', 'schedule', 'book', 'write', 'edit', 'fix',
+]);
+
+function evaluateMultiAskUserMessage(
+  msgText: string,
+  eligibleOpenAsks: readonly EvaluatedThreadAsk[],
+  cycleAskCount: number,
+  distinctiveMap: ReadonlyMap<string, DistinctiveAskRule>
+): Set<string> {
+  const cleaned = stripReplyEnvelope(msgText);
+  const compact = cleaned.replace(/\s+/g, ' ');
+  if (
+    !compact ||
+    /^see the attached files\.?$/i.test(compact) ||
+    isHousekeepingText(compact) ||
+    BARE_ACK_OR_RESUME_RE.test(compact)
+  ) {
+    return new Set();
+  }
+
+  // Fast O(1) short-circuit for long messages when >= 2 asks are open and the message mentions
+  // neither any distinctive ask token nor any plural/collective quantifier — avoids tokenizing or
+  // splitting huge 8KB deferrals.
+  if (
+    cleaned.length > 240 &&
+    eligibleOpenAsks.length >= 2 &&
+    !/\b(?:all|both|every(?:thing)?|each|either|neither|them|other|remaining|rest)\b/i.test(cleaned) &&
+    !ALL_QUANTIFIER_ANYWHERE_RE.test(cleaned) &&
+    !(getDistinctiveAnyTokenRe(distinctiveMap)?.test(cleaned) ?? false)
+  ) {
+    return new Set();
+  }
+
+  const hasAnyAuthAsk = eligibleOpenAsks.some((a) => a.isAuthAsk);
+  const hasAnyDecisionAsk = eligibleOpenAsks.some((a) => !a.isAuthAsk);
+  const authFollowCache = new Map<string, boolean>();
+  const authCompCache = new Map<string, boolean>();
+  const genFollowCache = new Map<string, boolean>();
+  const cachedAuthFollow = (s: string) => {
+    let v = authFollowCache.get(s);
+    if (v === undefined) {
+      v = isAuthFollowUp(s);
+      authFollowCache.set(s, v);
+    }
+    return v;
+  };
+  const cachedAuthComp = (s: string) => {
+    let v = authCompCache.get(s);
+    if (v === undefined) {
+      v = isExplicitAuthCompletion(s);
+      authCompCache.set(s, v);
+    }
+    return v;
+  };
+  const cachedGenFollow = (s: string) => {
+    let v = genFollowCache.get(s);
+    if (v === undefined) {
+      v = isGeneralFollowUp(s);
+      genFollowCache.set(s, v);
+    }
+    return v;
+  };
+
+  const clauses = splitIntoClauses(cleaned);
+  const candidates = new Map<string, number>(); // dedupKey -> sentenceIdx
+  const explicitPositiveCandidates = new Set<string>();
+  const vetoed = new Set<string>();
+  const unscopedAuthNegatives: TextClause[] = [];
+  const unscopedDecisionNegatives: TextClause[] = [];
+  let hasRemainderAuthVeto = false;
+  let hasRemainderDecisionVeto = false;
+  const dedupeRepeatedClauses = clauses.length > 24;
+  const seenRepeatedClauses = dedupeRepeatedClauses ? new Set<string>() : null;
+
+  for (const cl of clauses) {
+    if (seenRepeatedClauses) {
+      const clauseSig = `${cl.contrastive ? '1' : '0'}|${cl.text}`;
+      if (seenRepeatedClauses.has(clauseSig)) continue;
+      seenRepeatedClauses.add(clauseSig);
+    }
+    const unquoted = stripReportedSpeech(cl.text).trim();
+    const unquotedCore = unquoted.replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '');
+    const originalCore = cl.text.replace(/^[\s.,;:!?-]+|[\s.,;:!?-]+$/g, '');
+    const isPureReportedQuote = unquotedCore !== originalCore && unquotedCore.length === 0;
+    if (isPureReportedQuote) {
+      continue;
+    }
+
+    // Handle "all/everything/the <plural> ... except(?: for) <target>" / "... but not <target>" / "... but <target>".
+    const allExceptMatch = unquoted.match(ALL_EXCEPT_CLAUSE_RE);
+    if (allExceptMatch) {
+      const prefixText = (allExceptMatch[1] ?? allExceptMatch[3] ?? allExceptMatch[5] ?? '').trim();
+      const excludedPart = (allExceptMatch[2] ?? allExceptMatch[4] ?? allExceptMatch[6] ?? '').trim();
+      const countMatch = prefixText.match(ALL_QUANTIFIER_COUNT_RE);
+      const rawCount = (countMatch?.[1] ?? countMatch?.[2])?.toLowerCase();
+      const excludedKeys = matchCycleAskKeys(excludedPart, distinctiveMap);
+      for (const key of excludedKeys) vetoed.add(key);
+
+      let validCount = true;
+      if (rawCount) {
+        const count = COUNT_WORDS[rawCount] ?? Number.parseInt(rawCount, 10);
+        validCount =
+          Number.isFinite(count) && (count === cycleAskCount || count === eligibleOpenAsks.length);
+      }
+
+      // If the exclusion names an unknown target or the explicit count does not match the open/cycle count,
+      // stay conservative: never close everything or any excluded ask.
+      if (excludedKeys.length > 0 && validCount) {
+        const excludedSet = new Set(excludedKeys);
+        const prefixStripped = stripLeadingConjunction(prefixText);
+        const isAuthNegPrefix =
+          isAuthFollowUp(prefixText) || (prefixStripped.length > 0 && isAuthFollowUp(prefixStripped));
+        const isAuthPosPrefix =
+          !isAuthNegPrefix &&
+          (isExplicitAuthCompletion(prefixText) ||
+            (prefixStripped.length > 0 && isExplicitAuthCompletion(prefixStripped)));
+        const isDecisionNegPrefix =
+          isGeneralFollowUp(prefixText) ||
+          (prefixStripped.length > 0 && isGeneralFollowUp(prefixStripped)) ||
+          (MULTI_ASK_CLARIFICATION_RE.test(prefixText) && !CONCRETE_DECISION_ACTION_RE.test(prefixText));
+        const isDecisionPosPrefix =
+          !isDecisionNegPrefix &&
+          prefixStripped.length > 0 &&
+          !isHousekeepingText(prefixStripped) &&
+          !BARE_ACK_OR_RESUME_RE.test(prefixStripped);
+
+        for (const ask of eligibleOpenAsks) {
+          if (excludedSet.has(ask.dedupKey)) continue;
+          if (ask.isAuthAsk) {
+            if (isAuthNegPrefix) vetoed.add(ask.dedupKey);
+            else if (isAuthPosPrefix) {
+              candidates.set(ask.dedupKey, cl.sentenceIdx);
+              explicitPositiveCandidates.add(ask.dedupKey);
+            }
+          } else {
+            if (isDecisionNegPrefix) vetoed.add(ask.dedupKey);
+            else if (isDecisionPosPrefix) {
+              candidates.set(ask.dedupKey, cl.sentenceIdx);
+              explicitPositiveCandidates.add(ask.dedupKey);
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    const stripped = stripLeadingConjunction(unquoted);
+    const strippedDiffers = stripped.length > 0 && stripped !== unquoted;
+    const isExplicitExclusionClause =
+      /^(?:not(?:\s+(?:for|to|into|on|about|yet))?\b|except(?:\s+for)?\b|apart\s+from\b|other\s+than\b|aside\s+from\b|excluding\b|besides\b|skip(?:ping)?\b)/i.test(
+        stripped
+      );
+    const isExplicitHoldOrDeferClause = CLAUSE_HOLD_OR_DEFER_VERB_RE.test(stripped);
+    const allMatchedCycleKeys = matchCycleAskKeys(unquoted, distinctiveMap);
+    const explicitScopedKeys =
+      allMatchedCycleKeys.length > 0 ? matchExplicitScopedAskKeys(unquoted, distinctiveMap) : [];
+    const positiveMatchedCycleKeys =
+      explicitScopedKeys.length > 0 ? explicitScopedKeys : allMatchedCycleKeys;
+    const hasPluralAll =
+      !isExplicitExclusionClause &&
+      matchesPluralAllQuantifier(
+        unquoted,
+        cycleAskCount,
+        eligibleOpenAsks.length,
+        positiveMatchedCycleKeys.length > 0
+      );
+
+    // If >= 2 asks are open and this clause neither mentions any ask nor uses a plural quantifier,
+    // only check whether it can act as a contrastive/anaphoric/same-sentence unscoped veto on an
+    // existing candidate — otherwise skip all heavy deferral/auth regexes completely.
+    if (
+      eligibleOpenAsks.length >= 2 &&
+      allMatchedCycleKeys.length === 0 &&
+      !hasPluralAll &&
+      candidates.size === 0 &&
+      !cl.contrastive &&
+      !isAnaphoricClause(unquoted)
+    ) {
+      continue;
+    }
+
+    const isAuthNeg = hasAnyAuthAsk
+      ? isExplicitExclusionClause ||
+        isExplicitHoldOrDeferClause ||
+        cachedAuthFollow(unquoted) ||
+        (strippedDiffers && cachedAuthFollow(stripped))
+      : false;
+    const isAuthPos =
+      hasAnyAuthAsk &&
+      !isAuthNeg &&
+      (cachedAuthComp(unquoted) || (strippedDiffers && cachedAuthComp(stripped)));
+    const isPureNegativeChoice = hasAnyDecisionAsk
+      ? /\b(?:do\s+not|don['’]?t|never|avoid|skip)\s+[a-z]+\b/i.test(unquoted) &&
+        !CONCRETE_DECISION_ACTION_RE.test(
+          stripDeferralPhraseClauses(stripDeferredClauses(unquoted))
+        )
+      : false;
+    const isDecisionDeferralOrFollowUp = hasAnyDecisionAsk
+      ? isExplicitHoldOrDeferClause ||
+        isPureNegativeChoice ||
+        cachedGenFollow(unquoted) ||
+        (strippedDiffers && cachedGenFollow(stripped)) ||
+        (MULTI_ASK_CLARIFICATION_RE.test(unquoted) && !CONCRETE_DECISION_ACTION_RE.test(unquoted))
+      : false;
+    const isDecisionNeg = isExplicitExclusionClause || isDecisionDeferralOrFollowUp;
+    const isDecisionPos =
+      hasAnyDecisionAsk &&
+      !isDecisionNeg &&
+      stripped.length > 0 &&
+      !isHousekeepingText(stripped) &&
+      !BARE_ACK_OR_RESUME_RE.test(stripped);
+
+    const positiveMatchedSet = new Set(positiveMatchedCycleKeys);
+    const allMatchedSet = new Set(allMatchedCycleKeys);
+
+    // When only a single open ask remains in a multi-ask cycle and the clause names no other ask,
+    // resolve it ONLY for explicit remainder references ("the other one"), concise approvals/options
+    // ("Approved, go ahead.", "Yes, go ahead.", "Do it.", "Option A."), or short replies sharing
+    // meaningful domain/option tokens with the remaining ask ("Red.", "Go with Blue.") — NEVER for
+    // deferrals, replies targeting an already-closed sibling, or unrelated commands/actions.
+    const matchesSoleRemainingAsk = (ask: EvaluatedThreadAsk): boolean => {
+      if (eligibleOpenAsks.length !== 1 || allMatchedCycleKeys.length > 0 || hasPluralAll) {
+        return false;
+      }
+      if (matchesRemainderRefForAsk(stripped, ask.askText)) return true;
+      if (ask.isAuthAsk) return false;
+
+      const askTokens = tokenizeTopicText(ask.askText);
+
+      // Reject replies that explicitly scope an action to an unrelated target
+      // (e.g. "Use Slack for reminders.", "Pick a date for lunch.", "Put the Friday demo on the calendar.").
+      const explicitTargetRe =
+        /\b(?:for|on|to|into|about|regarding)\s+(?:(?:the|a|an|my|our|this|that)\s+)?([a-z0-9][a-z0-9_./#-]{1,40}(?:\s+[a-z0-9][a-z0-9_./#-]{1,40}){0,2})/gi;
+      let targetMatch: RegExpExecArray | null;
+      while ((targetMatch = explicitTargetRe.exec(stripped)) !== null) {
+        const targetTokens = tokenizeTopicText(targetMatch[1]);
+        if (targetTokens.size > 0 && ![...targetTokens].some((tok) => askTokens.has(tok))) {
+          return false;
+        }
+      }
+
+      // (a) Short concise confirmation / approval / option-selector replies (never pure acknowledgments)
+      if (
+        /^(?:(?:yes|yep|yeah|agreed|confirmed|lgtm|approved?)(?:[,.\s!]+(?:please\s+)?(?:go\s+ahead|proceed|do\s+it|continue|approved?|confirmed|thanks|thank\s+you))*|(?:ok(?:ay)?|sure|alright)[,.\s!]+(?:please\s+)?(?:go\s+ahead|proceed|do\s+it|approved?|confirmed)(?:[,.\s!]+(?:please|thanks|thank\s+you))*|(?:please\s+)?(?:do\s+it|approve(?:\s+(?:it|this|that))?|go\s+ahead(?:\s+and\s+do\s+it)?|proceed(?:\s+with\s+(?:it|this|that))?)(?:[,.\s!]+(?:please|thanks|thank\s+you))*)[.!\s]*$/i.test(
+          stripped
+        )
+      ) {
+        return true;
+      }
+      if (
+        /^(?:(?:please\s+)?(?:use|pick|choose|select|go\s+with)\s+)?(?:option|choice)\s+[a-z0-9]+[.!\s]*$/i.test(
+          stripped
+        )
+      ) {
+        return true;
+      }
+
+      // (b) Short reply sharing meaningful domain/option tokens with the remaining ask
+      const shortWords = stripped
+        .replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, '')
+        .split(/\s+/)
+        .filter(Boolean);
+      if (shortWords.length === 0 || shortWords.length > 6) return false;
+
+      const replyTokens = tokenizeTopicText(stripped);
+      if (replyTokens.size === 0) return false;
+
+      const overlapping = [...replyTokens].filter((tok) => askTokens.has(tok));
+      if (overlapping.length === 0) return false;
+
+      // Reject unrelated action commands that share only a generic action verb
+      // (e.g. "Deploy the website." when the remaining ask is "May I deploy Paper?").
+      const nonOverlapping = [...replyTokens].filter((tok) => !askTokens.has(tok));
+      const onlyVerbOverlap = overlapping.every((tok) => SOLE_ASK_GENERIC_ACTION_VERBS.has(tok));
+      if (onlyVerbOverlap && nonOverlapping.length > 0) {
+        return false;
+      }
+      return true;
+    };
+
+    // Negative / exclusion clauses veto every sibling ask named in the clause (including "not for Paper or Pearl"),
+    // whereas positive clauses prefer explicit preposition scoping ("for Copper") over incidental mentions.
+    let handledAnyAsk = false;
+    for (const ask of eligibleOpenAsks) {
+      if (ask.isAuthAsk) {
+        if (isAuthNeg) {
+          if (hasPluralAll || allMatchedSet.has(ask.dedupKey)) {
+            vetoed.add(ask.dedupKey);
+            handledAnyAsk = true;
+          }
+        } else if (
+          isAuthPos &&
+          (hasPluralAll || positiveMatchedSet.has(ask.dedupKey) || matchesSoleRemainingAsk(ask))
+        ) {
+          candidates.set(ask.dedupKey, cl.sentenceIdx);
+          if (hasPluralAll || positiveMatchedSet.has(ask.dedupKey)) {
+            explicitPositiveCandidates.add(ask.dedupKey);
+          }
+          handledAnyAsk = true;
+        }
+      } else {
+        if (isDecisionNeg) {
+          if (hasPluralAll || allMatchedSet.has(ask.dedupKey)) {
+            vetoed.add(ask.dedupKey);
+            handledAnyAsk = true;
+          }
+        } else if (
+          isDecisionPos &&
+          (hasPluralAll || positiveMatchedSet.has(ask.dedupKey) || matchesSoleRemainingAsk(ask))
+        ) {
+          candidates.set(ask.dedupKey, cl.sentenceIdx);
+          if (hasPluralAll || positiveMatchedSet.has(ask.dedupKey)) {
+            explicitPositiveCandidates.add(ask.dedupKey);
+          }
+          handledAnyAsk = true;
+        }
+      }
+    }
+    if (!handledAnyAsk && allMatchedCycleKeys.length === 0 && !hasPluralAll) {
+      if ((isDecisionNeg || isAuthNeg) && (GENERIC_REMAINDER_REF_RE.test(stripped) || DOMAIN_REMAINDER_REF_RE.test(stripped))) {
+        // Explicit remainder hold/deferral (e.g. "Deploy Copper only, leave the rest pending.")
+        // vetoes every sibling NOT explicitly approved rather than cancelling the approved target.
+        if (isDecisionNeg) hasRemainderDecisionVeto = true;
+        if (isAuthNeg) hasRemainderAuthVeto = true;
+      } else {
+        // Do not treat an option-only negation like "Use Blue for Copper, not Red" as an unscoped veto
+        // unless it is also a genuine deferral/question/auth-follow-up.
+        if (isAuthNeg && (!isExplicitExclusionClause || isAuthFollowUp(unquoted))) {
+          unscopedAuthNegatives.push(cl);
+        }
+        if (isDecisionDeferralOrFollowUp) {
+          unscopedDecisionNegatives.push(cl);
+        }
+      }
+    }
+  }
+
+  if (hasRemainderDecisionVeto || hasRemainderAuthVeto) {
+    for (const ask of eligibleOpenAsks) {
+      if (explicitPositiveCandidates.has(ask.dedupKey)) continue;
+      if ((ask.isAuthAsk && hasRemainderAuthVeto) || (!ask.isAuthAsk && hasRemainderDecisionVeto)) {
+        vetoed.add(ask.dedupKey);
+      }
+    }
+  }
+
+  const resolved = new Set<string>();
+  for (const ask of eligibleOpenAsks) {
+    if (!candidates.has(ask.dedupKey) || vetoed.has(ask.dedupKey)) continue;
+    const candSentence = candidates.get(ask.dedupKey)!;
+    const negatives = ask.isAuthAsk ? unscopedAuthNegatives : unscopedDecisionNegatives;
+    const blockedByUnscoped = negatives.some(
+      (neg) =>
+        neg.sentenceIdx === candSentence ||
+        (neg.sentenceIdx > candSentence && (neg.contrastive || isAnaphoricClause(neg.text)))
+    );
+    if (!blockedByUnscoped) {
+      resolved.add(ask.dedupKey);
+    }
+  }
+  return resolved;
+}
+
+function evaluateAssistantAuthConfirmation(
+  msgText: string,
+  parsed: ParsedClosingBlock | null,
+  eligibleAuthAsks: readonly EvaluatedThreadAsk[],
+  cycleAsks: readonly EvaluatedThreadAsk[],
+  getDistinctiveMap: () => ReadonlyMap<string, DistinctiveAskRule>
+): Set<string> {
+  if (eligibleAuthAsks.length === 0) return new Set();
+  const isSingleAsk = cycleAsks.length === 1;
+  if (isSingleAsk && parsed && (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED')) {
+    return new Set();
+  }
+  if (isSingleAsk && parsed && parsed.state === 'RUNNING' && parsed.items.length > 0) {
+    return new Set();
+  }
+
+  // Evaluate only assistant prose lines (never closing block headers, Needs operator:, or Default: lines)
+  const proseLines = stripFencedCodeBlocks(msgText)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => {
+      if (!line) return false;
+      const plain = line.replace(/^\*\*|\*\*$/g, '').trim();
+      if (/^(?:NEEDS YOU|DONE|RUNNING|FAILED)$/.test(plain)) return false;
+      if (/^(?:\*\*)?(?:Needs operator|Default)(?::\*\*|\*\*:|:)/i.test(line)) return false;
+      return true;
+    });
+  if (proseLines.length === 0) return new Set();
+
+  const proseText = proseLines.join('\n');
+  if (!ASSISTANT_AUTH_CONFIRMED_RE.test(proseText)) return new Set();
+
+  const distinctiveMap =
+    !isSingleAsk || (parsed && parsed.items.length > 0) ? getDistinctiveMap() : null;
+
+  const vetoed = new Set<string>();
+  if (parsed && parsed.items.length > 0 && distinctiveMap) {
+    const itemsText = parsed.items.map((it) => it.ask).join('\n');
+    for (const key of matchCycleAskKeys(itemsText, distinctiveMap)) {
+      vetoed.add(key);
+    }
+  }
+
+  const clauses = splitIntoClauses(proseText);
+  const confirmed = new Map<string, number>();
+  const unscopedNegatives: TextClause[] = [];
+
+  const conditionalAuthClauseRe =
+    /\b(?:(?:if|once|when|until|till|before|as\s+soon\s+as)\b|after\s+(?:you\s+(?:sign|log|complete|finish|approve|grant)|(?:the\s+|[\w-]+\s+){0,2}(?:login|sign[- ]?in|auth(?:entication|orization)?)\s+(?:is|completes?|finishes?))|pending|awaiting)\b/i;
+
+  for (const cl of clauses) {
+    const isNeg =
+      /[?？]/.test(cl.text) ||
+      conditionalAuthClauseRe.test(cl.text) ||
+      AGENT_STILL_NEEDS_AUTH_RE.test(cl.text) ||
+      NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(cl.text);
+    const isConfirm = !isNeg && ASSISTANT_AUTH_CONFIRMED_RE.test(cl.text);
+
+    if (isSingleAsk) {
+      const single = eligibleAuthAsks[0];
+      if (isNeg) vetoed.add(single.dedupKey);
+      else if (isConfirm) confirmed.set(single.dedupKey, cl.sentenceIdx);
+      continue;
+    }
+
+    const matchedCycleKeys = matchCycleAskKeys(cl.text, distinctiveMap!);
+    const hasPluralAll = matchesPluralAllQuantifier(
+      cl.text,
+      cycleAsks.length,
+      eligibleAuthAsks.length,
+      matchedCycleKeys.length > 0
+    );
+    const matchedSet = new Set(matchedCycleKeys);
+    const clauseDate = extractGrantDateTag(cl.text, '');
+    const clauseTime = extractGrantTimeTag(cl.text);
+    const targetAuthAsks = (hasPluralAll
+      ? eligibleAuthAsks
+      : eligibleAuthAsks.filter((a) => matchedSet.has(a.dedupKey))
+    ).filter((a) => {
+      if (hasPluralAll) return true;
+      if (clauseDate) {
+        const askDate = extractGrantDateTag(a.askText, a.bodyText);
+        if (askDate && askDate !== clauseDate) return false;
+      }
+      if (clauseTime) {
+        const askTime = extractGrantTimeTag(`${a.askText}\n${a.bodyText}`);
+        if (askTime && askTime !== clauseTime) return false;
+      }
+      return true;
+    });
+
+    if (targetAuthAsks.length > 0) {
+      for (const ask of targetAuthAsks) {
+        if (isNeg) vetoed.add(ask.dedupKey);
+        else if (isConfirm) confirmed.set(ask.dedupKey, cl.sentenceIdx);
+      }
+    } else if (matchedCycleKeys.length === 0 && !hasPluralAll && isNeg) {
+      unscopedNegatives.push(cl);
+    }
+  }
+
+  const resolved = new Set<string>();
+  for (const ask of eligibleAuthAsks) {
+    if (!confirmed.has(ask.dedupKey) || vetoed.has(ask.dedupKey)) continue;
+    const candSentence = confirmed.get(ask.dedupKey)!;
+    const blockedByUnscoped = unscopedNegatives.some(
+      (neg) =>
+        neg.sentenceIdx === candSentence ||
+        (neg.sentenceIdx > candSentence && (neg.contrastive || isAnaphoricClause(neg.text)))
+    );
+    if (!blockedByUnscoped) {
+      resolved.add(ask.dedupKey);
+    }
+  }
+  return resolved;
+}
+
+const CHOICE_ASK_RE =
+  /\b(?:which\b|choose\b|pick\b|select\b|prefer\b|decide\s+between\b|should\s+we\s+use\b)/i;
+
+const COMPLETION_OBJECT_RE =
+  /^(?:(?:i|we)(?:\s+have|['’]ve)?\s+)?(?:finished|completed)\s+(?:the\s+|my\s+|our\s+|this\s+|that\s+)?([a-z0-9][a-z0-9_ -]{1,40})[.!\s]*$/i;
+
+function isUnrelatedCompletionForChoiceAsk(askText: string, replyText: string): boolean {
+  if (!CHOICE_ASK_RE.test(askText)) return false;
+  const compact = stripReplyEnvelope(replyText).replace(/\s+/g, ' ');
+  if (CONCRETE_DECISION_ACTION_RE.test(compact)) return false;
+  const m = compact.match(COMPLETION_OBJECT_RE);
+  if (!m) return false;
+  const objTokens = tokenizeTopicText(m[1]);
+  if (objTokens.size === 0) return false;
+  const askTokens = tokenizeTopicText(askText);
+  for (const tok of objTokens) {
+    if (askTokens.has(tok)) return false;
+  }
+  return true;
 }
 
 export function hashReplyText(text: string): string {
@@ -592,8 +2121,407 @@ function stripFencedCodeBlocks(text: string): string {
   return text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '');
 }
 
-export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosingBlock | null {
-  if (!text) return null;
+interface GrantSpecBlock {
+  permissionSet: string;
+  account?: string;
+  length?: string;
+  start?: string;
+  expiry?: string;
+  obsolete: boolean;
+}
+
+const OBSOLETE_BLOCK_PROSE_RE =
+  /\b(?:old\s+(?:request|grant|slot|window)|previous\s+(?:request|grant|slot|window)|cancelled|canceled|obsolete|superseded|do\s+not\s+(?:use|file)|don['’]?t\s+(?:use|file)|ignore\s+(?:this|the\s+above)|no\s+longer\s+(?:needed|valid|used))\b/i;
+const ACTIVE_REPLACEMENT_PROSE_RE =
+  /\b(?:only\s+this\s+replacement|replacement\s+remains|use\s+this\s+(?:one|instead|replacement)|updated\s+(?:request|grant|window)|new\s+(?:request|grant|window)\s+instead)\b/i;
+
+function cleanGrantFieldValue(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:[*_`"'“‘]+)|(?:[*_`"'”’]+)$/g, '')
+    .replace(/[*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripClosingTailForBodyScan(text: string): string {
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+  let closingIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const plain = trimmed.replace(/^\*\*|\*\*$/g, '').trim();
+    if (plain === 'NEEDS YOU' || plain === 'DONE' || plain === 'RUNNING' || plain === 'FAILED') {
+      closingIdx = i;
+    }
+  }
+  return closingIdx >= 0 ? lines.slice(0, closingIdx).join('\n') : text;
+}
+
+function parseGrantFieldLine(
+  line: string
+): { key: 'account' | 'permissionSet' | 'length' | 'start' | 'expiry' | 'aux'; value: string } | null {
+  const stripped = line
+    .trim()
+    .replace(/^(?:>\s*)+/, '')
+    .replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '')
+    .trim();
+  if (!stripped) return null;
+  const m = stripped.match(
+    /^(?:[*_`]+)?(Account|Permission\s+set|Permission|Role|Length|Duration|Start(?:\s+time)?|Starts|Window|Time|Expires(?:\s+at)?|Expiry|Valid\s+until|End|Until|Justification|Reason|Ticket|Issue|Region|Profile)(?:[*_`]+)?\s*:(?:[*_`]+)?\s*(.+)$/i
+  );
+  if (!m) return null;
+  const label = m[1].toLowerCase().replace(/\s+/g, ' ').trim();
+  const value = cleanGrantFieldValue(m[2]);
+  if (!value) return null;
+  if (label === 'account') return { key: 'account', value };
+  if (label === 'permission set' || label === 'permission' || label === 'role') {
+    return { key: 'permissionSet', value };
+  }
+  if (label === 'length' || label === 'duration') return { key: 'length', value };
+  if (label === 'start' || label === 'starts' || label === 'start time' || label === 'window' || label === 'time') {
+    return { key: 'start', value };
+  }
+  if (label === 'expires' || label === 'expires at' || label === 'expiry' || label === 'valid until' || label === 'end' || label === 'until') {
+    return { key: 'expiry', value };
+  }
+  return { key: 'aux', value };
+}
+
+export function extractGrantSpecBlocks(rawText: string): GrantSpecBlock[] {
+  const body = stripClosingTailForBodyScan(rawText);
+  const lines = body.split(/\r?\n/);
+  const blocks: GrantSpecBlock[] = [];
+
+  type PartialBlock = {
+    permissionSet?: string;
+    account?: string;
+    length?: string;
+    start?: string;
+    expiry?: string;
+    hasOtherField: boolean;
+    seenKeys: Set<string>;
+    proseBefore: string;
+    proseAfter: string;
+  };
+
+  const completed: PartialBlock[] = [];
+  let current: PartialBlock | null = null;
+  let proseLines: string[] = [];
+
+  const flush = () => {
+    if (!current) return;
+    if (current.permissionSet) {
+      completed.push(current);
+    }
+    current = null;
+    proseLines = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      if (current) flush();
+      continue;
+    }
+    if (!trimmed) {
+      if (current) flush();
+      continue;
+    }
+    const field = parseGrantFieldLine(rawLine);
+    if (field) {
+      if (current && field.key !== 'aux' && current.seenKeys.has(field.key)) {
+        flush();
+      }
+      if (!current) {
+        const proseChunk = proseLines.slice(-3).join(' ').trim();
+        if (completed.length > 0 && proseChunk) {
+          completed[completed.length - 1].proseAfter = proseChunk;
+        }
+        current = {
+          hasOtherField: false,
+          seenKeys: new Set<string>(),
+          proseBefore: proseChunk,
+          proseAfter: '',
+        };
+      }
+      current.seenKeys.add(field.key);
+      if (field.key === 'permissionSet') current.permissionSet = field.value;
+      else if (field.key === 'account') {
+        current.account = field.value;
+        current.hasOtherField = true;
+      } else if (field.key === 'length') {
+        current.length = field.value;
+        current.hasOtherField = true;
+      } else if (field.key === 'start') {
+        current.start = field.value;
+        current.hasOtherField = true;
+      } else if (field.key === 'expiry') {
+        current.expiry = field.value;
+        current.hasOtherField = true;
+      } else {
+        current.hasOtherField = true;
+      }
+      continue;
+    }
+    if (current) flush();
+    proseLines.push(trimmed);
+  }
+  flush();
+  if (completed.length > 0 && proseLines.length > 0) {
+    completed[completed.length - 1].proseAfter = proseLines.slice(0, 3).join(' ').trim();
+  }
+
+  const mentionsBlock = (prose: string, blk: PartialBlock): boolean =>
+    Boolean(
+      (blk.account && textMentionsWholeTerm(prose, blk.account)) ||
+        (blk.permissionSet && textMentionsWholeTerm(prose, blk.permissionSet))
+    );
+  const FORWARD_PROSE_RE = /\b(?:below|following|next|this\s+new)\b/i;
+  const BACKWARD_PROSE_RE = /\b(?:above|previous|prior|earlier|that\s+(?:[\w-]+\s+)?grant|this\s+(?:[\w-]+\s+)?grant\s+(?:was|is)\s+(?:cancelled|canceled|obsolete|replaced|superseded|withdrawn|expired))\b/i;
+
+  for (let idx = 0; idx < completed.length; idx++) {
+    const blk = completed[idx];
+    const prevBlk = idx > 0 ? completed[idx - 1] : null;
+    const nextBlk = idx + 1 < completed.length ? completed[idx + 1] : null;
+
+    let obsolete = false;
+    // Check prose immediately BEFORE this block (belongs to this block unless it targets prevBlk!)
+    if (
+      blk.proseBefore &&
+      OBSOLETE_BLOCK_PROSE_RE.test(blk.proseBefore) &&
+      !ACTIVE_REPLACEMENT_PROSE_RE.test(blk.proseBefore)
+    ) {
+      const targetsPrev =
+        prevBlk !== null &&
+        ((mentionsBlock(blk.proseBefore, prevBlk) && !mentionsBlock(blk.proseBefore, blk)) ||
+          (BACKWARD_PROSE_RE.test(blk.proseBefore) && !FORWARD_PROSE_RE.test(blk.proseBefore) && !mentionsBlock(blk.proseBefore, blk)));
+      if (!targetsPrev) {
+        obsolete = true;
+      }
+    }
+    // Check prose immediately AFTER this block (belongs to this block when backward-looking or naming this block!)
+    if (
+      !obsolete &&
+      blk.proseAfter &&
+      OBSOLETE_BLOCK_PROSE_RE.test(blk.proseAfter) &&
+      !ACTIVE_REPLACEMENT_PROSE_RE.test(blk.proseAfter)
+    ) {
+      const targetsNext =
+        nextBlk !== null &&
+        ((mentionsBlock(blk.proseAfter, nextBlk) && !mentionsBlock(blk.proseAfter, blk)) ||
+          (FORWARD_PROSE_RE.test(blk.proseAfter) && !mentionsBlock(blk.proseAfter, blk)));
+      const targetsSelf =
+        mentionsBlock(blk.proseAfter, blk) ||
+        (BACKWARD_PROSE_RE.test(blk.proseAfter) && !targetsNext) ||
+        (!nextBlk && !targetsNext);
+      if (targetsSelf) {
+        obsolete = true;
+      }
+    }
+
+    blocks.push({
+      permissionSet: blk.permissionSet!,
+      ...(blk.account ? { account: blk.account } : {}),
+      ...(blk.length ? { length: blk.length } : {}),
+      ...(blk.start ? { start: blk.start } : {}),
+      ...(blk.expiry ? { expiry: blk.expiry } : {}),
+      obsolete,
+    });
+  }
+  return blocks;
+}
+
+function escapeRegexLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function textMentionsWholeTerm(text: string, term: string): boolean {
+  const clean = term.trim();
+  if (!clean) return false;
+  return new RegExp(`(?:^|[^A-Za-z0-9_-])${escapeRegexLiteral(clean)}(?=$|[^A-Za-z0-9_-])`, 'i').test(text);
+}
+
+const ORDINAL_INDEX_MAP: Record<string, number> = {
+  first: 0,
+  '1st': 0,
+  second: 1,
+  '2nd': 1,
+  third: 2,
+  '3rd': 2,
+  fourth: 3,
+  '4th': 3,
+};
+
+function selectGrantSpecBlockForAsk(
+  ask: string,
+  ordinalWord: string | undefined,
+  blocks: readonly GrantSpecBlock[]
+): { status: 'matched'; block: GrantSpecBlock } | { status: 'ambiguous' | 'missing' } {
+  if (blocks.length === 0) return { status: 'missing' };
+
+  const ord = ordinalWord?.toLowerCase();
+  if (ord && ord in ORDINAL_INDEX_MAP) {
+    const idx = ORDINAL_INDEX_MAP[ord];
+    if (idx < blocks.length && !blocks[idx].obsolete) {
+      return { status: 'matched', block: blocks[idx] };
+    }
+    return { status: 'missing' };
+  }
+
+  let candidates = blocks.filter((b) => !b.obsolete);
+  if (candidates.length === 0) return { status: 'missing' };
+
+  if (ord && /^(?:last|latest|final|updated|new|replacement)$/.test(ord)) {
+    if (candidates.length === 1) return { status: 'matched', block: candidates[0] };
+    if (/^(?:last|latest|final)$/.test(ord)) {
+      return { status: 'matched', block: candidates[candidates.length - 1] };
+    }
+  }
+
+  const explicitAskAccount = extractGrantAccount(ask, '');
+  if (explicitAskAccount) {
+    const exactAcctMatches = candidates.filter(
+      (b) => b.account && b.account.toLowerCase() === explicitAskAccount
+    );
+    if (exactAcctMatches.length === 1) return { status: 'matched', block: exactAcctMatches[0] };
+    if (exactAcctMatches.length > 1) return { status: 'ambiguous' };
+    return { status: 'missing' };
+  }
+
+  const acctMentioned = candidates.filter((b) => b.account && textMentionsWholeTerm(ask, b.account));
+  if (acctMentioned.length > 0 && acctMentioned.length < candidates.length) {
+    candidates = acctMentioned;
+  }
+
+  const permMentioned = candidates.filter((b) => textMentionsWholeTerm(ask, b.permissionSet));
+  if (permMentioned.length > 0 && permMentioned.length < candidates.length) {
+    candidates = permMentioned;
+  }
+
+  if (candidates.length === 1) return { status: 'matched', block: candidates[0] };
+  return { status: 'ambiguous' };
+}
+
+/**
+ * Replaces dangling deictic references in `Needs operator:` lines (such as "file the grant above",
+ * "using the text in my last message", or "send it to X") with concrete details already present in
+ * the same message body so every queue card is self-explanatory out of context.
+ */
+export function resolveDeicticAskText(
+  ask: string,
+  rawMessageText: string,
+  fallbackGrantContext?: string
+): string {
+  let out = ask.trim();
+  if (!out) return out;
+  const original = out;
+  let unresolvedGrantRef = false;
+
+  // 1. Expand "the [ordinal] grant above" / "the grant using the text/details in my earlier message"
+  // strictly bound to a single unambiguous grant specification block.
+  const grantRefRe =
+    /\b(?:the|this|that)\s+(?:(first|1st|second|2nd|third|3rd|fourth|4th|last|latest|final|updated|new|replacement)\s+)?grant(?:\s+above(?:\s*,?\s+(?:using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message))?|\s*,?\s+using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message)\b/i;
+  const grantMatch = out.match(grantRefRe);
+  if (grantMatch) {
+    const ordinalWord = grantMatch[1];
+    const referencesPriorMessage = /\bmy\s+(?:last|earlier|previous)\s+message\b/i.test(grantMatch[0]);
+    const ownBlocks = extractGrantSpecBlocks(rawMessageText);
+    const candidateBlocks =
+      ownBlocks.length > 0
+        ? ownBlocks
+        : fallbackGrantContext
+          ? extractGrantSpecBlocks(fallbackGrantContext)
+          : [];
+    const selected = selectGrantSpecBlockForAsk(out, ordinalWord, candidateBlocks);
+    if (selected.status === 'matched') {
+      const { block } = selected;
+      const normLen = block.length
+        ? block.length
+            .replace(/\b(\d+)\s+hours?\b/i, '$1-hour')
+            .replace(/\b(\d+)\s+mins?(?:utes?)?\b/i, '$1-minute')
+        : '';
+      const accountAlreadyNamed = Boolean(block.account && textMentionsWholeTerm(out, block.account));
+      const askAlreadyHasDeadline = extractDeadlineLabel(out) !== null;
+      const rawTiming =
+        block.expiry && extractDeadlineLabel(block.expiry)
+          ? block.expiry
+          : block.start && extractDeadlineLabel(block.start)
+            ? block.start
+            : null;
+      const details: string[] = [];
+      if (block.account && !accountAlreadyNamed) details.push(block.account);
+      if (rawTiming && !askAlreadyHasDeadline) details.push(rawTiming);
+      const concrete = `the ${normLen ? `${normLen} ` : ''}${block.permissionSet} grant${details.length > 0 ? ` (${details.join(', ')})` : ''}`;
+      out = out.replace(new RegExp(grantRefRe.source, 'gi'), concrete);
+    } else {
+      unresolvedGrantRef = true;
+      const pointer =
+        selected.status === 'ambiguous'
+          ? 'the grant from the message above (multiple grants listed; see thread)'
+          : referencesPriorMessage
+            ? 'the grant from my previous message (see thread for details)'
+            : 'the grant from the message above (see thread for details)';
+      out = out.replace(new RegExp(grantRefRe.source, 'gi'), pointer);
+    }
+  } else if (/\bgrant\s+above\b/i.test(out)) {
+    unresolvedGrantRef = true;
+    out = out.replace(/\bgrant\s+above\b/gi, 'grant from the message above (see thread for details)');
+  }
+
+  // 2. Strip hollow ", using the text in my last/earlier/previous message" when the concrete subject is already named
+  if (
+    !unresolvedGrantRef &&
+    /\b(?:productionmaintenance|deploymentmaintenance|releasemaintenance|reviewmaintenance|draft|message|update|reply)\b/i.test(
+      out
+    )
+  ) {
+    out = out.replace(
+      /,?\s+using\s+the\s+(?:text|details?)\s+(?:in|from)\s+my\s+(?:last|earlier|previous)\s+message\b/gi,
+      ''
+    );
+  }
+
+  // 3. Strip dangling " above" after already-named message/draft/update/reply/guide nouns,
+  //    NEVER stripping "above" from implicit-reference blind approval asks like "Approve the defaults from the message above."
+  if (!unresolvedGrantRef && !isImplicitReferenceApproval(out)) {
+    out = out.replace(
+      /\b((?:ready-to-send\s+|short\s+|cleaned\s+|drafted\s+|whatsapp\s+|email\s+)?(?:reply|message|update|draft|drafts|guide|version|justification|text))\s+above\b/gi,
+      '$1'
+    );
+  }
+
+  // 4. Expand bare "send it to <Recipient>" using an inline draft block if available
+  const sendItMatch = out.match(/^send\s+it\s+to\s+([A-Z][A-Za-z0-9' -]{1,40})([.!?\s]*)$/);
+  if (sendItMatch) {
+    const recipient = sendItMatch[1].trim();
+    const drafts = extractDraftBlocks(rawMessageText);
+    const matchedDraft = drafts.find(
+      (d) => d.contact.toLowerCase().includes(recipient.toLowerCase())
+    );
+    const channelLabel = matchedDraft ? `${matchedDraft.channel} draft` : 'drafted message';
+    out = `Send the ${channelLabel} to ${recipient}${sendItMatch[2] || '.'}`;
+  }
+
+  // Clean double spaces/punctuation and capitalize leading lowercase verb ONLY when a rewrite happened
+  out = out.replace(/\s{2,}/g, ' ').replace(/\s+([.,;!?])/g, '$1').trim();
+  if (out !== original && /^[a-z]/.test(out)) {
+    out = out.charAt(0).toUpperCase() + out.slice(1);
+  }
+  return out;
+}
+
+export function parseClosingBlock(
+  text: string,
+  anchorIso?: string,
+  fallbackGrantContext?: string
+): ParsedClosingBlock | null {
+  if (!text || !/(?:NEEDS YOU|DONE|RUNNING|FAILED)/.test(text)) return null;
   const cleaned = stripFencedCodeBlocks(text);
   const tailOffset = Math.max(0, cleaned.length - 3500);
   const tail = cleaned.slice(tailOffset);
@@ -618,19 +2546,17 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
   let currentDef: string | null = null;
   let hadExplicitAskLine = false;
 
-  const pushAskWithDefault = (ask: string, rawDef: string | null) => {
+  const pushAskWithDefault = (rawAsk: string, rawDef: string | null) => {
+    const ask = resolveDeicticAskText(rawAsk, text, fallbackGrantContext);
     const defInfo = classifyDefaultAction(rawDef, ask);
-    const combined = `${defInfo.defaultAction} ${ask}`;
-    const deadlineAt = parseDeadlineToIso(combined, anchorIso);
-    const deadlinePkt = extractDeadlineLabel(combined);
+    if (!defInfo.hasDefault && isInformationalOnlyAsk(ask)) return;
     items.push({
       itemNumber: items.length + 1,
       ask,
       defaultAction: defInfo.defaultAction,
       hasDefault: defInfo.hasDefault,
       reversible: defInfo.reversible,
-      deadlinePkt,
-      deadlineAt,
+      ...itemDeadline(ask, rawDef, anchorIso),
     });
   };
 
@@ -691,23 +2617,24 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
       const inlineAsks = splitInlineNumbered(closingAsk);
       if (inlineAsks && inlineAsks.length >= 2) {
         const inlineDefs = closingDef ? splitInlineNumbered(closingDef) : null;
+        const commonDeadline = !inlineDefs && !inlineAsks.some((line) => extractDeadlineLabel(line));
         const expanded: NeedsOperatorItem[] = [];
         for (let i = 0; i < inlineAsks.length; i++) {
           const subAsk = inlineAsks[i];
           if (isNoOpAsk(subAsk)) continue;
           const subRawDef = inlineDefs ? (inlineDefs[i] ?? null) : null;
           const defInfo = classifyDefaultAction(subRawDef, subAsk);
-          const subCombined = `${defInfo.defaultAction} ${subAsk}`;
-          const ownIso = parseDeadlineToIso(subCombined, anchorIso);
-          const ownPkt = extractDeadlineLabel(subCombined);
+          if (!defInfo.hasDefault && isInformationalOnlyAsk(subAsk)) continue;
+          const own = itemDeadline(subAsk, subRawDef, anchorIso);
+          const inherit = !own.deadlinePkt && commonDeadline;
           expanded.push({
             itemNumber: i + 1,
             ask: subAsk,
             defaultAction: defInfo.defaultAction,
             hasDefault: defInfo.hasDefault,
             reversible: defInfo.reversible,
-            deadlinePkt: ownPkt ?? (!inlineDefs && defInfo.hasDefault ? closingDeadlinePkt : null),
-            deadlineAt: ownIso ?? (!inlineDefs && defInfo.hasDefault ? closingDeadlineAt : null),
+            deadlinePkt: inherit ? closingDeadlinePkt : own.deadlinePkt,
+            deadlineAt: inherit ? closingDeadlineAt : own.deadlineAt,
           });
         }
         if (expanded.length >= 2) {
@@ -726,7 +2653,7 @@ export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosi
       closingDeadlineAt,
       anchorIso
     );
-    if (bodyDecisions && bodyDecisions.length >= 2) {
+    if (bodyDecisions && bodyDecisions.length >= 1) {
       return { state, items: bodyDecisions, hadExplicitAskLine };
     }
   }
@@ -756,6 +2683,79 @@ export function extractDraftBlocks(text: string): {
   return results;
 }
 
+// An auth card waits for the operator to perform a step. Restore main's broad
+// sign-in / SSO / OAuth / grant / credential match while subtracting PR reviews,
+// login UI/page/copy/design tasks, negations, future conditionals, and credential shares.
+function asksForAuthentication(text: string): boolean {
+  const cleaned = text
+    .replace(/[*`_]/g, '')
+    .replace(/\[\s*(?:pr|pull request)\s+#\d+[^\]]*\]/gi, '')
+    .replace(/\b(?:pr|pull request)\s+#\d+\s*:\s*[^\n.!?]+/gi, '');
+  const clauses = cleaned.split(
+    /(?:\n|[.!?;]\s+|:\s+(?=(?:sign|log|re-?auth|run|open|use|follow|visit|click|complete|finish|approve|grant|enter|paste|submit|aws|sso|oauth))|,\s+(?:then\s+)?|\s+and\s+then\s+)/i
+  );
+  return clauses.some((clause) => {
+    const action = clause
+      .trim()
+      .replace(/^(?:[-•]\s+|\d+[.)]\s*)/, '')
+      .replace(
+        /^(?:(?:can|could|would|will)\s+you\s+|you\s+(?:must|need to|have to|should)\s+|(?:i|we)\s+need\s+you\s+to\s+|(?:please|kindly|now|then)\s+)+/i,
+        ''
+      );
+    if (!action) return false;
+    if (/^(?:review|approve|merge)\b.*\b(?:pr|pull request)\b/i.test(action)) return false;
+    if (/^(?:do\s+not|don['’]?t|never)\b/i.test(action)) return false;
+    if (/^(?:once|when|after|if|until|before)\s+you\b/i.test(action)) return false;
+    if (/^(?:it|this|that)\s+will\s+(?:need|require)\b/i.test(action)) return false;
+    if (/^(?:and\s+)?(?:complete|approve|answer)\b[^.\n]{0,55}\b(?:when|if)\s+(?:it|one)\s+appears\b/i.test(action)) {
+      return false;
+    }
+    if (/^(?:send|share|give|forward|dm)\b(?:(?!\.\s)[^\n]){0,85}\blog[ -]?in\b/i.test(action)) return false;
+    if (
+      /^(?:fix|review|test|check|build|add|design|style|write|edit|update|discuss|debug|refactor|implement|clean\s+up|cleanup|(?:may|can|could|should|shall|might)\s+(?:i|we)\s+(?:add|build|fix|test|change|update|remove|refactor|review|implement|clean\s+up|cleanup|debug|write|edit|design|style|discuss))\b/i.test(
+        action
+      )
+    ) {
+      return false;
+    }
+    if (
+      /\b(?:sign[ -]?in|log[ -]?in|sso|oauth|mfa|2fa|auth(?:entication|orization)?|access|device[ -]code)\s+(?:page|flow|feature|screen|form|button|design|ui|ux|styling|copy|text|bug|issue|error|prompt|setup\s+page|controls?|refactor(?:ing)?|middleware|cleanup|clean[- ]?up|handlers?|modules?|controllers?|library|package|adapters?|plugin|migration|branch|commit|diff|patch|tests?|specs?|docs?|readme|endpoints?|routes?|hooks?|helpers?|utils?|wrapper|components?|implementation|codebase|source\s+code|logic|schema|types?)\b/i.test(
+        action
+      )
+    ) {
+      return false;
+    }
+    if (
+      /\b(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|sso|oauth|reauth|re-?auth(?:enticate|entication)?|search\s+console|2fa|mfa|otp|device[ -]code|verification\s+code|productionmaintenance|deploymentmaintenance|releasemaintenance|reviewmaintenance)\b/i.test(
+        action
+      ) ||
+      /\b[A-Z][a-z]+(?:[A-Z][a-z0-9]+)*(?:Maintenance|Access|Admin|Role|Policy)\s+grant\b/.test(action)
+    ) {
+      return true;
+    }
+    if (
+      /\baws\b[^.\n]{0,40}\b(?:grant|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|console|session|credentials?|access)\b|\b(?:grant|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|console|session|credentials?|access|file)\b[^.\n]{0,40}\baws\b/i.test(
+        action
+      )
+    ) {
+      return true;
+    }
+    if (
+      /\b(?:grant\s+(?:the\s+|my\s+|our\s+|[\w-]+\s+){0,4}(?:access|permissions?|role|approval|aws|sso)|(?:file|approve|allow|renew|extend|confirm|authorize|request|submit)\s+(?:the\s+|this\s+|a\s+|an\s+|[\w-]+\s+){0,4}(?:access(?:\s+(?:grant|request))?|grant|permissions?|role|oauth\s+consent|sso\s+request))\b/i.test(
+        action
+      ) ||
+      /\buse\s+(?:the\s+|this\s+|an?\s+)?(?:updated|new|revised|adjusted|later|earlier)\s+(?:start\s+time|window|slot|time)\b[^.\n]{0,60}\bgrant\b/i.test(
+        action
+      )
+    ) {
+      return true;
+    }
+    return /\b(?:rotate|revoke|renew|refresh|expired|missing|provide|enter|paste|re-?enter|unlock|add|share|set|configure)\b[^.\n]{0,40}\b(?:api\s+key|credential|secret|password|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|\b(?:api\s+key|credential|secret|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b[^.\n]{0,30}\b(?:expired|invalid|revoked|missing|required)\b/i.test(
+      action
+    );
+  });
+}
+
 export function inferCardKindAndPriority(
   state: 'NEEDS YOU' | 'FAILED',
   askText: string,
@@ -778,7 +2778,7 @@ export function inferCardKindAndPriority(
     /\b(?:send|forward|email|whatsapp|missive|text|message|reply\s+to)\s+(?:a\s+|an\s+|the\s+|this\s+|to\s+)?(?:[\w-]+\s+){0,2}(?:to\s+)?(?:the\s+|this\s+|a\s+)?(?:client|customer|contact|partner|vendor|prospect|lead)\b/.test(
       low
     ) ||
-    /\b(?:send|reply|message|ask|ping|text|contact|notify|tell|update|confirm|check\s+with|reach\s+out|follow\s+up)\b[^.\n]{0,60}\bon\s+(?:whatsapp|missive|email|gmail|zoho)\b/.test(
+    /\b(?:send|reply|message|ask|ping|text|contact|notify|tell|update|confirm|check\s+with|reach\s+out|follow\s+up)\b(?:(?!\.\s)[^\n]){0,90}\bon\s+(?:whatsapp|missive|email|gmail|zoho)\b/.test(
       low
     ) ||
     (!isInternalCodeReply && /\breply\s+to\s+[a-z0-9@._-]{2,}\b/.test(low)) ||
@@ -788,20 +2788,7 @@ export function inferCardKindAndPriority(
   ) {
     return { kind: 'outbound_draft', priority: isUrgent ? 'urgent' : 'high' };
   }
-  if (
-    /\b(?:sign[ -]?in|log[ -]?in|sso|oauth|reauth|re-?authenticate|search\s+console|2fa|otp|productionmaintenance)\b/.test(
-      low
-    ) ||
-    /\baws\b[^.\n]{0,40}\b(?:sign[ -]?in|log[ -]?in|sso|grant|auth|console|session|credentials?|access|profile|login)\b|\b(?:sign[ -]?in|log[ -]?in|sso|grant|auth|console|session|credentials?|access|file)\b[^.\n]{0,40}\baws\b/.test(
-      low
-    ) ||
-    /\b(?:grant\s+(?:the\s+|my\s+|our\s+|[\w-]+\s+){0,3}(?:access|permission|role|approval|aws|sso)|(?:file|approve|renew|extend)\s+(?:the\s+|a\s+)?(?:[\w-]+\s+){0,3}grant)\b/.test(
-      low
-    ) ||
-    /\b(?:rotate|revoke|renew|refresh|expired|missing|provide|enter|paste|re-?enter|unlock|add|share|set|configure)\b[^.\n]{0,40}\b(?:api\s+key|credential|secret|password|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|\b(?:api\s+key|credential|secret|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b[^.\n]{0,30}\b(?:expired|invalid|revoked|missing|required)\b/.test(
-      low
-    )
-  ) {
+  if (asksForAuthentication(askText)) {
     return { kind: 'auth_grant', priority: 'urgent' };
   }
   if (/\b(pr\b|pull request|merge|in review|manual check|staging|deploy)\b/.test(low)) {
@@ -814,7 +2801,11 @@ export function inferCardKindAndPriority(
 }
 
 export function fingerprintAsk(threadId: string, kind: string, keyText: string): string {
-  const norm = keyText.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 140);
+  const norm = keyText
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140)
+    .replace(/\S+/g, (tok) => (/[._/#]/.test(tok) ? tok : tok.toLowerCase()));
   return crypto.createHash('sha1').update(`${threadId}|${kind}|${norm}`).digest('hex').slice(0, 20);
 }
 
@@ -844,31 +2835,51 @@ export function buildSqlExclusionClauses(config: RuntimeConfig, columnExpr: stri
   return clauses.join('\n      ');
 }
 
-export async function runT3Sql<T>(
+async function runT3SqlDetailed<T>(
   config: RuntimeConfig,
-  query: string
-): Promise<{ rows: T[]; error: string | null }> {
+  query: string,
+  maxRows = 400
+): Promise<{ rows: T[]; error: string | null; stderr: string }> {
+  const clampedMaxRows = Math.max(1, Math.min(1000, Math.floor(maxRows)));
   try {
     const { stdout } = await execFileAsync(
       config.t3HistoryBin,
-      ['sql', '--json', '--max-rows', '400', '--timeout', '15', query],
-      { maxBuffer: 12 * 1024 * 1024, timeout: 20000 }
+      ['sql', '--json', '--max-rows', String(clampedMaxRows), '--timeout', '15', query],
+      { maxBuffer: 32 * 1024 * 1024, timeout: 20000 }
     );
     const parsed = JSON.parse(stdout);
     return Array.isArray(parsed)
-      ? { rows: parsed as T[], error: null }
-      : { rows: [], error: 'Invalid T3 history response' };
+      ? { rows: parsed as T[], error: null, stderr: '' }
+      : { rows: [], error: 'Invalid T3 history response', stderr: '' };
   } catch (err: unknown) {
     const e = err as { code?: number; stderr?: string; stdout?: string; message?: string };
     const stderr = (e.stderr ?? '').trim();
     const stdout = (e.stdout ?? '').trim();
-    // t3-history sql exits with code 1 and empty stderr when a valid SELECT returns 0 rows
-    if (e.code === 1 && !stderr && (!stdout || stdout === '[]')) {
-      return { rows: [], error: null };
+    // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
+    // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
+    if (e.code === 1 && !stderr && stdout === '[]') {
+      return { rows: [], error: null, stderr: '' };
     }
     // Errors can include a CLI command or a fragment of the response.
-    return { rows: [], error: 't3-history sql failed' };
+    return { rows: [], error: 't3-history sql failed', stderr };
   }
+}
+
+export async function runT3Sql<T>(
+  config: RuntimeConfig,
+  query: string,
+  maxRows = 400
+): Promise<{ rows: T[]; error: string | null }> {
+  const res = await runT3SqlDetailed<T>(config, query, maxRows);
+  return { rows: res.rows, error: res.error };
+}
+
+function isLegacyRunsSchemaError(stderr: string): boolean {
+  return /no such column:\s*(?:run_id|payload_json)\b/i.test(stderr);
+}
+
+function isMissingTurnItemsTableError(stderr: string): boolean {
+  return /no such table:\s*orchestration_v2_projection_turn_items\b/i.test(stderr);
 }
 
 export async function checkThreadExclusionStatus(
@@ -895,7 +2906,23 @@ export async function isThreadExcludedById(
   return (await checkThreadExclusionStatus(config, threadId)) !== 'allowed';
 }
 
+// All thread queries alias the projection as t. Compare instants, including ISO offsets.
+export const SETTLED_THREAD_SQL = `(
+  COALESCE(json_extract(t.payload_json, '$.settledOverride'), '') = 'settled'
+  OR (
+    NULLIF(json_extract(t.payload_json, '$.settledAt'), '') IS NOT NULL AND (
+      json_extract(t.payload_json, '$.unsettledAt') IS NULL
+      OR julianday(json_extract(t.payload_json, '$.unsettledAt')) < julianday(json_extract(t.payload_json, '$.settledAt'))
+    )
+  )
+)`;
+
 interface RawThreadRow {
+  has_active_run: number;
+  has_window_ask?: number;
+  has_scoped_reply?: number;
+  has_unread?: number;
+  recent: number;
   thread_id: string;
   project_id: string;
   title: string;
@@ -903,6 +2930,8 @@ interface RawThreadRow {
   default_provider: string;
   updated_at: string;
   payload_json: string;
+  archived_at?: string | null;
+  deleted_at?: string | null;
   msg_count: number;
   total_threads: number;
 }
@@ -914,6 +2943,18 @@ interface RawMsgRow {
   created_by: string | null;
   created_at: string;
   text: string | null;
+}
+
+interface RawCollectedMsgRow extends RawMsgRow {
+  run_id?: string | null;
+  is_streaming?: number;
+  msg_started_at?: string | null;
+  msg_queue_position?: number | string | null;
+  msg_input_intent?: string | null;
+  msg_status?: string | null;
+  msg_deleted_at?: string | null;
+  msg_cancelled_at?: string | null;
+  msg_canceled_at?: string | null;
 }
 
 interface RawWorkerRow {
@@ -950,24 +2991,325 @@ export function isValidMessageId(id: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/.test(id);
 }
 
+const T3_DB_CANDIDATES = [
+  'statev2.sqlite',
+  'statev2.sqlite-wal',
+  'statev2.sqlite-shm',
+  'state.sqlite',
+  'state.sqlite-wal',
+  'state.sqlite-shm',
+  'projection.sqlite',
+  'projection.sqlite-wal',
+  'projection.sqlite-shm',
+];
+
+/**
+ * Lightweight read-only filesystem signature (mtime + size) of T3's SQLite/WAL files
+ * under `config.t3DataDir`. Returns null when no known DB file exists in `t3DataDir`.
+ */
+export function getT3DbChangeSignature(config: RuntimeConfig): string | null {
+  if (!config.t3DataDir) return null;
+  const parts: string[] = [];
+  for (const name of T3_DB_CANDIDATES) {
+    try {
+      const st = fs.statSync(path.join(config.t3DataDir, name), { bigint: true });
+      parts.push(`${name}:${st.mtimeNs.toString()}:${st.size.toString()}`);
+    } catch {
+      // file absent or unreadable
+    }
+  }
+  return parts.length > 0 ? parts.join('|') : null;
+}
+
+export interface UserMessageDeliverySignals {
+  turnItem?: {
+    inputIntent?: string | null;
+    status?: string | null;
+    startedAt?: string | null;
+    completedAt?: string | null;
+    queuePosition?: number | null;
+    promotedToSteer?: boolean;
+  } | null;
+  run?: {
+    status?: string | null;
+    startedAt?: string | null;
+    workStartedAt?: string | null;
+    completedAt?: string | null;
+    queuePosition?: number | null;
+    queueHeld?: boolean;
+  } | null;
+  messagePayload?: {
+    inputIntent?: string | null;
+    startedAt?: string | null;
+    queuePosition?: number | null;
+    promotedToSteer?: boolean;
+  } | null;
+  threadHasActiveRun?: boolean;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+function finiteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+const STARTED_OR_TERMINAL_RUN_STATUSES = new Set([
+  'running',
+  'starting',
+  'preparing',
+  'waiting',
+  'completed',
+  'failed',
+  'interrupted',
+  'cancelled',
+  'canceled',
+  'rolled_back',
+]);
+
+/**
+ * Classifies a T3 user message as `'queued'` or `'sent'`.
+ *
+ * IMPORTANT: In T3's `orchestration_v2_projection_turn_items`, `inputIntent = 'queued_turn'`
+ * persists even AFTER the queued turn starts and completes. Never classify as `'queued'` solely
+ * from `inputIntent === 'queued_turn'`: require that the turn has NOT started yet (`startedAt == null`
+ * and its correlated run is not running/starting/completed) AND it has an explicit queued signal
+ * (`run.status === 'queued'`, `queuePosition != null`, `queueHeld === true`, or `queued_turn`
+ * waiting behind an active/starting run).
+ */
+export function classifyUserMessageDeliveryState(
+  signals: UserMessageDeliverySignals
+): UserMessageDeliveryState {
+  const { turnItem, run, messagePayload, threadHasActiveRun } = signals;
+  const inputIntent =
+    nonEmptyString(turnItem?.inputIntent) ?? nonEmptyString(messagePayload?.inputIntent);
+
+  if (
+    turnItem?.promotedToSteer ||
+    messagePayload?.promotedToSteer ||
+    inputIntent === 'promoted_queued_to_steer' ||
+    inputIntent === 'steer'
+  ) {
+    return 'sent';
+  }
+
+  const runStatus = (run?.status ?? '').trim().toLowerCase();
+  const runStartedAt = nonEmptyString(run?.startedAt) ?? nonEmptyString(run?.workStartedAt);
+  const runCompletedAt = nonEmptyString(run?.completedAt);
+
+  if (
+    run &&
+    (runCompletedAt !== null ||
+      runStartedAt !== null ||
+      STARTED_OR_TERMINAL_RUN_STATUSES.has(runStatus))
+  ) {
+    return 'sent';
+  }
+
+  const itemStartedAt =
+    nonEmptyString(turnItem?.startedAt) ??
+    nonEmptyString(turnItem?.completedAt) ??
+    nonEmptyString(messagePayload?.startedAt);
+  if (itemStartedAt !== null) {
+    return 'sent';
+  }
+
+  const queuePos =
+    finiteNumber(turnItem?.queuePosition) ??
+    finiteNumber(run?.queuePosition) ??
+    finiteNumber(messagePayload?.queuePosition);
+
+  if (run && runStatus === 'queued' && runCompletedAt === null) {
+    return 'queued';
+  }
+  if (queuePos !== null) {
+    return 'queued';
+  }
+  if (run && run.queueHeld === true && runCompletedAt === null) {
+    return 'queued';
+  }
+  const itemStatus = (turnItem?.status ?? '').trim().toLowerCase();
+  if (itemStatus === 'queued') {
+    return 'queued';
+  }
+  if (
+    (inputIntent === 'queued_turn' || itemStatus === 'pending') &&
+    Boolean(threadHasActiveRun)
+  ) {
+    return 'queued';
+  }
+  return 'sent';
+}
+
 interface RawTimelineMsgRow extends RawMsgRow {
   run_id?: string | null;
   is_truncated?: number;
+  is_streaming?: number;
+  msg_started_at?: string | null;
+  msg_queue_position?: number | string | null;
+  msg_input_intent?: string | null;
 }
 
-export async function getThreadTimelineMessages(
+export async function latestAssistantAt(config: RuntimeConfig, threadId: string): Promise<string | undefined> {
+  if (!isValidThreadId(threadId)) return undefined;
+  const { rows } = await runT3Sql<{ created_at: string }>(config,
+    `SELECT created_at FROM orchestration_v2_projection_messages
+     WHERE thread_id = '${threadId}' AND role = 'assistant' ORDER BY created_at DESC LIMIT 1`);
+  return rows[0]?.created_at;
+}
+
+interface RawRunMetaRow {
+  run_id: string;
+  thread_id: string;
+  status: string;
+  requested_at: string;
+  completed_at: string | null;
+  provider: string | null;
+  user_message_id: string | null;
+  started_at: string | null;
+  work_started_at: string | null;
+  payload_completed_at: string | null;
+  queue_position: number | string | null;
+  queue_held: number | boolean | null;
+}
+
+interface RawTurnItemMetaRow {
+  turn_item_id: string;
+  thread_id?: string | null;
+  type: string;
+  status: string;
+  updated_at: string;
+  run_id: string | null;
+  turn_id: string | null;
+  message_id: string | null;
+  input_intent: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  queue_position: number | string | null;
+  promoted_to_steer: number | boolean | null;
+  promoted_to_steering: number | boolean | null;
+}
+
+const INACTIVE_TURN_STATUSES = new Set(['deleted', 'rolled_back', 'cancelled', 'canceled']);
+
+export interface ThreadTimelineResult {
+  messages: ThreadMessageItem[];
+  activeRun: ActiveRunInfo | null;
+}
+
+export async function collectActiveRunsByThread(config: RuntimeConfig): Promise<{
+  activeRunsByThread: Map<string, ActiveRunInfo>;
+  queuedRunsByThread: Map<string, string[]>;
+  runsMetadataError: string | null;
+}> {
+  const activeRunsByThread = new Map<string, ActiveRunInfo>();
+  const queuedRunsByThread = new Map<string, string[]>();
+  const res = await runT3SqlDetailed<{
+    run_id: string;
+    thread_id: string;
+    status: string;
+    requested_at: string;
+    provider: string | null;
+    started_at: string | null;
+  }>(
+    config,
+    `SELECT
+      run_id,
+      thread_id,
+      status,
+      requested_at,
+      provider,
+      COALESCE(
+        json_extract(payload_json, '$.startedAt'),
+        json_extract(payload_json, '$.workStartedAt'),
+        requested_at
+      ) AS started_at
+    FROM orchestration_v2_projection_runs
+    WHERE completed_at IS NULL
+      AND status IN ('running', 'starting', 'queued')
+    ORDER BY
+      CASE status WHEN 'running' THEN 0 WHEN 'starting' THEN 1 ELSE 2 END,
+      requested_at DESC
+    LIMIT 250`
+  );
+  if (res.error) {
+    return {
+      activeRunsByThread,
+      queuedRunsByThread,
+      runsMetadataError: isLegacyRunsSchemaError(res.stderr) ? null : res.error,
+    };
+  }
+  for (const r of res.rows) {
+    if (
+      !r ||
+      typeof r.run_id !== 'string' ||
+      typeof r.thread_id !== 'string' ||
+      typeof r.status !== 'string'
+    ) {
+      continue;
+    }
+    if (r.status === 'running' || r.status === 'starting') {
+      if (!activeRunsByThread.has(r.thread_id)) {
+        const startedAt = nonEmptyString(r.started_at) ?? nonEmptyString(r.requested_at) ?? new Date().toISOString();
+        activeRunsByThread.set(r.thread_id, {
+          runId: r.run_id,
+          status: r.status,
+          startedAt,
+          provider: nonEmptyString(r.provider),
+        });
+      }
+    } else if (r.status === 'queued') {
+      const list = queuedRunsByThread.get(r.thread_id) ?? [];
+      list.push(r.run_id);
+      queuedRunsByThread.set(r.thread_id, list);
+    }
+  }
+  return { activeRunsByThread, queuedRunsByThread, runsMetadataError: null };
+}
+
+export async function getThreadTimelineMessagesWithMeta(
   config: RuntimeConfig,
   threadId: string,
   limit = 20,
-  beforeIso?: string
-): Promise<ThreadMessageItem[] | null> {
-  if (!isValidThreadId(threadId)) return null;
+  beforeIso?: string,
+  beforeId?: string
+): Promise<ThreadTimelineResult | null> {
+  if (!isValidThreadId(threadId) || (beforeId !== undefined && !isValidMessageId(beforeId))) return null;
   const safeLimit = Math.max(1, Math.min(40, Math.floor(limit)));
+  const messages: ThreadMessageItem[] = [];
+  let activeRun: ActiveRunInfo | null | undefined;
+  // Filtered projection rows do not consume a place on the page. Advance by the
+  // last raw row even when an entire batch consists of deleted turns.
+  while (messages.length < safeLimit) {
+    const batch = await readTimelineBatch(config, threadId, safeLimit, beforeIso, beforeId);
+    if (!batch) return null;
+    if (activeRun === undefined) activeRun = batch.activeRun;
+    messages.push(...batch.messages.slice(0, safeLimit - messages.length));
+    if (messages.length === safeLimit || !batch.next) break;
+    const next = batch.next;
+    if (!Number.isFinite(Date.parse(next.created_at)) || !next.message_id ||
+        (beforeIso === next.created_at && beforeId === next.message_id)) return null;
+    beforeIso = next.created_at;
+    beforeId = next.message_id;
+  }
+  return { messages: messages.reverse(), activeRun: activeRun ?? null };
+}
+
+async function readTimelineBatch(
+  config: RuntimeConfig, threadId: string, safeLimit: number, beforeIso?: string, beforeId?: string
+) {
+  const fetchLimit = safeLimit + 16;
   const escaped = threadId.replace(/'/g, "''");
-  const beforeClause =
-    beforeIso && Number.isFinite(Date.parse(beforeIso))
-      ? `AND created_at < '${beforeIso.replace(/'/g, "''")}'`
-      : '';
+  const time = beforeIso && Number.isFinite(Date.parse(beforeIso)) ? beforeIso.replaceAll("'", "''") : null;
+  const beforeClause = !time ? '' : beforeId
+    ? `AND (created_at < '${time}' OR (created_at = '${time}' AND message_id < '${beforeId.replaceAll("'", "''")}'))`
+    : `AND created_at < '${time}'`;
   const res = await runT3Sql<RawTimelineMsgRow>(
     config,
     `SELECT
@@ -977,6 +3319,10 @@ export async function getThreadTimelineMessages(
       role,
       json_extract(payload_json, '$.createdBy') AS created_by,
       created_at,
+      json_extract(payload_json, '$.startedAt') AS msg_started_at,
+      json_extract(payload_json, '$.queuePosition') AS msg_queue_position,
+      json_extract(payload_json, '$.inputIntent') AS msg_input_intent,
+      COALESCE(json_extract(payload_json, '$.streaming'), 0) AS is_streaming,
       CASE
         WHEN length(COALESCE(json_extract(payload_json, '$.text'), '')) > 24000 THEN 1
         ELSE 0
@@ -990,22 +3336,273 @@ export async function getThreadTimelineMessages(
     WHERE thread_id = '${escaped}'
       AND COALESCE(TRIM(json_extract(payload_json, '$.text')), '') != ''
       ${beforeClause}
-    ORDER BY created_at DESC
-    LIMIT ${safeLimit}`
+    ORDER BY created_at DESC, message_id DESC
+    LIMIT ${fetchLimit}`
   );
   if (res.error) return null;
-  return res.rows
-    .slice()
-    .reverse()
-    .map((m) => ({
+
+  const msgIds = Array.from(
+    new Set(res.rows.map((m) => m.message_id).filter((id): id is string => typeof id === 'string' && id.length > 0))
+  );
+  const runIds = Array.from(
+    new Set(res.rows.map((m) => m.run_id).filter((id): id is string => typeof id === 'string' && id.length > 0))
+  );
+  const quotedMsgIds = msgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+  const quotedRunIds = runIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+
+  const runPredicates = ['completed_at IS NULL'];
+  if (quotedRunIds) runPredicates.push(`run_id IN (${quotedRunIds})`);
+  if (quotedMsgIds) runPredicates.push(`json_extract(payload_json, '$.userMessageId') IN (${quotedMsgIds})`);
+
+  const [runsRes, turnItemsRes, presenceRes] = await Promise.all([
+    runT3Sql<RawRunMetaRow>(
+      config,
+      `SELECT
+        run_id,
+        thread_id,
+        status,
+        requested_at,
+        completed_at,
+        provider,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
+        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.queueHeld') AS queue_held
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id = '${escaped}'
+        AND (${runPredicates.join(' OR ')})
+      ORDER BY requested_at DESC
+      LIMIT 120`
+    ),
+    quotedMsgIds
+      ? runT3Sql<RawTurnItemMetaRow>(
+          config,
+          `SELECT
+            turn_item_id,
+            type,
+            status,
+            updated_at,
+            json_extract(payload_json, '$.runId') AS run_id,
+            json_extract(payload_json, '$.turnId') AS turn_id,
+            json_extract(payload_json, '$.messageId') AS message_id,
+            json_extract(payload_json, '$.inputIntent') AS input_intent,
+            json_extract(payload_json, '$.startedAt') AS started_at,
+            json_extract(payload_json, '$.completedAt') AS completed_at,
+            json_extract(payload_json, '$.queuePosition') AS queue_position,
+            json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+            json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+          FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = '${escaped}'
+            AND type IN ('user_message', 'assistant_message')
+            AND (
+              json_extract(payload_json, '$.messageId') IN (${quotedMsgIds})
+              OR turn_item_id IN (${quotedMsgIds})
+            )
+          LIMIT 120`
+        )
+      : Promise.resolve({ rows: [] as RawTurnItemMetaRow[], error: null }),
+    runT3Sql<{ present?: number }>(
+      config,
+      `SELECT 1 AS present
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = '${escaped}'
+        AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
+      LIMIT 1`
+    ),
+  ]);
+
+  const runsByRunId = new Map<string, RawRunMetaRow>();
+  const runsByUserMsgId = new Map<string, RawRunMetaRow[]>();
+  let activeRun: ActiveRunInfo | null = null;
+  if (!runsRes.error) {
+    const activeCandidates: RawRunMetaRow[] = [];
+    for (const r of runsRes.rows) {
+      if (!r || typeof r.run_id !== 'string' || typeof r.status !== 'string') continue;
+      runsByRunId.set(r.run_id, r);
+      const uMsgId = nonEmptyString(r.user_message_id);
+      if (uMsgId) {
+        const list = runsByUserMsgId.get(uMsgId) ?? [];
+        list.push(r);
+        runsByUserMsgId.set(uMsgId, list);
+      }
+      if (r.completed_at == null && (r.status === 'running' || r.status === 'starting')) {
+        activeCandidates.push(r);
+      }
+    }
+    if (activeCandidates.length > 0) {
+      activeCandidates.sort((a, b) => {
+        const rankA = a.status === 'running' ? 0 : 1;
+        const rankB = b.status === 'running' ? 0 : 1;
+        if (rankA !== rankB) return rankA - rankB;
+        return Date.parse(b.requested_at) - Date.parse(a.requested_at);
+      });
+      const chosen = activeCandidates[0];
+      activeRun = {
+        runId: chosen.run_id,
+        status: chosen.status as 'running' | 'starting',
+        startedAt:
+          nonEmptyString(chosen.started_at) ??
+          nonEmptyString(chosen.work_started_at) ??
+          nonEmptyString(chosen.requested_at) ??
+          new Date().toISOString(),
+        provider: nonEmptyString(chosen.provider),
+      };
+    }
+  }
+
+  const turnItemByMsgId = new Map<string, RawTurnItemMetaRow>();
+  if (!turnItemsRes.error) {
+    for (const ti of turnItemsRes.rows) {
+      if (
+        !ti ||
+        typeof ti.turn_item_id !== 'string' ||
+        (ti.type !== 'user_message' && ti.type !== 'assistant_message')
+      ) {
+        continue;
+      }
+      const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
+      if (!turnItemByMsgId.has(msgKey)) {
+        turnItemByMsgId.set(msgKey, ti);
+      }
+      if (!turnItemByMsgId.has(ti.turn_item_id)) {
+        turnItemByMsgId.set(ti.turn_item_id, ti);
+      }
+    }
+  }
+
+  const threadUsesTurnItems =
+    !presenceRes.error && presenceRes.rows.some((r) => Number(r?.present) === 1);
+  // A failed lookup cannot prove that every item in this page was deleted.
+  if (threadUsesTurnItems && turnItemsRes.error) return null;
+
+  const pickRunForMessage = (
+    m: RawTimelineMsgRow,
+    ti: RawTurnItemMetaRow | undefined
+  ): RawRunMetaRow | null => {
+    const directId = nonEmptyString(m.run_id);
+    if (directId && runsByRunId.has(directId)) return runsByRunId.get(directId)!;
+    const tiRunId = nonEmptyString(ti?.run_id);
+    if (tiRunId && runsByRunId.has(tiRunId)) return runsByRunId.get(tiRunId)!;
+    const tiTurnId = nonEmptyString(ti?.turn_id);
+    if (tiTurnId && runsByRunId.has(tiTurnId)) return runsByRunId.get(tiTurnId)!;
+    const byMsg = runsByUserMsgId.get(m.message_id);
+    if (byMsg && byMsg.length > 0) {
+      const preferred = byMsg.find(
+        (r) => r.status !== 'cancelled' && r.status !== 'canceled' && r.status !== 'rolled_back'
+      );
+      return preferred ?? byMsg[0];
+    }
+    return null;
+  };
+
+  const kept: ThreadMessageItem[] = [];
+  for (const m of res.rows) {
+    const role: ThreadMessageItem['role'] =
+      m.role === 'user' || m.role === 'assistant' ? m.role : 'system';
+    const ti = turnItemByMsgId.get(m.message_id);
+    const run = pickRunForMessage(m, ti);
+    const runStatus = (run?.status ?? '').trim().toLowerCase();
+    const runStartedAt = nonEmptyString(run?.started_at) ?? nonEmptyString(run?.work_started_at);
+    const tiStatus = (ti?.status ?? '').trim().toLowerCase();
+    const tiStartedAt = nonEmptyString(ti?.started_at) ?? nonEmptyString(ti?.completed_at);
+
+    // Exclude rolled-back runs, deleted/cancelled retained turn items, and cancelled unstarted queued messages.
+    if (run && runStatus === 'rolled_back') continue;
+    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
+    if (
+      role === 'user' &&
+      run &&
+      (runStatus === 'cancelled' || runStatus === 'canceled') &&
+      runStartedAt === null &&
+      tiStartedAt === null
+    ) {
+      continue;
+    }
+
+    const deliveryState: UserMessageDeliveryState | undefined =
+      role === 'user'
+        ? classifyUserMessageDeliveryState({
+            turnItem: ti
+              ? {
+                  inputIntent: ti.input_intent,
+                  status: ti.status,
+                  startedAt: ti.started_at,
+                  completedAt: ti.completed_at,
+                  queuePosition: finiteNumber(ti.queue_position),
+                  promotedToSteer: Boolean(ti.promoted_to_steer) || Boolean(ti.promoted_to_steering),
+                }
+              : null,
+            run: run
+              ? {
+                  status: run.status,
+                  startedAt: run.started_at,
+                  workStartedAt: run.work_started_at,
+                  completedAt: run.completed_at ?? run.payload_completed_at,
+                  queuePosition: finiteNumber(run.queue_position),
+                  queueHeld: Boolean(run.queue_held),
+                }
+              : null,
+            messagePayload: {
+              inputIntent: m.msg_input_intent,
+              startedAt: m.msg_started_at,
+              queuePosition: finiteNumber(m.msg_queue_position),
+            },
+            threadHasActiveRun: activeRun !== null,
+          })
+        : undefined;
+
+    // When this thread uses T3 turn_items projections, messages removed from turn_items
+    // (deleted in T3) disappear immediately — while keeping active queued user messages
+    // (which do not get a turn_item until started), starting runs, streaming assistant
+    // turns, and agent-injected internal user notifications.
+    if (threadUsesTurnItems && !ti) {
+      if (role === 'user') {
+        const isStartingUnprojected =
+          run !== null &&
+          run.completed_at == null &&
+          (runStatus === 'starting' || runStatus === 'preparing');
+        const isInternalAgentMsg = m.created_by === 'agent';
+        if (deliveryState !== 'queued' && !isStartingUnprojected && !isInternalAgentMsg) {
+          continue;
+        }
+      } else if (role === 'assistant') {
+        if (!Boolean(m.is_streaming)) {
+          continue;
+        }
+      }
+    }
+
+    kept.push({
       id: m.message_id,
       runId: m.run_id,
-      role: m.role === 'user' || m.role === 'assistant' ? m.role : 'system',
+      role,
       createdBy: m.created_by,
       createdAt: m.created_at,
       text: (m.text ?? '').trim(),
       truncated: Boolean(m.is_truncated),
-    }));
+      ...(deliveryState ? { deliveryState } : {}),
+    });
+    if (kept.length >= safeLimit) break;
+  }
+
+  return {
+    messages: kept,
+    activeRun,
+    next: res.rows.length === fetchLimit ? res.rows.at(-1) : undefined,
+  };
+}
+
+export async function getThreadTimelineMessages(
+  config: RuntimeConfig,
+  threadId: string,
+  limit = 20,
+  beforeIso?: string,
+  beforeId?: string
+): Promise<ThreadMessageItem[] | null> {
+  const result = await getThreadTimelineMessagesWithMeta(config, threadId, limit, beforeIso, beforeId);
+  return result ? result.messages : null;
 }
 
 export async function getThreadSingleMessage(
@@ -1049,17 +3646,16 @@ export async function getThreadSingleMessage(
 }
 
 /**
- * Positive-evidence check for open/snoozed T3 thread IDs: returns ONLY thread IDs that T3
- * explicitly reports as non-user-opened (agent/scheduled/subagent/excluded/meta).
- * Never closes threads due to pagination caps or archived/unseen status alone.
+ * Validate cached IDs against T3. Only explicit settlement or an excluded origin
+ * closes an ask. An absent row can also mean a partial history read.
  */
-export async function findNonUserThreadIds(
+export async function findInactiveThreadIds(
   config: RuntimeConfig,
   threadIds: string[]
-): Promise<Set<string>> {
+): Promise<{ nonUser: Set<string>; settled: Set<string> }> {
   const nonUser = new Set<string>();
+  const settled = new Set<string>();
   const validIds = Array.from(new Set(threadIds)).filter((id) => isValidThreadId(id));
-  if (validIds.length === 0) return nonUser;
 
   for (let i = 0; i < validIds.length; i += 50) {
     const chunk = validIds.slice(i, i + 50);
@@ -1070,6 +3666,9 @@ export async function findNonUserThreadIds(
       created_by: string | null;
       parent_id: string | null;
       lineage_parent_id: string | null;
+      archived_at: string | null;
+      deleted_at: string | null;
+      settled: number;
     }>(
       config,
       `SELECT
@@ -1077,13 +3676,17 @@ export async function findNonUserThreadIds(
         title,
         json_extract(payload_json, '$.createdBy') AS created_by,
         json_extract(payload_json, '$.parentThreadId') AS parent_id,
-        json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id
-      FROM orchestration_v2_projection_threads
+        json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+        archived_at,
+        deleted_at,
+        ${SETTLED_THREAD_SQL} AS settled
+      FROM orchestration_v2_projection_threads t
       WHERE thread_id IN (${idList})`
     );
     if (res.error) continue;
     for (const r of res.rows) {
       const title = r.title ?? '';
+      const isArchivedOrDeleted = r.archived_at != null || r.deleted_at != null;
       const isNonUserOrigin =
         r.created_by !== 'user' ||
         Boolean(r.parent_id) ||
@@ -1093,18 +3696,81 @@ export async function findNonUserThreadIds(
         r.thread_id.startsWith('thread:subagent:') ||
         isExcludedThreadTitle(config, title) ||
         isMetaThreadTitle(config, title);
-      if (isNonUserOrigin) {
+      if (r.settled === 1 || isArchivedOrDeleted) {
+        settled.add(r.thread_id);
+      } else if (isNonUserOrigin) {
         nonUser.add(r.thread_id);
       }
     }
   }
-  return nonUser;
+  return { nonUser, settled };
 }
 
 export interface LatestHumanMessageInfo {
   messageId: string;
   createdAt: string;
   text: string;
+}
+
+export interface ThreadEvalMessage {
+  message_id: string;
+  role: string;
+  created_by: string | null;
+  created_at: string;
+  text: string | null;
+}
+
+export interface StoredCardForEval {
+  id: string;
+  fingerprint: string;
+  kind: CardKind;
+  priority: Priority;
+  summary: string;
+  body: string;
+  askMessageId?: string | null;
+  askCreatedAt: string;
+  items: NeedsOperatorItem[];
+}
+
+export interface EvaluatedThreadAsk {
+  msgIdx: number;
+  messageId: string | null;
+  mergedMessageIds: Set<string>;
+  createdAt: string;
+  createdAtMs: number;
+  kind: CardKind;
+  priority: Priority;
+  isAuthAsk: boolean;
+  dedupKey: string;
+  askText: string;
+  bodyText: string;
+  block?: ParsedClosingBlock;
+  cardId?: string;
+  resolvedAt: string | null;
+}
+
+export interface ThreadEvalInput {
+  messages: ThreadEvalMessage[];
+  dispatches: Map<number, DispatchedReplyRecord>;
+  evalResult?: ThreadAskEvalResult;
+  hasOlderUnscanned?: boolean;
+  metadataUnavailable?: boolean;
+}
+
+export interface ThreadAskEvalResult {
+  unresolvedAsks: EvaluatedThreadAsk[];
+  resolvedAsks: EvaluatedThreadAsk[];
+  resolvedCardIds: Map<string, string>;
+  timelineMessageIds: ReadonlySet<string>;
+  timelineLatestMsByDedupKey: ReadonlyMap<string, number>;
+  hadMultiAskCycle: boolean;
+  latestDoneAt: string | null;
+  lastHumanIdx: number;
+  lastAuthConfirmIdx: number;
+  latestHumanReplyAt: string | null;
+  latestHumanMessage: LatestHumanMessageInfo | null;
+  latestAuthConfirmAt: string | null;
+  latestProgressAfterReplyAt: string | null;
 }
 
 export interface T3CollectionResult {
@@ -1116,17 +3782,52 @@ export interface T3CollectionResult {
   projectsOk: boolean;
   draftComms: CommsItem[];
   providerRuns24h: Map<string, { runs: number; failed: number }>;
+  activeRunsByThread: Map<string, ActiveRunInfo>;
+  threadVersions: Map<string, string>;
   latestHumanReplyByThread: Map<string, string>;
   latestHumanMessageByThread: Map<string, LatestHumanMessageInfo>;
   latestAuthConfirmByThread: Map<string, string>;
   /** Human reply timestamp on threads where the agent already moved past the reply into a later closing block (e.g. RUNNING). */
   latestProgressAfterReplyByThread: Map<string, string>;
   latestDoneAtByThread: Map<string, string>;
+  threadEvalInputsByThread?: Map<string, ThreadEvalInput>;
+  recoveredReplyIds?: string[];
+  omittedAskFingerprintsByThread?: Map<string, string[]>;
+  metadataUnavailable?: boolean;
   t3Error: string | null;
+}
+
+export interface LocallyClosedCardMeta {
+  status: 'done' | 'hidden' | 'snoozed';
+  askCreatedAt: string;
+  askMessageId?: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+}
+
+export interface CollectFromT3Options {
+  reconcileCards?: boolean;
+  /** Card fingerprints already closed locally (status IN ('done', 'hidden')) excluded before the per-thread 10-card cap. */
+  locallyClosedAskKeys?: ReadonlySet<string>;
+  /** Optional metadata for locally-closed cards so fresh re-asked episodes still reopen cleanly. */
+  locallyClosedCardsByFingerprint?: ReadonlyMap<string, LocallyClosedCardMeta>;
+  /** Active preference rules evaluated to determine effective priority & suppression before the per-thread 10-card cap. */
+  rules?: readonly PreferenceRule[];
+  /** Persisted one-off manual priority overrides (open/snoozed/capped cards) keyed by fingerprint. */
+  manualPriorityByFingerprint?: ReadonlyMap<string, Priority>;
+  /** Persisted open/capped card state keyed by fingerprint so per-thread cap ranking uses only unresolved items. */
+  storedOpenCardsByFingerprint?: ReadonlyMap<
+    string,
+    Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+  >;
 }
 
 export interface DispatchedReplyRecord {
   id?: string;
+  cardId?: string | null;
+  askMessageId?: string | null;
+  clientRequestId?: string | null;
+  resolveOnEcho?: boolean;
   messageHash: string;
   messageId: string | null;
   createdAtMs: number;
@@ -1137,61 +3838,2040 @@ export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
 const DISPATCH_MATCH_BACKWARD_MS = 15_000;
 const DISPATCH_MATCH_FORWARD_MS = 10 * 60_000;
 const THREAD_MSG_WINDOW_SIZE = 60;
+const THREAD_DEEP_MSG_CEILING = 500;
+const T3_SQL_FLAT_BATCH_MAX_ROWS = 1000;
+// 16 threads * 60 messages = 960 flat rows <= T3_SQL_FLAT_BATCH_MAX_ROWS (1000).
+const INITIAL_MSG_THREAD_BATCH_SIZE = 16;
+const DEEP_BACKFILL_MAX_ROWS_PER_BATCH = 850;
+const DEEP_BACKFILL_MAX_THREADS_PER_BATCH = 20;
+const T3_SQL_BATCH_CONCURRENCY = 4;
+const MAX_DEEP_SCAN_CACHE_ENTRIES = 500;
+
+export const PER_THREAD_OPEN_ASK_CAP = 10;
+
+type CapRankableCard = Pick<
+  InboxCard,
+  'priority' | 'dueAt' | 'defaultDeadlinePkt' | 'askCreatedAt' | 'items'
+> &
+  Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>>;
+
+const CAP_PRIO_RANK: Record<Priority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+
+function getAnsweredIndicesForCap(
+  card: Pick<CapRankableCard, 'askMessageId' | 'metadata'>
+): Record<string, unknown> {
+  const raw = card.metadata?.answeredDecisions;
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  if ('items' in obj && obj.items && typeof obj.items === 'object') {
+    const storedAskId = typeof obj.askMessageId === 'string' ? obj.askMessageId : null;
+    const currentAskId = card.askMessageId ?? null;
+    if (storedAskId !== currentAskId) return {};
+    return obj.items as Record<string, unknown>;
+  }
+  return obj;
+}
+
+/**
+ * Shared deadline-first urgency comparator for the per-thread 10-card cap:
+ * overdue explicit dueAt < explicit Now < future explicit dueAt < undated urgent <
+ * undated high < undated normal < undated low, with oldest-first (createdAt ASC) tie-break.
+ * Uses only unresolved items (matching browser `sortOpenCards` / `effectiveDeadline`).
+ */
+export function compareOpenT3CardsForCap(
+  a: CapRankableCard,
+  b: CapRankableCard,
+  nowRankMs: number
+): number {
+  const keyOf = (card: CapRankableCard) => {
+    const rawItems = Array.isArray(card.items) ? card.items : [];
+    const answered = getAnsweredIndicesForCap(card);
+    const hasAnswered = Object.keys(answered).length > 0;
+    const remainingItems =
+      rawItems.length > 0
+        ? rawItems.filter(
+            (it, idx) => Boolean(it && typeof it === 'object') && (!hasAnswered || !(String(idx) in answered))
+          )
+        : [];
+    let dueMs: number | null = null;
+    let isNow = false;
+    const consider = (at: string | null | undefined, pkt: string | null | undefined) => {
+      const ts = at ? Date.parse(at) : NaN;
+      if (Number.isFinite(ts) && (dueMs === null || ts < dueMs)) {
+        dueMs = ts;
+        isNow = false;
+      }
+      if (pkt?.trim().toLowerCase() === 'now' && (dueMs === null || nowRankMs < dueMs)) {
+        dueMs = nowRankMs;
+        isNow = true;
+      }
+    };
+    if (rawItems.length === 0) {
+      consider(card.dueAt, card.defaultDeadlinePkt);
+    } else {
+      for (const it of remainingItems) {
+        consider(it.deadlineAt, it.deadlinePkt);
+      }
+      const anyRawHadDeadline = rawItems.some(
+        (it) =>
+          Boolean(it && typeof it === 'object') &&
+          (Boolean(it.deadlineAt) || it.deadlinePkt?.trim().toLowerCase() === 'now')
+      );
+      if (remainingItems.length > 0 && !anyRawHadDeadline) {
+        consider(card.dueAt, card.defaultDeadlinePkt);
+      }
+    }
+    const isOverdue = dueMs !== null && !isNow && dueMs < nowRankMs;
+    const isImmediate = isNow || (dueMs !== null && dueMs === nowRankMs);
+    const isDated = dueMs !== null && !isOverdue && !isImmediate;
+    const tier = isOverdue
+      ? 0
+      : isImmediate
+        ? 1
+        : isDated
+          ? 2
+          : card.priority === 'urgent'
+            ? 3
+            : card.priority === 'high'
+              ? 4
+              : card.priority === 'normal'
+                ? 5
+                : 6;
+    const createdMs = Number.isFinite(Date.parse(card.askCreatedAt))
+      ? Date.parse(card.askCreatedAt)
+      : 0;
+    return {
+      tier,
+      dueMs: dueMs ?? Number.POSITIVE_INFINITY,
+      prioRank: CAP_PRIO_RANK[card.priority] ?? 3,
+      createdMs,
+    };
+  };
+  const ka = keyOf(a);
+  const kb = keyOf(b);
+  if (ka.tier !== kb.tier) return ka.tier - kb.tier;
+  if (ka.dueMs !== kb.dueMs) return ka.dueMs - kb.dueMs;
+  if (ka.prioRank !== kb.prioRank) return ka.prioRank - kb.prioRank;
+  if (ka.createdMs !== kb.createdMs) return ka.createdMs - kb.createdMs;
+  return 0;
+}
+
+interface DeepThreadScanCacheEntry {
+  signature: string;
+  olderMessages: RawCollectedMsgRow[];
+}
+
+const deepThreadScanCache = new Map<string, DeepThreadScanCacheEntry>();
+
+function getDeepScanCacheKey(config: RuntimeConfig, threadId: string): string {
+  return `${config.t3DataDir || ''}\0${config.t3HistoryBin || ''}\0${threadId}`;
+}
+
+function getCachedDeepScan(key: string, signature: string): RawCollectedMsgRow[] | null {
+  const entry = deepThreadScanCache.get(key);
+  if (!entry || entry.signature !== signature) return null;
+  deepThreadScanCache.delete(key);
+  deepThreadScanCache.set(key, entry);
+  return entry.olderMessages;
+}
+
+function setCachedDeepScan(key: string, signature: string, olderMessages: RawCollectedMsgRow[]): void {
+  if (deepThreadScanCache.has(key)) {
+    deepThreadScanCache.delete(key);
+  } else if (deepThreadScanCache.size >= MAX_DEEP_SCAN_CACHE_ENTRIES) {
+    const oldestKey = deepThreadScanCache.keys().next().value;
+    if (oldestKey !== undefined) deepThreadScanCache.delete(oldestKey);
+  }
+  deepThreadScanCache.set(key, { signature, olderMessages });
+}
+
+function hasUnscopedDoneBoundary(
+  msgs: readonly RawCollectedMsgRow[],
+  mayHavePreWindowScopedReply = false
+): boolean {
+  let scopedState: 'unknown' | 'scoped' | 'unscoped' = mayHavePreWindowScopedReply
+    ? 'unknown'
+    : 'unscoped';
+  for (const m of msgs) {
+    if (m.role === 'user') {
+      scopedState = /^(?:(?:min|max)\s+lane\s+)?\[Re: [^\n]+\]\r?\n/i.test(m.text ?? '')
+        ? 'scoped'
+        : 'unscoped';
+      continue;
+    }
+    if (m.role !== 'assistant' || !m.text) continue;
+    const parsed = parseClosingBlock(m.text, m.created_at);
+    if (!parsed) continue;
+    if (parsed.state === 'DONE') {
+      if (scopedState === 'unscoped') return true;
+      scopedState = 'unscoped';
+    } else {
+      scopedState = 'unscoped';
+    }
+  }
+  return false;
+}
+
+function sortCollectedMsgsAsc(rows: RawCollectedMsgRow[]): RawCollectedMsgRow[] {
+  return rows.sort((a, b) => {
+    if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
+    if (a.message_id !== b.message_id) return a.message_id < b.message_id ? -1 : 1;
+    return 0;
+  });
+}
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (nextIdx < items.length) {
+        const idx = nextIdx++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
+type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
+
+/** One receipt per echo. A receipt with a T3 ID can never claim a different turn by text. */
+export function matchDispatchedReplies(
+  messages: DispatchTurn[],
+  dispatched: DispatchedReplyRecord[] | undefined,
+  windowFull: boolean
+): Map<number, DispatchedReplyRecord> {
+  const matched = new Map<number, DispatchedReplyRecord>();
+  if (!dispatched?.length) return matched;
+  const byId = new Map(dispatched.filter((r) => r.messageId).map((r) => [r.messageId, r]));
+  const earliest = windowFull ? Date.parse(messages[0]?.created_at ?? '') : NaN;
+  const remaining = dispatched.filter((r) =>
+    !r.messageId && !(earliest > r.createdAtMs + 2 * 60_000)
+  );
+  for (const [i, m] of messages.entries()) {
+    if (m.role !== 'user') continue;
+    const exact = byId.get(m.message_id);
+    if (exact) {
+      matched.set(i, exact);
+      byId.delete(m.message_id);
+      continue;
+    }
+    if (!remaining.length || (m.created_by !== 'user' && m.created_by !== 'agent')) continue;
+    const at = Date.parse(m.created_at);
+    if (!Number.isFinite(at) || !m.text?.trim()) continue;
+    const hash = hashReplyText(m.text);
+    const candidates = remaining.filter((r) => {
+      // New CLI echoes are local and must follow reservation. Retain clock skew tolerance
+      // for older native user rows, but never relabel a preceding agent turn.
+      const skew = m.created_by === 'agent' || r.clientRequestId ? 0 : DISPATCH_MATCH_BACKWARD_MS;
+      return r.messageHash === hash && at >= r.createdAtMs - skew && at <= r.createdAtMs + DISPATCH_MATCH_FORWARD_MS;
+    });
+    // Two outstanding identical sends cannot safely verify each other, even on the same card.
+    if (candidates.length !== 1) continue;
+    matched.set(i, candidates[0]);
+    remaining.splice(remaining.indexOf(candidates[0]), 1);
+  }
+  return matched;
+}
 
 export function findDispatchedMessageIndices(
-  messages: { message_id: string; role: string; created_by: string | null; created_at: string; text: string | null }[],
+  messages: DispatchTurn[],
   dispatched: DispatchedReplyRecord[] | undefined,
-  windowFull = messages.length >= 30 // Older callers supplied 30-message windows.
+  windowFull = messages.length >= 30
 ): Set<number> {
-  const matched = new Set<number>();
-  if (!dispatched || dispatched.length === 0) return matched;
+  return new Set(matchDispatchedReplies(messages, dispatched, windowFull).keys());
+}
 
-  const remaining = dispatched
-    .slice()
-    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+const EVAL_KIND_SEVERITY: Record<CardKind, number> = {
+  auth_grant: 6,
+  outbound_draft: 5,
+  failed_run: 4,
+  connector_alert: 4,
+  pr_review: 3,
+  decision: 2,
+  tracker_triage: 1,
+};
 
-  // Pass 1: exact message_id matching (unconditional, handles arbitrarily delayed turns)
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i];
-    if (m.role !== 'user' || m.created_by !== 'user') continue;
-    const idIdx = remaining.findIndex((r) => r.messageId !== null && r.messageId === m.message_id);
-    if (idIdx !== -1) {
-      matched.add(i);
-      remaining.splice(idIdx, 1);
+const EVAL_PRIO_SEVERITY: Record<Priority, number> = {
+  urgent: 4,
+  high: 3,
+  normal: 2,
+  low: 1,
+};
+
+function classifyAskBlock(
+  threadId: string,
+  threadTitle: string,
+  msg: ThreadEvalMessage,
+  block: ParsedClosingBlock
+): { kind: CardKind; priority: Priority; askText: string; dedupKey: string } {
+  const rawItems = block.items;
+  const primaryAsk =
+    rawItems[0]?.ask ??
+    msg.text?.split(/\r?\n/).find((l) => l.trim().length > 12)?.trim().slice(0, 160) ??
+    `${threadTitle} needs your input`;
+  const hasDraft = extractDraftBlocks(msg.text ?? '').length > 0;
+  const base = inferCardKindAndPriority(block.state as 'NEEDS YOU' | 'FAILED', primaryAsk, hasDraft);
+  let kind: CardKind = base.kind;
+  let priority: Priority = base.priority;
+  for (const it of rawItems) {
+    const itemClass = inferCardKindAndPriority(
+      block.state as 'NEEDS YOU' | 'FAILED',
+      [it.ask, it.context, it.defaultAction].filter(Boolean).join('\n'),
+      false
+    );
+    if (EVAL_KIND_SEVERITY[itemClass.kind] > EVAL_KIND_SEVERITY[kind]) kind = itemClass.kind;
+    if (EVAL_PRIO_SEVERITY[itemClass.priority] > EVAL_PRIO_SEVERITY[priority]) priority = itemClass.priority;
+  }
+  const key = rawItems.length > 1 ? rawItems.map((item) => item.ask).join('\n') : primaryAsk;
+  const dedupKey = fingerprintAsk(
+    threadId,
+    kind,
+    key.length > 140 ? crypto.createHash('sha256').update(key).digest('hex') : key
+  );
+  return { kind, priority, askText: key, dedupKey };
+}
+
+/**
+ * Shared pure per-ask resolution evaluator used by BOTH cold import (`collectFromT3`)
+ * and warm sync (`SyncEngine.reconcileT3AnsweredAndDrafts` -> `Store.resolveAnsweredT3Cards`)
+ * so single-ask and multi-ask threads behave 100% identically across initial import and subsequent syncs.
+ */
+const OPERATOR_INVENTORY_QUESTION_RE =
+  /\b(?:anything\s+else\s+you\s+need(?:\s+from\s+me)?|(?:do\s+)?you\s+need\s+(?:anything(?:\s+else)?|me\s+to\s+(?:review|do|approve|decide)\s+anything)(?:\s+from\s+me)?)\b/i;
+
+const GO_WITH_DEFAULTS_RE =
+  /\b(?:go\s+with|use|accept|take|apply)\s+(?:all\s+|the\s+)?defaults?\b/i;
+
+function extractGrantPermissionSets(askText: string, bodyText: string): Set<string> {
+  const perms = new Set<string>();
+  const combined = `${askText}\n${bodyText}`;
+  for (const m of combined.matchAll(/\b(ProductionMaintenance|DeploymentMaintenance|ReadOnlyAccess|AdministratorAccess|PowerUserAccess)\b/gi)) {
+    perms.add(m[1].toLowerCase());
+  }
+  for (const m of combined.matchAll(/\b([A-Z][a-z]+(?:[A-Z][a-z0-9]+)*(?:Maintenance|Access|Admin|Role|Policy))\b/g)) {
+    perms.add(m[1].toLowerCase());
+  }
+  const explicitPerm = bodyText.match(/^\s*Permission\s+set\s*:\s*([A-Za-z0-9_-]+)/im)?.[1];
+  if (explicitPerm) perms.add(explicitPerm.toLowerCase());
+  return perms;
+}
+
+function extractEnvTagSet(text: string): Set<string> {
+  const low = text.toLowerCase();
+  const envs = new Set<string>();
+  if (/\b(?:prod|production|live)\b/.test(low)) envs.add('prod');
+  if (/\b(?:staging|stage|preview|sandbox|qa|dev|development|local)\b/.test(low)) envs.add('nonprod');
+  return envs;
+}
+
+function extractScopeTagSet(text: string): Set<string> {
+  const low = text.toLowerCase();
+  const scopes = new Set<string>();
+  for (const m of low.matchAll(/\b(?:us-east(?:-\d)?|us-west(?:-\d)?|east|west|north|south|central|eu-[a-z0-9-]+|ap-[a-z0-9-]+|ios|android|mobile|desktop|primary|secondary|canary)\b/g)) {
+    scopes.add(m[0]);
+  }
+  return scopes;
+}
+
+function extractQuotedChoices(text: string): Set<string> {
+  const choices = new Set<string>();
+  for (const m of text.matchAll(/["“]([^"”\n]{3,40})["”]/g)) {
+    const norm = m[1].trim().toLowerCase().replace(/\s+/g, ' ');
+    if (
+      norm.length >= 4 &&
+      !/^(?:done|yes|no|ok|okay|approve|approved|resume)$/.test(norm) &&
+      !/^(?:ship|hold|do|run|send|merge|keep|skip|approve|use|try|take|start|stop|deploy|release|cancel|close)\s+(?:it|this|that|now)$/.test(
+        norm
+      )
+    ) {
+      choices.add(norm);
     }
   }
+  return choices;
+}
 
-  // If the fetched window is full, any dispatch older than the earliest message in the window
-  // already scrolled off; skip it in Pass 2 so a later direct T3 message with identical text is never swallowed.
-  const earliestWindowMs =
-    windowFull ? Date.parse(messages[0]?.created_at ?? '') : NaN;
+const SUBJECT_STOPWORDS = new Set([
+  'the', 'this', 'that', 'these', 'those', 'your', 'our', 'my', 'their', 'today', 'tomorrow',
+  'yesterday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'now', 'here', 'release', 'window', 'grant', 'check', 'checks', 'reply', 'message', 'update',
+  'production', 'staging', 'preview', 'deployment', 'account', 'profile', 'workspace', 'team',
+]);
 
-  // Pass 2: chronological 1-to-1 hash + time-window matching [-15s, +10m]
-  // Chronological order ensures an inbox echo consumes its dispatch before any later direct human reply with the same text.
-  for (let i = 0; i < messages.length; i++) {
-    if (matched.has(i)) continue;
-    const m = messages[i];
-    if (m.role !== 'user' || m.created_by !== 'user') continue;
-    const msgMs = Date.parse(m.created_at);
-    if (!Number.isFinite(msgMs)) continue;
-    const hash = hashReplyText(m.text ?? '');
-    const idx = remaining.findIndex((r) => {
-      if (r.messageHash !== hash) return false;
-      if (Number.isFinite(earliestWindowMs) && earliestWindowMs > r.createdAtMs + 2 * 60_000) {
-        return false;
-      }
-      return (
-        msgMs >= r.createdAtMs - DISPATCH_MATCH_BACKWARD_MS &&
-        msgMs <= r.createdAtMs + DISPATCH_MATCH_FORWARD_MS
+function extractExplicitNamedSubjects(text: string): Set<string> {
+  const subjects = new Set<string>();
+  for (const m of text.matchAll(
+    /\b(?:for|on|in)\s+(?:the\s+)?([A-Z][A-Za-z0-9_-]{2,24})(?=\s+(?:on|in|for|account|profile|workspace|team|release|deploy|grant)\b|\s*[,.:;!?]|$)/g
+  )) {
+    const low = m[1].toLowerCase();
+    if (!SUBJECT_STOPWORDS.has(low) && !/^[a-z]{2,10}-\d+$/i.test(m[1])) {
+      subjects.add(low);
+    }
+  }
+  return subjects;
+}
+
+function extractIssueKeysFromText(text: string): Set<string> {
+  const keys = new Set<string>();
+  for (const m of text.matchAll(/\b([A-Z]{2,10}-\d+)\b/g)) {
+    keys.add(m[1].toUpperCase());
+  }
+  return keys;
+}
+
+function scopesAndEnvsCompatible(olderText: string, newerText: string): boolean {
+  const oldEnvs = extractEnvTagSet(olderText);
+  const newEnvs = extractEnvTagSet(newerText);
+  if (oldEnvs.size > 0 && newEnvs.size > 0) {
+    for (const env of oldEnvs) {
+      if (!newEnvs.has(env)) return false;
+    }
+    for (const env of newEnvs) {
+      if (!oldEnvs.has(env)) return false;
+    }
+  }
+  const oldScopes = extractScopeTagSet(olderText);
+  const newScopes = extractScopeTagSet(newerText);
+  if (oldScopes.size !== newScopes.size) return false;
+  for (const s of oldScopes) {
+    if (!newScopes.has(s)) return false;
+  }
+  return true;
+}
+
+function extractArtifactKeysFromText(text: string): Set<string> {
+  const keys = new Set<string>();
+  for (const m of text.matchAll(/\b([a-z]{2,15}_\d{4,12})\b/gi)) {
+    keys.add(m[1].toLowerCase());
+  }
+  return keys;
+}
+
+const GRANT_ACCOUNT_STOPWORDS = new Set([
+  'the', 'this', 'that', 'my', 'your', 'our', 'new', 'updated', 'next', 'current',
+  'separate', 'same', 'fresh', 'extra', 'another', 'additional', 'second', 'first',
+  'third', 'early', 'late', 'morning', 'evening', 'nightly', 'daily', 'today',
+  'tomorrow', 'yesterday', 'both', 'all', 'file', 'submit', 'request', 'approve',
+  'jan', 'january', 'feb', 'february', 'mar', 'march', 'apr', 'april', 'may',
+  'jun', 'june', 'jul', 'july', 'aug', 'august', 'sep', 'sept', 'september',
+  'oct', 'october', 'nov', 'november', 'dec', 'december',
+  'mon', 'monday', 'tue', 'tuesday', 'wed', 'wednesday', 'thu', 'thursday',
+  'fri', 'friday', 'sat', 'saturday', 'sun', 'sunday',
+]);
+
+function extractGrantAccount(askText: string, bodyText: string): string | null {
+  const m = bodyText.match(/^\s*(?:>\s*)*(?:[-*•]\s+)?(?:[*_`]+)?Account(?:[*_`]+)?\s*:(?:[*_`]+)?\s*([^\n\r]+)/im);
+  if (m) return cleanGrantFieldValue(m[1]).toLowerCase();
+  const combined = `${askText}\n${bodyText}`;
+  const inline = combined.match(
+    /\b(?:in|for|on)\s+the\s+([A-Za-z0-9_-]{2,30})\s+(?:account|profile)\b/i
+  );
+  if (inline) return inline[1].trim().toLowerCase();
+  const beforePerm = combined.match(
+    /\b(?:for|on|in|under)\s+the\s+([A-Z][A-Za-z0-9_-]{1,24})\s+[A-Z][a-z]+(?:[A-Z][a-z0-9]+)*(?:Maintenance|Access|Admin|Role|Policy)\s+grant\b/
+  );
+  if (beforePerm) return beforePerm[1].trim().toLowerCase();
+  const directBeforePerm = combined.match(
+    /\b([A-Z][a-z][A-Za-z0-9_-]{0,23})\s+[A-Z][a-z]+(?:[A-Z][a-z0-9]+)*(?:Maintenance|Access|Admin|Role|Policy)\s+grant\b/
+  );
+  if (directBeforePerm) {
+    const candidate = directBeforePerm[1].trim().toLowerCase();
+    if (!GRANT_ACCOUNT_STOPWORDS.has(candidate)) return candidate;
+  }
+  return null;
+}
+
+function extractExplicitCalendarDateTag(text: string): string | null {
+  const iso = text.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (iso) return iso[1];
+  const dmy = text.match(/\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i);
+  if (dmy) return `${parseInt(dmy[1], 10)} ${dmy[2].toLowerCase()}`;
+  const mdy = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\b/i);
+  if (mdy) return `${parseInt(mdy[2], 10)} ${mdy[1].toLowerCase()}`;
+  return null;
+}
+
+function extractGrantDateTag(askText: string, bodyText: string): string | null {
+  const startLine = bodyText.match(/^\s*Start\s*:\s*([^\n\r]+)/im)?.[1];
+  if (startLine) {
+    const fromStart = extractExplicitCalendarDateTag(startLine);
+    if (fromStart) return fromStart;
+  }
+  return extractExplicitCalendarDateTag(askText);
+}
+
+function extractGrantTimeTag(text: string): string | null {
+  const m = text.match(/\b(\d{1,2})(?::(\d{2}))\s*(am|pm)?\b|\b(\d{1,2})\s*(am|pm)\b/i);
+  if (!m) return null;
+  let hour = Number(m[1] ?? m[4]);
+  const minute = Number(m[2] ?? 0);
+  const ampm = (m[3] ?? m[5])?.toLowerCase();
+  if (ampm === 'pm' && hour < 12) hour += 12;
+  if (ampm === 'am' && hour === 12) hour = 0;
+  if (hour > 23 || minute > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function supersedesOpenAskInThread(older: EvaluatedThreadAsk, newer: EvaluatedThreadAsk): boolean {
+  const oldAccount = older.isAuthAsk ? extractGrantAccount(older.askText, older.bodyText) : null;
+  const newAccount = newer.isAuthAsk ? extractGrantAccount(newer.askText, newer.bodyText) : null;
+  if (oldAccount && newAccount && oldAccount !== newAccount) return false;
+  const oldIssues = extractIssueKeysFromText(`${older.askText}\n${older.bodyText.slice(0, 600)}`);
+  const newIssues = extractIssueKeysFromText(`${newer.askText}\n${newer.bodyText.slice(0, 600)}`);
+  if (oldIssues.size > 0 && newIssues.size > 0 && ![...oldIssues].some((k) => newIssues.has(k))) {
+    return false;
+  }
+  const oldSubjects = extractExplicitNamedSubjects(older.askText);
+  const newSubjects = extractExplicitNamedSubjects(newer.askText);
+  if (oldSubjects.size > 0 && newSubjects.size > 0 && ![...oldSubjects].some((s) => newSubjects.has(s))) {
+    return false;
+  }
+  const sameExplicitGrantAccount = Boolean(oldAccount && newAccount && oldAccount === newAccount);
+  const stripAccountParen = (text: string, acct: string | null) =>
+    acct
+      ? text.replace(
+          new RegExp(`\\s*\\(${acct.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`, 'gi'),
+          ''
+        )
+      : text;
+  const oldScopeText = sameExplicitGrantAccount
+    ? stripAccountParen(older.askText, oldAccount)
+    : older.askText;
+  const newScopeText = sameExplicitGrantAccount
+    ? stripAccountParen(newer.askText, newAccount)
+    : newer.askText;
+  if (!scopesAndEnvsCompatible(oldScopeText, newScopeText)) return false;
+
+  // 1. Same AWS/IAM permission-set grant restatement on the same thread (e.g. repeated
+  // DeploymentMaintenance / ProductionMaintenance grant updates or back-reference restatements)
+  if (older.isAuthAsk && newer.isAuthAsk) {
+    if (
+      /\b(?:separate\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|another\s+(?:[\w-]+\s+){0,3}(?:request|grant|window|slot)|second\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|additional\s+(?:[\w-]+\s+){0,2}(?:request|grant|window|slot)|also\s+(?:file|submit|request|need|approve|create)\b|again\s+(?:tomorrow|later|tonight|this\s+afternoon|this\s+evening))\b/i.test(
+        `${newer.askText}\n${newer.bodyText}`
+      )
+    ) {
+      return false;
+    }
+
+    const explicitReplacementCue =
+      /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above|updated\s+start\s+time|instead\b|replaces?|supersedes?|rescheduled|moved\s+to|still\s+needs?\s+(?:the\s+|that\s+)?grant)\b/i.test(
+        `${newer.askText}\n${newer.bodyText}`
       );
-    });
-    if (idx !== -1) {
-      matched.add(i);
-      remaining.splice(idx, 1);
+    const oldDate = extractGrantDateTag(older.askText, older.bodyText);
+    const newDate = extractGrantDateTag(newer.askText, newer.bodyText);
+    const oldTime = extractGrantTimeTag(`${older.askText}\n${older.bodyText}`);
+    const newTime = extractGrantTimeTag(`${newer.askText}\n${newer.bodyText}`);
+    const olderMs = Date.parse(older.createdAt);
+    const newerMs = Date.parse(newer.createdAt);
+    const relativeDaySplit =
+      !explicitReplacementCue &&
+      /\btoday\b/i.test(older.askText) &&
+      /\btomorrow\b/i.test(newer.askText);
+    const separateWindowWithoutReplacementCue =
+      !explicitReplacementCue &&
+      Boolean(oldTime && newTime && oldTime !== newTime && /\b(?:window|slot|for\s+\d{1,2}:\d{2}|at\s+\d{1,2}:\d{2})\b/i.test(newer.askText));
+    const separateDayWithoutReplacementCue =
+      !explicitReplacementCue &&
+      (relativeDaySplit ||
+        separateWindowWithoutReplacementCue ||
+        (oldDate && newDate && oldDate !== newDate) ||
+        (Number.isFinite(olderMs) &&
+          Number.isFinite(newerMs) &&
+          Math.abs(newerMs - olderMs) > 18 * 60 * 60 * 1000));
+
+    const oldPerms = extractGrantPermissionSets(older.askText, older.bodyText);
+    const newPerms = extractGrantPermissionSets(newer.askText, newer.bodyText);
+    if (!separateDayWithoutReplacementCue && oldPerms.size > 0 && newPerms.size > 0) {
+      const samePerms =
+        oldPerms.size === newPerms.size && [...oldPerms].every((p) => newPerms.has(p));
+      const newSubsetOfOld = [...newPerms].every((p) => oldPerms.has(p));
+      const oldSubsetOfNew = [...oldPerms].every((p) => newPerms.has(p));
+      if (samePerms || newSubsetOfOld || oldSubsetOfNew) return true;
+    }
+    if (
+      !separateDayWithoutReplacementCue &&
+      /\bgrant\b/i.test(older.askText) &&
+      /\bgrant\b/i.test(newer.askText) &&
+      /\b(?:using\s+the\s+text\s+in\s+my\s+(?:last|earlier|previous)\s+message|same\s+justification|grant\s+above)\b/i.test(
+        newer.bodyText
+      )
+    ) {
+      return true;
+    }
+    // Same-profile sign-in / login / device-code renewal (e.g. refreshed AWS sign-in URL for the
+    // Amber profile while Birch remains open): supersedes ONLY when host, identity query params,
+    // and non-URL ask wording agree (so distinct hosts or roles like admin vs reader stay isolated).
+    const isSignInAsk = (t: string) =>
+      /\b(?:otp|mfa|2fa|verification\s+code|device\s+code|sign[ -]?in|log[ -]?in|auth(?:entication)?|password|credentials?|passkey|sso|oauth)\b/i.test(
+        t
+      );
+    if (
+      sameExplicitGrantAccount &&
+      isSignInAsk(older.askText) &&
+      isSignInAsk(newer.askText) &&
+      (oldPerms.size === 0 || newPerms.size === 0 || [...oldPerms].some((p) => newPerms.has(p)))
+    ) {
+      const signInUrlScope = (text: string): string[] => {
+        const urls = [...text.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
+          m[0].replace(/[.,!?;:)'"`*\]>]+$/g, '')
+        );
+        return urls
+          .map((raw) => {
+            try {
+              const u = new URL(raw);
+              const idParams = [...u.searchParams]
+                .filter(([k]) =>
+                  /^(?:account(?:_?id)?|tenant(?:_?id)?|org|service|provider|login_hint|email|scope|client_id|profile|role|access|permission|permissions|env|environment|region)$/i.test(
+                    k
+                  )
+                )
+                .map(([k, v]) => `${k.toLowerCase()}=${v.toLowerCase()}`)
+                .sort()
+                .join('&');
+              return `${u.host.toLowerCase()}|${idParams}`;
+            } catch {
+              return raw.toLowerCase();
+            }
+          })
+          .sort();
+      };
+      const signInNormWords = (text: string): string =>
+        text
+          .toLowerCase()
+          .replace(/https?:\/\/[^\s)]+/gi, ' ')
+          .replace(/\b(?:please|again|still|now|via|using|with|through|from|at|on|open|visit|follow|click|use|the|this|that|your|a|an|fresh|refreshed|updated|replacement|new|latest|link|url|page)\b/g, ' ')
+          .replace(/\b(?:sign|log)[ -]?in(?:to)?\b/g, 'login')
+          .replace(/[^\p{L}\p{N}]+/gu, ' ')
+          .trim();
+      const oldScopes = signInUrlScope(`${older.askText}\n${older.bodyText}`);
+      const newScopes = signInUrlScope(`${newer.askText}\n${newer.bodyText}`);
+      const scopesAgree =
+        oldScopes.length > 0 &&
+        oldScopes.length === newScopes.length &&
+        oldScopes.every((s, idx) => s === newScopes[idx]);
+      if (scopesAgree && signInNormWords(older.askText) === signInNormWords(newer.askText)) {
+        return true;
+      }
+    }
+    // Same-issue OTP/verification/login restatement (e.g. PROJ-101 OTP restated in a later rollup)
+    if (
+      oldIssues.size > 0 &&
+      newIssues.size > 0 &&
+      [...oldIssues].some((k) => newIssues.has(k)) &&
+      isSignInAsk(older.askText) &&
+      isSignInAsk(newer.askText)
+    ) {
+      const oldToks = getAskOnlyTokens(older);
+      const newToks = getAskOnlyTokens(newer);
+      const shared = [...oldToks].filter((t) => newToks.has(t));
+      if (shared.length >= 2) return true;
+    }
+    return false;
+  }
+
+  // 2. Same quoted-choice decision restatement (e.g. `say "Feature Saturday" or "hold Feature"` -> `type "ship Feature" or "hold Feature"`)
+  if (older.kind !== 'failed_run' && newer.kind !== 'failed_run' && older.kind !== 'outbound_draft' && newer.kind !== 'outbound_draft') {
+    const oldChoices = extractQuotedChoices(older.askText);
+    const newChoices = extractQuotedChoices(newer.askText);
+    if (oldChoices.size > 0 && newChoices.size > 0) {
+      for (const ch of oldChoices) {
+        if (newChoices.has(ch)) return true;
+      }
+    }
+    // Same unique artifact ID (e.g. `post_20261219`) restated in a newer rollup ask
+    const oldArtifacts = extractArtifactKeysFromText(older.askText);
+    const newArtifacts = extractArtifactKeysFromText(newer.askText);
+    if (oldArtifacts.size === 1 && newArtifacts.size >= 1) {
+      const [onlyArt] = oldArtifacts;
+      if (newArtifacts.has(onlyArt)) return true;
     }
   }
 
-  return matched;
+  // 3. Same-recipient outbound_draft revision on the same thread (e.g. operator requested a shorter update)
+  if (older.kind === 'outbound_draft' && newer.kind === 'outbound_draft') {
+    const oldDrafts = extractDraftBlocks(older.bodyText);
+    const newDrafts = extractDraftBlocks(newer.bodyText);
+    if (oldDrafts.length === 1 && newDrafts.length === 1) {
+      const sameTarget =
+        oldDrafts[0].contact.trim().toLowerCase() === newDrafts[0].contact.trim().toLowerCase() &&
+        oldDrafts[0].channel.trim().toLowerCase() === newDrafts[0].channel.trim().toLowerCase();
+      if (sameTarget) {
+        const oldIssues = extractIssueKeysFromText(older.askText);
+        const newIssues = extractIssueKeysFromText(newer.askText);
+        const issuesCompatible =
+          oldIssues.size === 0 || newIssues.size === 0 || [...oldIssues].every((k) => newIssues.has(k));
+        if (issuesCompatible) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+const EXPLICIT_PREVIOUS_ASK_CANCEL_RE =
+  /\b(?:(?:the\s+)?(?:previous|prior|earlier|last)\s+(?:question|ask|request|decision|choice|option|prompt)\s+(?:is|was|has\s+been)\s+(?:cancelled|canceled|withdrawn|obsolete|replaced|superseded|dropped|no\s+longer\s+(?:needed|valid|applicable))|(?:ignore|disregard|skip|drop|cancel|forget)\s+(?:my\s+|the\s+)?(?:previous|prior|earlier|last)\s+(?:question|ask|request|decision|prompt)|this\s+(?:replaces|supersedes)\s+(?:my\s+|the\s+)?(?:previous|prior|earlier|last)\s+(?:question|ask|request|decision|prompt))\b/i;
+
+function normalizeScopedMatchText(text: string, preservePathCase: boolean): string {
+  const collapsed = text.trim().replace(/\s+/g, ' ');
+  if (!preservePathCase) return collapsed.toLowerCase();
+  return collapsed.replace(/\S+/g, (tok) => (/[._/#]/.test(tok) ? tok : tok.toLowerCase()));
+}
+
+function doesScopedHeaderMatchAsk(headerText: string, ask: EvaluatedThreadAsk): boolean {
+  const preservePathCase = /[._/#]/.test(headerText);
+  const headerNorm = normalizeScopedMatchText(headerText, preservePathCase);
+  if (!headerNorm) return false;
+  const headerPrefix = headerNorm.replace(/(?:\.{3}|…)$/, '').trim();
+  const ellipsisParts = headerNorm
+    .split(/\s*(?:\.{3}|…)\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const candidates = [
+    ask.askText,
+    ...(ask.block?.items.map((it) => it.ask) ?? []),
+  ];
+  for (const raw of candidates) {
+    const norm = normalizeScopedMatchText(raw, preservePathCase);
+    if (!norm) continue;
+    const expanded = normalizeScopedMatchText(expandReplyContextLinks(raw), preservePathCase);
+    const formatted = normalizeScopedMatchText(formatReplyContextSummary(raw), preservePathCase);
+    const matchesTarget = (target: string) => {
+      if (
+        target === headerNorm ||
+        target.startsWith(headerNorm) ||
+        headerNorm.startsWith(target) ||
+        (headerPrefix.length >= 12 && target.startsWith(headerPrefix))
+      ) {
+        return true;
+      }
+      if (ellipsisParts.length >= 2 && ellipsisParts[0].length >= 10) {
+        let cursor = 0;
+        let allMatched = true;
+        for (let idx = 0; idx < ellipsisParts.length; idx++) {
+          const part = ellipsisParts[idx];
+          if (idx === 0) {
+            if (!target.startsWith(part)) {
+              allMatched = false;
+              break;
+            }
+            cursor = part.length;
+          } else {
+            const found = target.indexOf(part, cursor);
+            if (found === -1) {
+              allMatched = false;
+              break;
+            }
+            cursor = found + part.length;
+          }
+        }
+        if (allMatched && (ellipsisParts.length > 2 || headerNorm.endsWith('...') || target.endsWith(ellipsisParts[ellipsisParts.length - 1]))) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (formatted === headerNorm || matchesTarget(norm) || (expanded !== norm && matchesTarget(expanded))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface EvaluateT3ThreadAsksArgs {
+  threadId: string;
+  threadTitle?: string;
+  messages: readonly ThreadEvalMessage[];
+  dispatches: ReadonlyMap<number, DispatchedReplyRecord>;
+  storedCards?: readonly StoredCardForEval[];
+}
+
+function* evaluateT3ThreadAsksGen(args: EvaluateT3ThreadAsksArgs): Generator<void, ThreadAskEvalResult, void> {
+  const { threadId, messages, dispatches, storedCards } = args;
+  const threadTitle = args.threadTitle ?? threadId;
+
+  const operatorTurn = (i: number) =>
+    messages[i].role === 'user' && (messages[i].created_by === 'user' || dispatches.has(i));
+  const operatorText = (i: number) =>
+    (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
+
+  // Per-message memoization avoids re-running space normalization and regex classifiers across
+  // the reverse scan, forward resolution pass, and RUNNING causal progress check on large threads.
+  const normalizedCache = new Map<number, string>();
+  const housekeepingCache = new Map<number, boolean>();
+  const generalFollowUpCache = new Map<number, boolean>();
+  const authCompletionCache = new Map<number, boolean>();
+  const unresolvedProgressCache = new Map<number, boolean>();
+
+  const normalizedMsgText = (i: number): string => {
+    let cached = normalizedCache.get(i);
+    if (cached === undefined) {
+      cached = normalizeSpaces(messages[i].text ?? '');
+      normalizedCache.set(i, cached);
+    }
+    return cached;
+  };
+  const isMsgHousekeeping = (i: number): boolean => {
+    let cached = housekeepingCache.get(i);
+    if (cached === undefined) {
+      cached = isHousekeepingText(normalizedMsgText(i));
+      housekeepingCache.set(i, cached);
+    }
+    return cached;
+  };
+  const isMsgGeneralFollowUp = (i: number): boolean => {
+    let cached = generalFollowUpCache.get(i);
+    if (cached === undefined) {
+      cached = isGeneralFollowUp(normalizedMsgText(i));
+      generalFollowUpCache.set(i, cached);
+    }
+    return cached;
+  };
+  const isMsgAuthCompletion = (i: number): boolean => {
+    let cached = authCompletionCache.get(i);
+    if (cached === undefined) {
+      cached = isExplicitAuthCompletion(normalizedMsgText(i));
+      authCompletionCache.set(i, cached);
+    }
+    return cached;
+  };
+  const isMsgUnresolvedProgress = (i: number): boolean => {
+    let cached = unresolvedProgressCache.get(i);
+    if (cached === undefined) {
+      const raw = messages[i].text ?? '';
+      const hasEnvelope =
+        raw.includes('\n\nAttached files:\n') || /^(?:min|max)\s+lane\s*\n\n/i.test(raw);
+      if (!hasEnvelope && (isMsgHousekeeping(i) || isMsgGeneralFollowUp(i))) {
+        cached = true;
+      } else {
+        cached = isUnresolvedProgressFollowUp(raw);
+      }
+      unresolvedProgressCache.set(i, cached);
+    }
+    return cached;
+  };
+
+  // Preserve thread-level latest human reply / auth confirmation timestamps for single-ask APIs & draftComms
+  let lastHumanIdx = -1;
+  let lastAuthConfirmIdx = -1;
+  let latestHumanReplyAt: string | null = null;
+  let latestHumanMessage: LatestHumanMessageInfo | null = null;
+  let latestAuthConfirmAt: string | null = null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if ((i & 15) === 0) yield;
+    if (!operatorTurn(i) || dispatches.has(i)) continue;
+    const msgText = messages[i].text ?? '';
+    if (lastAuthConfirmIdx === -1 && isMsgAuthCompletion(i)) {
+      lastAuthConfirmIdx = i;
+      latestAuthConfirmAt = messages[i].created_at;
+    }
+    if (lastHumanIdx === -1 && !isMsgHousekeeping(i) && !isMsgGeneralFollowUp(i)) {
+      lastHumanIdx = i;
+      latestHumanReplyAt = messages[i].created_at;
+      latestHumanMessage = {
+        messageId: messages[i].message_id,
+        createdAt: messages[i].created_at,
+        text: msgText,
+      };
+    }
+    if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1) break;
+  }
+
+  // Pre-parse timeline asks so we can match stored SQLite cards against timeline messages accurately
+  const parsedByIdx = new Map<number, ParsedClosingBlock>();
+  const timelineAskByIdx = new Map<number, EvaluatedThreadAsk>();
+  const timelineMessageIds = new Set<string>();
+  const timelineLatestMsByDedupKey = new Map<string, number>();
+
+  for (let i = 0; i < messages.length; i++) {
+    if ((i & 15) === 0) yield;
+    const msg = messages[i];
+    if (msg.role !== 'assistant' || !msg.text) continue;
+    let fallbackGrantContext: string | undefined;
+    if (
+      /\b(?:grant\s+above|using\s+(?:the\s+(?:text|details?|justification|info(?:rmation)?|block|spec(?:ification)?)\s+(?:in|from)\s+)?my\s+(?:last|earlier|previous)\s+message)\b/i.test(
+        msg.text
+      ) &&
+      extractGrantSpecBlocks(msg.text).length === 0
+    ) {
+      let seenAssistant = 0;
+      for (let prevIdx = i - 1; prevIdx >= 0 && seenAssistant < 5; prevIdx--) {
+        const prevMsg = messages[prevIdx];
+        if (prevMsg.role !== 'assistant' || !prevMsg.text) continue;
+        seenAssistant++;
+        if (extractGrantSpecBlocks(prevMsg.text).length > 0) {
+          fallbackGrantContext = prevMsg.text;
+          break;
+        }
+      }
+    }
+    const parsed = parseClosingBlock(msg.text, msg.created_at, fallbackGrantContext);
+    if (!parsed) continue;
+    parsedByIdx.set(i, parsed);
+    if (
+      parsed.state === 'FAILED' ||
+      (parsed.state === 'NEEDS YOU' && !(parsed.hadExplicitAskLine && parsed.items.length === 0))
+    ) {
+      const classified = classifyAskBlock(threadId, threadTitle, msg, parsed);
+      const createdAtMs = Date.parse(msg.created_at);
+      const ask: EvaluatedThreadAsk = {
+        msgIdx: i,
+        messageId: msg.message_id,
+        mergedMessageIds: new Set(msg.message_id ? [msg.message_id] : []),
+        createdAt: msg.created_at,
+        createdAtMs,
+        kind: classified.kind,
+        priority: classified.priority,
+        isAuthAsk: classified.kind === 'auth_grant',
+        dedupKey: classified.dedupKey,
+        askText: classified.askText,
+        bodyText: msg.text,
+        block: parsed,
+        resolvedAt: null,
+      };
+      timelineAskByIdx.set(i, ask);
+      if (msg.message_id) timelineMessageIds.add(msg.message_id);
+      const prevMs = timelineLatestMsByDedupKey.get(classified.dedupKey) ?? -Infinity;
+      if (Number.isFinite(createdAtMs) && createdAtMs > prevMs) {
+        timelineLatestMsByDedupKey.set(classified.dedupKey, createdAtMs);
+      }
+    }
+  }
+
+  // Any stored open/snoozed SQLite card not present in the scanned message window starts as a pre-window open ask
+  const preWindowAsks: EvaluatedThreadAsk[] = [];
+  const preWindowCardIds = new Set<string>();
+  for (const c of storedCards ?? []) {
+    const cMs = Date.parse(c.askCreatedAt);
+    const inTimelineById = Boolean(c.askMessageId && timelineMessageIds.has(c.askMessageId));
+    const latestFpMs = timelineLatestMsByDedupKey.get(c.fingerprint);
+    const inTimelineByFp =
+      latestFpMs !== undefined && (!Number.isFinite(cMs) || latestFpMs >= cMs);
+    if (inTimelineById || inTimelineByFp) continue;
+
+    preWindowCardIds.add(c.id);
+    preWindowAsks.push({
+      msgIdx: -1,
+      messageId: c.askMessageId ?? null,
+      mergedMessageIds: new Set(c.askMessageId ? [c.askMessageId] : []),
+      createdAt: c.askCreatedAt,
+      createdAtMs: cMs,
+      kind: c.kind,
+      priority: c.priority,
+      isAuthAsk: c.kind === 'auth_grant',
+      dedupKey: c.fingerprint,
+      askText: c.items.length > 0 ? c.items.map((it) => it.ask).join('\n') : c.summary,
+      bodyText: c.body,
+      cardId: c.id,
+      resolvedAt: null,
+    });
+  }
+
+  const openAsks: EvaluatedThreadAsk[] = [...preWindowAsks];
+  let cycleAsks: EvaluatedThreadAsk[] = [...preWindowAsks];
+  const distinctiveTracker = new CycleDistinctiveTracker();
+  for (const ask of preWindowAsks) distinctiveTracker.upsert(ask);
+  const getDistinctiveMap = (): Map<string, DistinctiveAskRule> =>
+    distinctiveTracker.getMap(cycleAsks);
+  const resetCycleAsks = (): void => {
+    cycleAsks = [];
+    distinctiveTracker.reset();
+  };
+  const resolvedAsks: EvaluatedThreadAsk[] = [];
+  let hadMultiAskCycle = cycleAsks.length >= 2;
+  let scopedReply = false;
+  let pendingInventoryQuestionIdx = -1;
+  let latestDoneAt: string | null = null;
+  let latestResolvedProgressHumanIdx = -1;
+  let latestResolvedProgressRunningIdx = -1;
+
+  const canResolve = (ask: EvaluatedThreadAsk, eventIdx: number, eventMs: number): boolean => {
+    if (ask.msgIdx >= 0) return eventIdx > ask.msgIdx;
+    return Number.isFinite(eventMs) && Number.isFinite(ask.createdAtMs) && eventMs > ask.createdAtMs;
+  };
+
+  const canResolveDone = (ask: EvaluatedThreadAsk, eventIdx: number, eventMs: number): boolean => {
+    const eventMsgId = messages[eventIdx]?.message_id;
+    if (eventMsgId && (ask.messageId === eventMsgId || ask.mergedMessageIds.has(eventMsgId))) {
+      return false;
+    }
+    if (Number.isFinite(eventMs) && Number.isFinite(ask.createdAtMs)) {
+      return eventMs > ask.createdAtMs;
+    }
+    return ask.msgIdx >= 0 && eventIdx > ask.msgIdx;
+  };
+
+  const resolveAsk = (ask: EvaluatedThreadAsk, resolvedAt: string): void => {
+    const pos = openAsks.indexOf(ask);
+    if (pos === -1) return;
+    openAsks.splice(pos, 1);
+    ask.resolvedAt = resolvedAt;
+    resolvedAsks.push(ask);
+  };
+
+  for (let i = 0; i < messages.length; i++) {
+    if ((i & 3) === 0) yield;
+    const msg = messages[i];
+    const msgMs = Date.parse(msg.created_at);
+
+    if (msg.role === 'user') {
+      // A completion for a contextual closing reply belongs to that ask. Applying a
+      // thread-wide cutoff on its immediate reply would also retire unanswered siblings.
+      // Keep-open / deferral replies never block a later cycle DONE.
+      const dispatchRec = dispatches.get(i);
+      const rawMsgText = msg.text ?? '';
+      const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*([^\n\]]+)\]\r?\n/i);
+      let strippedReplyBody = '';
+      let isKeepOpenScopedReply = false;
+      if (scopedHeaderMatch) {
+        strippedReplyBody = stripReplyEnvelope(rawMsgText.slice(scopedHeaderMatch[0].length)).trim();
+        if (dispatchRec?.cardId || cycleAsks.length >= 2) {
+          isKeepOpenScopedReply =
+            !strippedReplyBody ||
+            isHousekeepingText(strippedReplyBody) ||
+            isGeneralFollowUp(strippedReplyBody) ||
+            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
+              strippedReplyBody
+            );
+        }
+        scopedReply = Boolean((dispatchRec?.cardId || cycleAsks.length >= 2) && !isKeepOpenScopedReply);
+      } else {
+        scopedReply = false;
+      }
+      if (!operatorTurn(i) || dispatches.has(i)) continue;
+      const msgText = rawMsgText;
+      if (OPERATOR_INVENTORY_QUESTION_RE.test(scopedHeaderMatch ? strippedReplyBody : msgText)) {
+        pendingInventoryQuestionIdx = i;
+      } else {
+        pendingInventoryQuestionIdx = -1;
+      }
+      if (openAsks.length === 0) continue;
+
+      if (cycleAsks.length <= 1 && openAsks.length === 1) {
+        const single = openAsks[0];
+        if (canResolve(single, i, msgMs)) {
+          let scopedHeaderMatchesSingle = true;
+          if (scopedHeaderMatch) {
+            const headerText = scopedHeaderMatch[1];
+            if (doesScopedHeaderMatchAsk(headerText, single)) {
+              scopedHeaderMatchesSingle = true;
+            } else if (resolvedAsks.some((r) => doesScopedHeaderMatchAsk(headerText, r))) {
+              scopedHeaderMatchesSingle = false;
+            } else {
+              const headerTokens = tokenizeTopicText(headerText);
+              const askTokens = getAskOnlyTokens(single);
+              scopedHeaderMatchesSingle =
+                headerTokens.size > 0 && [...headerTokens].every((tok) => askTokens.has(tok));
+            }
+            if (!scopedHeaderMatchesSingle && !isKeepOpenScopedReply) {
+              scopedReply = true;
+            }
+          }
+          if (scopedHeaderMatchesSingle) {
+            const evalBody = scopedHeaderMatch ? strippedReplyBody : msgText;
+            const cleanCmd = stripReplyEnvelope(evalBody).replace(/[.!]+$/, '').trim();
+            const exactQuotedCmd =
+              cleanCmd.length >= 2 &&
+              cleanCmd.length <= 40 &&
+              new RegExp(`["“]${escapeRegExp(cleanCmd)}["”]`, 'i').test(single.askText);
+            const answered = single.isAuthAsk
+              ? scopedHeaderMatch
+                ? isExplicitAuthCompletion(evalBody)
+                : isMsgAuthCompletion(i)
+              : exactQuotedCmd ||
+                (!(scopedHeaderMatch ? isHousekeepingText(evalBody) : isMsgHousekeeping(i)) &&
+                  !(scopedHeaderMatch ? isGeneralFollowUp(evalBody) : isMsgGeneralFollowUp(i)) &&
+                  !isUnrelatedCompletionForChoiceAsk(single.askText, evalBody));
+            if (answered) {
+              resolveAsk(single, msg.created_at);
+            }
+          }
+        }
+      } else if (cycleAsks.length >= 2) {
+        const eligible = openAsks.filter((a) => canResolve(a, i, msgMs));
+        if (eligible.length > 0) {
+          const distinctiveMap = getDistinctiveMap();
+          if (scopedHeaderMatch) {
+            // An explicit `[Re: <header>]` reply is strictly scoped to that named ask and must
+            // NEVER fall through to close an unrelated remaining sibling ask if the header names
+            // an already-closed or absent ask.
+            const headerText = scopedHeaderMatch[1];
+            let targetAsks = eligible.filter((ask) => doesScopedHeaderMatchAsk(headerText, ask));
+            if (
+              targetAsks.length !== 1 &&
+              !resolvedAsks.some((r) => doesScopedHeaderMatchAsk(headerText, r))
+            ) {
+              const headerKeys = matchCycleAskKeys(headerText, distinctiveMap);
+              if (headerKeys.length === 1) {
+                targetAsks = eligible.filter((ask) => ask.dedupKey === headerKeys[0]);
+              }
+            }
+            if (targetAsks.length === 1) {
+              const target = targetAsks[0];
+              const exactQuotedCmd =
+                Boolean(strippedReplyBody) &&
+                new RegExp(`["“]${escapeRegExp(strippedReplyBody.replace(/[.!]+$/, '').trim())}["”]`, 'i').test(
+                  target.askText
+                );
+              const answered = target.isAuthAsk
+                ? isExplicitAuthCompletion(strippedReplyBody)
+                : exactQuotedCmd ||
+                  (!isKeepOpenScopedReply &&
+                    !isUnrelatedCompletionForChoiceAsk(target.askText, strippedReplyBody));
+              if (answered) {
+                resolveAsk(target, msg.created_at);
+              }
+            }
+          } else {
+            const evalUserText = msgText;
+            const resolvedKeys = evaluateMultiAskUserMessage(
+              evalUserText,
+              eligible,
+              cycleAsks.length,
+              distinctiveMap
+            );
+            for (const ask of eligible) {
+              if (resolvedKeys.has(ask.dedupKey)) {
+                resolveAsk(ask, msg.created_at);
+              }
+            }
+            // Fallback targeting for multi-ask HQ threads when shared vocabulary (e.g. multiple
+            // grant asks or a fresh defaulted/numbered rollup) leaves `distinctiveMap` unable to isolate:
+            if (resolvedKeys.size === 0 && !isHousekeepingText(evalUserText)) {
+              const cleanedUserText = stripReplyEnvelope(evalUserText);
+              // (a) Explicit grant filing/request resolves open grant asks ONLY when targets agree
+              // (never closing unrelated accounts when another account's grant is reported complete)
+              if (
+                /\bgrant\b/i.test(cleanedUserText) &&
+                isExplicitAuthCompletion(cleanedUserText)
+              ) {
+                const openGrantAsks = eligible.filter(
+                  (ask) => ask.isAuthAsk && /\bgrant\b/i.test(ask.askText)
+                );
+                if (openGrantAsks.length > 0) {
+                  const userAcct = extractGrantAccount(cleanedUserText, '');
+                  const userPerms = extractGrantPermissionSets(cleanedUserText, '');
+                  const userIssues = extractIssueKeysFromText(cleanedUserText);
+                  const userSubjects = extractExplicitNamedSubjects(cleanedUserText);
+                  const userDate = extractGrantDateTag(cleanedUserText, '');
+                  const userTime = extractGrantTimeTag(cleanedUserText);
+                  const hasExplicitTarget =
+                    Boolean(userAcct) ||
+                    userPerms.size > 0 ||
+                    userIssues.size > 0 ||
+                    userSubjects.size > 0 ||
+                    Boolean(userDate) ||
+                    Boolean(userTime);
+                  const pluralGrantAll = matchesPluralAllQuantifier(
+                    cleanedUserText,
+                    cycleAsks.length,
+                    openGrantAsks.length,
+                    false
+                  );
+                  for (const ask of openGrantAsks) {
+                    if (hasExplicitTarget) {
+                      const askAcct = extractGrantAccount(ask.askText, ask.bodyText);
+                      if (userAcct && askAcct !== userAcct) continue;
+                      const askPerms = extractGrantPermissionSets(ask.askText, ask.bodyText);
+                      if (userPerms.size > 0 && ![...userPerms].some((p) => askPerms.has(p))) continue;
+                      const askIssues = extractIssueKeysFromText(`${ask.askText}\n${ask.bodyText.slice(0, 600)}`);
+                      if (userIssues.size > 0 && ![...userIssues].some((k) => askIssues.has(k))) continue;
+                      if (userDate) {
+                        const askDate = extractGrantDateTag(ask.askText, ask.bodyText);
+                        if (askDate && askDate !== userDate) continue;
+                      }
+                      if (userTime) {
+                        const askTime = extractGrantTimeTag(ask.askText) ?? extractGrantTimeTag(ask.bodyText);
+                        if (askTime && askTime !== userTime) continue;
+                      }
+                      const askSubjects = extractExplicitNamedSubjects(ask.askText);
+                      if (
+                        userSubjects.size > 0 &&
+                        !userAcct &&
+                        userPerms.size === 0 &&
+                        userIssues.size === 0 &&
+                        !userDate &&
+                        !userTime &&
+                        ![...userSubjects].some((s) => askSubjects.has(s) || askAcct === s)
+                      ) {
+                        continue;
+                      }
+                      resolveAsk(ask, msg.created_at);
+                    } else if (pluralGrantAll || openGrantAsks.length === 1) {
+                      resolveAsk(ask, msg.created_at);
+                    } else {
+                      // Multiple open grants and generic unscoped "I filed the grant": resolve
+                      // only when all open grants target the same account (e.g. stacked same-account slots).
+                      const accts = new Set(
+                        openGrantAsks.map((a) => extractGrantAccount(a.askText, a.bodyText) ?? '')
+                      );
+                      if (accts.size <= 1) {
+                        resolveAsk(ask, msg.created_at);
+                      }
+                    }
+                  }
+                }
+              }
+              // (b) "Go with defaults" / "use defaults" resolves the immediately preceding open defaulted ask
+              if (
+                GO_WITH_DEFAULTS_RE.test(cleanedUserText) &&
+                !isGeneralFollowUp(cleanedUserText)
+              ) {
+                const defaultedEligible = eligible.filter(
+                  (a) => !a.isAuthAsk && Boolean(a.block?.items.some((it) => it.hasDefault))
+                );
+                const latestEligible = eligible.at(-1);
+                if (defaultedEligible.length === 1) {
+                  resolveAsk(defaultedEligible[0], msg.created_at);
+                } else if (
+                  latestEligible &&
+                  !latestEligible.isAuthAsk &&
+                  latestEligible.block?.items.some((it) => it.hasDefault) &&
+                  latestEligible.msgIdx >= 0 &&
+                  i - latestEligible.msgIdx <= 3
+                ) {
+                  resolveAsk(latestEligible, msg.created_at);
+                }
+              }
+              // (c) Multi-item numbered answers ("1. ... 2. ...") directly replying to an immediately preceding numbered ask
+              if (
+                /(?:^|\n)\s*1\.\s+/.test(cleanedUserText) &&
+                /(?:^|\n)\s*2\.\s+/.test(cleanedUserText) &&
+                !isGeneralFollowUp(cleanedUserText)
+              ) {
+                const latestEligible = eligible.at(-1);
+                if (
+                  latestEligible &&
+                  !latestEligible.isAuthAsk &&
+                  (latestEligible.block?.items.length ?? 0) >= 2 &&
+                  latestEligible.msgIdx >= 0 &&
+                  i - latestEligible.msgIdx <= 3
+                ) {
+                  resolveAsk(latestEligible, msg.created_at);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (openAsks.length === 0) {
+        resetCycleAsks();
+      }
+      continue;
+    }
+
+    if (msg.role !== 'assistant' || !msg.text) continue;
+    const parsed = parsedByIdx.get(i) ?? null;
+    if (parsed && (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED' || parsed.state === 'RUNNING')) {
+      scopedReply = false;
+    }
+
+    // When the operator explicitly asked an inventory question ("Do you need anything from me?",
+    // "Anything else you need from me?") and the agent replies with a complete inventory (never
+    // partial/still-checking/offline/deferred), retire pre-inventory asks it did not carry over.
+    if (pendingInventoryQuestionIdx !== -1) {
+      const invIdx = pendingInventoryQuestionIdx;
+      pendingInventoryQuestionIdx = -1;
+      const isIncompleteInventory =
+        /\b(?:still\s+checking|checking\s+on\s+(?:the\s+)?other|not\s+ready\s+yet|cannot\s+(?:check|tell)|can['’]?t\s+(?:check|tell)|unable\s+to\s+(?:check|tell)|(?:service|tracker|system)\s+is\s+(?:offline|unavailable|down)|\boffline\b|\bincomplete\b|partial\s+(?:list|inventory)|have\s+not\s+(?:checked|reviewed|finished\s+checking)|haven['’]?t\s+(?:checked|reviewed)|only\s+(?:reviewed|checked)\s+(?:the\s+)?(?:first|one|part|some)|only\s+(?:reviewed|checked|looked\s+at)\b[^.!?\n]{0,40}\bso\s+far\b|\bso\s+far\b[^.!?\n]{0,30}\bonly\s+(?:reviewed|checked|looked\s+at)\b|(?:remaining|other)\s+(?:decisions?|items?|tasks?|asks?)\s+(?:are\s+)?(?:still\s+)?(?:pending|open)|still\s+need\s+both|one\s+new\s+thing|first,?\s+i\s+need|before\s+checking\s+the\s+rest)\b/i.test(
+          msg.text
+        );
+      const isAuthoritativeInventory =
+        /\b(?:only\s+(?:one|this|these|the\s+following|\d+)|everything\s+else\s+(?:has\s+been|is)\s+(?:resolved|done|cleared|answered|handled|closed)|nothing\s+else\s+(?:remains?|is\s+(?:needed|pending|open|left))|all\s+other\s+(?:items?|asks?|decisions?)\s+(?:are|have\s+been)\s+(?:resolved|done|cleared)|remains?\s+for\s+you|open\s+(?:item|items|decision|decisions)\s+right\s+now|just\s+(?:one|this|\d+)\s+(?:open|remaining)?|here\s+(?:is|are)\s+(?:the\s+)?(?:only|current|remaining)|right\s+now\s*[:,—–-]|yes\s*[—–,-]\s*(?:one|two|three|just|only|\d+))\b/i.test(
+          msg.text
+        );
+      const shouldResetInventory =
+        Boolean(parsed) &&
+        !isIncompleteInventory &&
+        (parsed!.state === 'DONE' ||
+          parsed!.state === 'NEEDS YOU' ||
+          (parsed!.state === 'RUNNING' &&
+            parsed!.hadExplicitAskLine &&
+            parsed!.items.length === 0 &&
+            isAuthoritativeInventory));
+      if (shouldResetInventory) {
+        for (const ask of [...openAsks]) {
+          if (ask.msgIdx < invIdx) {
+            resolveAsk(ask, msg.created_at);
+            const cIdx = cycleAsks.indexOf(ask);
+            if (cIdx !== -1) {
+              cycleAsks.splice(cIdx, 1);
+              distinctiveTracker.remove(ask.dedupKey);
+            }
+          }
+        }
+        if (openAsks.length === 0) {
+          resetCycleAsks();
+        }
+      }
+    }
+
+    // Explicit assistant cancellation/replacement of previous asks (e.g. "The previous question is
+    // cancelled. Ignore my previous question.") retires earlier open asks immediately, whether
+    // standalone or accompanied by a new question on a different topic.
+    if (openAsks.length > 0 && EXPLICIT_PREVIOUS_ASK_CANCEL_RE.test(msg.text)) {
+      for (const prev of [...openAsks]) {
+        if (prev.msgIdx < i) {
+          resolveAsk(prev, msg.created_at);
+          const prevCycleIdx = cycleAsks.indexOf(prev);
+          if (prevCycleIdx !== -1) {
+            cycleAsks.splice(prevCycleIdx, 1);
+            distinctiveTracker.remove(prev.dedupKey);
+          }
+        }
+      }
+      if (openAsks.length === 0) {
+        resetCycleAsks();
+      }
+    }
+
+    if (parsed && parsed.state === 'DONE') {
+      if (!scopedReply) {
+        latestDoneAt = msg.created_at;
+        for (const ask of [...openAsks]) {
+          if (canResolveDone(ask, i, msgMs)) {
+            resolveAsk(ask, msg.created_at);
+          }
+        }
+        if (openAsks.length === 0) {
+          resetCycleAsks();
+        }
+      }
+      scopedReply = false;
+      continue;
+    }
+
+    if (openAsks.length > 0) {
+      // 1. Explicit assistant auth verification (e.g., "Copper login complete. I verified the connection.")
+      const eligibleAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, i, msgMs));
+      if (eligibleAuth.length > 0) {
+        const confirmedKeys = evaluateAssistantAuthConfirmation(
+          msg.text,
+          parsed,
+          eligibleAuth,
+          cycleAsks,
+          getDistinctiveMap
+        );
+        for (const ask of eligibleAuth) {
+          if (confirmedKeys.has(ask.dedupKey)) {
+            resolveAsk(ask, msg.created_at);
+          }
+        }
+      }
+
+      // 2. Per-RUNNING causal progress pair (single-ask threads, or explicit `Needs operator: none`
+      // after a genuine operator auth/grant completion on multi-ask HQ threads)
+      const isExplicitNoOpRunning = Boolean(
+        parsed &&
+          parsed.state === 'RUNNING' &&
+          parsed.hadExplicitAskLine &&
+          parsed.items.length === 0 &&
+          !AGENT_STILL_NEEDS_AUTH_RE.test(msg.text)
+      );
+      if (
+        (cycleAsks.length <= 1 || isExplicitNoOpRunning) &&
+        parsed &&
+        parsed.state === 'RUNNING' &&
+        parsed.items.length === 0 &&
+        !AGENT_STILL_NEEDS_AUTH_RE.test(msg.text)
+      ) {
+        let priorHumanIdx = -1;
+        for (let j = i - 1; j >= 0; j--) {
+          if (!operatorTurn(j)) continue;
+          const receipt = dispatches.get(j);
+          if (receipt) {
+            let needsYouBeforeJ = 0;
+            if (!receipt.askMessageId && messages[j].created_by === 'user') {
+              for (const [k, blk] of parsedByIdx.entries()) {
+                if (k < j && blk.state === 'NEEDS YOU') needsYouBeforeJ++;
+              }
+            }
+            if (receipt.askMessageId || messages[j].created_by !== 'user' || needsYouBeforeJ !== 1) {
+              break;
+            }
+          }
+          if (isPureStatusOrLaneHousekeeping(operatorText(j))) continue;
+          priorHumanIdx = j;
+          break;
+        }
+        if (
+          priorHumanIdx !== -1 &&
+          !isMsgUnresolvedProgress(priorHumanIdx) &&
+          (cycleAsks.length <= 1 || isMsgAuthCompletion(priorHumanIdx))
+        ) {
+          if (cycleAsks.length <= 1) {
+            latestResolvedProgressHumanIdx = priorHumanIdx;
+            latestResolvedProgressRunningIdx = i;
+          }
+          const priorMs = Date.parse(messages[priorHumanIdx].created_at);
+          const priorText = operatorText(priorHumanIdx);
+          const openAuth = openAsks.filter((a) => a.isAuthAsk && canResolve(a, priorHumanIdx, priorMs));
+          if (cycleAsks.length <= 1) {
+            for (const ask of openAuth) {
+              resolveAsk(ask, messages[priorHumanIdx].created_at);
+            }
+          } else if (openAuth.length > 0) {
+            const multiAskScopeText = `${priorText}\n${msg.text}`;
+            const distinctiveMap = getDistinctiveMap();
+            const matchedCycleKeys = new Set(matchCycleAskKeys(multiAskScopeText, distinctiveMap));
+            const hasPluralAll = matchesPluralAllQuantifier(
+              multiAskScopeText,
+              cycleAsks.length,
+              openAuth.length,
+              matchedCycleKeys.size > 0
+            );
+            const scopeAcct = extractGrantAccount(priorText, msg.text);
+            const scopePerms = extractGrantPermissionSets(priorText, msg.text);
+            const scopeIssues = extractIssueKeysFromText(multiAskScopeText);
+            const scopeDate = extractGrantDateTag(priorText, msg.text);
+            const scopeTime = extractGrantTimeTag(priorText) ?? extractGrantTimeTag(msg.text);
+            for (const ask of openAuth) {
+              if (!hasPluralAll) {
+                if (matchedCycleKeys.size > 0 && !matchedCycleKeys.has(ask.dedupKey)) {
+                  continue;
+                }
+                const askAcct = extractGrantAccount(ask.askText, ask.bodyText);
+                if (scopeAcct && askAcct && scopeAcct !== askAcct) continue;
+                const askPerms = extractGrantPermissionSets(ask.askText, ask.bodyText);
+                if (
+                  scopePerms.size > 0 &&
+                  askPerms.size > 0 &&
+                  ![...scopePerms].some((p) => askPerms.has(p))
+                ) {
+                  continue;
+                }
+                const askIssues = extractIssueKeysFromText(`${ask.askText}\n${ask.bodyText.slice(0, 600)}`);
+                if (
+                  scopeIssues.size > 0 &&
+                  askIssues.size > 0 &&
+                  ![...scopeIssues].some((k) => askIssues.has(k))
+                ) {
+                  continue;
+                }
+                if (scopeDate) {
+                  const askDate = extractGrantDateTag(ask.askText, ask.bodyText);
+                  if (askDate && askDate !== scopeDate) continue;
+                }
+                if (scopeTime) {
+                  const askTime = extractGrantTimeTag(`${ask.askText}\n${ask.bodyText}`);
+                  if (askTime && askTime !== scopeTime) continue;
+                }
+              }
+              resolveAsk(ask, messages[priorHumanIdx].created_at);
+            }
+          }
+        }
+      }
+
+      if (openAsks.length === 0) {
+        resetCycleAsks();
+      }
+    }
+
+    const newAsk = timelineAskByIdx.get(i);
+    if (newAsk) {
+      const existingOpen = openAsks.find((a) => a.dedupKey === newAsk.dedupKey);
+      if (existingOpen) {
+        existingOpen.msgIdx = newAsk.msgIdx;
+        existingOpen.messageId = newAsk.messageId;
+        if (newAsk.messageId) existingOpen.mergedMessageIds.add(newAsk.messageId);
+        existingOpen.createdAt = newAsk.createdAt;
+        existingOpen.createdAtMs = newAsk.createdAtMs;
+        existingOpen.block = newAsk.block;
+        existingOpen.askText = newAsk.askText;
+        existingOpen.bodyText = newAsk.bodyText;
+        existingOpen.kind = newAsk.kind;
+        existingOpen.priority = newAsk.priority;
+        existingOpen.isAuthAsk = newAsk.isAuthAsk;
+        distinctiveTracker.upsert(existingOpen);
+      } else {
+        // Retire any open ask on the same thread that this newer message directly restates/supersedes
+        // (same grant permission set, same quoted choice, same draft target, or same-issue restatement).
+        for (const prev of [...openAsks]) {
+          if (supersedesOpenAskInThread(prev, newAsk)) {
+            resolveAsk(prev, newAsk.createdAt);
+            const prevCycleIdx = cycleAsks.indexOf(prev);
+            if (prevCycleIdx !== -1) {
+              cycleAsks.splice(prevCycleIdx, 1);
+              distinctiveTracker.remove(prev.dedupKey);
+            }
+          }
+        }
+        openAsks.push(newAsk);
+        const existingCycleIdx = cycleAsks.findIndex((a) => a.dedupKey === newAsk.dedupKey);
+        if (existingCycleIdx !== -1) {
+          cycleAsks[existingCycleIdx] = newAsk;
+        } else {
+          cycleAsks.push(newAsk);
+        }
+        distinctiveTracker.upsert(newAsk);
+        if (cycleAsks.length >= 2) hadMultiAskCycle = true;
+      }
+    }
+  }
+
+  const latestProgressAfterReplyAt =
+    !hadMultiAskCycle &&
+    latestResolvedProgressHumanIdx !== -1 &&
+    latestResolvedProgressRunningIdx > latestResolvedProgressHumanIdx
+      ? messages[latestResolvedProgressHumanIdx].created_at
+      : null;
+
+  // Map per-card resolutions for any stored SQLite cards passed in by warm sync
+  const resolvedCardIds = new Map<string, string>();
+  for (const c of storedCards ?? []) {
+    if (preWindowCardIds.has(c.id)) {
+      const resolvedPre = resolvedAsks.find((a) => a.cardId === c.id && a.resolvedAt);
+      if (resolvedPre?.resolvedAt) {
+        resolvedCardIds.set(c.id, resolvedPre.resolvedAt);
+      }
+      continue;
+    }
+
+    if (c.askMessageId) {
+      const stillOpenById = openAsks.some(
+        (a) => a.messageId === c.askMessageId || a.mergedMessageIds.has(c.askMessageId!)
+      );
+      if (stillOpenById) continue;
+      const resolvedById = [...resolvedAsks]
+        .reverse()
+        .find((a) => (a.messageId === c.askMessageId || a.mergedMessageIds.has(c.askMessageId!)) && a.resolvedAt);
+      if (resolvedById?.resolvedAt) {
+        resolvedCardIds.set(c.id, resolvedById.resolvedAt);
+        continue;
+      }
+    }
+
+    const stillOpenByFp = openAsks.some((a) => a.dedupKey === c.fingerprint);
+    if (stillOpenByFp) continue;
+    const resolvedByFp = [...resolvedAsks]
+      .reverse()
+      .find((a) => a.dedupKey === c.fingerprint && a.resolvedAt);
+    if (resolvedByFp?.resolvedAt) {
+      const cMs = Date.parse(c.askCreatedAt);
+      const rMs = Date.parse(resolvedByFp.resolvedAt);
+      if (!Number.isFinite(cMs) || !Number.isFinite(rMs) || rMs > cMs) {
+        resolvedCardIds.set(c.id, resolvedByFp.resolvedAt);
+      }
+    }
+  }
+
+  return {
+    unresolvedAsks: openAsks.filter((a) => a.msgIdx >= 0),
+    resolvedAsks,
+    resolvedCardIds,
+    timelineMessageIds,
+    timelineLatestMsByDedupKey,
+    hadMultiAskCycle,
+    latestDoneAt,
+    lastHumanIdx,
+    lastAuthConfirmIdx,
+    latestHumanReplyAt,
+    latestHumanMessage,
+    latestAuthConfirmAt,
+    latestProgressAfterReplyAt,
+  };
+}
+
+export function evaluateT3ThreadAsks(args: EvaluateT3ThreadAsksArgs): ThreadAskEvalResult {
+  const gen = evaluateT3ThreadAsksGen(args);
+  for (;;) {
+    const step = gen.next();
+    if (step.done) return step.value;
+  }
+}
+
+/**
+ * Cooperative async wrapper over `evaluateT3ThreadAsksGen` that yields to the Node event loop
+ * every ~8ms so even pathological 500×8KB threads never stall `/api/health` or live HTTP traffic.
+ */
+export async function evaluateT3ThreadAsksAsync(
+  args: EvaluateT3ThreadAsksArgs
+): Promise<ThreadAskEvalResult> {
+  const gen = evaluateT3ThreadAsksGen(args);
+  let sliceStart = performance.now();
+  for (;;) {
+    const step = gen.next();
+    if (step.done) return step.value;
+    if (performance.now() - sliceStart >= 8) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      sliceStart = performance.now();
+    }
+  }
+}
+
+/**
+ * Reuse an existing pure `evaluateT3ThreadAsks` result for warm sync when zero new mid-sync
+ * dispatches arrived and every stored open/snoozed card is represented inside the scanned window.
+ * Returns `null` if any stored card predates the scanned window and requires a full re-evaluation.
+ */
+export function resolveStoredCardsFromThreadEval(
+  evalResult: ThreadAskEvalResult,
+  storedCards: readonly StoredCardForEval[]
+): Map<string, string> | null {
+  for (const c of storedCards) {
+    const cMs = Date.parse(c.askCreatedAt);
+    const inTimelineById = Boolean(
+      c.askMessageId && evalResult.timelineMessageIds.has(c.askMessageId)
+    );
+    const latestFpMs = evalResult.timelineLatestMsByDedupKey.get(c.fingerprint);
+    const inTimelineByFp =
+      latestFpMs !== undefined && (!Number.isFinite(cMs) || latestFpMs >= cMs);
+    if (!inTimelineById && !inTimelineByFp) {
+      return null;
+    }
+  }
+
+  const resolvedCardIds = new Map<string, string>();
+  const openAsks = evalResult.unresolvedAsks;
+  const resolvedAsks = evalResult.resolvedAsks;
+  for (const c of storedCards) {
+    if (c.askMessageId) {
+      const stillOpenById = openAsks.some(
+        (a) => a.messageId === c.askMessageId || a.mergedMessageIds.has(c.askMessageId!)
+      );
+      if (stillOpenById) continue;
+      const resolvedById = [...resolvedAsks]
+        .reverse()
+        .find((a) => (a.messageId === c.askMessageId || a.mergedMessageIds.has(c.askMessageId!)) && a.resolvedAt);
+      if (resolvedById?.resolvedAt) {
+        resolvedCardIds.set(c.id, resolvedById.resolvedAt);
+        continue;
+      }
+    }
+
+    const stillOpenByFp = openAsks.some((a) => a.dedupKey === c.fingerprint);
+    if (stillOpenByFp) continue;
+    const resolvedByFp = [...resolvedAsks]
+      .reverse()
+      .find((a) => a.dedupKey === c.fingerprint && a.resolvedAt);
+    if (resolvedByFp?.resolvedAt) {
+      const cMs = Date.parse(c.askCreatedAt);
+      const rMs = Date.parse(resolvedByFp.resolvedAt);
+      if (!Number.isFinite(cMs) || !Number.isFinite(rMs) || rMs > cMs) {
+        resolvedCardIds.set(c.id, resolvedByFp.resolvedAt);
+      }
+    }
+  }
+  return resolvedCardIds;
+}
+
+export type LiveT3AskCheckResult =
+  | { status: 'unavailable' }
+  | { status: 'beyond_window' }
+  | { status: 'missing_thread' }
+  | { status: 'closed'; emptyThread?: boolean }
+  | { status: 'open'; ask: EvaluatedThreadAsk };
+
+/**
+ * Single-thread live preflight check run right before `/decide`, `/take-default`, or `/reply`
+ * dispatches to T3. Detects between-sync thread archival/deletion/settlement, human answers
+ * already posted in T3, cancelled/deleted ask messages, and edited ask/default contents.
+ */
+export async function checkLiveT3ThreadAskState(
+  config: RuntimeConfig,
+  threadId: string,
+  askMessageId: string,
+  storedDispatches?: DispatchedReplyRecord[]
+): Promise<LiveT3AskCheckResult> {
+  if (!isValidThreadId(threadId)) return { status: 'missing_thread' };
+  const esc = threadId.replace(/'/g, "''");
+  const threadRes = await runT3Sql<{
+    thread_id: string;
+    title: string | null;
+    archived_at: string | null;
+    deleted_at: string | null;
+    settled: number;
+  }>(
+    config,
+    `SELECT
+      thread_id,
+      title,
+      archived_at,
+      deleted_at,
+      ${SETTLED_THREAD_SQL} AS settled
+    FROM orchestration_v2_projection_threads t
+    WHERE t.thread_id = '${esc}'
+    LIMIT 1`
+  );
+  if (threadRes.error) return { status: 'unavailable' };
+  const threadRow = threadRes.rows.find((r) => r.thread_id === threadId);
+  if (!threadRow) return { status: 'missing_thread' };
+  if (threadRow.settled === 1 || threadRow.archived_at != null || threadRow.deleted_at != null) {
+    return { status: 'closed' };
+  }
+
+  const msgRes = await runT3Sql<{
+    message_id: string;
+    role: string;
+    created_by: string | null;
+    created_at: string;
+    run_id: string | null;
+    is_streaming: number | null;
+    msg_started_at: string | null;
+    msg_queue_position: number | string | null;
+    msg_input_intent: string | null;
+    msg_status: string | null;
+    msg_deleted_at: string | null;
+    msg_cancelled_at: string | null;
+    msg_canceled_at: string | null;
+    text: string | null;
+  }>(
+    config,
+    `SELECT
+      m.message_id,
+      m.role,
+      json_extract(m.payload_json, '$.createdBy') AS created_by,
+      m.created_at,
+      json_extract(m.payload_json, '$.runId') AS run_id,
+      COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
+      json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
+      json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
+      json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
+      json_extract(m.payload_json, '$.status') AS msg_status,
+      json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
+      json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
+      json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
+      COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
+    FROM orchestration_v2_projection_messages m
+    WHERE m.thread_id = '${esc}'
+    ORDER BY m.created_at DESC, m.message_id DESC
+    LIMIT 120`
+  );
+  if (msgRes.error) return { status: 'unavailable' };
+  const chronological = [...msgRes.rows].reverse();
+
+  // If the target askMessageId is older than the newest 120 messages (e.g. after 121+ neutral
+  // updates), fetch the target ask AND the complete intervening message range between the target
+  // and the newest 120 rows so we never miss an intervening answer, replacement, DONE, or
+  // cancellation. If the intervening gap is too large to cover completely, fail closed.
+  let fetchedOlderTargetAsk = false;
+  if (!chronological.some((m) => m.message_id === askMessageId) && isValidMessageId(askMessageId)) {
+    const escAsk = askMessageId.replace(/'/g, "''");
+    const selectCols = `SELECT
+        m.message_id,
+        m.role,
+        json_extract(m.payload_json, '$.createdBy') AS created_by,
+        m.created_at,
+        json_extract(m.payload_json, '$.runId') AS run_id,
+        COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
+        json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
+        json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
+        json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
+        json_extract(m.payload_json, '$.status') AS msg_status,
+        json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
+        json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
+        json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
+        COALESCE(json_extract(m.payload_json, '$.text'), '') AS text
+      FROM orchestration_v2_projection_messages m`;
+    const targetRes = await runT3Sql<(typeof msgRes.rows)[number]>(
+      config,
+      `${selectCols}
+      WHERE m.thread_id = '${esc}'
+        AND m.message_id = '${escAsk}'
+      LIMIT 1`
+    );
+    if (targetRes.error) return { status: 'unavailable' };
+    if (targetRes.rows.length > 0) {
+      const targetRow = targetRes.rows[0];
+      const existingIds = new Set(chronological.map((m) => m.message_id));
+      const intervening: (typeof msgRes.rows)[number][] = [targetRow];
+      const seenInterveningIds = new Set<string>([targetRow.message_id]);
+      let cursorAt = targetRow.created_at;
+      let cursorId = targetRow.message_id;
+      let bridged = false;
+      const PAGE_SIZE = 500;
+      const MAX_PAGES = 6; // Up to 3,000 intervening messages before failing closed
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const fetchSize = page === MAX_PAGES - 1 ? PAGE_SIZE + 1 : PAGE_SIZE;
+        const escCursorAt = cursorAt.replace(/'/g, "''");
+        const escCursorId = cursorId.replace(/'/g, "''");
+        const pageRes = await runT3Sql<(typeof msgRes.rows)[number]>(
+          config,
+          `${selectCols}
+          WHERE m.thread_id = '${esc}'
+            AND (
+              m.created_at > '${escCursorAt}'
+              OR (m.created_at = '${escCursorAt}' AND m.message_id > '${escCursorId}')
+            )
+          ORDER BY m.created_at ASC, m.message_id ASC
+          LIMIT ${fetchSize}`,
+          fetchSize
+        );
+        if (pageRes.error) return { status: 'unavailable' };
+        let hitExistingWindow = false;
+        for (const row of pageRes.rows) {
+          if (existingIds.has(row.message_id)) {
+            hitExistingWindow = true;
+            break;
+          }
+          if (!seenInterveningIds.has(row.message_id)) {
+            seenInterveningIds.add(row.message_id);
+            intervening.push(row);
+          }
+        }
+        if (hitExistingWindow || pageRes.rows.length < fetchSize) {
+          bridged = true;
+          break;
+        }
+        const lastRow = pageRes.rows[pageRes.rows.length - 1];
+        cursorAt = lastRow.created_at;
+        cursorId = lastRow.message_id;
+      }
+      if (!bridged) {
+        // Intervening range between target ask and newest window exceeds the automatic verification bound; fail closed without suggesting a futile retry.
+        return { status: 'beyond_window' };
+      }
+      chronological.unshift(...intervening);
+      fetchedOlderTargetAsk = true;
+    }
+  }
+
+  // Check optional turn_items / projection_runs cancellation/delivery metadata scoped strictly to
+  // the messages in `chronological` (chunked so large intervening ranges never hit SQL row caps)
+  // so hundreds of reasoning/tool turn_items never push a cancelled assistant message past the cap.
+  const isMissingSchemaStderr = (stderr?: string) => Boolean(stderr && /no such (?:table|column)/i.test(stderr));
+  const msgIdsInScope = Array.from(new Set(chronological.map((m) => m.message_id).filter(Boolean)));
+  const runIdsInScope = Array.from(
+    new Set(chronological.map((m) => m.run_id).filter((id): id is string => Boolean(id)))
+  );
+  const tiRows: Array<{
+    turn_item_id: string;
+    type?: string | null;
+    run_id: string | null;
+    turn_id: string | null;
+    message_id: string | null;
+    user_message_id: string | null;
+    status: string | null;
+    input_intent: string | null;
+    started_at: string | null;
+    completed_at: string | null;
+  }> = [];
+  const ID_CHUNK_SIZE = 150;
+  let turnItemsHasTypeCol = true;
+  for (let start = 0; start < msgIdsInScope.length; start += ID_CHUNK_SIZE) {
+    const chunk = msgIdsInScope.slice(start, start + ID_CHUNK_SIZE);
+    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const buildTurnItemsSql = (withTypeFilter: boolean) => `SELECT
+        turn_item_id,
+        ${withTypeFilter ? 'type,' : ''}
+        json_extract(payload_json, '$.runId') AS run_id,
+        json_extract(payload_json, '$.turnId') AS turn_id,
+        json_extract(payload_json, '$.messageId') AS message_id,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        status,
+        json_extract(payload_json, '$.inputIntent') AS input_intent,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.completedAt') AS completed_at
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id = '${esc}'
+        ${withTypeFilter ? "AND COALESCE(type, '') IN ('user_message', 'assistant_message', '')" : ''}
+        AND (
+          json_extract(payload_json, '$.messageId') IN (${idList})
+          OR json_extract(payload_json, '$.userMessageId') IN (${idList})
+          OR turn_item_id IN (${idList})
+        )`;
+    let tiRes = await runT3SqlDetailed<(typeof tiRows)[number]>(
+      config,
+      buildTurnItemsSql(turnItemsHasTypeCol),
+      1000
+    );
+    if (tiRes.error && turnItemsHasTypeCol && /no such column:\s*type\b/i.test(tiRes.stderr)) {
+      turnItemsHasTypeCol = false;
+      tiRes = await runT3SqlDetailed<(typeof tiRows)[number]>(
+        config,
+        buildTurnItemsSql(false),
+        1000
+      );
+    }
+    if (tiRes.error && !isMissingSchemaStderr(tiRes.stderr)) return { status: 'unavailable' };
+    if (tiRes.error && isMissingSchemaStderr(tiRes.stderr)) break;
+    tiRows.push(...tiRes.rows);
+    for (const ti of tiRes.rows) {
+      if (ti.run_id && !runIdsInScope.includes(ti.run_id)) runIdsInScope.push(ti.run_id);
+      if (ti.turn_id && !runIdsInScope.includes(ti.turn_id)) runIdsInScope.push(ti.turn_id);
+    }
+  }
+
+  const runsRows: Array<{
+    run_id: string;
+    status: string;
+    user_message_id: string | null;
+    started_at: string | null;
+    work_started_at: string | null;
+    completed_at: string | null;
+    payload_completed_at: string | null;
+    queue_position: number | string | null;
+    queue_held: number | boolean | null;
+  }> = [];
+  const totalChunks = Math.max(
+    Math.ceil(msgIdsInScope.length / ID_CHUNK_SIZE),
+    Math.ceil(runIdsInScope.length / ID_CHUNK_SIZE)
+  );
+  for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+    const msgChunk = msgIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
+    const runChunk = runIdsInScope.slice(chunkIdx * ID_CHUNK_SIZE, (chunkIdx + 1) * ID_CHUNK_SIZE);
+    const clauses: string[] = [];
+    if (runChunk.length > 0) {
+      clauses.push(`run_id IN (${runChunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
+    }
+    if (msgChunk.length > 0) {
+      clauses.push(
+        `json_extract(payload_json, '$.userMessageId') IN (${msgChunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`
+      );
+    }
+    if (clauses.length === 0) continue;
+    const runsRes = await runT3SqlDetailed<(typeof runsRows)[number]>(
+      config,
+      `SELECT
+        run_id,
+        status,
+        completed_at,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
+        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.queueHeld') AS queue_held
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id = '${esc}'
+        AND (${clauses.join(' OR ')})`,
+      1000
+    );
+    if (runsRes.error && !isMissingSchemaStderr(runsRes.stderr)) return { status: 'unavailable' };
+    if (runsRes.error && isMissingSchemaStderr(runsRes.stderr)) break;
+    runsRows.push(...runsRes.rows);
+  }
+
+  const tiByMsgId = new Map<string, (typeof tiRows)[number]>();
+  const recordTurnItemForKey = (key: string, ti: (typeof tiRows)[number]) => {
+    const existing = tiByMsgId.get(key);
+    const existingInactive = existing ? INACTIVE_TURN_STATUSES.has((existing.status ?? '').trim().toLowerCase()) : false;
+    const nextInactive = INACTIVE_TURN_STATUSES.has((ti.status ?? '').trim().toLowerCase());
+    if (existing && existingInactive && !nextInactive) return;
+    tiByMsgId.set(key, ti);
+  };
+  for (const ti of tiRows) {
+    if (ti.type && ti.type !== 'user_message' && ti.type !== 'assistant_message') continue;
+    if (ti.message_id) recordTurnItemForKey(ti.message_id, ti);
+    if (ti.user_message_id) recordTurnItemForKey(ti.user_message_id, ti);
+    if (ti.turn_item_id) recordTurnItemForKey(ti.turn_item_id, ti);
+  }
+  const runById = new Map<string, (typeof runsRows)[number]>();
+  const runsByUserMsgId = new Map<string, (typeof runsRows)[number][]>();
+  for (const r of runsRows) {
+    runById.set(r.run_id, r);
+    if (r.user_message_id) {
+      const list = runsByUserMsgId.get(r.user_message_id) ?? [];
+      list.push(r);
+      runsByUserMsgId.set(r.user_message_id, list);
+    }
+  }
+
+  const activeMessages: ThreadEvalMessage[] = [];
+  for (const m of chronological) {
+    if (!m.text || !m.text.trim()) continue;
+    const ti = tiByMsgId.get(m.message_id);
+    const run =
+      (m.run_id ? runById.get(m.run_id) : undefined) ??
+      (ti?.run_id ? runById.get(ti.run_id) : undefined) ??
+      (ti?.turn_id ? runById.get(ti.turn_id) : undefined) ??
+      runsByUserMsgId.get(m.message_id)?.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase())) ??
+      runsByUserMsgId.get(m.message_id)?.[0];
+    const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+    const tiStatus = (ti?.status ?? '').trim().toLowerCase();
+    const runStatus = (run?.status ?? '').trim().toLowerCase();
+    if (
+      INACTIVE_TURN_STATUSES.has(msgStatus) ||
+      nonEmptyString(m.msg_deleted_at) !== null ||
+      nonEmptyString(m.msg_cancelled_at) !== null ||
+      nonEmptyString(m.msg_canceled_at) !== null
+    ) {
+      continue;
+    }
+    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
+    if (run && (runStatus === 'rolled_back' || (m.role === 'user' && INACTIVE_TURN_STATUSES.has(runStatus)))) {
+      continue;
+    }
+    if (m.role === 'user') {
+      const deliveryState = classifyUserMessageDeliveryState({
+        turnItem: ti
+          ? {
+              inputIntent: ti.input_intent,
+              status: ti.status,
+              startedAt: ti.started_at,
+              completedAt: ti.completed_at,
+            }
+          : null,
+        run: run
+          ? {
+              status: run.status,
+              startedAt: run.started_at,
+              workStartedAt: run.work_started_at,
+              completedAt: run.payload_completed_at,
+              queuePosition: finiteNumber(run.queue_position),
+              queueHeld: Boolean(run.queue_held),
+            }
+          : null,
+        messagePayload: {
+          inputIntent: m.msg_input_intent,
+          startedAt: m.msg_started_at,
+          queuePosition: finiteNumber(m.msg_queue_position),
+        },
+      });
+      if (deliveryState === 'queued') continue;
+    }
+    activeMessages.push({
+      message_id: m.message_id,
+      role: m.role,
+      created_by: m.created_by,
+      created_at: m.created_at,
+      text: m.text,
+    });
+  }
+
+  const dispatches = matchDispatchedReplies(
+    activeMessages,
+    storedDispatches,
+    !fetchedOlderTargetAsk && activeMessages.length < 120
+  );
+  const evalRes = await evaluateT3ThreadAsksAsync({
+    threadId,
+    threadTitle: threadRow.title ?? threadId,
+    messages: activeMessages,
+    dispatches,
+  });
+  const liveAsk = evalRes.unresolvedAsks.find(
+    (a) => a.messageId === askMessageId || a.mergedMessageIds.has(askMessageId)
+  );
+  if (!liveAsk) return { status: 'closed', emptyThread: chronological.length === 0 };
+  return { status: 'open', ask: liveAsk };
+}
+
+export function markOperatorMessages(
+  messages: ThreadMessageItem[],
+  dispatched: DispatchedReplyRecord[] | undefined,
+  windowFull = false
+): ThreadMessageItem[] {
+  const matches = matchDispatchedReplies(messages.map((m) => ({
+    message_id: m.id, role: m.role, created_by: m.createdBy, created_at: m.createdAt, text: m.text,
+  })), dispatched, windowFull);
+  return messages.map((message, index) => {
+    const receipt = matches.get(index);
+    return receipt ? {
+      ...message,
+      sentByOperator: true,
+      dispatchedCardId: receipt.cardId,
+      dispatchedAskMessageId: receipt.askMessageId,
+      dispatchedRequestId: receipt.clientRequestId,
+    } : message;
+  });
 }
 
 function resolvePrReviewer(config: RuntimeConfig, repository: string): string | null {
@@ -1287,12 +5967,501 @@ export function normalizeOpenPullRequests(
     });
 }
 
+interface FilterT3MetadataResult {
+  metadataUnavailable: boolean;
+  metadataUnavailableThreads: Set<string>;
+  metadataError: string | null;
+}
+
+async function filterInactiveAndQueuedT3Messages(
+  config: RuntimeConfig,
+  msgsByThread: Map<string, RawCollectedMsgRow[]>,
+  activeRunsByThread: ReadonlyMap<string, ActiveRunInfo>,
+  runsMetadataError: string | null = null
+): Promise<FilterT3MetadataResult> {
+  const threadIds = Array.from(msgsByThread.keys()).filter((tid) => (msgsByThread.get(tid)?.length ?? 0) > 0);
+  if (threadIds.length === 0) {
+    return {
+      metadataUnavailable: Boolean(runsMetadataError),
+      metadataUnavailableThreads: new Set(),
+      metadataError: runsMetadataError,
+    };
+  }
+
+  const threadsUsingTurnItems = new Set<string>();
+  const threadsWithAssistantTurnItems = new Set<string>();
+  let turnItemsAvailable = true;
+  let turnItemsQueryFailed = false;
+  let turnItemsTableMissing = false;
+  let firstMetadataError: string | null = runsMetadataError;
+
+  // Query 1: Single batched presence query across all scanned threads (1 row per thread via GROUP BY).
+  for (let i = 0; i < threadIds.length && turnItemsAvailable; i += 350) {
+    const chunk = threadIds.slice(i, i + 350);
+    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3SqlDetailed<{ thread_id: string; has_assistant?: number; type?: string }>(
+      config,
+      `SELECT
+        thread_id,
+        MAX(CASE WHEN type = 'assistant_message' THEN 1 ELSE 0 END) AS has_assistant
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id IN (${idList})
+        AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
+      GROUP BY thread_id
+      LIMIT 400`
+    );
+    if (res.error) {
+      turnItemsAvailable = false;
+      if (isMissingTurnItemsTableError(res.stderr)) {
+        turnItemsTableMissing = true;
+      } else {
+        turnItemsQueryFailed = true;
+        firstMetadataError ??= res.error;
+      }
+      break;
+    }
+    for (const r of res.rows) {
+      if (!r || typeof r.thread_id !== 'string') continue;
+      threadsUsingTurnItems.add(r.thread_id);
+      if (Number(r.has_assistant) === 1 || r.type === 'assistant_message') {
+        threadsWithAssistantTurnItems.add(r.thread_id);
+      }
+    }
+  }
+
+  // Query 2: Batched flat turn_items detail lookup (never json_group_array/json_object so
+  // t3-history secret masking cannot corrupt nested JSON strings), grouped in TypeScript.
+  const turnItemByThreadAndMsg = new Map<string, RawTurnItemMetaRow>();
+  const turnItemsFailedThreads = new Set<string>();
+  if (turnItemsAvailable && threadsUsingTurnItems.size > 0) {
+    const TI_MSG_IDS_CHAR_BUDGET = 22_000;
+    const TI_MAX_MSG_IDS_PER_BATCH = 750;
+    interface TurnItemBatch {
+      threadIds: Set<string>;
+      msgIds: Set<string>;
+      msgIdChars: number;
+    }
+    const tiBatches: TurnItemBatch[] = [];
+    let currentBatch: TurnItemBatch = { threadIds: new Set(), msgIds: new Set(), msgIdChars: 0 };
+    for (const tid of threadsUsingTurnItems) {
+      for (const m of msgsByThread.get(tid) ?? []) {
+        if (!m.message_id) continue;
+        const estChars = m.message_id.length + 4;
+        if (
+          currentBatch.msgIds.size > 0 &&
+          (currentBatch.msgIdChars + estChars > TI_MSG_IDS_CHAR_BUDGET ||
+            currentBatch.msgIds.size >= TI_MAX_MSG_IDS_PER_BATCH ||
+            (currentBatch.threadIds.size >= 200 && !currentBatch.threadIds.has(tid)))
+        ) {
+          tiBatches.push(currentBatch);
+          currentBatch = { threadIds: new Set(), msgIds: new Set(), msgIdChars: 0 };
+        }
+        currentBatch.threadIds.add(tid);
+        if (!currentBatch.msgIds.has(m.message_id)) {
+          currentBatch.msgIds.add(m.message_id);
+          currentBatch.msgIdChars += estChars;
+        }
+      }
+    }
+    if (currentBatch.msgIds.size > 0) tiBatches.push(currentBatch);
+
+    const fetchTurnItemsFlat = async (
+      chunkThreadIds: string[],
+      chunkMsgIds: string[]
+    ): Promise<{ rows: RawTurnItemMetaRow[]; error: string | null }> => {
+      if (chunkThreadIds.length === 0 || chunkMsgIds.length === 0) {
+        return { rows: [], error: null };
+      }
+      const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+      const mIds = chunkMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+      const res = await runT3SqlDetailed<RawTurnItemMetaRow>(
+        config,
+        `SELECT
+          turn_item_id,
+          thread_id,
+          type,
+          status,
+          updated_at,
+          json_extract(payload_json, '$.runId') AS run_id,
+          json_extract(payload_json, '$.turnId') AS turn_id,
+          json_extract(payload_json, '$.messageId') AS message_id,
+          json_extract(payload_json, '$.inputIntent') AS input_intent,
+          json_extract(payload_json, '$.startedAt') AS started_at,
+          json_extract(payload_json, '$.completedAt') AS completed_at,
+          json_extract(payload_json, '$.queuePosition') AS queue_position,
+          json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+          json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id IN (${tIds})
+          AND type IN ('user_message', 'assistant_message')
+          AND (
+            json_extract(payload_json, '$.messageId') IN (${mIds})
+            OR turn_item_id IN (${mIds})
+          )
+        LIMIT ${T3_SQL_FLAT_BATCH_MAX_ROWS}`,
+        T3_SQL_FLAT_BATCH_MAX_ROWS
+      );
+      if (res.error) return { rows: [], error: res.error };
+      if (res.rows.length >= T3_SQL_FLAT_BATCH_MAX_ROWS && chunkMsgIds.length > 1) {
+        const mid = Math.ceil(chunkMsgIds.length / 2);
+        const left = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(0, mid));
+        const right = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds.slice(mid));
+        if (left.error || right.error) {
+          return { rows: [], error: left.error ?? right.error };
+        }
+        return { rows: [...left.rows, ...right.rows], error: null };
+      }
+      return { rows: res.rows, error: null };
+    };
+
+    const tiResults = await runWithConcurrency(tiBatches, T3_SQL_BATCH_CONCURRENCY, async (batch) => {
+      const chunkThreadIds = Array.from(batch.threadIds);
+      const chunkMsgIds = Array.from(batch.msgIds);
+      const res = await fetchTurnItemsFlat(chunkThreadIds, chunkMsgIds);
+      return { chunkThreadIds, res };
+    });
+
+    for (const { chunkThreadIds, res } of tiResults) {
+      if (res.error) {
+        for (const tid of chunkThreadIds) turnItemsFailedThreads.add(tid);
+        firstMetadataError ??= res.error;
+        continue;
+      }
+      for (const ti of res.rows) {
+        if (
+          !ti ||
+          typeof ti.turn_item_id !== 'string' ||
+          typeof ti.thread_id !== 'string' ||
+          (ti.type !== 'user_message' && ti.type !== 'assistant_message')
+        ) {
+          continue;
+        }
+        const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
+        const primaryKey = `${ti.thread_id}\0${msgKey}`;
+        if (!turnItemByThreadAndMsg.has(primaryKey)) {
+          turnItemByThreadAndMsg.set(primaryKey, ti);
+        }
+        const idKey = `${ti.thread_id}\0${ti.turn_item_id}`;
+        if (!turnItemByThreadAndMsg.has(idKey)) {
+          turnItemByThreadAndMsg.set(idKey, ti);
+        }
+      }
+    }
+  }
+
+  // Query 3: Batched flat projection_runs detail lookup (never json_group_array/json_object),
+  // grouped in TypeScript.
+  const RUNS_PRED_CHAR_BUDGET = 42_000;
+  const RUNS_MAX_KEYS_PER_BATCH = 600;
+  interface RunLookupBatch {
+    threadIds: Set<string>;
+    runIds: Set<string>;
+    userMsgIds: Set<string>;
+    predChars: number;
+  }
+  const runBatches: RunLookupBatch[] = [];
+  let currentRunBatch: RunLookupBatch = {
+    threadIds: new Set(),
+    runIds: new Set(),
+    userMsgIds: new Set(),
+    predChars: 0,
+  };
+  let hasRunLookupItems = false;
+
+  for (const tid of threadIds) {
+    for (const m of msgsByThread.get(tid) ?? []) {
+      const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
+      const rIds = [nonEmptyString(m.run_id), nonEmptyString(ti?.run_id), nonEmptyString(ti?.turn_id)].filter(
+        (id): id is string => id !== null
+      );
+      const userMsgId = m.role === 'user' && m.message_id ? m.message_id : null;
+      if (!userMsgId && rIds.length === 0) continue;
+      hasRunLookupItems = true;
+      const addedChars =
+        rIds.reduce((sum, id) => sum + (currentRunBatch.runIds.has(id) ? 0 : id.length + 4), 0) +
+        (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? userMsgId.length + 4 : 0);
+      const addedKeys =
+        rIds.filter((id) => !currentRunBatch.runIds.has(id)).length +
+        (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? 1 : 0);
+      if (
+        (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) &&
+        (currentRunBatch.predChars + addedChars > RUNS_PRED_CHAR_BUDGET ||
+          currentRunBatch.runIds.size + currentRunBatch.userMsgIds.size + addedKeys > RUNS_MAX_KEYS_PER_BATCH ||
+          (currentRunBatch.threadIds.size >= 200 && !currentRunBatch.threadIds.has(tid)))
+      ) {
+        runBatches.push(currentRunBatch);
+        currentRunBatch = { threadIds: new Set(), runIds: new Set(), userMsgIds: new Set(), predChars: 0 };
+      }
+      currentRunBatch.threadIds.add(tid);
+      for (const id of rIds) {
+        if (!currentRunBatch.runIds.has(id)) {
+          currentRunBatch.runIds.add(id);
+          currentRunBatch.predChars += id.length + 4;
+        }
+      }
+      if (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId)) {
+        currentRunBatch.userMsgIds.add(userMsgId);
+        currentRunBatch.predChars += userMsgId.length + 4;
+      }
+    }
+  }
+  if (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) {
+    runBatches.push(currentRunBatch);
+  }
+
+  const runsByRunId = new Map<string, RawRunMetaRow>();
+  const runsByThreadAndUserMsgId = new Map<string, RawRunMetaRow[]>();
+  let runsQueryFailed = Boolean(runsMetadataError);
+  let legacyRunsSchema = false;
+
+  const fetchRunsFlat = async (
+    chunkThreadIds: string[],
+    chunkRunIds: string[],
+    chunkUserMsgIds: string[]
+  ): Promise<{ rows: RawRunMetaRow[]; error: string | null; stderr: string }> => {
+    const predicates: string[] = [];
+    if (chunkRunIds.length > 0) {
+      predicates.push(`run_id IN (${chunkRunIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
+    }
+    if (chunkUserMsgIds.length > 0) {
+      predicates.push(
+        `json_extract(payload_json, '$.userMessageId') IN (${chunkUserMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`
+      );
+    }
+    if (chunkThreadIds.length === 0 || predicates.length === 0) {
+      return { rows: [], error: null, stderr: '' };
+    }
+    const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3SqlDetailed<RawRunMetaRow>(
+      config,
+      `SELECT
+        run_id,
+        thread_id,
+        status,
+        requested_at,
+        completed_at,
+        provider,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
+        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.queueHeld') AS queue_held
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id IN (${tIds})
+        AND (${predicates.join(' OR ')})
+      ORDER BY requested_at DESC
+      LIMIT ${T3_SQL_FLAT_BATCH_MAX_ROWS}`,
+      T3_SQL_FLAT_BATCH_MAX_ROWS
+    );
+    if (res.error) return res;
+    if (
+      res.rows.length >= T3_SQL_FLAT_BATCH_MAX_ROWS &&
+      (chunkRunIds.length > 1 || chunkUserMsgIds.length > 1)
+    ) {
+      const midRun = Math.ceil(chunkRunIds.length / 2);
+      const midMsg = Math.ceil(chunkUserMsgIds.length / 2);
+      const left = await fetchRunsFlat(
+        chunkThreadIds,
+        chunkRunIds.slice(0, midRun),
+        chunkUserMsgIds.slice(0, midMsg)
+      );
+      const right = await fetchRunsFlat(
+        chunkThreadIds,
+        chunkRunIds.slice(midRun),
+        chunkUserMsgIds.slice(midMsg)
+      );
+      if (left.error || right.error) {
+        return {
+          rows: [],
+          error: left.error ?? right.error,
+          stderr: left.stderr || right.stderr,
+        };
+      }
+      return { rows: [...left.rows, ...right.rows], error: null, stderr: '' };
+    }
+    return res;
+  };
+
+  const runResults = await runWithConcurrency(runBatches, T3_SQL_BATCH_CONCURRENCY, async (batch) =>
+    fetchRunsFlat(Array.from(batch.threadIds), Array.from(batch.runIds), Array.from(batch.userMsgIds))
+  );
+
+  for (const res of runResults) {
+    if (res.error) {
+      if (isLegacyRunsSchemaError(res.stderr)) {
+        legacyRunsSchema = true;
+      } else {
+        runsQueryFailed = true;
+        firstMetadataError ??= res.error;
+      }
+      continue;
+    }
+    const seenRunIdsInBatch = new Set<string>();
+    for (const r of res.rows) {
+      if (!r || typeof r.run_id !== 'string' || typeof r.thread_id !== 'string' || typeof r.status !== 'string') {
+        continue;
+      }
+      if (seenRunIdsInBatch.has(r.run_id)) continue;
+      seenRunIdsInBatch.add(r.run_id);
+      runsByRunId.set(r.run_id, r);
+      const uMsgId = nonEmptyString(r.user_message_id);
+      if (uMsgId) {
+        const key = `${r.thread_id}\0${uMsgId}`;
+        const list = runsByThreadAndUserMsgId.get(key) ?? [];
+        if (!list.some((existing) => existing.run_id === r.run_id)) {
+          list.push(r);
+          runsByThreadAndUserMsgId.set(key, list);
+        }
+      }
+    }
+  }
+  for (const list of runsByThreadAndUserMsgId.values()) {
+    if (list.length > 1) {
+      list.sort((a, b) => {
+        const ra = a.requested_at ?? '';
+        const rb = b.requested_at ?? '';
+        return ra < rb ? 1 : ra > rb ? -1 : 0;
+      });
+    }
+  }
+
+  // If turn_items table was absent on a modern v2 database (whose runs table has run_id/payload_json,
+  // or whose runs lookup also failed), treat turn_items metadata as unavailable rather than empty.
+  if (turnItemsTableMissing) {
+    if (!hasRunLookupItems && !runsQueryFailed && !legacyRunsSchema) {
+      const probe = await runT3SqlDetailed<{ run_id: string }>(
+        config,
+        `SELECT run_id FROM orchestration_v2_projection_runs LIMIT 1`
+      );
+      if (probe.error && isLegacyRunsSchemaError(probe.stderr)) {
+        legacyRunsSchema = true;
+      }
+    }
+    if (!legacyRunsSchema) {
+      turnItemsQueryFailed = true;
+      firstMetadataError ??= 'orchestration_v2_projection_turn_items unavailable';
+    }
+  }
+
+  const metadataUnavailableThreads = new Set<string>();
+  const globalMetadataUnavailable = turnItemsQueryFailed || runsQueryFailed;
+
+  for (const tid of threadIds) {
+    const msgs = msgsByThread.get(tid);
+    if (!msgs || msgs.length === 0) continue;
+    const metadataUnavailableForThread = globalMetadataUnavailable || turnItemsFailedThreads.has(tid);
+    if (metadataUnavailableForThread) {
+      metadataUnavailableThreads.add(tid);
+    }
+    const threadUsesTurnItems =
+      threadsUsingTurnItems.has(tid) && !metadataUnavailableForThread;
+    const threadHasAssistantTurnItems =
+      threadsWithAssistantTurnItems.has(tid) && !metadataUnavailableForThread;
+    const threadHasActiveRun = activeRunsByThread.has(tid);
+
+    const filtered: RawCollectedMsgRow[] = [];
+    for (const m of msgs) {
+      const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
+      const directId = nonEmptyString(m.run_id);
+      const tiRunId = nonEmptyString(ti?.run_id);
+      const tiTurnId = nonEmptyString(ti?.turn_id);
+      let run: RawRunMetaRow | null = null;
+      if (directId && runsByRunId.has(directId)) run = runsByRunId.get(directId)!;
+      else if (tiRunId && runsByRunId.has(tiRunId)) run = runsByRunId.get(tiRunId)!;
+      else if (tiTurnId && runsByRunId.has(tiTurnId)) run = runsByRunId.get(tiTurnId)!;
+      else {
+        const byMsg = runsByThreadAndUserMsgId.get(`${tid}\0${m.message_id}`);
+        if (byMsg && byMsg.length > 0) {
+          const preferred = byMsg.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase()));
+          run = preferred ?? byMsg[0];
+        }
+      }
+
+      const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+      const tiStatus = (ti?.status ?? '').trim().toLowerCase();
+      const runStatus = (run?.status ?? '').trim().toLowerCase();
+
+      if (
+        INACTIVE_TURN_STATUSES.has(msgStatus) ||
+        nonEmptyString(m.msg_deleted_at) !== null ||
+        nonEmptyString(m.msg_cancelled_at) !== null ||
+        nonEmptyString(m.msg_canceled_at) !== null
+      ) {
+        continue;
+      }
+      if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
+      if (run && runStatus === 'rolled_back') continue;
+
+      if (m.role === 'user') {
+        // Fail conservative when turn_items or projection_runs metadata could not be verified:
+        // never let unverified cancelled/deleted/queued user replies resolve open asks.
+        if (metadataUnavailableForThread) continue;
+        if (run && INACTIVE_TURN_STATUSES.has(runStatus)) continue;
+        const deliveryState = classifyUserMessageDeliveryState({
+          turnItem: ti
+            ? {
+                inputIntent: ti.input_intent,
+                status: ti.status,
+                startedAt: ti.started_at,
+                completedAt: ti.completed_at,
+                queuePosition: finiteNumber(ti.queue_position),
+                promotedToSteer: Boolean(ti.promoted_to_steer) || Boolean(ti.promoted_to_steering),
+              }
+            : null,
+          run: run
+            ? {
+                status: run.status,
+                startedAt: run.started_at,
+                workStartedAt: run.work_started_at,
+                completedAt: run.completed_at ?? run.payload_completed_at,
+                queuePosition: finiteNumber(run.queue_position),
+                queueHeld: Boolean(run.queue_held),
+              }
+            : null,
+          messagePayload: {
+            inputIntent: m.msg_input_intent,
+            startedAt: m.msg_started_at,
+            queuePosition: finiteNumber(m.msg_queue_position),
+          },
+          threadHasActiveRun,
+        });
+        if (deliveryState === 'queued') continue;
+        if (threadUsesTurnItems && !ti) {
+          const isStartingUnprojected =
+            run !== null &&
+            run.completed_at == null &&
+            (runStatus === 'starting' || runStatus === 'preparing');
+          const isInternalAgentMsg = m.created_by === 'agent';
+          if (!isStartingUnprojected && !isInternalAgentMsg) {
+            continue;
+          }
+        }
+      } else if (m.role === 'assistant') {
+        if (threadHasAssistantTurnItems && !ti && !Boolean(m.is_streaming)) {
+          continue;
+        }
+      }
+
+      filtered.push(m);
+    }
+    msgsByThread.set(tid, filtered);
+  }
+
+  const metadataUnavailable = globalMetadataUnavailable || metadataUnavailableThreads.size > 0;
+  return {
+    metadataUnavailable,
+    metadataUnavailableThreads,
+    metadataError: metadataUnavailable ? (firstMetadataError ?? 'T3 metadata query failed') : null,
+  };
+}
+
 export async function collectFromT3(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
   runtimeThreadIds: ReadonlySet<string> = new Set(),
   openThreadIds: readonly string[] = [],
-  options?: { reconcileCards?: boolean }
+  options?: CollectFromT3Options
 ): Promise<T3CollectionResult> {
   const since14d = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
   const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
@@ -1303,13 +6472,13 @@ export async function collectFromT3(
     incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0,
   };
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
-  const priorityIds = [...new Set([...openThreadIds, ...runtimeThreadIds])].filter(isValidThreadId)
+  const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
+  const priorityIds = [...new Set([...openThreadSet, ...runtimeThreadIds])].filter(isValidThreadId)
     .slice(0, 200).map((id) => "'" + id + "'").join(',') || 'NULL';
 
-  // 1. Active operator-opened root threads from last 14 days (never agent-opened or scheduled project threads)
-  const threadsRes = await runT3Sql<RawThreadRow>(
-    config,
-    `SELECT
+  // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
+  const pageSize = 200;
+  const threadQuery = `SELECT
       t.thread_id,
       t.project_id,
       t.title,
@@ -1317,7 +6486,27 @@ export async function collectFromT3(
       t.default_provider,
       t.updated_at,
       t.payload_json,
+      t.archived_at,
+      t.deleted_at,
       COUNT(*) OVER () AS total_threads,
+      t.updated_at >= '${since14d}' AS recent,
+      t.thread_id IN (SELECT r.thread_id FROM orchestration_v2_projection_runs r
+        WHERE r.completed_at IS NULL AND r.status IN ('running', 'starting')) AS has_active_run,
+      EXISTS (SELECT 1 FROM (
+        SELECT m.payload_json FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id = t.thread_id AND m.role = 'assistant'
+        ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${THREAD_DEEP_MSG_CEILING}
+      ) WHERE payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%') AS has_window_ask,
+      EXISTS (SELECT 1 FROM (
+        SELECT m.payload_json FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id = t.thread_id AND m.role = 'user'
+        ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${THREAD_DEEP_MSG_CEILING}
+      ) WHERE payload_json LIKE '%[Re: %') AS has_scoped_reply,
+      (
+        COALESCE(json_extract(t.payload_json, '$.unread'), 0) = 1
+        OR COALESCE(json_extract(t.payload_json, '$.unreadCount'), 0) > 0
+        OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
+      ) AS has_unread,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
@@ -1328,20 +6517,31 @@ export async function collectFromT3(
       AND t.thread_id NOT LIKE 'thread:project:%'
       AND t.thread_id NOT LIKE 'thread:delegated-task:%'
       AND t.thread_id NOT LIKE 'thread:subagent:%'
-      AND t.updated_at >= '${since14d}'
+      AND NOT ${SETTLED_THREAD_SQL}
       ${titleExclSql}
     ORDER BY CASE
+      WHEN t.updated_at < '${since14d}' THEN 4
       WHEN t.thread_id IN (${priorityIds}) OR json_extract(t.payload_json, '$.pendingRequestCount') > 0 THEN 0
       WHEN EXISTS (SELECT 1 FROM (
           SELECT m.payload_json FROM orchestration_v2_projection_messages m
-          WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT ${THREAD_MSG_WINDOW_SIZE}
-        ) WHERE payload_json LIKE '%NEEDS YOU%') THEN 1
+          WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${THREAD_DEEP_MSG_CEILING}
+        ) WHERE payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%') THEN 1
       WHEN json_extract(t.payload_json, '$.pinned') OR json_extract(t.payload_json, '$.openPullRequestCount') > 0 THEN 2
       ELSE 3 END, t.updated_at DESC, t.thread_id
-    LIMIT 200`
-  );
+    LIMIT ${pageSize}`;
+  const threads = new Map<string, RawThreadRow>();
+  let threadError: string | null = null;
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await runT3Sql<RawThreadRow>(config, `${threadQuery} OFFSET ${offset}`);
+    if (page.error) {
+      threadError = page.error;
+      break;
+    }
+    for (const row of page.rows) threads.set(row.thread_id, row);
+    if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) break;
+  }
 
-  if (threadsRes.error) {
+  if (threadError) {
     return {
       cards: [],
       workstreams: [],
@@ -1349,34 +6549,66 @@ export async function collectFromT3(
       projectsOk: false,
       draftComms: [],
       providerRuns24h: new Map(),
+      activeRunsByThread: new Map(),
+      threadVersions: new Map(),
       latestHumanReplyByThread: new Map(),
       latestHumanMessageByThread: new Map(),
       latestAuthConfirmByThread: new Map(),
       latestProgressAfterReplyByThread: new Map(),
       latestDoneAtByThread: new Map(),
-      coverage, pullRequestsByThread, t3Error: threadsRes.error,
+      coverage, pullRequestsByThread, t3Error: threadError,
     };
   }
 
-  // 1b. Active non-excluded T3 projects for direct New Workstream launch
+  // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');
-  const projectsRes = await runT3Sql<{
-    project_id: string;
-    title: string;
-    default_model_selection_json: string | null;
-  }>(
-    config,
-    `SELECT
-      p.project_id,
-      p.title,
-      p.default_model_selection_json
-    FROM projection_projects p
-    WHERE p.deleted_at IS NULL
-      AND p.archived_at IS NULL
-      ${projectTitleExclSql}
-    ORDER BY p.title COLLATE NOCASE ASC
-    LIMIT 100`
-  );
+  const [projectsRes, workersRes, runsRes, liveRuns] = await Promise.all([
+    runT3Sql<{
+      project_id: string;
+      title: string;
+      default_model_selection_json: string | null;
+    }>(
+      config,
+      `SELECT
+        p.project_id,
+        p.title,
+        p.default_model_selection_json
+      FROM projection_projects p
+      WHERE p.deleted_at IS NULL
+        AND p.archived_at IS NULL
+        ${projectTitleExclSql}
+      ORDER BY p.title COLLATE NOCASE ASC
+      LIMIT 100`
+    ),
+    runT3Sql<RawWorkerRow>(
+      config,
+      `SELECT
+        s.thread_id AS parent_id,
+        COALESCE(json_extract(s.payload_json, '$.title'), s.subagent_id) AS title,
+        COALESCE(s.status, 'idle') AS status,
+        s.updated_at
+      FROM orchestration_v2_projection_subagents s
+      JOIN orchestration_v2_projection_threads pt ON pt.thread_id = s.thread_id
+      WHERE s.updated_at >= '${since24h}'
+        AND pt.deleted_at IS NULL
+        AND pt.archived_at IS NULL
+        ${parentTitleExclSql}
+      ORDER BY s.updated_at DESC
+      LIMIT 200`
+    ),
+    runT3Sql<{ acct: string; runs: number; failed: number }>(
+      config,
+      `SELECT
+        COALESCE(provider_instance_id, provider) AS acct,
+        COUNT(*) AS runs,
+        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+      FROM orchestration_v2_projection_runs
+      WHERE requested_at >= '${since24h}'
+      GROUP BY 1`
+    ),
+    collectActiveRunsByThread(config),
+  ]);
+
   const projects: T3Project[] = projectsRes.rows
     .filter((p) => isValidProjectId(p.project_id) && !isExcludedThreadTitle(config, p.title))
     .map((p) => {
@@ -1401,7 +6633,9 @@ export async function collectFromT3(
       };
     });
 
-  const activeThreads = threadsRes.rows.filter((t) => {
+  const activeThreads = [...threads.values()].filter((t) => {
+    if (!isValidThreadId(t.thread_id)) return false;
+    if (t.archived_at != null || t.deleted_at != null) return false;
     if (isExcludedThreadTitle(config, t.title)) return false;
     if (isMetaThreadTitle(config, t.title)) return false;
     if (t.thread_id.startsWith('thread:project:')) return false;
@@ -1416,22 +6650,6 @@ export async function collectFromT3(
     return true;
   });
 
-  // 2. Fetch recent subagent workers (last 24h) from subagents projection
-  const workersRes = await runT3Sql<RawWorkerRow>(
-    config,
-    `SELECT
-      s.thread_id AS parent_id,
-      COALESCE(json_extract(s.payload_json, '$.title'), s.subagent_id) AS title,
-      COALESCE(s.status, 'idle') AS status,
-      s.updated_at
-    FROM orchestration_v2_projection_subagents s
-    JOIN orchestration_v2_projection_threads pt ON pt.thread_id = s.thread_id
-    WHERE s.updated_at >= '${since24h}'
-      ${parentTitleExclSql}
-    ORDER BY s.updated_at DESC
-    LIMIT 200`
-  );
-
   const workersByParent = new Map<string, RawWorkerRow[]>();
   for (const w of workersRes.rows) {
     if (!w.parent_id) continue;
@@ -1440,35 +6658,38 @@ export async function collectFromT3(
     workersByParent.set(w.parent_id, arr);
   }
 
-  // 3. Provider run counts in last 24h
-  const runsRes = await runT3Sql<{ acct: string; runs: number; failed: number }>(
-    config,
-    `SELECT
-      COALESCE(provider_instance_id, provider) AS acct,
-      COUNT(*) AS runs,
-      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-    FROM orchestration_v2_projection_runs
-    WHERE requested_at >= '${since24h}'
-    GROUP BY 1`
-  );
   const providerRuns24h = new Map<string, { runs: number; failed: number }>();
   for (const r of runsRes.rows) {
     providerRuns24h.set(r.acct, { runs: Number(r.runs), failed: Number(r.failed) });
   }
 
   // Six threads of 60 messages fit under the history reader's 400-row cap.
-  const topThreads = activeThreads.filter((t) => isValidThreadId(t.thread_id));
-  coverage.threadsOmitted = Math.max(0, Number(threadsRes.rows[0]?.total_threads ?? 0) - threadsRes.rows.length);
+  const recentThreads = activeThreads.filter((thread) => thread.recent !== 0 && isValidThreadId(thread.thread_id));
+  const topThreads = recentThreads.slice(0, 200);
+  const scannedIds = new Set(topThreads.map((thread) => thread.thread_id));
+  const allowedThreadIds = new Set(activeThreads.filter((t) => isValidThreadId(t.thread_id)).map((t) => t.thread_id));
+  const activeRunsByThread = new Map<string, ActiveRunInfo>();
+  for (const [tid, runInfo] of liveRuns.activeRunsByThread.entries()) {
+    if (allowedThreadIds.has(tid)) {
+      activeRunsByThread.set(tid, runInfo);
+    }
+  }
+  const threadVersions = new Map<string, string>();
+  coverage.threadsScanned = topThreads.length;
+  coverage.threadsOmitted = recentThreads.length - topThreads.length;
   const cards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
   const workstreams: Workstream[] = [];
   const draftComms: CommsItem[] = [];
+  const recoveredReplyIds: string[] = [];
   const latestHumanReplyByThread = new Map<string, string>();
   const latestHumanMessageByThread = new Map<string, LatestHumanMessageInfo>();
   const latestAuthConfirmByThread = new Map<string, string>();
   const latestProgressAfterReplyByThread = new Map<string, string>();
   const latestDoneAtByThread = new Map<string, string>();
+  const threadEvalInputsByThread = new Map<string, ThreadEvalInput>();
+  const omittedAskFingerprintsByThread = new Map<string, string[]>();
 
-  if (topThreads.length === 0) {
+  if (activeThreads.length === 0) {
     coverage.incomplete = coverage.threadsOmitted > 0;
     return {
       cards,
@@ -1477,6 +6698,8 @@ export async function collectFromT3(
       projectsOk: !projectsRes.error,
       draftComms,
       providerRuns24h,
+      activeRunsByThread,
+      threadVersions,
       latestHumanReplyByThread,
       latestHumanMessageByThread,
       latestAuthConfirmByThread,
@@ -1486,36 +6709,78 @@ export async function collectFromT3(
     };
   }
 
-  const msgsByThread = new Map<string, RawMsgRow[]>();
-  const THREAD_BATCH_SIZE = Math.floor(400 / THREAD_MSG_WINDOW_SIZE);
+  const msgsByThread = new Map<string, RawCollectedMsgRow[]>();
+  const rawScannedCountByThread = new Map<string, number>();
   const withMessages = topThreads.filter((thread) => thread.msg_count !== 0);
-  for (let b = 0; b < withMessages.length; b += THREAD_BATCH_SIZE) {
-    const batch = withMessages.slice(b, b + THREAD_BATCH_SIZE);
-    const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
-    const batchRes = await runT3Sql<RawMsgRow>(
-      config,
-      `WITH ranked AS (
-        SELECT
+  const msgSelectColumns = `
           m.message_id,
           m.thread_id,
           m.role,
           json_extract(m.payload_json, '$.createdBy') AS created_by,
           m.created_at,
+          json_extract(m.payload_json, '$.runId') AS run_id,
+          COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
+          json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
+          json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
+          json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
+          json_extract(m.payload_json, '$.status') AS msg_status,
+          json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
+          json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
+          json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
           CASE
             WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
             THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
             ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
-          END AS text,
-          ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC) AS rn
-        FROM orchestration_v2_projection_messages m
-        WHERE m.thread_id IN (${idList})
-      )
-      SELECT message_id, thread_id, role, created_by, created_at, text
-      FROM ranked
-      WHERE rn <= ${THREAD_MSG_WINDOW_SIZE}
-      ORDER BY thread_id, created_at ASC`
-    );
+          END AS text`;
+  const msgFlatSelectList = `
+          message_id,
+          thread_id,
+          role,
+          created_by,
+          created_at,
+          run_id,
+          is_streaming,
+          msg_started_at,
+          msg_queue_position,
+          msg_input_intent,
+          msg_status,
+          msg_deleted_at,
+          msg_cancelled_at,
+          msg_canceled_at,
+          text`;
 
+  const initialBatches: RawThreadRow[][] = [];
+  for (let b = 0; b < withMessages.length; b += INITIAL_MSG_THREAD_BATCH_SIZE) {
+    initialBatches.push(withMessages.slice(b, b + INITIAL_MSG_THREAD_BATCH_SIZE));
+  }
+
+  const initialBatchResults = await runWithConcurrency(
+    initialBatches,
+    T3_SQL_BATCH_CONCURRENCY,
+    async (batch) => {
+      const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
+      const batchRes = await runT3Sql<RawCollectedMsgRow>(
+        config,
+        `WITH ranked AS (
+          SELECT
+            ${msgSelectColumns},
+            ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.message_id DESC) AS rn
+          FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id IN (${idList})
+        )
+        SELECT
+          ${msgFlatSelectList}
+        FROM ranked
+        WHERE rn <= ${THREAD_MSG_WINDOW_SIZE}
+        ORDER BY thread_id, rn DESC
+        LIMIT ${T3_SQL_FLAT_BATCH_MAX_ROWS}`,
+        T3_SQL_FLAT_BATCH_MAX_ROWS
+      );
+      return { batch, batchRes };
+    }
+  );
+
+  for (const { batch, batchRes } of initialBatchResults) {
     if (batchRes.error) {
       return {
         cards: [],
@@ -1524,6 +6789,8 @@ export async function collectFromT3(
         projectsOk: !projectsRes.error,
         draftComms: [],
         providerRuns24h,
+        activeRunsByThread,
+        threadVersions,
         latestHumanReplyByThread,
         latestHumanMessageByThread,
         latestAuthConfirmByThread,
@@ -1533,14 +6800,184 @@ export async function collectFromT3(
       };
     }
 
+    const batchIds = new Set(batch.map((t) => t.thread_id));
     for (const m of batchRes.rows) {
+      if (!m || typeof m.message_id !== 'string' || typeof m.thread_id !== 'string') continue;
+      if (!batchIds.has(m.thread_id)) continue;
       const arr = msgsByThread.get(m.thread_id) ?? [];
       arr.push(m);
       msgsByThread.set(m.thread_id, arr);
     }
   }
 
-  for (const th of topThreads) {
+  for (const [tid, list] of msgsByThread.entries()) {
+    sortCollectedMsgsAsc(list);
+    rawScannedCountByThread.set(tid, list.length);
+  }
+
+  // Busy-thread reconnect coverage: only page back beyond the initial 60 messages when the
+  // initial 60-message window is full, has no unscoped DONE boundary, and the thread has open
+  // asks/activity requiring backfill. Reuse cached older messages when unchanged; otherwise fetch
+  // the remaining messages up to THREAD_DEEP_MSG_CEILING in batched single queries (never per-page loops).
+  const deepCandidates = withMessages.filter((th) => {
+    const initialCount = rawScannedCountByThread.get(th.thread_id) ?? 0;
+    if (initialCount < THREAD_MSG_WINDOW_SIZE || th.msg_count <= initialCount) return false;
+    const existing = msgsByThread.get(th.thread_id) ?? [];
+    const mayHavePreWindowScopedReply =
+      th.has_scoped_reply === 1 ||
+      Boolean(dispatchedRepliesByThread.get(th.thread_id)?.some((r) => Boolean(r.cardId)));
+    if (hasUnscopedDoneBoundary(existing, mayHavePreWindowScopedReply)) {
+      deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
+      return false;
+    }
+    return (
+      openThreadSet.has(th.thread_id) ||
+      runtimeThreadIds.has(th.thread_id) ||
+      dispatchedRepliesByThread.has(th.thread_id) ||
+      th.has_window_ask === 1 ||
+      th.has_unread === 1 ||
+      th.has_active_run === 1
+    );
+  });
+
+  interface UncachedDeepCandidate {
+    th: RawThreadRow;
+    cacheKey: string;
+    sig: string;
+    expectedOlder: number;
+  }
+  const uncachedDeepCandidates: UncachedDeepCandidate[] = [];
+
+  const deepOverlapStart = Math.max(0, THREAD_MSG_WINDOW_SIZE - 5);
+  for (const th of deepCandidates) {
+    const existing = msgsByThread.get(th.thread_id) ?? [];
+    const oldestInitial = existing[0];
+    const latestInitial = existing[existing.length - 1];
+    const cacheKey = getDeepScanCacheKey(config, th.thread_id);
+    const sig = `${th.updated_at}|${th.msg_count}|${latestInitial?.message_id ?? ''}|${latestInitial?.created_at ?? ''}|${oldestInitial?.message_id ?? ''}`;
+    const cachedOlder = getCachedDeepScan(cacheKey, sig);
+    if (cachedOlder) {
+      const seenMsgIds = new Set(existing.map((m) => m.message_id));
+      const freshOlder = cachedOlder.filter((row) => !seenMsgIds.has(row.message_id));
+      const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
+      msgsByThread.set(th.thread_id, combined);
+      rawScannedCountByThread.set(th.thread_id, combined.length);
+      continue;
+    }
+    uncachedDeepCandidates.push({
+      th,
+      cacheKey,
+      sig,
+      expectedOlder: Math.max(1, Math.min(th.msg_count, THREAD_DEEP_MSG_CEILING) - deepOverlapStart),
+    });
+  }
+
+  const deepBatches: UncachedDeepCandidate[][] = [];
+  let curDeepBatch: UncachedDeepCandidate[] = [];
+  let curDeepRows = 0;
+  for (const cand of uncachedDeepCandidates) {
+    if (
+      curDeepBatch.length > 0 &&
+      (curDeepBatch.length >= DEEP_BACKFILL_MAX_THREADS_PER_BATCH ||
+        curDeepRows + cand.expectedOlder > DEEP_BACKFILL_MAX_ROWS_PER_BATCH)
+    ) {
+      deepBatches.push(curDeepBatch);
+      curDeepBatch = [];
+      curDeepRows = 0;
+    }
+    curDeepBatch.push(cand);
+    curDeepRows += cand.expectedOlder;
+  }
+  if (curDeepBatch.length > 0) deepBatches.push(curDeepBatch);
+
+  const fetchDeepBatchFlat = async (
+    batch: UncachedDeepCandidate[]
+  ): Promise<{ rows: RawCollectedMsgRow[]; error: string | null }> => {
+    const idList = batch.map((c) => `'${c.th.thread_id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3Sql<RawCollectedMsgRow>(
+      config,
+      `WITH ranked AS (
+        SELECT
+          ${msgSelectColumns},
+          ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.message_id DESC) AS rn
+        FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id IN (${idList})
+      )
+      SELECT
+        ${msgFlatSelectList}
+      FROM ranked
+      WHERE rn > ${deepOverlapStart} AND rn <= ${THREAD_DEEP_MSG_CEILING}
+      ORDER BY thread_id, rn DESC
+      LIMIT ${T3_SQL_FLAT_BATCH_MAX_ROWS}`,
+      T3_SQL_FLAT_BATCH_MAX_ROWS
+    );
+    if (res.error) return { rows: [], error: res.error };
+    if (res.rows.length >= T3_SQL_FLAT_BATCH_MAX_ROWS && batch.length > 1) {
+      const mid = Math.ceil(batch.length / 2);
+      const left = await fetchDeepBatchFlat(batch.slice(0, mid));
+      const right = await fetchDeepBatchFlat(batch.slice(mid));
+      if (left.error || right.error) {
+        return { rows: [], error: left.error ?? right.error };
+      }
+      return { rows: [...left.rows, ...right.rows], error: null };
+    }
+    return { rows: res.rows, error: null };
+  };
+
+  const deepBatchResults = await runWithConcurrency(
+    deepBatches,
+    T3_SQL_BATCH_CONCURRENCY,
+    async (batch) => {
+      const res = await fetchDeepBatchFlat(batch);
+      return { batch, res };
+    }
+  );
+
+  for (const { batch, res } of deepBatchResults) {
+    if (res.error) continue;
+    const olderByThread = new Map<string, RawCollectedMsgRow[]>();
+    for (const m of res.rows) {
+      if (!m || typeof m.message_id !== 'string' || typeof m.thread_id !== 'string') continue;
+      const arr = olderByThread.get(m.thread_id) ?? [];
+      arr.push(m);
+      olderByThread.set(m.thread_id, arr);
+    }
+    for (const cand of batch) {
+      const existing = msgsByThread.get(cand.th.thread_id) ?? [];
+      const seenMsgIds = new Set(existing.map((m) => m.message_id));
+      const fetched = olderByThread.get(cand.th.thread_id) ?? [];
+      const freshOlder: RawCollectedMsgRow[] = [];
+      for (const row of fetched) {
+        if (seenMsgIds.has(row.message_id)) continue;
+        seenMsgIds.add(row.message_id);
+        freshOlder.push(row);
+      }
+      sortCollectedMsgsAsc(freshOlder);
+      const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
+      msgsByThread.set(cand.th.thread_id, combined);
+      rawScannedCountByThread.set(cand.th.thread_id, combined.length);
+      setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
+    }
+  }
+
+  const filterMeta = await filterInactiveAndQueuedT3Messages(
+    config,
+    msgsByThread,
+    activeRunsByThread,
+    liveRuns.runsMetadataError
+  );
+  if (filterMeta.metadataUnavailable) {
+    console.warn(
+      '[t3] turn_items/projection_runs metadata unavailable; withholding unverified user replies:',
+      filterMeta.metadataError
+    );
+  }
+
+  for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
+    if (threadIdx > 0) {
+      await yieldToEventLoop();
+    }
+    const th = activeThreads[threadIdx];
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(th.payload_json) as Record<string, unknown>;
@@ -1565,13 +7002,25 @@ export async function collectFromT3(
     const openPrs: OpenPullRequest[] = normalizeOpenPullRequests(rawPrs, config);
     const tracked = trackedPullRequests(rawPrs);
     pullRequestsByThread.set(th.thread_id, tracked);
-    coverage.threadsScanned++;
+
+    const rawScannedCount = rawScannedCountByThread.get(th.thread_id) ?? 0;
+    const hasOlderUnscanned = scannedIds.has(th.thread_id) && th.msg_count > rawScannedCount;
+    const dispatches = matchDispatchedReplies(
+      threadMsgs, dispatchedRepliesByThread.get(th.thread_id), hasOlderUnscanned
+    );
+    for (const receipt of dispatches.values()) {
+      if (receipt.resolveOnEcho && receipt.id) recoveredReplyIds.push(receipt.id);
+    }
+    const operatorTurn = (i: number) => threadMsgs[i].role === 'user' &&
+      (threadMsgs[i].created_by === 'user' || dispatches.has(i));
+    const operatorText = (i: number) =>
+      (threadMsgs[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
 
     // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';
     for (let i = threadMsgs.length - 1; i >= 0; i--) {
-      if (threadMsgs[i].role !== 'user' || threadMsgs[i].created_by !== 'user') continue;
-      const txt = (threadMsgs[i].text ?? '').trim();
+      if (!operatorTurn(i)) continue;
+      const txt = operatorText(i).trim();
       if (/^(?:use\s+|switch(?:\s+to)?\s+)?max\s+lane\b/i.test(txt)) {
         lane = 'max';
         break;
@@ -1582,149 +7031,52 @@ export async function collectFromT3(
       }
     }
 
-    // Find newest substantive human reply directly in T3 (ignoring housekeeping and matched single-card inbox dispatches)
-    const dispatchedIndices = findDispatchedMessageIndices(
-      threadMsgs,
-      dispatchedRepliesByThread.get(th.thread_id),
-      threadMsgs.length >= THREAD_MSG_WINDOW_SIZE
-    );
-    // Pure housekeeping directives (status check-ins, lane toggles, inbox echoes) never count as
-    // answering an open ask. Ordinary answers like "Use Postgres, and can you rebase first?" DO
-    // answer normal decision asks, while auth_grant cards separately require explicit auth completion.
-    const isPureStatusOrLaneHousekeeping = (txt: string): boolean => {
-      const trimmed = txt.trim().replace(/\s+/g, ' ');
-      return (
-        /^(?:status|updates?|eta|ping|checking\s+in|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+(?:done|there)|hello[?!.,\s]*(?:are\s+you\s+there)?|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*$/i.test(
-          trimmed
-        ) ||
-        /^all\s+done\s*[?!]*\?[?!]*$/i.test(trimmed) ||
-        /^(?:use\s+|switch(?:\s+to)?\s+)?(?:min|max)\s+lane[.!]*$/i.test(trimmed) ||
-        /^Sent message to .+\.$/i.test(trimmed) ||
-        /^Revise the draft for /i.test(trimmed) ||
-        /^Go with your default:/i.test(trimmed) ||
-        /^Confirmed sent\.$/i.test(trimmed)
-      );
-    };
-
-    const isHousekeepingText = (txt: string): boolean => {
-      const trimmed = txt.trim().replace(/\s+/g, ' ');
-      return (
-        isPureStatusOrLaneHousekeeping(trimmed) ||
-        /\b(?:without approval|(?:do not|don['’]?t) mark)\b/i.test(trimmed)
-      );
-    };
-
-    const isUnresolvedProgressFollowUp = (txt: string): boolean => {
-      // Strip optional lane prefix and server-appended "Attached files:" block before evaluating
-      // so file-only inbox replies ("See the attached files.\n\nAttached files:\n- ...") never
-      // count as a substantive progress reply that closes an open sign-in card.
-      const withoutAttachments = txt
-        .replace(/\n\nAttached files:\n[\s\S]*$/i, '')
-        .replace(/^(?:min|max)\s+lane\s*\n\n/i, '');
-      const trimmed = withoutAttachments.trim().replace(/\s+/g, ' ');
-      return (
-        !trimmed ||
-        /^see the attached files\.?$/i.test(trimmed) ||
-        isHousekeepingText(trimmed) ||
-        isAuthFollowUp(trimmed) ||
-        /^(?:ok(?:ay)?|k|got\s+it|understood|noted|thanks|thank\s+you|ty|thx|cool|sure|alright|roger|ack)(?:[,.\s!]+(?:ok(?:ay)?|thanks|thank\s+you|for\s+(?:the\s+|sending\s+(?:the\s+)?)?(?:link|url|code|info|update|heads\s+up|note)))*[.!\s]*$/i.test(
-          trimmed
-        ) ||
-        /^(?:hold(?:\s+on)?|wait(?:\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment))?|one\s+(?:sec(?:ond)?|min(?:ute)?|moment)|give\s+me\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment)|just\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment)|on\s+it|brb)[.!,\s]*$/i.test(
-          trimmed
-        ) ||
-        /\b(?:working\s+on\s+(?:it|this|that|signing|logging)|while\s+i\s+(?:handle|do|sign|log|finish)|hold\s+on\b|hold(?:\s+on)?\s+(?:this|that|it|off)|give\s+me\s+a\s+(?:sec(?:ond)?|min(?:ute)?|moment)|pause\s+(?:this|that|it)|skip\s+(?:this|that|it)\s+for\s+now)\b/i.test(
-          trimmed
-        )
-      );
-    };
-
-    let lastHumanIdx = -1;
-    let lastAuthConfirmIdx = -1;
-    for (let i = threadMsgs.length - 1; i >= 0; i--) {
-      if (threadMsgs[i].role !== 'user' || threadMsgs[i].created_by !== 'user') continue;
-      const msgText = threadMsgs[i].text ?? '';
-      if (dispatchedIndices.has(i)) continue;
-      if (lastAuthConfirmIdx === -1 && isExplicitAuthCompletion(msgText)) {
-        lastAuthConfirmIdx = i;
-        latestAuthConfirmByThread.set(th.thread_id, threadMsgs[i].created_at);
-      }
-      if (lastHumanIdx === -1 && !isHousekeepingText(msgText) && !isDecisionDeferral(msgText)) {
-        lastHumanIdx = i;
-        latestHumanReplyByThread.set(th.thread_id, threadMsgs[i].created_at);
-        latestHumanMessageByThread.set(th.thread_id, {
-          messageId: threadMsgs[i].message_id,
-          createdAt: threadMsgs[i].created_at,
-          text: msgText,
-        });
-      }
-      if (lastHumanIdx !== -1 && lastAuthConfirmIdx !== -1) break;
+    // Yield to the event loop between threads and cooperatively within large threads so syncs
+    // never starve `/api/health`.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
+    // produce identical results for both single-ask and multi-ask threads.
+    const evalResult = await evaluateT3ThreadAsksAsync({
+      threadId: th.thread_id,
+      threadTitle: th.title,
+      messages: threadMsgs,
+      dispatches,
+    });
+    if (scannedIds.has(th.thread_id)) {
+      threadEvalInputsByThread.set(th.thread_id, {
+        messages: threadMsgs,
+        dispatches,
+        evalResult,
+        hasOlderUnscanned,
+        metadataUnavailable:
+          filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
+      });
     }
-
-    // Track explicit DONE closing blocks AND per-RUNNING causal progress pairs across the fetched
-    // window. An earlier auth_grant clears on later progress ONLY when an unblocked RUNNING block
-    // (no Needs operator ask, and prose does not request/await/require sign-in) immediately follows
-    // a substantive, non-negative operator reply (with no unresolved/negative/hold/keep-open human
-    // reply sitting between that reply and the RUNNING block). Evaluating per RUNNING block ensures
-    // a later unrelated question AFTER the RUNNING block never resurrects an already-resolved ask.
-    const agentStillNeedsAuthRe =
-      /\b(?:still\s+(?:needs?|waiting\s+(?:for|on)|requires?|blocked\s+on|pending)|please\s+(?:sign[- ]?in|log[- ]?in|re-?auth(?:enticate)?|approve|grant|complete\s+(?:the\s+)?(?:sign[- ]?in|log[- ]?in|auth|grant))|waiting\s+(?:for|on)\s+(?:you\s+to\s+|your\s+)?(?:[\w-]+\s+){0,3}(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|re-?auth|approval)|blocked\s+until\s+(?:you(?:['’]?(?:re|ve)|\s+(?:are|have))?\s+)?(?:[\w-]+\s+){0,3}(?:sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|re-?auth(?:ed|enticated?)?|approv(?:e|ed)|grant(?:ed)?|auth(?:orized|enticated))|(?:cannot|can['’]?t|unable\s+to)\s+(?:continue|proceed|deploy|run|access|connect|fetch)\s+(?:until|without)\s+(?:you(?:['’]?(?:re|ve)|\s+(?:are|have))?\s+)?(?:[\w-]+\s+){0,3}(?:sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|re-?auth(?:ed|enticated?)?|approv(?:e|ed)|grant(?:ed)?|auth)|(?:once|after|when)\s+you\s+(?:(?:are|have)\s+(?:sign(?:ed)?[- ]?in|log(?:ged)?[- ]?in|re-?auth(?:ed|enticated?)?|approv(?:e|ed)|grant(?:ed)?)|sign[- ]?in|log[- ]?in|re-?auth(?:enticate)?|approve|complete\s+(?:the\s+)?(?:sign[- ]?in|log[- ]?in))|(?:once|after|when)\s+you['’](?:re|ve)\s+(?:signed[- ]?in|logged[- ]?in|re-?auth(?:ed|enticated)|approved|granted)|(?:session|token|login|sign[- ]?in|sso|oauth|auth(?:entication)?|credentials?)\s+(?:has\s+|is\s+)?expired\b|(?:sign[- ]?in|log[- ]?in)\s+again\b|you(?:['’]?re|\s+are)\s+not\s+(?:yet\s+)?(?:signed[- ]?in|logged[- ]?in|authenticated|authorized)\b|(?:needs?|requires?|awaiting|pending|blocked\s+on)\s+(?:you\s+to\s+|your\s+|operator\s+)?(?:[\w-]+\s+){0,3}(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code|re-?auth|credentials?)|(?:complete|finish)\s+(?:the\s+|your\s+)?(?:aws\s+|sso\s+|oauth\s+)?(?:sign[- ]?in|log[- ]?in|re-?auth(?:entication)?|grant))\b|\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b[^.\n]{0,35}\b(?:(?:is|was|has)\s+not|(?:isn['’]?t|wasn['’]?t|hasn['’]?t)|not)\s+(?:yet\s+)?(?:been\s+)?(?:complete(?:d)?|done|finished|granted|confirmed|verified|active|working)\b|(?<!\bno\s+)(?<!\bno\s+[a-z0-9_-]+\s+)\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b(?![^.\n]{0,35}\b(?:no\s+longer|not\s+(?:needed|required))\b)[^.\n]{0,35}\bstill\s+(?:needed|required|pending|missing|open|waiting)\b|(?<!\bno\s+)(?<!\bno\s+[a-z0-9_-]+\s+)\b(?:sign[- ]?in|log[- ]?in|auth(?:entication|orization)?|grant|device\s+code)\b(?![^.,;\n]{0,25}\b(?:no\s+longer|not\s+(?:needed|required))\b)[^.,;\n]{0,25}\b(?:(?:is|remains?)\s+)?(?:needed|required|pending|waiting)\b/i;
-    let latestResolvedProgressHumanIdx = -1;
-    let latestResolvedProgressRunningIdx = -1;
-    for (let i = 0; i < threadMsgs.length; i++) {
-      const msg = threadMsgs[i];
-      if (msg.role !== 'assistant' || !msg.text) continue;
-      const parsed = parseClosingBlock(msg.text);
-      if (parsed) {
-        if (parsed.state === 'DONE') {
-          latestDoneAtByThread.set(th.thread_id, msg.created_at);
-        } else if (
-          parsed.state === 'RUNNING' &&
-          parsed.items.length === 0 &&
-          !agentStillNeedsAuthRe.test(msg.text)
-        ) {
-          // Find the latest non-status/non-lane human message before this unblocked RUNNING block.
-          // Keep-open directives ("Do not mark this done yet", "without approval"), holds,
-          // plain acknowledgements, questions, file-only replies, and negative follow-ups act as
-          // barriers and do NOT qualify.
-          let priorHumanIdx = -1;
-          for (let j = i - 1; j >= 0; j--) {
-            if (threadMsgs[j].role !== 'user' || threadMsgs[j].created_by !== 'user') continue;
-            if (isPureStatusOrLaneHousekeeping(threadMsgs[j].text ?? '')) continue;
-            priorHumanIdx = j;
-            break;
-          }
-          if (
-            priorHumanIdx !== -1 &&
-            !isUnresolvedProgressFollowUp(threadMsgs[priorHumanIdx].text ?? '')
-          ) {
-            latestResolvedProgressHumanIdx = priorHumanIdx;
-            latestResolvedProgressRunningIdx = i;
-          }
-        }
-      }
+    if (evalResult.latestHumanReplyAt && evalResult.latestHumanMessage) {
+      latestHumanReplyByThread.set(th.thread_id, evalResult.latestHumanReplyAt);
+      latestHumanMessageByThread.set(th.thread_id, evalResult.latestHumanMessage);
     }
-    if (latestResolvedProgressHumanIdx !== -1 && latestResolvedProgressRunningIdx > latestResolvedProgressHumanIdx) {
-      latestProgressAfterReplyByThread.set(
-        th.thread_id,
-        threadMsgs[latestResolvedProgressHumanIdx].created_at
-      );
+    if (evalResult.latestAuthConfirmAt) {
+      latestAuthConfirmByThread.set(th.thread_id, evalResult.latestAuthConfirmAt);
     }
-    const latestDoneMs = latestDoneAtByThread.has(th.thread_id)
-      ? Date.parse(latestDoneAtByThread.get(th.thread_id)!)
-      : NaN;
+    if (evalResult.latestDoneAt) {
+      latestDoneAtByThread.set(th.thread_id, evalResult.latestDoneAt);
+    }
+    if (evalResult.latestProgressAfterReplyAt) {
+      latestProgressAfterReplyByThread.set(th.thread_id, evalResult.latestProgressAfterReplyAt);
+    }
+    const lastHumanIdx = evalResult.lastHumanIdx;
+    const latestDoneMs = evalResult.latestDoneAt ? Date.parse(evalResult.latestDoneAt) : NaN;
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    if (th.msg_count > THREAD_MSG_WINDOW_SIZE && !latestDoneAtByThread.has(th.thread_id)) {
+    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id)) {
       coverage.messageWindowsTruncated++;
     }
 
-    // Scan assistant messages after the applicable human cutoff:
-    // - Normal asks clear on lastHumanIdx (ordinary answer) or DONE.
-    // - Sign-in / auth_grant asks clear ONLY on lastAuthConfirmIdx (explicit completion) or DONE.
-    const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = [];
-    let latestAsstBlock: ParsedClosingBlock | null = null;
+    const unresolvedAsks: { idx: number; block: ParsedClosingBlock }[] = evalResult.unresolvedAsks
+      .filter((a): a is EvaluatedThreadAsk & { block: ParsedClosingBlock } => a.msgIdx >= 0 && Boolean(a.block))
+      .map((a) => ({ idx: a.msgIdx, block: a.block }));
     const latestDraftByKey = new Map<string, CommsItem>();
     const draftId = (contact: string, channel: string, body: string, askMsgId?: string | null) =>
       'draft_' +
@@ -1736,8 +7088,7 @@ export async function collectFromT3(
         .digest('hex')
         .slice(0, 20);
 
-    const scanStart = Math.min(lastHumanIdx, lastAuthConfirmIdx) + 1;
-    for (let i = scanStart; i < threadMsgs.length; i++) {
+    for (let i = lastHumanIdx + 1; i < threadMsgs.length; i++) {
       const msg = threadMsgs[i];
       if (msg.role !== 'assistant' || !msg.text) continue;
       const msgMs = Date.parse(msg.created_at);
@@ -1745,38 +7096,12 @@ export async function collectFromT3(
         Number.isFinite(latestDoneMs) && Number.isFinite(msgMs) && latestDoneMs > msgMs;
 
       const parsed = parseClosingBlock(msg.text, msg.created_at);
-      if (parsed) {
-        latestAsstBlock = parsed;
-        if (
-          !completedByDone &&
-          (parsed.state === 'FAILED' ||
-            (parsed.state === 'NEEDS YOU' &&
-              !(parsed.hadExplicitAskLine && parsed.items.length === 0)))
-        ) {
-          const primaryCheck = parsed.items[0]?.ask ?? msg.text.slice(0, 400);
-          const inferred = inferCardKindAndPriority(parsed.state, primaryCheck, false);
-          const isAuthAsk = inferred.kind === 'auth_grant';
-          // An auth_grant ask clears on later progress only after a substantive, non-negative
-          // operator reply followed by an unblocked RUNNING closing block.
-          const supersededByLaterProgress =
-            isAuthAsk &&
-            latestResolvedProgressHumanIdx !== -1 &&
-            i < latestResolvedProgressHumanIdx &&
-            latestResolvedProgressRunningIdx > latestResolvedProgressHumanIdx;
-          const answeredByHuman = isAuthAsk
-            ? i <= lastAuthConfirmIdx || supersededByLaterProgress
-            : i <= lastHumanIdx;
-          if (!answeredByHuman) {
-            unresolvedAsks.push({ idx: i, block: parsed });
-          }
-        }
-      }
 
       // Always extract explicit **Draft for X, channel** blocks after the latest human reply.
       // Key by (contact, channel, normalized ask) so distinct asks stay separate (even with
       // identical 80-char openings), while revisions of the SAME ask or explicit discard/replace
       // corrections retire the superseded older draft cleanly.
-      if (!completedByDone && i > lastHumanIdx) {
+      if (!completedByDone) {
         const drafts = extractDraftBlocks(msg.text);
         const askKey = parsed
           ? (parsed.items.length > 1
@@ -1881,7 +7206,7 @@ export async function collectFromT3(
       const items: NeedsOperatorItem[] = rawItems.map((it, idx) => {
         const itemClass = inferCardKindAndPriority(
           entry.block.state as 'NEEDS YOU' | 'FAILED',
-          `${it.ask} ${it.context ?? ''} ${it.defaultAction}`,
+          [it.ask, it.context, it.defaultAction].filter(Boolean).join('\n'),
           false
         );
         if (KIND_SEVERITY[itemClass.kind] > KIND_SEVERITY[kind]) {
@@ -1908,13 +7233,6 @@ export async function collectFromT3(
           : defaultEntries.length > 0
             ? defaultEntries.map(({ num, it }) => `${num}. ${it.defaultAction}`).join(' | ')
             : null;
-      const deadlinePkt = items.find((it) => it.deadlinePkt)?.deadlinePkt ?? null;
-      const dueAt =
-        items
-          .map((it) => it.deadlineAt)
-          .filter((d): d is string => Boolean(d) && Number.isFinite(Date.parse(d!)))
-          .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
-
       // Outbound drafts & auth grants are never eligible for one-tap Take Default;
       // multi-item cards are only one-tap reversible when EVERY item has a real reversible default.
       const reversibleDefault =
@@ -1941,8 +7259,7 @@ export async function collectFromT3(
         summary: primaryAsk,
         body: (askMsg.text ?? '').trim(),
         recommendedDefault: primaryDefault,
-        defaultDeadlinePkt: deadlinePkt,
-        dueAt,
+        ...cardDeadline(items),
         askMessageId: askMsg.message_id,
         reversibleDefault,
         items,
@@ -1986,7 +7303,7 @@ export async function collectFromT3(
       options?.reconcileCards === false
         ? new Map<(typeof candidates)[number], 'superseded_duplicate' | 'pr_merged' | 'pr_closed'>()
         : cardResolutions(candidates, pullRequestsByThread);
-    let outstanding = 0;
+    const openCandidates: (typeof candidates)[number][] = [];
     for (const card of candidates) {
       const reason = closures.get(card);
       if (reason) {
@@ -1994,8 +7311,92 @@ export async function collectFromT3(
           resolvedAt: new Date().toISOString() });
         continue;
       }
-      if (outstanding >= 10) {
+      openCandidates.push(card);
+    }
+
+    // Exclude asks already closed locally (done/hidden or actively snoozed in Command Inbox,
+    // unless a fresher re-asked episode should reopen a done card) BEFORE applying the
+    // per-thread 10-card cap so completed/hidden/snoozed cards never consume active open slots.
+    const isLocallyClosedCandidate = (card: (typeof openCandidates)[number]): boolean => {
+      const meta = options?.locallyClosedCardsByFingerprint?.get(card.fingerprint);
+      if (meta) {
+        if (meta.status === 'hidden' || meta.status === 'snoozed') return true;
+        if (meta.resolutionNote === 'settled_in_t3') return false;
+        const inputAskMs = Date.parse(card.askCreatedAt);
+        const existingAskMs = Date.parse(meta.askCreatedAt);
+        const resolvedMs = meta.resolvedAt ? Date.parse(meta.resolvedAt) : NaN;
+        const isFreshEpisode =
+          Number.isFinite(inputAskMs) &&
+          (meta.resolutionNote === 'pr_closed'
+            ? Boolean(card.askMessageId) &&
+              card.askMessageId !== (meta.askMessageId ?? null) &&
+              Number.isFinite(existingAskMs) &&
+              inputAskMs > existingAskMs
+            : Number.isFinite(resolvedMs) &&
+              inputAskMs > resolvedMs &&
+              (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
+        return !isFreshEpisode;
+      }
+      return Boolean(options?.locallyClosedAskKeys?.has(card.fingerprint));
+    };
+
+    const activeOpenCandidates = openCandidates.filter((card) => !isLocallyClosedCandidate(card));
+
+    // Apply preference rules + persisted manual priority overrides to compute each candidate's
+    // effective priority (and exclude rule-suppressed cards from active open slots) BEFORE
+    // ranking for the per-thread 10-card cap, while keeping each emitted card's raw basePriority
+    // intact so sync.ts re-evaluates fresh rules cleanly on upsert.
+    const capRules = options?.rules ? [...options.rules] : [];
+    const manualOverrides = options?.manualPriorityByFingerprint;
+    const storedOpenByFp = options?.storedOpenCardsByFingerprint;
+    const rankableOpen: {
+      card: (typeof activeOpenCandidates)[number];
+      rankCard: CapRankableCard;
+      origIdx: number;
+    }[] = [];
+    for (let origIdx = 0; origIdx < activeOpenCandidates.length; origIdx++) {
+      const card = activeOpenCandidates[origIdx];
+      const evaluated = capRules.length > 0 ? evaluateCardWithRules(card, capRules) : null;
+      if (evaluated && evaluated.status === 'hidden') {
+        cards.push(card);
+        continue;
+      }
+      const manualPrio = manualOverrides?.get(card.fingerprint);
+      const effectivePriority: Priority =
+        manualPrio ?? (evaluated ? evaluated.priority : card.priority);
+      const storedOpen = storedOpenByFp?.get(card.fingerprint);
+      const storedAnswered =
+        storedOpen &&
+        (storedOpen.askMessageId ?? null) === (card.askMessageId ?? null) &&
+        storedOpen.metadata?.answeredDecisions
+          ? storedOpen.metadata.answeredDecisions
+          : undefined;
+      const rankCard: CapRankableCard = {
+        ...card,
+        priority: effectivePriority,
+        ...(storedAnswered
+          ? { metadata: { ...card.metadata, answeredDecisions: storedAnswered } }
+          : {}),
+      };
+      rankableOpen.push({ card, rankCard, origIdx });
+    }
+
+    // Rank all open asks from the fetched message window deadline-first (matching browser UI
+    // sortOpenCards): overdue explicit dueAt < explicit Now < future explicit dueAt <
+    // undated urgent < undated high < undated normal < undated low, with oldest-first
+    // (createdAt ASC) tie-breaking BEFORE applying the per-thread 10-card cap.
+    const nowRankMs = Date.now();
+    const rankedOpen = rankableOpen.sort((a, b) => {
+      const cmp = compareOpenT3CardsForCap(a.rankCard, b.rankCard, nowRankMs);
+      if (cmp !== 0) return cmp;
+      return b.origIdx - a.origIdx;
+    });
+    let outstanding = 0;
+    const threadOmittedFingerprints: string[] = [];
+    for (const { card } of rankedOpen) {
+      if (outstanding >= PER_THREAD_OPEN_ASK_CAP) {
         coverage.asksOmitted++;
+        threadOmittedFingerprints.push(card.fingerprint);
         continue;
       }
       outstanding++;
@@ -2004,15 +7405,38 @@ export async function collectFromT3(
         if (!blockedOnMeSummary.includes(ask)) blockedOnMeSummary.push(ask);
       }
     }
+    if (threadOmittedFingerprints.length > 0) {
+      omittedAskFingerprintsByThread.set(th.thread_id, threadOmittedFingerprints);
+    }
 
-    const childWorkers = workersByParent.get(th.thread_id) ?? [];
+    const hasActiveRun = th.has_active_run === 1;
+    const childWorkers = hasActiveRun ? workersByParent.get(th.thread_id) ?? [] : [];
     const activeWorkers = childWorkers.filter(
       (w) => w.status === 'running' || w.status === 'starting' || w.status === 'queued'
     );
+    const activeRun = activeRunsByThread.get(th.thread_id) ?? null;
+    const queuedRunIds = liveRuns.queuedRunsByThread.get(th.thread_id) ?? [];
+    const latestMsg = threadMsgs[threadMsgs.length - 1];
+    threadVersions.set(
+      th.thread_id,
+      [
+        th.updated_at,
+        Number(th.msg_count),
+        latestMsg?.message_id ?? '',
+        latestMsg?.created_at ?? '',
+        activeRun ? `${activeRun.runId}:${activeRun.status}` : '',
+        queuedRunIds.slice().sort().join(','),
+        filterMeta.metadataUnavailableThreads.has(th.thread_id) ? 'meta_unavailable' : '',
+      ].join('|')
+    );
+
     for (const w of activeWorkers) {
       runningSummary.push(w.title);
     }
-    if (latestAsstBlock?.state === 'RUNNING' && runningSummary.length === 0) {
+    const effectiveHasActiveRun = Boolean(hasActiveRun || activeRun);
+    if (activeRun && runningSummary.length === 0) {
+      runningSummary.push(activeRun.status === 'starting' ? 'Turn starting' : 'Agent working');
+    } else if (effectiveHasActiveRun && runningSummary.length === 0) {
       runningSummary.push('Background turn running');
     }
     for (const pr of openPrs) {
@@ -2026,47 +7450,43 @@ export async function collectFromT3(
       ? 'failed'
       : blockedOnMeSummary.length > 0
         ? 'needs_you'
-        : activeWorkers.length > 0 || latestAsstBlock?.state === 'RUNNING'
+        : effectiveHasActiveRun
           ? 'running'
           : waitingOnOthersSummary.length > 0
             ? 'waiting_others'
             : 'idle';
 
-    const isImportant =
-      runtimeThreadIds.has(th.thread_id) ||
-      payload.pinned === true ||
-      blockedOnMeSummary.length > 0 ||
-      openPrs.length > 0 ||
-      activeWorkers.length > 0 ||
-      Number(th.msg_count) >= 10;
-
-    if (isImportant) {
-      workstreams.push({
-        id: `ws_${th.thread_id}`,
-        workspace,
-        title: th.title,
-        threadId: th.thread_id,
-        threadLink,
-        status: wsStatus,
-        activeProvider,
-        activeModel,
-        activeOptions,
-        lane,
-        blockedOnMeCount: blockedOnMeSummary.length,
-        waitingOnOthersCount: waitingOnOthersSummary.length,
-        runningWorkersCount: activeWorkers.length,
-        itemCount: Number(th.msg_count),
-        compactionRisk: Number(th.msg_count) >= 2000,
-        openPrs,
-        blockedOnMeSummary,
-        waitingOnOthersSummary,
-        runningSummary,
-        lastActivityAt: th.updated_at,
-      });
-    }
+    workstreams.push({
+      id: `ws_${th.thread_id}`,
+      workspace,
+      title: th.title,
+      threadId: th.thread_id,
+      threadLink,
+      status: wsStatus,
+      hasActiveRun: effectiveHasActiveRun,
+      activeProvider,
+      activeModel,
+      activeOptions,
+      activeRun,
+      lane,
+      blockedOnMeCount: blockedOnMeSummary.length,
+      waitingOnOthersCount: waitingOnOthersSummary.length,
+      runningWorkersCount: activeWorkers.length,
+      itemCount: Number(th.msg_count),
+      compactionRisk: Number(th.msg_count) >= 2000,
+      openPrs,
+      blockedOnMeSummary,
+      waitingOnOthersSummary,
+      runningSummary,
+      lastActivityAt: th.updated_at,
+    });
   }
 
-  coverage.incomplete = coverage.threadsOmitted > 0 || coverage.messageWindowsTruncated > 0 || coverage.asksOmitted > 0;
+  coverage.incomplete =
+    filterMeta.metadataUnavailable ||
+    coverage.threadsOmitted > 0 ||
+    coverage.messageWindowsTruncated > 0 ||
+    coverage.asksOmitted > 0;
   return {
     cards,
     workstreams,
@@ -2074,11 +7494,17 @@ export async function collectFromT3(
     projectsOk: !projectsRes.error,
     draftComms,
     providerRuns24h,
+    activeRunsByThread,
+    threadVersions,
     latestHumanReplyByThread,
     latestHumanMessageByThread,
     latestAuthConfirmByThread,
     latestProgressAfterReplyByThread,
     latestDoneAtByThread,
+    threadEvalInputsByThread,
+    recoveredReplyIds,
+    omittedAskFingerprintsByThread,
+    metadataUnavailable: filterMeta.metadataUnavailable,
     coverage, pullRequestsByThread, t3Error: null,
   };
 }

@@ -1,4 +1,4 @@
-import type { InboxCard, Priority } from './types';
+import type { InboxCard, Priority, Workstream } from './types';
 
 export type UrgencyLevel = 'urgent' | 'high' | 'normal' | 'low';
 
@@ -23,7 +23,7 @@ export interface UrgencyStyle {
 export interface DueChipInfo {
   label: string;
   tone: 'overdue' | 'soon' | 'later';
-  ms: number;
+  ms: number | null;
 }
 
 export interface OpenCardSection {
@@ -52,34 +52,59 @@ export function getAnsweredDecisionMap(
 export function getRemainingDecisionItems(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
 ): InboxCard['items'] {
-  const items = card.items ?? [];
+  const items = Array.isArray(card.items) ? card.items : [];
   if (items.length === 0) return [];
   const answered = getAnsweredDecisionMap(card);
-  if (Object.keys(answered).length === 0) return items;
-  return items.filter((_, idx) => !(String(idx) in answered));
+  const hasAnswered = Object.keys(answered).length > 0;
+  return items.filter(
+    (item, idx) =>
+      Boolean(item && typeof item === 'object') && (!hasAnswered || !(String(idx) in answered))
+  );
 }
 
-export function getNearestDueMs(
-  card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>> & Pick<InboxCard, 'dueAt' | 'items'>
-): number | null {
-  const candidates: number[] = [];
-  if (card.dueAt) {
-    const ms = Date.parse(card.dueAt);
-    if (Number.isFinite(ms)) candidates.push(ms);
-  }
-  const activeItems = getRemainingDecisionItems({
-    askMessageId: card.askMessageId ?? null,
-    items: card.items ?? [],
-    metadata: card.metadata ?? {},
+type DueCard = Pick<InboxCard, 'dueAt' | 'items'> &
+  Partial<Pick<InboxCard, 'askMessageId' | 'metadata' | 'defaultDeadlinePkt'>>;
+
+/** Use the same clock and its own label for the badge, queue, and rail. */
+function effectiveDeadline(card: DueCard, nowMs: number): { ms: number | null; label: string | null } {
+  const rawItems = Array.isArray(card.items) ? card.items : [];
+  const items = getRemainingDecisionItems({
+    askMessageId: card.askMessageId, metadata: card.metadata ?? {}, items: rawItems,
   });
-  for (const it of activeItems) {
-    if (it.deadlineAt) {
-      const ms = Date.parse(it.deadlineAt);
-      if (Number.isFinite(ms)) candidates.push(ms);
+  let ms: number | null = null;
+  let label: string | null = null;
+  function consider(at: string | null | undefined, pkt: string | null | undefined) {
+    const timestamp = at ? Date.parse(at) : NaN;
+    if (Number.isFinite(timestamp) && (ms === null || timestamp < ms)) {
+      ms = timestamp;
+      label = pkt ?? null;
+    }
+    if (pkt === 'Now' && (ms === null || nowMs < ms)) {
+      ms = nowMs;
+      label = 'Now';
     }
   }
-  if (candidates.length === 0) return null;
-  return Math.min(...candidates);
+  // dueAt can be a cached roll-up of an already answered decision.
+  if (!rawItems.length) {
+    consider(card.dueAt, card.defaultDeadlinePkt);
+  } else {
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      consider(item.deadlineAt, item.deadlinePkt);
+    }
+    // Some older cards have a clock only at card level.
+    if (
+      items.length > 0 &&
+      !rawItems.some((item) => Boolean(item && typeof item === 'object' && item.deadlineAt))
+    ) {
+      consider(card.dueAt, null);
+    }
+  }
+  return { ms, label };
+}
+
+export function getNearestDueMs(card: DueCard, nowMs = Date.now()): number | null {
+  return effectiveDeadline(card, nowMs).ms;
 }
 
 export function getUrgencyLevel(
@@ -89,7 +114,7 @@ export function getUrgencyLevel(
   if (card.priority === 'urgent') {
     return 'urgent';
   }
-  const dueMs = getNearestDueMs(card);
+  const dueMs = getNearestDueMs(card, nowMs);
   if (
     card.priority === 'high' ||
     card.kind === 'connector_alert' ||
@@ -161,41 +186,28 @@ function formatDurationCompact(absMs: number): string {
   return `${days}d`;
 }
 
-export function formatDueChip(
-  card: Partial<Pick<InboxCard, 'askMessageId' | 'metadata'>> & Pick<InboxCard, 'dueAt' | 'items'>,
-  nowMs = Date.now()
-): DueChipInfo | null {
-  const dueMs = getNearestDueMs(card);
-  if (dueMs === null) return null;
-  const delta = dueMs - nowMs;
+const pktDay = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: 'numeric', month: 'short' });
+const pktWeekday = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', weekday: 'short' });
+const pktClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
 
-  if (delta <= 0) {
-    return {
-      label: `Overdue ${formatDurationCompact(-delta)}`,
-      tone: 'overdue',
-      ms: dueMs,
-    };
-  }
-  if (delta <= 24 * 3600 * 1000) {
-    return {
-      label: `Due ${formatDurationCompact(delta)}`,
-      tone: 'soon',
-      ms: dueMs,
-    };
-  }
-  try {
-    const dt = new Date(dueMs);
-    const label = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Karachi',
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    }).format(dt);
-    return { label, tone: 'later', ms: dueMs };
-  } catch {
-    return { label: `Due ${formatDurationCompact(delta)}`, tone: 'later', ms: dueMs };
-  }
+export function formatDueChip(card: DueCard, nowMs = Date.now()): DueChipInfo {
+  const { ms: dueMs, label } = effectiveDeadline(card, nowMs);
+  if (dueMs === null) return { label: 'No deadline', tone: 'later', ms: null };
+  const delta = dueMs - nowMs;
+  if (delta < 0) return { label: `Overdue ${formatDurationCompact(-delta)}`, tone: 'overdue', ms: dueMs };
+  if (delta === 0) return { label: 'Now', tone: 'soon', ms: dueMs };
+
+  // Date-only asks have a sort time, but the operator never specified that clock.
+  const dateOnly = label && !/:|\d\s*(?:am|pm)\b/i.test(label);
+  const today = delta < 86400_000 && pktDay.format(dueMs) === pktDay.format(nowMs);
+  const day = today ? 'Today' : dateOnly || delta >= 6 * 86400_000 ? pktDay.format(dueMs) : pktWeekday.format(dueMs);
+  return {
+    label: dateOnly ? `Due ${day}` : `Due ${day} ${pktClock.format(dueMs)} PKT`,
+    tone: delta <= 86400_000 ? 'soon' : 'later',
+    ms: dueMs,
+  };
 }
 
 export function formatElapsedShort(iso: string | null | undefined, nowMs = Date.now()): string {
@@ -212,48 +224,107 @@ export function formatElapsedShort(iso: string | null | undefined, nowMs = Date.
   return `${days}d`;
 }
 
-/**
- * Strict Open queue order requested by the operator:
- * 1. Urgent first (yes/no)
- * 2. When it is needed by (earliest dueAt first, undated last)
- * 3. Longest elapsed wait time since askCreatedAt (oldest first)
- * 4. Stable ID tie-breaker
- */
-export function sortOpenCards(cards: InboxCard[]): InboxCard[] {
-  const urgentRank = (c: InboxCard) => (c.priority === 'urgent' ? 0 : 1);
-  const dueKey = (c: InboxCard) => getNearestDueMs(c) ?? Number.POSITIVE_INFINITY;
-  const askKey = (c: InboxCard) => {
-    const ms = Date.parse(c.askCreatedAt);
-    return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
-  };
-  return cards.slice().sort((a, b) => {
-    return (
-      urgentRank(a) - urgentRank(b) ||
-      dueKey(a) - dueKey(b) ||
-      askKey(a) - askKey(b) ||
-      a.id.localeCompare(b.id)
-    );
-  });
+const PRIORITY_ORDER = { urgent: 0, high: 1, normal: 2, low: 3 };
+const SECTION_LABELS = { due: 'Due', urgent: 'Urgent', waiting: 'Waiting' } as const;
+
+function queueSection(card: InboxCard, dueMs: number | null): OpenCardSection['id'] {
+  if (dueMs !== null) return 'due';
+  return card.priority === 'urgent' ? 'urgent' : 'waiting';
 }
 
-export function groupOpenCards(sortedCards: InboxCard[]): OpenCardSection[] {
-  const urgent: InboxCard[] = [];
-  const due: InboxCard[] = [];
-  const waiting: InboxCard[] = [];
+export function sortOpenCards(cards: InboxCard[], nowMs = Date.now()): InboxCard[] {
+  const ranks = { due: 0, urgent: 1, waiting: 2 };
+  return cards.map((card) => {
+    const dueMs = getNearestDueMs(card, nowMs);
+    const ask = Date.parse(card.askCreatedAt);
+    return {
+      card, group: ranks[queueSection(card, dueMs)], due: dueMs ?? Infinity,
+      priority: PRIORITY_ORDER[card.priority], ask: Number.isFinite(ask) ? ask : Infinity,
+    };
+  }).sort((a, b) =>
+    a.group - b.group || a.due - b.due || a.priority - b.priority || a.ask - b.ask ||
+    a.card.id.localeCompare(b.card.id)
+  ).map(({ card }) => card);
+}
 
-  for (const c of sortedCards) {
-    if (c.priority === 'urgent') {
-      urgent.push(c);
-    } else if (getNearestDueMs(c) !== null) {
-      due.push(c);
-    } else {
-      waiting.push(c);
-    }
-  }
-
+/** Preserve the sorted queue so visible rows and keyboard navigation agree. */
+export function groupOpenCards(sortedCards: InboxCard[], nowMs = Date.now()): OpenCardSection[] {
   const sections: OpenCardSection[] = [];
-  if (urgent.length > 0) sections.push({ id: 'urgent', label: 'Urgent', cards: urgent });
-  if (due.length > 0) sections.push({ id: 'due', label: 'Due', cards: due });
-  if (waiting.length > 0) sections.push({ id: 'waiting', label: 'Waiting', cards: waiting });
+  for (const card of sortedCards) {
+    const id = queueSection(card, getNearestDueMs(card, nowMs));
+    if (sections.at(-1)?.id !== id) sections.push({ id, label: SECTION_LABELS[id], cards: [] });
+    sections.at(-1)!.cards.push(card);
+  }
   return sections;
+}
+
+export interface WorkstreamBlockingMeta {
+  primaryCard: InboxCard | null;
+  due: DueChipInfo | null;
+}
+
+/** Resolves each thread's highest-priority open blocking card and its matching fulfillment due chip. */
+export function getWorkstreamBlockingMap(
+  cards: InboxCard[],
+  nowMs = Date.now()
+): Map<string, WorkstreamBlockingMeta> {
+  const byThread = new Map<string, InboxCard[]>();
+  for (const card of cards) {
+    if (!card || card.status !== 'open' || !card.threadId) continue;
+    const list = byThread.get(card.threadId);
+    if (list) list.push(card);
+    else byThread.set(card.threadId, [card]);
+  }
+  const result = new Map<string, WorkstreamBlockingMeta>();
+  for (const [threadId, threadCards] of byThread) {
+    const primaryCard = sortOpenCards(threadCards, nowMs)[0] ?? null;
+    result.set(threadId, {
+      primaryCard,
+      due: primaryCard ? formatDueChip(primaryCard, nowMs) : null,
+    });
+  }
+  return result;
+}
+
+/**
+ * Sorts `Blocked on you` workstreams in the exact same deadline priority order as `Needs you`:
+ * overdue -> now -> future -> undated (urgent/failed before waiting), older-first tie-break.
+ */
+export function sortBlockedWorkstreams(
+  workstreams: Workstream[],
+  cards: InboxCard[],
+  nowMs = Date.now()
+): Workstream[] {
+  const blockingByThread = getWorkstreamBlockingMap(cards, nowMs);
+  const ranks = { due: 0, urgent: 1, waiting: 2 };
+  return workstreams
+    .map((ws) => {
+      const primary = blockingByThread.get(ws.threadId)?.primaryCard ?? null;
+      const dueMs = primary ? getNearestDueMs(primary, nowMs) : null;
+      const group =
+        dueMs !== null
+          ? ranks.due
+          : primary?.priority === 'urgent' || ws.status === 'failed'
+            ? ranks.urgent
+            : ranks.waiting;
+      const priority = primary
+        ? PRIORITY_ORDER[primary.priority]
+        : ws.status === 'failed'
+          ? PRIORITY_ORDER.urgent
+          : PRIORITY_ORDER.normal;
+      const failedRank = ws.status === 'failed' ? 0 : 1;
+      const rawTime = primary ? Date.parse(primary.askCreatedAt) : Date.parse(ws.lastActivityAt);
+      const ask = Number.isFinite(rawTime) ? rawTime : Infinity;
+      return { ws, group, due: dueMs ?? Infinity, priority, failedRank, ask };
+    })
+    .sort(
+      (a, b) =>
+        a.group - b.group ||
+        a.due - b.due ||
+        a.priority - b.priority ||
+        a.ask - b.ask ||
+        a.failedRank - b.failedRank ||
+        a.ws.id.localeCompare(b.ws.id)
+    )
+    .map(({ ws }) => ws);
 }

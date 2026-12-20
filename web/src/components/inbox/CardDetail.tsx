@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ArrowLeft, Check, CheckCheck, Clock, ExternalLink, EyeOff, Loader2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
+import { needsReplyContext } from '../../../../server/src/services/reply-context';
+import { isOperatorTurn } from '@/components/composer/reply-matching';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
@@ -12,12 +14,21 @@ import { PromptComposer, type PromptComposerHandle } from '@/components/composer
 import { useCardReply } from '@/components/composer/useCardReply';
 import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import {
+  draftStorageKey as decisionDraftStorageKey,
+  hasMultipleDecisionAsksInPlay,
+  isDraftEmpty,
+  reconcileDecisionDraftAfterConflict,
+  type DecisionDraft,
+} from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
+import { TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { stripClosingBlock, stripDraftBlock } from '@/components/rich/text';
 import { SignalMeter } from '@/components/SignalMeter';
 import { ToneBadge } from '@/components/ToneBadge';
+import { Banner, BannerAction, BannerActions, BannerDescription, BannerTitle } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { DropdownContent, DropdownLabel, DropdownMenu, DropdownTrigger } from '@/components/ui/dropdown';
 import { MenuItem } from '@/components/ui/menu-item';
@@ -30,10 +41,18 @@ import {
   clearScopedDraft,
   readScopedDraft,
   scopedDraftKey,
+  sha256Hex,
   simpleTextHash,
+  writeCardDraft,
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+  notifyEditableContainerUnmounting,
+} from '@/lib/shortcut-guard';
+import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, InboxCard, Priority, ThreadMessageItem, TrackerItem } from '@/lib/types';
@@ -50,7 +69,9 @@ const STATUS_LABELS: Record<InboxCard['status'], string> = {
 };
 
 function toChatMessage(item: ThreadMessageItem): ChatMessage {
-  const operator = item.role === 'user' && item.createdBy === 'user';
+  const operator =
+    isOperatorTurn(item) ||
+    (item.role === 'user' && item.createdBy === null && item.deliveryState === 'queued');
   return {
     id: item.id,
     side: operator ? 'out' : 'in',
@@ -58,7 +79,7 @@ function toChatMessage(item: ThreadMessageItem): ChatMessage {
     sentAt: item.createdAt,
     text: item.text,
     truncated: item.truncated,
-    delivery: operator ? 'read' : undefined,
+    delivery: operator ? (item.deliveryState === 'queued' ? 'queued' : 'read') : undefined,
   };
 }
 
@@ -157,11 +178,43 @@ export interface CardDetailProps {
   onBack?: () => void;
   sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onRetryConnection?: () => void;
 }
 
+export function buildCardStatusGuard(
+  card: Pick<InboxCard, 'status' | 'updatedAt' | 'askMessageId'>
+): {
+  expectedStatus: InboxCard['status'];
+  expectedUpdatedAt: string;
+  expectedAskMessageId: string | null;
+} {
+  return {
+    expectedStatus: card.status,
+    expectedUpdatedAt: card.updatedAt,
+    expectedAskMessageId: card.askMessageId ?? null,
+  };
+}
+
+export function buildUndoCardStatusGuard(
+  card: Pick<InboxCard, 'id' | 'askMessageId'>,
+  expectedStatusFallback: InboxCard['status'],
+  snapshot: DashboardSnapshot
+): {
+  expectedStatus: InboxCard['status'];
+  expectedUpdatedAt: string | null;
+  expectedAskMessageId: string | null;
+} {
+  const updated = snapshot.cards.find((c) => c.id === card.id);
+  return {
+    expectedStatus: updated?.status ?? expectedStatusFallback,
+    expectedUpdatedAt: updated?.updatedAt ?? null,
+    expectedAskMessageId: updated ? (updated.askMessageId ?? null) : (card.askMessageId ?? null),
+  };
+}
+
 /**
- * One card, as three stacked rows that never overlap: a 48px header with the card's actions,
+ * One card, as three stacked rows that never overlap: a responsive header with the card's actions,
  * the conversation with the ask opened in full, and a dock with the decisions and the reply
  * field. Mount it with `key={card.id}` so each card starts from its own state.
  */
@@ -180,6 +233,7 @@ export function CardDetail({
   onBack,
   sseDisconnected = false,
   providerCatalog = [],
+  onRefreshCatalog,
   onRetryConnection,
 }: CardDetailProps) {
   const open = card.status === 'open';
@@ -188,10 +242,50 @@ export function CardDetail({
   const online = useOnlineStatus();
   const toastLink = useMemo(() => cardToastRef(card), [card]);
   const runtimeRequest = useMemo(() => parseT3RuntimeRequest(card.metadata), [card.metadata]);
-  const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null);
+  const snapshotActiveRun = useMemo(() => {
+    if (!card.threadId) return null;
+    return (
+      snapshot.activeRunsByThread?.[card.threadId] ??
+      snapshot.workstreams.find((w) => w.threadId === card.threadId)?.activeRun ??
+      null
+    );
+  }, [card.threadId, snapshot.activeRunsByThread, snapshot.workstreams]);
+  const [awaitingReplySince, setAwaitingReplySince] = useState<number | null>(null);
+  const timeline = useThreadTimeline(card.threadId, card.askMessageId ?? null, {
+    snapshotActiveRun,
+    awaitingReply: awaitingReplySince !== null,
+  });
   const decision = useDecisionDraft(card);
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  const decisionRef = useRef(decision);
+  decisionRef.current = decision;
   const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
+  const detailRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<PromptComposerHandle | null>(null);
+  const mountedDetailRef = useRef(true);
+  useEffect(() => {
+    mountedDetailRef.current = true;
+    return () => {
+      mountedDetailRef.current = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const node = detailRef.current;
+    return () => {
+      notifyEditableContainerUnmounting(node);
+    };
+  }, []);
+
+  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft } | null>(null);
+  const handledDecisionConflictIdsRef = useRef<Set<string>>(new Set());
+  const [decisionConflict, setDecisionConflict] = useState<{
+    cardId: string;
+    askMessageId: string | null;
+    message: string;
+    keptUnansweredCount: number;
+    nonRetryable?: boolean;
+  } | null>(null);
 
   const clearAfterEnqueueRef = useRef<() => void>(() => undefined);
   const restoreFilesRef = useRef<(files: File[]) => void>(() => undefined);
@@ -201,37 +295,41 @@ export function CardDetail({
   const messageQueue = useMessageQueue({
     card,
     timelineMessages: timeline.messages,
+    activeRun: timeline.activeRun,
+    hasQueuedMessages: timeline.hasQueuedMessages,
+    disableInternalPolling: true,
     online,
     onClearComposer: () => {
+      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft };
       decision.clear();
       clearAfterEnqueueRef.current();
     },
-    onRestoreDraft: (text, files, decisions, attachments) => {
-      // Preserve any separate unsent text already typed in the composer rather than overwriting it.
-      const existing = decision.draft.note.trim();
-      const merged = existing && existing !== text.trim() ? `${text}\n\n${existing}` : text;
-      decision.setNote(merged);
+    onRestoreDraft: (text, files, decisions, attachments, opts) => {
+      // Preserve any separate unsent text already typed in the composer rather than overwriting it,
+      // unless switching directly from editing another queued bubble.
+      const liveCard = cardRef.current;
+      const liveDecision = decisionRef.current;
+      const existing = liveDecision.draft.note.trim();
+      const merged =
+        !opts?.replaceExisting && existing && existing !== text.trim()
+          ? `${text}\n\n${existing}`
+          : text;
+      if (opts?.expectedQuestionsHash !== undefined) {
+        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash });
+      } else {
+        liveDecision.setNote(merged);
+      }
       if (Array.isArray(decisions) && decisions.length > 0) {
-        for (const sel of decisions) {
-          if (
-            sel.choice === 'default' ||
-            sel.choice === 'approve' ||
-            sel.choice === 'override' ||
-            sel.choice === 'hold' ||
-            sel.choice === 'done'
-          ) {
-            decision.setChoice(sel.index, sel.choice);
-            if (sel.choice === 'override' && typeof sel.overrideText === 'string') {
-              decision.setText(sel.index, sel.overrideText);
-            }
-          }
-        }
+        liveDecision.restoreSelections(decisions, {
+          replaceExisting: opts?.replaceExisting,
+          baseDefaults: opts?.decisionBaseDefaults,
+        });
       }
       if (files.length > 0) {
         restoreFilesRef.current(files);
       } else if (Array.isArray(attachments) && attachments.length > 0) {
         cardToast.warning('Re-attach files before resending', {
-          ...cardToastRef(card),
+          ...cardToastRef(liveCard),
           description: `${attachments.length} previously attached ${attachments.length === 1 ? 'file was' : 'files were'} not preserved across page reload.`,
         });
       }
@@ -241,11 +339,133 @@ export function CardDetail({
       unconfirmedFromQueueRef.current(payload, startedAt);
     },
     onDelivered: (payload) => {
+      setDecisionConflict(null);
       deliveredFromQueueRef.current(payload);
     },
     onSnapshot,
     onRefreshTimeline: timeline.refresh,
   });
+
+  // Two-tab stale decision conflict recovery: when POST /api/cards/:id/decide rejects with 409,
+  // refresh /api/snapshot immediately, surface a clear conflict alert/toast ("nothing was sent"),
+  // render Tab B's confirmed answers without keeping them reopened, and preserve Tab A's staged
+  // choices for items that are STILL unanswered after the refresh.
+  useEffect(() => {
+    const failedConflict = messageQueue.items.find(
+      (item) =>
+        item.delivery === 'failed' &&
+        item.errorStatus === 409 &&
+        !item.timedOut &&
+        item.payload.kind === 'decide' &&
+        !handledDecisionConflictIdsRef.current.has(item.id)
+    );
+    if (!failedConflict) return;
+    handledDecisionConflictIdsRef.current.add(failedConflict.id);
+    const conflictCardId = card.id;
+    const conflictAskId = card.askMessageId ?? null;
+    const previousDraft =
+      lastClearedDecisionDraftRef.current?.cardId === conflictCardId
+        ? lastClearedDecisionDraftRef.current.draft
+        : null;
+    const submittedDecisions = failedConflict.payload.decisions ?? [];
+    const submittedNote = failedConflict.text;
+    const submittedFiles = failedConflict.payload.files ?? [];
+    const detailMessage =
+      failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage)
+        ? failedConflict.errorMessage
+        : 'Another tab or sync already answered or updated one or more items on this card.';
+
+    const isNonRetryable = failedConflict.nonRetryable === true;
+    messageQueue.cancelQueued(failedConflict.id);
+    setDecisionConflict({
+      cardId: conflictCardId,
+      askMessageId: conflictAskId,
+      message: detailMessage,
+      keptUnansweredCount: 0,
+      nonRetryable: isNonRetryable,
+    });
+    cardToast.warning(
+      isNonRetryable ? 'Check original thread in T3' : 'Decision conflict — nothing was sent',
+      {
+        ...toastLink,
+        description: isNonRetryable ? detailMessage : `${detailMessage} Refreshed the latest answers.`,
+      }
+    );
+
+    void api
+      .getSnapshot()
+      .then((fresh) => {
+        onSnapshot(fresh);
+        const freshCard = fresh.cards.find((c) => c.id === conflictCardId) ?? card;
+        const reconciled = reconcileDecisionDraftAfterConflict({
+          currentDraft: decisionRef.current.draft,
+          previousDraft,
+          submittedDecisions,
+          submittedNote,
+          refreshedCard: freshCard,
+        });
+        const keptUnansweredCount = Object.values(reconciled.rows).filter(
+          (row) => row.choice !== null || row.text.trim().length > 0
+        ).length;
+        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
+          decisionRef.current.replaceDraft(reconciled);
+          if (submittedFiles.length > 0 && freshCard.status === 'open') {
+            restoreFilesRef.current(submittedFiles);
+          }
+          setDecisionConflict((prev) =>
+            prev && prev.cardId === conflictCardId
+              ? { ...prev, askMessageId: freshCard.askMessageId ?? null, keptUnansweredCount }
+              : prev
+          );
+        } else {
+          writeCardDraft(
+            decisionDraftStorageKey(conflictCardId),
+            isDraftEmpty(reconciled) ? null : JSON.stringify(reconciled)
+          );
+        }
+      })
+      .catch(() => {
+        const fallback = reconcileDecisionDraftAfterConflict({
+          currentDraft: decisionRef.current.draft,
+          previousDraft,
+          submittedDecisions,
+          submittedNote,
+          refreshedCard: cardRef.current,
+        });
+        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
+          decisionRef.current.replaceDraft(fallback);
+        } else {
+          writeCardDraft(
+            decisionDraftStorageKey(conflictCardId),
+            isDraftEmpty(fallback) ? null : JSON.stringify(fallback)
+          );
+        }
+      });
+  }, [messageQueue.items, messageQueue.cancelQueued, card, onSnapshot, toastLink]);
+
+  useEffect(() => {
+    setDecisionConflict((prev) =>
+      prev && (prev.cardId !== card.id || prev.askMessageId !== (card.askMessageId ?? null)) ? null : prev
+    );
+  }, [card.id, card.askMessageId]);
+
+  useEffect(() => {
+    setAwaitingReplySince(messageQueue.agentWorking ? messageQueue.agentWorkingSince : null);
+  }, [messageQueue.agentWorking, messageQueue.agentWorkingSince]);
+
+  const siblingAskSummaries = useMemo(() => {
+    if (!card.threadId) return [];
+    const out: string[] = [];
+    for (const other of snapshot.cards) {
+      if (other.id === card.id || other.threadId !== card.threadId || other.status !== 'open') continue;
+      const base = (other.summary || other.title || '').trim();
+      if (base) out.push(base);
+      for (const it of other.items ?? []) {
+        if (it?.ask?.trim()) out.push(it.ask.trim());
+      }
+    }
+    return out;
+  }, [card.id, card.threadId, snapshot.cards]);
 
   const reply = useCardReply({
     card,
@@ -254,6 +474,13 @@ export function CardDetail({
     onSent: timeline.refresh,
     knownMessageIds,
     timelineReady: timeline.state === 'ready',
+    includeAskContext: Boolean(card.threadId) && needsReplyContext(
+      card,
+      hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
+        siblingAskSummaries.length > 0,
+      timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
+    ),
+    siblingAskSummaries,
     queue: messageQueue,
   });
   clearAfterEnqueueRef.current = reply.clearDraftAfterEnqueue;
@@ -263,13 +490,74 @@ export function CardDetail({
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
+  const serverDraftBody =
+    originalDraft ||
+    (typeof card.metadata.draftText === 'string' ? card.metadata.draftText.trim() : '') ||
+    (card.body ?? '');
   const originalDraftHash = useMemo(() => simpleTextHash(originalDraft), [originalDraft]);
   const draftStorageKey = useMemo(
     () => scopedDraftKey(card.workspace, 'card-draft', card.id),
     [card.workspace, card.id]
   );
-  const draftContact = typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : card.sender;
-  const draftChannel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : card.channel;
+  const draftId =
+    typeof card.metadata.draftId === 'string' && card.metadata.draftId.trim()
+      ? card.metadata.draftId.trim()
+      : typeof card.metadata.commsId === 'string' && card.metadata.commsId.trim()
+        ? card.metadata.commsId.trim()
+        : null;
+  // Match server `cardDraft()` metadata extraction verbatim (never substitute card.sender / card.channel
+  // into expectedDraftContact / expectedDraftChannel, otherwise an unchanged unstructured draft returns 409).
+  const draftMetaContact =
+    typeof card.metadata.draftContact === 'string'
+      ? card.metadata.draftContact
+      : typeof card.metadata.recipient === 'string'
+        ? card.metadata.recipient
+        : typeof card.metadata.contact === 'string'
+          ? card.metadata.contact
+          : null;
+  const draftMetaChannel =
+    typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : null;
+  const draftContact = draftMetaContact ?? card.sender;
+  const draftChannel = draftMetaChannel ?? card.channel;
+  const cardDraftConfirmKey = `${card.id}:${draftId ?? ''}:${draftMetaContact ?? ''}:${draftMetaChannel ?? ''}:${card.askMessageId ?? ''}:${simpleTextHash(serverDraftBody)}`;
+  const cardDraftIdentityRef = useRef({
+    cardId: card.id,
+    draftId,
+    draftContact: draftMetaContact,
+    draftChannel: draftMetaChannel,
+    askMessageId: card.askMessageId ?? null,
+    draftBody: serverDraftBody,
+    confirmKey: cardDraftConfirmKey,
+  });
+  cardDraftIdentityRef.current = {
+    cardId: card.id,
+    draftId,
+    draftContact: draftMetaContact,
+    draftChannel: draftMetaChannel,
+    askMessageId: card.askMessageId ?? null,
+    draftBody: serverDraftBody,
+    confirmKey: cardDraftConfirmKey,
+  };
+  const activeSendingItem = useMemo(
+    () => messageQueue.items.find((entry) => entry.delivery === 'sending') ?? null,
+    [messageQueue.items]
+  );
+  const [sendingNowMs, setSendingNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!activeSendingItem) return;
+    setSendingNowMs(Date.now());
+    const id = window.setInterval(() => setSendingNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(id);
+  }, [activeSendingItem?.id]);
+  const activeSendingStartedAt = activeSendingItem
+    ? activeSendingItem.payload.startedAt ?? Date.parse(activeSendingItem.createdAt)
+    : null;
+  const activeSendingSlow = Boolean(
+    activeSendingStartedAt !== null &&
+      Number.isFinite(activeSendingStartedAt) &&
+      sendingNowMs - activeSendingStartedAt >= 12_000
+  );
+
   const isDraftCard = card.kind === 'outbound_draft';
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -425,6 +713,33 @@ export function CardDetail({
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const hideInputRef = useRef<HTMLInputElement | null>(null);
 
+  const refreshLatestSnapshot = useCallback(async () => {
+    try {
+      onSnapshot(await api.getSnapshot());
+    } catch {
+      // Regular poll or SSE will catch up.
+    }
+  }, [onSnapshot]);
+
+  const handleCardMutationError = useCallback(
+    (fallbackTitle: string, err: unknown) => {
+      if (err instanceof ApiError && err.status === 409) {
+        cardToast.warning('Card changed in another tab or sync', {
+          ...toastLink,
+          description:
+            err.message || 'This card was updated elsewhere. Loaded the latest state.',
+        });
+        void refreshLatestSnapshot();
+        return;
+      }
+      cardToast.error(fallbackTitle, {
+        ...toastLink,
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    },
+    [toastLink, refreshLatestSnapshot]
+  );
+
   const markDone = useCallback(async () => {
     await actions.runAction(
       'header:done',
@@ -432,8 +747,9 @@ export function CardDetail({
       async () => {
         const res = await api.setCardStatus(card.id, 'done', {
           note: 'marked_done_in_inbox',
-          expectedAskMessageId: card.askMessageId ?? null,
+          ...buildCardStatusGuard(card),
         });
+        const undoGuard = buildUndoCardStatusGuard(card, 'done', res.snapshot);
         onSnapshot(res.snapshot);
         cardToast('Marked done', {
           ...toastLink,
@@ -442,29 +758,27 @@ export function CardDetail({
             label: 'Undo',
             onAction: async () => {
               try {
-                const back = await api.setCardStatus(card.id, 'open');
+                const back = await api.setCardStatus(card.id, 'open', undoGuard);
                 onSnapshot(back.snapshot);
               } catch (err) {
-                cardToast.error('Undo failed', { ...toastLink, description: (err as Error).message });
+                handleCardMutationError('Undo failed', err);
               }
             },
           },
         });
       },
       {
-        onError: (err) => {
-          cardToast.error('Could not mark done', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Could not mark done', err),
       }
     );
-  }, [actions, card.id, card.askMessageId, card.summary, onSnapshot, toastLink]);
+  }, [actions, card, onSnapshot, toastLink, handleCardMutationError]);
 
   const setPriority = async (priority: Priority) => {
     await actions.runAction(
       'header:priority',
       priority,
       async () => {
-        const res = await api.setCardPriority(card.id, priority, true);
+        const res = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
         onSnapshot(res.snapshot);
         cardToast.success(`Priority set to ${PRIORITY_LABELS[priority].toLowerCase()}`, {
           ...toastLink,
@@ -472,9 +786,7 @@ export function CardDetail({
         });
       },
       {
-        onError: (err) => {
-          cardToast.error('Priority update failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Priority update failed', err),
       }
     );
   };
@@ -486,15 +798,13 @@ export function CardDetail({
       async () => {
         const res = await api.setCardStatus(card.id, 'snoozed', {
           snoozedUntil: until,
-          expectedAskMessageId: card.askMessageId ?? null,
+          ...buildCardStatusGuard(card),
         });
         onSnapshot(res.snapshot);
         cardToast('Card snoozed', { ...toastLink, description: `Returns ${formatPktTime(until)}` });
       },
       {
-        onError: (err) => {
-          cardToast.error('Snooze failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Snooze failed', err),
       }
     );
   };
@@ -516,7 +826,7 @@ export function CardDetail({
       async () => {
         const res = await api.setCardStatus(card.id, 'hidden', {
           note: hideReason || 'hidden_by_operator',
-          expectedAskMessageId: card.askMessageId ?? null,
+          ...buildCardStatusGuard(card),
           rememberRule:
             remember && keyword
               ? {
@@ -527,6 +837,7 @@ export function CardDetail({
                 }
               : undefined,
         });
+        const undoGuard = buildUndoCardStatusGuard(card, 'hidden', res.snapshot);
         setHideOpen(false);
         onSnapshot(res.snapshot);
         const createdRuleId = res.createdRuleId;
@@ -536,20 +847,21 @@ export function CardDetail({
             label: 'Undo',
             onAction: async () => {
               try {
-                if (createdRuleId) await api.deleteRule(createdRuleId);
-                const back = await api.setCardStatus(card.id, 'open');
+                const back = await api.setCardStatus(card.id, 'open', undoGuard);
                 onSnapshot(back.snapshot);
+                if (createdRuleId) {
+                  const delRes = await api.deleteRule(createdRuleId);
+                  onSnapshot(delRes.snapshot);
+                }
               } catch (err) {
-                cardToast.error('Undo failed', { ...toastLink, description: (err as Error).message });
+                handleCardMutationError('Undo failed', err);
               }
             },
           },
         });
       },
       {
-        onError: (err) => {
-          cardToast.error('Hide failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Hide failed', err),
       }
     );
   };
@@ -559,14 +871,12 @@ export function CardDetail({
       'header:reopen',
       'reopen',
       async () => {
-        const res = await api.setCardStatus(card.id, 'open');
+        const res = await api.setCardStatus(card.id, 'open', buildCardStatusGuard(card));
         onSnapshot(res.snapshot);
         cardToast.success('Card reopened', toastLink);
       },
       {
-        onError: (err) => {
-          cardToast.error('Reopen failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Reopen failed', err),
       }
     );
   };
@@ -574,8 +884,27 @@ export function CardDetail({
   const [uncertainConfirmKey, setUncertainConfirmKey] = useState<string | null>(null);
   const [retryingUncertainConfirm, setRetryingUncertainConfirm] = useState(false);
 
-  const confirmDraftSent = async (confirmNotDelivered = false) => {
-    const storageKey = `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}`;
+  const confirmDraftSent = async (
+    confirmNotDelivered = false,
+    expectedConfirmKey = cardDraftConfirmKey,
+    expectedDraftBody = serverDraftBody,
+    expectedDraftId: string | null = draftId,
+    expectedDraftContact: string | null = draftMetaContact,
+    expectedDraftChannel: string | null = draftMetaChannel
+  ) => {
+    const liveIdentity = cardDraftIdentityRef.current;
+    if (
+      liveIdentity.cardId !== card.id ||
+      liveIdentity.draftId !== expectedDraftId ||
+      liveIdentity.draftContact !== expectedDraftContact ||
+      liveIdentity.draftChannel !== expectedDraftChannel ||
+      liveIdentity.askMessageId !== (card.askMessageId ?? null) ||
+      liveIdentity.confirmKey !== expectedConfirmKey ||
+      liveIdentity.draftBody !== expectedDraftBody
+    ) {
+      throw new Error('This draft changed before confirmation. Review the latest draft and slide again.');
+    }
+    const storageKey = `ci.cardConfirm.${card.id}.${simpleTextHash(expectedConfirmKey)}`;
     let clientRequestId: string;
     try {
       const existing = window.sessionStorage.getItem(storageKey);
@@ -591,6 +920,11 @@ export function CardDetail({
     try {
       const res = await api.replyCard(card.id, 'Confirmed sent.', {
         expectedAskMessageId: card.askMessageId ?? null,
+        expectedDraftId,
+        expectedDraftContact,
+        expectedDraftChannel,
+        expectedDraftBody,
+        expectedBodyHash: sha256Hex(expectedDraftBody),
         markDone: true,
         confirmSent: true,
         confirmNotDelivered,
@@ -663,6 +997,7 @@ export function CardDetail({
 
   // E done, P priority, X hide. Replying, dictating and the decision keys live in their own parts.
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     if (!keysEnabled) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -672,6 +1007,7 @@ export function CardDetail({
         return;
       }
       if (!isPlainKey(event) || event.shiftKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
       const key = event.key.toLowerCase();
       if (key === 'e' && open) {
@@ -699,7 +1035,41 @@ export function CardDetail({
 
   const threadUrl = safeT3Link(card.threadLink);
   const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
-  const showDecisions = open && !isDraftCard && !isRedundantTrackerDecisions && decision.rows.length > 0;
+  const showDecisions = open && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && decision.rows.length > 0;
+
+  const submitNativeUserInput = useCallback(
+    async (answers: Record<string, string>, expectedQuestionsHash: string) => {
+      if (!card.threadId || !runtimeRequest || runtimeRequest.kind !== 'user_input_request') {
+        throw new Error('Missing pending T3 request details');
+      }
+      const requestId = runtimeRequest.requestId ?? runtimeRequest.id;
+      if (!requestId) {
+        throw new Error('Missing pending T3 request identifier');
+      }
+      const clientRequestId = `pending-${simpleTextHash(
+        `${card.threadId}:${requestId}:${expectedQuestionsHash}:${JSON.stringify(answers)}`
+      )}`;
+      const res = await pr11Api.respondPendingRequest(card.threadId, requestId, {
+        answers,
+        expectedQuestionsHash,
+        clientRequestId,
+      });
+      onSnapshot(res.snapshot);
+      timeline.refresh();
+      if (res.resolved) {
+        cardToast.success('Answer submitted to T3', toastLink);
+      }
+      return { resolved: res.resolved, stillPending: res.stillPending };
+    },
+    [card.threadId, runtimeRequest, onSnapshot, timeline, toastLink]
+  );
+
+  const canSubmitNativeUserInput = Boolean(
+    card.threadId &&
+      runtimeRequest?.kind === 'user_input_request' &&
+      (runtimeRequest.requestId || runtimeRequest.id) &&
+      runtimeRequest.questionsHash
+  );
   const meta = [KIND_META[card.kind].label, workspaceLabel, formatPktTime(card.askCreatedAt)].filter(Boolean).join(' · ');
   const headerDoneBusy = actions.isBusy('header:done');
   const headerSnoozeBusy = actions.isBusy('header:snooze');
@@ -709,123 +1079,138 @@ export function CardDetail({
   const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
 
   return (
-    <div data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
-      {/* Row 1: header, 48px */}
-      <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-[var(--hairline)] px-3 sm:px-4">
-        {onBack && (
-          <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to Needs you" className="lg:hidden" onClick={onBack}>
-            <ArrowLeft />
-          </Button>
-        )}
-        {open && <SignalMeter level={level} />}
-        <div className="min-w-0 flex-1">
-          <h2
-            data-card-source
-            className="truncate text-[13.5px] leading-[18px] text-[var(--ink)]"
-            style={{ fontVariationSettings: '"wght" 600' }}
-          >
-            {cardSource(card)}
-          </h2>
-          <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">
-            <span className="truncate">{meta}</span>
-            {threadCount > 1 && (
-              <button
-                type="button"
-                onClick={onToggleThreadFilter}
-                aria-pressed={threadFilterActive}
-                className="shrink-0 rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
-              >
-                {threadFilterActive ? 'Show all threads' : `${threadCount} in thread`}
-              </button>
+    <div ref={detailRef} data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
+      {/* Row 1: responsive header — wraps toolbar onto a compact second row before title/meta can collapse */}
+      <div className="relative shrink-0">
+        <header
+          data-card-header
+          className="flex min-h-12 flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 border-b border-[var(--hairline)] px-3 py-1.5 sm:px-4"
+        >
+          <div className="flex min-w-[min(100%,220px)] flex-1 items-center gap-2.5 lg:min-w-[min(100%,240px)] xl:min-w-[min(100%,220px)]">
+            {onBack && (
+              <Button type="button" size="icon-compact" variant="ghost" aria-label="Back to Needs you" className="shrink-0 lg:hidden" onClick={onBack}>
+                <ArrowLeft />
+              </Button>
             )}
-          </p>
-        </div>
+            {open && <SignalMeter level={level} />}
+            <div data-card-title-block className="min-w-[160px] flex-1">
+              <h2
+                data-card-source
+                className="truncate text-[13.5px] leading-[18px] text-[var(--ink)]"
+                style={{ fontVariationSettings: '"wght" 600' }}
+              >
+                {cardSource(card)}
+              </h2>
+              <p
+                data-card-context
+                className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]"
+              >
+                <span className="truncate">{meta}</span>
+                {threadCount > 1 && (
+                  <button
+                    type="button"
+                    onClick={onToggleThreadFilter}
+                    aria-pressed={threadFilterActive}
+                    className="shrink-0 rounded px-1 text-[var(--brand-ink)] underline-offset-2 hover:underline"
+                  >
+                    {threadFilterActive ? 'Show all threads' : `${threadCount} in thread`}
+                  </button>
+                )}
+              </p>
+            </div>
+          </div>
 
-        {threadUrl && (
-          <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3">
-            <a href={threadUrl} target="_blank" rel="noopener noreferrer">
-              <ExternalLink />
-            </a>
-          </Button>
-        )}
+          {(threadUrl || open) && (
+            <div data-card-actions className="ml-auto flex max-w-full shrink-0 items-center gap-1.5">
+              {threadUrl && (
+                <Button asChild size="icon-compact" variant="ghost" aria-label="Open in T3" className="shrink-0">
+                  <a href={threadUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLink />
+                  </a>
+                </Button>
+              )}
 
-        {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
-        {open && (
-          <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
-            <GlassButtonGroupItem
-              aria-label="Mark done"
-              data-action="done"
-              disabled={anyHeaderBusy}
-              onClick={() => void markDone()}
-            >
-              {headerDoneBusy ? <Loader2 className="size-3.5 animate-spin" /> : <CheckCheck className="size-3.5" />}
-              <span className="ml-1.5 hidden text-[12.5px] md:inline">Done</span>
-            </GlassButtonGroupItem>
-            <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
-              <DropdownTrigger
-                render={
-                  <GlassButtonGroupItem aria-label="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
-                    {headerSnoozeBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Clock className="size-3.5" />}
-                    <span className="ml-1.5 hidden text-[12.5px] md:inline">Snooze</span>
+              {/* The glass is white unless it is given a colour: the raised surface keeps it in the theme. */}
+              {open && (
+                <GlassButtonGroup aria-label="Card actions" size="sm" className="shrink-0 bg-[var(--surface-raised)] text-[var(--ink)]">
+                  <GlassButtonGroupItem
+                    aria-label="Mark done"
+                    title="Mark done"
+                    data-action="done"
+                    disabled={anyHeaderBusy}
+                    onClick={() => void markDone()}
+                  >
+                    {headerDoneBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <CheckCheck className="size-3.5" />}
+                    <span className="ml-1.5 hidden text-[12.5px] xl:inline">Done</span>
                   </GlassButtonGroupItem>
-                }
-              />
-              <DropdownContent align="end">
-                <DropdownLabel>Snooze until</DropdownLabel>
-                <MenuItem index={0} label="In 1 hour" onSelect={() => void snooze(new Date(Date.now() + 3600_000).toISOString())} />
-                <MenuItem index={1} label="In 4 hours" onSelect={() => void snooze(new Date(Date.now() + 4 * 3600_000).toISOString())} />
-                <MenuItem index={2} label="Tomorrow 09:00 PKT" onSelect={() => void snooze(tomorrowMorningPktIso())} />
-                <MenuItem index={3} label="In 24 hours" onSelect={() => void snooze(new Date(Date.now() + 24 * 3600_000).toISOString())} />
-              </DropdownContent>
-            </DropdownMenu>
-            <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
-              <DropdownTrigger
-                render={
-                  <GlassButtonGroupItem aria-label="Set priority" data-action="priority" disabled={anyHeaderBusy}>
-                    {headerPriorityBusy ? <Loader2 className="size-3.5 animate-spin" /> : <SlidersHorizontal className="size-3.5" />}
-                    <span className="ml-1.5 hidden text-[12.5px] md:inline">Priority</span>
+                  <DropdownMenu size="compact" open={snoozeOpen} onOpenChange={setSnoozeOpen}>
+                    <DropdownTrigger
+                      render={
+                        <GlassButtonGroupItem aria-label="Snooze card" title="Snooze card" data-action="snooze" disabled={anyHeaderBusy}>
+                          {headerSnoozeBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <Clock className="size-3.5" />}
+                          <span className="ml-1.5 hidden text-[12.5px] xl:inline">Snooze</span>
+                        </GlassButtonGroupItem>
+                      }
+                    />
+                    <DropdownContent align="end">
+                      <DropdownLabel>Snooze until</DropdownLabel>
+                      <MenuItem index={0} label="In 1 hour" onSelect={() => void snooze(new Date(Date.now() + 3600_000).toISOString())} />
+                      <MenuItem index={1} label="In 4 hours" onSelect={() => void snooze(new Date(Date.now() + 4 * 3600_000).toISOString())} />
+                      <MenuItem index={2} label="Tomorrow 09:00 PKT" onSelect={() => void snooze(tomorrowMorningPktIso())} />
+                      <MenuItem index={3} label="In 24 hours" onSelect={() => void snooze(new Date(Date.now() + 24 * 3600_000).toISOString())} />
+                    </DropdownContent>
+                  </DropdownMenu>
+                  <DropdownMenu size="compact" open={priorityOpen} onOpenChange={setPriorityOpen}>
+                    <DropdownTrigger
+                      render={
+                        <GlassButtonGroupItem aria-label="Set priority" title="Set priority" data-action="priority" disabled={anyHeaderBusy}>
+                          {headerPriorityBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <SlidersHorizontal className="size-3.5" />}
+                          <span className="ml-1.5 hidden text-[12.5px] xl:inline">Priority</span>
+                        </GlassButtonGroupItem>
+                      }
+                    />
+                    <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
+                      <DropdownLabel>Priority, remembered for this source</DropdownLabel>
+                      {PRIORITIES.map((priority, index) => (
+                        <MenuItem
+                          key={priority}
+                          index={index}
+                          label={PRIORITY_LABELS[priority]}
+                          checked={card.priority === priority}
+                          onSelect={() => void setPriority(priority)}
+                        />
+                      ))}
+                    </DropdownContent>
+                  </DropdownMenu>
+                  <GlassButtonGroupItem
+                    aria-label="Hide and teach"
+                    title="Hide and teach"
+                    data-action="hide"
+                    aria-expanded={hideOpen}
+                    disabled={anyHeaderBusy}
+                    onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
+                  >
+                    {headerHideBusy ? <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <EyeOff className="size-3.5" />}
+                    <span className="ml-1.5 hidden text-[12.5px] xl:inline">Hide</span>
                   </GlassButtonGroupItem>
-                }
-              />
-              <DropdownContent align="end" checkedIndex={PRIORITIES.indexOf(card.priority)}>
-                <DropdownLabel>Priority, remembered for this source</DropdownLabel>
-                {PRIORITIES.map((priority, index) => (
-                  <MenuItem
-                    key={priority}
-                    index={index}
-                    label={PRIORITY_LABELS[priority]}
-                    checked={card.priority === priority}
-                    onSelect={() => void setPriority(priority)}
-                  />
-                ))}
-              </DropdownContent>
-            </DropdownMenu>
-            <GlassButtonGroupItem
-              aria-label="Hide and teach"
-              data-action="hide"
-              aria-expanded={hideOpen}
-              disabled={anyHeaderBusy}
-              onClick={() => (hideOpen ? setHideOpen(false) : openHide())}
-            >
-              {headerHideBusy ? <Loader2 className="size-3.5 animate-spin" /> : <EyeOff className="size-3.5" />}
-              <span className="ml-1.5 hidden text-[12.5px] md:inline">Hide</span>
-            </GlassButtonGroupItem>
-          </GlassButtonGroup>
-        )}
-      </header>
+                </GlassButtonGroup>
+              )}
+            </div>
+          )}
+        </header>
 
-      <AnimatePresence>
-        {hideOpen && (
-          <motion.div
-            role="dialog"
-            aria-label="Hide this card"
-            data-hide-dialog
-            initial={{ opacity: 0, y: -6, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -4, scale: 0.98, transition: spring.fast.exit }}
-            transition={spring.fast}
-            className="absolute top-[52px] right-3 z-30 w-[min(400px,calc(100%-1.5rem))] origin-top-right rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-4 shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]"
-          >
+        <AnimatePresence>
+          {hideOpen && (
+            <motion.div
+              role="dialog"
+              aria-label="Hide this card"
+              data-hide-dialog
+              initial={{ opacity: 0, y: -6, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.98, transition: spring.fast.exit }}
+              transition={spring.fast}
+              className="absolute top-full right-3 z-30 mt-1 w-[min(400px,calc(100%-1.5rem))] origin-top-right rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-4 shadow-[0_18px_48px_-18px_rgba(17,25,48,0.35)]"
+            >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-[13.5px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
                 Why didn&apos;t this need you?
@@ -879,10 +1264,45 @@ export function CardDetail({
           </motion.div>
         )}
       </AnimatePresence>
+      </div>
 
+      {timeline.error && (
+        <div
+          role="alert"
+          data-thread-state="error"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-4 py-2 text-xs text-[var(--u-high-ink)]"
+        >
+          <span>
+            {timeline.error === 'earlier'
+              ? 'Could not load earlier messages.'
+              : timeline.error === 'refresh'
+                ? 'Could not refresh this thread. Showing saved messages.'
+                : 'Could not load thread history. The current ask is still here.'}
+          </span>
+          <Button
+            type="button"
+            size="compact"
+            variant="secondary"
+            onClick={timeline.error === 'earlier' ? loadEarlier : () => void timeline.refresh()}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {/* Rows 2 + 3: scrollable together on short landscape & narrow compact viewports so chat and Decisions never collapse or trap scroll */}
+      <div
+        data-card-body
+        className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto"
+      >
       {/* Row 2: the conversation */}
       {/* The view is placed on the ask, not pinned to the end, so the scroller does not follow. */}
-      <MessageScroller autoScroll={false} label="Conversation" className="min-h-0 flex-1" viewportClassName="px-3 pt-3 pb-4 sm:px-5">
+      <MessageScroller
+        autoScroll={false}
+        label="Conversation"
+        className="min-h-0 flex-1 [@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0"
+        viewportClassName="px-3 pt-3 pb-4 sm:px-5"
+      >
         <MessageScrollerContent className="mx-auto w-full max-w-[820px]" aria-busy={timeline.state === 'loading'}>
           {timeline.state === 'ready' && timeline.earlier !== 'none' && timeline.messages.length > 0 && (
             <div className="flex justify-center pb-1">
@@ -942,6 +1362,7 @@ export function CardDetail({
                       scopeKey={`${card.workspace}::${card.id}`}
                       threadLink={card.threadLink}
                       disabled={!open || !online || reply.destinationUnavailable}
+                      onSubmitAnswers={canSubmitNativeUserInput ? submitNativeUserInput : undefined}
                       onInsertIntoComposer={(answer) => {
                         const existing = decision.draft.note.trim();
                         const next = existing ? `${existing}\n${answer}` : answer;
@@ -1023,35 +1444,80 @@ export function CardDetail({
           <OptimisticChatRows
             items={messageQueue.items}
             paused={messageQueue.paused}
-            agentWorking={messageQueue.agentWorking}
+            editingItemId={messageQueue.editingItemId}
+            agentWorking={messageQueue.agentWorking || Boolean(timeline.activeRun)}
+            activeRun={timeline.activeRun}
+            workingStartedAt={
+              timeline.activeRun?.startedAt ??
+              (messageQueue.agentWorkingSince
+                ? new Date(messageQueue.agentWorkingSince).toISOString()
+                : null)
+            }
             onRetry={messageQueue.retryItem}
             onEdit={messageQueue.editItem}
+            onCancelEdit={messageQueue.cancelEdit}
             onCancelQueued={messageQueue.cancelQueued}
           />
           {timeline.state === 'loading' && (
-            <p data-thread-state="loading" className="px-1 pt-3 text-[12px] text-[var(--ink-tertiary)]">
-              Loading the rest of the thread
-            </p>
-          )}
-          {timeline.state === 'error' && (
-            <p data-thread-state="error" className="px-1 pt-3 text-[12px] text-[var(--ink-tertiary)]">
-              The thread history could not be read just now. This is the ask as the card holds it.
-            </p>
+            <div data-thread-state="loading" className="pt-3">
+              {timeline.slowLoading && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-thread-slow-load
+                  className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2 text-[12px] text-[var(--ink-secondary)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2
+                      className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
+                      aria-hidden
+                    />
+                    <span>Still loading…</span>
+                  </span>
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    data-retry-thread-load
+                    onClick={() => void timeline.retry()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              )}
+              <TimelineSkeleton count={3} label="Loading the rest of the thread" />
+            </div>
           )}
         </MessageScrollerContent>
         <JumpToLatest />
       </MessageScroller>
 
-      {/* Row 3: decisions and the reply field, docked — bounded height keeps header & Send visible on compact screens */}
+      {reply.missingFiles.length > 0 && (
+        <div className="shrink-0 px-3 pt-2.5 sm:px-5">
+          <Banner role="alert" status="warning" size="compact" className="mx-auto max-w-[820px]" data-missing-attachments>
+            <BannerTitle>Reloading cleared your attachments</BannerTitle>
+            <BannerDescription className="max-h-16 overflow-y-auto [overflow-wrap:anywhere]">
+              Reattach {reply.missingFiles.map((item) => item.name).join(', ')} or remove the missing files before sending.
+            </BannerDescription>
+            <BannerActions>
+              <BannerAction variant="secondary" onClick={reply.dismissMissingFiles}>
+                Remove missing files
+              </BannerAction>
+            </BannerActions>
+          </Banner>
+        </div>
+      )}
+
+      {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible */}
       <div
         data-detail-dock
-        className="max-h-[54dvh] shrink-0 overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5"
+        className="flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible"
       >
-        <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5">
+        <div className="mx-auto flex min-h-0 w-full max-w-[820px] flex-col gap-2.5">
           {!open && (
             <div
               data-reopen-bar
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"
             >
               <span>
                 Status: {STATUS_LABELS[card.status]}
@@ -1071,11 +1537,11 @@ export function CardDetail({
               </Button>
             </div>
           )}
-          {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}` && (
+          {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${simpleTextHash(cardDraftConfirmKey)}` && (
             <div
               role="alert"
               data-uncertain-confirm
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
@@ -1112,19 +1578,32 @@ export function CardDetail({
             </div>
           )}
           {open && isDraftCard && (
-            <DraftConfirmBar
-              channel={draftChannel}
-              contact={draftContact}
-              draftText={draftText}
-              onConfirm={() => confirmDraftSent(false)}
-              disabled={reply.sending || retryingUncertainConfirm}
-            />
+            <div className="shrink-0">
+              <DraftConfirmBar
+                key={cardDraftConfirmKey}
+                confirmKey={cardDraftConfirmKey}
+                channel={draftChannel}
+                contact={draftContact}
+                draftText={draftText}
+                onConfirm={() =>
+                  confirmDraftSent(
+                    false,
+                    cardDraftConfirmKey,
+                    serverDraftBody,
+                    draftId,
+                    draftMetaContact,
+                    draftMetaChannel
+                  )
+                }
+                disabled={reply.sending || retryingUncertainConfirm}
+              />
+            </div>
           )}
           {askItem?.truncated && askFull?.id !== askItem.id && askFullFailedId === askItem.id && (
             <div
               role="alert"
               data-ask-full-error
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>The middle of this long ask was shortened and could not be loaded.</span>
               <Button
@@ -1141,10 +1620,42 @@ export function CardDetail({
               </Button>
             </div>
           )}
+          {decisionConflict &&
+            decisionConflict.cardId === card.id &&
+            decisionConflict.askMessageId === (card.askMessageId ?? null) && (
+              <div
+                role="alert"
+                data-decision-conflict
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-medium">
+                    {decisionConflict.nonRetryable
+                      ? 'Check original thread in T3 — nothing was sent.'
+                      : 'Another tab or sync already answered or updated one or more items — nothing was sent.'}
+                  </p>
+                  <p className="opacity-85">
+                    {decisionConflict.message}
+                    {decisionConflict.keptUnansweredCount > 0
+                      ? ` Your draft for ${decisionConflict.keptUnansweredCount} unanswered ${decisionConflict.keptUnansweredCount === 1 ? 'item was' : 'items were'} kept.`
+                      : ''}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="ghost"
+                  data-dismiss-decision-conflict
+                  onClick={() => setDecisionConflict(null)}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            )}
           {showDecisions && (
             <DecisionPanel
               state={decision}
-              disabled={reply.sending || Boolean(reply.unconfirmed)}
+              disabled={reply.sending || Boolean(reply.unconfirmed) || reply.missingFiles.length > 0}
               sending={reply.sending}
               hasNote={reply.hasNote}
               fileCount={reply.files.length}
@@ -1157,28 +1668,47 @@ export function CardDetail({
               keysEnabled={keysEnabled}
             />
           )}
-          <PromptComposer
-            ref={composerRef}
-            card={card}
-            reply={reply}
-            snapshot={snapshot}
-            onSnapshot={onSnapshot}
-            keysEnabled={keysEnabled}
-            sseDisconnected={sseDisconnected}
-            providerCatalog={providerCatalog}
-            onOpenHealth={onOpenHealth}
-            onRetryConnection={onRetryConnection}
-            placeholder={
-              !open
-                ? undefined
-                : isDraftCard
-                  ? 'Ask the agent to revise the draft'
-                  : showDecisions
-                    ? 'Add a note, or answer in your own words'
-                    : undefined
-            }
-          />
+          <div data-composer-dock className="shrink-0">
+            {activeSendingItem && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-composer-sending-status
+                className="mb-1.5 flex items-center gap-1.5 rounded-[var(--r-sm)] border border-[var(--hairline)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-[12px] leading-[16px] text-[var(--ink-secondary)]"
+              >
+                <Loader2 className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin" aria-hidden />
+                <span className="truncate font-medium text-[var(--ink)]">
+                  {activeSendingSlow
+                    ? 'Sending (still waiting for T3...)'
+                    : 'Sending reply to T3...'}
+                </span>
+              </div>
+            )}
+            <PromptComposer
+              ref={composerRef}
+              card={card}
+              reply={reply}
+              snapshot={snapshot}
+              onSnapshot={onSnapshot}
+              keysEnabled={keysEnabled}
+              sseDisconnected={sseDisconnected}
+              providerCatalog={providerCatalog}
+              onRefreshCatalog={onRefreshCatalog}
+              onOpenHealth={onOpenHealth}
+              onRetryConnection={onRetryConnection}
+              placeholder={
+                !open
+                  ? undefined
+                  : isDraftCard
+                    ? 'Ask the agent to revise the draft'
+                    : showDecisions
+                      ? 'Add a note, or answer in your own words'
+                      : undefined
+              }
+            />
+          </div>
         </div>
+      </div>
       </div>
     </div>
   );

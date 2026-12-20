@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -43,8 +43,13 @@ import {
   readScopedDraft,
   scopedDraftKey,
   sha256Hex,
+  simpleTextHash,
   writeScopedDraft,
 } from '@/lib/draft-store';
+import {
+  ensureShortcutGuardInstalled,
+  notifyEditableContainerUnmounting,
+} from '@/lib/shortcut-guard';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -56,10 +61,340 @@ function draftLinkKey(threadId: string, contact: string | null | undefined): str
   return `${threadId}::${normalizeDraftContact(contact)}`;
 }
 
+export interface UncertainCommsRevision {
+  commsId: string;
+  workspace: string;
+  bodyHash: string;
+  note: string;
+  text: string;
+  storageKey: string;
+  clientRequestId: string;
+  detail: string;
+  duplicateConflict: boolean;
+}
+
+const UNCERTAIN_REVISION_PREFIX = 'ci.commsUncertainRev.';
+const commsRequestIdMemory = new Map<string, string>();
+const uncertainRevisionMemory = new Map<string, UncertainCommsRevision>();
+
+export function commsUncertainRevisionStorageKey(workspaceId: string, commsId: string): string {
+  return `${UNCERTAIN_REVISION_PREFIX}${workspaceId}::${commsId}`;
+}
+
+export function writeUncertainCommsRevision(record: UncertainCommsRevision): void {
+  const key = commsUncertainRevisionStorageKey(record.workspace, record.commsId);
+  const normalized: UncertainCommsRevision = {
+    ...record,
+    note: record.note,
+    text: record.text || record.note,
+  };
+  uncertainRevisionMemory.set(key, normalized);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(key, JSON.stringify(normalized));
+    }
+  } catch {
+    // Keep in-memory fallback when sessionStorage is unavailable.
+  }
+}
+
+export function clearUncertainCommsRevision(workspaceId: string, commsId: string): void {
+  const key = commsUncertainRevisionStorageKey(workspaceId, commsId);
+  uncertainRevisionMemory.delete(key);
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+export function readUncertainCommsRevision(
+  workspaceId: string,
+  commsId: string,
+  currentBodyHash: string,
+  isPending = true
+): UncertainCommsRevision | null {
+  if (!workspaceId || !commsId) return null;
+  if (!isPending) {
+    clearUncertainCommsRevision(workspaceId, commsId);
+    return null;
+  }
+  const key = commsUncertainRevisionStorageKey(workspaceId, commsId);
+  let parsed: UncertainCommsRevision | null = null;
+  let readFromStorage = false;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      readFromStorage = true;
+      const raw = window.sessionStorage.getItem(key);
+      if (raw) {
+        const candidate = JSON.parse(raw) as Partial<UncertainCommsRevision> | null;
+        const note =
+          typeof candidate?.note === 'string'
+            ? candidate.note
+            : typeof candidate?.text === 'string'
+              ? candidate.text
+              : null;
+        if (
+          candidate &&
+          typeof candidate === 'object' &&
+          typeof candidate.clientRequestId === 'string' &&
+          typeof candidate.detail === 'string' &&
+          typeof candidate.bodyHash === 'string' &&
+          note !== null &&
+          note.trim().length > 0
+        ) {
+          parsed = {
+            commsId: typeof candidate.commsId === 'string' ? candidate.commsId : commsId,
+            workspace: typeof candidate.workspace === 'string' ? candidate.workspace : workspaceId,
+            bodyHash: candidate.bodyHash,
+            note,
+            text: typeof candidate.text === 'string' ? candidate.text : note,
+            storageKey:
+              typeof candidate.storageKey === 'string'
+                ? candidate.storageKey
+                : commsRevisionRequestStorageKey(commsId, candidate.bodyHash, note.trim()),
+            clientRequestId: candidate.clientRequestId,
+            detail: candidate.detail,
+            duplicateConflict: Boolean(candidate.duplicateConflict),
+          };
+          uncertainRevisionMemory.set(key, parsed);
+        } else {
+          window.sessionStorage.removeItem(key);
+          uncertainRevisionMemory.delete(key);
+        }
+      } else {
+        uncertainRevisionMemory.delete(key);
+      }
+    }
+  } catch {
+    readFromStorage = false;
+  }
+  if (!readFromStorage) {
+    parsed = uncertainRevisionMemory.get(key) ?? null;
+  }
+  if (!parsed) return null;
+  if (parsed.bodyHash !== currentBodyHash) {
+    clearUncertainCommsRevision(workspaceId, commsId);
+    return null;
+  }
+  return parsed;
+}
+
+export function pruneStaleUncertainCommsRevisions(items: CommsItem[]): void {
+  for (const item of items) {
+    const key = commsUncertainRevisionStorageKey(item.workspace, item.id);
+    let hasStored = uncertainRevisionMemory.has(key);
+    if (!hasStored) {
+      try {
+        hasStored =
+          typeof window !== 'undefined' &&
+          Boolean(window.sessionStorage) &&
+          window.sessionStorage.getItem(key) !== null;
+      } catch {
+        hasStored = false;
+      }
+    }
+    if (!hasStored) continue;
+    readUncertainCommsRevision(item.workspace, item.id, sha256Hex(item.fullText), isPendingDraft(item));
+  }
+}
+
+export function commsRevisionRequestStorageKey(
+  commsId: string,
+  bodyHash: string,
+  trimmedNote: string
+): string {
+  return `ci.commsRev.${commsId}.${bodyHash}.${sha256Hex(trimmedNote).slice(0, 12)}`;
+}
+
+export function readOrCreateCommsRequestId(storageKey: string, prefix: string): string {
+  const mem = commsRequestIdMemory.get(storageKey);
+  if (mem) return mem;
+  try {
+    const existing = window.sessionStorage.getItem(storageKey);
+    if (existing) {
+      commsRequestIdMemory.set(storageKey, existing);
+      return existing;
+    }
+    const next = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    commsRequestIdMemory.set(storageKey, next);
+    window.sessionStorage.setItem(storageKey, next);
+    return next;
+  } catch {
+    const next = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    commsRequestIdMemory.set(storageKey, next);
+    return next;
+  }
+}
+
+export function clearCommsRequestId(storageKey: string): void {
+  commsRequestIdMemory.delete(storageKey);
+  try {
+    window.sessionStorage.removeItem(storageKey);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearAllCommsRequestIds(): void {
+  commsRequestIdMemory.clear();
+  uncertainRevisionMemory.clear();
+  try {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+      const key = window.sessionStorage.key(i);
+      if (
+        key &&
+        (key.startsWith('ci.commsRev.') ||
+          key.startsWith('ci.commsConfirm.') ||
+          key.startsWith(UNCERTAIN_REVISION_PREFIX))
+      ) {
+        window.sessionStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Classifies a `/api/comms/:id/confirm` (`request_revision`) error into a definitive pre-dispatch
+ * rejection (`dispatchFailedBeforeDelivery === true` or 4xx other than 409) vs an uncertain
+ * outcome (network drop / `Failed to fetch`, 502, 504, 5xx without pre-delivery guarantee, 409,
+ * or malformed response) where the revision may already have reached T3.
+ */
+export function classifyCommsRevisionError(err: unknown): {
+  uncertain: boolean;
+  duplicateConflict: boolean;
+  definitePreDispatchFailure: boolean;
+  message: string;
+} {
+  const isApiErr = err instanceof ApiError;
+  const status = isApiErr ? err.status : 0;
+  const rawMessage =
+    err instanceof Error && err.message.trim() ? err.message.trim() : 'Request failed';
+  if (status === 409) {
+    return {
+      uncertain: true,
+      duplicateConflict: true,
+      definitePreDispatchFailure: false,
+      message: rawMessage,
+    };
+  }
+  const definitePreDispatchFailure =
+    isApiErr &&
+    (err.dispatchFailedBeforeDelivery ||
+      (status >= 400 && status < 500) ||
+      (status === 200 && err.isServerJsonError));
+  return {
+    uncertain: !definitePreDispatchFailure,
+    duplicateConflict: false,
+    definitePreDispatchFailure,
+    message: rawMessage,
+  };
+}
+
+export interface CommsRevisionAttemptResult {
+  outcome: 'sent' | 'uncertain' | 'failed' | 'blocked_uncertain' | 'skipped';
+  clientRequestId?: string;
+  uncertainRevision?: UncertainCommsRevision;
+  snapshot?: DashboardSnapshot;
+}
+
+/**
+ * Executes a single Comms revision attempt with strict uncertain-outcome protection:
+ * - Blocks blind Enter re-dispatch while an uncertain attempt for the same note is pending.
+ * - Preserves the exact `clientRequestId` across retries for uncertain errors (Failed to fetch, 502, 504, 409).
+ * - Emits a warning (never definite-failure copy) for uncertain outcomes.
+ * - Clears `clientRequestId` only on success or definite pre-dispatch failure (`dispatchFailedBeforeDelivery`).
+ */
+export async function executeCommsRevisionRequest(args: {
+  item: CommsItem;
+  note: string;
+  currentUncertain: UncertainCommsRevision | null;
+  allowRetry?: boolean;
+  confirmNotDelivered?: boolean;
+  overrideClientRequestId?: string;
+  confirmComms?: typeof api.confirmComms;
+}): Promise<CommsRevisionAttemptResult> {
+  const text = args.note.trim();
+  if (!text) return { outcome: 'skipped' };
+  const bodyHash = sha256Hex(args.item.fullText);
+  const storageKey = commsRevisionRequestStorageKey(args.item.id, bodyHash, text);
+  const revKey = scopedDraftKey(args.item.workspace, 'comms-revision', args.item.id);
+  const existingUncertain =
+    args.currentUncertain ??
+    readUncertainCommsRevision(args.item.workspace, args.item.id, bodyHash, isPendingDraft(args.item));
+  const hasPendingUncertain =
+    existingUncertain !== null &&
+    existingUncertain.commsId === args.item.id &&
+    existingUncertain.workspace === args.item.workspace &&
+    existingUncertain.bodyHash === bodyHash &&
+    existingUncertain.note === text;
+
+  if (hasPendingUncertain && !args.allowRetry) {
+    toast.warning('Revision request outcome is uncertain', {
+      description:
+        'This revision may already have reached T3. Check the thread before using Retry revision.',
+    });
+    return {
+      outcome: 'blocked_uncertain',
+      clientRequestId: existingUncertain?.clientRequestId,
+      uncertainRevision: existingUncertain ?? undefined,
+    };
+  }
+
+  const clientRequestId =
+    args.overrideClientRequestId ?? readOrCreateCommsRequestId(storageKey, 'rev');
+  const sendComms = args.confirmComms ?? api.confirmComms;
+  const sendConfirmNotDelivered = Boolean(args.allowRetry && args.confirmNotDelivered);
+  try {
+    const res = await sendComms(args.item.id, 'request_revision', text, {
+      expectedBodyHash: bodyHash,
+      clientRequestId,
+      ...(sendConfirmNotDelivered ? { confirmNotDelivered: true } : {}),
+    });
+    clearCommsRequestId(storageKey);
+    clearUncertainCommsRevision(args.item.workspace, args.item.id);
+    clearScopedDraft(revKey);
+    toast.success('Revision request sent to thread');
+    return { outcome: 'sent', clientRequestId, snapshot: res.snapshot };
+  } catch (err) {
+    const classified = classifyCommsRevisionError(err);
+    if (classified.definitePreDispatchFailure) {
+      clearCommsRequestId(storageKey);
+      clearUncertainCommsRevision(args.item.workspace, args.item.id);
+      toast.error('Revision request failed', { description: classified.message });
+      return { outcome: 'failed', clientRequestId };
+    }
+    const uncertainRevision: UncertainCommsRevision = {
+      commsId: args.item.id,
+      workspace: args.item.workspace,
+      bodyHash,
+      note: text,
+      text,
+      storageKey,
+      clientRequestId,
+      detail: classified.message,
+      duplicateConflict: classified.duplicateConflict,
+    };
+    writeScopedDraft(revKey, text, bodyHash, '');
+    writeUncertainCommsRevision(uncertainRevision);
+    toast.warning('Revision request outcome is uncertain', {
+      description: classified.duplicateConflict
+        ? `${classified.message} Check the thread before retrying.`
+        : 'The revision may already have reached T3. Check the thread before retrying.',
+    });
+    return { outcome: 'uncertain', clientRequestId, uncertainRevision };
+  }
+}
+
 interface CommsViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   selectedId?: string | null;
+  initialTab?: CommsTab;
   jumpRequest?: { commsId: string; nonce: number } | null;
   onJumpHandled?: () => void;
   onSelectId?: (id: string | null) => void;
@@ -99,14 +434,18 @@ function channelIcon(channel: string): LucideIcon {
  */
 export function buildCommsChat(item: CommsItem, draftText: string | null): ChatMessage[] {
   const pendingDraft = isPendingDraft(item);
-  const out: ChatMessage[] = (item.messages ?? []).map((m) => ({
-    id: m.id,
-    side: m.isOperator ? 'out' : 'in',
-    sender: m.isOperator ? 'You' : m.sender,
-    sentAt: m.sentAt,
-    text: m.text,
-    delivery: m.isOperator ? 'read' : undefined,
-  }));
+  const out: ChatMessage[] = (item.messages ?? []).map((m) => {
+    const isInternal = m.external === false;
+    return {
+      id: m.id,
+      side: m.isOperator ? 'out' : 'in',
+      sender: m.isOperator ? 'You' : m.sender,
+      sentAt: m.sentAt,
+      text: m.text,
+      variant: isInternal ? 'note' : undefined,
+      delivery: m.isOperator && !isInternal ? 'read' : undefined,
+    };
+  });
 
   if (pendingDraft) {
     out.push({ id: `draft:${item.id}`, side: 'out', sender: 'You', sentAt: null, text: draftText ?? item.fullText, variant: 'draft' });
@@ -191,34 +530,32 @@ export function CommsView({
   snapshot,
   workspaceFilter,
   selectedId: controlledSelectedId,
+  initialTab = 'waiting_on_you',
   jumpRequest,
   onJumpHandled,
   onSelectId,
   onSnapshot,
   onBusyChange,
 }: CommsViewProps) {
-  const [tab, setTab] = useState<CommsTab>('waiting_on_you');
+  const [tab, setTab] = useState<CommsTab>(initialTab);
   const [channelFilter, setChannelFilter] = useState<ChannelFilter>('all');
   const [query, setQuery] = useState('');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const selectedId = controlledSelectedId ?? localSelectedId;
-  const setSelectedId = (id: string | null) => {
-    setLocalSelectedId(id);
-    onSelectId?.(id);
-  };
+  const setSelectedId = useCallback(
+    (id: string | null) => {
+      setLocalSelectedId(id);
+      onSelectId?.(id);
+    },
+    [onSelectId]
+  );
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [missingJumpId, setMissingJumpId] = useState<string | null>(null);
-  const [revisionNote, setRevisionNoteState] = useState('');
   const [revising, setRevising] = useState(false);
+  const revisingRef = useRef(false);
   const [archivingId, setArchivingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [uncertainConfirmId, setUncertainConfirmId] = useState<string | null>(null);
-  const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>({
-    text: '',
-    sourceChanged: false,
-  });
-  const editableDraft = draftState.text;
-  const draftSourceChanged = draftState.sourceChanged;
   const handledJumpNonceRef = useRef<number | null>(null);
 
   // An explicit jump from outside (the command palette) widens the view once, so the target
@@ -336,18 +673,84 @@ export function CommsView({
 
   const active = missingJumpId ? null : (items.find((i) => i.id === selectedId) ?? items[0] ?? null);
   const activeId = active?.id ?? null;
+  const pinActiveSelection = useCallback(() => {
+    if (activeId && selectedId !== activeId) {
+      setSelectedId(activeId);
+    }
+  }, [activeId, selectedId, setSelectedId]);
+  const commsDetailRef = useRef<HTMLDivElement | null>(null);
+  const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+  useEffect(() => {
+    ensureShortcutGuardInstalled();
+  }, []);
+  useIsoLayoutEffect(() => {
+    const node = commsDetailRef.current;
+    return () => {
+      notifyEditableContainerUnmounting(node);
+    };
+  }, [activeId]);
   const activeWorkspace = active?.workspace ?? '';
   const activeFullText = active?.fullText ?? '';
   const activeBodyHash = useMemo(() => sha256Hex(activeFullText), [activeFullText]);
+  const activeDraftConfirmKey = active
+    ? `${active.id}:${active.contact}:${active.channel}:${active.sourceMessageId ?? ''}:${simpleTextHash(active.fullText ?? active.preview ?? '')}`
+    : '';
+  const activeDraftIdentityRef = useRef({
+    id: activeId,
+    contact: active?.contact ?? '',
+    channel: active?.channel ?? '',
+    sourceMessageId: active?.sourceMessageId ?? null,
+    bodyHash: activeBodyHash,
+    confirmKey: activeDraftConfirmKey,
+  });
+  activeDraftIdentityRef.current = {
+    id: activeId,
+    contact: active?.contact ?? '',
+    channel: active?.channel ?? '',
+    sourceMessageId: active?.sourceMessageId ?? null,
+    bodyHash: activeBodyHash,
+    confirmKey: activeDraftConfirmKey,
+  };
   const activePendingDraft = active ? isPendingDraft(active) : false;
 
   const draftStorageKey = activeId ? scopedDraftKey(activeWorkspace, 'comms-draft', activeId) : null;
   const revisionStorageKey = activeId ? scopedDraftKey(activeWorkspace, 'comms-revision', activeId) : null;
 
+  const [uncertainRevision, setUncertainRevision] = useState<UncertainCommsRevision | null>(() =>
+    activeId
+      ? readUncertainCommsRevision(activeWorkspace, activeId, activeBodyHash, activePendingDraft)
+      : null
+  );
+  const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
+    if (!draftStorageKey) return { text: '', sourceChanged: false };
+    const savedDraft = readScopedDraft(draftStorageKey, activeBodyHash);
+    return savedDraft
+      ? { text: savedDraft.value, sourceChanged: savedDraft.sourceChanged }
+      : { text: activeFullText, sourceChanged: false };
+  });
+  const [revisionNote, setRevisionNoteState] = useState<string>(() => {
+    if (!revisionStorageKey) return '';
+    const savedRev = readScopedDraft(revisionStorageKey, activeBodyHash);
+    if (savedRev && !savedRev.sourceChanged) return savedRev.value;
+    if (savedRev?.sourceChanged) clearScopedDraft(revisionStorageKey);
+    const savedUncertain = activeId
+      ? readUncertainCommsRevision(activeWorkspace, activeId, activeBodyHash, activePendingDraft)
+      : null;
+    return savedUncertain ? savedUncertain.note : '';
+  });
+  const editableDraft = draftState.text;
+  const draftSourceChanged = draftState.sourceChanged;
+
+  // Prune persisted uncertain revision markers when an underlying draft updates or closes.
   useEffect(() => {
-    if (!draftStorageKey || !revisionStorageKey) {
+    pruneStaleUncertainCommsRevisions(snapshot.comms);
+  }, [snapshot.comms]);
+
+  useEffect(() => {
+    if (!draftStorageKey || !revisionStorageKey || !activeId) {
       setDraftState({ text: '', sourceChanged: false });
       setRevisionNoteState('');
+      setUncertainRevision(null);
       return;
     }
     const savedDraft = readScopedDraft(draftStorageKey, activeBodyHash);
@@ -356,31 +759,69 @@ export function CommsView({
     } else {
       setDraftState({ text: activeFullText, sourceChanged: false });
     }
+    const savedUncertain = readUncertainCommsRevision(
+      activeWorkspace,
+      activeId,
+      activeBodyHash,
+      activePendingDraft
+    );
     const savedRev = readScopedDraft(revisionStorageKey, activeBodyHash);
-    setRevisionNoteState(savedRev ? savedRev.value : '');
-  }, [draftStorageKey, revisionStorageKey, activeBodyHash, activeFullText]);
+    if (savedRev?.sourceChanged) {
+      clearScopedDraft(revisionStorageKey);
+    }
+    const nextNote =
+      savedRev && !savedRev.sourceChanged ? savedRev.value : savedUncertain ? savedUncertain.note : '';
+    setRevisionNoteState(nextNote);
+    setUncertainRevision(
+      savedUncertain && nextNote.trim() === savedUncertain.note ? savedUncertain : null
+    );
+  }, [
+    draftStorageKey,
+    revisionStorageKey,
+    activeId,
+    activeWorkspace,
+    activeBodyHash,
+    activeFullText,
+    activePendingDraft,
+  ]);
 
   const setEditableDraft = useCallback(
     (next: string) => {
+      pinActiveSelection();
       setDraftState({ text: next, sourceChanged: false });
       if (draftStorageKey) {
         writeScopedDraft(draftStorageKey, next, activeBodyHash, activeFullText);
       }
     },
-    [draftStorageKey, activeBodyHash, activeFullText]
+    [pinActiveSelection, draftStorageKey, activeBodyHash, activeFullText]
   );
 
   const setRevisionNote = useCallback(
     (next: string) => {
+      pinActiveSelection();
       setRevisionNoteState(next);
+      setUncertainRevision((prev) => {
+        const current =
+          prev ??
+          (activeId
+            ? readUncertainCommsRevision(activeWorkspace, activeId, activeBodyHash, activePendingDraft)
+            : null);
+        if (!current) return null;
+        if (next.trim() === current.note) return current;
+        clearUncertainCommsRevision(activeWorkspace || current.workspace, activeId ?? current.commsId);
+        return null;
+      });
       if (revisionStorageKey) {
         writeScopedDraft(revisionStorageKey, next, activeBodyHash, '');
       }
     },
-    [revisionStorageKey, activeBodyHash]
+    [pinActiveSelection, revisionStorageKey, activeBodyHash, activeWorkspace, activeId, activePendingDraft]
   );
 
-  const hasUnsavedEdits = (activePendingDraft && editableDraft !== activeFullText) || revisionNote.trim().length > 0;
+  const hasUnsavedEdits =
+    (activePendingDraft && editableDraft !== activeFullText) ||
+    revisionNote.trim().length > 0 ||
+    uncertainRevision !== null;
   useEffect(() => {
     onBusyChange?.(hasUnsavedEdits);
   }, [hasUnsavedEdits, onBusyChange]);
@@ -394,25 +835,6 @@ export function CommsView({
   const sourceUrl = active ? safeT3Link(active.threadLink) : null;
   const ActiveIcon = active ? channelIcon(active.channel) : MessageSquare;
 
-  const readOrCreateCommsRequestId = (storageKey: string, prefix: string): string => {
-    try {
-      const existing = window.sessionStorage.getItem(storageKey);
-      if (existing) return existing;
-      const next = `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      window.sessionStorage.setItem(storageKey, next);
-      return next;
-    } catch {
-      return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    }
-  };
-  const clearCommsRequestId = (storageKey: string): void => {
-    try {
-      window.sessionStorage.removeItem(storageKey);
-    } catch {
-      // ignore
-    }
-  };
-
   const archive = async (item: CommsItem) => {
     if (archivingId === item.id) return;
     setArchivingId(item.id);
@@ -423,6 +845,8 @@ export function CommsView({
         expectedLastInboundAt: item.lastInboundAt ?? item.lastActivityAt ?? item.createdAt ?? null,
       });
       onSnapshot(res.snapshot);
+      clearUncertainCommsRevision(item.workspace, item.id);
+      setUncertainRevision((prev) => (prev?.commsId === item.id ? null : prev));
       toast('Conversation archived from feed');
     } catch (err) {
       toast.error('Archive failed', { description: (err as Error).message });
@@ -431,34 +855,49 @@ export function CommsView({
     }
   };
 
-  const requestRevision = async (item: CommsItem, note: string) => {
+  const activeUncertainRevision =
+    active &&
+    activePendingDraft &&
+    uncertainRevision &&
+    uncertainRevision.commsId === active.id &&
+    uncertainRevision.workspace === active.workspace &&
+    uncertainRevision.bodyHash === activeBodyHash &&
+    uncertainRevision.note === revisionNote.trim()
+      ? uncertainRevision
+      : null;
+
+  const requestRevision = async (
+    item: CommsItem,
+    note: string,
+    opts?: { allowRetry?: boolean; confirmNotDelivered?: boolean; overrideClientRequestId?: string }
+  ) => {
     const text = note.trim();
-    if (!text || revising) return;
+    if (!text || revising || revisingRef.current) return;
+    revisingRef.current = true;
     setRevising(true);
-    const bodyHash = sha256Hex(item.fullText);
-    const storageKey = `ci.commsRev.${item.id}.${bodyHash}.${sha256Hex(text).slice(0, 12)}`;
-    const clientRequestId = readOrCreateCommsRequestId(storageKey, 'rev');
     try {
-      const res = await api.confirmComms(item.id, 'request_revision', text, {
-        expectedBodyHash: bodyHash,
-        clientRequestId,
+      const result = await executeCommsRevisionRequest({
+        item,
+        note: text,
+        currentUncertain: uncertainRevision,
+        allowRetry: opts?.allowRetry,
+        confirmNotDelivered: opts?.confirmNotDelivered,
+        overrideClientRequestId: opts?.overrideClientRequestId,
       });
-      clearCommsRequestId(storageKey);
-      onSnapshot(res.snapshot);
-      const revKey = scopedDraftKey(item.workspace, 'comms-revision', item.id);
-      clearScopedDraft(revKey);
-      setRevisionNoteState('');
-      toast.success('Revision request sent to thread');
-    } catch (err) {
-      if (
-        err instanceof ApiError &&
-        (err.dispatchFailedBeforeDelivery ||
-          (err.status >= 400 && err.status < 500 && err.status !== 409))
+      if (result.outcome === 'sent') {
+        setUncertainRevision((prev) => (prev?.commsId === item.id ? null : prev));
+        if (result.snapshot) onSnapshot(result.snapshot);
+        setRevisionNoteState('');
+      } else if (result.outcome === 'failed') {
+        setUncertainRevision((prev) => (prev?.commsId === item.id ? null : prev));
+      } else if (
+        (result.outcome === 'uncertain' || result.outcome === 'blocked_uncertain') &&
+        result.uncertainRevision
       ) {
-        clearCommsRequestId(storageKey);
+        setUncertainRevision(result.uncertainRevision);
       }
-      toast.error('Revision request failed', { description: (err as Error).message });
     } finally {
+      revisingRef.current = false;
       setRevising(false);
     }
   };
@@ -635,7 +1074,16 @@ export function CommsView({
             <p className="mt-1 max-w-sm text-[13px] leading-[19px] text-[var(--ink-secondary)]">{empty.line}</p>
           </div>
         ) : (
-          <div data-comms-detail data-comms-id={active.id} className="flex min-h-0 flex-1 flex-col">
+          <div
+            key={active.id}
+            ref={commsDetailRef}
+            data-comms-detail
+            data-comms-id={active.id}
+            onPointerDownCapture={pinActiveSelection}
+            onTouchStartCapture={pinActiveSelection}
+            onFocusCapture={pinActiveSelection}
+            className="flex min-h-0 flex-1 flex-col"
+          >
             <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-[var(--hairline)] px-3 sm:px-4">
               <Button
                 type="button"
@@ -706,6 +1154,7 @@ export function CommsView({
                           </div>
                         )}
                         <DraftEditor
+                          key={active.id}
                           value={editableDraft}
                           original={active.fullText}
                           onChange={setEditableDraft}
@@ -754,10 +1203,15 @@ export function CommsView({
                               try {
                                 const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
                                   expectedBodyHash: activeBodyHash,
+                                  expectedEventId: active.sourceMessageId ?? null,
+                                  expectedContact: active.contact,
+                                  expectedChannel: active.channel,
                                   clientRequestId,
                                   confirmNotDelivered: true,
                                 });
                                 clearCommsRequestId(storageKey);
+                                clearUncertainCommsRevision(active.workspace, active.id);
+                                setUncertainRevision((prev) => (prev?.commsId === active.id ? null : prev));
                                 setUncertainConfirmId(null);
                                 if (draftStorageKey) clearScopedDraft(draftStorageKey);
                                 if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
@@ -776,29 +1230,57 @@ export function CommsView({
                       </div>
                     )}
                     <DraftConfirmBar
+                      key={activeDraftConfirmKey}
+                      confirmKey={activeDraftConfirmKey}
+                      onInteractionStart={pinActiveSelection}
                       channel={active.channel}
                       contact={active.contact}
                       draftText={editableDraft}
                       disabled={confirmingId === active.id}
                       onConfirm={async () => {
-                        if (confirmingId === active.id) return;
-                        setConfirmingId(active.id);
-                        const storageKey = `ci.commsConfirm.${active.id}.${activeBodyHash}`;
+                        const targetId = active.id;
+                        const targetContact = active.contact;
+                        const targetChannel = active.channel;
+                        const targetWorkspace = active.workspace;
+                        const targetBodyHash = activeBodyHash;
+                        const targetEventId = active.sourceMessageId ?? null;
+                        const targetConfirmKey = activeDraftConfirmKey;
+                        const liveIdentity = activeDraftIdentityRef.current;
+                        if (
+                          liveIdentity.id !== targetId ||
+                          liveIdentity.contact !== targetContact ||
+                          liveIdentity.channel !== targetChannel ||
+                          liveIdentity.bodyHash !== targetBodyHash ||
+                          liveIdentity.sourceMessageId !== targetEventId ||
+                          liveIdentity.confirmKey !== targetConfirmKey
+                        ) {
+                          throw new Error(
+                            'This draft changed before confirmation. Review the latest draft and slide again.'
+                          );
+                        }
+                        if (confirmingId === targetId) return;
+                        setConfirmingId(targetId);
+                        const storageKey = `ci.commsConfirm.${targetId}.${targetBodyHash}`;
                         const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
                         try {
-                          const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
-                            expectedBodyHash: activeBodyHash,
+                          const res = await api.confirmComms(targetId, 'approved_sent', undefined, {
+                            expectedBodyHash: targetBodyHash,
+                            expectedEventId: targetEventId,
+                            expectedContact: targetContact,
+                            expectedChannel: targetChannel,
                             clientRequestId,
                           });
                           clearCommsRequestId(storageKey);
+                          clearUncertainCommsRevision(targetWorkspace, targetId);
+                          setUncertainRevision((prev) => (prev?.commsId === targetId ? null : prev));
                           setUncertainConfirmId(null);
                           if (draftStorageKey) clearScopedDraft(draftStorageKey);
                           if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
                           onSnapshot(res.snapshot);
-                          toast.success(`Marked sent for ${active.contact}`);
+                          toast.success(`Marked sent for ${targetContact}`);
                         } catch (err) {
                           if (err instanceof ApiError && err.uncertainConfirmation) {
-                            setUncertainConfirmId(active.id);
+                            setUncertainConfirmId(targetId);
                           }
                           if (
                             err instanceof ApiError &&
@@ -809,12 +1291,65 @@ export function CommsView({
                           }
                           throw err;
                         } finally {
-                          setConfirmingId((cur) => (cur === active.id ? null : cur));
+                          setConfirmingId((cur) => (cur === targetId ? null : cur));
                         }
                       }}
                     />
+                    {activeUncertainRevision && (
+                      <div
+                        role="alert"
+                        data-uncertain-revision
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="font-medium">
+                            Revision request outcome is uncertain. This revision may already have reached T3 — check the thread before retrying.
+                          </p>
+                          <p className="opacity-85">{activeUncertainRevision.detail}</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {sourceUrl && (
+                            <Button asChild size="compact" variant="ghost" trailingIcon={ExternalLink}>
+                              <a href={sourceUrl} target="_blank" rel="noopener noreferrer">
+                                Open thread
+                              </a>
+                            </Button>
+                          )}
+                          <Button
+                            type="button"
+                            size="compact"
+                            variant="secondary"
+                            data-retry-revision
+                            loading={revising}
+                            disabled={revising}
+                            onClick={() =>
+                              void requestRevision(active, activeUncertainRevision.note, {
+                                allowRetry: true,
+                                confirmNotDelivered: true,
+                                overrideClientRequestId: activeUncertainRevision.clientRequestId,
+                              })
+                            }
+                          >
+                            Retry revision
+                          </Button>
+                          <Button
+                            type="button"
+                            size="compact"
+                            variant="ghost"
+                            disabled={revising}
+                            onClick={() => {
+                              clearUncertainCommsRevision(active.workspace, active.id);
+                              setUncertainRevision(null);
+                            }}
+                          >
+                            Dismiss
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                     {active.threadId && (
                       <InputMessage
+                        key={activeDraftConfirmKey}
                         data-revision-composer
                         value={revisionNote}
                         onValueChange={setRevisionNote}
@@ -824,7 +1359,10 @@ export function CommsView({
                         maxRows={6}
                         sendLabel="Ask for a revision"
                         placeholder="Ask the agent to shorten it, change the tone or add a detail"
-                        textareaProps={{ 'aria-label': 'Revision request' }}
+                        textareaProps={{
+                          'aria-label': 'Revision request',
+                          onFocus: pinActiveSelection,
+                        }}
                       />
                     )}
                   </>

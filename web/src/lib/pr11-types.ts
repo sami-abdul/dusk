@@ -69,6 +69,7 @@ export interface ModelEffortSelection {
 export interface T3SecretRequest {
   kind: 'secret_request';
   id?: string;
+  requestId?: string;
   title: string;
   reason?: string | null;
   url?: string | null;
@@ -87,6 +88,7 @@ export interface T3UserInputOption {
 
 export interface T3UserInputQuestion {
   id: string;
+  header?: string | null;
   question: string;
   multiSelect?: boolean;
   allowCustom?: boolean;
@@ -96,6 +98,8 @@ export interface T3UserInputQuestion {
 export interface T3UserInputRequest {
   kind: 'user_input_request';
   id?: string;
+  requestId?: string;
+  questionsHash?: string | null;
   title?: string | null;
   reason?: string | null;
   questions: T3UserInputQuestion[];
@@ -105,6 +109,7 @@ export interface T3UserInputRequest {
 export interface T3ApprovalRequest {
   kind: 'approval_request';
   id?: string;
+  requestId?: string;
   title: string;
   reason?: string | null;
   command?: string | null;
@@ -121,7 +126,7 @@ export type T3RuntimeRequest =
 // 3. Unified Automation & Cleanup Settings
 // ---------------------------------------------------------------------------
 
-export type AutomationIntervalMinutes = 0 | 10 | 15 | 30 | 60;
+export type AutomationIntervalMinutes = 0 | 2 | 5 | 10 | 15 | 30 | 60;
 
 export type AutomationRunStatus = 'ok' | 'running' | 'error' | 'skipped' | 'idle';
 
@@ -187,11 +192,10 @@ export interface AutomationRunResult {
 // ---------------------------------------------------------------------------
 
 export type ActiveSubscriptionLike =
-  | Pick<
-      SubscriptionStatus,
-      'name' | 'provider' | 'providerId' | 'state' | 'fiveHourResetsAt' | 'sevenDayResetsAt'
-    >
+  | Pick<SubscriptionStatus,
+      'name' | 'provider' | 'providerId' | 'state' | 'fiveHourResetsAt' | 'sevenDayResetsAt' | 'quotaExhausted'
+    > & Partial<Pick<SubscriptionStatus, 'canServe' | 'fiveHourPct' | 'sevenDayPct'>>
   | Pick<
       ProviderCatalogEntry,
-      'label' | 'provider' | 'providerId' | 'status' | 'fiveHourResetsAt' | 'sevenDayResetsAt'
+      'label' | 'provider' | 'providerId' | 'status' | 'fiveHourResetsAt' | 'sevenDayResetsAt' | 'fiveHourPct' | 'sevenDayPct'
     >;

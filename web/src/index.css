@@ -341,7 +341,7 @@
 
   --u-urgent: #FF6B4A;
   --u-urgent-strong: #FF6E7F;
-  --u-urgent-ink: #FF8E9B;
+  --u-urgent-ink: #FFA2AD;
   --u-urgent-soft: rgb(255 107 74 / 0.14);
   --u-urgent-wash: rgb(255 107 74 / 0.07);
   --u-urgent-edge: rgb(255 110 127 / 0.34);
@@ -349,19 +349,19 @@
   --on-urgent: #1A1C1F;
 
   --u-high: #F0A84B;
-  --u-high-ink: #F0A84B;
+  --u-high-ink: #F6B966;
   --u-high-soft: rgb(240 168 75 / 0.14);
   --u-high-edge: rgb(240 168 75 / 0.34);
   --u-high-glow: rgb(240 168 75 / 0.34);
   --on-high: #1F1300;
 
   --u-normal: #7FA6E0;
-  --u-normal-ink: #93B4E5;
+  --u-normal-ink: #ACC8F2;
   --u-normal-soft: rgb(127 166 224 / 0.14);
   --u-normal-edge: rgb(127 166 224 / 0.32);
 
   --u-low: #7B8190;
-  --u-low-ink: #A8ACB6;
+  --u-low-ink: #B8BCC6;
   --u-low-soft: rgb(123 129 144 / 0.16);
   --u-low-edge: rgb(123 129 144 / 0.34);
 
@@ -561,6 +561,15 @@ textarea {
   }
 }
 
+@keyframes ci-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 .ci-urgent-ring {
   animation: ci-urgent-ping 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
@@ -573,11 +582,29 @@ textarea {
   animation: ci-view-reveal 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.ci-skeleton {
+  background-color: color-mix(in oklab, var(--ink) 7%, transparent);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--ink) 6%, transparent) 44%,
+    color-mix(in oklab, var(--ink) 11%, transparent) 50%,
+    color-mix(in oklab, var(--ink) 6%, transparent) 56%,
+    transparent 100%
+  );
+  background-size: 220% 100%;
+  animation: ci-shimmer 1.8s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ci-urgent-ring,
   .ci-breathe,
-  .ci-view-reveal {
+  .ci-view-reveal,
+  .ci-skeleton {
     animation: none !important;
+  }
+  .ci-skeleton {
+    background-image: none;
   }
   .ci-urgent-ring {
     opacity: 0 !important;

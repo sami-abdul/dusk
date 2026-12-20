@@ -1139,6 +1139,7 @@ function seedEverythingElse(store, nowMs) {
       workspace: 'ws-alpha',
       title: 'Reporting Thread',
       status: 'running',
+      hasActiveRun: true,
       runningWorkersCount: 2,
       itemCount: 18,
       runningSummary: ['Building the weekly export', 'Checking the conversion numbers'],

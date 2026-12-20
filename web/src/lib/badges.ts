@@ -208,7 +208,7 @@ export function computeRailBadges(
   const openCards = snapshot.cards.filter((c) => c.status === 'open' && inWs(c.workspace));
   const hasUrgent = openCards.some((c) => c.priority === 'urgent');
   const hasDueSoon = openCards.some((c) => {
-    const dueMs = getNearestDueMs(c);
+    const dueMs = getNearestDueMs(c, nowMs);
     return dueMs !== null && dueMs - nowMs <= 24 * 3600 * 1000;
   });
   const inboxTone: BadgeTone = hasUrgent ? 'crimson' : hasDueSoon ? 'amber' : 'cobalt';

@@ -38,6 +38,7 @@ const workspaces = [{
 let directory: string;
 let server: Awaited<ReturnType<typeof createApp>>;
 const file = (name: string) => path.join(directory, name);
+const stubEmptyHistory = () => fs.writeFileSync(file('reader.cjs'), '#!/bin/sh\necho "[]"\n', { mode: 0o700 });
 const start = (disableTimer = true, dbPath = ':memory:') => createApp({
   disableTimer, dbPath, uploadsDir: file('uploads'),
   configOverride: {
@@ -310,6 +311,62 @@ describe('Comms attention and event identity', () => {
   });
 });
 
+describe('workspace changes', () => {
+  it('reclassifies cached rows on a split even when history and trackers are offline', async () => {
+    const { config, store, sync } = server;
+    vi.spyOn(healthCollector, 'collectHealthAndUsage').mockResolvedValue({
+      health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [],
+    });
+    vi.spyOn(trackers, 'collectLinearTrackers').mockResolvedValue({ items: [], error: 'offline' });
+    vi.spyOn(trackers, 'collectPlaneTrackers').mockResolvedValue({ items: [], error: 'offline' });
+    seed('ask', 'Pick a plan', { threadTitle: 'Research design' });
+    seed('valid', 'Pick a date', { threadTitle: 'Research date', threadId: 'other-thread', workspace: 'delivery' });
+    seed('later', 'Choose a date', {
+      status: 'snoozed', threadTitle: 'Delivery calendar', threadId: 'later-thread', snoozedUntil: '2099-01-01',
+    });
+    store.replaceWorkstreams([{
+      id: 'ws', workspace: 'test', threadId: 'test-thread', threadLink: '', title: 'Research design',
+      status: 'needs_you', activeProvider: 'slot', activeModel: 'model', lane: 'min', blockedOnMeCount: 1,
+      waitingOnOthersCount: 0, runningWorkersCount: 0, itemCount: 1, compactionRisk: false, openPrs: [],
+      blockedOnMeSummary: ['Pick a plan'], waitingOnOthersSummary: [], runningSummary: [], lastActivityAt: first,
+    }]);
+    store.upsertCommsItem(comm({ sourceFile: 'research-mail.md', subject: 'Delivery plan' }));
+    store.upsertCommsItem(comm({ id: 'draft', threadId: 'test-thread', sourceFile: null,
+      direction: 'outbound_draft', state: 'pending_review', fullText: 'Draft to review' }));
+    for (const source of ['linear', 'plane'] as const) {
+      store.replaceTrackerItems(source, [{
+        id: source, source, workspace: 'test', issueKey: 'TEST-1', title: 'Track progress', stateName: 'Open',
+        stateGroup: 'active', priority: 'normal', assigneeName: null, ownerBucket: 'me', dueDate: '2026-12-17',
+        isOverdue: true, isDueToday: false, url: null, projectName: null, updatedAt: first,
+      }]);
+    }
+    seed('triage', 'Tracker items', { kind: 'tracker_triage', threadId: null, threadTitle: null,
+      sourceRef: 'tracker:test', channel: 'Plane', metadata: { trackerItemIds: ['plane', 'linear'] } });
+
+    config.workspaces = [
+      { id: 'research', label: 'Research', threadTitlePatterns: ['research'], commsFilePatterns: ['research-mail'], trackerSources: ['plane'] },
+      { id: 'delivery', label: 'Delivery', threadTitlePatterns: ['delivery'], commsFilePatterns: ['delivery'], trackerSources: ['linear'] },
+    ];
+    for (let pass = 0; pass < 2; pass++) {
+      const snapshot = await sync.syncNow(false);
+      expect(store.getCardById('ask')?.workspace).toBe('research');
+      expect(store.getCardById('valid')?.workspace).toBe('delivery');
+      expect(store.getCardById('later')).toMatchObject({ workspace: 'delivery', status: 'snoozed' });
+      expect(snapshot.workstreams).toMatchObject([{ workspace: 'research' }]);
+      expect(store.getCommsById('conversation')?.workspace).toBe('research');
+      expect(store.getCommsById('draft')).toMatchObject({ workspace: 'research', fullText: 'Draft to review' });
+      expect(store.getTrackerItemById('plane')?.workspace).toBe('research');
+      expect(store.getTrackerItemById('linear')?.workspace).toBe('delivery');
+      const triage = snapshot.cards.filter((c) => c.kind === 'tracker_triage' && c.status === 'open');
+      expect(triage).toHaveLength(2);
+      expect(triage.find((c) => c.id === 'triage')).toMatchObject({
+        workspace: 'research', sourceRef: 'tracker:research', metadata: { trackerItemIds: ['plane'] },
+      });
+      expect(triage.find((c) => c.workspace === 'delivery')?.metadata.trackerItemIds).toEqual(['linear']);
+    }
+  });
+});
+
 describe('Health triage', () => {
   it('retains a single alert across failed syncs, then resolves it on a successful history read', async () => {
     vi.spyOn(healthCollector, 'collectHealthAndUsage').mockResolvedValue({
@@ -384,6 +441,7 @@ describe('Guarding writes from stale tabs', () => {
   });
 
   it('rejects replayed request IDs while a clarification keeps the ask open and closes an explicit answer', async () => {
+    stubEmptyHistory();
     const send = mockSend();
     seed('open', 'Choose a colour', { items: [{
       ask: 'Choose a colour', defaultAction: 'Use blue', hasDefault: true, deadlinePkt: null, reversible: true,
@@ -401,6 +459,7 @@ describe('Guarding writes from stale tabs', () => {
   });
 
   it('keeps drafts, grants, and partially answered asks open during clarification', async () => {
+    stubEmptyHistory();
     mockSend();
     seed('outbound', 'Confirm draft', { kind: 'outbound_draft' });
     seed('login', 'Sign in', { kind: 'auth_grant' });
@@ -432,6 +491,7 @@ describe('Guarding writes from stale tabs', () => {
   });
 
   it('checks the full draft hash and closes only the matching contact in this thread', async () => {
+    stubEmptyHistory();
     const send = mockSend();
     for (const [id, draftContact] of [['one', 'Partner One'], ['two', 'partner   two '], ['different', 'Partner Two']]) {
       seed(id, 'Draft ' + id, { kind: 'outbound_draft', metadata: { draftContact },
@@ -509,9 +569,10 @@ describe('T3 parsing and coverage', () => {
     db.exec('CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, ' +
       'provider_instance_id TEXT, default_provider TEXT, updated_at TEXT, payload_json TEXT, deleted_at TEXT, archived_at TEXT);' +
       'CREATE TABLE orchestration_v2_projection_messages(message_id TEXT, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);' +
+      'CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);' +
       'CREATE TABLE projection_projects(project_id TEXT,title TEXT, default_model_selection_json TEXT,deleted_at TEXT,archived_at TEXT);' +
       'CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,payload_json TEXT,subagent_id TEXT,status TEXT,updated_at TEXT);' +
-      'CREATE TABLE orchestration_v2_projection_runs(provider_instance_id TEXT,provider TEXT,status TEXT,requested_at TEXT);');
+      'CREATE TABLE orchestration_v2_projection_runs(provider_instance_id TEXT,provider TEXT,status TEXT,requested_at TEXT, thread_id TEXT, completed_at TEXT);');
     const thread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES(?, 'test', ?, 'slot', 'codex', ?, ?, NULL, NULL)");
     const message = db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)');
     const now = Date.now();
@@ -547,6 +608,7 @@ describe('T3 parsing and coverage', () => {
     ].join('\n'), { mode: 0o700 });
     const result = await collectFromT3(server.config);
     expect(result.t3Error).toBeNull();
+    expect(result.workstreams).toHaveLength(205);
     expect(result.coverage).toEqual({ incomplete: true, threadsScanned: 200, threadsOmitted: 5,
       messageWindowsTruncated: 1, asksOmitted: 1 });
     expect(result.cards.filter((c) => c.threadId === 'thread-201')).toHaveLength(10);
@@ -903,6 +965,7 @@ describe('Final QA hardening regressions', () => {
   });
 
   it('enforces Round 1 review security, idempotency, redaction, health, and automation guards', async () => {
+    stubEmptyHistory();
     // 1. Leading-hyphen effort rejected by PATCH /api/automation/settings
     expect((await patch({ effort: '--dangerously-skip' })).statusCode).toBe(400);
 
@@ -1005,6 +1068,7 @@ describe('Final QA hardening regressions', () => {
   });
 
   it('keeps paired confirmation writes atomic and persists receipts across restart, clock jump, and cross-view retry', async () => {
+    stubEmptyHistory();
     const dbFile = file('restart-confirm.sqlite');
     let dispatchCount = 0;
     const spy = vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementation(async () => {
@@ -1341,9 +1405,14 @@ else console.log('[]');
     syncSpy.mockRestore();
     const realHealth = await healthCollector.collectHealthAndUsage(
       { ...server.config, wattsonDir: directory, vaultDir: directory },
-      new Map()
+      new Map([['runs-only', { runs: 1, failed: 0 }]])
     );
     expect(realHealth.verifiedLimitedSubIds?.has('sub_u-qex')).toBe(true);
+    const readings = new Map(realHealth.subscriptions.map((s) => [s.providerId, s]));
+    for (const id of ['u-unk', 'u-err', 'runs-only']) {
+      expect(readings.get(id), id).toMatchObject({ state: 'unknown', canServe: false });
+    }
+    expect(readings.get('u-qex')).toMatchObject({ state: 'limited', quotaExhausted: true });
     expect(realHealth.verifiedLimitedSubIds?.has('sub_u-unk')).toBe(false);
     expect(realHealth.verifiedLimitedSubIds?.has('sub_u-err')).toBe(false);
 
@@ -1458,6 +1527,7 @@ else console.log('[]');
   });
 
   it('guards distinct identical-body drafts, uncertain cross-view locks, durable receipt reporting, 10m retry, cannot_serve, and RUNNING auth blocks', async () => {
+    stubEmptyHistory();
     const t0 = '2026-12-19T10:00:00.000Z';
     const t1 = '2026-12-19T10:01:00.000Z';
     const t2 = '2026-12-19T10:02:00.000Z';
@@ -1698,6 +1768,7 @@ else console.log('[]');
   });
 
   it('covers Round 6 decision isolation, snooze confirmation, legacy pairing, durable pre-dispatch receipts, PR links, and real-host auth errors', async () => {
+    stubEmptyHistory();
     const t0 = '2026-12-19T10:00:00.000Z';
     const t1 = '2026-12-19T10:01:00.000Z';
     const t2 = '2026-12-19T10:02:00.000Z';
@@ -1832,7 +1903,7 @@ else console.log('[]');
       fs.writeFileSync(
         earlierEchoReader,
         `#!/usr/bin/env node
-console.log(JSON.stringify([
+console.log(JSON.stringify(process.argv.at(-1).includes("type = 'user_input_request'") ? [] : [
   { message_id: 'old-echo', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: ${JSON.stringify(new Date(earlierEchoMs).toISOString())}, text: 'Sent message to Partner.' },
   { message_id: 'bad-ts', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: 'not-a-date', text: 'Confirmed sent.' }
 ]));
@@ -2025,7 +2096,7 @@ else console.log('[]');
     fs.writeFileSync(
       siblingReader,
       `#!/usr/bin/env node
-console.log(JSON.stringify([
+console.log(JSON.stringify(process.argv.at(-1).includes("type = 'user_input_request'") ? [] : [
   { message_id: 'sib-echo-1', thread_id: 'th-r7-sib', role: 'user', created_by: 'user', created_at: ${JSON.stringify(echoNow)}, text: 'Sent message to Partner.' },
   { message_id: 'sib-echo-2', thread_id: 'th-r7-sib', role: 'user', created_by: 'user', created_at: ${JSON.stringify(echoNow)}, text: 'Confirmed sent.' }
 ]));
@@ -2340,7 +2411,9 @@ else console.log('[]');
       `#!/usr/bin/env node
 const fs = require('node:fs');
 const sql = process.argv[process.argv.length - 1] || '';
-if (sql.includes('FROM projection_projects')) {
+if (sql.includes("type = 'user_input_request'")) {
+  console.log('[]');
+} else if (sql.includes('FROM projection_projects')) {
   console.log(JSON.stringify([{ project_id: 'proj-r8', title: 'Test', default_model_selection_json: null }]));
 } else if (sql.includes('FROM orchestration_v2_projection_threads')) {
   if (sql.includes('th-r8-excl')) {
@@ -2716,7 +2789,9 @@ if (fs.existsSync(${JSON.stringify(errFlag)})) {
   process.stderr.write('t3-history offline');
   process.exit(1);
 }
-if (sql.includes('FROM orchestration_v2_projection_threads')) {
+if (sql.includes("type = 'user_input_request'")) {
+  console.log('[]');
+} else if (sql.includes('FROM orchestration_v2_projection_threads')) {
   console.log(JSON.stringify([{ title: 'Normal Thread' }]));
 } else {
   const data = JSON.parse(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
@@ -2963,7 +3038,9 @@ if (fs.existsSync(${JSON.stringify(errFlag)})) {
   process.stderr.write('t3-history offline');
   process.exit(1);
 }
-if (sql.includes('FROM orchestration_v2_projection_threads')) {
+if (sql.includes("type = 'user_input_request'")) {
+  console.log('[]');
+} else if (sql.includes('FROM orchestration_v2_projection_threads')) {
   console.log(JSON.stringify([{ title: 'Normal Thread' }]));
 } else {
   const data = JSON.parse(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
@@ -3239,17 +3316,17 @@ else console.log('[]');
     const t1 = '2026-12-19T09:00:00.000Z';
 
     const tlFile = file('r11-timeline.json');
-    const r11Reader = file('reader-r11.cjs');
+    // This test makes dozens of history calls. Keep the real subprocess
+    // boundary without starting a JS runtime for each prompt check.
+    const r11Reader = file('reader-r11.sh');
     fs.writeFileSync(
       r11Reader,
-      `#!/usr/bin/env node
-const fs = require('node:fs');
-const sql = process.argv[process.argv.length - 1] || '';
-if (sql.includes('FROM orchestration_v2_projection_threads')) {
-  console.log(JSON.stringify([{ title: 'Normal Thread' }]));
-} else {
-  console.log(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
-}
+      `#!/bin/sh
+case "$*" in
+  *"type = 'user_input_request'"*) echo '[]' ;;
+  *"FROM orchestration_v2_projection_threads"*) echo '[{"title":"Normal Thread"}]' ;;
+  *) exec cat "$(dirname "$0")/r11-timeline.json" ;;
+esac
 `,
       { mode: 0o755 }
     );

@@ -1,35 +1,38 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DecisionChoice } from '@/lib/api';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { getNativeUserInputQuestionsHash, readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
+  applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
   draftStorageKey,
   EMPTY_ROW,
   emptyDraft,
   isDraftEmpty,
+  isRowDraftStale,
   parseStoredDraft,
   pendingRows,
+  rowAskText,
+  rowContextText,
+  rowDefaultAction,
+  rowRevision,
   selectSafeDefaults,
   type DecisionDraft,
+  type RowDraft,
   type RowModel,
 } from './logic';
 
 function readStored(cardId: string, askMessageId: string | null): DecisionDraft {
   try {
-    return parseStoredDraft(window.sessionStorage.getItem(draftStorageKey(cardId)), askMessageId);
+    return parseStoredDraft(readCardDraft(draftStorageKey(cardId)), askMessageId);
   } catch {
     return emptyDraft(askMessageId);
   }
 }
 
 function writeStored(cardId: string, draft: DecisionDraft): void {
-  try {
-    if (isDraftEmpty(draft)) window.sessionStorage.removeItem(draftStorageKey(cardId));
-    else window.sessionStorage.setItem(draftStorageKey(cardId), JSON.stringify(draft));
-  } catch {
-    // Storage full or blocked: the draft still lives in memory for this view.
-  }
+  writeCardDraft(draftStorageKey(cardId), isDraftEmpty(draft) ? null : JSON.stringify(draft));
 }
 
 /**
@@ -51,38 +54,280 @@ export function useDecisionDraft(card: InboxCard | null) {
     setDraft(cardId ? readStored(cardId, askMessageId) : emptyDraft(null));
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (cardId) writeStored(cardId, draft);
   }, [cardId, draft]);
 
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
+  const rowsRef = useRef<RowModel[]>(rows);
+  rowsRef.current = rows;
+  const currentQuestionsHash = useMemo(() => getNativeUserInputQuestionsHash(card), [card]);
+  const currentQuestionsHashRef = useRef<string | null>(currentQuestionsHash);
+  currentQuestionsHashRef.current = currentQuestionsHash;
+  const nativeQuestionStale = Boolean(
+    currentQuestionsHash &&
+      draft.note.trim().length > 0 &&
+      draft.baseQuestionsHash !== currentQuestionsHash
+  );
   const pending = useMemo(() => pendingRows(rows, draft), [rows, draft]);
   const built = useMemo(() => buildSelections(rows, draft), [rows, draft]);
+  const staleRows = useMemo(
+    () =>
+      rows.filter((row) =>
+        isRowDraftStale(row, draft.rows[String(row.index)], draft.reopened.includes(row.index))
+      ),
+    [rows, draft]
+  );
 
   const setChoice = useCallback((index: number, choice: DecisionChoice | null) => {
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    const prior = currentRow ? rowRevision(currentRow) : null;
+    const currentDefault = currentRow ? rowDefaultAction(currentRow) : '';
+    const currentAsk = currentRow ? rowAskText(currentRow) : '';
+    const currentContext = currentRow ? rowContextText(currentRow) : '';
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       // Picking the chosen option again clears it.
       const next = row.choice === choice ? null : choice;
-      return { ...current, rows: { ...current.rows, [String(index)]: { ...row, choice: next } } };
+      const isReopened = current.reopened.includes(index);
+      if (next === null && row.text.trim() === '' && !isReopened) {
+        const rest = { ...current.rows };
+        delete rest[String(index)];
+        return { ...current, rows: rest };
+      }
+      const hadLegacyDraft =
+        isReopened || row.choice !== null || row.text.trim().length > 0;
+      const baseAnsweredAt =
+        row.baseAnsweredAt !== undefined
+          ? row.baseAnsweredAt
+          : hadLegacyDraft
+            ? null
+            : prior;
+      const baseAsk =
+        row.baseAsk !== undefined
+          ? row.baseAsk
+          : hadLegacyDraft
+            ? undefined
+            : currentAsk || undefined;
+      const baseContext =
+        row.baseContext !== undefined
+          ? row.baseContext
+          : hadLegacyDraft
+            ? undefined
+            : currentContext;
+      const nextRow: RowDraft = {
+        choice: next,
+        text: row.text,
+        baseAnsweredAt,
+        ...(baseAsk !== undefined ? { baseAsk } : {}),
+        ...(baseContext !== undefined ? { baseContext } : {}),
+      };
+      if (next === 'approve' || next === 'default') {
+        nextRow.baseDefaultAction = currentDefault;
+      }
+      return {
+        ...current,
+        rows: {
+          ...current.rows,
+          [String(index)]: nextRow,
+        },
+      };
     });
   }, []);
 
   const setText = useCallback((index: number, text: string) => {
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    const prior = currentRow ? rowRevision(currentRow) : null;
+    const currentAsk = currentRow ? rowAskText(currentRow) : '';
+    const currentContext = currentRow ? rowContextText(currentRow) : '';
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
-      return { ...current, rows: { ...current.rows, [String(index)]: { ...row, text } } };
+      const isReopened = current.reopened.includes(index);
+      const hadLegacyDraft =
+        isReopened || row.choice !== null || row.text.trim().length > 0;
+      const baseAnsweredAt =
+        row.baseAnsweredAt !== undefined
+          ? row.baseAnsweredAt
+          : hadLegacyDraft
+            ? null
+            : prior;
+      const baseAsk =
+        row.baseAsk !== undefined
+          ? row.baseAsk
+          : hadLegacyDraft
+            ? undefined
+            : currentAsk || undefined;
+      const baseContext =
+        row.baseContext !== undefined
+          ? row.baseContext
+          : hadLegacyDraft
+            ? undefined
+            : currentContext;
+      return {
+        ...current,
+        rows: {
+          ...current.rows,
+          [String(index)]: {
+            ...row,
+            text,
+            baseAnsweredAt,
+            ...(baseAsk !== undefined ? { baseAsk } : {}),
+            ...(baseContext !== undefined ? { baseContext } : {}),
+          },
+        },
+      };
     });
   }, []);
 
-  const setNote = useCallback((note: string) => {
-    setDraft((current) => (current.note === note ? current : { ...current, note }));
+  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null }) => {
+    const liveQuestionsHash = currentQuestionsHashRef.current;
+    setDraft((current) => {
+      const nextHash =
+        note.trim() === ''
+          ? undefined
+          : opts && opts.baseQuestionsHash !== undefined
+            ? opts.baseQuestionsHash
+            : (liveQuestionsHash ?? undefined);
+      if (current.note === note && current.baseQuestionsHash === nextHash) return current;
+      const next: DecisionDraft = { ...current, note };
+      if (nextHash !== undefined) next.baseQuestionsHash = nextHash;
+      else delete next.baseQuestionsHash;
+      return next;
+    });
   }, []);
 
+  const acknowledgeNativeQuestion = useCallback(() => {
+    const liveQuestionsHash = currentQuestionsHashRef.current;
+    if (!liveQuestionsHash) return;
+    setDraft((current) => {
+      if (current.baseQuestionsHash === liveQuestionsHash) return current;
+      return { ...current, baseQuestionsHash: liveQuestionsHash };
+    });
+  }, []);
+
+  /**
+   * Restores queued or failed decision selections back into the draft for editing WITHOUT
+   * silently overwriting each item's original `baseDefaultAction` with a newer proposal.
+   */
+  const restoreSelections = useCallback(
+    (
+      selectionsToRestore: DecisionSelection[],
+      opts?: { replaceExisting?: boolean; baseDefaults?: Record<string, string> }
+    ) => {
+      const currentRows = rowsRef.current;
+      setDraft((current) => {
+        const nextRows: Record<string, RowDraft> = opts?.replaceExisting ? {} : { ...current.rows };
+        const nextReopened = opts?.replaceExisting ? [] : current.reopened.slice();
+        for (const sel of selectionsToRestore) {
+          const rowModel = currentRows.find((r) => r.index === sel.index);
+          if (rowModel?.answered) continue;
+          if (
+            sel.choice !== 'default' &&
+            sel.choice !== 'approve' &&
+            sel.choice !== 'override' &&
+            sel.choice !== 'hold' &&
+            sel.choice !== 'done'
+          ) {
+            continue;
+          }
+          const priorRevision = rowModel ? rowRevision(rowModel) : null;
+          const baseAnsweredAt =
+            sel.expectedPriorAnsweredAt !== undefined
+              ? sel.expectedPriorAnsweredAt
+              : priorRevision;
+          const restored: RowDraft = {
+            choice: sel.choice,
+            text:
+              sel.choice === 'override' && typeof sel.overrideText === 'string'
+                ? sel.overrideText
+                : '',
+            baseAnsweredAt,
+            ...(sel.expectedAsk !== undefined ? { baseAsk: sel.expectedAsk } : {}),
+            ...(typeof sel.expectedContext === 'string' ? { baseContext: sel.expectedContext } : {}),
+          };
+          if (sel.choice === 'approve' || sel.choice === 'default') {
+            const explicitBase = opts?.baseDefaults?.[String(sel.index)];
+            const baseDefault =
+              explicitBase !== undefined
+                ? explicitBase
+                : sel.awaitOperator
+                  ? (rowModel ? rowDefaultAction(rowModel) : undefined)
+                  : sel.expectedDefaultAction;
+            if (baseDefault !== undefined) {
+              restored.baseDefaultAction = baseDefault;
+            }
+          }
+          nextRows[String(sel.index)] = restored;
+        }
+        return {
+          ...current,
+          rows: nextRows,
+          reopened: nextReopened,
+        };
+      });
+    },
+    []
+  );
+
   const reopen = useCallback((index: number) => {
-    setDraft((current) =>
-      current.reopened.includes(index) ? current : { ...current, reopened: [...current.reopened, index] }
-    );
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    const prior = currentRow ? rowRevision(currentRow) : null;
+    const currentDefault = currentRow ? rowDefaultAction(currentRow) : '';
+    const currentAsk = currentRow ? rowAskText(currentRow) : '';
+    const currentContext = currentRow ? rowContextText(currentRow) : '';
+    setDraft((current) => {
+      const existing = current.rows[String(index)];
+      const hadLegacyDraft =
+        current.reopened.includes(index) ||
+        Boolean(existing && (existing.choice !== null || existing.text.trim().length > 0));
+      const baseAnsweredAt =
+        existing?.baseAnsweredAt !== undefined
+          ? existing.baseAnsweredAt
+          : hadLegacyDraft
+            ? null
+            : prior;
+      const baseDefaultAction =
+        existing?.baseDefaultAction !== undefined
+          ? existing.baseDefaultAction
+          : hadLegacyDraft
+            ? undefined
+            : currentDefault;
+      const baseAsk =
+        existing?.baseAsk !== undefined
+          ? existing.baseAsk
+          : hadLegacyDraft
+            ? undefined
+            : currentAsk || undefined;
+      const baseContext =
+        existing?.baseContext !== undefined
+          ? existing.baseContext
+          : hadLegacyDraft
+            ? undefined
+            : currentContext;
+      const needsRowUpdate =
+        existing?.baseAnsweredAt === undefined ||
+        (baseDefaultAction !== undefined && existing.baseDefaultAction === undefined) ||
+        (baseAsk !== undefined && existing.baseAsk === undefined) ||
+        (baseContext !== undefined && existing.baseContext === undefined);
+      const nextRow: RowDraft = {
+        choice: existing?.choice ?? null,
+        text: existing?.text ?? '',
+        baseAnsweredAt,
+        ...(baseDefaultAction !== undefined ? { baseDefaultAction } : {}),
+        ...(baseAsk !== undefined ? { baseAsk } : {}),
+        ...(baseContext !== undefined ? { baseContext } : {}),
+      };
+      const nextRows = !needsRowUpdate
+        ? current.rows
+        : {
+            ...current.rows,
+            [String(index)]: nextRow,
+          };
+      const nextReopened = current.reopened.includes(index)
+        ? current.reopened
+        : [...current.reopened, index];
+      return { ...current, rows: nextRows, reopened: nextReopened };
+    });
   }, []);
 
   const closeReopened = useCallback((index: number) => {
@@ -93,9 +338,29 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
+  const reviewLatest = useCallback((index: number) => {
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    setDraft((current) => {
+      if (!currentRow) {
+        const rest = { ...current.rows };
+        delete rest[String(index)];
+        return { ...current, rows: rest, reopened: current.reopened.filter((n) => n !== index) };
+      }
+      return applyReviewLatestToDraft(currentRow, current);
+    });
+  }, []);
+
   const selectSafe = useCallback(() => {
     setDraft((current) => selectSafeDefaults(rows, current));
   }, [rows]);
+
+  const replaceDraft = useCallback(
+    (nextDraft: DecisionDraft) => {
+      setDraft(nextDraft);
+      if (cardId) writeStored(cardId, nextDraft);
+    },
+    [cardId]
+  );
 
   const clear = useCallback(() => {
     const empty = emptyDraft(askMessageId);
@@ -107,14 +372,21 @@ export function useDecisionDraft(card: InboxCard | null) {
     draft,
     rows,
     pending,
+    staleRows,
+    currentQuestionsHash,
+    nativeQuestionStale,
     selections: built.selections,
     problems: built.problems,
     setChoice,
     setText,
     setNote,
+    acknowledgeNativeQuestion,
+    restoreSelections,
     reopen,
     closeReopened,
+    reviewLatest,
     selectSafe,
+    replaceDraft,
     clear,
     dirty: !isDraftEmpty(draft),
   };

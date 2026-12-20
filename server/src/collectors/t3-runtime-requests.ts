@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
+import { isValidThreadId } from '../actions/t3-dispatch.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
-import { buildSqlExclusionClauses, runT3Sql } from './t3.js';
+import { buildSqlExclusionClauses, cardDeadline, itemDeadline, runT3Sql, SETTLED_THREAD_SQL } from './t3.js';
 import { eligibleThread, restoreThreadLinks, safeRequestUrl } from './t3-sign-in-links.js';
 
 export { unmaskThreadLinksViaCli } from './t3-sign-in-links.js';
 
 type CardInput = Omit<InboxCard, 'id' | 'updatedAt'>;
-type RequestType = 'secret_request' | 'user_input_request' | 'approval_request';
+export type RequestType = 'secret_request' | 'user_input_request' | 'approval_request';
 type RequestStatus = 'waiting' | 'pending' | 'in_progress';
 
 interface RuntimeRow {
@@ -15,6 +17,7 @@ interface RuntimeRow {
   run_id: string | null;
   thread_title: string;
   turn_item_id: string;
+  request_id: string | null;
   type: RequestType;
   status: RequestStatus;
   created_at: string;
@@ -27,7 +30,7 @@ interface RuntimeRow {
   questions_json: string | null;
 }
 
-interface Question {
+export interface RuntimeQuestion {
   id: string;
   header: string;
   question: string;
@@ -38,8 +41,8 @@ interface Question {
 type RuntimeRequest = { turnItemId: string; status: RequestStatus } & (
   | { type: 'secret_request'; label: string; reason: string; url: string | null;
       deviceCode: string | null; placeholder: string | null }
-  | { type: 'user_input_request'; questions: Question[] }
-  | { type: 'approval_request'; prompt: string; reason: string; requestKind: string | null }
+  | { type: 'user_input_request'; requestId: string; questions: RuntimeQuestion[]; questionsHash: string }
+  | { type: 'approval_request'; requestId: string; prompt: string; reason: string; requestKind: string | null }
 );
 
 export type RuntimeCard = CardInput & {
@@ -65,41 +68,62 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {};
 }
 
-function questionsFrom(raw: string | null): Question[] {
-  let value: unknown;
-  try {
-    value = typeof raw === 'string' ? JSON.parse(raw) : raw;
-  } catch {
-    return [];
+// The option description can change what a choice means. Keep it in both
+// the displayed question and the hash, including the legacy empty string.
+function normalizeRuntimeOption(raw: unknown) {
+  const option = record(raw);
+  return {
+    label: text(option.label ?? option.value ?? raw, 500),
+    description: text(option.description, 1000),
+  };
+}
+
+export function normalizeRuntimeQuestions(raw: unknown): RuntimeQuestion[] {
+  let value: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return [];
+    }
   }
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry, index) => {
     const item = record(entry);
-    const question = text(item.question ?? item.title ?? entry);
+    const question = text(item.question ?? item.prompt ?? item.title ?? entry);
     if (!question) return [];
-    const options = (Array.isArray(item.options) ? item.options : []).flatMap((raw) => {
-      const option = record(raw);
-      const label = text(option.label ?? raw, 500);
-      return label ? [{ label, description: text(option.description, 1000) }] : [];
-    });
+    const options = (Array.isArray(item.options) ? item.options : []).map(normalizeRuntimeOption).filter((opt) => opt.label);
     return [{
-      id: text(item.id, 200) || String(index + 1),
+      id: text(item.id, 500) || String(index + 1),
       header: text(item.header, 200),
       question,
       options,
-      multiSelect: item.multiSelect === true,
+      multiSelect: item.multiSelect === true || item.is_multi_select === true,
     }];
   });
 }
 
-function toItem(question: Question, index: number): NeedsOperatorItem {
+/** Deterministic SHA-256 hash of normalized pending user-input questions (used for stale-question 409 guards). */
+export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): string {
+  const canonical = questions.map((q, index) => ({
+    id: text(q.id, 500) || String(index + 1),
+    header: text(q.header, 200),
+    question: text(q.question, 4000),
+    multiSelect: q.multiSelect === true,
+    options: (Array.isArray(q.options) ? q.options : []).map(normalizeRuntimeOption),
+  }));
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+}
+
+function toItem(question: RuntimeQuestion, index: number, createdAt: string): NeedsOperatorItem {
   const context = [
     question.header,
     ...question.options.map(({ label, description }) => description ? `${label} - ${description}` : label),
   ].filter(Boolean).join('\n');
   return {
     itemNumber: index + 1, ask: question.question, context: context || null,
-    defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null,
+    defaultAction: '', hasDefault: false, reversible: false,
+    ...itemDeadline(question.question, null, createdAt),
   };
 }
 
@@ -169,15 +193,18 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     summary = label;
     body = [reason, url].filter(Boolean).join('\n\n') || label;
   } else if (type === 'user_input_request') {
-    const questions = questionsFrom(row.questions_json);
-    request = { turnItemId, type, questions, status };
-    items = questions.map(toItem);
+    const questions = normalizeRuntimeQuestions(row.questions_json);
+    const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;
+    const questionsHash = computeQuestionsHash(questions);
+    request = { turnItemId, requestId, type, questions, questionsHash, status };
+    items = questions.map((question, index) => toItem(question, index, row.created_at));
     summary = items[0]?.ask ?? 'Input requested in T3';
     body = items.map((item) => [item.ask, item.context].filter(Boolean).join('\n')).join('\n\n') || summary;
   } else {
     const prompt = text(row.prompt, 8000);
     const requestKind = text(row.request_kind, 200) || null;
-    request = { turnItemId, type, prompt, reason, requestKind, status };
+    const requestId = validItemId(row.request_id) ? row.request_id : turnItemId;
+    request = { turnItemId, requestId, type, prompt, reason, requestKind, status };
     summary = text(prompt || reason || requestKind, 300) || 'Approval requested';
     body = [prompt, reason].filter(Boolean).join('\n\n') || summary;
   }
@@ -190,7 +217,9 @@ function toCard(config: RuntimeConfig, row: RuntimeRow): RuntimeCard {
     workspace: classifyWorkspace(config, threadTitle),
     priority, basePriority: priority, score: decision ? 85 : 116, status: 'open',
     title: `${threadTitle}: ${summary}`, summary, body,
-    recommendedDefault: null, defaultDeadlinePkt: null, dueAt: null,
+    recommendedDefault: null,
+    ...cardDeadline(request.type === 'approval_request'
+      ? [itemDeadline(request.prompt || request.reason, null, row.created_at)] : items),
     askMessageId: null, reversibleDefault: false, items, threadId, threadTitle,
     threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${threadId}`,
     sourceRef: `t3:${threadId}:request:${turnItemId}`, sender: threadTitle, channel: 'T3 Thread',
@@ -232,6 +261,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
     // Keep the query independent of the normal thread age and message limits.
     const result = await runT3Sql<RuntimeRow>(config, `SELECT
         t.thread_id, t.title AS thread_title, i.turn_item_id, i.type, i.status,
+        json_extract(i.payload_json, '$.requestId') AS request_id,
         json_extract(i.payload_json, '$.runId') AS run_id,
         COALESCE(json_extract(i.payload_json, '$.createdAt'), i.updated_at) AS created_at,
         json_extract(i.payload_json, '$.label') AS label,
@@ -244,6 +274,7 @@ export async function collectT3RuntimeRequests(config: RuntimeConfig): Promise<R
       FROM orchestration_v2_projection_threads t
       JOIN orchestration_v2_projection_turn_items i ON i.thread_id = t.thread_id
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+        AND NOT ${SETTLED_THREAD_SQL}
         AND json_extract(t.payload_json, '$.createdBy') = 'user'
         AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
         AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
@@ -282,6 +313,135 @@ function validItemId(id: unknown): id is string {
     !/[\u0000-\u001f\u007f]/.test(id) && !id.includes('[masked:');
 }
 
+export function isValidRuntimeRequestId(id: unknown): id is string {
+  return validItemId(id) && !id.includes('..') && !id.includes('/') && !id.includes('\\');
+}
+
+export interface LiveRuntimeRequestLookup {
+  found: boolean;
+  /** Counted in the same SQLite snapshot as the question used for CLI fallback. */
+  activeInputCount?: number;
+  turnItemId?: string;
+  requestId?: string;
+  type?: RequestType;
+  status?: string;
+  terminal?: boolean;
+  questions?: RuntimeQuestion[];
+  questionsHash?: string;
+  error?: string;
+}
+
+/** Read-only lookup of a single T3 runtime request by either payload `requestId` or `turn_item_id`. */
+export async function lookupT3RuntimeRequest(
+  config: RuntimeConfig,
+  threadId: string,
+  requestId: string
+): Promise<LiveRuntimeRequestLookup> {
+  if (!isValidThreadId(threadId) || !isValidRuntimeRequestId(requestId)) {
+    return { found: false, error: 'Invalid thread or request identifier' };
+  }
+  const safeThread = threadId.replaceAll("'", "''");
+  const safeReq = requestId.replaceAll("'", "''");
+  const result = await runT3Sql<{
+    turn_item_id: string;
+    request_id: string | null;
+    type: string;
+    status: string;
+    questions_json: string | null;
+    active_input_count: number;
+    archived: number;
+  }>(
+    config,
+    `SELECT
+        i.turn_item_id,
+        json_extract(i.payload_json, '$.requestId') AS request_id,
+        i.type,
+        i.status,
+        json_extract(i.payload_json, '$.questions') AS questions_json,
+        (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items p
+          WHERE p.thread_id = i.thread_id AND p.type = 'user_input_request'
+            AND p.status IN ${ACTIVE_STATES}) AS active_input_count,
+        (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
+      FROM orchestration_v2_projection_turn_items i
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
+      WHERE i.thread_id = '${safeThread}'
+        AND i.type IN ${REQUEST_TYPES}
+        AND (json_extract(i.payload_json, '$.requestId') = '${safeReq}' OR i.turn_item_id = '${safeReq}')
+      LIMIT 1`
+  );
+  if (result.error) {
+    return { found: false, error: result.error };
+  }
+  const row = result.rows[0];
+  if (!row) return { found: false };
+  const type =
+    row.type === 'secret_request' || row.type === 'user_input_request' || row.type === 'approval_request'
+      ? row.type
+      : undefined;
+  const terminal = Boolean(row.archived) || TERMINAL_RUNTIME_STATES.has(row.status);
+  if (type === 'user_input_request') {
+    const questions = normalizeRuntimeQuestions(row.questions_json);
+    return {
+      found: true,
+      activeInputCount: row.active_input_count,
+      turnItemId: row.turn_item_id,
+      requestId: validItemId(row.request_id) ? row.request_id : row.turn_item_id,
+      type,
+      status: row.archived ? 'archived' : row.status,
+      terminal,
+      questions,
+      questionsHash: computeQuestionsHash(questions),
+    };
+  }
+  return {
+    found: true,
+    turnItemId: row.turn_item_id,
+    requestId: validItemId(row.request_id) ? row.request_id : row.turn_item_id,
+    type,
+    status: row.archived ? 'archived' : row.status,
+    terminal,
+  };
+}
+
+/** Only a fresh copy of the exact question we answered may be closed. */
+export function matchesPendingQuestion(
+  card: InboxCard, threadId: string, requestId: string, expectedHash: string
+): boolean {
+  if (card.threadId !== threadId || (card.status !== 'open' && card.status !== 'snoozed')) return false;
+  const request = record(card.metadata.t3RuntimeRequest);
+  return request.type === 'user_input_request' && request.requestId === requestId &&
+    request.questionsHash === expectedHash;
+}
+
+/** Backfills `questionsHash` and `requestId` on previously persisted user-input cards during snapshot reads. */
+export function ensureRuntimeRequestMetadata(card: InboxCard): InboxCard {
+  const rawReq = record(card.metadata?.t3RuntimeRequest);
+  const kind = typeof rawReq.type === 'string' ? rawReq.type : typeof rawReq.kind === 'string' ? rawReq.kind : '';
+  if (kind !== 'user_input_request') return card;
+  const hasHash = typeof rawReq.questionsHash === 'string' && rawReq.questionsHash.length === 64;
+  const hasReqId = typeof rawReq.requestId === 'string' && rawReq.requestId.length > 0;
+  if (hasHash && hasReqId) return card;
+  const questions = normalizeRuntimeQuestions(rawReq.questions);
+  const requestId = hasReqId
+    ? String(rawReq.requestId)
+    : typeof rawReq.turnItemId === 'string' && rawReq.turnItemId
+      ? rawReq.turnItemId
+      : typeof rawReq.id === 'string' && rawReq.id
+        ? rawReq.id
+        : '';
+  return {
+    ...card,
+    metadata: {
+      ...card.metadata,
+      t3RuntimeRequest: {
+        ...rawReq,
+        ...(requestId ? { requestId } : {}),
+        questionsHash: hasHash ? rawReq.questionsHash : computeQuestionsHash(questions),
+      },
+    },
+  };
+}
+
 /** Keep device codes, sign-in URLs and secret request details on live cards only (never SQLite, archives, or push). */
 export function runtimeCardForStorage(card: RuntimeCard): CardInput {
   const request = card.metadata.t3RuntimeRequest;
@@ -316,7 +476,8 @@ export async function resolveFinishedRuntimeRequests(
   config: RuntimeConfig, store: Store, activeIds: ReadonlySet<string>
 ): Promise<void> {
   const pending = new Map<string, InboxCard>();
-  for (const card of [...store.listCards('open'), ...store.listCards('snoozed')]) {
+  const unresolved: InboxCard['status'][] = ['open', 'snoozed', 'hidden'];
+  for (const card of unresolved.flatMap((status) => store.listCards(status))) {
     const id = record(card.metadata.t3RuntimeRequest).turnItemId;
     if (card.threadId && validItemId(id) && !activeIds.has(id)) pending.set(id, card);
   }
@@ -339,7 +500,7 @@ export async function resolveFinishedRuntimeRequests(
       if (!card || row.thread_id !== card.threadId ||
           !(row.archived || TERMINAL_RUNTIME_STATES.has(row.status))) continue;
       const fresh = store.getCardById(card.id);
-      if (!fresh || (fresh.status !== 'open' && fresh.status !== 'snoozed') ||
+      if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== row.thread_id ||
           record(fresh.metadata.t3RuntimeRequest).turnItemId !== row.turn_item_id) continue;
       const status = row.archived ? 'archived' : row.status;
       store.updateCardMetadata(card.id, {

@@ -2,15 +2,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import {
   dedupeKeyForVaultFilename,
   deriveStoredConversationKey,
   extractSnapshotClock,
   extractVaultFileDate,
 } from './collectors/comms.js';
-import { classifyDefaultAction } from './collectors/t3.js';
+import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } from './collectors/t3.js';
+import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
+import { classifyWorkspace } from './config.js';
 import { evaluateCardWithRules } from './services/preferences.js';
-import { extractValidAnsweredDecisions, remainingDecisionSummary } from './services/decisions.js';
+import { proposedDefaultAction } from './services/decision-policy.js';
+import { extractDecisionProgress, hashDecisionItem, remainingDecisionSummary } from './services/decisions.js';
 import type {
   AuditEntry,
   CardStatus,
@@ -20,6 +24,7 @@ import type {
   InboxCard,
   PreferenceRule,
   Priority,
+  RuntimeConfig,
   SubscriptionStatus,
   T3Project,
   TrackerItem,
@@ -30,16 +35,47 @@ function normalizeContact(value: unknown): string {
   return typeof value === 'string' ? value.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ') : '';
 }
 
-// File timestamps change when a snapshot is copied. Use the source event, including repeated text.
-export function commsEventKey(item: CommsItem): string {
+function nextCardVersion(previous: string, nowMs = Date.now()): string {
+  // A sync and an answer can land in the same millisecond.
+  const previousMs = Date.parse(previous);
+  return new Date(previousMs >= nowMs ? previousMs + 1 : nowMs).toISOString();
+}
+
+function normalizeCommsEventText(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
+}
+
+function legacyCommsEventKey(item: CommsItem): string {
   const message = item.messages?.findLast((m) => !m.isOperator);
+  const id = item.sourceMessageId || message?.id;
+  const latestId = message?.id && message.id !== id ? message.id : null;
+  const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
+  return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+}
+
+// File timestamps change when a snapshot is copied. Use the source event, including repeated text
+// and material edits to any inbound message at a stable event ID and timestamp.
+export function commsEventKey(item: CommsItem): string {
+  const msgs = item.messages ?? [];
+  const message = msgs.findLast((m) => !m.isOperator);
   const id = item.sourceMessageId || message?.id;
   // An appended transcript can be newer than the envelope copied from the previous snapshot.
   const latestId = message?.id && message.id !== id ? message.id : null;
   const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
+  let inboundTexts: string[] | null = null;
+  if (msgs.length > 0) {
+    const allInbound = msgs.filter((m) => !m.isOperator);
+    if (allInbound.length > 0) {
+      inboundTexts = allInbound.map((m) => normalizeCommsEventText(m.text));
+    }
+  }
+  const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
   // Legacy rows have no source clock. Keep their source body and attention state independent
   // of the display preview and archive flag.
-  const identity = id || at ? [id, latestId, at] : [item.contact, item.fullText, item.state === 'waiting'];
+  const identity = id || at
+    ? [id, latestId, at, contentFingerprint]
+    : [item.contact, normalizeCommsEventText(item.fullText), item.state === 'waiting'];
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
 
@@ -96,6 +132,8 @@ export class Store {
       }
     }
     this.db = new DatabaseSync(dbPath);
+    // Let a concurrent inbox worker finish a short write before checking its receipts.
+    this.db.exec('PRAGMA busy_timeout = 1000;');
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
@@ -184,9 +222,11 @@ export class Store {
         active_provider TEXT NOT NULL,
         active_model TEXT NOT NULL,
         active_options_json TEXT,
+        active_run_json TEXT,
         lane TEXT NOT NULL,
         blocked_on_me_count INTEGER NOT NULL DEFAULT 0,
         waiting_on_others_count INTEGER NOT NULL DEFAULT 0,
+        has_active_run INTEGER NOT NULL DEFAULT 0,
         running_workers_count INTEGER NOT NULL DEFAULT 0,
         item_count INTEGER NOT NULL DEFAULT 0,
         compaction_risk INTEGER NOT NULL DEFAULT 0,
@@ -233,6 +273,7 @@ export class Store {
         provider_id TEXT NOT NULL,
         state TEXT NOT NULL,
         can_serve INTEGER NOT NULL DEFAULT 0,
+        quota_exhausted INTEGER NOT NULL DEFAULT 0,
         five_hour_pct REAL,
         seven_day_pct REAL,
         five_hour_resets_at TEXT,
@@ -312,10 +353,20 @@ export class Store {
         card_id TEXT,
         message_hash TEXT NOT NULL,
         message_id TEXT,
+        ask_message_id TEXT,
+        client_request_id TEXT,
+        resolve_on_echo INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS client_request_reservations (
+        request_key TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'reserved',
+        created_at TEXT NOT NULL,
+        owner_pid INTEGER
+      );
 
       CREATE TABLE IF NOT EXISTS t3_confirm_receipts (
         receipt_key TEXT PRIMARY KEY,
@@ -330,13 +381,26 @@ export class Store {
     `);
 
     // Backfill newer columns on existing SQLite files
+    const reservationCols = this.db.prepare('PRAGMA table_info(client_request_reservations)').all();
+    if (!reservationCols.some((c) => c.name === 'owner_pid')) {
+      this.db.exec('ALTER TABLE client_request_reservations ADD COLUMN owner_pid INTEGER');
+    }
     const receiptCols = this.db.prepare('PRAGMA table_info(t3_confirm_receipts)').all() as { name: string }[];
     if (!receiptCols.some((c) => c.name === 'status')) {
       this.db.exec(`ALTER TABLE t3_confirm_receipts ADD COLUMN status TEXT NOT NULL DEFAULT 'confirmed'`);
     }
     const wsCols = this.db.prepare('PRAGMA table_info(workstreams)').all() as { name: string }[];
+    if (!wsCols.some((c) => c.name === 'has_active_run')) {
+      // Older snapshots inferred running from prose. Wait for the first verified run.
+      this.db.exec(`ALTER TABLE workstreams ADD COLUMN has_active_run INTEGER NOT NULL DEFAULT 0;
+        UPDATE workstreams SET status = CASE WHEN waiting_on_others_count > 0 THEN 'waiting_others' ELSE 'idle' END
+        WHERE status = 'running'`);
+    }
     if (!wsCols.some((c) => c.name === 'active_options_json')) {
       this.db.exec('ALTER TABLE workstreams ADD COLUMN active_options_json TEXT');
+    }
+    if (!wsCols.some((c) => c.name === 'active_run_json')) {
+      this.db.exec('ALTER TABLE workstreams ADD COLUMN active_run_json TEXT');
     }
     const cols = this.db.prepare('PRAGMA table_info(cards)').all() as { name: string }[];
     if (!cols.some((c) => c.name === 'manual_priority_override')) {
@@ -385,9 +449,19 @@ export class Store {
       }
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_comms_conversation_key ON comms_items (conversation_key)');
+    const subCols = this.db.prepare('PRAGMA table_info(subscriptions)').all() as { name: string }[];
+    if (!subCols.some((c) => c.name === 'quota_exhausted')) {
+      this.db.exec('ALTER TABLE subscriptions ADD COLUMN quota_exhausted INTEGER NOT NULL DEFAULT 0');
+    }
     const drCols = this.db.prepare('PRAGMA table_info(dispatched_replies)').all() as { name: string }[];
-    if (!drCols.some((c) => c.name === 'message_id')) {
-      this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN message_id TEXT');
+    for (const column of ['message_id', 'ask_message_id', 'client_request_id']) {
+      if (!drCols.some((c) => c.name === column)) {
+        this.db.exec(`ALTER TABLE dispatched_replies ADD COLUMN ${column} TEXT`);
+      }
+    }
+
+    if (!drCols.some((c) => c.name === 'resolve_on_echo')) {
+      this.db.exec('ALTER TABLE dispatched_replies ADD COLUMN resolve_on_echo INTEGER NOT NULL DEFAULT 0');
     }
 
     // Normalize legacy lowercase channel labels in comms_items
@@ -419,6 +493,60 @@ export class Store {
     this.db.close();
   }
 
+  /** Reclassify only retired IDs, including cached rows beyond the snapshot limits. */
+  remapRetiredWorkspaces(config: RuntimeConfig, todayPkt: string): void {
+    const ids = config.workspaces.map((ws) => ws.id);
+    if (!ids.length) return;
+    const retired = `workspace NOT IN (${ids.map(() => '?').join(',')})`;
+    this.runInTransaction(() => {
+      for (const table of ['workstreams', 't3_projects']) {
+        const rows = this.db.prepare(`SELECT id, title FROM ${table} WHERE ${retired}`).all(...ids);
+        const update = this.db.prepare(`UPDATE ${table} SET workspace = ? WHERE id = ?`);
+        for (const row of rows) update.run(classifyWorkspace(config, String(row.title)), row.id);
+      }
+      const trackers = this.db.prepare(`SELECT id, source FROM tracker_items WHERE ${retired}`).all(...ids);
+      const moveTracker = this.db.prepare('UPDATE tracker_items SET workspace = ? WHERE id = ?');
+      for (const row of trackers) moveTracker.run(classifyWorkspace(config, String(row.source), 'tracker'), row.id);
+
+      const cards = this.db.prepare(`SELECT id, kind, thread_title, title, channel, metadata_json FROM cards
+        WHERE status IN ('open', 'snoozed') AND ${retired}`).all(...ids);
+      const moveCard = this.db.prepare('UPDATE cards SET workspace = ? WHERE id = ?');
+      for (const row of cards) {
+        if (row.kind !== 'tracker_triage') {
+          moveCard.run(classifyWorkspace(config, String(row.thread_title || row.title)), row.id);
+          continue;
+        }
+
+        // The daily triage fingerprint includes the workspace. Reuse the card when the source
+        // is offline so the same cached issues do not open a second card after a split.
+        const itemIds = JSON.parse(String(row.metadata_json)).trackerItemIds;
+        const first = Array.isArray(itemIds) && itemIds.length ? this.getTrackerItemById(String(itemIds[0])) : null;
+        const workspace = first?.workspace ?? classifyWorkspace(config, String(row.channel).toLowerCase(), 'tracker');
+        const source = `tracker:${workspace}`;
+        const fingerprint = fingerprintAsk(source, 'tracker_triage', todayPkt);
+        const existing = this.getCardByFingerprint(fingerprint);
+        if (existing && existing.id !== row.id) {
+          moveCard.run(workspace, row.id);
+          this.updateCardStatus(String(row.id), 'done', { resolutionNote: 'superseded_duplicate' });
+        } else {
+          this.db.prepare('UPDATE cards SET workspace = ?, source_ref = ?, fingerprint = ? WHERE id = ?')
+            .run(workspace, source, fingerprint, row.id);
+        }
+      }
+
+      const comms = this.db.prepare(`SELECT id, thread_id, source_file, channel, contact, subject FROM comms_items
+        WHERE ${retired}`).all(...ids);
+      const linked = this.db.prepare(`SELECT workspace FROM workstreams WHERE thread_id = ?
+        UNION ALL SELECT workspace FROM cards WHERE thread_id = ? AND status IN ('open', 'snoozed') LIMIT 1`);
+      const moveComms = this.db.prepare('UPDATE comms_items SET workspace = ? WHERE id = ?');
+      for (const row of comms) {
+        const thread = row.thread_id && linked.get(row.thread_id, row.thread_id);
+        const hint = row.source_file || [row.channel, row.contact, row.subject].join(' ');
+        moveComms.run(thread ? thread.workspace : classifyWorkspace(config, String(hint), 'comms'), row.id);
+      }
+    });
+  }
+
   // ---- Cards ----
 
   getCardByFingerprint(fingerprint: string): InboxCard | null {
@@ -426,19 +554,6 @@ export class Store {
       .prepare('SELECT * FROM cards WHERE fingerprint = ?')
       .get(fingerprint) as Record<string, unknown> | undefined;
     return row ? this.rowToCard(row) : null;
-  }
-
-  private getCardRowByFingerprint(
-    fingerprint: string
-  ): (InboxCard & { manualPriorityOverride: boolean }) | null {
-    const row = this.db
-      .prepare('SELECT * FROM cards WHERE fingerprint = ?')
-      .get(fingerprint) as Record<string, unknown> | undefined;
-    if (!row) return null;
-    return {
-      ...this.rowToCard(row),
-      manualPriorityOverride: Boolean(row.manual_priority_override),
-    };
   }
 
   getCardById(id: string): InboxCard | null {
@@ -463,7 +578,10 @@ export class Store {
       .all() as Record<string, unknown>[];
     const resolvedRows = this.db
       .prepare(
-        `SELECT * FROM cards WHERE status IN ('done', 'hidden') ORDER BY updated_at DESC LIMIT ?`
+        `SELECT * FROM cards
+         WHERE status IN ('done', 'hidden')
+           AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit'
+         ORDER BY updated_at DESC LIMIT ?`
       )
       .all(resolvedLimit) as Record<string, unknown>[];
     return [
@@ -482,9 +600,86 @@ export class Store {
     const res = this.db
       .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
       .run(cutoff);
-    const replyCutoff = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
-    this.db.prepare(`DELETE FROM dispatched_replies WHERE created_at < ?`).run(replyCutoff);
+    // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
+  }
+
+  hasOtherOpenAsk(threadId: string, cardId: string): boolean {
+    return Boolean(this.db.prepare(
+      "SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status = 'open' LIMIT 1"
+    ).get(threadId, cardId));
+  }
+
+  listOtherOpenAskSummaries(threadId: string, cardId: string): string[] {
+    const rows = this.db.prepare(
+      "SELECT summary, title, items_json FROM cards WHERE thread_id = ? AND id != ? AND status = 'open'"
+    ).all(threadId, cardId) as Array<{ summary: string; title: string; items_json: string }>;
+    const out: string[] = [];
+    for (const row of rows) {
+      const base = (row.summary || row.title || '').trim();
+      if (base) out.push(base);
+      try {
+        const items = JSON.parse(row.items_json || '[]') as Array<{ ask?: string }>;
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            if (typeof it?.ask === 'string' && it.ask.trim()) out.push(it.ask.trim());
+          }
+        }
+      } catch {
+        // Ignore malformed items_json
+      }
+    }
+    return out;
+  }
+
+  hasWaitingNativePrompt(threadId: string, targetCardId = ''): boolean {
+    return Boolean(this.db.prepare(
+      `SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status IN ('open', 'snoozed', 'hidden')
+         AND COALESCE(json_extract(metadata_json, '$.t3RuntimeRequest.type'),
+                      json_extract(metadata_json, '$.t3RuntimeRequest.kind')) = 'user_input_request'
+       LIMIT 1`
+    ).get(threadId, targetCardId));
+  }
+
+  // The route holds its in-memory lock. Check a different worker's liveness
+  // before reclaiming its reservation, then compare the owner in the same write.
+  reserveClientRequest(key: string, retry?: 'interrupted' | 'uncertain' | 'draft'): boolean {
+    const owner = retry ? this.db.prepare(
+      "SELECT owner_pid FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight'"
+    ).get(key)?.owner_pid ?? null : null;
+    if (owner !== null && owner !== process.pid) {
+      if (typeof owner !== 'number' || owner <= 0) return false;
+      try {
+        process.kill(owner, 0); // Existence check only. No signal is sent.
+        return false;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+      }
+    }
+    // Legacy 'reserved' rows also represent successful sends. Only matching
+    // uncertain draft receipts can prove one of those rows is retryable.
+    const result = this.db.prepare(
+      `INSERT INTO client_request_reservations (request_key, status, created_at, owner_pid)
+       VALUES (@key, 'in_flight', @now, @pid) ON CONFLICT(request_key) DO UPDATE
+       SET status = 'in_flight', created_at = excluded.created_at, owner_pid = excluded.owner_pid
+       WHERE (@retry IS NOT NULL AND status = 'in_flight' AND owner_pid IS @owner)
+          OR (@retry IN ('uncertain', 'draft') AND status = 'uncertain')
+          OR (@retry = 'draft' AND status = 'reserved')`
+    ).run({ key, now: new Date().toISOString(), pid: process.pid, owner, retry: retry ?? null });
+    return result.changes === 1;
+  }
+
+  finishClientRequest(key: string, status: 'confirmed' | 'uncertain'): void {
+    this.db.prepare(
+      `UPDATE client_request_reservations SET status = ?, owner_pid = NULL
+       WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?`
+    ).run(status, key, process.pid);
+  }
+
+  releaseClientRequest(key: string): void {
+    this.db.prepare(
+      "DELETE FROM client_request_reservations WHERE request_key = ? AND status = 'in_flight' AND owner_pid = ?"
+    ).run(key, process.pid);
   }
 
   recordDispatchedReply(
@@ -492,21 +687,40 @@ export class Store {
     cardId: string | null,
     messageHash: string,
     dispatchedAt: string = new Date().toISOString(),
-    messageId: string | null = null
+    messageId: string | null = null,
+    askMessageId: string | null = null,
+    clientRequestId: string | null = null
   ): string {
     const id = `dr_${crypto.randomUUID().slice(0, 12)}`;
     this.db
       .prepare(
-        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
+        `INSERT INTO dispatched_replies (id, thread_id, card_id, message_hash, message_id, created_at, ask_message_id, client_request_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
-      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt);
+      .run(id, threadId, cardId, messageHash, messageId, dispatchedAt, askMessageId, clientRequestId);
     return id;
   }
 
-  finalizeDispatchedReply(id: string, messageId: string | null): void {
-    if (!messageId) return;
-    this.db.prepare(`UPDATE dispatched_replies SET message_id = ? WHERE id = ?`).run(messageId, id);
+  finalizeDispatchedReply(id: string, messageId: string | null, resolveOnEcho = false): void {
+    if (!messageId && !resolveOnEcho) return;
+    this.db.prepare('UPDATE dispatched_replies SET message_id = ?, resolve_on_echo = ? WHERE id = ?')
+      .run(messageId, resolveOnEcho ? 1 : 0, id);
+  }
+
+  /** A timed-out CLI can still deliver. Consume that evidence once, only for its original ask. */
+  resolveDispatchedReply(id: string): void {
+    this.runInTransaction(() => {
+      const row = this.db.prepare(
+        `UPDATE dispatched_replies SET resolve_on_echo = 0 WHERE id = ? AND resolve_on_echo = 1
+         RETURNING card_id, thread_id, ask_message_id`
+      ).get(id) as { card_id: string; thread_id: string; ask_message_id: string | null } | undefined;
+      if (!row?.card_id || !row.ask_message_id) return;
+      const card = this.getCardById(row.card_id);
+      if (card?.status === 'open' && card.threadId === row.thread_id &&
+          card.askMessageId === row.ask_message_id && !card.metadata.t3RuntimeRequest) {
+        this.updateCardStatus(card.id, 'done', { resolutionNote: 'answered_in_t3' });
+      }
+    });
   }
 
   deleteDispatchedReply(id: string): void {
@@ -514,30 +728,37 @@ export class Store {
   }
 
   getRecentDispatchedReplies(
-    days = 14
-  ): Map<string, { id: string; messageHash: string; messageId: string | null; createdAtMs: number }[]> {
-    const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    days: number | null = 14, threadId?: string
+  ): Map<string, (DispatchedReplyRecord & { id: string })[]> {
+    const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, message_hash, message_id, created_at FROM dispatched_replies WHERE created_at >= ? ORDER BY created_at ASC`
+        `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, created_at
+         FROM dispatched_replies WHERE created_at >= ? ${threadId ? 'AND thread_id = ?' : ''}
+         ORDER BY created_at ASC, id ASC`
       )
-      .all(cutoff) as {
+      .all(...(threadId ? [cutoff, threadId] : [cutoff])) as {
       id: string;
       thread_id: string;
+      card_id: string | null;
+      ask_message_id: string | null;
+      client_request_id: string | null;
+      resolve_on_echo: number;
       message_hash: string;
       message_id: string | null;
       created_at: string;
     }[];
-    const map = new Map<
-      string,
-      { id: string; messageHash: string; messageId: string | null; createdAtMs: number }[]
-    >();
+    const map = new Map<string, (DispatchedReplyRecord & { id: string })[]>();
     for (const r of rows) {
       const ts = Date.parse(r.created_at);
       if (!Number.isFinite(ts)) continue;
       const list = map.get(r.thread_id) ?? [];
       list.push({
         id: String(r.id),
+        cardId: r.card_id,
+        askMessageId: r.ask_message_id,
+        clientRequestId: r.client_request_id,
+        resolveOnEcho: Boolean(r.resolve_on_echo),
         messageHash: r.message_hash,
         messageId: r.message_id ? String(r.message_id) : null,
         createdAtMs: ts,
@@ -603,57 +824,63 @@ export class Store {
     return rows.map((r) => String(r.thread_id));
   }
 
-  pruneCardsForThreadIds(nonUserThreadIds: Set<string>): number {
-    if (nonUserThreadIds.size === 0) return 0;
+  pruneCardsForThreadIds(
+    threadIds: ReadonlySet<string>,
+    reason: 'non_user_thread_filtered' | 'settled_in_t3' = 'non_user_thread_filtered'
+  ): number {
+    if (!threadIds.size) return 0;
     const now = new Date().toISOString();
-    const rows = this.db
-      .prepare(
-        `SELECT id, thread_id FROM cards WHERE thread_id IS NOT NULL AND status IN ('open', 'snoozed')`
-      )
-      .all() as { id: string; thread_id: string }[];
-    let pruned = 0;
-    for (const row of rows) {
-      if (nonUserThreadIds.has(row.thread_id)) {
-        this.db
-          .prepare(
-            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'non_user_thread_filtered', snoozed_until = NULL, updated_at = ? WHERE id = ?`
-          )
-          .run(now, now, row.id);
-        pruned++;
+    return this.transaction(() => {
+      const close = this.db.prepare(`UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = ?,
+        snoozed_until = NULL, updated_at = ? WHERE thread_id = ? AND status IN ('open', 'snoozed')`);
+      const remove = this.db.prepare('DELETE FROM workstreams WHERE thread_id = ?');
+      let pruned = 0;
+      for (const threadId of threadIds) {
+        pruned += Number(close.run(now, reason, now, threadId).changes);
+        remove.run(threadId);
       }
-    }
-    return pruned;
+      return pruned;
+    });
   }
 
-  private refreshDecisionSummary(card: InboxCard): InboxCard {
-    if (card.status !== 'open' || !card.metadata.answeredDecisions) return card;
+  private decisionSummaryColumns(card: InboxCard) {
+    if (card.status !== 'open' || !card.metadata.answeredDecisions) return null;
     const fields = remainingDecisionSummary(card);
-    if (!fields) return card;
+    if (!fields) return null;
     const evaluated = evaluateCardWithRules({ ...card, ...fields }, this.listRules());
-    this.db.prepare(`UPDATE cards SET title = ?, summary = ?, due_at = ?, default_deadline_pkt = ?,
-      recommended_default = ?, base_priority = ?, priority = ?, score = ?, metadata_json = ? WHERE id = ?`)
-      .run(fields.title, fields.summary, fields.dueAt, fields.defaultDeadlinePkt,
-        fields.recommendedDefault, fields.basePriority, card.manualPriorityOverride ? card.priority : evaluated.priority,
-        card.manualPriorityOverride ? card.score : evaluated.score,
-        JSON.stringify({ ...card.metadata, remainingCount: fields.remainingCount }), card.id);
-    return this.getCardById(card.id)!;
+    return {
+      title: fields.title, summary: fields.summary, due_at: fields.dueAt,
+      default_deadline_pkt: fields.defaultDeadlinePkt, recommended_default: fields.recommendedDefault,
+      base_priority: fields.basePriority,
+      priority: card.manualPriorityOverride ? card.priority : evaluated.priority,
+      score: card.manualPriorityOverride ? card.score : evaluated.score,
+      metadata_json: JSON.stringify({ ...card.metadata, remainingCount: fields.remainingCount }),
+    };
+  }
+
+  private updateCardColumns(id: string, columns: Record<string, string | number | null>): void {
+    // Column names come only from the fixed mappings here. Bind all input values.
+    const assignments = Object.keys(columns).map((name) => name + ' = ?').join(', ');
+    this.db.prepare(`UPDATE cards SET ${assignments} WHERE id = ?`).run(...Object.values(columns), id);
   }
 
   updateCardMetadata(id: string, metadata: Record<string, unknown>): InboxCard | null {
-    const now = new Date().toISOString();
-    this.db
-      .prepare(`UPDATE cards SET metadata_json = ?, updated_at = ? WHERE id = ?`)
-      .run(JSON.stringify(metadata), now, id);
     const card = this.getCardById(id);
-    return card ? this.refreshDecisionSummary(card) : null;
+    if (!card) return null;
+    this.updateCardColumns(id, {
+      metadata_json: JSON.stringify(metadata),
+      updated_at: nextCardVersion(card.updatedAt),
+      ...this.decisionSummaryColumns({ ...card, metadata }),
+    });
+    return this.getCardById(id);
   }
 
   upsertCard(
     input: Omit<InboxCard, 'id' | 'updatedAt'> & { id?: string }
-  ): { card: InboxCard; isNew: boolean } {
-    const now = new Date().toISOString();
+  ): { card: InboxCard; isNew: boolean; changed: boolean } {
     const nowMs = Date.now();
-    let existing = this.getCardRowByFingerprint(input.fingerprint);
+    const now = new Date(nowMs).toISOString();
+    let existing = this.getCardByFingerprint(input.fingerprint);
     if (!existing && input.threadId && !input.metadata.t3RuntimeRequest) {
       // Seamless classifier migration: if same thread + exact ask timestamp + summary already exists
       // under an older kind fingerprint, update it in place instead of creating a duplicate card.
@@ -663,17 +890,30 @@ export class Store {
              AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL LIMIT 1`
         )
         .get(input.threadId, input.askCreatedAt, input.summary) as Record<string, unknown> | undefined;
-      if (migratedRow) {
-        this.db
-          .prepare(`UPDATE cards SET fingerprint = ? WHERE id = ?`)
-          .run(input.fingerprint, String(migratedRow.id));
-        existing = {
-          ...this.rowToCard(migratedRow),
-          fingerprint: input.fingerprint,
-          manualPriorityOverride: Boolean(migratedRow.manual_priority_override),
-        };
+      if (migratedRow) existing = this.rowToCard(migratedRow);
+      if (!existing && input.askMessageId && input.items.length > 0) {
+        // Seamless item-list migration (e.g. removing an informational FYI row on upgrade):
+        // match an existing card for the exact same (thread_id, ask_message_id) ONLY when
+        // at least one item has an identical (ask, defaultAction) hash.
+        const inputHashes = new Set(input.items.map((item) => hashDecisionItem(item)));
+        const candidateRows = this.db
+          .prepare(
+            `SELECT * FROM cards WHERE thread_id = ? AND ask_message_id = ?
+               AND json_type(metadata_json, '$.t3RuntimeRequest') IS NULL
+               AND NOT (status = 'done' AND resolution_note = 'superseded_duplicate')
+             ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'snoozed' THEN 1 ELSE 2 END, updated_at DESC`
+          )
+          .all(input.threadId, input.askMessageId) as Record<string, unknown>[];
+        for (const row of candidateRows) {
+          const cand = this.rowToCard(row);
+          if (cand.items.some((item) => inputHashes.has(hashDecisionItem(item)))) {
+            existing = cand;
+            break;
+          }
+        }
       }
     }
+    let isNew = !existing;
     if (existing) {
       // Detect recurring outage or fresh ask episode after an earlier automatic/manual resolution
       const isRecurringConnectorAlert =
@@ -685,15 +925,29 @@ export class Store {
       const inputAskMs = Date.parse(input.askCreatedAt);
       const existingAskMs = Date.parse(existing.askCreatedAt);
       const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
+      const previousRequest = existing.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
+      const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
+      const replacedRequest = input.status === 'open' && existing.status === 'done' &&
+        previousRequest && nextRequest && (
+          previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
+          previousRequest.questionsHash !== nextRequest.questionsHash ||
+          existing.summary !== input.summary || existing.body !== input.body ||
+          existing.items.length !== input.items.length ||
+          input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
+          computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
+            computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
+        );
       const isFreshT3AskEpisode =
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
         existing.status === 'done' &&
         Boolean(input.threadId) &&
         Number.isFinite(inputAskMs) &&
-        Number.isFinite(resolvedMs) &&
-        inputAskMs > resolvedMs &&
-        (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs);
+        // PR closure is stamped at sync time. A later ask can predate that local stamp.
+        (existing.resolutionNote === 'pr_closed'
+          ? Boolean(input.askMessageId) && input.askMessageId !== existing.askMessageId && inputAskMs > existingAskMs
+          : Number.isFinite(resolvedMs) && inputAskMs > resolvedMs &&
+            (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
 
       const isFreshTrackerEpisode =
         input.kind === 'tracker_triage' &&
@@ -713,8 +967,42 @@ export class Store {
             return nextIds.some((id) => !prevIds.has(id));
           })());
 
+      const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
+      const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
+      const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
+      const preservedForReopenCheck =
+        sameAskMessageEarly
+          ? extractDecisionProgress({
+              askMessageId: input.askMessageId ?? null,
+              items: input.items,
+              metadata: existing.metadata,
+            }, existing.items)
+          : null;
+      const terminalExternalClosures = new Set([
+        'answered_in_t3',
+        'settled_in_t3',
+        'pr_closed',
+        'superseded_duplicate',
+        't3_request_completed',
+        'manual_done',
+        'archived_or_deleted',
+      ]);
+      const hasAddedOrUpdatedUnansweredItems =
+        !input.metadata.t3RuntimeRequest &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        sameAskMessageEarly &&
+        !terminalExternalClosures.has(existing.resolutionNote ?? '') &&
+        input.items.length > 0 &&
+        (input.items.length > existing.items.length ||
+          nextItemHashes.some((h, idx) => existingItemHashes[idx] !== h)) &&
+        (!preservedForReopenCheck ||
+          input.items.some((_, idx) => !preservedForReopenCheck.items[String(idx)]));
+
       const isReopenedEpisode =
-        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode;
+        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || replacedRequest ||
+        hasAddedOrUpdatedUnansweredItems ||
+        (input.status === 'open' && Boolean(input.threadId) && existing.resolutionNote === 'settled_in_t3');
 
       const snoozeExpired =
         existing.status === 'snoozed' &&
@@ -740,31 +1028,69 @@ export class Store {
         nextStatus === 'done' || nextStatus === 'hidden'
           ? keepStatus ? existing.resolutionNote ?? input.resolutionNote : input.resolutionNote
           : null;
-      const nextResolvedAt =
-        nextStatus === 'done' ? existing.resolvedAt ?? now : null;
+      const nextResolvedAt = keepStatus ? existing.resolvedAt : nextStatus === 'done' ? now : null;
       const nextSnoozedUntil =
         nextStatus === 'snoozed' ? existing.snoozedUntil : null;
 
-      const sameAskMessage = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
-      const preservedAnswered =
-        !isReopenedEpisode && sameAskMessage
-          ? extractValidAnsweredDecisions({
-              askMessageId: input.askMessageId ?? null,
-              items: input.items,
-              metadata: existing.metadata,
-            })
-          : {};
+      const sameAskMessage = sameAskMessageEarly;
+      const preserved =
+        (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && sameAskMessage
+          ? preservedForReopenCheck
+          : null;
+      const allPreservedAnswered = Boolean(
+        !isReopenedEpisode &&
+          sameAskMessage &&
+          nextStatus !== 'done' &&
+          nextStatus !== 'hidden' &&
+          preserved &&
+          input.items.length > 0 &&
+          input.items.every((_, idx) => Boolean(preserved.items[String(idx)]))
+      );
+      const finalStatus: CardStatus = allPreservedAnswered ? 'done' : nextStatus;
+      const finalResolutionNote = allPreservedAnswered ? 'all_decisions_answered' : nextResolutionNote;
+      const latestPreservedMs =
+        allPreservedAnswered && preserved
+          ? Math.max(
+              nowMs,
+              ...Object.values(preserved.items).map((entry) => {
+                const ms = Date.parse(entry.answeredAt);
+                return Number.isFinite(ms) ? ms : 0;
+              })
+            )
+          : nowMs;
+      const finalResolvedAt = allPreservedAnswered
+        ? new Date(latestPreservedMs).toISOString()
+        : nextResolvedAt;
+      const finalSnoozedUntil = allPreservedAnswered ? null : nextSnoozedUntil;
+
+      const prevChangedIndices =
+        sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && Array.isArray(existing.metadata.changedItemIndices)
+          ? (existing.metadata.changedItemIndices as unknown[]).filter(
+              (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+            )
+          : [];
+      const changedIndexSet = new Set<number>(prevChangedIndices);
+      if (sameAskMessage && (!isReopenedEpisode || hasAddedOrUpdatedUnansweredItems) && existingItemHashes.length > 0) {
+        const maxLen = Math.max(existingItemHashes.length, nextItemHashes.length);
+        for (let idx = 0; idx < maxLen; idx++) {
+          if (existingItemHashes[idx] !== nextItemHashes[idx]) {
+            changedIndexSet.add(idx);
+          }
+        }
+      }
+      const changedItemIndices =
+        changedIndexSet.size > 0 ? [...changedIndexSet].sort((a, b) => a - b) : undefined;
+
       const mergedMetadata: Record<string, unknown> = {
         ...input.metadata,
-        ...(Object.keys(preservedAnswered).length > 0
-          ? {
-              answeredDecisions: {
-                askMessageId: input.askMessageId ?? null,
-                items: preservedAnswered,
-              },
-            }
+        ...(preserved && (Object.keys(preserved.items).length || Object.keys(preserved.revisions).length)
+          ? { answeredDecisions: preserved }
           : {}),
+        ...(changedItemIndices ? { changedItemIndices } : {}),
       };
+      if (finalStatus === 'done') {
+        delete mergedMetadata.remainingCount;
+      }
 
       const nextAskCreatedAt = isReopenedEpisode
         ? isRecurringConnectorAlert
@@ -774,97 +1100,46 @@ export class Store {
           : input.askCreatedAt
         : existing.askCreatedAt;
 
-      this.db
-        .prepare(
-          `UPDATE cards SET
-            kind = ?, workspace = ?, priority = ?, base_priority = ?, score = ?, status = ?,
-            title = ?, summary = ?, body = ?, recommended_default = ?, default_deadline_pkt = ?,
-            due_at = ?, ask_message_id = ?, reversible_default = ?, items_json = ?, thread_id = ?,
-            thread_title = ?, thread_link = ?, source_ref = ?, sender = ?, channel = ?,
-            buried_turns = ?, ask_created_at = ?, snoozed_until = ?, resolved_at = ?,
-            resolution_note = ?, applied_rule_ids_json = ?, metadata_json = ?, updated_at = ?
-           WHERE id = ?`
-        )
-        .run(
-          input.kind,
-          input.workspace,
-          nextPriority,
-          input.basePriority,
-          nextScore,
-          nextStatus,
-          input.title,
-          input.summary,
-          input.body,
-          input.recommendedDefault,
-          input.defaultDeadlinePkt,
-          input.dueAt ?? null,
-          input.askMessageId ?? null,
-          input.reversibleDefault ? 1 : 0,
-          JSON.stringify(input.items),
-          input.threadId,
-          input.threadTitle,
-          input.threadLink,
-          input.sourceRef,
-          input.sender,
-          input.channel,
-          input.buriedTurns,
-          nextAskCreatedAt,
-          nextSnoozedUntil,
-          nextResolvedAt,
-          nextResolutionNote,
-          JSON.stringify(input.appliedRuleIds),
-          JSON.stringify(mergedMetadata),
-          now,
-          existing.id
-        );
-      return { card: this.refreshDecisionSummary(this.getCardById(existing.id)!), isNew: isReopenedEpisode };
+      isNew = isReopenedEpisode;
+      // Keep the closed ask's ID and time together until the PR snapshot catches up.
+      const heldByPr = keepStatus && existing.status === 'done' && existing.resolutionNote === 'pr_closed';
+      input = {
+        ...input, priority: nextPriority, score: nextScore, status: finalStatus,
+        askMessageId: heldByPr ? existing.askMessageId : input.askMessageId,
+        askCreatedAt: nextAskCreatedAt, snoozedUntil: finalSnoozedUntil,
+        resolvedAt: finalResolvedAt, resolutionNote: finalResolutionNote, metadata: mergedMetadata,
+      };
     }
 
-    const id = input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
-    this.db
-      .prepare(
-        `INSERT INTO cards (
-          id, fingerprint, kind, workspace, priority, base_priority, manual_priority_override, score, status,
-          title, summary, body, recommended_default, default_deadline_pkt, due_at, ask_message_id, reversible_default,
-          items_json, thread_id, thread_title, thread_link, source_ref, sender, channel,
-          buried_turns, ask_created_at, snoozed_until, resolved_at, resolution_note,
-          applied_rule_ids_json, metadata_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        input.fingerprint,
-        input.kind,
-        input.workspace,
-        input.priority,
-        input.basePriority,
-        input.score,
-        input.status,
-        input.title,
-        input.summary,
-        input.body,
-        input.recommendedDefault,
-        input.defaultDeadlinePkt,
-        input.dueAt ?? null,
-        input.askMessageId ?? null,
-        input.reversibleDefault ? 1 : 0,
-        JSON.stringify(input.items),
-        input.threadId,
-        input.threadTitle,
-        input.threadLink,
-        input.sourceRef,
-        input.sender,
-        input.channel,
-        input.buriedTurns,
-        input.askCreatedAt,
-        input.snoozedUntil,
-        input.resolvedAt,
-        input.resolutionNote,
-        JSON.stringify(input.appliedRuleIds),
-        JSON.stringify(input.metadata),
-        now
-      );
-    return { card: this.refreshDecisionSummary(this.getCardById(id)!), isNew: true };
+    const id = existing?.id ?? input.id ?? `card_${crypto.randomUUID().slice(0, 12)}`;
+    const columns = {
+      fingerprint: input.fingerprint, kind: input.kind, workspace: input.workspace,
+      priority: input.priority, base_priority: input.basePriority, score: input.score, status: input.status,
+      title: input.title, summary: input.summary, body: input.body,
+      recommended_default: input.recommendedDefault, default_deadline_pkt: input.defaultDeadlinePkt,
+      due_at: input.dueAt ?? null, ask_message_id: input.askMessageId ?? null,
+      reversible_default: input.reversibleDefault ? 1 : 0, items_json: JSON.stringify(input.items),
+      thread_id: input.threadId, thread_title: input.threadTitle, thread_link: input.threadLink,
+      source_ref: input.sourceRef, sender: input.sender, channel: input.channel,
+      buried_turns: input.buriedTurns, ask_created_at: input.askCreatedAt,
+      snoozed_until: input.snoozedUntil, resolved_at: input.resolvedAt, resolution_note: input.resolutionNote,
+      applied_rule_ids_json: JSON.stringify(input.appliedRuleIds), metadata_json: JSON.stringify(input.metadata),
+      updated_at: existing?.updatedAt ?? now,
+    };
+    // Compare the final card as it would be read, including normalized legacy
+    // items and the summary of any decisions the operator has yet to answer.
+    const asCard = () => this.rowToCard({ ...columns, id, manual_priority_override: existing?.manualPriorityOverride });
+    if (input.metadata.answeredDecisions) Object.assign(columns, this.decisionSummaryColumns(asCard()));
+    if (existing) {
+      if (isDeepStrictEqual(existing, asCard())) return { card: existing, isNew: false, changed: false };
+      columns.updated_at = nextCardVersion(existing.updatedAt, nowMs);
+      this.updateCardColumns(id, columns);
+    } else {
+      const names = Object.keys(columns);
+      this.db.prepare(`INSERT INTO cards (id, ${names.join(', ')}) VALUES (?, ${names.map(() => '?').join(', ')})`)
+        .run(id, ...Object.values(columns));
+    }
+    return { card: this.getCardById(id)!, isNew, changed: true };
   }
 
   updateCardStatus(
@@ -1017,7 +1292,7 @@ export class Store {
           ? 'failed'
           : blockedSummary.length > 0
             ? 'needs_you'
-            : w.runningWorkersCount > 0 || w.runningSummary.length > 0
+            : w.hasActiveRun || Boolean(w.activeRun)
               ? 'running'
               : w.waitingOnOthersCount > 0
                 ? 'waiting_others'
@@ -1841,13 +2116,19 @@ export class Store {
     latestHumanReplyByThread: Map<string, string>,
     latestDoneAtByThread: Map<string, string> = new Map(),
     latestAuthConfirmByThread: Map<string, string> = new Map(),
-    latestProgressAfterReplyByThread: Map<string, string> = new Map()
+    latestProgressAfterReplyByThread: Map<string, string> = new Map(),
+    options?: {
+      resolvedCardIds?: ReadonlyMap<string, string>;
+      managedThreadIds?: ReadonlySet<string>;
+    }
   ): void {
+    const hasPerCardResolutions = Boolean(options?.resolvedCardIds && options.resolvedCardIds.size > 0);
     if (
       latestHumanReplyByThread.size === 0 &&
       latestDoneAtByThread.size === 0 &&
       latestAuthConfirmByThread.size === 0 &&
-      latestProgressAfterReplyByThread.size === 0
+      latestProgressAfterReplyByThread.size === 0 &&
+      !hasPerCardResolutions
     ) {
       return;
     }
@@ -1866,6 +2147,17 @@ export class Store {
 
     for (const row of rows) {
       if (row.runtime) continue;
+      if (options?.managedThreadIds?.has(row.thread_id)) {
+        const perCardResolvedAt = options.resolvedCardIds?.get(row.id);
+        if (perCardResolvedAt) {
+          this.db
+            .prepare(
+              `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'answered_in_t3', snoozed_until = NULL, updated_at = ? WHERE id = ?`
+            )
+            .run(perCardResolvedAt, now, row.id);
+        }
+        continue;
+      }
       const askMs = Date.parse(row.ask_created_at);
       if (!Number.isFinite(askMs)) continue;
 
@@ -1925,7 +2217,7 @@ export class Store {
             return {
               ...it,
               itemNumber: it.itemNumber ?? idx + 1,
-              defaultAction: String(it.defaultAction ?? '').trim(),
+              defaultAction: classified.defaultAction,
               hasDefault: it.hasDefault && classified.hasDefault,
               reversible:
                 Boolean(it.reversible) &&
@@ -1948,8 +2240,8 @@ export class Store {
       : [];
     const metadata = JSON.parse(String(r.metadata_json || '{}'));
     const resolutionNote = r.resolution_note ? String(r.resolution_note) : null;
-    const reason = ['superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically'].find((value) => value === resolutionNote);
-    const recommendedDefault = r.recommended_default ? String(r.recommended_default) : null;
+    const reason = ['superseded_duplicate', 'pr_merged', 'pr_closed', 'recovered_automatically', 'settled_in_t3'].find((value) => value === resolutionNote);
+    const recommendedDefault = proposedDefaultAction(String(r.recommended_default ?? '')) || null;
     const rawReversibleDefault = Boolean(r.reversible_default);
     const effectiveReversibleDefault =
       rawReversibleDefault &&
@@ -2003,10 +2295,10 @@ export class Store {
       this.db.exec('DELETE FROM workstreams');
       const stmt = this.db.prepare(
         `INSERT INTO workstreams (
-          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, active_options_json, lane,
-          blocked_on_me_count, waiting_on_others_count, running_workers_count, item_count, compaction_risk,
+          id, workspace, title, thread_id, thread_link, status, active_provider, active_model, active_options_json, active_run_json, lane,
+          blocked_on_me_count, waiting_on_others_count, has_active_run, running_workers_count, item_count, compaction_risk,
           open_prs_json, blocked_on_me_summary_json, waiting_on_others_summary_json, running_summary_json, last_activity_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const w of items) {
         stmt.run(
@@ -2019,9 +2311,11 @@ export class Store {
           w.activeProvider,
           w.activeModel,
           w.activeOptions ? JSON.stringify(w.activeOptions) : null,
+          w.activeRun ? JSON.stringify(w.activeRun) : null,
           w.lane,
           w.blockedOnMeCount,
           w.waitingOnOthersCount,
+          w.hasActiveRun ? 1 : 0,
           w.runningWorkersCount,
           w.itemCount,
           w.compactionRisk ? 1 : 0,
@@ -2049,9 +2343,11 @@ export class Store {
       activeProvider: String(r.active_provider),
       activeModel: String(r.active_model),
       activeOptions: r.active_options_json ? JSON.parse(String(r.active_options_json)) : undefined,
+      activeRun: r.active_run_json ? JSON.parse(String(r.active_run_json)) : null,
       lane: r.lane as Workstream['lane'],
       blockedOnMeCount: Number(r.blocked_on_me_count),
       waitingOnOthersCount: Number(r.waiting_on_others_count),
+      hasActiveRun: Boolean(r.has_active_run),
       runningWorkersCount: Number(r.running_workers_count),
       itemCount: Number(r.item_count),
       compactionRisk: Boolean(r.compaction_risk),
@@ -2142,19 +2438,21 @@ export class Store {
         prior = byFile;
       } else if (byConversation) {
         prior = byConversation;
-      } else {
+      } else if (normalizedChannel !== 'Email') {
         const targetKey = dedupeKeyForVaultFilename(item.sourceFile!);
         if (targetKey !== item.sourceFile!.toLowerCase()) {
           const escapedPrefix = `${targetKey}-`.replace(/[\\%_]/g, (m) => `\\${m}`);
           const candidates = this.db
             .prepare(
-              `SELECT source_file, id, event_key FROM comms_items
+              `SELECT source_file, id, event_key, conversation_key FROM comms_items
                WHERE thread_id IS NULL AND LOWER(source_file) LIKE ? ESCAPE '\\'
                ORDER BY updated_at DESC`
             )
-            .all(`${escapedPrefix}%`) as (Prior & { source_file: string })[];
+            .all(`${escapedPrefix}%`) as (Prior & { source_file: string; conversation_key: string | null })[];
           const exactMatch = candidates.find(
-            (c) => dedupeKeyForVaultFilename(c.source_file) === targetKey
+            (c) =>
+              dedupeKeyForVaultFilename(c.source_file) === targetKey &&
+              (!c.conversation_key || !conversationKey || c.conversation_key === conversationKey)
           );
           if (exactMatch) {
             prior = exactMatch;
@@ -2166,13 +2464,28 @@ export class Store {
     const existing = prior && this.getCommsById(prior.id);
     const eventKey = commsEventKey(item);
     const inbound = item.direction === 'inbound' && item.state === 'needs_reply' && normalizedChannel !== 'Calls';
-    const changed = existing && (prior?.event_key ?? commsEventKey(existing)) !== eventKey;
+    // Treat rows saved before content hashing upgraded as equivalent when their stored key matches
+    // the legacy formula, so upgrades preserve archived/suppressed rows unless content actually changed.
+    const existingEventKey = existing
+      ? (prior?.event_key && prior.event_key !== legacyCommsEventKey(existing)
+          ? prior.event_key
+          : commsEventKey(existing))
+      : null;
+    const changed = Boolean(existing && existingEventKey !== eventKey);
     const priorAt = existing?.lastInboundAt ?? existing?.lastActivityAt;
     const incomingAt = item.lastInboundAt ?? item.lastActivityAt;
     if (changed && priorAt && incomingAt && Date.parse(incomingAt) < Date.parse(priorAt)) return;
 
     const suppression = suppressionKey({ ...item, channel: normalizedChannel, conversationKey });
-    const suppressed = inbound && this.getMeta(suppression) === eventKey;
+    const storedSuppression = this.getMeta(suppression);
+    const suppressed = Boolean(
+      inbound &&
+      (storedSuppression === eventKey ||
+        (storedSuppression !== null &&
+          existing &&
+          storedSuppression === legacyCommsEventKey(existing) &&
+          commsEventKey(existing) === eventKey))
+    );
     if (changed && !suppressed) this.db.prepare('DELETE FROM kv_meta WHERE key = ?').run(suppression);
 
     const revisedDraft = item.direction === 'outbound_draft' && existing && existing.fullText !== item.fullText;
@@ -2510,9 +2823,9 @@ export class Store {
       this.db.exec('DELETE FROM subscriptions');
       const stmt = this.db.prepare(
         `INSERT INTO subscriptions (
-          id, name, provider, provider_id, state, can_serve, five_hour_pct, seven_day_pct,
+          id, name, provider, provider_id, state, can_serve, quota_exhausted, five_hour_pct, seven_day_pct,
           five_hour_resets_at, seven_day_resets_at, runs_24h, failed_runs_24h, routing_order, is_last_resort, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const s of items) {
         stmt.run(
@@ -2522,6 +2835,7 @@ export class Store {
           s.providerId,
           s.state,
           s.canServe ? 1 : 0,
+          s.quotaExhausted ? 1 : 0,
           s.fiveHourPct ?? null,
           s.sevenDayPct ?? null,
           s.fiveHourResetsAt ?? null,
@@ -2547,6 +2861,7 @@ export class Store {
       providerId: String(r.provider_id),
       state: r.state as SubscriptionStatus['state'],
       canServe: Boolean(r.can_serve),
+      quotaExhausted: Boolean(r.quota_exhausted),
       fiveHourPct: r.five_hour_pct === null ? null : Number(r.five_hour_pct),
       sevenDayPct: r.seven_day_pct === null ? null : Number(r.seven_day_pct),
       fiveHourResetsAt: r.five_hour_resets_at ? String(r.five_hour_resets_at) : null,
@@ -2823,6 +3138,23 @@ export class Store {
     return this.getT3ConfirmReceiptStatus(keys) === 'confirmed';
   }
 
+  /** Claim all aliases under one BEGIN IMMEDIATE. Only a competing receipt returns false. */
+  claimT3ConfirmReceipts(keys: readonly string[], status: 'uncertain' = 'uncertain'): boolean {
+    if (!keys.length) return true;
+    const conflict = new Error('A T3 receipt already exists');
+    try {
+      return this.transaction(() => {
+        const exists = this.db.prepare('SELECT 1 FROM t3_confirm_receipts WHERE receipt_key = ?');
+        if (keys.some((key) => exists.get(key))) throw conflict;
+        if (!this.recordT3ConfirmReceipts(keys, status)) throw new Error('Could not persist T3 receipts');
+        return true;
+      });
+    } catch (err) {
+      if (err === conflict) return false;
+      throw err;
+    }
+  }
+
   recordT3ConfirmReceipts(
     keys: readonly string[],
     status: 'confirmed' | 'uncertain' = 'confirmed'
@@ -2846,14 +3178,14 @@ export class Store {
         for (const key of keys) {
           stmt.run(key, status, now);
         }
-        // Prune only uncertain rows at the 4096 cap so outstanding confirmed receipts waiting
-        // to complete local persistence can never be evicted by newer uncertain entries.
+        // Cap only uncertain draft receipts. A pending request can remain live
+        // indefinitely, so draft churn must never release its answer reservation.
         this.db.exec(
           `DELETE FROM t3_confirm_receipts
-           WHERE status != 'confirmed'
+           WHERE status != 'confirmed' AND receipt_key NOT LIKE 'pending-req:%'
              AND receipt_key NOT IN (
                SELECT receipt_key FROM t3_confirm_receipts
-               WHERE status != 'confirmed'
+               WHERE status != 'confirmed' AND receipt_key NOT LIKE 'pending-req:%'
                ORDER BY created_at DESC LIMIT 4096
              )`
         );

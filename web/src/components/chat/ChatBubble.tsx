@@ -2,6 +2,7 @@ import { forwardRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { motion } from 'motion/react';
 import { Check, CheckCheck, Clock, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { RichContent } from '@/components/rich/RichContent';
 import { exceedsLineBudget } from '@/components/rich/text';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
@@ -33,6 +34,7 @@ export function ChatAvatar({ name, icon: Icon }: { name: string; icon?: LucideIc
 
 const DELIVERY: Record<ChatDelivery, { icon: LucideIcon; label: string; className: string }> = {
   pending: { icon: Clock, label: 'Sending', className: 'text-[var(--ink-tertiary)]' },
+  queued: { icon: Clock, label: 'Queued', className: 'text-[var(--u-high-ink)]' },
   sent: { icon: Check, label: 'Sent', className: 'text-[var(--ink-tertiary)]' },
   read: { icon: CheckCheck, label: 'Delivered', className: 'text-[var(--brand-ink)]' },
 };
@@ -94,6 +96,8 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
   const isOut = message.side === 'out';
   const isAsk = variant === 'ask';
   const isDraft = variant === 'draft';
+  const isNote = variant === 'note';
+  const isQueued = isOut && !isDraft && !isNote && message.delivery === 'queued';
 
   const [fullText, setFullText] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -133,6 +137,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
       data-chat-row
       data-chat-side={message.side}
       data-chat-variant={variant}
+      data-delivery-state={isOut && !isDraft && !isNote ? (isQueued ? 'queued' : 'sent') : undefined}
       data-message-id={message.id}
       className={cn('flex items-end gap-2', isOut ? 'justify-end pl-8' : 'justify-start', first ? 'mt-2.5' : 'mt-0.5')}
     >
@@ -153,16 +158,28 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
             ? 'flex-1 border border-[var(--ask-edge)] bg-[var(--surface-raised)] shadow-[0_1px_2px_rgb(17_25_48/0.04)] dark:shadow-none'
             : isDraft
               ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface)]'
-              : isOut
-                ? 'max-w-[min(100%,640px)] border border-[var(--bubble-out-edge)] bg-[var(--bubble-out)]'
-                : 'max-w-[min(calc(100%-32px),680px)] bg-[var(--bubble-in)]',
+              : isNote
+                ? 'max-w-[min(calc(100%-32px),660px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
+                : isQueued
+                  ? 'max-w-[min(100%,640px)] border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)]'
+                  : isOut
+                    ? 'max-w-[min(100%,640px)] border border-[var(--bubble-out-edge)] bg-[var(--bubble-out)]'
+                    : 'max-w-[min(calc(100%-32px),680px)] bg-[var(--bubble-in)]',
           isAsk && tone === 'urgent' && 'bg-[image:linear-gradient(var(--u-urgent-wash),var(--u-urgent-wash))]'
         )}
       >
-        {(isAsk || isDraft || (showSender && first && !isOut)) && (
+        {(isAsk || isDraft || isNote || (showSender && first && !isOut)) && (
           <div className="mb-1.5 flex items-center gap-2">
-            {(isAsk || isDraft) && badge && <ToneBadge tone={isDraft ? 'neutral' : tone}>{badge}</ToneBadge>}
-            {!isOut && (
+            {(isAsk || isDraft || isNote) && badge && (
+              <ToneBadge
+                tone={isDraft || isNote ? 'neutral' : tone}
+                aria-label={isNote ? 'Internal comment' : undefined}
+                title={isNote ? 'Internal comment, not sent to contact' : undefined}
+              >
+                {badge}
+              </ToneBadge>
+            )}
+            {(!isOut || isNote) && (
               <span data-chat-sender className="min-w-0 truncate text-[12px] leading-4 font-semibold text-[var(--ink-secondary)]">
                 {message.sender}
               </span>
@@ -178,7 +195,11 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
                 aria-hidden
                 className={cn(
                   'pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-linear-to-b from-transparent',
-                  isOut ? 'to-[var(--bubble-out)]' : 'to-[var(--bubble-in)]'
+                  isQueued || isNote
+                    ? 'to-[var(--surface-subtle)]'
+                    : isOut
+                      ? 'to-[var(--bubble-out)]'
+                      : 'to-[var(--bubble-in)]'
                 )}
               />
             )}
@@ -186,20 +207,34 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
         )}
 
         {foldable && (
-          <div className="mt-1 -ml-2 flex items-center gap-2">
-            <Button type="button" variant="ghost" size="compact" loading={loading} onClick={() => void toggle()} aria-expanded={expanded} className="px-2">
-              {expanded ? 'Show less' : 'Show more'}
-            </Button>
-            {loadFailed && <span className="text-[11.5px] text-[var(--ink-tertiary)]">Could not load the rest. Showing what arrived.</span>}
+          <div className="mt-1 space-y-1">
+            {loading && <InlineMediaSkeleton variant="message" label="Loading full message" />}
+            <div className="-ml-2 flex items-center gap-2">
+              <Button type="button" variant="ghost" size="compact" loading={loading} onClick={() => void toggle()} aria-expanded={expanded} className="px-2">
+                {expanded ? 'Show less' : 'Show more'}
+              </Button>
+              {loadFailed && <span className="text-[11.5px] text-[var(--ink-tertiary)]">Could not load the rest. Showing what arrived.</span>}
+            </div>
           </div>
         )}
 
         {footer}
 
         {(clock || message.delivery) && (
-          <div className="mt-1 flex items-center justify-end gap-1 font-mono text-[10.5px] leading-[14px] tabular-nums text-[var(--ink-tertiary)]">
+          <div className="mt-1 flex items-center justify-end gap-1.5 font-mono text-[10.5px] leading-[14px] tabular-nums text-[var(--ink-tertiary)]">
             {clock && <time dateTime={message.sentAt ?? undefined}>{clock}</time>}
-            {isOut && message.delivery && <DeliveryTicks state={message.delivery} />}
+            {isQueued ? (
+              <span
+                data-delivery="queued"
+                data-queued-label
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--u-high-soft)] px-2 py-0.5 font-sans text-[10.5px] font-medium text-[var(--u-high-ink)]"
+              >
+                <Clock className="size-2.5" aria-hidden />
+                Queued
+              </span>
+            ) : (
+              isOut && !isNote && message.delivery && <DeliveryTicks state={message.delivery} />
+            )}
           </div>
         )}
       </motion.div>

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
+import type { T3McpClient } from './t3-mcp.js';
 
 export interface ProviderOptionSpec {
   id: string;
@@ -46,6 +47,15 @@ const optionSpecs = new Map<string, [string, string, string, string[]]>([
   ['antigravity', ['thought_level', 'Thinking Level', 'medium', ['low', 'medium', 'high', 'xhigh']]],
 ]);
 
+const RETIRED_STATUSES = new Set(['retired', 'deprecated', 'hidden', 'legacy']);
+
+function formatOptionValueLabel(driver: string, value: string): string {
+  if (value === 'xhigh') {
+    return driver === 'antigravity' ? 'Extra' : 'Extra high';
+  }
+  return value[0].toUpperCase() + value.slice(1);
+}
+
 function manifestModelOptions(spec: Json, profileName: unknown, driver: string): ProviderOptionSpec[] {
   const fallback = modelOptions(driver);
   if (typeof profileName !== 'string' || !profileName) return fallback;
@@ -66,7 +76,7 @@ function manifestModelOptions(spec: Json, profileName: unknown, driver: string):
       const opt = record(rawOpt);
       const val = typeof opt.id === 'string' ? opt.id : typeof opt.value === 'string' ? opt.value : '';
       if (!val || !identifier(val)) continue;
-      values.push({ value: val, label: label(opt.label, val) });
+      values.push({ value: val, label: label(opt.label, formatOptionValueLabel(driver, val)) });
       if (opt.isDefault === true) defaultValue = val;
     }
     if (values.length > 0) {
@@ -84,14 +94,64 @@ function manifestModelOptions(spec: Json, profileName: unknown, driver: string):
 function modelOptions(driver: string): ProviderOptionSpec[] {
   const spec = optionSpecs.get(driver);
   if (!spec) return [];
-  const [id, label, defaultValue, levels] = spec;
+  const [id, optionLabel, defaultValue, levels] = spec;
   const values = levels.map((value) => ({
     value,
-    label: value === 'xhigh'
-      ? driver === 'antigravity' ? 'Extra' : 'Extra high'
-      : value[0].toUpperCase() + value.slice(1),
+    label: formatOptionValueLabel(driver, value),
   }));
-  return [{ id, label, defaultValue, values }];
+  return [{ id, label: optionLabel, defaultValue, values }];
+}
+
+function liveModelOptions(rawOptions: unknown, driver: string): ProviderOptionSpec[] {
+  const items = list(rawOptions);
+  if (!items.length) return [];
+  const primaryId = optionSpecs.get(driver)?.[0];
+  const parsed: ProviderOptionSpec[] = [];
+  for (const rawOpt of items) {
+    const desc = record(rawOpt);
+    const optId = typeof desc.id === 'string' ? desc.id : '';
+    if (!optId || !identifier(optId)) continue;
+    if (primaryId && optId !== primaryId && !KNOWN_EFFORT_KEYS.has(optId)) continue;
+    if (!primaryId && !KNOWN_EFFORT_KEYS.has(optId)) continue;
+
+    const rawValues = list(desc.values ?? desc.options ?? desc.choices);
+    const values: { value: string; label: string }[] = [];
+    let explicitDefault = '';
+    for (const rawVal of rawValues) {
+      if (typeof rawVal === 'string') {
+        if (!identifier(rawVal)) continue;
+        values.push({ value: rawVal, label: formatOptionValueLabel(driver, rawVal) });
+      } else {
+        const opt = record(rawVal);
+        const val =
+          typeof opt.value === 'string'
+            ? opt.value
+            : typeof opt.id === 'string'
+              ? opt.id
+              : '';
+        if (!val || !identifier(val)) continue;
+        values.push({ value: val, label: label(opt.label, formatOptionValueLabel(driver, val)) });
+        if (opt.isDefault === true) explicitDefault = val;
+      }
+    }
+    if (values.length === 0) continue;
+    const rawDefault =
+      typeof desc.defaultValue === 'string'
+        ? desc.defaultValue
+        : typeof desc.default === 'string'
+          ? desc.default
+          : explicitDefault;
+    const defaultValue = values.some((v) => v.value === rawDefault)
+      ? rawDefault
+      : values[0].value;
+    parsed.push({
+      id: optId,
+      label: label(desc.label, optionSpecs.get(driver)?.[1] ?? optId),
+      defaultValue,
+      values,
+    });
+  }
+  return parsed;
 }
 
 function record(value: unknown): Json {
@@ -156,15 +216,49 @@ function instances(settings: Json): [string, Json][] {
 const fallbackModels = new Map<string, string[]>([
   ['claudeAgent', ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']],
   ['codex', ['gpt-6.2-sol']],
-  ['antigravity', ['gemini-4-carbon']],
+  ['antigravity', ['gemini-4-neon', 'gemini-4-carbon']],
 ]);
 
-function modelsFor(settings: Json, manifest: Json, id: string, driver: string, instance: Json): ProviderModelSpec[] {
+/**
+ * Unwraps `~/.t3/userdata/model-manifest.json`, which T3 wraps in
+ * `{ fetchedAtMs, manifest: { providers, currentModels, ... } }`, while
+ * still tolerating direct unwrapped `{ providers, currentModels }` payloads.
+ */
+export function unwrapModelManifest(raw: unknown): Json {
+  const outer = record(raw);
+  if (outer.manifest && typeof outer.manifest === 'object' && !Array.isArray(outer.manifest)) {
+    return outer.manifest as Json;
+  }
+  return outer;
+}
+
+function manifestModels(manifest: Json, driver: string) {
   const providers = record(manifest.providers);
   const spec = record(providers[driver]);
-  const current = list(record(manifest.currentModels)[driver]).filter(identifier);
+  const entries = list(spec.models ?? providers[driver] ?? record(manifest.models)[driver]);
+  const current = list(record(manifest.currentModels)[driver]);
+  return { spec, entries, current };
+}
+
+function retiredModelIds(models: unknown[]): Set<string> {
+  const ids = new Set<string>();
+  for (const model of models) {
+    const item = record(model);
+    const status = String(item.status ?? '').trim().toLowerCase();
+    if (item.enabled === false || item.retired === true || item.deprecated === true ||
+        item.hidden === true || RETIRED_STATUSES.has(status)) {
+      for (const id of [item.slug, item.id]) if (identifier(id)) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function modelsFor(settings: Json, manifest: Json, id: string, driver: string, instance: Json): ProviderModelSpec[] {
+  const { spec, entries, current } = manifestModels(manifest, driver);
+  const custom = list(record(instance.config).customModels ?? instance.customModels);
   const names = new Map<string, string>();
   const profilesBySlug = new Map<string, unknown>();
+  const retiredSlugs = retiredModelIds([...entries, ...current, ...custom]);
   const models = new Map<string, string>();
   const prefs = record(record(settings.providerModelPreferences)[id]);
   const hidden = new Set(list(prefs.hiddenModels).filter(identifier));
@@ -172,28 +266,24 @@ function modelsFor(settings: Json, manifest: Json, id: string, driver: string, i
   function addModel(raw: unknown, target = models) {
     const item = record(raw);
     const slug = typeof raw === 'string' ? raw : item.slug ?? item.id;
-    if (!identifier(slug) || item.enabled === false) return;
+    if (!identifier(slug) || retiredSlugs.has(slug)) return;
     if (item.profile !== undefined) profilesBySlug.set(slug, item.profile);
     target.set(slug, label(item.name ?? item.label, names.get(slug) ?? slug));
   }
 
-  const entries = list(spec.models ?? providers[driver] ?? record(manifest.models)[driver]);
   for (const model of entries) addModel(model, names);
-  if (current.length) {
-    for (const slug of current) addModel(slug);
-  } else {
-    for (const model of entries) {
-      if (!['retired', 'deprecated', 'hidden', 'legacy'].includes(String(record(model).status))) addModel(model);
-    }
-  }
-  if (!models.size) {
+  for (const model of current.length ? current : entries) addModel(model);
+  // An explicitly retired catalog is authoritative, even when no models remain.
+  if (!entries.length && !current.length) {
     for (const raw of [settings.defaultModelSelection, settings.fallbackModelSelection]) {
       const selection = record(raw);
-      if (selection.instanceId === id || selection.providerInstanceId === id) addModel(selection.model);
+      if (selection.instanceId === id || selection.providerInstanceId === id) {
+        if (!retiredModelIds([selection.model]).size) addModel(selection.model);
+      }
     }
     for (const model of fallbackModels.get(driver) ?? []) addModel(model);
   }
-  for (const model of list(record(instance.config).customModels ?? instance.customModels)) addModel(model);
+  for (const model of custom) addModel(model);
 
   const order = new Set([
     ...list(prefs.modelOrder).filter(identifier),
@@ -206,30 +296,246 @@ function modelsFor(settings: Json, manifest: Json, id: string, driver: string, i
   );
 }
 
+interface ParsedLiveProvider {
+  providerInstanceId: string;
+  driver: string;
+  displayName: string;
+  disabled: boolean;
+  retired: Set<string>;
+  models: ProviderModelSpec[];
+}
+
+export function parseOrchestratorCapabilities(
+  payload: unknown,
+  manifest: Json = {}
+): Map<string, ParsedLiveProvider> {
+  const root = record(payload);
+  const rawProviders = list(root.providers);
+  const out = new Map<string, ParsedLiveProvider>();
+  for (const raw of rawProviders) {
+    const item = record(raw);
+    const id = item.providerInstanceId ?? item.id;
+    const driver = item.driverKind ?? item.driver;
+    if (!identifier(id) || !identifier(driver) || id.includes('/') || driver.includes('/')) continue;
+    const constraints = list(item.constraints).filter((c): c is string => typeof c === 'string');
+    const disabled =
+      item.enabled === false ||
+      constraints.some((c) => /\bdisabled\b/i.test(c));
+    const { entries, current } = manifestModels(manifest, driver);
+    const liveModels = list(item.models);
+    const retired = retiredModelIds([...entries, ...current, ...liveModels]);
+    const manifestLabels = new Map<string, string>();
+    for (const rawModel of entries) {
+      const model = record(rawModel);
+      const slug = model.slug ?? model.id;
+      if (identifier(slug) && !retired.has(slug)) manifestLabels.set(slug, label(model.name ?? model.label, slug));
+    }
+    const models: ProviderModelSpec[] = [];
+    const seenModels = new Set<string>();
+    for (const rawModel of liveModels) {
+      const m = record(rawModel);
+      const slug = typeof rawModel === 'string' ? rawModel : m.id ?? m.slug;
+      if (!identifier(slug) || retired.has(slug) || seenModels.has(slug)) continue;
+      seenModels.add(slug);
+      models.push({
+        id: slug,
+        label: label(m.label ?? m.name, manifestLabels.get(slug) ?? slug),
+        options: liveModelOptions(m.options, driver),
+      });
+    }
+    out.set(id, {
+      providerInstanceId: id,
+      driver,
+      displayName: label(item.displayName, id),
+      disabled,
+      retired,
+      models,
+    });
+  }
+  return out;
+}
+
+function mergeCatalogEntries(
+  settings: Json,
+  manifest: Json,
+  store: StatusReader,
+  liveProviders?: ReadonlyMap<string, ParsedLiveProvider> | null
+): ProviderCatalogEntry[] {
+  const statuses = new Map(store.listSubscriptions().map((s) => [s.providerId, s.state]));
+  const settingsEntries = instances(settings);
+  const settingsMap = new Map(settingsEntries);
+  const orderedIds: string[] = settingsEntries.map(([id]) => id);
+  if (liveProviders) {
+    for (const id of liveProviders.keys()) {
+      if (!settingsMap.has(id)) orderedIds.push(id);
+    }
+  }
+
+  const out: ProviderCatalogEntry[] = [];
+  for (const providerInstanceId of orderedIds) {
+    const instance = settingsMap.get(providerInstanceId) ?? {};
+    const live = liveProviders?.get(providerInstanceId);
+    const driver = (live?.driver ?? instance.driver) as string | undefined;
+    if (!driver || !identifier(driver)) continue;
+
+    const displayName = label(instance.displayName ?? live?.displayName, providerInstanceId);
+    const state = statuses.get(providerInstanceId);
+    const enabled =
+      instance.enabled === false || live?.disabled === true
+        ? false
+        : instance.enabled === undefined || instance.enabled === true;
+
+    let models: ProviderModelSpec[];
+    if (live) {
+      // Live orchestrator_capabilities ALWAYS takes precedence so stale/retired manifest models
+      // never leak back in when T3 reports live models for this provider instance.
+      const prefs = record(record(settings.providerModelPreferences)[providerInstanceId]);
+      const hidden = new Set(list(prefs.hiddenModels).filter(identifier));
+      const byId = new Map<string, ProviderModelSpec>(live.models.map((m) => [m.id, m]));
+      const custom = list(record(instance.config).customModels ?? instance.customModels);
+      const retiredCustom = retiredModelIds(custom);
+      for (const rawCustom of custom) {
+        const item = record(rawCustom);
+        const slug = typeof rawCustom === 'string' ? rawCustom : item.slug ?? item.id;
+        if (!identifier(slug) || live.retired.has(slug) || retiredCustom.has(slug) || byId.has(slug)) continue;
+        byId.set(slug, {
+          id: slug,
+          label: label(item.name ?? item.label, slug),
+          options: modelOptions(driver),
+        });
+      }
+      const order = new Set<string>([
+        ...list(prefs.modelOrder).filter(identifier),
+        ...byId.keys(),
+      ]);
+      models = [...order].flatMap((slug) => {
+        const m = byId.get(slug);
+        return m && !hidden.has(slug) ? [m] : [];
+      });
+    } else {
+      models = modelsFor(settings, manifest, providerInstanceId, driver, instance);
+    }
+
+    out.push({
+      providerInstanceId,
+      driver,
+      displayName,
+      shortBadge: badge(displayName, driver),
+      accentColor:
+        typeof instance.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(instance.accentColor)
+          ? instance.accentColor
+          : null,
+      enabled,
+      status:
+        state === 'can_serve'
+          ? 'ok'
+          : state === 'limited' || state === 'signed_out'
+            ? state
+            : 'unknown',
+      models,
+    });
+  }
+  return out;
+}
+
 /** Only the fields constructed here can cross the API boundary. */
 export function getProviderCatalog(config: Config, store: StatusReader): ProviderCatalogEntry[] {
   const directory = dataDir(config);
   if (!directory) return [];
   const settings = readJson(directory, 'settings.json');
-  const file = readJson(directory, 'model-manifest.json');
-  const manifest = record(file.manifest ?? file);
-  const statuses = new Map(store.listSubscriptions().map((s) => [s.providerId, s.state]));
-  return instances(settings).map(([providerInstanceId, instance]) => {
-    const driver = instance.driver as string;
-    const displayName = label(instance.displayName, providerInstanceId);
-    const state = statuses.get(providerInstanceId);
+  const manifest = unwrapModelManifest(readJson(directory, 'model-manifest.json'));
+  return mergeCatalogEntries(settings, manifest, store, null);
+}
+
+const DEFAULT_LIVE_CATALOG_TTL_MS = 30_000;
+
+export class ProviderCatalogService {
+  private livePayload: unknown = null;
+  private liveFetchedAtMs = 0;
+  private lastCatalogHash: string | null = null;
+  private inFlight: Promise<unknown | null> | null = null;
+
+  constructor(
+    private readonly config: Config,
+    private readonly mcpClient: T3McpClient | null,
+    private readonly ttlMs = DEFAULT_LIVE_CATALOG_TTL_MS
+  ) {}
+
+  invalidate(): void {
+    this.liveFetchedAtMs = 0;
+  }
+
+  private buildFromCache(store: StatusReader, livePayload: unknown | null): ProviderCatalogEntry[] {
+    const directory = dataDir(this.config);
+    const settings = directory ? readJson(directory, 'settings.json') : {};
+    const manifest = directory ? unwrapModelManifest(readJson(directory, 'model-manifest.json')) : {};
+    const liveProviders = livePayload ? parseOrchestratorCapabilities(livePayload, manifest) : null;
+    if (!directory && (!liveProviders || liveProviders.size === 0)) return [];
+    return mergeCatalogEntries(settings, manifest, store, liveProviders && liveProviders.size > 0 ? liveProviders : null);
+  }
+
+  private async fetchLivePayload(forceRefresh: boolean): Promise<unknown | null> {
+    if (!this.mcpClient) return null;
+    const now = Date.now();
+    if (!forceRefresh && this.livePayload !== null && now - this.liveFetchedAtMs < this.ttlMs) {
+      return this.livePayload;
+    }
+    if (this.inFlight) return this.inFlight;
+
+    this.inFlight = this.mcpClient
+      .callTool<unknown>('orchestrator_capabilities', {}, { timeoutMs: 7_000 })
+      .then((res) => {
+        if (res.ok && res.data && typeof res.data === 'object') {
+          const parsed = parseOrchestratorCapabilities(res.data);
+          if (parsed.size > 0) {
+            this.livePayload = res.data;
+            this.liveFetchedAtMs = Date.now();
+            return this.livePayload;
+          }
+        }
+        return null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.inFlight = null;
+      });
+    return this.inFlight;
+  }
+
+  async getCatalog(
+    store: StatusReader,
+    opts?: { forceRefresh?: boolean }
+  ): Promise<{ providers: ProviderCatalogEntry[]; source: 'live' | 'fallback'; changed: boolean }> {
+    const live = await this.fetchLivePayload(opts?.forceRefresh === true);
+    const providers = this.buildFromCache(store, live ?? this.livePayload);
+    const hash = createHash('sha256').update(JSON.stringify(providers)).digest('hex');
+    const changed = this.lastCatalogHash !== null && this.lastCatalogHash !== hash;
+    this.lastCatalogHash = hash;
     return {
-      providerInstanceId,
-      driver,
-      displayName,
-      shortBadge: badge(displayName, driver),
-      accentColor: typeof instance.accentColor === 'string' && /^#[0-9a-f]{6}$/i.test(instance.accentColor)
-        ? instance.accentColor : null,
-      enabled: instance.enabled === undefined || instance.enabled === true,
-      status: state === 'can_serve' ? 'ok' : state === 'limited' || state === 'signed_out' ? state : 'unknown',
-      models: modelsFor(settings, manifest, providerInstanceId, driver, instance),
+      providers,
+      source: live ? 'live' : 'fallback',
+      changed,
     };
-  });
+  }
+
+  getCachedCatalog(store: StatusReader): ProviderCatalogEntry[] {
+    return this.buildFromCache(store, this.livePayload);
+  }
+
+  async validateOptions(
+    store: StatusReader | undefined,
+    providerId: string | undefined,
+    modelId: string | undefined,
+    options: Record<string, string> | undefined
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const reader = store ?? { listSubscriptions: () => [] };
+    // Refresh expired capabilities before accepting a locally valid model.
+    // A transient outage must not undo the last known live exclusions.
+    if (providerId && this.mcpClient && (this.livePayload !== null || this.getCachedCatalog(reader).length)) {
+      await this.fetchLivePayload(false);
+    }
+    return validateOptionsAgainstCatalog(this.getCachedCatalog(reader), providerId, modelId, options);
+  }
 }
 
 // Resolve existing parents too. A new directory under a symlink must stay inside a trusted root.
@@ -291,17 +597,21 @@ export function resolveProviderHomePath(config: Config, providerInstanceId: stri
 }
 
 const KNOWN_EFFORT_KEYS = new Set(['effort', 'reasoningEffort', 'thought_level']);
-const KNOWN_EFFORT_VALUES = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink', 'ultracode']);
+const KNOWN_EFFORT_VALUES = new Set([
+  'auto',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'ultrathink',
+  'ultracode',
+  'persistent',
+]);
 
-/**
- * Validates requested thread model options against the discovered provider catalog.
- * When a provider exists in the catalog, only options and values explicitly supported by
- * that provider/model are allowed. Even for uncataloged test providers, rejects leading
- * hyphens and unsupported values on known effort keys.
- */
-export function validateProviderModelOptions(
-  config: Config,
-  store: StatusReader | undefined,
+export function validateOptionsAgainstCatalog(
+  catalog: readonly ProviderCatalogEntry[],
   providerId: string | undefined,
   modelId: string | undefined,
   options: Record<string, string> | undefined
@@ -312,7 +622,6 @@ export function validateProviderModelOptions(
       return { ok: false, error: `Invalid option "${key}=${value}"` };
     }
   }
-  const catalog = getProviderCatalog(config, store ?? { listSubscriptions: () => [] });
   if (catalog.length > 0 && providerId) {
     const entry = catalog.find((item) => item.providerInstanceId === providerId);
     if (!entry) {
@@ -328,7 +637,7 @@ export function validateProviderModelOptions(
         error: `Model "${modelId}" is not available on provider "${providerId}"`,
       };
     }
-    const allowedSpecs = model?.options?.length ? model.options : modelOptions(entry.driver);
+    const allowedSpecs = model ? model.options : modelOptions(entry.driver);
     const byId = new Map(allowedSpecs.map((spec) => [spec.id, new Set(spec.values.map((v) => v.value))]));
     for (const [key, value] of Object.entries(opts)) {
       const allowedValues = byId.get(key);
@@ -353,4 +662,21 @@ export function validateProviderModelOptions(
     }
   }
   return { ok: true };
+}
+
+/**
+ * Validates requested thread model options against the discovered provider catalog.
+ * When a provider exists in the catalog, only options and values explicitly supported by
+ * that provider/model are allowed. Even for uncataloged test providers, rejects leading
+ * hyphens and unsupported values on known effort keys.
+ */
+export function validateProviderModelOptions(
+  config: Config,
+  store: StatusReader | undefined,
+  providerId: string | undefined,
+  modelId: string | undefined,
+  options: Record<string, string> | undefined
+): { ok: true } | { ok: false; error: string } {
+  const catalog = getProviderCatalog(config, store ?? { listSubscriptions: () => [] });
+  return validateOptionsAgainstCatalog(catalog, providerId, modelId, options);
 }

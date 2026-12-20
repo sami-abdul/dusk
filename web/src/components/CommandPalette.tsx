@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -14,10 +14,16 @@ import {
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
 import { InlineMarkdown } from '@/components/MarkdownText';
+import { SignalMeter } from '@/components/SignalMeter';
+import { ToneBadge } from '@/components/ToneBadge';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { URGENCY_TONE } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, Workstream } from '@/lib/types';
+import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
+
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 interface PaletteResult {
   id: string;
@@ -25,6 +31,7 @@ interface PaletteResult {
   label: string;
   sublabel: string;
   icon: typeof Inbox;
+  urgency?: UrgencyLevel;
   onSelect: () => void;
 }
 
@@ -32,33 +39,65 @@ function ResultRow({
   item,
   index,
   selected,
+  onActivate,
   registerItem,
+  registerOption,
 }: {
   item: PaletteResult;
   index: number;
   selected: boolean;
+  onActivate: (index: number) => void;
   registerItem: (index: number, el: HTMLElement | null) => void;
+  registerOption: (id: string, el: HTMLButtonElement | null) => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
+  useEffect(() => {
+    registerOption(item.id, ref.current);
+    return () => registerOption(item.id, null);
+  }, [item.id, registerOption]);
   const Icon = item.icon;
+  const urgencyStyle = item.urgency ? getUrgencyStyle(item.urgency) : null;
   return (
     <button
       ref={ref}
+      id={`palette-option-${index}`}
+      role="option"
+      aria-selected={selected}
       type="button"
+      data-palette-result={item.id}
+      data-palette-index={index}
+      data-urgency={item.urgency ?? undefined}
+      onFocus={() => onActivate(index)}
       onClick={item.onSelect}
       className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm ${
         selected ? 'bg-[var(--bg-active)]' : ''
       }`}
     >
-      <Icon className="relative z-10 size-4 shrink-0 text-[var(--ink-tertiary)]" />
+      <span className="relative z-10 flex w-4 shrink-0 items-center justify-center">
+        {item.urgency ? (
+          <SignalMeter level={item.urgency} />
+        ) : (
+          <Icon className="size-4 text-[var(--ink-tertiary)]" />
+        )}
+      </span>
       <div className="relative z-10 min-w-0 flex-1">
         <div className="truncate font-medium text-[var(--ink)]">
           <InlineMarkdown plainLinks text={item.label} />
         </div>
         <div className="truncate text-xs text-[var(--ink-tertiary)]">{item.sublabel}</div>
       </div>
-      <span className="relative z-10 shrink-0 text-[11px] text-[var(--ink-tertiary)]">{item.group}</span>
+      <span className="relative z-10 flex shrink-0 items-center gap-1.5">
+        {item.urgency && urgencyStyle && (
+          <ToneBadge
+            data-palette-urgency={item.urgency}
+            tone={URGENCY_TONE[item.urgency]}
+          >
+            {urgencyStyle.label}
+          </ToneBadge>
+        )}
+        <span className="text-[11px] text-[var(--ink-tertiary)]">{item.group}</span>
+      </span>
     </button>
   );
 }
@@ -89,18 +128,23 @@ export function CommandPalette({
   onNewWorkstream?: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const [cursor, setCursor] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const registerOption = useCallback((id: string, el: HTMLButtonElement | null) => {
+    if (el) optionRefs.current.set(id, el);
+    else optionRefs.current.delete(id);
+  }, []);
   const hover = useFluidHover(listRef, { axis: 'y' });
   useFocusTrap(open, dialogRef, { autoFocus: false });
 
-  useEffect(() => {
+  useIsoLayoutEffect(() => {
     if (open) {
       setQuery('');
-      setCursor(0);
-      setTimeout(() => inputRef.current?.focus(), 20);
+      setSelectedId(null);
+      inputRef.current?.focus();
     }
   }, [open]);
 
@@ -209,6 +253,7 @@ export function CommandPalette({
           label: c.summary,
           sublabel: withWsLabel(c.workspace, baseSublabel),
           icon: Inbox,
+          urgency: getUrgencyLevel(c),
           onSelect: () => {
             onSelectCard(c.id);
             onClose();
@@ -289,26 +334,88 @@ export function CommandPalette({
     return out.slice(0, 14);
   }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
+  const resolvedIndex = useMemo(() => {
+    if (results.length === 0) return -1;
+    if (selectedId !== null) {
+      const idx = results.findIndex((r) => r.id === selectedId);
+      if (idx !== -1) return idx;
+    }
+    return 0;
+  }, [results, selectedId]);
+
+  const activeItem = resolvedIndex >= 0 ? results[resolvedIndex] : null;
+
+  useEffect(() => {
+    if (!open) return;
+    if (!activeItem) {
+      if (selectedId !== null) setSelectedId(null);
+      return;
+    }
+    if (selectedId !== activeItem.id) {
+      setSelectedId(activeItem.id);
+    }
+    const activeEl = optionRefs.current.get(activeItem.id);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, activeItem, selectedId]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      const active = document.activeElement as HTMLElement | null;
+      const focusedResult =
+        active && dialogRef.current?.contains(active)
+          ? active.closest<HTMLElement>('[data-palette-result]')
+          : null;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
-      } else if (e.key === 'ArrowDown') {
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        setCursor((c) => (results.length ? (c + 1) % results.length : 0));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setCursor((c) => (results.length ? (c - 1 + results.length) % results.length : 0));
-      } else if (e.key === 'Enter' && results[cursor]) {
-        e.preventDefault();
-        results[cursor].onSelect();
+        if (!results.length) return;
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const baseIdx = focusedResult
+          ? Math.max(0, results.findIndex((r) => r.id === focusedResult.getAttribute('data-palette-result')))
+          : Math.max(0, resolvedIndex);
+        const nextIdx = (baseIdx + delta + results.length) % results.length;
+        const nextItem = results[nextIdx];
+        if (!nextItem) return;
+        setSelectedId(nextItem.id);
+        const nextEl = optionRefs.current.get(nextItem.id);
+        if (focusedResult && nextEl) {
+          nextEl.focus({ preventScroll: true });
+        }
+        if (nextEl && typeof nextEl.scrollIntoView === 'function') {
+          nextEl.scrollIntoView({ block: 'nearest' });
+        }
+      } else if (e.key === 'Enter') {
+        if (focusedResult) {
+          const focusedId = focusedResult.getAttribute('data-palette-result');
+          const matched = results.find((r) => r.id === focusedId);
+          if (matched) {
+            e.preventDefault();
+            matched.onSelect();
+          }
+          return;
+        }
+        if (activeItem) {
+          e.preventDefault();
+          activeItem.onSelect();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, results, cursor, onClose]);
+  }, [open, results, resolvedIndex, activeItem, onClose]);
+
+  const handleActivateIndex = useCallback(
+    (index: number) => {
+      const target = results[index];
+      if (target) setSelectedId(target.id);
+    },
+    [results]
+  );
 
   return (
     <AnimatePresence>
@@ -339,10 +446,15 @@ export function CommandPalette({
               <input
                 ref={inputRef}
                 type="text"
+                role="combobox"
+                aria-expanded={open}
+                aria-autocomplete="list"
+                aria-controls="command-palette-listbox"
+                aria-activedescendant={activeItem ? `palette-option-${resolvedIndex}` : undefined}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
-                  setCursor(0);
+                  setSelectedId(null);
                 }}
                 placeholder="Search asks, workstreams, drafts, connectors..."
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
@@ -350,24 +462,35 @@ export function CommandPalette({
               <Kbd>Esc</Kbd>
             </div>
             <div className="max-h-[55vh] overflow-y-auto p-2">
-              {results.length === 0 ? (
-                <div className="py-8 text-center text-xs text-[var(--ink-tertiary)]">
-                  No matches found.
-                </div>
-              ) : (
-                <div ref={listRef} {...hover.handlers} className="relative flex flex-col">
-                  <FluidHoverHighlight hover={hover} className="rounded-lg" />
-                  {results.map((r, i) => (
-                    <ResultRow
-                      key={r.id}
-                      item={r}
-                      index={i}
-                      selected={i === cursor}
-                      registerItem={hover.registerItem}
-                    />
-                  ))}
-                </div>
-              )}
+              <div
+                id="command-palette-listbox"
+                role="listbox"
+                aria-label="Search results"
+                ref={listRef}
+                {...hover.handlers}
+                className="relative flex flex-col"
+              >
+                {results.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-[var(--ink-tertiary)]">
+                    No matches found.
+                  </div>
+                ) : (
+                  <>
+                    <FluidHoverHighlight hover={hover} className="rounded-lg" />
+                    {results.map((r, i) => (
+                      <ResultRow
+                        key={r.id}
+                        item={r}
+                        index={i}
+                        selected={activeItem?.id === r.id}
+                        onActivate={handleActivateIndex}
+                        registerItem={hover.registerItem}
+                        registerOption={registerOption}
+                      />
+                    ))}
+                  </>
+                )}
+              </div>
             </div>
           </motion.div>
         </motion.div>

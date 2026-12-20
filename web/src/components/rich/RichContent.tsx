@@ -1,16 +1,46 @@
-import { lazy, memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
+import { memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
+import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
+import { createRetryableLazy } from '@/lib/chunk-recovery';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
+import type CsvTableComponent from './CsvTable';
+import type HtmlPreviewComponent from './HtmlPreview';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
 import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
-import { looksLikeHtmlDocument, normalizeTypedBullets } from './text';
+import { TABLE_FRAME } from './tableStyles';
+import { fileNameOf, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
 
-const CsvTable = lazy(() => import('./CsvTable'));
-const HtmlPreview = lazy(() => import('./HtmlPreview'));
+export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
+  chunkName: 'CsvTable',
+  importMetaUrl: import.meta.url,
+});
+export const htmlPreviewChunk = createRetryableLazy(() => import('./HtmlPreview'), {
+  chunkName: 'HtmlPreview',
+  importMetaUrl: import.meta.url,
+});
+
+const retryCsvTableChunk = (error: unknown) => {
+  csvTableChunk.retry(error);
+};
+
+const retryHtmlPreviewChunk = (error: unknown) => {
+  htmlPreviewChunk.retry(error);
+};
+
+function CsvTable(props: ComponentProps<typeof CsvTableComponent>) {
+  const LazyCsvTable = csvTableChunk.getComponent();
+  return <LazyCsvTable {...props} />;
+}
+
+function HtmlPreview(props: ComponentProps<typeof HtmlPreviewComponent>) {
+  const LazyHtmlPreview = htmlPreviewChunk.getComponent();
+  return <LazyHtmlPreview {...props} />;
+}
 
 /**
  * Which addresses survive, and in what form. Web and mail links pass as written. A local
@@ -31,6 +61,17 @@ function urlTransform(url: string): string {
   return defaultUrlTransform(url);
 }
 
+function RawPreviewFallback({ content, kind }: { content: string; kind: string }) {
+  return (
+    <pre
+      data-chunk-raw-fallback={kind}
+      className="max-h-80 overflow-auto rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-2.5 font-mono text-[12px] leading-[18px] text-[var(--ink)]"
+    >
+      <code>{content}</code>
+    </pre>
+  );
+}
+
 /** A fenced block: a table for CSV, a preview for HTML, the code frame for everything else. */
 function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
   const codeElement = node ? childElements(node, 'code')[0] : undefined;
@@ -38,17 +79,37 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
   const lang = codeLanguage(codeElement);
 
   if (lang === 'csv' || lang === 'tsv') {
+    const rawFallback = <RawPreviewFallback content={code} kind={lang} />;
     return (
-      <Suspense fallback={<CodeFrame code={code} lang={lang} />}>
-        <CsvTable text={code} lang={lang} />
-      </Suspense>
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label="table preview"
+        resetKey={`csv:${lang}:${code.length}`}
+        fallback={rawFallback}
+        onRetry={retryCsvTableChunk}
+      >
+        <Suspense fallback={<CodeFrame code={code} lang={lang} />}>
+          <CsvTable text={code} lang={lang} />
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   if (lang === 'html' || lang === 'htm' || lang === 'xhtml' || (!lang && looksLikeHtmlDocument(code))) {
+    const rawFallback = <RawPreviewFallback content={code} kind="html" />;
     return (
-      <Suspense fallback={<CodeFrame code={code} lang="html" />}>
-        <HtmlPreview code={code} />
-      </Suspense>
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label="HTML preview"
+        resetKey={`html:${code.length}`}
+        fallback={rawFallback}
+        onRetry={retryHtmlPreviewChunk}
+      >
+        <Suspense fallback={<CodeFrame code={code} lang="html" />}>
+          <HtmlPreview code={code} />
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   return <CodeFrame code={code} lang={lang} />;
@@ -56,26 +117,58 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
 
 /** A local table or page the message pointed at, shown in place. */
 function LocalFileCard({ path, kind }: { path: string; kind: string }) {
-  const fallback = (
+  const label = fileNameOf(path);
+  if (kind === 'table') {
+    const rawFallback = <RawPreviewFallback content={path} kind="table" />;
+    return (
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label={label || 'table preview'}
+        resetKey={`csv-file:${path}`}
+        fallback={rawFallback}
+        onRetry={retryCsvTableChunk}
+      >
+        <Suspense
+          fallback={
+            <figure className={TABLE_FRAME} aria-busy="true">
+              <InlineMediaSkeleton variant="table" label={label} />
+            </figure>
+          }
+        >
+          <CsvTable path={path} />
+        </Suspense>
+      </ChunkErrorBoundary>
+    );
+  }
+  if (kind === 'html') {
+    const rawFallback = <RawPreviewFallback content={path} kind="html" />;
+    return (
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label={label || 'HTML preview'}
+        resetKey={`html-file:${path}`}
+        fallback={rawFallback}
+        onRetry={retryHtmlPreviewChunk}
+      >
+        <Suspense
+          fallback={
+            <figure className={TABLE_FRAME} aria-busy="true">
+              <InlineMediaSkeleton variant="html" label={label} />
+            </figure>
+          }
+        >
+          <HtmlPreview path={path} />
+        </Suspense>
+      </ChunkErrorBoundary>
+    );
+  }
+  return (
     <code className="block rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 font-mono text-[12px] break-all text-[var(--ink-secondary)]">
       {path}
     </code>
   );
-  if (kind === 'table') {
-    return (
-      <Suspense fallback={fallback}>
-        <CsvTable path={path} />
-      </Suspense>
-    );
-  }
-  if (kind === 'html') {
-    return (
-      <Suspense fallback={fallback}>
-        <HtmlPreview path={path} />
-      </Suspense>
-    );
-  }
-  return fallback;
 }
 
 /**

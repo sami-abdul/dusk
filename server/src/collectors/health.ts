@@ -35,6 +35,25 @@ interface WattsonRoutingFile {
   last_resort?: string[];
 }
 
+export interface VaultStatusClassification {
+  state: HealthCheck['state'];
+  isAuth: boolean;
+}
+
+export interface VaultConnectorSourceRecord {
+  sourceKey: string;
+  prefix: string;
+  label: string;
+  checkId: string;
+  rawStatus: string;
+  state: HealthCheck['state'];
+  isAuth: boolean;
+  summary: string;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  hasExplicitAttemptAt: boolean;
+}
+
 export interface HealthAndUsageResult {
   health: HealthCheck[];
   subscriptions: SubscriptionStatus[];
@@ -48,6 +67,14 @@ export interface HealthAndUsageResult {
   verifiedLimitedSubIds?: Set<string>;
   /** Subscription IDs synthesized solely from runs.jsonl (no readings.jsonl entry). */
   syntheticRunsOnlySubIds?: Set<string>;
+  /** True when source-sync-state.json was readable with >=1 source entry; false when missing/corrupt/empty. */
+  vaultConnectorSnapshotRead?: boolean;
+  /** Per-underlying-source readings parsed from source-sync-state.json (non-excluded entries). */
+  vaultConnectorSources?: VaultConnectorSourceRecord[];
+  /** Underlying source keys explicitly excluded in source-sync-state.json (or via EXCLUDED_VAULT_SOURCES). */
+  excludedVaultSourceKeys?: string[];
+  /** Vault connector check IDs whose sources were explicitly excluded in source-sync-state.json. */
+  excludedVaultConnectorCheckIds?: string[];
 }
 
 export function isActionableHealthIssue(check: Pick<HealthCheck, 'id' | 'category' | 'state'>): boolean {
@@ -64,7 +91,403 @@ export function isTrackerAuthError(errorMsg: string | null | undefined): boolean
   );
 }
 
-const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
+export const EXCLUDED_VAULT_SOURCES = new Set(['granola', 'trello', 'slack', 'linear']);
+
+const VAULT_AUTH_FAILURE_RE =
+  /\b(?:unauthori[sz]ed|token\s+expired|auth(?:entication)?\s+(?:expired|required|failed|invalid|error)|session\s+(?:expired|invalid|revoked)|credential(?:s)?\s+(?:expired|invalid|missing)|cookie\s+(?:expired|invalid|missing)|re\s*auth(?:entication|enticate)?(?:\s+(?:required|needed))?|invalid\s+(?:grant|token|credentials?|(?:api\s+)?key)|bad\s+credentials?|log\s*in\s+(?:required|expired|failed|needed)|sign\s*in\s+(?:required|expired|failed|needed)|signed\s+out|logged\s+out|disconnected|revoked|forbidden|(?:http|status|error|code)\s*(?:401|403)|expired)\b|^(?:401|403)$/i;
+
+const VAULT_BROKEN_FAILURE_RE =
+  /\b(?:failed|failure|errors?|errored|denied|broken|unsuccessful|unhealthy|unavailable|unreachable|crashed|fatal|offline|aborted|rejected|not\s+(?:ok|healthy|successful|succeeded)|non\s+(?:ok|healthy))\b/i;
+
+const VAULT_DEGRADED_RE =
+  /\b(?:incomplete|degraded|timeout|timed\s+out|stale|deferred|partial|warn(?:ing)?|rate\s+limit(?:ed|ing)?|throttled|pending|retrying|lagging|not\s+(?:complete(?:d)?|synced|current))\b/i;
+
+const VAULT_OK_RE =
+  /\b(?:ok|healthy|success|succeeded|successful|complete|completed|synced|current|no\s+new)\b/i;
+
+// Matches automation.ts's login regex so auth-classified vault connector summaries always produce
+// urgent auth_grant ("Sign in to ...") cards through immediateHealthCards and triageHealth.
+const AUTOMATION_LOGIN_SIGNAL_RE =
+  /\b(?:sign[ -]?in|signed[ _-]?out|401|403|unauthori[sz]ed|invalid_grant|re-?auth(?:entication|enticate)?|log[ -]?in\s+(?:expired|required|failed|needed)|session\s+(?:expired|invalid|revoked)|auth(?:entication)?\s+(?:expired|failed|invalid|required)|(?:access|refresh|oauth|api|auth)\s+token\s+(?:expired|invalid|revoked|missing)|cookie\s+(?:expired|invalid|missing))\b/i;
+
+export function vaultConnectorLabel(prefix: string): string {
+  const low = prefix.trim().toLowerCase();
+  return low === 'gmail'
+    ? 'Email (Primary)'
+    : low === 'zoho-mail'
+      ? 'Email (Secondary)'
+      : low === 'missive'
+        ? 'Missive'
+        : low === 'google-drive'
+          ? 'Google Drive'
+          : low === 'google-calendar'
+            ? 'Google Calendar'
+            : low === 'fathom'
+              ? 'Call Recordings'
+              : low === 'github'
+                ? 'GitHub'
+                : low === 'upwork'
+                  ? 'Upwork'
+                  : low === 'discord'
+                    ? 'Discord Bot'
+                    : low
+                        .split('-')
+                        .filter(Boolean)
+                        .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+                        .join(' ') || 'Connector';
+}
+
+export function vaultConnectorCheckId(label: string): string {
+  return `vault-connector:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
+}
+
+export function isExcludedVaultCheckId(checkId: string): boolean {
+  for (const prefix of EXCLUDED_VAULT_SOURCES) {
+    if (vaultConnectorCheckId(vaultConnectorLabel(prefix)) === checkId) return true;
+  }
+  return false;
+}
+
+export function classifyVaultSourceStatus(
+  rawStatus: string,
+  rawError?: string | null
+): VaultStatusClassification {
+  const tokenText = rawStatus.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  const errorTokenText =
+    typeof rawError === 'string'
+      ? rawError.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ')
+      : '';
+
+  if (VAULT_AUTH_FAILURE_RE.test(tokenText)) {
+    return { state: 'broken', isAuth: true };
+  }
+  if (VAULT_BROKEN_FAILURE_RE.test(tokenText)) {
+    return {
+      state: 'broken',
+      isAuth: Boolean(errorTokenText && VAULT_AUTH_FAILURE_RE.test(errorTokenText)),
+    };
+  }
+  if (VAULT_DEGRADED_RE.test(tokenText)) {
+    if (errorTokenText && VAULT_AUTH_FAILURE_RE.test(errorTokenText)) {
+      return { state: 'broken', isAuth: true };
+    }
+    return { state: 'degraded', isAuth: false };
+  }
+  if (VAULT_OK_RE.test(tokenText)) {
+    return { state: 'ok', isAuth: false };
+  }
+  if (errorTokenText && VAULT_AUTH_FAILURE_RE.test(errorTokenText)) {
+    return { state: 'broken', isAuth: true };
+  }
+  return { state: 'unknown', isAuth: false };
+}
+
+function formatVaultSourceSummary(label: string, rawStatus: string, isAuth: boolean): string {
+  const readable = rawStatus.trim().replace(/_/g, ' ') || 'unknown';
+  const base = `${label}: ${readable}`;
+  if (isAuth && !AUTOMATION_LOGIN_SIGNAL_RE.test(base)) {
+    return `${base} (sign-in required)`;
+  }
+  return base;
+}
+
+function parseIsoOrNull(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || !Number.isFinite(Date.parse(trimmed))) return null;
+  return trimmed;
+}
+
+function pickNewerIso(a: string | null, b: string | null): string | null {
+  const aMs = a ? Date.parse(a) : NaN;
+  const bMs = b ? Date.parse(b) : NaN;
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) return bMs > aMs ? b : a;
+  if (Number.isFinite(bMs)) return b;
+  if (Number.isFinite(aMs)) return a;
+  return null;
+}
+
+export function parseStoredVaultConnectorSources(
+  raw: string | null | undefined
+): Record<string, VaultConnectorSourceRecord> {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, VaultConnectorSourceRecord> = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+      const rec = val as Record<string, unknown>;
+      const sourceKey = typeof rec.sourceKey === 'string' && rec.sourceKey ? rec.sourceKey : key;
+      const prefix =
+        typeof rec.prefix === 'string' && rec.prefix
+          ? rec.prefix.toLowerCase()
+          : sourceKey.split(':')[0].trim().toLowerCase();
+      const state = rec.state;
+      if (state !== 'ok' && state !== 'degraded' && state !== 'broken' && state !== 'unknown') {
+        continue;
+      }
+      const label = typeof rec.label === 'string' && rec.label ? rec.label : vaultConnectorLabel(prefix);
+      const checkId =
+        typeof rec.checkId === 'string' && rec.checkId ? rec.checkId : vaultConnectorCheckId(label);
+      const rawStatus = typeof rec.rawStatus === 'string' ? rec.rawStatus : state;
+      const isAuth = rec.isAuth === true;
+      const summary =
+        typeof rec.summary === 'string' && rec.summary
+          ? rec.summary
+          : formatVaultSourceSummary(label, rawStatus, isAuth);
+      const lastAttemptAt = parseIsoOrNull(rec.lastAttemptAt);
+      const lastSuccessAt = parseIsoOrNull(rec.lastSuccessAt);
+      out[sourceKey] = {
+        sourceKey,
+        prefix,
+        label,
+        checkId,
+        rawStatus,
+        state,
+        isAuth,
+        summary,
+        lastAttemptAt,
+        lastSuccessAt,
+        hasExplicitAttemptAt: rec.hasExplicitAttemptAt === true && lastAttemptAt !== null,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function reconcileVaultConnectorSources(
+  stored: Record<string, VaultConnectorSourceRecord>,
+  incoming: VaultConnectorSourceRecord[],
+  excludedSourceKeys: string[] = [],
+  excludedCheckIds: string[] = []
+): {
+  nextWatermarks: Record<string, VaultConnectorSourceRecord>;
+  displaySources: VaultConnectorSourceRecord[];
+  clearedExcludedCheckIds: Set<string>;
+} {
+  const nextWatermarks: Record<string, VaultConnectorSourceRecord> = {};
+  const candidateExcludedCheckIds = new Set<string>(excludedCheckIds);
+
+  for (const [key, rec] of Object.entries(stored)) {
+    if (EXCLUDED_VAULT_SOURCES.has(rec.prefix)) {
+      candidateExcludedCheckIds.add(rec.checkId);
+      continue;
+    }
+    nextWatermarks[key] = rec;
+  }
+
+  for (const excludedKey of excludedSourceKeys) {
+    const existing = nextWatermarks[excludedKey];
+    if (existing) {
+      candidateExcludedCheckIds.add(existing.checkId);
+      delete nextWatermarks[excludedKey];
+    }
+  }
+
+  const incomingKeys = new Set<string>();
+  const displaySources: VaultConnectorSourceRecord[] = [];
+
+  for (const inc of incoming) {
+    incomingKeys.add(inc.sourceKey);
+    const prev = nextWatermarks[inc.sourceKey];
+    let resolved: VaultConnectorSourceRecord = inc;
+    if (prev) {
+      const prevMs = prev.lastAttemptAt ? Date.parse(prev.lastAttemptAt) : NaN;
+      const incMs = inc.lastAttemptAt ? Date.parse(inc.lastAttemptAt) : NaN;
+      const futureCutoffMs = Date.now() + 5 * 60_000;
+      const prevIsFutureOk = prev.state === 'ok' && Number.isFinite(prevMs) && prevMs > futureCutoffMs;
+      if (Number.isFinite(prevMs) && Number.isFinite(incMs)) {
+        if (prevIsFutureOk && inc.state === 'broken' && incMs <= futureCutoffMs) {
+          // Never let a bogus future-dated OK timestamp mask a real current failure.
+          resolved = {
+            ...inc,
+            lastSuccessAt: inc.lastSuccessAt,
+          };
+        } else if (incMs < prevMs) {
+          // Incoming reading is strictly older than our stored watermark for this underlying source.
+          resolved = prev;
+        } else if (incMs === prevMs) {
+          if (prev.state === 'broken' && inc.state !== 'broken') {
+            resolved = prev;
+          } else {
+            resolved = {
+              ...inc,
+              lastSuccessAt:
+                inc.state === 'ok'
+                  ? pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt ?? inc.lastAttemptAt)
+                  : pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt),
+            };
+          }
+        } else {
+          // Strictly newer reading for this underlying source (incMs > prevMs).
+          if (prev.state === 'broken' && (inc.state === 'degraded' || inc.state === 'unknown')) {
+            // Do not silently clear a broken outage via an ambiguous degraded/unknown sample;
+            // keep the broken failure visible while advancing the watermark timestamp.
+            resolved = {
+              ...prev,
+              lastAttemptAt: inc.lastAttemptAt,
+              hasExplicitAttemptAt: true,
+              lastSuccessAt: pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt),
+            };
+          } else {
+            resolved = {
+              ...inc,
+              lastSuccessAt:
+                inc.state === 'ok'
+                  ? pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt ?? inc.lastAttemptAt)
+                  : pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt),
+            };
+          }
+        }
+      } else if (Number.isFinite(prevMs) && !Number.isFinite(incMs)) {
+        // An un-timestamped non-broken reading cannot prove it is newer than a timestamped failure.
+        // For an un-timestamped or invalid-timestamp subsequent failure, preserve the prior valid
+        // attempt timestamp so a later stale OK cannot falsely clear the outage.
+        resolved =
+          prev.state === 'broken' && inc.state !== 'broken'
+            ? prev
+            : {
+                ...inc,
+                lastAttemptAt: prev.lastAttemptAt,
+                hasExplicitAttemptAt: prev.hasExplicitAttemptAt,
+                lastSuccessAt: pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt),
+              };
+      } else {
+        resolved = {
+          ...inc,
+          lastSuccessAt:
+            inc.state === 'ok'
+              ? pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt ?? inc.lastAttemptAt)
+              : pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt),
+        };
+      }
+    }
+    nextWatermarks[inc.sourceKey] = resolved;
+    displaySources.push(resolved);
+  }
+
+  // Preserve non-excluded failing/degraded underlying sources omitted from a partial snapshot so
+  // neither a healthy sibling nor a retained unrelated connector can clear an unresolved outage.
+  for (const [key, prev] of Object.entries(nextWatermarks)) {
+    if (incomingKeys.has(key)) continue;
+    if (prev.state === 'broken' || prev.state === 'degraded') {
+      displaySources.push(prev);
+    }
+  }
+
+  const displayedCheckIds = new Set(displaySources.map((s) => s.checkId));
+  const clearedExcludedCheckIds = new Set<string>();
+  for (const checkId of candidateExcludedCheckIds) {
+    if (!displayedCheckIds.has(checkId)) {
+      clearedExcludedCheckIds.add(checkId);
+    }
+  }
+
+  return { nextWatermarks, displaySources, clearedExcludedCheckIds };
+}
+
+export function buildVaultConnectorHealthAndAlerts(
+  config: RuntimeConfig,
+  sources: VaultConnectorSourceRecord[],
+  hostName: string,
+  now: string
+): {
+  health: HealthCheck[];
+  alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[];
+} {
+  const rank: Record<HealthCheck['state'], number> = {
+    broken: 3,
+    degraded: 2,
+    unknown: 1,
+    ok: 0,
+  };
+  const byCheckId = new Map<
+    string,
+    { winner: VaultConnectorSourceRecord; newestOkSuccess: string | null; newestOkAttempt: string | null }
+  >();
+
+  for (const src of sources) {
+    const existing = byCheckId.get(src.checkId);
+    if (!existing) {
+      byCheckId.set(src.checkId, {
+        winner: src,
+        newestOkSuccess: src.state === 'ok' ? src.lastSuccessAt ?? src.lastAttemptAt : null,
+        newestOkAttempt: src.state === 'ok' ? src.lastAttemptAt : null,
+      });
+      continue;
+    }
+    if (src.state === 'ok') {
+      existing.newestOkSuccess = pickNewerIso(
+        existing.newestOkSuccess,
+        src.lastSuccessAt ?? src.lastAttemptAt
+      );
+      existing.newestOkAttempt = pickNewerIso(existing.newestOkAttempt, src.lastAttemptAt);
+    }
+    const prev = existing.winner;
+    const prevRank = rank[prev.state];
+    const nextRank = rank[src.state];
+    const shouldReplace =
+      nextRank > prevRank ||
+      (nextRank === prevRank &&
+        ((src.isAuth && !prev.isAuth) ||
+          (src.isAuth === prev.isAuth &&
+            (src.lastAttemptAt ? Date.parse(src.lastAttemptAt) : -Infinity) >
+              (prev.lastAttemptAt ? Date.parse(prev.lastAttemptAt) : -Infinity))));
+    if (shouldReplace) {
+      existing.winner = src;
+    }
+  }
+
+  const health: HealthCheck[] = [];
+  const alertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
+
+  for (const [id, group] of byCheckId.entries()) {
+    const info = group.winner;
+    const lastSuccessAt = info.state === 'ok' ? group.newestOkSuccess ?? info.lastSuccessAt : info.lastSuccessAt;
+    const lastCheckedAt =
+      (info.state === 'ok' ? group.newestOkAttempt ?? info.lastAttemptAt : info.lastAttemptAt) ?? now;
+    health.push({
+      id,
+      category: 'connector',
+      name: info.label,
+      state: info.state,
+      summary: info.summary,
+      detail: lastSuccessAt ? `Last good sync: ${lastSuccessAt}` : null,
+      repairHint:
+        info.state === 'broken'
+          ? info.isAuth
+            ? `Re-authenticate ${info.label} credentials on ${hostName} and re-run sync.`
+            : `Check ${info.label} credentials and updater logs on ${hostName}.`
+          : null,
+      lastCheckedAt,
+      lastSuccessAt,
+    });
+
+    if (info.state === 'broken') {
+      alertCards.push(
+        makeBrokenAlertCard(config, {
+          id,
+          kind: info.isAuth ? 'auth_grant' : 'connector_alert',
+          title: info.isAuth ? `Sign in to ${info.label}` : `Connector broken: ${info.label}`,
+          summary: info.summary,
+          body: `Connector ${info.label} reported status "${info.summary}".\nLast successful sync: ${lastSuccessAt ?? 'unknown'}.`,
+          ask: info.isAuth
+            ? `Sign in to ${info.label} to restore authentication`
+            : `Repair ${info.label} connector or re-authenticate its token`,
+          sender: info.label,
+          channel: info.isAuth ? 'Auth Monitor' : 'Connector Monitor',
+          checkedAt: lastCheckedAt,
+          score: info.isAuth ? 116 : 112,
+        })
+      );
+    }
+  }
+
+  return { health, alertCards };
+}
 
 function readLastLineTail(filePath: string, maxBytes = 65536): string | null {
   let fd: number | null = null;
@@ -102,6 +525,7 @@ function makeBrokenAlertCard(
   config: RuntimeConfig,
   opts: {
     id: string;
+    kind?: 'connector_alert' | 'auth_grant';
     title: string;
     summary: string;
     body: string;
@@ -112,9 +536,10 @@ function makeBrokenAlertCard(
     score?: number;
   }
 ): Omit<InboxCard, 'id' | 'updatedAt'> {
+  const kind = opts.kind ?? 'connector_alert';
   return {
-    fingerprint: fingerprintAsk('health', 'connector_alert', opts.id),
-    kind: 'connector_alert',
+    fingerprint: fingerprintAsk('health', kind, opts.id),
+    kind,
     workspace: config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b',
     priority: 'urgent',
     basePriority: 'urgent',
@@ -231,7 +656,7 @@ export async function collectHealthAndUsage(
             ? 'can_serve'
             : needsReauth
               ? 'signed_out'
-              : 'limited';
+              : isExplicitLimited ? 'limited' : 'unknown';
           if (isExplicitLimited) {
             verifiedLimitedSubIds.add(`sub_${accName}`);
           }
@@ -243,6 +668,8 @@ export async function collectHealthAndUsage(
             providerId: accProviderId,
             state,
             canServe,
+            quotaExhausted: isExplicitLimited &&
+              /^(?:(?:usage|quota)[_ -]?(?:exceeded|exhausted)|exhausted|over[_ -]?limit|at[_ -]?limit)$/.test(lowAccState),
             fiveHourPct: typeof acc.five_hour === 'number' ? acc.five_hour : null,
             sevenDayPct: typeof acc.seven_day === 'number' ? acc.seven_day : null,
             fiveHourResetsAt: typeof acc.five_hour_resets === 'string' ? acc.five_hour_resets : null,
@@ -309,7 +736,7 @@ export async function collectHealthAndUsage(
       providerId,
       // Providers observed only in runs.jsonl (omitted from readings.jsonl) must NEVER synthesize
       // can_serve, otherwise a partial reading clears an open signed-out alert.
-      state: 'limited',
+      state: 'unknown',
       canServe: false,
       fiveHourPct: null,
       sevenDayPct: null,
@@ -504,129 +931,78 @@ export async function collectHealthAndUsage(
 
   // 3. Vault source connectors (source-sync-state.json)
   const syncStatePath = path.join(config.vaultDir, '_index', 'source-sync-state.json');
+  let vaultConnectorSnapshotRead = false;
+  const vaultConnectorSources: VaultConnectorSourceRecord[] = [];
+  const excludedVaultSourceKeys: string[] = [];
+  const excludedVaultConnectorCheckIds = new Set<string>();
   try {
     if (fs.existsSync(syncStatePath)) {
       const raw = JSON.parse(fs.readFileSync(syncStatePath, 'utf8')) as {
         sources?: Record<string, Record<string, unknown>>;
       };
-      const grouped = new Map<
-        string,
-        { state: HealthCheck['state']; summary: string; lastSuccess: string | null; lastAttempt: string | null }
-      >();
-
-      const sourceEntries = Object.entries(raw.sources ?? {});
+      const sourcesObj =
+        raw && typeof raw.sources === 'object' && raw.sources !== null && !Array.isArray(raw.sources)
+          ? raw.sources
+          : null;
+      const sourceEntries = sourcesObj ? Object.entries(sourcesObj) : [];
       if (sourceEntries.length === 0) {
         failedSourcePrefixes.push('health:vault-connector:');
         preserveHealthPrefixes.push('vault-connector:');
-      }
-      for (const [key, val] of sourceEntries) {
-        const prefix = key.split(':')[0];
-        if (EXCLUDED_VAULT_SOURCES.has(prefix)) continue;
-        if (val.active_scope === false) continue;
-        if (String(val.retry_policy ?? '') === 'only_after_access_change') continue;
-        const st = String(val.status ?? 'unknown');
-        if (
-          st.includes('retired') ||
-          st.includes('excluded') ||
-          st === 'not_run_by_schedule_sso_interactive'
-        ) {
-          continue;
-        }
-        const label =
-          prefix === 'gmail'
-            ? 'Email (Primary)'
-            : prefix === 'zoho-mail'
-              ? 'Email (Secondary)'
-              : prefix === 'missive'
-                ? 'Missive'
-                : prefix === 'google-drive'
-                  ? 'Google Drive'
-                  : prefix === 'google-calendar'
-                    ? 'Google Calendar'
-                    : prefix === 'fathom'
-                      ? 'Call Recordings'
-                      : prefix === 'github'
-                        ? 'GitHub'
-                        : prefix === 'upwork'
-                          ? 'Upwork'
-                          : prefix === 'discord'
-                            ? 'Discord Bot'
-                            : prefix
-                                .split('-')
-                                .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-                                .join(' ');
+      } else {
+        vaultConnectorSnapshotRead = true;
+        for (const [key, val] of sourceEntries) {
+          if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+          const prefix = key.split(':')[0].trim().toLowerCase();
+          const label = vaultConnectorLabel(prefix);
+          const checkId = vaultConnectorCheckId(label);
+          const st = String(val.status ?? 'unknown');
+          const lowSt = st.trim().toLowerCase();
+          const isExplicitlyExcluded =
+            EXCLUDED_VAULT_SOURCES.has(prefix) ||
+            val.active_scope === false ||
+            String(val.retry_policy ?? '').trim().toLowerCase() === 'only_after_access_change' ||
+            lowSt.includes('retired') ||
+            lowSt.includes('excluded') ||
+            lowSt === 'not_run_by_schedule_sso_interactive';
+          if (isExplicitlyExcluded) {
+            excludedVaultSourceKeys.push(key);
+            excludedVaultConnectorCheckIds.add(checkId);
+            continue;
+          }
 
-        const lowSt = st.toLowerCase();
-        const checkState: HealthCheck['state'] =
-          lowSt.includes('failed') ||
-          lowSt.includes('error') ||
-          lowSt.includes('denied') ||
-          lowSt.includes('expired') ||
-          lowSt.includes('unauthorized') ||
-          lowSt.includes('broken')
-            ? 'broken'
-            : lowSt.includes('stale') ||
-                lowSt.includes('deferred') ||
-                lowSt.includes('partial') ||
-                lowSt.includes('timeout') ||
-                lowSt.includes('warn')
-              ? 'degraded'
-              : lowSt === 'ok' ||
-                  lowSt.includes('success') ||
-                  lowSt.includes('synced') ||
-                  lowSt.includes('complete') ||
-                  lowSt.includes('current') ||
-                  lowSt.includes('healthy') ||
-                  lowSt.includes('no_new')
-                ? 'ok'
-                : 'unknown';
+          const rawErrorParts = [val.error, val.last_error, val.error_code].filter(
+            (v): v is string => typeof v === 'string' && v.trim().length > 0
+          );
+          const rawError = rawErrorParts.length > 0 ? rawErrorParts.join(' | ') : null;
+          const classified = classifyVaultSourceStatus(st, rawError);
+          const rawAttemptAt = parseIsoOrNull(val.last_attempt_at);
+          const rawSuccessAt = parseIsoOrNull(val.last_successful_ingestion);
+          const effectiveAttemptAt =
+            rawAttemptAt ?? (classified.state === 'ok' ? rawSuccessAt : null);
 
-        const prev = grouped.get(label);
-        const rank = { broken: 3, degraded: 2, unknown: 1, ok: 0 };
-        if (!prev || rank[checkState] > rank[prev.state]) {
-          grouped.set(label, {
-            state: checkState,
-            summary: `${label}: ${st.replace(/_/g, ' ')}`,
-            lastSuccess: val.last_successful_ingestion
-              ? String(val.last_successful_ingestion)
-              : null,
-            lastAttempt: val.last_attempt_at ? String(val.last_attempt_at) : now,
+          vaultConnectorSources.push({
+            sourceKey: key,
+            prefix,
+            label,
+            checkId,
+            rawStatus: st,
+            state: classified.state,
+            isAuth: classified.isAuth,
+            summary: formatVaultSourceSummary(label, st, classified.isAuth),
+            lastAttemptAt: effectiveAttemptAt,
+            lastSuccessAt: rawSuccessAt,
+            hasExplicitAttemptAt: effectiveAttemptAt !== null,
           });
         }
-      }
 
-      for (const [label, info] of grouped.entries()) {
-        // Namespace vault-source check IDs so they never collide with direct tracker or bridge checks
-        const id = `vault-connector:${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
-        health.push({
-          id,
-          category: 'connector',
-          name: label,
-          state: info.state,
-          summary: info.summary,
-          detail: info.lastSuccess ? `Last good sync: ${info.lastSuccess}` : null,
-          repairHint:
-            info.state === 'broken'
-              ? `Check ${label} credentials and updater logs on ${hostName}.`
-              : null,
-          lastCheckedAt: info.lastAttempt ?? now,
-          lastSuccessAt: info.lastSuccess,
-        });
-
-        if (info.state === 'broken') {
-          alertCards.push(
-            makeBrokenAlertCard(config, {
-              id,
-              title: `Connector broken: ${label}`,
-              summary: info.summary,
-              body: `Connector ${label} reported status "${info.summary}".\nLast successful sync: ${info.lastSuccess ?? 'unknown'}.`,
-              ask: `Repair ${label} connector or re-authenticate its token`,
-              sender: label,
-              channel: 'Connector Monitor',
-              checkedAt: info.lastAttempt ?? now,
-            })
-          );
-        }
+        const builtVault = buildVaultConnectorHealthAndAlerts(
+          config,
+          vaultConnectorSources,
+          hostName,
+          now
+        );
+        health.push(...builtVault.health);
+        alertCards.push(...builtVault.alertCards);
       }
     } else {
       failedSourcePrefixes.push('health:vault-connector:');
@@ -725,5 +1101,9 @@ export async function collectHealthAndUsage(
     preserveSubscriptions,
     verifiedLimitedSubIds,
     syntheticRunsOnlySubIds,
+    vaultConnectorSnapshotRead,
+    vaultConnectorSources,
+    excludedVaultSourceKeys,
+    excludedVaultConnectorCheckIds: Array.from(excludedVaultConnectorCheckIds),
   };
 }

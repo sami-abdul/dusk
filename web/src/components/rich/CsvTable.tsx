@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Download, Search } from 'lucide-react';
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ChevronsUpDown, Download, RotateCw, Search } from 'lucide-react';
+import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
@@ -34,7 +35,7 @@ type Source =
   | { status: 'loading' }
   | { status: 'error'; message: string };
 
-function useTableText(text: string | undefined, path: string | undefined): Source {
+function useTableText(text: string | undefined, path: string | undefined, retryNonce: number): Source {
   const [loaded, setLoaded] = useState<Source>({ status: 'loading' });
   useEffect(() => {
     if (text !== undefined || !path) return;
@@ -48,7 +49,7 @@ function useTableText(text: string | undefined, path: string | undefined): Sourc
         setLoaded({ status: 'error', message: err instanceof Error ? err.message : 'Could not read the file' });
       });
     return () => controller.abort();
-  }, [text, path]);
+  }, [text, path, retryNonce]);
   if (text !== undefined) return { status: 'ready', text };
   if (!path) return { status: 'error', message: 'Nothing to show' };
   return loaded;
@@ -73,7 +74,8 @@ export default function CsvTable({
   lang?: string | null;
   name?: string;
 }) {
-  const source = useTableText(text, path);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const source = useTableText(text, path, retryNonce);
   const raw = source.status === 'ready' ? source.text : '';
   const isTsv = (lang ?? '').toLowerCase() === 'tsv' || /\.tsv$/i.test(path ?? '');
   const table = useMemo(() => parseDelimited(raw, isTsv ? '\t' : undefined), [raw, isTsv]);
@@ -120,14 +122,7 @@ export default function CsvTable({
   if (source.status === 'loading') {
     return (
       <figure data-csv-table="loading" className={TABLE_FRAME} aria-busy="true">
-        <div className={TABLE_TOOLBAR}>
-          <span className={TABLE_CAPTION}>{label} · reading</span>
-        </div>
-        <div className="space-y-2 p-3" aria-hidden>
-          {[72, 88, 64].map((w) => (
-            <div key={w} className="h-3 animate-pulse rounded bg-[var(--surface-subtle)]" style={{ width: `${w}%` }} />
-          ))}
-        </div>
+        <InlineMediaSkeleton variant="table" label={label} />
       </figure>
     );
   }
@@ -135,9 +130,23 @@ export default function CsvTable({
   if (source.status === 'error') {
     return (
       <figure data-csv-table="error" className={TABLE_FRAME}>
-        <div className="px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
-          <span className="text-[var(--ink)]">Could not open this table.</span> {source.message}
-          {path && <code className="mt-1 block font-mono text-[11px] break-all text-[var(--ink-tertiary)]">{path}</code>}
+        <div className="flex flex-wrap items-start justify-between gap-2.5 px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
+          <div className="min-w-0 flex-1">
+            <span className="text-[var(--ink)]">Could not open this table.</span> {source.message}
+            {path && <code className="mt-1 block font-mono text-[11px] break-all text-[var(--ink-tertiary)]">{path}</code>}
+          </div>
+          {path && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              leadingIcon={RotateCw}
+              data-retry-csv
+              onClick={() => setRetryNonce((n) => n + 1)}
+            >
+              Retry
+            </Button>
+          )}
         </div>
       </figure>
     );
@@ -149,7 +158,7 @@ export default function CsvTable({
   return (
     <figure data-csv-table="ready" data-csv-rows={table.rows.length} className={TABLE_FRAME}>
       <div className={TABLE_TOOLBAR}>
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <span className="min-w-0 truncate font-mono text-[11px] text-[var(--ink-secondary)]" title={path ?? label}>
             {label}
           </span>
@@ -166,7 +175,7 @@ export default function CsvTable({
               : ''}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">
           {mode === 0 && (
             <label className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2 focus-within:border-[var(--brand)]">
               <Search className="size-3.5 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={1.5} aria-hidden />

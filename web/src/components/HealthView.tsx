@@ -2,40 +2,54 @@ import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
-  Bell,
-  BellRing,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  History,
   KeyRound,
-  Mic,
   PlugZap,
-  SlidersHorizontal,
-  Trash2,
+  RefreshCw,
   XCircle,
 } from 'lucide-react';
-import { toast } from '@/components/liquid-glass/glass-toast';
 import { SectionLabel } from '@/components/SectionLabel';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
-import { usePushNotifications } from '@/hooks/usePushNotifications';
-import { api, formatRelativeTime } from '@/lib/api';
+import { formatRelativeTime } from '@/lib/api';
 import { getActionableHealthSummary, isActionableHealthCheck } from '@/lib/badges';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, HealthCheck } from '@/lib/types';
 
-interface HealthViewProps {
+export interface HealthViewProps {
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenSettings?: () => void;
+  onSyncNow?: () => void;
+  syncing?: boolean;
+  onOpenActivity?: () => void;
 }
 
-export function HealthView({ snapshot, onSnapshot, onOpenSettings }: HealthViewProps) {
+export function HealthView({
+  snapshot,
+  onOpenSettings,
+  onSyncNow,
+  syncing = false,
+  onOpenActivity,
+}: HealthViewProps) {
   const [passingOpen, setPassingOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
-  const push = usePushNotifications(snapshot.pushStatus.vapidPublicKey);
+  const [syncSlow, setSyncSlow] = useState(false);
+
+  useEffect(() => {
+    if (!syncing) {
+      setSyncSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSyncSlow(true), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [syncing]);
+  const [activityOpen, setActivityOpen] = useState(false);
 
   const {
     faultyConnectors,
@@ -93,24 +107,83 @@ export function HealthView({ snapshot, onSnapshot, onOpenSettings }: HealthViewP
     <div className="ci-view-reveal h-full overflow-y-auto px-5 py-6 sm:px-8">
       <div className="mx-auto max-w-4xl space-y-6 pb-8">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-4">
-          <h1 className="font-display text-[22px] text-[var(--ink)]">Health</h1>
-          {onOpenSettings && (
-            <Button
-              type="button"
-              size="compact"
-              variant="tertiary"
-              data-open-automation-settings
-              onClick={onOpenSettings}
-            >
-              Automation settings
-            </Button>
-          )}
+          <div className="min-w-0">
+            <h1 className="font-display text-[22px] text-[var(--ink)]">Health</h1>
+            <p className="mt-0.5 font-mono text-[11.5px] tabular-nums text-[var(--ink-tertiary)]">
+              Last synced {formatRelativeTime(snapshot.syncedAt)}
+            </p>
+            {syncing && syncSlow && (
+              <p
+                role="status"
+                aria-live="polite"
+                data-health-sync-slow
+                className="mt-1 text-xs text-[var(--ink-secondary)]"
+              >
+                Still syncing, taking longer than usual.
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onSyncNow && (
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                leadingIcon={RefreshCw}
+                loading={syncing}
+                data-health-sync
+                onClick={onSyncNow}
+              >
+                Sync now
+              </Button>
+            )}
+            {onOpenActivity && (
+              <Button
+                type="button"
+                size="compact"
+                variant="ghost"
+                leadingIcon={History}
+                data-health-activity
+                onClick={onOpenActivity}
+              >
+                Activity
+              </Button>
+            )}
+            {onOpenSettings && (
+              <Button
+                type="button"
+                size="compact"
+                variant="tertiary"
+                data-open-automation-settings
+                onClick={onOpenSettings}
+              >
+                Settings
+              </Button>
+            )}
+          </div>
         </div>
 
         <T3CoverageBanner coverage={snapshot.t3Coverage} />
 
         {/* Calm Hero when zero connectors are faulty/degraded and zero accounts need re-authentication */}
-        {totalActionable === 0 && nonOkConnectors.length === 0 ? (
+        {totalActionable === 0 && nonOkConnectors.length === 0 && okConnectors.length === 0 ? (
+          <div
+            data-health-empty-connectors
+            className="flex items-center gap-3.5 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-muted)] px-5 py-4"
+          >
+            <PlugZap className="size-5 shrink-0 text-[var(--ink-tertiary)]" />
+            <div>
+              <p className="text-sm font-semibold text-[var(--ink)]">
+                No connector checks yet
+              </p>
+              <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                {authenticatedCount} subscription account{authenticatedCount === 1 ? '' : 's'} authenticated
+                {unknownAccountCount > 0 ? ` (${unknownAccountCount} unchecked)` : ''}.
+                Connector status will appear once checks report.
+              </p>
+            </div>
+          </div>
+        ) : totalActionable === 0 && nonOkConnectors.length === 0 ? (
           <div className="flex items-center gap-3.5 rounded-2xl border border-[var(--ok)]/25 bg-[var(--ok-soft)] px-5 py-4">
             <CheckCircle2 className="size-5 shrink-0 text-[var(--ok-ink)]" />
             <div>
@@ -392,143 +465,56 @@ export function HealthView({ snapshot, onSnapshot, onOpenSettings }: HealthViewP
           </section>
         )}
 
-        {/* Notifications, Local Voice & Learned Rules */}
-        <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-              <Bell className="size-4 text-[var(--brand)]" />
-              Push &amp; Local Voice
-            </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-              Alerts fire only on unresolved human asks, faulty connectors, and subscriptions needing
-              sign-in. Quiet hours:{' '}
-              <span className="font-mono">
-                {String(snapshot.pushStatus.quietHoursPkt.start).padStart(2, '0')}:00-
-                {String(snapshot.pushStatus.quietHoursPkt.end).padStart(2, '0')}:00 PKT
+        {/* Recent Activity (collapsed by default) */}
+        {snapshot.recentAudit.length > 0 && (
+          <section
+            data-health-recent-activity
+            className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)]/75"
+          >
+            <button
+              type="button"
+              aria-expanded={activityOpen}
+              onClick={() => setActivityOpen((v) => !v)}
+              className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs text-[var(--ink-tertiary)] outline-none hover:text-[var(--ink-secondary)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+            >
+              <span className="flex items-center gap-2">
+                <History className="size-3.5" aria-hidden />
+                Recent activity ({snapshot.recentAudit.length})
               </span>
-              .
-            </p>
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={push.busy}
-                onClick={async () => {
-                  try {
-                    const ok = await push.enable();
-                    if (ok) {
-                      const snap = await api.getSnapshot();
-                      onSnapshot(snap);
-                    }
-                  } catch (err) {
-                    toast.error('Push setup failed', { description: (err as Error).message });
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-[var(--on-brand)] disabled:opacity-50"
-              >
-                <BellRing className="size-3.5" />
-                Enable Push ({snapshot.pushStatus.subscriptionCount})
-              </button>
-              <button
-                type="button"
-                disabled={push.busy || snapshot.pushStatus.subscriptionCount === 0}
-                onClick={() => void push.sendTest()}
-                className="rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] disabled:opacity-40"
-              >
-                Send Test
-              </button>
-            </div>
-            {push.status && (
-              <p className="mt-2 text-xs text-[var(--ink-secondary)]">{push.status}</p>
-            )}
-            <div className="mt-4 flex items-center justify-between border-t border-[var(--hairline)] pt-3 text-xs">
-              <span className="flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                <Mic className="size-3.5" />
-                faster-whisper ({snapshot.voiceStatus.model})
-              </span>
-              <span
-                className={`font-mono ${
-                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]'
-                }`}
-              >
-                {snapshot.voiceStatus.available
-                  ? snapshot.voiceStatus.warm
-                    ? 'Warm'
-                    : 'Ready'
-                  : 'Not installed'}
-              </span>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4">
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
-              <SlidersHorizontal className="size-4 text-[var(--brand)]" />
-              Priority &amp; Noise Rules ({snapshot.rules.length})
-            </h2>
-            {snapshot.rules.length === 0 ? (
-              <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
-                No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
-                inbox.
-              </p>
-            ) : (
-              <div className="mt-3 divide-y divide-[var(--hairline)]">
-                {snapshot.rules.map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-2 py-2 text-xs">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
-                            r.ruleType === 'suppress'
-                              ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
-                              : r.ruleType === 'boost'
-                                ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
-                                : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
-                          }`}
-                        >
-                          {r.ruleType}
+              {activityOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+            </button>
+            <AnimatePresence>
+              {activityOpen && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={spring.fast}
+                  className="overflow-hidden border-t border-[var(--hairline)]"
+                >
+                  <div className="divide-y divide-[var(--hairline)]">
+                    {snapshot.recentAudit.slice(0, 10).map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-3 px-4 py-2 text-xs text-[var(--ink-secondary)]"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium text-[var(--ink)]">{entry.summary}</span>
+                          {entry.detail && (
+                            <span className="ml-2 text-[var(--ink-tertiary)]">{entry.detail}</span>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-tertiary)]">
+                          {formatRelativeTime(entry.createdAt)}
                         </span>
-                        <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
                       </div>
-                      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
-                        {r.matchField} = &ldquo;{r.matchValue}&rdquo;
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await api.toggleRule(r.id, !r.active);
-                            onSnapshot(res.snapshot);
-                          } catch (err) {
-                            toast.error('Rule update failed', { description: (err as Error).message });
-                          }
-                        }}
-                        className="rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)]"
-                      >
-                        {r.active ? 'On' : 'Off'}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Delete rule"
-                        onClick={async () => {
-                          try {
-                            const res = await api.deleteRule(r.id);
-                            onSnapshot(res.snapshot);
-                          } catch (err) {
-                            toast.error('Rule delete failed', { description: (err as Error).message });
-                          }
-                        }}
-                        className="p-1 text-[var(--ink-tertiary)] hover:text-[var(--u-urgent-ink)]"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </button>
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </section>
+        )}
       </div>
     </div>
   );

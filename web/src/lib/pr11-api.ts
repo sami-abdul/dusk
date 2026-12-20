@@ -1,4 +1,10 @@
-import { ApiError, notifyUnauthorized } from './api';
+import {
+  ApiError,
+  assertMutationResult,
+  assertStartThreadResult,
+  isValidDashboardSnapshot,
+  notifyUnauthorized,
+} from './api';
 import type {
   AutomationRunRecord,
   AutomationRunResult,
@@ -19,19 +25,56 @@ async function pr11Fetch<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   if (!res.ok) {
     if (res.status === 401) notifyUnauthorized();
     let msg = `HTTP ${res.status}`;
-    try {
-      const err = (await res.json()) as { error?: string; message?: string };
-      if (err.error) msg = err.error;
-      else if (err.message) msg = err.message;
-    } catch {
-      // keep default HTTP status message
+    let isServerJsonError = false;
+    let dispatchFailedBeforeDelivery = false;
+    let uncertainConfirmation = false;
+    let messageId: string | undefined;
+    if (contentType.includes('application/json')) {
+      try {
+        const err = (await res.json()) as {
+          error?: string;
+          message?: string;
+          dispatchFailedBeforeDelivery?: boolean;
+          uncertainConfirmation?: boolean;
+          messageId?: string;
+        };
+        if (err && typeof err === 'object') {
+          const text =
+            typeof err.error === 'string' && err.error.trim()
+              ? err.error
+              : typeof err.message === 'string' && err.message.trim()
+                ? err.message
+                : null;
+          if (text) {
+            msg = text;
+            isServerJsonError = res.status !== 504;
+            dispatchFailedBeforeDelivery = err.dispatchFailedBeforeDelivery === true;
+            uncertainConfirmation = err.uncertainConfirmation === true;
+            if (typeof err.messageId === 'string' && err.messageId) messageId = err.messageId;
+          }
+        }
+      } catch {
+        isServerJsonError = false;
+      }
     }
-    throw new ApiError(msg, res.status);
+    throw new ApiError(
+      msg,
+      res.status,
+      isServerJsonError,
+      dispatchFailedBeforeDelivery,
+      uncertainConfirmation,
+      messageId
+    );
   }
-  return (await res.json()) as T;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new ApiError('Incomplete or malformed response from server', res.status, false, false);
+  }
 }
 
 const VALID_RUN_STATUSES = new Set<AutomationRunStatus>([
@@ -41,6 +84,115 @@ const VALID_RUN_STATUSES = new Set<AutomationRunStatus>([
   'skipped',
   'idle',
 ]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonemptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function isDuration(value: unknown): boolean {
+  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
+function isTask(value: unknown): value is AutomationTaskConfig {
+  return (
+    isRecord(value) &&
+    isNonemptyString(value.id) &&
+    typeof value.enabled === 'boolean' &&
+    isNonemptyString(value.label) &&
+    typeof value.description === 'string' &&
+    VALID_RUN_STATUSES.has(value.lastStatus as AutomationRunStatus) &&
+    isNullableString(value.lastRunAt) &&
+    isNullableString(value.lastSummary) &&
+    isNullableString(value.lastError) &&
+    isDuration(value.lastDurationMs)
+  );
+}
+
+function isRun(value: unknown): value is AutomationRunRecord {
+  return (
+    isRecord(value) &&
+    isNonemptyString(value.id) &&
+    isNonemptyString(value.taskId) &&
+    isNonemptyString(value.taskLabel) &&
+    isNonemptyString(value.startedAt) &&
+    (value.trigger === 'manual' || value.trigger === 'scheduled' || value.trigger === 'run_all') &&
+    VALID_RUN_STATUSES.has(value.status as AutomationRunStatus) &&
+    isNullableString(value.finishedAt) &&
+    isNullableString(value.summary) &&
+    isNullableString(value.error) &&
+    isDuration(value.durationMs) &&
+    isNullableString(value.provider) &&
+    isNullableString(value.model) &&
+    isNullableString(value.effort)
+  );
+}
+
+// HTTP responses must contain the full server state. The legacy normalizer below
+// fills missing fields, which would otherwise turn a broken response into a pause.
+function readSettingsResponse(raw: unknown, mutation = false): AutomationSettingsState {
+  const settings = isRecord(raw) ? raw.settings : null;
+  if (
+    !isRecord(raw) ||
+    ((mutation || raw.ok !== undefined) && raw.ok !== true) ||
+    !isRecord(settings) ||
+    typeof settings.enabled !== 'boolean' ||
+    typeof settings.provider !== 'string' ||
+    typeof settings.model !== 'string' ||
+    !isNullableString(settings.effort) ||
+    !isNullableString(settings.updatedAt) ||
+    typeof settings.intervalMinutes !== 'number' ||
+    !Number.isInteger(settings.intervalMinutes) ||
+    settings.intervalMinutes < 0 ||
+    settings.intervalMinutes > 1440 ||
+    !Array.isArray(settings.tasks) ||
+    !settings.tasks.length ||
+    !settings.tasks.every(isTask) ||
+    new Set(settings.tasks.map((task) => task.id.trim())).size !== settings.tasks.length ||
+    !Array.isArray(settings.recentRuns) ||
+    !settings.recentRuns.every(isRun)
+  ) {
+    throw new ApiError('Incomplete or invalid automation settings response', 200, false);
+  }
+  return normalizeAutomationSettings(raw);
+}
+
+async function runAutomation(taskId?: string) {
+  const raw = await pr11Fetch<unknown>('/api/automation/run', {
+    method: 'POST',
+    body: JSON.stringify({ taskId }),
+  });
+  if (isRecord(raw) && raw.ok === false) {
+    throw new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'Automation run failed', 200);
+  }
+  if (
+    !isRecord(raw) ||
+    typeof raw.summary !== 'string' ||
+    !isValidDashboardSnapshot(raw.snapshot) ||
+    !Array.isArray(raw.runs) ||
+    !raw.runs.every(isRun) ||
+    raw.runs.some((run) => run.status !== 'ok' && run.status !== 'skipped') ||
+    (taskId && (raw.runs.length !== 1 || raw.runs[0].taskId !== taskId)) ||
+    (raw.run !== undefined && (!isRun(raw.run) || raw.run.id !== raw.runs[0]?.id))
+  ) {
+    throw new ApiError('Incomplete or invalid automation run response', 200, false);
+  }
+  return {
+    ok: true,
+    settings: readSettingsResponse(raw, true),
+    summary: raw.summary,
+    runs: raw.runs,
+    run: raw.runs[0],
+    snapshot: raw.snapshot,
+  } satisfies AutomationRunResult;
+}
 
 function normalizeRunStatus(raw: unknown): AutomationRunStatus {
   if (typeof raw === 'string') {
@@ -211,6 +363,114 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
 }
 
 /**
+ * Normalizes a `/api/providers/catalog` JSON payload or SSE `catalog` event payload
+ * into enabled `ProviderCatalogEntry[]`.
+ */
+export function normalizeProviderCatalogPayload(res: unknown): ProviderCatalogEntry[] {
+  const outer = (res && typeof res === 'object' ? res : {}) as {
+    providers?: unknown[];
+    catalog?: unknown[];
+  };
+  const rawList = Array.isArray(res)
+    ? res
+    : Array.isArray(outer.providers)
+      ? outer.providers
+      : Array.isArray(outer.catalog)
+        ? outer.catalog
+        : [];
+  const out: ProviderCatalogEntry[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.enabled === false) continue;
+    const providerId = String(rec.providerId ?? rec.providerInstanceId ?? '').trim();
+    if (!providerId) continue;
+    const driver = String(rec.provider ?? rec.driver ?? '').trim() || 'other';
+    const label = String(rec.label ?? rec.displayName ?? providerId).trim();
+    const shortCode =
+      typeof rec.shortCode === 'string' && rec.shortCode.trim()
+        ? rec.shortCode.trim()
+        : typeof rec.shortBadge === 'string' && rec.shortBadge.trim()
+          ? rec.shortBadge.trim()
+          : undefined;
+    const accentColor =
+      typeof rec.accentColor === 'string' && rec.accentColor.trim()
+        ? rec.accentColor.trim()
+        : '#6366f1';
+    const rawStatus = String(rec.status ?? 'unknown');
+    const status =
+      rawStatus === 'ok' || rawStatus === 'limited' || rawStatus === 'signed_out' || rawStatus === 'unknown'
+        ? rawStatus
+        : 'unknown';
+    const rawModels = Array.isArray(rec.models) ? rec.models : [];
+    const models = rawModels
+      .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
+      .map((m) => {
+        const rawOpts = Array.isArray(m.options) ? m.options : [];
+        const options = rawOpts
+          .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+          .map((o) => {
+            const rawChoices = Array.isArray(o.choices)
+              ? o.choices
+              : Array.isArray(o.values)
+                ? o.values
+                : [];
+            const choices = rawChoices
+              .map((c) => {
+                if (typeof c === 'string' && c.trim()) {
+                  return { value: c.trim(), label: c.trim(), description: undefined };
+                }
+                if (!c || typeof c !== 'object') return null;
+                const obj = c as Record<string, unknown>;
+                const value = String(obj.value ?? '').trim();
+                if (!value) return null;
+                return {
+                  value,
+                  label: String(obj.label ?? value),
+                  description: typeof obj.description === 'string' ? obj.description : undefined,
+                };
+              })
+              .filter((c): c is { value: string; label: string; description: string | undefined } => c !== null);
+            return {
+              id: String(o.id ?? 'effort'),
+              label: String(o.label ?? 'Effort'),
+              defaultValue:
+                typeof o.defaultValue === 'string'
+                  ? o.defaultValue
+                  : typeof o.default === 'string'
+                    ? o.default
+                    : undefined,
+              choices,
+            };
+          })
+          .filter((o) => o.choices.length > 0);
+        return {
+          id: String(m.id ?? ''),
+          label: typeof m.label === 'string' ? m.label : undefined,
+          description: typeof m.description === 'string' ? m.description : undefined,
+          options,
+        };
+      })
+      .filter((m) => m.id.length > 0);
+    out.push({
+      providerId,
+      label,
+      provider: driver,
+      shortCode,
+      accentColor,
+      status,
+      models,
+      defaultModel: typeof rec.defaultModel === 'string' ? rec.defaultModel : null,
+      fiveHourPct: typeof rec.fiveHourPct === 'number' ? rec.fiveHourPct : null,
+      sevenDayPct: typeof rec.sevenDayPct === 'number' ? rec.sevenDayPct : null,
+      fiveHourResetsAt: typeof rec.fiveHourResetsAt === 'string' ? rec.fiveHourResetsAt : null,
+      sevenDayResetsAt: typeof rec.sevenDayResetsAt === 'string' ? rec.sevenDayResetsAt : null,
+    });
+  }
+  return out;
+}
+
+/**
  * PR #11 API extensions. Merge into `web/src/lib/api.ts` (see INTEGRATION.md).
  */
 export const pr11Api = {
@@ -219,90 +479,31 @@ export const pr11Api = {
     const res = await pr11Fetch<
       { providers?: unknown[]; catalog?: unknown[] } | unknown[]
     >('/api/providers/catalog');
-    const rawList = Array.isArray(res)
-      ? res
-      : Array.isArray(res.providers)
-        ? res.providers
-        : Array.isArray(res.catalog)
-          ? res.catalog
-          : [];
-    const out: ProviderCatalogEntry[] = [];
-    for (const item of rawList) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      if (rec.enabled === false) continue;
-      const providerId = String(rec.providerId ?? rec.providerInstanceId ?? '').trim();
-      if (!providerId) continue;
-      const driver = String(rec.provider ?? rec.driver ?? '').trim() || 'other';
-      const label = String(rec.label ?? rec.displayName ?? providerId).trim();
-      const shortCode = typeof rec.shortCode === 'string' && rec.shortCode.trim()
-        ? rec.shortCode.trim()
-        : typeof rec.shortBadge === 'string' && rec.shortBadge.trim()
-          ? rec.shortBadge.trim()
-          : undefined;
-      const accentColor =
-        typeof rec.accentColor === 'string' && rec.accentColor.trim()
-          ? rec.accentColor.trim()
-          : '#6366f1';
-      const rawStatus = String(rec.status ?? 'unknown');
-      const status =
-        rawStatus === 'ok' || rawStatus === 'limited' || rawStatus === 'signed_out' || rawStatus === 'unknown'
-          ? rawStatus
-          : 'unknown';
-      const rawModels = Array.isArray(rec.models) ? rec.models : [];
-      const models = rawModels
-        .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
-        .map((m) => {
-          const rawOpts = Array.isArray(m.options) ? m.options : [];
-          const options = rawOpts
-            .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
-            .map((o) => {
-              const rawChoices = Array.isArray(o.choices)
-                ? o.choices
-                : Array.isArray(o.values)
-                  ? o.values
-                  : [];
-              const choices = rawChoices
-                .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
-                .map((c) => ({
-                  value: String(c.value ?? ''),
-                  label: String(c.label ?? c.value ?? ''),
-                  description: typeof c.description === 'string' ? c.description : undefined,
-                }))
-                .filter((c) => c.value.length > 0);
-              return {
-                id: String(o.id ?? 'effort'),
-                label: String(o.label ?? 'Effort'),
-                defaultValue: typeof o.defaultValue === 'string' ? o.defaultValue : undefined,
-                choices,
-              };
-            })
-            .filter((o) => o.choices.length > 0);
-          return {
-            id: String(m.id ?? ''),
-            label: typeof m.label === 'string' ? m.label : undefined,
-            description: typeof m.description === 'string' ? m.description : undefined,
-            options,
-          };
-        })
-        .filter((m) => m.id.length > 0);
-      out.push({
-        providerId,
-        label,
-        provider: driver,
-        shortCode,
-        accentColor,
-        status,
-        models,
-        defaultModel: typeof rec.defaultModel === 'string' ? rec.defaultModel : null,
-        fiveHourPct: typeof rec.fiveHourPct === 'number' ? rec.fiveHourPct : null,
-        sevenDayPct: typeof rec.sevenDayPct === 'number' ? rec.sevenDayPct : null,
-        fiveHourResetsAt: typeof rec.fiveHourResetsAt === 'string' ? rec.fiveHourResetsAt : null,
-        sevenDayResetsAt: typeof rec.sevenDayResetsAt === 'string' ? rec.sevenDayResetsAt : null,
-      });
-    }
-    return out;
+    return normalizeProviderCatalogPayload(res);
   },
+
+  /** Submits structured answers to a pending T3 native user-input request via documented MCP. */
+  respondPendingRequest: (
+    threadId: string,
+    requestId: string,
+    payload: {
+      answers: Record<string, string>;
+      expectedQuestionsHash: string;
+      clientRequestId?: string;
+    }
+  ) =>
+    pr11Fetch<{
+      ok: boolean;
+      resolved: boolean;
+      stillPending: boolean;
+      snapshot: DashboardSnapshot;
+    }>(
+      `/api/threads/${encodeURIComponent(threadId)}/requests/${encodeURIComponent(requestId)}/respond`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ).then(assertMutationResult),
 
   /** Configures a thread's provider, model, and optional thinking level / effort. */
   configureThreadWithEffort: (
@@ -325,7 +526,7 @@ export const pr11Api = {
           skipSync: opts.skipSync ?? false,
         }),
       }
-    ),
+    ).then(assertMutationResult),
 
   /** Starts a new T3 thread with optional effort/thinking level. */
   startThreadWithEffort: (payload: {
@@ -338,6 +539,8 @@ export const pr11Api = {
     effortOptionId?: string | null;
     worktree?: string;
     branch?: string;
+    clientRequestId?: string;
+    confirmNotDelivered?: boolean;
   }) =>
     pr11Fetch<{
       ok: boolean;
@@ -358,12 +561,14 @@ export const pr11Api = {
           : {}),
         worktree: payload.worktree,
         branch: payload.branch,
+        ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
+        ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
       }),
-    }),
+    }).then(assertStartThreadResult),
 
   getAutomationSettings: async (): Promise<AutomationSettingsState> => {
     const raw = await pr11Fetch<unknown>('/api/automation/settings');
-    return normalizeAutomationSettings(raw);
+    return readSettingsResponse(raw);
   },
 
   updateAutomationSettings: async (
@@ -373,18 +578,10 @@ export const pr11Api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
-    return normalizeAutomationSettings(raw);
+    return readSettingsResponse(raw, true);
   },
 
-  runAutomationTask: (taskId: string): Promise<AutomationRunResult> =>
-    pr11Fetch<AutomationRunResult>('/api/automation/run', {
-      method: 'POST',
-      body: JSON.stringify({ taskId }),
-    }),
+  runAutomationTask: (taskId: string) => runAutomation(taskId),
 
-  runAllAutomation: (): Promise<AutomationRunResult> =>
-    pr11Fetch<AutomationRunResult>('/api/automation/run', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
+  runAllAutomation: () => runAutomation(),
 };

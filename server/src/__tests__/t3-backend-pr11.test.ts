@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   configureT3Thread, isValidT3Options, readT3Options, startT3Thread,
 } from '../actions/t3-dispatch.js';
-import { collectFromT3, hashReplyText } from '../collectors/t3.js';
+import * as dispatch from '../actions/t3-dispatch.js';
+import * as healthCollector from '../collectors/health.js';
+import { collectFromT3, hashReplyText, inferCardKindAndPriority, markOperatorMessages } from '../collectors/t3.js';
 import {
   activeRuntimeRequestIds, collectT3RuntimeRequests, unmaskThreadLinksViaCli,
 } from '../collectors/t3-runtime-requests.js';
@@ -14,7 +16,8 @@ import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp, isAuthFollowUp } from '../index.js';
 import { getProviderCatalog, resolveProviderHomePath } from '../services/provider-catalog.js';
-import type { RuntimeConfig } from '../types.js';
+import type { RuntimeConfig, ThreadMessageItem } from '../types.js';
+import { withReplyContext } from '../services/reply-context.js';
 
 vi.mock('../collectors/health.js', () => ({
   collectHealthAndUsage: async () => ({ health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [] }),
@@ -48,7 +51,8 @@ if (args[0] === 'sql') {
   const input = args.at(-1) === '-' ? fs.readFileSync(0, 'utf8') : '';
   fs.appendFileSync(file('calls'), JSON.stringify({args, input})+'\\n');
   if (fs.existsSync(file('cli-error'))) process.exit(1);
-  process.stdout.write(args[1] === 'show'
+  if (args[0] === 'mcp' && args[1] === 'url') process.stdout.write('https://example.invalid/mcp\\n');
+  else process.stdout.write(args[1] === 'show'
     ? fs.readFileSync(file('show.json'), 'utf8')
     : JSON.stringify({threadId: 'new-thread', messageId: 'echo-id'}));
 }
@@ -137,7 +141,7 @@ beforeEach(() => {
     CREATE TABLE orchestration_v2_projection_subagents (
       thread_id TEXT, subagent_id TEXT, payload_json TEXT, status TEXT, updated_at TEXT
     );
-    CREATE TABLE orchestration_v2_projection_runs (provider_instance_id TEXT, provider TEXT, status TEXT, requested_at TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (provider_instance_id TEXT, provider TEXT, status TEXT, requested_at TEXT, thread_id TEXT, completed_at TEXT);
   `);
   thread();
 });
@@ -314,6 +318,243 @@ describe('T3 options', () => {
   });
 });
 
+describe('live thread state', () => {
+  function run(id: string, status: string, completedAt: string | null = null) {
+    projection.prepare(`INSERT INTO orchestration_v2_projection_runs
+      (thread_id, status, requested_at, completed_at) VALUES (?, ?, ?, ?)`).run(id, status, earlier, completedAt);
+  }
+
+  it('filters settled roots before importing messages, workstreams and native requests', async () => {
+    thread(threadId, { settledAt: now });
+    message('ask', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a colour.\nDefault: Wait.');
+    thread('override', { settledOverride: 'settled', settledAt: earlier, unsettledAt: now });
+    thread('closed', { settledAt: now, unsettledAt: earlier });
+    thread('reopened', { settledAt: earlier, unsettledAt: now });
+    thread('equal', { settledAt: now, unsettledAt: now });
+    thread('child', { parentThreadId: 'reopened' });
+    thread('auto', { createdBy: 'agent' });
+    for (const id of [threadId, 'override', 'closed', 'reopened', 'equal', 'child', 'auto']) {
+      run(id, 'running');
+      request('request-' + id, 'approval_request', 'pending', { prompt: 'Allow access' }, id);
+    }
+    const collected = await collectFromT3(config);
+    expect(collected.t3Error).toBeNull();
+    expect(collected.workstreams.map((w) => w.threadId).sort()).toEqual(['equal', 'reopened']);
+    expect(collected.cards).toEqual([]);
+    const runtime = await collectT3RuntimeRequests(config);
+    expect(runtime.error).toBeNull();
+    expect(runtime.activeRuntimeRequestIds).toEqual(new Set(['request-reopened', 'request-equal']));
+  });
+
+  it('closes cached asks and snoozed requests on settlement, then honors reopening', async () => {
+    message('ask', 'assistant', 'NEEDS YOU\nNeeds operator: Choose a theme.\nDefault: Wait.');
+    request('pending', 'user_input_request', 'waiting', { questions: ['Choose a colour.'] });
+    const { store, sync } = await api();
+    const first = await sync.syncNow(false);
+    expect(first.workstreams).toMatchObject([{ status: 'needs_you', blockedOnMeCount: 2 }]);
+    const native = first.cards.find((card) => card.metadata.t3RuntimeRequest)!;
+    store.updateCardStatus(native.id, 'snoozed', { snoozedUntil: new Date(Date.now() + 60000).toISOString() });
+    thread(threadId, { settledOverride: 'settled' });
+    const settled = await sync.syncNow(false);
+    expect(settled.workstreams).toEqual([]);
+    expect(settled.counts.needsYou).toBe(0);
+    for (const card of first.cards) {
+      expect(store.getCardById(card.id)).toMatchObject({
+        status: 'done', snoozedUntil: null, resolutionNote: 'settled_in_t3', resolutionReason: 'settled_in_t3',
+      });
+    }
+    thread(threadId, { settledAt: earlier, unsettledAt: now });
+    const reopened = await sync.syncNow(false);
+    expect(reopened.workstreams).toMatchObject([{ status: 'needs_you', blockedOnMeCount: 2 }]);
+  }, 15000);
+
+  it('keeps quiet roots in All and only counts unfinished running and starting runs', async () => {
+    message('stale', 'assistant', 'RUNNING\nNeeds operator: none\nDefault: none');
+    run(threadId, 'running', now);
+    projection.prepare('INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?)')
+      .run(threadId, 'worker', '{}', 'running', now);
+    for (const status of ['running', 'starting', 'queued', 'failed']) {
+      thread(status);
+      run(status, status);
+    }
+    thread('quiet');
+    projection.exec("UPDATE orchestration_v2_projection_threads SET updated_at = '2020-01-01' WHERE thread_id = 'quiet'");
+    thread('blocked');
+    run('blocked', 'running');
+    request('live', 'approval_request', 'waiting', { prompt: 'Approve access' }, 'blocked');
+    const { store, sync } = await api();
+    const snapshot = await sync.syncNow(false);
+    expect(snapshot.workstreams).toHaveLength(7);
+    expect(snapshot.workstreams.filter((w) => w.status === 'running').map((w) => w.threadId).sort())
+      .toEqual(['running', 'starting']);
+    expect(snapshot.workstreams.find((w) => w.threadId === threadId))
+      .toMatchObject({ status: 'idle', hasActiveRun: false, runningSummary: [], runningWorkersCount: 0 });
+    expect(snapshot.workstreams.find((w) => w.threadId === 'blocked'))
+      .toMatchObject({ status: 'needs_you', hasActiveRun: true });
+    store.updateCardStatus(snapshot.cards[0].id, 'done');
+    store.reconcileWorkstreamsFromOpenCards();
+    expect(store.listWorkstreams().find((w) => w.threadId === 'blocked')?.status).toBe('running');
+  });
+});
+
+describe('POST /api/threads/:threadId/settle', () => {
+  async function settle(id = threadId) {
+    return (await api()).app.inject({ method: 'POST', url: '/api/threads/' + encodeURIComponent(id) + '/settle' });
+  }
+  const init = () => Response.json({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-06-18' } });
+  const ready = () => new Response(null, { status: 202 });
+
+  it('organizes the thread through a negotiated MCP session and returns the pruned snapshot', async () => {
+    request('current', 'approval_request', 'pending', { prompt: 'Allow changes' });
+    thread('untouched');
+    const { store, sync } = await api();
+    const before = await sync.syncNow(false);
+    const response = init();
+    response.headers.set('Mcp-Session-Id', 'fixture-session');
+    const rpc = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(ready())
+      .mockResolvedValueOnce(new Response(
+        'event: message\r\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\r\n\r\n' +
+        'data: {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"threadId":"thread-a","settled":true},"isError":false}}\n\n',
+        { headers: { 'Content-Type': 'text/event-stream' } }
+      ))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const result = await settle();
+    expect(result.statusCode).toBe(200);
+    expect(calls().map((c) => c.args)).toEqual([['mcp', 'url']]);
+    expect(rpc.mock.calls.map(([url]) => String(url))).toEqual(Array(4).fill('https://example.invalid/mcp'));
+    expect(rpc.mock.calls.slice(0, 3).map(([, req]) => JSON.parse(String(req?.body)))).toMatchObject([
+      { jsonrpc: '2.0', id: 1, method: 'initialize' },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 2, method: 'tools/call',
+        params: { name: 't3_thread_organize', arguments: { threadId, action: 'settle' } } },
+    ]);
+    expect(rpc.mock.calls[2][1]).toMatchObject({
+      redirect: 'error', method: 'POST', signal: expect.any(AbortSignal),
+      headers: { 'Mcp-Session-Id': 'fixture-session', 'MCP-Protocol-Version': '2025-06-18' },
+    });
+    expect(rpc.mock.calls[3][1]?.method).toBe('DELETE');
+    expect(result.json().snapshot.workstreams).toMatchObject([{ threadId: 'untouched' }]);
+    expect(result.json().snapshot.counts.needsYou).toBe(0);
+    expect(store.getCardById(before.cards[0].id)).toMatchObject({ status: 'done', resolutionNote: 'settled_in_t3' });
+    expect(store.listRecentAudit(1)[0]).toMatchObject({ action: 'settle_thread', targetId: threadId });
+  });
+
+  it('does not let an older sync resurrect a settlement confirmed by a stateless MCP server', async () => {
+    request('in-flight', 'approval_request', 'pending', { prompt: 'Allow changes' });
+    message('ask', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a layout.\nDefault: Wait.');
+    const { store, sync } = await api();
+    await sync.syncNow(false);
+    const read = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    vi.spyOn(healthCollector, 'collectHealthAndUsage').mockImplementationOnce(async () => {
+      read.resolve();
+      await resume.promise;
+      return { health: [], subscriptions: [], alertCards: [], failedSourcePrefixes: [] };
+    });
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(init())
+      .mockResolvedValueOnce(ready())
+      .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 2,
+        result: { content: [{ type: 'text', text: JSON.stringify({ threadId, settled: true }) }] } }));
+    const pass = sync.syncNow(false);
+    await read.promise;
+    try {
+      expect((await settle()).statusCode).toBe(200);
+    } finally {
+      resume.resolve();
+    }
+    const refreshed = await pass;
+    expect(refreshed.workstreams).toEqual([]);
+    expect(store.listCards('open')).toEqual([]);
+    expect(store.listCards('done').map((card) => card.resolutionNote)).toEqual(['settled_in_t3', 'settled_in_t3']);
+  });
+
+  it('rejects invalid or excluded threads, unavailable policy and read-only storage before dispatch', async () => {
+    const { store } = await api();
+    thread('excluded', {}, 'Private');
+    expect((await settle('bad id')).statusCode).toBe(400);
+    expect((await settle('excluded')).statusCode).toBe(403);
+    vi.spyOn(store, 'assertWritable').mockImplementationOnce(() => { throw new Error('read-only'); });
+    expect((await settle()).statusCode).toBe(503);
+    fs.writeFileSync(file('history-error'), '');
+    expect((await settle()).statusCode).toBe(503);
+    expect(calls()).toEqual([]);
+  });
+
+  it('locks a pending settlement by thread and releases the lock on failure', async () => {
+    thread('another');
+    const { store, sync } = await api();
+    await sync.syncNow(false);
+    const pending = Promise.withResolvers<{ ok: false; error: string }>();
+    const started = Promise.withResolvers<void>();
+    const tool = vi.spyOn(dispatch, 'settleT3Thread').mockImplementationOnce(() => {
+      started.resolve();
+      return pending.promise;
+    }).mockResolvedValue({ ok: true });
+    const first = settle();
+    await started.promise;
+    try {
+      expect((await settle()).statusCode).toBe(409);
+      expect((await settle('another')).statusCode).toBe(200);
+      expect(tool).toHaveBeenCalledTimes(2);
+    } finally {
+      pending.resolve({ ok: false, error: 'Temporary failure' });
+    }
+    expect((await first).statusCode).toBe(502);
+    expect(store.listWorkstreams().map((w) => w.threadId)).toEqual([threadId]);
+    expect((await settle()).statusCode).toBe(200);
+  });
+
+  it('reports an MCP timeout without changing local state', async () => {
+    const { store, sync } = await api();
+    await sync.syncNow(false);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(init()).mockResolvedValueOnce(ready())
+      .mockRejectedValueOnce(new DOMException('fixture timeout', 'TimeoutError'));
+    const result = await settle();
+    expect(result.statusCode).toBe(504);
+    expect(result.json().error).toContain('timed out');
+    expect(store.listWorkstreams()).toHaveLength(1);
+  });
+
+  it('leaves the local row and ask intact on discovery, HTTP, protocol or tool errors', async () => {
+    request('current', 'approval_request', 'pending', { prompt: 'Allow changes' });
+    const { store, sync } = await api();
+    await sync.syncNow(false);
+    const rpc = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected request'));
+    fs.writeFileSync(file('cli-error'), '');
+    expect((await settle()).statusCode).toBe(502);
+    expect(rpc).not.toHaveBeenCalled();
+    fs.unlinkSync(file('cli-error'));
+    for (const response of [
+      new Response('fixture detail', { status: 503 }),
+      Response.json({ jsonrpc: '2.0', id: 2, error: { code: -1, message: 'fixture detail' } }),
+      Response.json({ jsonrpc: '2.0', id: 2, result: { isError: true, content: [] } }),
+      Response.json({ jsonrpc: '2.0', id: 2, result: { content: [], structuredContent: { ok: false } } }),
+      Response.json({ jsonrpc: '2.0', id: 3, result: { content: [] } }),
+      ...[
+        {}, { content: [] }, { structuredContent: {} },
+        { structuredContent: { threadId: 'other', settled: true } },
+        { structuredContent: { ok: true, settled: false } },
+        { content: [{ type: 'text', text: 'not JSON' }] },
+        ...[{ ok: false }, { settled: false }, { isError: true }, { error: 'Denied' },
+          { threadId: 'other', settled: true }].map((body) => ({
+          structuredContent: { settled: true }, content: [{ type: 'text', text: JSON.stringify(body) }],
+        })),
+      ].map((result) => Response.json({ jsonrpc: '2.0', id: 2, result })),
+    ]) {
+      rpc.mockResolvedValueOnce(init()).mockResolvedValueOnce(ready()).mockResolvedValueOnce(response);
+      const result = await settle();
+      expect(result.statusCode).toBe(502);
+      expect(result.body).not.toContain('fixture detail');
+      expect(result.body).not.toContain('example.invalid');
+      expect(store.listWorkstreams()).toHaveLength(1);
+      expect(store.listCards('open')).toHaveLength(1);
+    }
+  });
+});
+
 describe('runtime requests', () => {
   it('collects only active operator roots, applies both title policies and maps all three payloads', async () => {
     thread('child', { parentThreadId: threadId });
@@ -376,6 +617,20 @@ describe('runtime requests', () => {
     expect(result.activeRuntimeRequestIds.size).toBe(405);
     expect(result.cards[0].items).toEqual([]);
     expect(result.cards[0].summary).toBe('Input requested in T3');
+  });
+
+  it('keeps the earliest input deadline and immediate approval label on native requests', async () => {
+    request('decision', 'user_input_request', 'waiting', {
+      questions: ['Pick a date by 2099-01-04.', 'Pick a time by 2099-01-03 at 10:00 UTC.'],
+    });
+    request('approval', 'approval_request', 'pending', { prompt: 'Approve immediately.' });
+    const { cards } = await collectT3RuntimeRequests(config);
+    expect(cards.find((card) => card.kind === 'decision')).toMatchObject({
+      dueAt: '2099-01-03T10:00:00.000Z', defaultDeadlinePkt: '2099-01-03 10:00 UTC',
+    });
+    expect(cards.find((card) => card.kind === 'auth_grant')).toMatchObject({
+      dueAt: null, defaultDeadlinePkt: 'Now',
+    });
   });
 
   it('keeps equal prompts separate, ignores generic reply inference and closes only confirmed terminal requests', async () => {
@@ -510,6 +765,86 @@ describe('public link recovery', () => {
   });
 });
 
+describe('operator requests', () => {
+  it.each([
+    'Say "resume" to run the count. It will need an AWS sign-in.',
+    'Send the reviewer the working console login from the password manager.',
+    'Share the login with the team.',
+    'Test cross-site login',
+    'Sign-in page styling',
+    'AWS SSO login page styling',
+    'Should we add OAuth to the login flow?',
+    'Check AWS session expiration dates',
+    'Review the device code prompt and MFA setup page.',
+    'Do not log in yet.',
+    'Once you sign in, I can continue.',
+  ])('treats incidental credential mentions as ordinary tasks: %s', (ask) => {
+    expect(inferCardKindAndPriority('NEEDS YOU', ask, false).kind).toBe('decision');
+  });
+
+  it.each([
+    'Sign in to the registry.',
+    'Please log into the registry.',
+    'Open the link and sign in.',
+    'Can you please log in again?',
+    'Please re-authenticate the session.',
+    'Approve the AWS access grant.',
+    'Approve this SSO grant.',
+    'Grant read access to the workspace.',
+    'Complete the OAuth login.',
+    'Enter the device code.',
+    'Please enter your MFA code.',
+    'Run `aws sso login`.',
+  ])('retains direct authentication instructions: %s', (ask) => {
+    expect(inferCardKindAndPriority('NEEDS YOU', ask, false)).toEqual({ kind: 'auth_grant', priority: 'urgent' });
+  });
+
+  it('lets the collector resolve merged login PRs', async () => {
+    for (const ask of ['[PR #42 login/logout]', 'PR #42: Sign in with a passkey', 'Approve the PR for access controls']) {
+      expect(inferCardKindAndPriority('NEEDS YOU', ask, false).kind).toBe('pr_review');
+    }
+    thread(threadId, { pullRequests: [{ repository: 'org/repo', number: 42, snapshot: { state: 'MERGED', title: 'login/logout' } }] });
+    message('ask-login', 'assistant', 'NEEDS YOU\nNeeds operator: Review and merge PR #42 login/logout\nDefault: none');
+    const found = await collectFromT3(config);
+    expect(found.cards[0]).toMatchObject({ kind: 'pr_review', status: 'done', resolutionReason: 'pr_merged' });
+  });
+});
+
+describe('dispatch receipts', () => {
+  const turn = (id: string, seconds: number): ThreadMessageItem => ({
+    id, role: 'user', createdBy: 'agent', createdAt: new Date(seconds * 1000).toISOString(), text: 'resume',
+  });
+  const receipt = { cardId: 'card-a', messageHash: hashReplyText('resume'), messageId: null, createdAtMs: 5000 };
+
+  it('reserves exact IDs even outside the window and never reuses their text for a different row', () => {
+    const exact = { ...receipt, messageId: 'ours' };
+    const timeline = markOperatorMessages([turn('other', 6), { ...turn('ours', 3600), text: 'masked' }], [exact]);
+    expect(timeline[0].sentByOperator).toBeUndefined();
+    expect(timeline[1]).toMatchObject({ sentByOperator: true, dispatchedCardId: 'card-a' });
+    expect(markOperatorMessages([turn('other', 6)], [exact])[0].sentByOperator).toBeUndefined();
+  });
+
+  it('matches a single normalized agent echo and ignores scheduled, pre-send, unrelated and late turns', () => {
+    const rows = [
+      turn('old', 4), { ...turn('scheduled', 5), createdBy: 'scheduler' },
+      { ...turn('auto', 5), role: 'assistant' as const }, { ...turn('other', 5), text: 'heartbeat' },
+      { ...turn('mine', 6), text: '  resume\n ' }, turn('repeat', 7), turn('late', 700),
+    ];
+    expect(markOperatorMessages(rows, [receipt]).filter((m) => m.sentByOperator).map((m) => m.id)).toEqual(['mine']);
+    expect(markOperatorMessages([turn('late', 700)], [receipt])[0].sentByOperator).toBeUndefined();
+    expect(markOperatorMessages([turn('ambiguous', 6)], [receipt, { ...receipt, cardId: 'card-b' }])[0]
+      .sentByOperator).toBeUndefined();
+  });
+
+  it('normalizes and bounds the context, preserving existing quotes and confirmations', () => {
+    const ask = { title: '', summary: 'First [task]\n    ' + 'a'.repeat(120), askCreatedAt: now, buriedTurns: 2 };
+    expect(withReplyContext(ask, 'resume', true)).toBe('[Re: First task ' + 'a'.repeat(89) + ']\n\nresume');
+    for (const text of ['[Re: First task]\n\nresume', 'Confirmed sent.', '> Run a long count\n\nresume']) {
+      expect(withReplyContext({ ...ask, summary: 'Run a long count' }, text, true)).toBe(text);
+    }
+  });
+});
+
 describe('follow-up chat replies', () => {
   async function seeded(kind: 'auth_grant' | 'decision' = 'auth_grant') {
     const { app, store, sync } = await api();
@@ -552,6 +887,129 @@ describe('follow-up chat replies', () => {
     expect(store.getCardById(card.id)?.status).toBe('open');
   });
 
+  it('binds the exact sent text and CLI echo to the selected card even after closure', async () => {
+    const { app, post, card, store } = await seeded('decision');
+    const sibling = store.upsertCard({
+      ...card, id: 'other-card', fingerprint: 'other-ask', summary: 'Choose another option',
+      askMessageId: 'ask-two', askCreatedAt: now,
+    }).card;
+    const result = await post({ message: 'resume', clientRequestId: 'from-a', expectedAskMessageId: 'ask-one' });
+    const text = '[Re: Sign in]\n\nresume';
+    expect(result.json()).toMatchObject({ messageId: 'echo-id', dispatchedMessage: text, keptOpen: false });
+    expect(calls()[0].input).toBe(text);
+    expect(store.getRecentDispatchedReplies().get(threadId)?.[0]).toMatchObject({
+      messageHash: hashReplyText(text), cardId: card.id, askMessageId: 'ask-one', clientRequestId: 'from-a',
+    });
+    const add = projection.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)');
+    add.run('echo-id', threadId, 'user', now, JSON.stringify({ createdBy: 'agent', text }));
+    add.run('heartbeat', threadId, 'user', now, JSON.stringify({ createdBy: 'agent', text: 'resume' }));
+    const response = await app.inject({ method: 'GET', url: `/api/threads/${threadId}/messages` });
+    const timeline: ThreadMessageItem[] = response.json().messages;
+    expect(timeline.find((m) => m.id === 'echo-id')).toMatchObject({
+      sentByOperator: true, createdBy: 'agent', dispatchedCardId: card.id,
+      dispatchedAskMessageId: 'ask-one', dispatchedRequestId: 'from-a',
+    });
+    expect(timeline.find((m) => m.id === 'heartbeat')?.sentByOperator).toBeUndefined();
+    expect(store.getCardById(sibling.id)?.status).toBe('open');
+    expect(store.getCardById(card.id)?.status).toBe('done');
+  });
+
+  it('adds context for later assistant prose, including decisions, without changing confirmations', async () => {
+    const { app, card, store, post } = await seeded('decision');
+    store.upsertCard({ ...card, summary: 'Start the count', items: [{
+      ask: 'Start the count', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+    }] });
+    message('newer', 'assistant', 'A separate topic');
+    expect((await post({ message: 'resume', markDone: false })).json().dispatchedMessage)
+      .toBe('[Re: Start the count]\n\nresume');
+    expect((await post({ message: 'Confirmed sent.', markDone: false })).json().dispatchedMessage).toBe('Confirmed sent.');
+    expect((await post({ message: 'Sent already.', confirmSent: true, markDone: false })).json().dispatchedMessage)
+      .toBe('Sent already.');
+    const decide = (choice: string) => app.inject({
+      method: 'POST', url: `/api/cards/${card.id}/decide`,
+      payload: { decisions: [{ index: 0, choice, expectedDefaultAction: '' }], expectedAskMessageId: 'ask-one' },
+    });
+    expect((await decide('default')).statusCode).toBe(400);
+    const deferred = (await decide('hold')).json();
+    expect(deferred).toMatchObject({ allResolved: false, dispatchedMessage: '[Re: Start the count]\n\nDefer for now. Do not act on this yet.' });
+    expect(store.getCardById(card.id)?.status).toBe('open');
+    const approved = (await decide('approve')).json();
+    expect(approved).toMatchObject({ allResolved: true, dispatchedMessage: '[Re: Start the count]\n\nApproved. Please proceed.' });
+    expect(calls().at(-1)?.input).toBe(approved.dispatchedMessage);
+    expect(store.getRecentDispatchedReplies().get(threadId)?.at(-1)?.messageHash).toBe(hashReplyText(approved.dispatchedMessage));
+  });
+
+  it.each([
+    ['agent', 'RUNNING'], ['user', 'RUNNING'], ['agent', 'DONE'],
+  ])('recovers a delayed %s echo for only its target, even with a subsequent %s block', async (createdBy, state) => {
+    const { card, store, post, sync } = await seeded('decision');
+    thread(threadId, { pinned: true });
+    const sibling = store.upsertCard({
+      ...card, id: 'sibling', fingerprint: 'other-grant', kind: 'auth_grant', askMessageId: 'ask-two',
+      summary: 'Sign in to the registry', askCreatedAt: now,
+    }).card;
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValueOnce({
+      ok: false, timedOut: true, stdout: '', stderr: 'Timed out',
+    });
+    try {
+      const res = await post({ message: 'resume', lane: 'min', clientRequestId: 'attempt' });
+      expect(res.statusCode).toBe(504);
+      expect(store.getCardById(card.id)?.status).toBe('open');
+      const text = send.mock.calls[0][2];
+      const add = projection.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)');
+      add.run('late-turn', threadId, 'user', new Date().toISOString(), JSON.stringify({ createdBy, text }));
+      add.run('update', threadId, 'assistant', new Date(Date.now() + 500).toISOString(),
+        JSON.stringify({ createdBy: 'agent', text: `Checking.\n\n${state}\nNeeds operator: none\nDefault: none` }));
+      const collected = await collectFromT3(config, store.getRecentDispatchedReplies());
+      expect(collected.latestHumanReplyByThread.has(threadId)).toBe(false);
+      expect(collected.latestProgressAfterReplyByThread.has(threadId)).toBe(false);
+      expect(collected.latestDoneAtByThread.has(threadId)).toBe(false);
+      expect(collected.workstreams[0].lane).toBe('min');
+      await sync.syncNow(false);
+      expect(store.getCardById(card.id)?.status).toBe('done');
+      expect(store.getCardById(sibling.id)?.status).toBe('open');
+      store.updateCardStatus(card.id, 'open');
+      await sync.syncNow(false);
+      expect(store.getCardById(card.id)?.status).toBe('open');
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it('keeps external actions open after plan approval or deferral until completion', async () => {
+    const { app, card, store } = await seeded();
+    store.upsertCard({ ...card, items: [{
+      ask: 'Sign in to the registry', defaultAction: 'Grant access', hasDefault: true, reversible: false, deadlinePkt: null,
+    }] });
+    const decide = (choice: string, extra = {}) => app.inject({
+      method: 'POST', url: `/api/cards/${card.id}/decide`,
+      payload: { expectedAskMessageId: 'ask-one', decisions: [{ index: 0, choice, ...extra }] },
+    });
+    expect((await decide('default')).statusCode).toBe(400);
+    expect((await decide('approve', { expectedDefaultAction: 'Grant access' })).statusCode).toBe(400);
+    expect((await decide('approve', { awaitOperator: true, expectedDefaultAction: 'Grant access' })).statusCode).toBe(409);
+    expect(calls()).toHaveLength(0);
+    const approval = await decide('approve', { awaitOperator: true, expectedDefaultAction: '' });
+    expect(approval.json()).toMatchObject({
+      allResolved: false, dispatchedMessage: 'I approve the plan. Wait for me to complete this step.',
+    });
+    expect((await decide('defer')).json()).toMatchObject({
+      allResolved: false, dispatchedMessage: 'Defer for now. Do not act on this yet.',
+    });
+    expect(store.getCardById(card.id)?.status).toBe('open');
+    expect((await decide('done')).json()).toMatchObject({ allResolved: true, dispatchedMessage: 'Completed.' });
+    expect(store.getCardById(card.id)?.status).toBe('done');
+  });
+
+  it('quotes the summary when one card holds multiple unanswered items', async () => {
+    const { card, store, post } = await seeded('decision');
+    store.upsertCard({ ...card, summary: 'Choose settings', items: ['Size', 'Region'].map((ask) => ({
+      ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null,
+    })) });
+    const response = await post({ message: 'Use the smaller size', markDone: false });
+    expect(response.json().dispatchedMessage).toBe('[Re: Choose settings]\n\nUse the smaller size');
+  });
+
   it('keeps an explicit chat-only prompt open on any card, then permits an ordinary answer', async () => {
     const { card, post, store } = await seeded('decision');
     expect((await post({ message: 'Please explain the options', markDone: false })).json().keptOpen).toBe(true);
@@ -590,12 +1048,17 @@ describe('follow-up chat replies', () => {
     expect(store.getCardById(card.id)).toMatchObject({ askMessageId: 'ask-two', status: 'open' });
   });
 
-  it('does not manufacture a dispatch or audit entry when the CLI fails', async () => {
+  it('retains an uncertain receipt without resolving or auditing when the CLI reads stdin and exits', async () => {
     const { card, post, store } = await seeded();
     fs.writeFileSync(file('cli-error'), '');
-    expect((await post({ message: 'Signed in' })).statusCode).toBe(502);
+    const result = await post({ message: 'Signed in' });
+    expect(result.statusCode).toBe(502);
+    expect(result.json().dispatchFailedBeforeDelivery).toBe(false);
+    expect(calls()).toMatchObject([{ input: 'Signed in' }]);
     expect(store.getCardById(card.id)?.status).toBe('open');
-    expect(store.getRecentDispatchedReplies().size).toBe(0);
+    expect(store.getRecentDispatchedReplies().get(threadId)).toMatchObject([{
+      cardId: card.id, askMessageId: 'ask-one', messageHash: hashReplyText('Signed in'), messageId: null,
+    }]);
     expect(store.listRecentAudit(1)).toEqual([]);
   });
 });

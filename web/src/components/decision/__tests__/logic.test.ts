@@ -1,19 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import {
+  applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
   canTakeAllDefaults,
   choicesFor,
+  CHOICE_LABELS,
   draftStorageKey,
   emptyDraft,
+  hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
+  isRowDefaultStale,
+  isRowDraftStale,
   parseStoredDraft,
   pendingRows,
   previewReply,
   proposalLead,
   readAnswered,
+  readRevisions,
+  reconcileDecisionDraftAfterConflict,
   remainingAfter,
+  rowDraftStaleReason,
   safeDefaultRows,
   selectSafeDefaults,
   sendSummary,
@@ -59,21 +67,75 @@ describe('row models', () => {
     expect(open.accept).toBeNull();
     expect(open.hasDefault).toBe(false);
     expect(choicesFor(open)).toEqual(['override', 'hold']);
+    expect(choicesFor(open).map((choice) => CHOICE_LABELS[choice])).toEqual(['Override', 'Defer']);
+    expect(CHOICE_LABELS.default).toBe('Approve default');
     expect(proposalLead(open)).toBe('No default. Agent waits.');
+  });
+
+  it.each([
+    'none', 'wait', 'wait for your choice', 'I will wait', 'I will wait for your answer',
+    'no default proposed', 'no default', 'wait for operator', 'hold until you reply',
+    'do not proceed', 'nothing', 'n/a', 'I’ll wait for you.',
+  ])('excludes %s even on a cached reversible row and drops stale approvals', (defaultAction) => {
+    const rows = buildRowModels(card([item('Who is on call?', { defaultAction })]));
+    expect(rows[0]).toMatchObject({ hasDefault: false, reversible: false, defaultAction: '', accept: null });
+    expect(choicesFor(rows[0])).toEqual(['override', 'hold']);
+    expect(safeDefaultRows(rows, emptyDraft('msg_1'))).toEqual([]);
+    for (const choice of ['default', 'approve'] as const) {
+      expect(buildSelections(rows, { ...emptyDraft('msg_1'), rows: { '0': { choice, text: '' } } }).selections).toEqual([]);
+    }
+  });
+
+  it.each([
+    'Which branch should I use, blue or amber?', 'What is the target repository?', 'Who will review the article?',
+    'Where should we store the logs?', 'When should we schedule the demo?', 'How should we name the column?', 'X or Y?',
+  ])('only offers approval for %s when there is a proposal', (ask) => {
+    const [open, proposed] = buildRowModels(card([
+      item(ask, { hasDefault: false, defaultAction: '' }), item(ask, { defaultAction: 'Choose blue', reversible: false }),
+    ]));
+    expect(choicesFor(open)).toEqual(['override', 'hold']);
+    expect(choicesFor(proposed)).toEqual(['approve', 'override', 'hold']);
+  });
+
+  it.each([
+    'Choose blue', 'Choose A', 'Choose the blue branch', 'Can I push, yes or no?',
+    'Approve prod-db-cutover', 'Merge org/repo#42', 'Deploy to staging',
+    'May I run the rehearsal now?', 'Can I push the hotfix?', 'Should I enable the flag?', 'Shall I delete the old branch?',
+  ])('preserves approval for %s without a default', (ask) => {
+    const [row] = buildRowModels(card([item(ask, { defaultAction: 'Wait for your choice' })]));
+    expect(choicesFor(row)).toEqual(['approve', 'override', 'hold']);
+    expect(row.accept).toBe('approve');
   });
 
   it('never offers a one-click accept on a sensitive item, a draft card or a sign-in card', () => {
     const [sensitive] = buildRowModels(card([item('Send the draft to the client', { sensitive: true })]));
     expect(sensitive.accept).toBeNull();
-    expect(choicesFor(sensitive)).toEqual(['override', 'hold', 'done']);
+    expect(choicesFor(sensitive)).toEqual(['approve', 'override', 'hold']);
 
     const [grant] = buildRowModels(card([item('Sign in to the registrar')], { kind: 'auth_grant' }));
     expect(grant.accept).toBeNull();
-    expect(choicesFor(grant)).toEqual(['override', 'hold', 'done']);
+    expect(choicesFor(grant)).toEqual(['approve', 'override', 'hold', 'done']);
+    const staged = buildSelections([grant], {
+      ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } },
+    }).selections;
+    expect(staged).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        awaitOperator: true,
+        expectedDefaultAction: '',
+        expectedAsk: 'Sign in to the registrar',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+    expect(previewReply([grant], staged)).toBe('I approve the plan. Wait for me to complete this step.');
+    expect(willResolve([grant], staged)).toBe(false);
+    expect(remainingAfter([grant], staged)).toBe(1);
 
     const [draft] = buildRowModels(card([item('Approve the reply')], { kind: 'outbound_draft' }));
     expect(draft.accept).toBeNull();
-    expect(choicesFor(draft)).toEqual(['override', 'hold']);
+    expect(choicesFor(draft)).toEqual(['approve', 'override', 'hold']);
   });
 
   it('keeps the number the agent gave an item', () => {
@@ -105,6 +167,57 @@ describe('answered items', () => {
     expect(readAnswered({ ...answeredCard, askMessageId: 'msg_2' })).toEqual({});
     expect(readAnswered(card(mixed.items, { metadata: { answeredDecisions: 'broken' } }))).toEqual({});
   });
+
+  it('exposes per-item revision from revisions map or answeredAt and flags legacy drafts lacking baseAnsweredAt', () => {
+    const t2 = '2026-12-20T04:00:00.000Z';
+    const deferredCard = card(mixed.items, {
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'msg_1',
+          items: {},
+          revisions: { '0': t2 },
+        },
+      },
+    });
+    expect(readRevisions(deferredCard)).toEqual({ 0: t2 });
+    const rows = buildRowModels(deferredCard);
+    expect(rows[0].answered).toBeNull();
+    expect(rows[0].revision).toBe(t2);
+    expect(rows[1].revision).toBeNull();
+
+    // Legacy draft (no baseAnsweredAt) against a row with a live revision is stale and sends null
+    const legacyDraft: DecisionDraft = {
+      askMessageId: 'msg_1',
+      rows: { '0': { choice: 'default', text: '' } },
+      reopened: [0],
+      note: '',
+    };
+    expect(isRowDraftStale(rows[0], legacyDraft.rows['0'], true)).toBe(true);
+    expect(buildSelections(rows, legacyDraft).selections).toEqual([
+      {
+        index: 0,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick the retry count',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+
+    // Server [Re: ...] parity: |unansweredIndices ∪ selectedIndices| > 1
+    const twoItemAnswered = card([item('A'), item('B')], {
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'msg_1',
+          items: { '0': { choice: 'default', text: 'Use three retries', answeredAt: t2 } },
+        },
+      },
+    });
+    const twoRows = buildRowModels(twoItemAnswered);
+    expect(hasMultipleDecisionAsksInPlay(twoRows, [{ index: 0 }])).toBe(true);
+    expect(hasMultipleDecisionAsksInPlay(twoRows, [{ index: 1 }])).toBe(false);
+    expect(hasMultipleDecisionAsksInPlay(twoRows, [])).toBe(false);
+  });
 });
 
 describe('safe defaults', () => {
@@ -121,7 +234,14 @@ describe('safe defaults', () => {
     const rows = buildRowModels(card([item('A'), item('B'), item('C', { reversible: false })]));
     const draft: DecisionDraft = { ...emptyDraft('msg_1'), rows: { '1': { choice: 'hold', text: '' } } };
     const next = selectSafeDefaults(rows, draft);
-    expect(next.rows['0']).toEqual({ choice: 'default', text: '' });
+    expect(next.rows['0']).toEqual({
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: 'Use three retries',
+      baseAsk: 'A',
+      baseContext: '',
+    });
     expect(next.rows['1']).toEqual({ choice: 'hold', text: '' });
     expect(next.rows['2']).toBeUndefined();
   });
@@ -142,9 +262,30 @@ describe('selections sent to the server', () => {
     const built = buildSelections(rows, draft);
     expect(built.problems).toEqual([]);
     expect(built.selections).toEqual([
-      { index: 0, choice: 'default', expectedDefaultAction: 'Use three retries' },
-      { index: 1, choice: 'approve', expectedDefaultAction: 'Drop it tonight' },
-      { index: 2, choice: 'override', overrideText: 'eu-west' },
+      {
+        index: 0,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick the retry count',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 1,
+        choice: 'approve',
+        expectedDefaultAction: 'Drop it tonight',
+        expectedAsk: 'Drop the old table',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 2,
+        choice: 'override',
+        overrideText: 'eu-west',
+        expectedAsk: 'Which region should it run in',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
     ]);
     expect(willResolve(rows, built.selections)).toBe(true);
     expect(remainingAfter(rows, built.selections)).toBe(0);
@@ -159,9 +300,30 @@ describe('selections sent to the server', () => {
   it('drops a stored choice the row does not offer', () => {
     const built = buildSelections(rows, {
       ...emptyDraft('msg_1'),
-      rows: { '1': { choice: 'default', text: '' }, '2': { choice: 'approve', text: '' } },
+      rows: { '1': { choice: 'default', text: '' }, '2': { choice: 'done', text: '' } },
     });
     expect(built.selections).toEqual([]);
+  });
+
+  it('stages approval without a default and keeps it out of one-click actions', () => {
+    const only = buildRowModels(card([item('Proceed?', { hasDefault: false, defaultAction: '' })]));
+    const draft = emptyDraft('msg_1');
+    expect(canTakeAllDefaults(only, draft)).toBe(false);
+    expect(buildSelections(only, selectSafeDefaults(only, draft)).selections).toEqual([]);
+    draft.rows['0'] = { choice: 'approve', text: '' };
+    const { selections } = buildSelections(only, draft);
+    expect(selections).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Proceed?',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+    expect(previewReply(only, selections)).toBe('Approved. Please proceed.');
+    expect(willResolve(only, selections)).toBe(true);
   });
 
   it('keeps the card open while an item is on hold or still unanswered', () => {
@@ -192,7 +354,7 @@ describe('reply preview', () => {
     expect(text).toBe(
       [
         'max lane',
-        '1. Default: Use three retries\n2. Hold. Do not act on this yet.\n3. Override: eu-west',
+        '1. Default: Use three retries\n2. Defer for now. Do not act on this yet.\n3. Override: eu-west',
         'Ship it after lunch.',
         'Attached files:\n- plan.png',
       ].join('\n\n')
@@ -203,9 +365,9 @@ describe('reply preview', () => {
     const [one] = [buildRowModels(card([item('Pick the retry count')]))];
     expect(previewReply(one, [{ index: 0, choice: 'default' }])).toBe('Go with your default: Use three retries');
     expect(previewReply(one, [{ index: 0, choice: 'override', overrideText: 'Five' }])).toBe('Five');
-    expect(previewReply(one, [{ index: 0, choice: 'hold' }])).toBe('Hold on this for now.');
+    expect(previewReply(one, [{ index: 0, choice: 'hold' }])).toBe('Defer for now. Do not act on this yet.');
     const grant = buildRowModels(card([item('Sign in')], { kind: 'auth_grant' }));
-    expect(previewReply(grant, [{ index: 0, choice: 'done' }])).toBe('Done on my side.');
+    expect(previewReply(grant, [{ index: 0, choice: 'done' }])).toBe('Completed.');
     const approve = buildRowModels(card([item('Drop it', { reversible: false, defaultAction: 'Drop it tonight' })]));
     expect(previewReply(approve, [{ index: 0, choice: 'approve' }])).toBe('Approved: Drop it tonight');
   });
@@ -244,5 +406,143 @@ describe('stored drafts', () => {
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), rows: { '0': { choice: 'hold', text: '' } } })).toBe(false);
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), note: 'typed, not sent' })).toBe(false);
     expect(draftStorageKey('card_9')).toBe('ci.draft.card_9');
+  });
+
+  it('persists baseDefaultAction, flags changed or legacy defaults as stale, and never adopts a newer proposal', () => {
+    const stored = JSON.stringify({
+      askMessageId: 'msg_1',
+      rows: {
+        '0': {
+          choice: 'approve',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: '',
+          baseAsk: 'Approve prod cutover',
+        },
+        '1': {
+          choice: 'default',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Use three retries',
+          baseAsk: 'Pick retry count',
+        },
+      },
+      reopened: [],
+      note: '',
+    });
+    const parsed = parseStoredDraft(stored, 'msg_1');
+    expect(parsed.rows['0']).toEqual({
+      choice: 'approve',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: '',
+      baseAsk: 'Approve prod cutover',
+    });
+    expect(parsed.rows['1']).toEqual({
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: 'Use three retries',
+      baseAsk: 'Pick retry count',
+    });
+
+    // Unchanged proposals are NOT stale and keep Send enabled
+    const originalRows = buildRowModels(
+      card([
+        item('Approve prod cutover', { hasDefault: false, defaultAction: '', reversible: false }),
+        item('Pick retry count', { hasDefault: true, defaultAction: 'Use three retries', reversible: true }),
+      ])
+    );
+    expect(isRowDraftStale(originalRows[0], parsed.rows['0'], false)).toBe(false);
+    expect(isRowDraftStale(originalRows[1], parsed.rows['1'], false)).toBe(false);
+    expect(buildSelections(originalRows, parsed).selections).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Approve prod cutover',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 1,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick retry count',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+
+    // Sync updates row 0 from no default -> "Deploy v2 to production" and row 1 to "Use five retries"
+    const updatedCard = card([
+      item('Approve prod cutover', { hasDefault: true, defaultAction: 'Deploy v2 to production', reversible: false }),
+      item('Pick retry count', { hasDefault: true, defaultAction: 'Use five retries', reversible: true }),
+    ]);
+    const updatedRows = buildRowModels(updatedCard);
+    expect(isRowDefaultStale(updatedRows[0], parsed.rows['0'])).toBe(true);
+    expect(rowDraftStaleReason(updatedRows[0], parsed.rows['0'], false)).toBe('default_changed');
+    expect(isRowDraftStale(updatedRows[0], parsed.rows['0'], false)).toBe(true);
+    expect(rowDraftStaleReason(updatedRows[1], parsed.rows['1'], false)).toBe('default_changed');
+
+    // buildSelections still emits the originally staged baseDefaultAction (never silently adopting new proposals)
+    expect(buildSelections(updatedRows, parsed).selections).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: '',
+        expectedAsk: 'Approve prod cutover',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 1,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedAsk: 'Pick retry count',
+        expectedContext: '',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+
+    // Legacy stored draft lacking baseDefaultAction (with matching baseAsk) is conservatively stale when row.hasDefault is true
+    const legacyApprove = { choice: 'approve' as const, text: '', baseAnsweredAt: null, baseAsk: 'Approve prod cutover' };
+    expect(isRowDraftStale(updatedRows[0], legacyApprove, false)).toBe(true);
+    expect(rowDraftStaleReason(updatedRows[0], legacyApprove, false)).toBe('default_changed');
+    expect(isRowDraftStale(originalRows[0], legacyApprove, false)).toBe(false);
+    // Legacy stored draft lacking baseAsk altogether is conservatively stale ('ask_changed') even when defaults match
+    const legacyNoAsk = { choice: 'approve' as const, text: '', baseAnsweredAt: null };
+    expect(isRowDraftStale(originalRows[0], legacyNoAsk, false)).toBe(true);
+    expect(rowDraftStaleReason(originalRows[0], legacyNoAsk, false)).toBe('ask_changed');
+
+    // Review latest clears the stale choice so the operator consciously re-selects against the new proposal
+    const reviewed = applyReviewLatestToDraft(updatedRows[0], parsed);
+    expect(reviewed.rows['0']).toBeUndefined();
+    expect(reviewed.rows['1']).toEqual(parsed.rows['1']);
+    expect(isRowDraftStale(updatedRows[0], reviewed.rows['0'], false)).toBe(false);
+
+    // 409 reconciliation drops the changed-default approval while keeping untouched defaults with baseDefaultAction
+    const reconciled = reconcileDecisionDraftAfterConflict({
+      currentDraft: emptyDraft('msg_1'),
+      previousDraft: parsed,
+      submittedDecisions: buildSelections(updatedRows, parsed).selections,
+      refreshedCard: {
+        ...updatedCard,
+        status: 'open',
+        items: [
+          updatedCard.items[0],
+          item('Pick retry count', { hasDefault: true, defaultAction: 'Use three retries', reversible: true }),
+        ],
+      },
+    });
+    expect(reconciled.rows['0']).toBeUndefined();
+    expect(reconciled.rows['1']).toEqual({
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: 'Use three retries',
+      baseAsk: 'Pick retry count',
+      baseContext: '',
+    });
   });
 });

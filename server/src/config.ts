@@ -128,6 +128,10 @@ export function classifyWorkspace(
   text: string,
   kind: 'thread' | 'comms' | 'tracker' = 'thread'
 ): string {
+  if (kind === 'tracker' && (text === 'linear' || text === 'plane')) {
+    return config.workspaces.find((ws) => ws.trackerSources.includes(text))?.id ??
+      config.workspaces[text === 'plane' ? 0 : 1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
+  }
   const hay = text.toLowerCase();
   for (const ws of config.workspaces) {
     const patterns = kind === 'comms' ? ws.commsFilePatterns : ws.threadTitlePatterns;

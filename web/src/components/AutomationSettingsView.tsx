@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -9,10 +11,12 @@ import {
   Clock,
   History,
   Loader2,
+  Mic,
   Play,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import {
@@ -20,17 +24,20 @@ import {
   ModelEffortPicker,
 } from '@/components/composer/ModelEffortPicker';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
-import { formatPktTime, formatRelativeTime } from '@/lib/api';
+import { usePushNotifications } from '@/hooks/usePushNotifications';
+import { api, ApiError, formatPktTime, formatRelativeTime } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type {
   AutomationIntervalMinutes,
   AutomationRunStatus,
   AutomationSettingsPatch,
   AutomationSettingsState,
+  AutomationTaskConfig,
   ModelEffortSelection,
   ProviderCatalogEntry,
 } from '@/lib/pr11-types';
@@ -40,6 +47,8 @@ import { cn } from '@/lib/utils';
 
 const INTERVAL_OPTIONS: { value: AutomationIntervalMinutes; label: string }[] = [
   { value: 0, label: 'Manual only' },
+  { value: 2, label: '2m' },
+  { value: 5, label: '5m' },
   { value: 10, label: '10m' },
   { value: 15, label: '15m' },
   { value: 30, label: '30m' },
@@ -53,6 +62,334 @@ const RUN_STATUS_META: Record<AutomationRunStatus, { label: string; tone: Tone }
   skipped: { label: 'Skipped', tone: 'neutral' },
   idle: { label: 'Never run', tone: 'neutral' },
 };
+
+export const SETTINGS_SLOW_READ_MS = 15_000;
+
+type PendingSave = { patch: AutomationSettingsPatch; retry: () => void };
+type SettingsNotice = { message: string; retry?: () => void };
+type SettingsMutation = AutomationSettingsPatch | 'run';
+
+interface ActiveWrite {
+  seq: number;
+  key: string;
+  mutation: SettingsMutation;
+}
+
+interface SupersededWrite {
+  seq: number;
+  mutation: SettingsMutation;
+  outcome: 'succeeded' | 'uncertain';
+  pendingSave?: PendingSave;
+}
+
+interface SettingsViewSubscriber {
+  applySettings: (next: AutomationSettingsState) => void;
+  setNotice: (notice: SettingsNotice | null) => void;
+  setConfirmation: (key: string, label: string, tone?: 'ok' | 'high') => void;
+  clearConfirmation: (key: string) => void;
+  setBusyKeys: (keys: Set<string>) => void;
+  onSnapshot: (snap: DashboardSnapshot) => void;
+  getSettings: () => AutomationSettingsState | null;
+}
+
+// Module-level mutation coordinator shared across unmount/remount cycles of AutomationSettingsView
+// so an in-flight PATCH or run started before navigating away still updates a remounted view and
+// concurrent uncertain saves / late writes never lose server truth.
+let nextSettingsSeq = 0;
+let latestWriteSeq = 0;
+let latestReadSeq = 0;
+let lastWriteAppliedSeq = 0;
+let activePendingVerify: PendingSave | null = null;
+const activeWrites = new Map<number, ActiveWrite>();
+const activeReads = new Set<number>();
+const supersededWrites: SupersededWrite[] = [];
+let activeView: SettingsViewSubscriber | null = null;
+
+function snapshotBusyKeys(): Set<string> {
+  const keys = new Set<string>();
+  for (const write of activeWrites.values()) {
+    keys.add(write.key);
+  }
+  return keys;
+}
+
+function syncBusyKeys(): void {
+  activeView?.setBusyKeys(snapshotBusyKeys());
+}
+
+function hasActiveWriteForKey(key: string): boolean {
+  for (const write of activeWrites.values()) {
+    if (write.key === key) return true;
+  }
+  return false;
+}
+
+/** Resets the module-level settings coordinator state (for deterministic unit tests). */
+export function resetAutomationSettingsCoordinatorForTest(): void {
+  nextSettingsSeq = 0;
+  latestWriteSeq = 0;
+  latestReadSeq = 0;
+  lastWriteAppliedSeq = 0;
+  activePendingVerify = null;
+  activeWrites.clear();
+  activeReads.clear();
+  supersededWrites.length = 0;
+  activeView = null;
+}
+
+function beginWrite(key: string, mutation: SettingsMutation): number {
+  const seq = ++nextSettingsSeq;
+  latestWriteSeq = seq;
+  activePendingVerify = null;
+  activeView?.clearConfirmation('interval');
+  activeView?.clearConfirmation('model-effort');
+  activeView?.setNotice(null);
+  activeWrites.set(seq, { seq, key, mutation });
+  syncBusyKeys();
+  return seq;
+}
+
+function hasCurrentActiveRead(): boolean {
+  for (const seq of activeReads) {
+    if (seq >= latestReadSeq && seq >= latestWriteSeq && seq >= lastWriteAppliedSeq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function reconcileSupersededIfSettled(): void {
+  if (activeWrites.size > 0 || hasCurrentActiveRead()) return;
+  if (supersededWrites.length === 0) return;
+  const view = activeView;
+  const current = view?.getSettings() ?? null;
+  if (!view || !current) return;
+  const changes = supersededWrites.splice(0);
+  const needsRefresh = changes.some((entry) =>
+    entry.mutation === 'run'
+      ? current.tasks.some((task) => task.lastStatus === 'running')
+      : !matchesPatch(current, entry.mutation)
+  );
+  if (!needsRefresh) return;
+  const unmatchedUncertain = changes.find(
+    (entry) =>
+      entry.outcome === 'uncertain' &&
+      entry.pendingSave &&
+      entry.mutation !== 'run' &&
+      !matchesPatch(current, entry.mutation)
+  );
+  const carryPending = unmatchedUncertain?.pendingSave ?? activePendingVerify ?? undefined;
+  void loadAutomationSettings(carryPending, {
+    keepExistingNotice: Boolean(!unmatchedUncertain && !activePendingVerify),
+  });
+}
+
+async function loadAutomationSettings(
+  pending?: PendingSave,
+  opts?: { keepExistingNotice?: boolean }
+): Promise<void> {
+  const readSeq = ++nextSettingsSeq;
+  latestReadSeq = readSeq;
+  activeReads.add(readSeq);
+  if (!opts?.keepExistingNotice) {
+    activeView?.clearConfirmation('interval');
+    activeView?.clearConfirmation('model-effort');
+    activeView?.setNotice(
+      pending ? { message: 'Could not confirm the save. Checking the server…' } : null
+    );
+  }
+  try {
+    const data = await pr11Api.getAutomationSettings();
+    activeReads.delete(readSeq);
+    if (
+      readSeq < latestReadSeq ||
+      readSeq < latestWriteSeq ||
+      readSeq < lastWriteAppliedSeq
+    ) {
+      reconcileSupersededIfSettled();
+      return;
+    }
+    const view = activeView;
+    if (!view) return;
+    view.applySettings(data);
+    if (pending) {
+      if (matchesPatch(data, pending.patch)) {
+        activePendingVerify = null;
+        view.setNotice({
+          message: 'The save response was missing or invalid. The server now shows your change.',
+        });
+      } else {
+        activePendingVerify = pending;
+        view.setNotice({
+          message: 'The server does not show your change. Retry to save it again.',
+          retry: pending.retry,
+        });
+      }
+    } else if (!opts?.keepExistingNotice) {
+      activePendingVerify = null;
+      view.setNotice(null);
+    }
+    reconcileSupersededIfSettled();
+  } catch (err) {
+    activeReads.delete(readSeq);
+    if (
+      readSeq < latestReadSeq ||
+      readSeq < latestWriteSeq ||
+      readSeq < lastWriteAppliedSeq
+    ) {
+      reconcileSupersededIfSettled();
+      return;
+    }
+    const view = activeView;
+    if (!view) return;
+    const detail = err instanceof Error ? err.message : 'Server unavailable';
+    if (pending) activePendingVerify = pending;
+    view.setNotice({
+      message: pending
+        ? `Could not confirm the save. Showing the last known settings. Retry to check the server. ${detail}`
+        : `Could not load automation settings. ${detail}`,
+      retry: () => void loadAutomationSettings(pending),
+    });
+    reconcileSupersededIfSettled();
+  }
+}
+
+async function saveAutomationPatch(
+  key: string,
+  patch: AutomationSettingsPatch,
+  confirmLabel = 'Saved'
+): Promise<void> {
+  if (hasActiveWriteForKey(key)) return;
+  const writeSeq = beginWrite(key, patch);
+  const retry = () => void saveAutomationPatch(key, patch, confirmLabel);
+  let matchedResult: AutomationSettingsState | null = null;
+  let definite4xxError: ApiError | null = null;
+  let uncertain = false;
+
+  try {
+    const updated = await pr11Api.updateAutomationSettings(patch);
+    if (matchesPatch(updated, patch)) {
+      matchedResult = updated;
+    } else {
+      uncertain = true;
+    }
+  } catch (err) {
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+      definite4xxError = err;
+    } else {
+      uncertain = true;
+    }
+  } finally {
+    activeWrites.delete(writeSeq);
+    syncBusyKeys();
+  }
+
+  const superseded = writeSeq !== latestWriteSeq;
+  if (superseded) {
+    if (matchedResult) {
+      supersededWrites.push({ seq: writeSeq, mutation: patch, outcome: 'succeeded' });
+    } else if (uncertain) {
+      supersededWrites.push({
+        seq: writeSeq,
+        mutation: patch,
+        outcome: 'uncertain',
+        pendingSave: { patch, retry },
+      });
+    }
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  if (matchedResult) {
+    lastWriteAppliedSeq = ++nextSettingsSeq;
+    activePendingVerify = null;
+    activeView?.setNotice(null);
+    activeView?.applySettings(matchedResult);
+    activeView?.setConfirmation(key, confirmLabel);
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  if (definite4xxError) {
+    toast.error('Settings update failed', { description: definite4xxError.message });
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  // A lost or invalid acknowledgement can follow a committed write. Read before retrying.
+  await loadAutomationSettings({ patch, retry });
+}
+
+async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
+  const key = task ? `run-task:${task.id}` : 'run-all';
+  if (hasActiveWriteForKey(key)) return;
+  activeView?.clearConfirmation(key);
+  const writeSeq = beginWrite(key, 'run');
+  let runResult: Awaited<ReturnType<typeof pr11Api.runAllAutomation>> | null = null;
+  let runError: unknown = null;
+
+  try {
+    runResult = await (task ? pr11Api.runAutomationTask(task.id) : pr11Api.runAllAutomation());
+  } catch (err) {
+    runError = err;
+  } finally {
+    activeWrites.delete(writeSeq);
+    syncBusyKeys();
+  }
+
+  const superseded = writeSeq !== latestWriteSeq;
+  if (superseded) {
+    supersededWrites.push({
+      seq: writeSeq,
+      mutation: 'run',
+      outcome: runResult ? 'succeeded' : 'uncertain',
+    });
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  if (runResult) {
+    lastWriteAppliedSeq = ++nextSettingsSeq;
+    activePendingVerify = null;
+    activeView?.setNotice(null);
+    activeView?.applySettings(runResult.settings);
+    activeView?.onSnapshot(runResult.snapshot);
+    if (runResult.runs.length && runResult.runs.every((run) => run.status === 'skipped')) {
+      activeView?.setConfirmation(key, 'Skipped', 'high');
+      toast.warning(task ? `${task.label} skipped` : 'Maintenance tasks skipped', {
+        description: runResult.summary || 'No tasks needed work.',
+      });
+    } else {
+      activeView?.setConfirmation(key, task ? 'Ran now' : 'Completed');
+      toast.success(task ? `${task.label} finished` : 'Maintenance run finished', {
+        description: runResult.summary || 'All enabled tasks completed.',
+      });
+    }
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  toast.error(task ? `${task.label} failed` : 'Maintenance run failed', {
+    description: runError instanceof Error ? runError.message : 'Run failed',
+  });
+  // A rejected run can still have changed task history. Never apply its response.
+  if (runError instanceof ApiError && runError.status === 200) {
+    await loadAutomationSettings();
+  } else {
+    reconcileSupersededIfSettled();
+  }
+}
+
+function matchesPatch(settings: AutomationSettingsState, patch: AutomationSettingsPatch) {
+  const { tasks, ...fields } = patch;
+  const keys = Object.keys(fields) as (keyof typeof fields)[];
+  return (
+    keys.every((key) => settings[key] === fields[key]) &&
+    Object.entries(tasks ?? {}).every(([id, enabled]) =>
+      settings.tasks.some((task) => task.id === id && task.enabled === enabled)
+    )
+  );
+}
 
 function ToggleSwitch({
   checked,
@@ -98,99 +435,126 @@ export interface AutomationSettingsViewProps {
   snapshot: DashboardSnapshot;
   /** Dynamic provider catalog when pre-loaded by App; falls back to `GET /api/providers/catalog` + `snapshot.subscriptions`. */
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth?: () => void;
 }
 
 /**
- * Unified Automation & Cleanup Settings view:
- * - Master toggle ("Automated maintenance")
- * - Single unified Subscription + Model + Effort selector powered by `ModelEffortPicker`
- * - Schedule interval pills (Manual only, 10m, 15m, 30m, 60m)
- * - "Run all now" button with live spinner + summary toast
- * - Extensible task list (reconcile_cards, reconcile_comms, triage_degraded_health, + any future task)
- * - Collapsible recent runs history
+ * Unified Settings view:
+ * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
+ *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
+ * - Push & Local Voice notifications and faster-whisper status
+ * - Priority & Noise Rules management
  */
 export function AutomationSettingsView({
   snapshot,
   providerCatalog,
+  onRefreshCatalog,
   onSnapshot,
   onOpenHealth,
 }: AutomationSettingsViewProps) {
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<SettingsNotice | null>(null);
+  const [slowLoad, setSlowLoad] = useState(false);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
+  const loading = !settings && !notice;
+  const settingsRef = useRef<AutomationSettingsState | null>(settings);
+  settingsRef.current = settings;
+  const onSnapshotRef = useRef(onSnapshot);
+  onSnapshotRef.current = onSnapshot;
   const [fetchedCatalog, setFetchedCatalog] = useState<ProviderCatalogEntry[]>([]);
   const [runsOpen, setRunsOpen] = useState(false);
+  const [pushAction, setPushAction] = useState<'enable' | 'test' | null>(null);
 
   const actions = useActionFeedback();
-
-  const loadSettings = useCallback(async (silent = false) => {
-    if (!silent) {
-      setLoading(true);
-      setLoadError(null);
-    }
-    try {
-      const data = await pr11Api.getAutomationSettings();
-      setSettings(data);
-      setLoadError(null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not load automation settings';
-      setLoadError(msg);
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, []);
+  const { clearConfirmation, setConfirmation } = actions;
+  const push = usePushNotifications(snapshot.pushStatus.vapidPublicKey);
 
   useEffect(() => {
-    void loadSettings(false);
-  }, [loadSettings]);
+    const subscriber: SettingsViewSubscriber = {
+      applySettings: (next) => {
+        settingsRef.current = next;
+        setSettings(next);
+        setSlowLoad(false);
+      },
+      setNotice: (next) => {
+        setNotice(next);
+        if (next) setSlowLoad(false);
+      },
+      setConfirmation: (key, label, tone) => setConfirmation(key, label, tone),
+      clearConfirmation: (key) => clearConfirmation(key),
+      setBusyKeys: (keys) => setBusyKeys(keys),
+      onSnapshot: (snap) => onSnapshotRef.current(snap),
+      getSettings: () => settingsRef.current,
+    };
+    activeView = subscriber;
+    setBusyKeys(snapshotBusyKeys());
+    void loadAutomationSettings();
+    return () => {
+      if (activeView === subscriber) {
+        activeView = null;
+      }
+      if (activeWrites.size === 0) {
+        supersededWrites.length = 0;
+        activePendingVerify = null;
+      }
+    };
+  }, [clearConfirmation, setConfirmation]);
 
-  // Load dynamic provider catalog if parent did not supply one.
+  // Non-blocking slow-read affordance for initial read-only GET only (never blind-retrying writes).
+  useEffect(() => {
+    if (!loading) {
+      setSlowLoad(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setSlowLoad(true);
+    }, SETTINGS_SLOW_READ_MS);
+    return () => clearTimeout(timer);
+  }, [loading, slowLoad]);
+
+  // Load and refresh dynamic provider catalog if parent did not supply one.
   useEffect(() => {
     if (providerCatalog && providerCatalog.length > 0) return;
     let active = true;
     void pr11Api
       .getProviderCatalog()
       .then((entries) => {
-        if (active && entries.length > 0) setFetchedCatalog(entries);
+        if (active) setFetchedCatalog(entries);
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
-  }, [providerCatalog]);
+  }, [providerCatalog, snapshot.syncedAt]);
 
-  const catalogEntries = useMemo(() => {
+  const activeLiveCatalog = useMemo(() => {
     if (providerCatalog && providerCatalog.length > 0) return providerCatalog;
     if (fetchedCatalog.length > 0) return fetchedCatalog;
+    return [];
+  }, [providerCatalog, fetchedCatalog]);
+
+  const catalogEntries = useMemo(() => {
+    if (activeLiveCatalog.length > 0) return activeLiveCatalog;
     return buildFallbackProviderCatalog(snapshot.subscriptions, {
       activeProviderId: settings?.provider,
       activeModel: settings?.model,
     });
-  }, [providerCatalog, fetchedCatalog, snapshot.subscriptions, settings?.provider, settings?.model]);
+  }, [activeLiveCatalog, snapshot.subscriptions, settings?.provider, settings?.model]);
+
+  const savedModelRetired = useMemo(() => {
+    if (!settings?.provider || !settings?.model || activeLiveCatalog.length === 0) return false;
+    const entry = activeLiveCatalog.find((e) => e.providerId === settings.provider);
+    if (!entry) return true;
+    return entry.models.length > 0 && !entry.models.some((m) => m.id === settings.model);
+  }, [settings?.provider, settings?.model, activeLiveCatalog]);
 
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
-      await actions.runAction(
-        key,
-        'Saving',
-        async () => {
-          const updated = await pr11Api.updateAutomationSettings(patch);
-          setSettings(updated);
-          return updated;
-        },
-        {
-          confirmLabel,
-          onError: (err) => {
-            toast.error('Settings update failed', {
-              description: err instanceof Error ? err.message : 'Could not save settings',
-            });
-          },
-        }
-      );
+      await saveAutomationPatch(key, patch, confirmLabel);
     },
-    [actions]
+    []
   );
 
   const handleModelEffortSelect = useCallback(
@@ -208,95 +572,16 @@ export function AutomationSettingsView({
     [savePatch]
   );
 
-  const handleRunAll = useCallback(async () => {
-    await actions.runAction(
-      'run-all',
-      'Running all tasks',
-      async () => {
-        const res = await pr11Api.runAllAutomation();
-        if (res.snapshot) onSnapshot(res.snapshot);
-        if (res.settings) setSettings(res.settings);
-        else await loadSettings(true);
-        const runs = Array.isArray(res.runs) ? res.runs : res.run ? [res.run] : [];
-        const failedRuns = runs.filter((r) => r.status === 'error');
-        const skippedRuns = runs.filter((r) => r.status === 'skipped');
-        if (!res.ok || failedRuns.length > 0) {
-          const detail =
-            failedRuns
-              .map((r) => `${r.taskLabel || r.taskId}: ${r.error || 'failed'}`)
-              .join('; ') ||
-            res.summary ||
-            'One or more automation tasks failed.';
-          throw new Error(detail);
-        }
-        if (runs.length > 0 && skippedRuns.length === runs.length) {
-          actions.setConfirmation('run-all', 'Skipped', 'high');
-          toast.warning('Maintenance tasks skipped', {
-            description: res.summary || skippedRuns[0]?.summary || 'No tasks needed work.',
-          });
-          return res;
-        }
-        actions.setConfirmation('run-all', 'Completed', 'ok');
-        toast.success('Maintenance run finished', {
-          description: res.summary || 'All enabled tasks completed.',
-        });
-        return res;
-      },
-      {
-        onError: (err) => {
-          toast.error('Maintenance run failed', {
-            description: err instanceof Error ? err.message : 'Run failed',
-          });
-        },
-      }
-    );
-  }, [actions, onSnapshot, loadSettings]);
-
-  const handleRunTask = useCallback(
-    async (taskId: string, taskLabel: string) => {
-      await actions.runAction(
-        `run-task:${taskId}`,
-        'Running',
-        async () => {
-          const res = await pr11Api.runAutomationTask(taskId);
-          if (res.snapshot) onSnapshot(res.snapshot);
-          if (res.settings) setSettings(res.settings);
-          else await loadSettings(true);
-          const run = res.run ?? (Array.isArray(res.runs) ? res.runs[0] : undefined);
-          if (!res.ok || run?.status === 'error') {
-            throw new Error(run?.error || res.summary || `${taskLabel} failed`);
-          }
-          if (run?.status === 'skipped') {
-            actions.setConfirmation(`run-task:${taskId}`, 'Skipped', 'high');
-            toast.warning(`${taskLabel} skipped`, {
-              description: run.summary || res.summary || undefined,
-            });
-            return res;
-          }
-          actions.setConfirmation(`run-task:${taskId}`, 'Ran now', 'ok');
-          toast.success(`${taskLabel} finished`, {
-            description: res.summary || run?.summary || undefined,
-          });
-          return res;
-        },
-        {
-          onError: (err) => {
-            toast.error(`${taskLabel} failed`, {
-              description: err instanceof Error ? err.message : 'Task failed',
-            });
-          },
-        }
-      );
-    },
-    [actions, onSnapshot, loadSettings]
-  );
+  const handleRun = useCallback(async (task?: AutomationTaskConfig) => {
+    await runAutomationAction(task);
+  }, []);
 
   const enabledTaskCount = useMemo(
     () => (settings ? settings.tasks.filter((t) => t.enabled).length : 0),
     [settings]
   );
 
-  const runAllBusy = actions.isBusy('run-all');
+  const runAllBusy = busyKeys.has('run-all');
   const modelConfirm = actions.getConfirmation('model-effort');
   const intervalConfirm = actions.getConfirmation('interval');
 
@@ -310,10 +595,10 @@ export function AutomationSettingsView({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-4">
           <div className="min-w-0">
             <h1 className="font-display text-[22px] text-[var(--ink)]">
-              Automation &amp; Cleanup
+              Settings
             </h1>
             <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-              Background maintenance tasks share one model slot and interval schedule.
+              Automation &amp; cleanup, push notifications, local voice, and inbox priority rules.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -335,36 +620,72 @@ export function AutomationSettingsView({
               loading={runAllBusy}
               disabled={loading || !settings || enabledTaskCount === 0}
               data-run-all-automation
-              onClick={() => void handleRunAll()}
+              onClick={() => void handleRun()}
             >
               Run all now
             </Button>
           </div>
         </div>
 
-        {loading && !settings ? (
-          <div className="flex items-center gap-2.5 rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] px-5 py-8 text-[13px] text-[var(--ink-tertiary)]">
-            <Loader2 className="size-4 animate-spin" aria-hidden />
-            Loading automation settings...
-          </div>
-        ) : loadError && !settings ? (
+        {notice && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] px-5 py-4 text-[13px] text-[var(--u-urgent-ink)]"
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4 text-[13px]',
+              settings
+                ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
+                : 'border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+            )}
           >
             <div className="flex items-center gap-2.5">
               <AlertTriangle className="size-4 shrink-0" aria-hidden />
-              <span>Could not load automation settings: {loadError}</span>
+              <span>{notice.message}</span>
             </div>
-            <Button
-              type="button"
-              size="compact"
-              variant="secondary"
-              leadingIcon={RefreshCw}
-              onClick={() => void loadSettings(false)}
-            >
-              Retry
-            </Button>
+            {notice.retry && (
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                leadingIcon={RefreshCw}
+                onClick={notice.retry}
+              >
+                Retry
+              </Button>
+            )}
+          </div>
+        )}
+        {loading ? (
+          <div className="space-y-4">
+            {slowLoad && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-settings-slow-load
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-4 py-3 text-[12.5px] text-[var(--ink-secondary)]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Loader2
+                    className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
+                    aria-hidden
+                  />
+                  <span>Still loading automation settings…</span>
+                </div>
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  leadingIcon={RefreshCw}
+                  data-retry-settings-load
+                  onClick={() => {
+                    setSlowLoad(false);
+                    void loadAutomationSettings();
+                  }}
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+            <SettingsSkeleton />
           </div>
         ) : settings ? (
           <>
@@ -390,7 +711,7 @@ export function AutomationSettingsView({
                 </div>
                 <ToggleSwitch
                   checked={settings.enabled}
-                  disabled={actions.isBusy('master-toggle')}
+                  disabled={busyKeys.has('master-toggle')}
                   label="Automated maintenance"
                   dataAttr="master-automation"
                   onChange={(next) =>
@@ -426,15 +747,24 @@ export function AutomationSettingsView({
                 <ModelEffortPicker
                   entries={catalogEntries}
                   providerId={settings.provider}
-                  model={settings.model}
-                  effort={settings.effort}
+                  model={savedModelRetired ? '' : settings.model}
+                  effort={savedModelRetired ? null : settings.effort}
                   mode="popover"
                   triggerVariant="field"
                   side="bottom"
                   align="start"
-                  saving={actions.isBusy('model-effort')}
+                  onRefreshCatalog={() => onRefreshCatalog?.(false)}
+                  saving={busyKeys.has('model-effort')}
                   onSelect={handleModelEffortSelect}
                 />
+                {savedModelRetired && (
+                  <p
+                    data-retired-model-notice
+                    className="mt-2 text-[11.5px] leading-[16px] text-[var(--u-high-ink)]"
+                  >
+                    Previously configured model is no longer available in T3. Pick a current model above.
+                  </p>
+                )}
               </div>
 
               {/* Row 3: Schedule interval pills */}
@@ -472,7 +802,7 @@ export function AutomationSettingsView({
                         role="radio"
                         aria-checked={active}
                         data-interval-pill={opt.value}
-                        disabled={actions.isBusy('interval')}
+                        disabled={busyKeys.has('interval')}
                         onClick={() =>
                           void savePatch('interval', { intervalMinutes: opt.value }, 'Saved')
                         }
@@ -505,8 +835,8 @@ export function AutomationSettingsView({
                 <div className="space-y-2.5" data-automation-task-list>
                   {settings.tasks.map((task) => {
                     const statusMeta = RUN_STATUS_META[task.lastStatus] ?? RUN_STATUS_META.idle;
-                    const taskRunBusy = actions.isBusy(`run-task:${task.id}`) || task.lastStatus === 'running';
-                    const taskToggleBusy = actions.isBusy(`toggle-task:${task.id}`);
+                    const taskRunBusy = busyKeys.has(`run-task:${task.id}`) || task.lastStatus === 'running';
+                    const taskToggleBusy = busyKeys.has(`toggle-task:${task.id}`);
                     const taskConfirm = actions.getConfirmation(`run-task:${task.id}`);
 
                     return (
@@ -582,7 +912,7 @@ export function AutomationSettingsView({
                               loading={taskRunBusy}
                               disabled={runAllBusy}
                               data-run-task={task.id}
-                              onClick={() => void handleRunTask(task.id, task.label)}
+                              onClick={() => void handleRun(task)}
                             >
                               Run now
                             </Button>
@@ -711,6 +1041,180 @@ export function AutomationSettingsView({
             </section>
           </>
         ) : null}
+
+        {/* Push Notifications, Local Voice & Learned Priority/Noise Rules */}
+        <section
+          aria-label="Notifications, voice, and priority rules"
+          className="grid grid-cols-1 gap-4 lg:grid-cols-2"
+        >
+          <div
+            data-settings-push-voice
+            className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
+          >
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
+              <Bell className="size-4 text-[var(--brand)]" aria-hidden />
+              Push &amp; Local Voice
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+              Alerts fire only on unresolved human asks, faulty connectors, and subscriptions needing
+              sign-in. Quiet hours:{' '}
+              <span className="font-mono">
+                {String(snapshot.pushStatus.quietHoursPkt.start).padStart(2, '0')}:00-
+                {String(snapshot.pushStatus.quietHoursPkt.end).padStart(2, '0')}:00 PKT
+              </span>
+              .
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={push.busy}
+                data-enable-push
+                onClick={async () => {
+                  setPushAction('enable');
+                  try {
+                    const ok = await push.enable();
+                    if (ok) {
+                      const snap = await api.getSnapshot();
+                      onSnapshot(snap);
+                    }
+                  } catch (err) {
+                    toast.error('Push setup failed', { description: (err as Error).message });
+                  } finally {
+                    setPushAction(null);
+                  }
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--brand)] px-3 py-1.5 text-xs font-semibold text-[var(--on-brand)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-50"
+              >
+                {push.busy && pushAction === 'enable' ? (
+                  <Loader2 className="size-3.5 motion-safe:animate-spin" aria-hidden />
+                ) : (
+                  <BellRing className="size-3.5" aria-hidden />
+                )}
+                Enable Push ({snapshot.pushStatus.subscriptionCount})
+              </button>
+              <button
+                type="button"
+                disabled={push.busy || snapshot.pushStatus.subscriptionCount === 0}
+                data-send-test-push
+                onClick={async () => {
+                  setPushAction('test');
+                  try {
+                    await push.sendTest();
+                  } finally {
+                    setPushAction(null);
+                  }
+                }}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--ink)] outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--brand)] disabled:opacity-40"
+              >
+                {push.busy && pushAction === 'test' && (
+                  <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+                )}
+                Send Test
+              </button>
+            </div>
+            {push.status && (
+              <p className="mt-2 text-xs text-[var(--ink-secondary)]">{push.status}</p>
+            )}
+            <div className="mt-4 flex items-center justify-between border-t border-[var(--hairline)] pt-3 text-xs">
+              <span className="flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                <Mic className="size-3.5" aria-hidden />
+                faster-whisper ({snapshot.voiceStatus.model})
+              </span>
+              <span
+                className={`font-mono ${
+                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]'
+                }`}
+              >
+                {snapshot.voiceStatus.available
+                  ? snapshot.voiceStatus.warm
+                    ? 'Warm'
+                    : 'Ready'
+                  : 'Not installed'}
+              </span>
+            </div>
+          </div>
+
+          <div
+            data-settings-rules
+            className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4"
+          >
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ink)]">
+              <SlidersHorizontal className="size-4 text-[var(--brand)]" aria-hidden />
+              Priority &amp; Noise Rules ({snapshot.rules.length})
+            </h2>
+            {snapshot.rules.length === 0 ? (
+              <p className="mt-2 text-xs leading-relaxed text-[var(--ink-tertiary)]">
+                No custom rules yet. Change a card&apos;s priority or hide noisy alerts to teach the
+                inbox.
+              </p>
+            ) : (
+              <div className="mt-3 divide-y divide-[var(--hairline)]">
+                {snapshot.rules.map((r) => (
+                  <div
+                    key={r.id}
+                    data-rule-row={r.id}
+                    className="flex items-center justify-between gap-2 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium capitalize ${
+                            r.ruleType === 'suppress'
+                              ? 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+                              : r.ruleType === 'boost'
+                                ? 'bg-[var(--brand-soft)] text-[var(--brand-ink)]'
+                                : 'bg-[var(--surface-subtle)] text-[var(--ink-tertiary)]'
+                          }`}
+                        >
+                          {r.ruleType}
+                        </span>
+                        <span className="truncate font-medium text-[var(--ink)]">{r.reason}</span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]">
+                        {r.matchField} = &ldquo;{r.matchValue}&rdquo;
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={r.active}
+                        aria-label={`${r.active ? 'Disable' : 'Enable'} rule ${r.reason}`}
+                        data-rule-toggle={r.id}
+                        onClick={async () => {
+                          try {
+                            const res = await api.toggleRule(r.id, !r.active);
+                            onSnapshot(res.snapshot);
+                          } catch (err) {
+                            toast.error('Rule update failed', { description: (err as Error).message });
+                          }
+                        }}
+                        className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] px-2 py-0.5 text-[11px] text-[var(--ink-secondary)] outline-none hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      >
+                        {r.active ? 'On' : 'Off'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete rule ${r.reason}`}
+                        data-rule-delete={r.id}
+                        onClick={async () => {
+                          try {
+                            const res = await api.deleteRule(r.id);
+                            onSnapshot(res.snapshot);
+                          } catch (err) {
+                            toast.error('Rule delete failed', { description: (err as Error).message });
+                          }
+                        }}
+                        className="cursor-pointer rounded p-1 text-[var(--ink-tertiary)] outline-none hover:text-[var(--u-urgent-ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+                      >
+                        <Trash2 className="size-3.5" aria-hidden />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
       </div>
     </div>
   );

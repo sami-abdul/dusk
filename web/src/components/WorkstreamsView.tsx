@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   ExternalLink,
   GitPullRequest,
   Loader2,
@@ -17,20 +20,43 @@ import {
 import {
   buildFallbackProviderCatalog,
   ModelEffortPicker,
+  reconcileSelectionWithCatalog,
   resolveValidEffort,
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { InlineMediaSkeleton, TimelineSkeleton } from '@/components/LoadingSkeleton';
 import { MarkdownText } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
+import { SignalMeter } from '@/components/SignalMeter';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
-import { api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import { ToneBadge } from '@/components/ToneBadge';
+import { URGENCY_TONE } from '@/lib/card-kinds';
+import {
+  api,
+  assertMutationResult,
+  formatPktTime,
+  formatRelativeTime,
+  notifyUnauthorized,
+  safeHttpUrl,
+} from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import { inferProviderFamily, MODEL_PRESETS_BY_PROVIDER } from '@/lib/subscriptions';
-import type { DashboardSnapshot, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
+import type { DashboardSnapshot, InboxCard, OpenPullRequest, ThreadMessageItem, Workstream } from '@/lib/types';
+import {
+  formatDueChip,
+  getRemainingDecisionItems,
+  getUrgencyLevel,
+  getUrgencyStyle,
+  getWorkstreamBlockingMap,
+  sortBlockedWorkstreams,
+  sortOpenCards,
+  type UrgencyLevel,
+} from '@/lib/urgency';
 import { cn } from '@/lib/utils';
 
 /** One fact in a workstream's meta line, led by its own separator dot. */
@@ -41,18 +67,173 @@ const META_FACT =
 const PR_CHIP =
   'inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs';
 
+export interface SettleT3Notice {
+  message: string;
+  threadLink: string | null;
+}
+
+export interface SettleWorkstreamResult {
+  status: 'settled' | 'requires_t3_action' | 'error';
+  message: string;
+  threadLink?: string | null;
+  snapshot?: DashboardSnapshot;
+}
+
+const inFlightSettleThreads = new Set<string>();
+const settleT3NoticesByThread = new Map<string, SettleT3Notice>();
+
+export function getSettleT3Notice(threadId: string): SettleT3Notice | null {
+  return settleT3NoticesByThread.get(threadId) ?? null;
+}
+
+export function clearSettleT3Notices(): void {
+  settleT3NoticesByThread.clear();
+  inFlightSettleThreads.clear();
+}
+
+/**
+ * Calls `POST /api/threads/:threadId/settle` and preserves structured `403` responses with
+ * `requiresT3Action: true` and optional `threadLink` so full-access threads show an honest
+ * notice with a validated `"Open in T3"` link instead of a generic failure.
+ */
+export async function requestSettleWorkstream(
+  ws: Pick<Workstream, 'threadId' | 'title' | 'threadLink'>,
+  fetchImpl: typeof fetch = fetch
+): Promise<SettleWorkstreamResult> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`/api/threads/${encodeURIComponent(ws.threadId)}/settle`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  } catch (err) {
+    return {
+      status: 'error',
+      message: err instanceof Error && err.message ? err.message : 'Check the T3 connection.',
+    };
+  }
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  let payload: Record<string, unknown> | null = null;
+  if (contentType.includes('application/json')) {
+    try {
+      const parsed = (await res.json()) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!res.ok) {
+    if (res.status === 401) notifyUnauthorized();
+    const serverError =
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `HTTP ${res.status}`;
+    if (res.status === 403 && payload?.requiresT3Action === true) {
+      const hasExplicitLink =
+        typeof payload.threadLink === 'string' && payload.threadLink.trim().length > 0;
+      const rawLink = hasExplicitLink ? (payload.threadLink as string) : ws.threadLink;
+      const safeLink = safeT3Link(rawLink);
+      return {
+        status: 'requires_t3_action',
+        message:
+          typeof payload.error === 'string' && payload.error.trim()
+            ? payload.error.trim()
+            : 'T3 requires settling full-access threads directly in T3.',
+        threadLink: safeLink,
+      };
+    }
+    return { status: 'error', message: serverError };
+  }
+
+  try {
+    const validated = assertMutationResult(
+      (payload ?? {}) as { ok?: boolean; error?: string; snapshot?: DashboardSnapshot }
+    );
+    return {
+      status: 'settled',
+      message: `Settled ${ws.title}`,
+      snapshot: validated.snapshot,
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      message: err instanceof Error && err.message ? err.message : 'Incomplete or malformed response from server',
+    };
+  }
+}
+
+export async function settleWorkstreamWithFeedback(args: {
+  stream: Pick<Workstream, 'threadId' | 'title' | 'threadLink'>;
+  onSnapshot: (snap: DashboardSnapshot) => void;
+  fetchImpl?: typeof fetch;
+  openExternal?: (url: string) => void;
+}): Promise<SettleWorkstreamResult> {
+  const { stream, onSnapshot, fetchImpl = fetch, openExternal } = args;
+  const result = await requestSettleWorkstream(stream, fetchImpl);
+  if (result.status === 'settled' && result.snapshot) {
+    settleT3NoticesByThread.delete(stream.threadId);
+    onSnapshot(result.snapshot);
+    toast.success(`Settled ${stream.title}`);
+    return result;
+  }
+  if (result.status === 'requires_t3_action') {
+    const safeLink = result.threadLink ?? null;
+    settleT3NoticesByThread.set(stream.threadId, {
+      message: result.message,
+      threadLink: safeLink,
+    });
+    toast.warning('Settle directly in T3', {
+      description: result.message,
+      action: safeLink
+        ? {
+            label: 'Open in T3',
+            onAction: () => {
+              if (openExternal) {
+                openExternal(safeLink);
+              } else if (typeof window !== 'undefined') {
+                window.open(safeLink, '_blank', 'noopener,noreferrer');
+              }
+            },
+          }
+        : undefined,
+    });
+    return result;
+  }
+  toast.error('Could not settle thread', {
+    description: result.message || 'Check the T3 connection.',
+  });
+  return result;
+}
+
 interface WorkstreamsViewProps {
+  settlingThreadIds: Readonly<Record<string, string>>;
+  onSettle: (stream: Workstream) => void;
   snapshot: DashboardSnapshot;
   workspaceFilter: string;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   highlightWorkstreamId?: string | null;
   onHighlightHandled?: () => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
-  onJumpToCard: (threadId: string) => void;
+  onJumpToCard: (threadId: string, cardId?: string) => void;
   onNewWorkstream?: () => void;
+  /** Optional clock override for deterministic deadline badges & ordering in tests. */
+  nowMs?: number;
 }
 
 type StreamFilter = 'all' | 'blocked' | 'running';
+
+export function matchesStreamFilter(stream: Workstream, filter: StreamFilter): boolean {
+  if (filter === 'running') return stream.hasActiveRun === true;
+  if (filter === 'blocked') return stream.blockedOnMeCount > 0;
+  return true;
+}
 
 function ciDotClass(state: OpenPullRequest['checksState']): { cls: string; label: string } | null {
   if (state === 'passing') return { cls: 'bg-[var(--ok)]', label: 'CI passing' };
@@ -62,24 +243,87 @@ function ciDotClass(state: OpenPullRequest['checksState']): { cls: string; label
 }
 
 export function WorkstreamsView({
+  settlingThreadIds,
+  onSettle: _onSettle,
   snapshot,
   workspaceFilter,
   providerCatalog = [],
+  onRefreshCatalog,
   highlightWorkstreamId,
   onHighlightHandled,
   onSnapshot,
   onJumpToCard,
   onNewWorkstream,
+  nowMs,
 }: WorkstreamsViewProps) {
+  const [clockNowMs, setClockNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (nowMs !== undefined) return;
+    const timer = window.setInterval(() => setClockNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [nowMs]);
+  const effectiveNowMs = nowMs ?? clockNowMs;
   const [statusFilter, setStatusFilter] = useState<StreamFilter>('all');
   const [query, setQuery] = useState('');
-  const [idleOpen, setIdleOpen] = useState(false);
+  const [idleOpen, setIdleOpen] = useState(true);
   const [configuringId, setConfiguringId] = useState<string | null>(null);
   const [selectedSub, setSelectedSub] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [selectedEffort, setSelectedEffort] = useState<string | null>(null);
   const [selectedEffortOptionId, setSelectedEffortOptionId] = useState<string | null>(null);
   const [laneBusyThreadIds, setLaneBusyThreadIds] = useState<Set<string>>(() => new Set());
+  const [localSettlingIds, setLocalSettlingIds] = useState<Set<string>>(() => new Set(inFlightSettleThreads));
+  const [settleNotices, setSettleNotices] = useState<Record<string, SettleT3Notice>>(() =>
+    Object.fromEntries(settleT3NoticesByThread.entries())
+  );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleSettle = useCallback(
+    async (ws: Workstream) => {
+      if (inFlightSettleThreads.has(ws.threadId) || Object.hasOwn(settlingThreadIds, ws.threadId)) {
+        return;
+      }
+      inFlightSettleThreads.add(ws.threadId);
+      setLocalSettlingIds((prev) => {
+        const next = new Set(prev);
+        next.add(ws.threadId);
+        return next;
+      });
+      try {
+        await settleWorkstreamWithFeedback({ stream: ws, onSnapshot });
+        if (mountedRef.current) {
+          setSettleNotices(Object.fromEntries(settleT3NoticesByThread.entries()));
+        }
+      } finally {
+        inFlightSettleThreads.delete(ws.threadId);
+        if (mountedRef.current) {
+          setLocalSettlingIds((prev) => {
+            if (!prev.has(ws.threadId)) return prev;
+            const next = new Set(prev);
+            next.delete(ws.threadId);
+            return next;
+          });
+        }
+      }
+    },
+    [onSnapshot, settlingThreadIds]
+  );
+
+  const dismissSettleNotice = useCallback((threadId: string) => {
+    settleT3NoticesByThread.delete(threadId);
+    setSettleNotices((prev) => {
+      if (!Object.hasOwn(prev, threadId)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+  }, []);
   const [peekThreadId, setPeekThreadId] = useState<string | null>(null);
   const [peekMessages, setPeekMessages] = useState<ThreadMessageItem[]>([]);
   const [expandedPeekIds, setExpandedPeekIds] = useState<Set<string>>(() => new Set());
@@ -117,21 +361,87 @@ export function WorkstreamsView({
     return m;
   }, [snapshot.workspaces]);
 
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const matchedOpenCardByThread = useMemo(() => {
+    const map = new Map<string, { card: InboxCard; effectiveCard: InboxCard; matchedItemAsk: string | null }>();
+    if (!normalizedQuery) return map;
+    const openByThread = new Map<string, InboxCard[]>();
+    for (const c of snapshot.cards) {
+      if (c.status !== 'open' || !c.threadId) continue;
+      const list = openByThread.get(c.threadId);
+      if (list) list.push(c);
+      else openByThread.set(c.threadId, [c]);
+    }
+    for (const [threadId, threadCards] of openByThread) {
+      const sorted = sortOpenCards(threadCards, effectiveNowMs);
+      for (const c of sorted) {
+        const remainingItems = getRemainingDecisionItems(c);
+        const searchableItems = remainingItems.length > 0 ? remainingItems : (c.items ?? []);
+        const matchedItem = searchableItems.find((it) =>
+          `${it.ask} ${it.defaultAction}`.toLowerCase().includes(normalizedQuery)
+        );
+        if (matchedItem) {
+          const effectiveCard: InboxCard =
+            searchableItems.length > 1
+              ? {
+                  ...c,
+                  summary: matchedItem.ask,
+                  items: [matchedItem],
+                  dueAt: matchedItem.deadlineAt ?? null,
+                  defaultDeadlinePkt: matchedItem.deadlinePkt ?? null,
+                  metadata: { ...c.metadata, answeredDecisions: undefined },
+                }
+              : c;
+          map.set(threadId, { card: c, effectiveCard, matchedItemAsk: matchedItem.ask });
+          break;
+        }
+        if (`${c.summary} ${c.title}`.toLowerCase().includes(normalizedQuery)) {
+          map.set(threadId, { card: c, effectiveCard: c, matchedItemAsk: null });
+          break;
+        }
+      }
+    }
+    return map;
+  }, [snapshot.cards, normalizedQuery, effectiveNowMs]);
+
+  const effectiveBlockingCards = useMemo(() => {
+    if (!normalizedQuery || matchedOpenCardByThread.size === 0) return snapshot.cards;
+    const out: InboxCard[] = [];
+    const replaced = new Set<string>();
+    for (const c of snapshot.cards) {
+      if (c.status === 'open' && c.threadId) {
+        const match = matchedOpenCardByThread.get(c.threadId);
+        if (match) {
+          if (!replaced.has(c.threadId)) {
+            replaced.add(c.threadId);
+            out.push(match.effectiveCard);
+          }
+          continue;
+        }
+      }
+      out.push(c);
+    }
+    return out;
+  }, [snapshot.cards, normalizedQuery, matchedOpenCardByThread]);
+
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
     return snapshot.workstreams.filter((w) => {
       if (workspaceFilter !== 'all' && w.workspace !== workspaceFilter) return false;
-      if (statusFilter === 'blocked' && w.status !== 'needs_you' && w.status !== 'failed') {
-        return false;
-      }
-      if (statusFilter === 'running' && w.status !== 'running') return false;
-      if (!q) return true;
+      if (!matchesStreamFilter(w, statusFilter)) return false;
+      if (!normalizedQuery) return true;
+      if (matchedOpenCardByThread.has(w.threadId)) return true;
       const prText = w.openPrs.map((p) => `${p.repository}#${p.number} ${p.title ?? ''}`).join(' ');
       return `${w.title} ${w.activeModel} ${prText} ${w.blockedOnMeSummary.join(' ')}`
         .toLowerCase()
-        .includes(q);
+        .includes(normalizedQuery);
     });
-  }, [snapshot.workstreams, workspaceFilter, statusFilter, query]);
+  }, [snapshot.workstreams, workspaceFilter, statusFilter, normalizedQuery, matchedOpenCardByThread]);
+
+  const blockingByThread = useMemo(
+    () => getWorkstreamBlockingMap(effectiveBlockingCards, effectiveNowMs),
+    [effectiveBlockingCards, effectiveNowMs]
+  );
 
   const groups = useMemo(() => {
     const blocked: Workstream[] = [];
@@ -139,14 +449,20 @@ export function WorkstreamsView({
     const waiting: Workstream[] = [];
     const idle: Workstream[] = [];
     for (const w of filtered) {
-      if (w.status === 'failed' || w.status === 'needs_you') blocked.push(w);
-      else if (w.status === 'running') running.push(w);
+      if (statusFilter === 'running') running.push(w);
+      else if (statusFilter === 'blocked' || w.status === 'failed' || w.status === 'needs_you' || w.blockedOnMeCount > 0) {
+        blocked.push(w);
+      } else if (w.hasActiveRun) running.push(w);
       else if (w.status === 'waiting_others' || w.openPrs.length > 0) waiting.push(w);
       else idle.push(w);
     }
-    blocked.sort((a, b) => (a.status === 'failed' ? -1 : 0) - (b.status === 'failed' ? -1 : 0));
-    return { blocked, running, waiting, idle };
-  }, [filtered]);
+    return {
+      blocked: sortBlockedWorkstreams(blocked, effectiveBlockingCards, effectiveNowMs),
+      running,
+      waiting,
+      idle,
+    };
+  }, [filtered, statusFilter, effectiveBlockingCards, effectiveNowMs]);
 
   const healthySubs = useMemo(
     () => snapshot.subscriptions.filter((s) => s.canServe),
@@ -171,12 +487,17 @@ export function WorkstreamsView({
       const catEntry = catalogEntries.find((e) => e.providerId === targetProviderId);
       const targetSub = snapshot.subscriptions.find((s) => s.providerId === targetProviderId);
       const targetFamily = inferProviderFamily(catEntry?.provider || targetSub?.provider || targetProviderId);
+      const hasLiveCatalog = Boolean(catEntry && catEntry.models.length > 0 && providerCatalog.length > 0);
       const presets =
         catEntry && catEntry.models.length > 0
           ? catEntry.models.map((m) => m.id)
           : (MODEL_PRESETS_BY_PROVIDER[targetFamily] ?? []);
       const currentSub = snapshot.subscriptions.find((s) => s.providerId === currentProvider);
       const currentFamily = inferProviderFamily(currentSub?.provider || currentProvider);
+      if (hasLiveCatalog) {
+        if (currentModel && presets.includes(currentModel)) return currentModel;
+        return catEntry?.defaultModel ?? presets[0] ?? '';
+      }
       if (
         currentModel &&
         currentModel !== 'unknown' &&
@@ -188,8 +509,34 @@ export function WorkstreamsView({
       }
       return catEntry?.defaultModel ?? presets[0] ?? '';
     },
-    [catalogEntries, snapshot.subscriptions]
+    [catalogEntries, providerCatalog.length, snapshot.subscriptions]
   );
+
+  // Immediately clear or replace retired models/providers from in-memory workstream config state on catalog refresh.
+  useEffect(() => {
+    if (!configuringId || providerCatalog.length === 0 || !selectedSub) return;
+    const reconciled = reconcileSelectionWithCatalog(providerCatalog, {
+      providerId: selectedSub,
+      model: selectedModel,
+      effort: selectedEffort,
+      effortOptionId: selectedEffortOptionId,
+    });
+    if (!reconciled.changed) return;
+    if (reconciled.providerRemoved) {
+      const fallbackEntry = providerCatalog.find((e) => e.status === 'ok') ?? providerCatalog[0];
+      const fallbackModel = fallbackEntry?.models[0] ?? null;
+      const fallbackEff = resolveValidEffort(fallbackModel, null);
+      setSelectedSub(fallbackEntry?.providerId ?? '');
+      setSelectedModel(fallbackModel?.id ?? '');
+      setSelectedEffort(fallbackEff.effort);
+      setSelectedEffortOptionId(fallbackEff.optionId);
+      return;
+    }
+    setSelectedSub(reconciled.providerId);
+    setSelectedModel(reconciled.model);
+    setSelectedEffort(reconciled.effort);
+    setSelectedEffortOptionId(reconciled.effortOptionId);
+  }, [configuringId, providerCatalog, selectedSub, selectedModel, selectedEffort, selectedEffortOptionId]);
 
   const loadPeekMessages = useCallback(
     async (threadId: string, versionKey: string, force = false) => {
@@ -242,25 +589,43 @@ export function WorkstreamsView({
 
   const renderStreamRow = (ws: Workstream) => {
     const isConfigOpen = configuringId === ws.id;
+    const settling = Object.hasOwn(settlingThreadIds, ws.threadId) || localSettlingIds.has(ws.threadId);
+    const settleNotice = settleNotices[ws.threadId] ?? null;
     const isPeekOpen = peekThreadId === ws.threadId;
-    const topAsk = ws.blockedOnMeSummary[0] ?? null;
+    const matchedOpenEntry = normalizedQuery ? (matchedOpenCardByThread.get(ws.threadId) ?? null) : null;
+    const matchedOpenCard = matchedOpenEntry?.card;
+    const matchedSummary = normalizedQuery
+      ? ws.blockedOnMeSummary.find((s) => s.toLowerCase().includes(normalizedQuery))
+      : undefined;
+    const topAsk =
+      matchedOpenEntry?.matchedItemAsk ??
+      (matchedOpenCard ? matchedOpenCard.summary || matchedOpenCard.title : null) ??
+      matchedSummary ??
+      ws.blockedOnMeSummary[0] ??
+      null;
     const extraAsks = Math.max(0, ws.blockedOnMeSummary.length - 1);
+    const isBlockedStream =
+      ws.status === 'failed' || ws.status === 'needs_you' || ws.blockedOnMeCount > 0;
+    const blockingMeta = isBlockedStream ? (blockingByThread.get(ws.threadId) ?? null) : null;
+    const displayCard = matchedOpenEntry?.effectiveCard ?? blockingMeta?.primaryCard ?? null;
+    const due = isBlockedStream
+      ? displayCard
+        ? formatDueChip(displayCard, effectiveNowMs)
+        : (blockingMeta?.due ?? null)
+      : null;
+    const blockingUrgency: UrgencyLevel | null = isBlockedStream
+      ? displayCard
+        ? getUrgencyLevel(displayCard, effectiveNowMs)
+        : ws.status === 'failed'
+          ? 'urgent'
+          : 'normal'
+      : null;
+    const blockingUrgencyStyle = blockingUrgency ? getUrgencyStyle(blockingUrgency) : null;
 
     const statusDot =
-      ws.status === 'failed' ? (
-        <span className="relative flex size-2.5 shrink-0 items-center justify-center">
-          <span className="ci-urgent-ring absolute inset-0 rounded-full bg-[var(--u-urgent)]" />
-          <span
-            className="relative size-2 rounded-full bg-[var(--u-urgent)]"
-            style={{ boxShadow: '0 0 10px var(--u-urgent-glow)' }}
-          />
-        </span>
-      ) : ws.status === 'needs_you' ? (
-        <span
-          className="size-2 shrink-0 rounded-full bg-[var(--u-high)]"
-          style={{ boxShadow: '0 0 8px var(--u-high-glow)' }}
-        />
-      ) : ws.status === 'running' ? (
+      isBlockedStream && blockingUrgency ? (
+        <SignalMeter level={blockingUrgency} pulse={ws.status === 'failed'} />
+      ) : ws.hasActiveRun ? (
         <span className="ci-breathe size-2 shrink-0 rounded-full bg-[var(--brand)]" />
       ) : (
         <span className="size-1.5 shrink-0 rounded-full bg-[var(--u-low)]" />
@@ -270,7 +635,13 @@ export function WorkstreamsView({
       <div
         key={ws.id}
         data-workstream-id={ws.id}
-        className="rounded-2xl border border-[var(--hairline)] bg-[var(--surface)] p-4 transition-colors hover:border-[var(--hairline-strong)]"
+        data-urgency={blockingUrgency ?? undefined}
+        className={cn(
+          'rounded-2xl border p-4 transition-colors hover:border-[var(--hairline-strong)]',
+          blockingUrgency === 'urgent'
+            ? 'border-[var(--u-urgent-edge)] bg-[var(--u-urgent-wash)]'
+            : 'border-[var(--hairline)] bg-[var(--surface)]'
+        )}
       >
         {/* The title column asks for 14rem before it shares the line, so on a phone the actions
             drop under it instead of squeezing the title into a sliver */}
@@ -289,6 +660,24 @@ export function WorkstreamsView({
                   Failed
                 </span>
               )}
+              {blockingUrgency && blockingUrgencyStyle && (
+                <ToneBadge
+                  data-workstream-urgency={blockingUrgency}
+                  tone={URGENCY_TONE[blockingUrgency]}
+                >
+                  {blockingUrgencyStyle.label}
+                </ToneBadge>
+              )}
+              {due && (
+                <ToneBadge
+                  data-workstream-deadline
+                  tone={due.tone === 'overdue' ? 'urgent' : due.tone === 'soon' ? 'high' : 'neutral'}
+                  numeric
+                  icon={<Clock className="size-2.5" strokeWidth={2} aria-hidden />}
+                >
+                  {due.label}
+                </ToneBadge>
+              )}
             </div>
             {/* Each fact brings its own dot and the row is pulled left by the dot's width under
                 a clipping parent, so a wrapped line never starts or ends on a stray separator */}
@@ -302,7 +691,7 @@ export function WorkstreamsView({
                   })()}
                 </span>
                 <span className={cn(META_FACT, 'tabular-nums')}>active {formatRelativeTime(ws.lastActivityAt)}</span>
-                {ws.runningWorkersCount > 0 && (
+                {ws.hasActiveRun && ws.runningWorkersCount > 0 && (
                   <span className={cn(META_FACT, 'text-[var(--brand-ink)]')}>
                     {ws.runningWorkersCount} worker{ws.runningWorkersCount === 1 ? '' : 's'} running
                   </span>
@@ -315,7 +704,7 @@ export function WorkstreamsView({
             {ws.blockedOnMeCount > 0 && (
               <button
                 type="button"
-                onClick={() => onJumpToCard(ws.threadId)}
+                onClick={() => onJumpToCard(ws.threadId, matchedOpenCard?.id)}
                 className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--u-high-soft)] px-2.5 text-xs font-medium text-[var(--u-high-ink)] transition-opacity hover:opacity-90"
               >
                 Answer
@@ -337,12 +726,25 @@ export function WorkstreamsView({
             </button>
             <button
               type="button"
+              aria-label={`Settle ${ws.title}`}
+              title="Settle in T3 and close outstanding asks"
+              disabled={settling}
+              aria-busy={settling}
+              onClick={() => void handleSettle(ws)}
+              className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink)] disabled:opacity-60"
+            >
+              {settling ? <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden /> : <CheckCircle2 className="size-3.5" />}
+              {settling ? 'Settling…' : 'Settle'}
+            </button>
+            <button
+              type="button"
               aria-label={`Configure ${ws.title}`}
               title="Model and lane"
               onClick={() => {
                 if (isConfigOpen) {
                   setConfiguringId(null);
                 } else {
+                  onRefreshCatalog?.(false);
                   setConfiguringId(ws.id);
                   const current = snapshot.subscriptions.find(
                     (s) => s.providerId === ws.activeProvider && s.state !== 'signed_out'
@@ -392,11 +794,47 @@ export function WorkstreamsView({
           </div>
         </div>
 
+        {/* Inline notice when T3 requires settling full-access threads directly in T3 */}
+        {settleNotice && (
+          <div
+            role="alert"
+            data-settle-t3-notice={ws.threadId}
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-xs text-[var(--u-high-ink)]"
+          >
+            <span className="inline-flex min-w-0 flex-1 items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{settleNotice.message}</span>
+            </span>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {settleNotice.threadLink && (
+                <a
+                  href={settleNotice.threadLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-settle-open-t3
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--u-high-edge)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--hover)]"
+                >
+                  <span>Open in T3</span>
+                  <ExternalLink className="size-3" aria-hidden />
+                </a>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss settle notice"
+                onClick={() => dismissSettleNotice(ws.threadId)}
+                className="inline-flex h-7 items-center rounded-lg px-2 text-xs text-[var(--u-high-ink)] opacity-80 transition-opacity hover:opacity-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Single-line top blocking ask */}
         {topAsk && (
           <button
             type="button"
-            onClick={() => onJumpToCard(ws.threadId)}
+            onClick={() => onJumpToCard(ws.threadId, matchedOpenCard?.id)}
             className="mt-3 flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--u-high)]/20 bg-[var(--u-high-soft)]/50 px-3 py-2 text-left text-xs text-[var(--ink)] transition-colors hover:bg-[var(--u-high-soft)]"
           >
             <span className="line-clamp-1 font-medium">{topAsk}</span>
@@ -590,7 +1028,7 @@ export function WorkstreamsView({
                               : 'border-[var(--hairline-strong)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)] disabled:opacity-50'
                           }`}
                         >
-                          {isLaneBusy && !isCurrentLane && <Loader2 className="size-3 animate-spin" />}
+                          {isLaneBusy && !isCurrentLane && <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />}
                           {laneVal} lane
                         </button>
                       );
@@ -627,17 +1065,30 @@ export function WorkstreamsView({
                     }
                     className="inline-flex items-center gap-1 hover:text-[var(--ink)] disabled:opacity-50"
                   >
-                    <RefreshCw className={`size-3 ${peekLoading ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`size-3 ${peekLoading ? 'motion-safe:animate-spin' : ''}`} aria-hidden />
                     Refresh
                   </button>
                 </div>
                 {peekLoading ? (
-                  <div className="flex items-center gap-2 py-4 text-xs text-[var(--ink-tertiary)]">
-                    <Loader2 className="size-3.5 animate-spin" />
-                    Loading recent turns...
-                  </div>
+                  <TimelineSkeleton count={3} compact label="Loading recent turns" />
                 ) : peekError ? (
-                  <p className="py-2 text-xs text-[var(--u-urgent-ink)]">{peekError}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-[var(--u-urgent-ink)]">
+                    <span>{peekError}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void loadPeekMessages(
+                          ws.threadId,
+                          `${ws.itemCount}:${ws.lastActivityAt}`,
+                          true
+                        )
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+                    >
+                      <RefreshCw className="size-3" aria-hidden />
+                      Retry
+                    </button>
+                  </div>
                 ) : peekMessages.length === 0 ? (
                   <p className="py-2 text-xs text-[var(--ink-tertiary)]">No messages available.</p>
                 ) : (
@@ -708,11 +1159,18 @@ export function WorkstreamsView({
                             <span>{formatPktTime(m.createdAt)}</span>
                           </div>
                           <MarkdownText content={shownText} compact />
+                          {fullLoading && (
+                            <InlineMediaSkeleton
+                              variant="message"
+                              label="Loading full message"
+                              className="mt-1.5 border-t border-[var(--hairline)] pt-2"
+                            />
+                          )}
                           {isLong && (
                             <div className="mt-1.5 flex flex-wrap items-center gap-3 border-t border-[var(--hairline)] pt-1.5 text-[11px]">
                               <span className="text-[var(--ink-tertiary)]">
                                 {fullLoading
-                                  ? 'Loading full message…'
+                                  ? 'Fetching full message'
                                   : isExpanded && !stillServerTruncated
                                     ? 'Showing full message'
                                     : stillServerTruncated
@@ -726,17 +1184,24 @@ export function WorkstreamsView({
                                 disabled={fullLoading}
                                 data-peek-expand={m.id}
                                 onClick={() => void toggleExpand()}
-                                className="font-medium text-[var(--brand-ink)] underline-offset-2 hover:underline disabled:opacity-50"
+                                className="inline-flex items-center gap-1 font-medium text-[var(--brand-ink)] underline-offset-2 hover:underline disabled:opacity-60"
                               >
-                                {fullLoading
-                                  ? 'Loading…'
-                                  : isExpanded && !stillServerTruncated
-                                    ? 'Show less'
-                                    : stillServerTruncated
-                                      ? fullError
-                                        ? 'Retry full message'
-                                        : 'Load full message'
-                                      : 'Show full message'}
+                                {fullLoading ? (
+                                  <>
+                                    <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden />
+                                    <span>Loading</span>
+                                  </>
+                                ) : isExpanded && !stillServerTruncated ? (
+                                  'Show less'
+                                ) : stillServerTruncated ? (
+                                  fullError ? (
+                                    'Retry full message'
+                                  ) : (
+                                    'Load full message'
+                                  )
+                                ) : (
+                                  'Show full message'
+                                )}
                               </button>
                               {ws.blockedOnMeCount > 0 && (
                                 <button

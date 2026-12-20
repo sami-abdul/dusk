@@ -88,7 +88,7 @@ const AUTOMATED_LOCAL_PARTS = new Set([
 ]);
 
 /** "Nobody reads replies" markers, wherever they sit in the address or the display name. */
-const AUTOMATED_SENDER_TOKEN_RE = /no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon/i;
+const AUTOMATED_SENDER_TOKEN_RE = /no[\s-_.]?reply|do[\s-_.]?not[\s-_.]?reply|mailer[\s-_.]?daemon/i;
 
 const AUTOMATED_DISPLAY_NAME_RE =
   /^(?:automated\b.*|.*\bautomated (?:message|email|alert|notification|reminder|report)s?)$/i;
@@ -127,8 +127,13 @@ const AUTOMATED_SUBJECT_RE = new RegExp(
 );
 
 /** Bulk-mail and do-not-reply footers. Checked on email bodies only, never on chat messages. */
-const AUTOMATED_BODY_RE =
-  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|^\s*(?:click\s+here\s+to\s+)?unsubscribe\.?\s*$|\bclick\s+here\s+to\s+unsubscribe\b|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences|\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/im;
+const HARD_AUTOMATED_BODY_RE =
+  /\bdo[- ]not[- ]reply\b(?! to (?:all|everyone|the group))|please don[’']?t reply to this|view (?:this )?(?:email |message )?in (?:your |a )?browser|this is an automated (?:message|email|notification|response)|automatically generated (?:message|email)|you(?:['’]re| are) receiving this (?:email|message|notification) because/im;
+
+const UNSUBSCRIBE_BODY_RE =
+  /(?:click\s+here\s+to\s+|to\s+)?unsubscribe(?:\s+(?:from\s+(?:this|these|all|our|future)|here|below|at\s+any\s+time)|\s*[|·•—–-])|^\s*(?:click\s+here\s+to\s+)?unsubscribe\.?\s*$|\bclick\s+here\s+to\s+unsubscribe\b|\bunsubscribe\s*:\s*https?:\/\/|manage (?:your )?(?:email |notification |subscription )?preferences/im;
+
+const AUTOMATED_BODY_RE = new RegExp(`${HARD_AUTOMATED_BODY_RE.source}|${UNSUBSCRIBE_BODY_RE.source}`, 'im');
 
 /** True when the sender is a machine mailbox or a notification service, never a person. */
 export function isAutomatedSender(sender: string): boolean {
@@ -152,12 +157,53 @@ export function isAutomatedSender(sender: string): boolean {
   return AUTOMATED_DISPLAY_NAME_RE.test(display) || NOTIFICATION_SERVICE_RE.test(display);
 }
 
+// A person can reuse an absence subject to ask for coverage. Require an
+// absence notice in the current message and keep requests and decisions visible.
+const AUTO_REPLY_SUBJECT_RE = /^(?:(?:automatic reply|auto[- ]?reply|ooo)\s*:|out of (?:the )?office\b)/i;
+const AUTO_REPLY_BODY_RE =
+  /\b(?:this is an automatic (?:reply|response)|(?:i(?:['’]m| am| will be)|we(?:['’]re| are| will be)) (?:currently )?(?:out of (?:the )?office|ooo|away|on (?:annual leave|vacation|holiday))|(?:out of (?:the )?office|ooo|away) (?:until|through)|(?:reply|respond) (?:when i return|(?:up)?on my return))\b/i;
+
+function stripForwardedAndQuoted(text: string): string {
+  const withoutQuoted = stripQuotedPlainText(text);
+  const fwdCut = withoutQuoted.search(
+    /(?:^|\n)\s*(?:[-_]{3,}\s*Forwarded message\s*[-_]{3,}|Begin forwarded message\s*:)/i
+  );
+  if (fwdCut > 0) {
+    return withoutQuoted.slice(0, fwdCut).trim();
+  }
+  return withoutQuoted;
+}
+
+const DIRECT_HUMAN_REQUEST_RE =
+  /[?？؟]|\b(?:(?:can|could|would|will)\s+you\b|please\s+(?:review|approve|check|confirm|fix|send|share|cover|update|unsubscribe|remove|take\s+me\s+off|let\s+me\s+know|advise|help)\b)/i;
+
+function isAutomatedEmailBody(rawText: string, sender?: string): boolean {
+  if (!rawText) return false;
+  if (sender && isAutomatedSender(sender)) return true;
+  const current = stripForwardedAndQuoted(rawText);
+  if (!current) return AUTOMATED_BODY_RE.test(rawText);
+  if (HARD_AUTOMATED_BODY_RE.test(current)) return true;
+  if (!UNSUBSCRIBE_BODY_RE.test(current)) return false;
+  if (DIRECT_HUMAN_REQUEST_RE.test(current) || ACTIVE_ASK_RE.test(current)) return false;
+  return true;
+}
+
 /** True when the subject or the body marks machine-generated mail. */
-export function isAutomatedContent(input: { subject?: string | null; text?: string | null }): boolean {
+export function isAutomatedContent(input: { subject?: string | null; text?: string | null; sender?: string | null }): boolean {
   const subject = (input.subject ?? '').trim();
-  if (subject && AUTOMATED_SUBJECT_RE.test(subject)) return true;
   const text = input.text ?? '';
-  return Boolean(text) && AUTOMATED_BODY_RE.test(text);
+  const senderAutomated = Boolean(input.sender && isAutomatedSender(input.sender));
+  if (subject && AUTOMATED_SUBJECT_RE.test(subject)) {
+    const isHumanReplyOrForward =
+      !senderAutomated &&
+      /^(?:re|fwd?|fw)\s*:/i.test(subject) &&
+      DIRECT_HUMAN_REQUEST_RE.test(stripForwardedAndQuoted(text));
+    if (!isHumanReplyOrForward) return true;
+  }
+  if (isAutomatedEmailBody(text, input.sender ?? undefined)) return true;
+  if (!AUTO_REPLY_SUBJECT_RE.test(subject) || !AUTO_REPLY_BODY_RE.test(text)) return false;
+  return !APPROVAL_REPLY_RE.test(text) && !DECISION_VERDICT_RE.test(text) &&
+    !DIRECT_HUMAN_REQUEST_RE.test(text);
 }
 
 const ACK_EMOJI_RE = /[👍🙏👌✅✔☑🙌👏🤝💯😊🙂😀😃😄😁😇🥰❤♥💙💚🫡🤗✨🎉]/gu;
@@ -432,11 +478,6 @@ export interface CommsAttention {
   waitReason: CommsWaitReason | null;
 }
 
-/**
- * Decides whether a vault conversation is waiting on the operator. The first matching rule wins:
- * call summary, operator spoke last, automated sender or content, closing acknowledgment, else a
- * person is waiting. Only that last case may raise the Comms badge.
- */
 function stripLeadingEmailHeaders(text: string): string {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   let i = 0;
@@ -517,13 +558,672 @@ function sharesTopicWithAsk(askText: string, replyText: string): boolean {
   return false;
 }
 
-export function classifyCommsAttention(input: {
+// "Attached" reports an action. In "Attached the invoice" only the invoice
+// identifies the subject. Keep the same verbs for negative and future updates.
+const ACTION_RESULTS = {
+  send: 'sent', resend: 'resent', pay: 'paid', fix: 'fixed', update: 'updated', check: 'checked',
+  push: 'pushed', merge: 'merged', share: 'shared', answer: 'answered', reply: 'replied',
+  attach: 'attached', upload: 'uploaded', email: 'emailed', message: 'messaged', call: 'called',
+  forward: 'forwarded', schedule: 'scheduled', book: 'booked', deploy: 'deployed', add: 'added',
+  create: 'created', remove: 'removed', delete: 'deleted', save: 'saved', post: 'posted',
+  provide: 'provided', include: 'included', complete: 'completed', finish: 'finished',
+};
+const ACTION_VERB = Object.keys(ACTION_RESULTS).join('|');
+const ACTION_RESULT_RE = new RegExp(String.raw`\b(?:${Object.values(ACTION_RESULTS).join('|')})\b`, 'i');
+const DELIVERY_VERBS = ['send', 'resend', 'email', 'share', 'attach', 'upload', 'forward', 'provide'] as const;
+const DELIVERY_REQUEST_RE = new RegExp(String.raw`\b(?:${DELIVERY_VERBS.join('|')})\b`, 'i');
+const DELIVERY_RESULT_RE = new RegExp(String.raw`\b(?:${DELIVERY_VERBS.map((verb) => ACTION_RESULTS[verb]).join('|')})\b`, 'i');
+const NEGATED_ACTION_RE = new RegExp(
+  String.raw`(?:\b(?:not|never|cannot)|n['’]t)\s+(?:yet\s+)?(?:(?:been|be)\s+)?(?:${ACTION_VERB}|${ACTION_RESULT_RE.source})\b`, 'i'
+);
+const FUTURE_ACTION_RE = new RegExp(
+  String.raw`\b(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+${ACTION_RESULT_RE.source}` +
+  String.raw`|\b(?:will|['’]ll|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:${ACTION_VERB})\b`, 'i'
+);
+const TOPIC_STOP = new Set([
+  ...Object.values(ACTION_RESULTS),
+  'the', 'and', 'for', 'are', 'was', 'were', 'can', 'not', 'you', 'but', 'yet', 'has', 'had',
+  'our', 'its', 'who', 'how', 'why', 'when', 'what', 'which', 'where', 'all', 'any', 'one',
+  'two', 'get', 'got', 'set', 'let', 'put', 'out', 'off', 'now', 'too', 'very', 'until',
+  'before', 'after', 'since', 'still', 'this', 'that', 'these', 'those', 'with', 'from', 'into',
+  'about', 'just', 'already', 'also', 'here', 'there', 'them', 'they', 'your', 'ours', 'mine',
+  'have', 'been', 'will', 'would', 'could', 'should', 'please', 'thanks', 'thank', 'hello',
+  'good', 'great', 'looks', 'sure', 'okay', 'done', 'approved', 'approve', 'confirmed',
+  'confirm', 'handled', 'handle', 'fix', 'resolved', 'resolve', 'sorted', 'decided',
+  'complete', 'send', 'ready', 'taken', 'care', 'signed', 'update', 'check', 'team',
+  'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
+  'yes', 'yep', 'yeah', 'nope', 'nah', 'works', 'again', 'see', 'via',
+  'thing', 'fine', 'yours', 'cap', 'under', 'within',
+]);
+const DELIVERY_WORDS = new Set([
+  'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
+  'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'portal', 'over', 'slack',
+  'email', 'missive', 'whatsapp', 'chat', 'channel', 'thread', 'drive', 'link', 'links',
+]);
+const SCHEDULE_CONTEXT_WORDS = new Set([
+  'pkt', 'utc', 'est', 'edt', 'pst', 'pdt', 'cst', 'cdt', 'gmt', 'bst', 'ist', 'cet',
+  'cest', 'room', 'office', 'main', 'zoom', 'meet', 'teams', 'calendar', 'call',
+  'early', 'late', 'tomorrow', 'next', 'week', 'later', 'better',
+]);
+// Keep the adjacent modifier so "travel budget" cannot answer "hardware budget".
+// A plain "budget" still matches either when no modifier is supplied.
+function singularTopicWord(word: string): string {
+  if (word.length < 5 || !word.endsWith('s')) return word;
+  if (/(?:ss|us|is|as|os|ous|ics)$/i.test(word)) return word;
+  if (word.endsWith('ies')) return `${word.slice(0, -3)}y`;
+  if (/(?:ches|shes|xes|zes)$/i.test(word)) return word.slice(0, -2);
+  return word.slice(0, -1);
+}
+
+function contentTopics(text: string, schedule: boolean): Map<string, string | undefined> {
+  const topics = new Map<string, string | undefined>();
+  let modifier: string | undefined;
+  // Delivery details can be omitted without losing the subject. Keep "copy"
+  // and "text" as subjects in their own right in approval requests.
+  const content = DELIVERY_RESULT_RE.test(text)
+    ? text.replace(/\b(?:(?:by|via|over)\s+text|(?:a|another)\s+copy)\b/gi, ' ')
+    : text;
+  for (const rawWord of content.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    const word = singularTopicWord(rawWord);
+    if (word.length < 3 || /^\d/.test(word) || TOPIC_STOP.has(word) || TOPIC_STOP.has(rawWord) ||
+        DELIVERY_WORDS.has(word) || DELIVERY_WORDS.has(rawWord) ||
+        (schedule && (SCHEDULE_CONTEXT_WORDS.has(word) || SCHEDULE_CONTEXT_WORDS.has(rawWord)))) {
+      modifier = undefined;
+      continue;
+    }
+    topics.set(word, modifier);
+    modifier = word;
+  }
+  return topics;
+}
+
+// A bare answer such as "3pm" has no topic of its own.
+function topicMatch(ask: string, reply: string, schedule = false): boolean | null {
+  const askTopics = contentTopics(ask, schedule);
+  const replyTopics = contentTopics(reply, schedule);
+  if (!askTopics.size || !replyTopics.size) return null;
+  for (const [word, modifier] of replyTopics) {
+    if (!askTopics.has(word)) continue;
+    const requested = askTopics.get(word);
+    if (!modifier || !requested || modifier === requested) return true;
+  }
+  return false;
+}
+
+const APPROVAL_ASK_RE = /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i;
+const DETAIL_QUESTION_RE = /\b(?:when|where|what|which|who|why|how)\b/i;
+const APPROVAL_REPLY_RE = /\b(?:approved|signed\s+off)\b/i;
+const DECISION_VERDICT_RE = /(?:^|[,.!;]\s*|\b(?:and|but)\s+)(?:i|we)\s+(?:approve|decline|reject)\b|\b(?:denied|declined|rejected)\b/i;
+const SCHEDULE_RE =
+  /\b(?:(?:[01]?\d|2[0-3]):[0-5]\d|\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for|booked for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i;
+const MEETING_RE = /\b(?:meeting|call|sync|appointment)\b/i;
+const FUTURE_TIME_RE = /\b(?:tomorrow|later today|next week)\b/i;
+const EXCLUDED_TOPIC_RE = /\b(?:except(?:\s+for)?|but\s+not(?!\s+more\s+than)|apart\s+from|other\s+than|not\s+the)\s+(.+)/i;
+
+function asksForDecision(ask: string): boolean {
+  const approval = ask.search(APPROVAL_ASK_RE);
+  const detail = ask.search(DETAIL_QUESTION_RE);
+  // "Approve when you can" requests approval. "When will you approve" asks for a time.
+  if (detail >= 0) return approval >= 0 && approval < detail;
+  return approval >= 0 || /\b(?:can|could|may|should|shall)\s+(?:we|i)\b(?!\s+(?:get|receive|see)\b)/i.test(ask);
+}
+
+function asksToConfirmSchedule(ask: string): boolean {
+  return !APPROVAL_ASK_RE.test(ask) && !DETAIL_QUESTION_RE.test(ask) &&
+    (SCHEDULE_RE.test(ask) || FUTURE_TIME_RE.test(ask) ||
+      /\b(?:launch|meet|meeting|call|schedule|reschedule|date|time|still on)\b/i.test(ask));
+}
+
+// In "budget call confirmed, invoice approved" only the invoice was approved.
+// Keep the whole reply for negations and conditions.
+function decisionSubject(reply: string): string {
+  const mentionsSchedule = (text: string) => SCHEDULE_RE.test(text) || FUTURE_TIME_RE.test(text) || MEETING_RE.test(text);
+  if (!mentionsSchedule(reply)) return reply;
+  return reply.split(/[,;.!]\s+|\s+(?:and|but)\s+/i)
+    .filter((part) => !mentionsSchedule(part) || APPROVAL_REPLY_RE.test(part) || DECISION_VERDICT_RE.test(part))
+    .join(' ')
+    // In "I approve the budget review call", the object is the call.
+    .replace(/\b[\w-]+\s+(?:review\s+)?(meeting|call|sync|appointment)\b/gi, '$1');
+}
+
+const ASSENT_RE =
+  /^(?:yes|yep|yeah|yup|sure(?: thing)?|ok(?:ay)?|absolutely|of course|no problem|agreed|fine (?:by|with) me|all (?:yours|good)|(?:that )?(?:sounds|looks) (?:good|great|fine|perfect)(?: to me)?|(?:that )?works for me|that works|(?:(?:i['’]m|i am) )?(?:happy|good|fine) with (?:it|that|this)|(?:that['’]s|this is) fine)\b/i;
+const PERMISSION_RE =
+  /^(?:approved|signed off|you have (?:my approval|the green light|my go-ahead)|go (?:right )?ahead(?: and [a-z]+ it| with it)?|go for it|let['’]s do it|do(?: it|$)|proceed(?: with it)?)\b/i;
+// A spending limit qualifies an answer without introducing another subject.
+const LIMIT_RE =
+  /^(?:(?:but|and|please|just|only) )*(?:(?:cap|limit|keep|make|stay)(?: it)? |as long as it(?: is|['’]s) )?(?:(?:at|under|below|within|to|up to|not? more than|max) )?[$£€]?\d+(?: \d+)*(?: max| total| instead)?$/;
+
+// A short reply can stand in for a topic only when the entire reply is
+// accounted for. "Please proceed" is an answer, "please approve it" a handoff.
+function affirmativeScope(text: string): 'one' | 'both' | 'all' | null {
+  const words = text.toLowerCase().replace(EMOJI_JOINERS_RE, '').replace(ACK_EMOJI_RE, ' ')
+    .replace(/[,.!;\s]+/g, ' ').trim().replace(/ (?:please|thanks|thank you|from my side|on my end)$/, '');
+  const assent = ASSENT_RE.exec(words);
+  const action = words.slice(assent?.[0].length ?? 0).trimStart().replace(/^(?:please|you can|we can) /, '');
+  const plural = words.match(/^(?:yes|yep|yeah|sure|ok(?:ay)?)(?: to)? (both|all)(?: of them)?$/)
+    ?? action.match(/^(?:go ahead with|proceed with|approved) (both|all)(?: of them)?$/)
+    ?? action.match(/^(both|all) (?:are )?approved$/);
+  if (plural) return plural[1] === 'both' ? 'both' : 'all';
+  const refusal = /^(?:(?:no |let['’]s )(?:please )?(?:hold off|don['’]t)(?: for now)?|no (?:that['’]s )?too (?:much|high|expensive))$/;
+  if (action === 'done' || refusal.test(action)) return 'one';
+  const followUp = PERMISSION_RE.exec(action) ?? ASSENT_RE.exec(action);
+  if (!assent && !followUp) return null;
+  const rest = action.slice(followUp?.[0].length ?? 0).trimStart();
+  return !rest || LIMIT_RE.test(rest) ? 'one' : null;
+}
+
+function approvalIsConditional(reply: string): boolean {
+  // "Had the PO been approved" is hypothetical. "The PO had already been
+  // approved" and "I had it approved" report a completed action.
+  const inverted =
+    /\bhad\s+(?:it|this|that|these|those|they|we|you|he|she|the|a|an|my|our|your|their|his|her|its|both|all|any|either|each|every|some)\b[^,.;:!?\n]{0,40}?\bbeen\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
+  // Check the lead-in to the first approval in each sentence. In "was
+  // approved after finance signed off", the sign-off is already complete.
+  const condition =
+    /\b(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|in\s+case)\b.{0,160}$/i;
+  const before =
+    /\b(?:the\s+moment|upon|should|would|could|might|will|['’]ll|going\s+to|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
+  const after =
+    /^[^,]{0,80}?(?:,\s*(?:but\s+)?(?:only\s+)?)?\b(?:if|once|when|only\s+after|not\s+until|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|contingent\s+on|on\s+condition)\b/i;
+  // A bare "after review" reports timing. "After finance signs off" sets a condition.
+  const completed = /\b(?:was|were|had|have|has)(?:\s+(?:already|been|since|just))*\s+$/i;
+  const pendingAction =
+    /^.{0,80}?\bafter\s+(?:[\w'-]+\s+){1,3}(?:[a-z]+s|are|have|sign|confirm|agree|approve|accept|receive|get|give|clear|complete|respond|send)\b/i;
+  return inverted.test(reply) || before.test(reply) ||
+    /\b(?:provisionally|tentatively|conditionally)\s+approved\b/i.test(reply) ||
+    reply.split(/[.;:!?\n]/).some((sentence) => {
+      const approval = APPROVAL_REPLY_RE.exec(sentence);
+      if (!approval) return false;
+      const prefix = sentence.slice(0, approval.index);
+      const suffix = sentence.slice(approval.index + approval[0].length);
+      return condition.test(prefix) || after.test(suffix) || (!completed.test(prefix) && pendingAction.test(suffix));
+    });
+}
+
+function teamDefers(newest: string, operatorNames: string[]): boolean {
+  const teamEscalatesToOperator =
+    mentionsOperatorDirectly(newest, operatorNames) ||
+    /\b(?:needs? (?:a |your )?(?:decision|approval|sign-?off|review|input)|your (?:approval|sign-?off|review|input|decision|call|ok|okay)|waiting (?:on|for) (?:you|your|approval|decision|sign-?off)|over to you|need you|for you to (?:decide|approve|review|confirm|handle)|up to you|defer(?:ring)? to you|you(?:'ll| will) (?:need to|have to)|for your (?:review|approval)|please (?:approve|review|confirm)|approve\s+it|sign\s+off\s+on)\b/i.test(newest);
+  const teamUnavailable =
+    /\b(?:on leave|out of office|\booo\b|away today|off today|day off|sick leave|unavailable|not available|can['’]?t (?:handle|take|cover|join|make it|say|confirm)|cannot (?:handle|take|cover|join|make it|say|confirm)|won['’]?t be able|on vacation|on holiday|do(?:n't| not) know|not sure|unsure|no idea|haven['’]?t heard|let me check|will check|checking on)\b/i.test(newest);
+  return teamEscalatesToOperator || teamUnavailable ||
+    /[?？؟]|\b(?:can you|could you|please|need you to)\b/i.test(newest);
+}
+
+// A direct reply inherits the question's subject unless it names a different
+// one. Check the subject of "the invoice is attached" and the object of
+// "I attached the invoice", without treating "on your desk" as another task.
+const REPORTED_OBJECT_RE = new RegExp(
+  String.raw`^(?:(?:(?:i|we)(?:['’]ve)?|have|just|already)\s+)*(?:${ACTION_RESULT_RE.source}|here(?:['’]s| is| are))\s+(?:(?:you|them|us)\s+)?(?:the\s+)?([\w'-]+)`, 'i'
+);
+function namesSubject(answer: string): boolean {
+  const subject = /^(?!(?:after|before)\b)([^.!?,]{1,80}?)\s+(?:is|are|was|were|has|have|will|starts?)\b/i.exec(answer)?.[1];
+  if (subject && contentTopics(subject, false).size) return true;
+  const object = REPORTED_OBJECT_RE.exec(answer)?.[1];
+  // A result can be followed directly by how or when it was delivered.
+  return !!object && !/^(?:across|through|earlier|last|yesterday|\w+ly)$/i.test(object) && contentTopics(object, false).size > 0;
+}
+
+function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | 'teammate'): boolean {
+  // "Sent. Did you get it?" contains a result before the follow-up.
+  if (role === 'direct' && /[?？؟]/.test(newest)) {
+    const [first] = newest.split(SENTENCE_BREAK_RE);
+    if (!ACTION_RESULT_RE.test(first) && !APPROVAL_REPLY_RE.test(first)) return false;
+    newest = first;
+  }
+  const negatedOrPending =
+    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:(?:i|we)(?:['’]ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approve|confirm|handle|fix|do|sort|check|follow\s+up|reply|update|see(?!\s+you\b)|find\s+out)|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
+  // Future delivery can follow a completed approval in active or passive voice.
+  const futureDelivery = FUTURE_ACTION_RE.test(newest);
+  const decision = asksForDecision(ask);
+  const scheduleChoice = asksToConfirmSchedule(ask);
+  const asksWhen = !decision &&
+    /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time|which\s+day|what\s+date)\b/i.test(ask);
+  const explicitApproval = APPROVAL_REPLY_RE.test(newest);
+  if (explicitApproval && approvalIsConditional(newest)) return false;
+  if (!explicitApproval && (decision || (role === 'direct' && !ACTION_RESULT_RE.test(newest)))) {
+    if (/\b(?:if|unless|once|when(?:ever)?|until|provided|assuming|pending|waiting|as (?:soon|long) as|subject to)\b/i.test(newest)) return false;
+    if (decision && /\b(?:after|before)\b/i.test(newest) &&
+        !(scheduleChoice && /\b(?:after|before)\s+(?:\d|lunch|breakfast|dinner|noon)/i.test(newest))) return false;
+  }
+  if (/[?？؟]|\b(?:maybe|checking|not sure|no idea|don['’]t know|please approve)\b/i.test(newest)) return false;
+  if (/\b(?:let me|need to|have to|will|['’]ll) (?:check|look|ask|verify|confirm|review|see(?! you)|get back|get (?:it|that) to you|let you know)\b/i.test(newest)) return false;
+  const verdict = DECISION_VERDICT_RE.test(newest);
+  const answer = decision && (explicitApproval || verdict) ? decisionSubject(newest) : newest;
+  const futureTime = FUTURE_TIME_RE.test(answer);
+  const proposesTime = /\b(?:works(?: for me)?|let['’]s do)\b/i.test(newest);
+  if (!asksWhen && futureTime && !scheduleChoice) return false;
+  const sendingNow = role === 'direct' && !decision && /\b(?:now|right away)\b/i.test(newest);
+  if (negatedOrPending || NEGATED_ACTION_RE.test(newest)) return false;
+  if (futureDelivery && !sendingNow && !(decision && explicitApproval)) return false;
+
+  const match = topicMatch(ask, answer, asksWhen || (futureTime && proposesTime));
+  if (match === false) {
+    if (role !== 'direct' || explicitApproval || verdict || namesSubject(newest)) return false;
+  }
+  const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
+  const mentionsSchedule = futureTime || SCHEDULE_RE.test(newest);
+  if (role !== 'teammate' && !explicitApproval && (!decision || (role === 'direct' && scheduleChoice))) {
+    if (asksWhen && !mentionsSchedule && ACTION_RESULT_RE.test(newest)) return false;
+    return true;
+  }
+  // For a decision, even the operator must give an answer. Merely promising
+  // a review or repeating the subject does not settle the request.
+  if (decision) {
+    if (explicitApproval || PERMISSION_RE.test(newest) || verdict) return true;
+    // A confirmed budget meeting shares the topic without deciding the budget.
+    if (!scheduleChoice && (mentionsSchedule || MEETING_RE.test(newest))) return false;
+    return closure || ASSENT_RE.test(newest) || /^no(?=[,.!]|$)/i.test(newest) || (mentionsSchedule && proposesTime);
+  }
+  if (asksWhen) return mentionsSchedule;
+  return TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(ask, newest);
+}
+
+const WITHDRAWAL_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|no need to (?:reply|respond|act)|never\s?mind|found them|all sorted|sorted (?:them|both|all)|(?:figured|worked) them out|(?:please\s+)?disregard)\b/gi;
+const SELF_RESOLUTION_RE = /\b(?:(?:found|got) it|sorted (?:it|out)|(?:figured|worked) (?:it|this|that) out|(?:this|it|that) is (?:already )?(?:resolved|sorted|handled|fixed|done|settled))\b/gi;
+const ACTIVE_ASK_RE =
+  /[?？؟]|\b(?:please\s+(?!disregard\b|ignore\b)|need|can you|could you|would you|will you|let me know|waiting|update me)\b|(?:^|[,.!:]\s*)(?:confirm|send|share|approve|review|check)\b/i;
+
+const SENTENCE_BREAK_RE = /(?<=[.!?？؟;])\s+/;
+const JOINED_QUESTION_RE = /,?\s+and\s+(?=(?:who|what|which|where|when|why|how|can|could|will|would|do|does|did|is|are|should|may)\b)/i;
+const TEAM_DECISION_REQUEST_RE =
+  /\b(?:needs? (?:your |a )?(?:decision|approval|sign[ -]?off|review|input)|(?:decision|approval|sign[ -]?off) (?:is )?(?:needed|required)|waiting (?:on|for) your (?:approval|decision|sign[ -]?off)|(?:please|(?:can|could|will|would) you) (?:approve|authorize|decide|sign[ -]?off))\b/i;
+const CLIENT_REPLY_HANDOFF_RE =
+  /\b(?:(?:send|reply(?:\s+to)?|respond(?:\s+to)?|answer|email|message|write(?:\s+to)?|let|tell|get\s+back\s+to|follow\s+up\s+with|handle)\s+(?:(?:the|this|that)\s+(?:reply|response|answer|email|message|draft|update)\s+to\s+)?(?:the\s+)?(?:client|customer|contact|prospect|sender|them|him|her)|send\s+(?:the|this|that)\s+(?:reply|response|answer|draft)\b|reply\s+approved\b)/i;
+
+const GENERIC_HANDOFF_WORDS_RE =
+  /\b(?:please|kindly|can|could|would|will|you|reply|replies|respond|answer|send|sending|email|message|write|tell|let|know|get|back|follow|up|with|handle|approve|approved|approval|confirm|confirmed|draft|response|update|client|customer|contact|prospect|sender|them|him|her|the|this|that|to|for|and|it|now|asap|ready|go|ahead|directly|publicly|externally|on|in|here|when|able|free|possible)\b/gi;
+
+function isGenericClientReplyHandoff(text: string, operatorNames: string[] = []): boolean {
+  if (!CLIENT_REPLY_HANDOFF_RE.test(text)) return false;
+  let remainder = text;
+  for (const name of operatorNames) {
+    const clean = name.trim();
+    if (!clean) continue;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    remainder = remainder.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), ' ');
+    const first = clean.split(/\s+/)[0];
+    if (first && first.length >= 2 && first !== clean) {
+      remainder = remainder.replace(new RegExp(`\\b${first.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ');
+    }
+  }
+  remainder = remainder.replace(GENERIC_HANDOFF_WORDS_RE, ' ');
+  return contentTopics(remainder, false).size === 0;
+}
+
+interface PendingAsk {
+  sender: string;
+  text: string;
+  messageIndex: number;
+  requiresOperator: boolean;
+  /** True when the ask arrived in a Missive external message (not an internal comment). */
+  fromExternalMessage?: boolean;
+  /** True when an internal teammate comment asks the operator to reply to a pending external contact. */
+  clientReplyHandoff?: boolean;
+}
+
+function analyzeMessageAsks(
+  message: CommsMessage,
+  messageIndex: number,
+  teamAsk: boolean,
+  operatorNames: string[]
+): { asks: PendingAsk[]; selfWithdrawn: boolean } {
+  const { sender, text } = message;
+  const isAsk = (part: string) => ACTIVE_ASK_RE.test(part) || (teamAsk && TEAM_DECISION_REQUEST_RE.test(part));
+  if (!isAsk(text) || isAutomatedSender(sender) || message.automatedEvidence) {
+    return { asks: [], selfWithdrawn: false };
+  }
+
+  const rawParts = text.split(SENTENCE_BREAK_RE).map((part) => part.trim()).filter(Boolean);
+  const localAsks: string[] = [];
+  let hadAsk = false;
+  let withdrewAtEnd = false;
+  let sawWithdrawal = false;
+
+  for (const part of rawParts) {
+    const w = withdrawalScope(part);
+    if (w && !isAsk(part)) {
+      sawWithdrawal = true;
+      if (localAsks.length > 0) {
+        if (w.topic) {
+          for (let i = localAsks.length - 1; i >= 0; i--) {
+            if (topicMatch(localAsks[i], w.topic) === true) {
+              localAsks.splice(i, 1);
+              if (w.singular) break;
+            }
+          }
+        } else if (w.singular) {
+          localAsks.pop();
+        } else {
+          localAsks.length = 0;
+        }
+      }
+      withdrewAtEnd = true;
+      continue;
+    }
+    if (isAsk(part) && !(teamAsk && affirmativeScope(part))) {
+      hadAsk = true;
+      withdrewAtEnd = false;
+      localAsks.push(...part.split(JOINED_QUESTION_RE));
+      continue;
+    }
+    if (!isClosingAcknowledgment(part, operatorNames)) {
+      withdrewAtEnd = false;
+    }
+  }
+
+  if (!localAsks.length) {
+    return { asks: [], selfWithdrawn: hadAsk && withdrewAtEnd };
+  }
+
+  // Keep the surrounding context for a single question when there is no same-message withdrawal.
+  const kept = localAsks.length === 1 && !sawWithdrawal ? [text] : localAsks;
+  const fromExternalMessage = message.external === true;
+  const isInternalTeammate = teamAsk && message.external === false;
+  return {
+    asks: kept.map((part) => ({
+      sender,
+      text: part,
+      messageIndex,
+      requiresOperator: teamAsk && (mentionsOperatorDirectly(part, operatorNames) || TEAM_DECISION_REQUEST_RE.test(part)),
+      ...(fromExternalMessage ? { fromExternalMessage: true } : {}),
+      ...(isInternalTeammate && CLIENT_REPLY_HANDOFF_RE.test(part) ? { clientReplyHandoff: true } : {}),
+    })),
+    selfWithdrawn: false,
+  };
+}
+
+// Keep a joint request intact for a single "yes". Once a reply distinguishes
+// its objects, each one needs its own answer, just like two separate questions.
+function splitApprovalObjects(ask: PendingAsk, topic: string, both: boolean): PendingAsk[] {
+  const match = /^(.*?\b(?:approve|authorize|sign[ -]?off on)\s+)([^.!?;]+?)\s+and\s+([^.!?;]+)([.!?;]?)$/i.exec(ask.text);
+  if (!match || !asksForDecision(ask.text)) return [ask];
+  const [, request, first, second, ending] = match;
+  if (ACTIVE_ASK_RE.test(second) || !contentTopics(first, false).size || !contentTopics(second, false).size) return [ask];
+  const objects = [first, second];
+  if (!both && objects.filter((object) => topicMatch(object, topic) === true).length !== 1) return [ask];
+  return objects.map((object) => ({ ...ask, text: request + object + ending }));
+}
+
+// Identical questions can be repeated by different people. Keep the sources
+// separate for withdrawals, but count the question once for a shared answer.
+function singleDecision(asks: PendingAsk[]): PendingAsk | undefined {
+  const choices = asks.filter(({ text }) => !DETAIL_QUESTION_RE.test(text) || asksForDecision(text));
+  const first = choices[0];
+  return first && choices.every((ask) => ask.text === first.text) ? first : undefined;
+}
+
+function withdrawalScope(text: string) {
+  const withoutWithdrawal = text.replace(WITHDRAWAL_RE, '');
+  const remainder = withoutWithdrawal.replace(SELF_RESOLUTION_RE, '');
+  if (remainder === text || ACTIVE_ASK_RE.test(remainder)) return null;
+  if (withoutWithdrawal === text && /\b(?:not|never)\b|n['’]t\b/i.test(text)) return null;
+  const topic = remainder.replace(/\b(?:please|thanks|thank you|both|all|of|them|it|this|that|i|we|my|our|on|for|about|the|a|an|is|was|are|were|has|have|had|already|just|now|ok|okay|sure|actually)\b/gi, '');
+  return { singular: withoutWithdrawal === text, topic: contentTopics(topic, false).size ? topic : null };
+}
+
+/**
+ * Returns the set of pending ask `senderIdentity` keys explicitly addressed in `replyText`.
+ * Full display names always match; single-word name parts only match when unique among the
+ * distinct pending senders (so "Client" never conflates "Client East" with "Client West").
+ */
+function matchedAskSenders(replyText: string, candidates: readonly PendingAsk[]): Set<string> {
+  const byId = new Map<string, string>();
+  for (const ask of candidates) {
+    const id = senderIdentity(ask.sender);
+    if (!id || byId.has(id)) continue;
+    const clean = ask.sender.replace(/<[^>]*>/g, '').trim().toLowerCase();
+    if (clean.length >= 3) byId.set(id, clean);
+  }
+  if (byId.size <= 1) return new Set();
+
+  const partFreq = new Map<string, number>();
+  const partsById = new Map<string, string[]>();
+  for (const [id, clean] of byId.entries()) {
+    const parts = Array.from(new Set(clean.split(/\s+/).filter((p) => p.length >= 3)));
+    partsById.set(id, parts);
+    for (const part of parts) {
+      partFreq.set(part, (partFreq.get(part) ?? 0) + 1);
+    }
+  }
+
+  const matched = new Set<string>();
+  const matchesToken = (token: string): boolean => {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}])@?${escaped}(?=$|[^\\p{L}\\p{N}])`, 'iu').test(replyText);
+  };
+  for (const [id, clean] of byId.entries()) {
+    if (matchesToken(clean)) {
+      matched.add(id);
+      continue;
+    }
+    const uniqueParts = (partsById.get(id) ?? []).filter((p) => partFreq.get(p) === 1);
+    if (uniqueParts.some(matchesToken)) {
+      matched.add(id);
+    }
+  }
+  return matched;
+}
+
+/** Resolve each named answer against its own pending ask.
+ * A client can withdraw only their own ask. Plain thanks changes neither side.
+ */
+function conversationReplies(messages: CommsMessage[], team: string[], operatorNames: string[]) {
+  const participants = new Set<string>();
+  let pending: PendingAsk[] = [];
+  let lastExternal: CommsMessage | undefined;
+  let resolution: 'handled_by_team' | 'acknowledged' | null = null;
+  for (const [messageIndex, message] of messages.entries()) {
+    const { text, sender, isOperator } = message;
+    if (isBridgeStubText(text)) continue;
+    if (!isOperator && (isAutomatedSender(sender) || message.automatedEvidence)) continue;
+    const isInternalComment = message.external === false;
+    // Repeating the same reply on the same visibility cannot answer a different outstanding question.
+    // An external reply following an internal comment with identical wording is a real external send.
+    const previous = messages[messageIndex - 1];
+    if (
+      isOperator &&
+      previous?.isOperator &&
+      previous.text === text &&
+      (previous.external === false) === isInternalComment
+    ) {
+      continue;
+    }
+    const teammate = !isOperator && team.length > 0 && isOperatorSender(sender, team);
+    const externalSender = !isOperator && !teammate;
+    if (!isOperator) participants.add(senderIdentity(sender));
+
+    // An internal Missive comment (external === false) cannot answer an external client's ask,
+    // though it can answer an internal teammate comment or question.
+    const canAnswerAsk = (ask: PendingAsk) =>
+      (isOperator || !ask.requiresOperator) && !(isInternalComment && ask.fromExternalMessage);
+    const answerablePending = pending.filter(canAnswerAsk);
+
+    // Only the positive clause can name an answer. In "both approved except the
+    // invoice", the invoice restricts the scope even though it is the only noun.
+    const exception = !externalSender && answerablePending.length ? EXCLUDED_TOPIC_RE.exec(text) : null;
+    const answerText = exception ? text.slice(0, exception.index).trim() : text;
+    const meetingAck = isOperator && /\bsee you\b/i.test(text) && isClosingAcknowledgment(text, operatorNames);
+    const scope = meetingAck ? 'one' : !externalSender && answerablePending.length ? affirmativeScope(answerText) : null;
+    const withdrawal = !isOperator && !scope ? withdrawalScope(text) : null;
+    const owned = withdrawal ? pending.filter((ask) => senderIdentity(ask.sender) === senderIdentity(sender)) : [];
+    if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames)) {
+      if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
+    }
+    // A teammate follow-up statement after the conversation is already resolved (with no new ask
+    // and no handoff/deferral to the operator) must not clear `resolution` and reopen the thread.
+    if (teammate && !pending.length && !lastExternal && resolution !== null) {
+      const { asks: followUpAsks } = analyzeMessageAsks(message, messageIndex, true, operatorNames);
+      if (!followUpAsks.length && !teamDefers(text, operatorNames)) {
+        continue;
+      }
+    }
+    if (!isInternalComment || !lastExternal) {
+      resolution = null;
+    }
+    if (!isOperator && !scope) {
+      if (withdrawal && (externalSender || owned.length)) {
+        const { singular, topic } = withdrawal;
+        const matches = topic ? owned.filter((ask) => topicMatch(ask.text, topic) === true) : owned;
+        // "I found it" refers to one item. An unqualified "never mind" covers the sender's whole request.
+        if (singular) {
+          const target = topic || owned.length === 1 ? matches.at(-1) : matches.findLast((ask) => !asksForDecision(ask.text));
+          pending = pending.filter((ask) => ask !== target);
+        } else {
+          const withdrawn = new Set(matches);
+          pending = pending.filter((ask) => !withdrawn.has(ask));
+        }
+        if (lastExternal && senderIdentity(lastExternal.sender) === senderIdentity(sender)) lastExternal = undefined;
+        resolution = 'acknowledged';
+        continue;
+      }
+      // Teammates can ask questions as well as answer them. A request for
+      // the operator's own decision must survive another teammate's response.
+      const { asks, selfWithdrawn } = analyzeMessageAsks(message, messageIndex, teammate, operatorNames);
+      if (selfWithdrawn) {
+        if (lastExternal && senderIdentity(lastExternal.sender) === senderIdentity(sender) && !pending.length) {
+          lastExternal = undefined;
+        }
+        if (!pending.length && !lastExternal) resolution = 'acknowledged';
+        continue;
+      }
+      if (externalSender || asks.length) {
+        pending.push(...asks);
+        if (
+          externalSender &&
+          !isInternalComment &&
+          !isAutomatedSender(sender) &&
+          !message.automatedEvidence &&
+          (asks.length || !pending.length)
+        ) {
+          lastExternal = message;
+        }
+        continue;
+      }
+    }
+
+    if (isOperator && !isInternalComment) lastExternal = undefined;
+    if (scope === 'both' || exception || APPROVAL_REPLY_RE.test(answerText) || DECISION_VERDICT_RE.test(answerText)) {
+      pending = pending.flatMap((ask) => canAnswerAsk(ask)
+        ? splitApprovalObjects(ask, exception?.[1] ?? answerText, scope === 'both')
+        : [ask]);
+    }
+    const excluded = exception && new Set(pending.filter((ask) => topicMatch(ask.text, exception[1]) === true));
+    if (excluded && !excluded.size) continue;
+    const canAnswer = (ask: PendingAsk) => canAnswerAsk(ask) && !excluded?.has(ask);
+    let candidates = pending.filter(canAnswer);
+    // Match a confirmation or delivery with no named subject to the kind of
+    // question it can answer, even if another request came in more recently.
+    if (meetingAck) candidates = candidates.filter((ask) => asksToConfirmSchedule(ask.text));
+    if (isOperator && candidates.length > 1 && DELIVERY_RESULT_RE.test(answerText) &&
+        !contentTopics(answerText, false).size) {
+      candidates = candidates.filter((ask) => DELIVERY_REQUEST_RE.test(ask.text));
+      if (!singleDecision(candidates)) continue;
+    }
+    if (scope === 'both' || scope === 'all') {
+      if (scope === 'both' && new Set(pending.map((ask) => ask.text)).size !== 2) continue;
+      // A plural yes can settle decisions, but cannot supply a time, place or name.
+      pending = pending.filter((ask) => !canAnswer(ask) || !asksForDecision(ask.text));
+      if (!isInternalComment) {
+        resolution = teammate ? 'handled_by_team' : null;
+        lastExternal = undefined;
+      } else if (!lastExternal) {
+        resolution = teammate ? 'handled_by_team' : null;
+      }
+      continue;
+    }
+    // Fix the target of a short answer before matching individual sentences.
+    // A repeated "Approved." must not drift to a second decision.
+    const decision = singleDecision(candidates);
+    const answers = candidates.length > 1 ? answerText.split(SENTENCE_BREAK_RE) : [answerText];
+    // A handoff or follow-up question applies to the whole team message.
+    if (teammate && answers.some((part) => !affirmativeScope(part) && teamDefers(part, operatorNames))) continue;
+    const fallback = answers.length === 1
+      ? candidates.at(-1) ?? (teammate && !isInternalComment ? lastExternal : undefined)
+      : undefined;
+    const direct = isOperator && participants.size === 1 && pending.length === 1;
+    const role = teammate ? 'teammate' : direct ? 'direct' : 'operator';
+    const isSubstantiveExternalOperatorReply =
+      isOperator &&
+      !isInternalComment &&
+      answerText.trim().length > 0 &&
+      !isClosingAcknowledgment(answerText, operatorNames);
+    for (const answer of answers) {
+      const affirmative = (answers.length === 1 ? scope : affirmativeScope(answer)) === 'one';
+      const namedSenders = matchedAskSenders(answer, candidates);
+      const baseCandidates =
+        isOperator && !isInternalComment && candidates.some((candidate) => candidate.fromExternalMessage)
+          ? candidates.filter((candidate) => !candidate.clientReplyHandoff)
+          : candidates;
+      const scopedCandidates = namedSenders.size
+        ? baseCandidates.filter((candidate) => namedSenders.has(senderIdentity(candidate.sender)))
+        : baseCandidates;
+      const scopedFallback = namedSenders.size
+        ? scopedCandidates.at(-1)
+        : (baseCandidates.length !== candidates.length ? baseCandidates.at(-1) : fallback);
+      const ask = affirmative
+        ? decision
+        : scopedCandidates.findLast((candidate) => topicMatch(candidate.text, answer) === true) ?? scopedFallback;
+      const answersGenericHandoffDirectly = Boolean(
+        isSubstantiveExternalOperatorReply &&
+          ask &&
+          'clientReplyHandoff' in ask &&
+          ask.clientReplyHandoff &&
+          isGenericClientReplyHandoff(ask.text, operatorNames)
+      );
+      if (!ask || (!affirmative && !answersGenericHandoffDirectly && !answersAsk(ask.text, answer, role))) continue;
+      if (!isInternalComment) {
+        resolution = teammate ? 'handled_by_team' : null;
+        lastExternal = undefined;
+      } else if (!lastExternal) {
+        resolution = teammate ? 'handled_by_team' : null;
+      }
+      const clearedExternalAsk =
+        isOperator && !isInternalComment && Boolean((ask as PendingAsk).fromExternalMessage);
+      const clearedAskIndex = 'messageIndex' in ask ? ask.messageIndex : -1;
+      pending = pending.filter((item) => {
+        if (
+          isSubstantiveExternalOperatorReply &&
+          item.clientReplyHandoff &&
+          item.messageIndex < messageIndex &&
+          (isGenericClientReplyHandoff(item.text, operatorNames) ||
+            (clearedExternalAsk &&
+              item.messageIndex > clearedAskIndex &&
+              (topicMatch(item.text, answer) !== false || topicMatch(item.text, ask.text) === true)))
+        ) {
+          return false;
+        }
+        return (
+          !canAnswer(item) ||
+          item.text !== ask.text ||
+          (namedSenders.size > 0 && !namedSenders.has(senderIdentity(item.sender)))
+        );
+      });
+    }
+    if (isSubstantiveExternalOperatorReply && pending.some((item) => item.clientReplyHandoff && isGenericClientReplyHandoff(item.text, operatorNames))) {
+      pending = pending.filter(
+        (item) => !(item.clientReplyHandoff && item.messageIndex < messageIndex && isGenericClientReplyHandoff(item.text, operatorNames))
+      );
+    }
+  }
+  return { pending, resolution, hasUnansweredExternal: Boolean(lastExternal), lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1 };
+}
+
+interface CommsAttentionInput {
   sourceFile?: string | null;
   teamMemberNames?: string[];
   channel: string;
   parsed: ParsedMessageBlock;
   operatorNames?: string[];
-}): CommsAttention {
+}
+
+export function classifyCommsAttention(input: CommsAttentionInput): CommsAttention {
+  const { direction, state, waitReason } = classifyConversation(input);
+  return { direction, state, waitReason };
+}
+
+function classifyConversation(input: CommsAttentionInput): CommsAttention & { pending?: PendingAsk[] } {
   const { channel, parsed } = input;
   if (channel === 'Calls') {
     return { direction: 'inbound', state: 'waiting', waitReason: 'call' };
@@ -534,15 +1234,29 @@ export function classifyCommsAttention(input: {
   const last = parsed.messages.at(-1);
   const newestRaw = (parsed.attentionText || last?.text || parsed.lastLine).trim();
 
-  // Compute the inbound run since the operator last spoke so a trailing media/bridge stub
-  // (e.g. "Can you review this picture?" followed by "[WhatsApp message type 3, not shown by the bridge]")
-  // never clears a preceding unanswered ask.
+  // Compute the inbound run since the operator last spoke externally (or at all on internal-only
+  // threads) so an internal Missive comment or trailing media/bridge stub never clears a preceding
+  // unanswered external message.
+  const hasExternalMessages = parsed.messages.some((m) => m.external === true);
+  const isEffectiveOperatorReply = (m: CommsMessage) =>
+    m.isOperator && (!hasExternalMessages || m.external !== false);
   let runStart = parsed.messages.length;
-  while (runStart > 0 && !parsed.messages[runStart - 1].isOperator) runStart--;
-  const inboundRun = parsed.messages.slice(runStart);
+  while (runStart > 0 && !isEffectiveOperatorReply(parsed.messages[runStart - 1])) runStart--;
+  const inboundRun = parsed.messages
+    .slice(runStart)
+    .filter((m) => !(hasExternalMessages && m.isOperator && m.external === false));
   const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
 
-  if (channel === 'WhatsApp' && isBridgeStubText(newestRaw)) {
+  const { pending, resolution, hasUnansweredExternal, lastExternalIndex } = conversationReplies(
+    parsed.messages, input.teamMemberNames ?? [], input.operatorNames ?? []
+  );
+  const unanswered = pending.length > 0;
+  const unansweredMissiveExternal = hasExternalMessages && hasUnansweredExternal;
+  const lastMsgIdx = parsed.messages.length - 1;
+  const hasEarlierUnanswered =
+    pending.some((p) => p.messageIndex < lastMsgIdx) ||
+    (unansweredMissiveExternal && lastExternalIndex >= 0 && lastExternalIndex < lastMsgIdx);
+  if (!unanswered && !unansweredMissiveExternal && channel === 'WhatsApp' && isBridgeStubText(newestRaw)) {
     if (parsed.messages.length === 0 || substantiveRun.length === 0) {
       return { direction: 'inbound', state: 'waiting', waitReason: 'bridge_stub' };
     }
@@ -563,131 +1277,40 @@ export function classifyCommsAttention(input: {
       : parsed.lastSender
   );
 
-  if (parsed.isOperatorLast ||
-      (/\b(?:already replied|replied\s+['"“‘]done[.!]?['"”’])/i.test(newest) && !/[?？]/.test(newest))) {
-    return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
-  }
-
-  const team = input.teamMemberNames ?? [];
-  const teamEscalatesToOperator =
-    mentionsOperatorDirectly(newest, input.operatorNames) ||
-    /\b(?:needs? (?:a |your )?(?:decision|approval|sign-?off|review|input)|your (?:approval|sign-?off|review|input|decision|call|ok|okay)|waiting (?:on|for) (?:you|your|approval|decision|sign-?off)|over to you|need you|for you to (?:decide|approve|review|confirm|handle)|up to you|defer(?:ring)? to you|you(?:'ll| will) (?:need to|have to)|for your (?:review|approval)|please (?:approve|review|confirm)|approve\s+it|sign\s+off\s+on)\b/i.test(newest);
-  const teamUnavailable =
-    /\b(?:on leave|out of office|\booo\b|away today|off today|day off|sick leave|unavailable|not available|can['’]?t (?:handle|take|cover|join|make it|say|confirm)|cannot (?:handle|take|cover|join|make it|say|confirm)|won['’]?t be able|on vacation|on holiday|do(?:n't| not) know|not sure|unsure|no idea|haven['’]?t heard|let me check|will check|checking on)\b/i.test(newest);
-  const teamNegatedOrPendingCore =
-    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|send|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
-  const teamFutureSendOnly =
-    /\b(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+sent\b/i.test(newest);
-  const lastExternalMsg = [...parsed.messages]
-    .reverse()
-    .find((m) => !m.isOperator && !isOperatorSender(m.sender, team) && !isBridgeStubText(m.text));
-  const externalAsksApproval = Boolean(
-    lastExternalMsg &&
-      /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i.test(lastExternalMsg.text)
-  );
-  const externalAsksWhen = Boolean(
-    lastExternalMsg &&
-      !externalAsksApproval &&
-      /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time\b|which\s+day\b|what\s+date\b)/i.test(
-        lastExternalMsg.text
-      )
-  );
-  const newestWithoutConditionalApproval = newest.replace(
-    /\b(?:had\s+(?:it|this|that|these|those|they|we|you|he|she|the|a|an|my|our|your|their|his|her|its|both|all|any|either|each|every|some)\b[^,.;:!?\n]{0,40}?\bbeen\b|(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|the\s+moment|upon|subject\s+to|in\s+case|should|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b)[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/gi,
-    ' '
-  );
-  const teamExplicitlyApproves = /\b(?:approved|signed\s+off)\b/i.test(newestWithoutConditionalApproval);
-  const teamNegatedOrPending =
-    teamNegatedOrPendingCore || (teamFutureSendOnly && !(externalAsksApproval && teamExplicitlyApproves));
-  const teamGivesApprovalOrClosure =
-    /\b(?:approved|confirmed|signed\s+off|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(
-      newestWithoutConditionalApproval
-    );
-  const teamMentionsSchedule =
-    /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|at\s+\d{1,2}\b|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i.test(newest);
-  const TOPIC_STOP = new Set([
-    'the', 'and', 'for', 'are', 'was', 'were', 'can', 'not', 'you', 'but', 'yet', 'has', 'had',
-    'our', 'its', 'who', 'how', 'why', 'when', 'what', 'which', 'where', 'all', 'any', 'one',
-    'two', 'get', 'got', 'set', 'let', 'put', 'out', 'off', 'now', 'too', 'very', 'until',
-    'before', 'after', 'still', 'this', 'that', 'these', 'those', 'with', 'from', 'into',
-    'about', 'just', 'already', 'also', 'here', 'there', 'them', 'they', 'your', 'ours', 'mine',
-    'have', 'been', 'will', 'would', 'could', 'should', 'please', 'thanks', 'thank', 'hello',
-    'good', 'great', 'looks', 'sure', 'okay', 'done', 'approved', 'approve', 'confirmed',
-    'confirm', 'handled', 'handle', 'fixed', 'fix', 'resolved', 'resolve', 'sorted', 'decided',
-    'completed', 'complete', 'sent', 'send', 'ready', 'taken', 'care', 'signed', 'updated',
-    'update', 'checked', 'check', 'pushed', 'merged', 'shared', 'answered', 'replied', 'team',
-    'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
-    'yes', 'yep', 'yeah', 'nope', 'nah',
-  ]);
-  const DELIVERY_WORDS = new Set([
-    'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
-    'wednesday', 'thursday', 'friday', 'saturday', 'sunday', 'portal', 'over', 'slack',
-    'email', 'missive', 'whatsapp', 'chat', 'channel', 'thread', 'drive', 'link', 'links',
-  ]);
-  const SCHEDULE_CONTEXT_WORDS = new Set([
-    'pkt', 'utc', 'est', 'edt', 'pst', 'pdt', 'cst', 'cdt', 'gmt', 'bst', 'ist', 'cet',
-    'cest', 'room', 'office', 'main', 'zoom', 'meet', 'teams', 'calendar', 'call',
-  ]);
-  const contentTopicTokens = (text: string, allowScheduleWords: boolean): string[] =>
-    (text.toLowerCase().match(/[a-z][a-z0-9]{2,}/g) ?? []).filter(
-      (w) =>
-        !TOPIC_STOP.has(w) &&
-        !DELIVERY_WORDS.has(w) &&
-        !(allowScheduleWords && SCHEDULE_CONTEXT_WORDS.has(w))
-    );
-  const hasSpecificTopicMismatch = (askText: string, replyText: string): boolean => {
-    const askTopics = contentTopicTokens(askText, externalAsksWhen);
-    const replyTopics = contentTopicTokens(replyText, externalAsksWhen);
-    if (askTopics.length === 0 || replyTopics.length === 0) return false;
-    const askSet = new Set(askTopics);
-    return !replyTopics.some((t) => askSet.has(t));
-  };
-  const topicMismatch = lastExternalMsg ? hasSpecificTopicMismatch(lastExternalMsg.text, newest) : false;
-  const sharesNonScheduleTopic = (askText: string, replyText: string): boolean => {
-    const askNonSched = new Set(contentTopicTokens(askText, true));
-    if (askNonSched.size === 0) return false;
-    return contentTopicTokens(replyText, true).some((t) => askNonSched.has(t));
-  };
-  const teamAddressesAsk =
-    !lastExternalMsg ||
-    (!topicMismatch &&
-      (externalAsksApproval
-        ? teamExplicitlyApproves ||
-          (teamGivesApprovalOrClosure &&
-            !(teamMentionsSchedule && !sharesNonScheduleTopic(lastExternalMsg.text, newest)))
-        : externalAsksWhen
-          ? teamMentionsSchedule || sharesTopicWithAsk(lastExternalMsg.text, newest)
-          : TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(lastExternalMsg.text, newest)));
-  if (team.length && isOperatorSender(effectiveLastSender, team)
-      && Boolean(lastExternalMsg)
-      && !isBridgeStubText(newest)
-      && !isClosingAcknowledgment(newest, input.operatorNames)
-      && !teamEscalatesToOperator
-      && !teamUnavailable
-      && !teamNegatedOrPending
-      && teamAddressesAsk
-      && !/[?？]|\b(?:can you|could you|please|need you to)\b/i.test(newest)) {
-    return { direction: 'inbound', state: 'waiting', waitReason: 'handled_by_team' };
-  }
-  const closureRe = /\b(?:no (?:reply|response|action) (?:needed|required)|never\s?mind|found them|all sorted|disregard)\b/i;
-  const activeAskRe =
-    /[?？]|\b(?:please\s+(?!disregard\b|ignore\b)|confirm|need|still need|can you|could you|would you|send|share|let me know|waiting|approve|review|check|update me)\b/i;
-  if (closureRe.test(newest) && !activeAskRe.test(newest)) {
-    return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
+  const effectiveOperatorLast =
+    parsed.messages.length > 0
+      ? Boolean(parsed.messages[parsed.messages.length - 1].isOperator) && !unansweredMissiveExternal
+      : parsed.isOperatorLast;
+  if (!unanswered && !unansweredMissiveExternal) {
+    if (effectiveOperatorLast ||
+        (/\b(?:already replied|replied\s+['"“‘]done[.!]?['"”’])/i.test(newest) && !/[?？]/.test(newest))) {
+      return { direction: 'waiting_external', state: 'waiting', waitReason: 'operator_replied' };
+    }
+    if (resolution) {
+      return { direction: 'inbound', state: 'waiting', waitReason: resolution };
+    }
+    if (withdrawalScope(newest)) {
+      return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
+    }
   }
 
   if (
-    isAutomatedSender(effectiveLastSender) ||
-    isAutomatedSender(parsed.lastSenderAddress ?? '') ||
-    isAutomatedContent({ subject: parsed.subjectOverride }) ||
-    parsed.bodyLooksAutomated === true
+    !hasEarlierUnanswered &&
+    (isAutomatedSender(effectiveLastSender) ||
+      isAutomatedSender(parsed.lastSenderAddress ?? '') ||
+      isAutomatedContent({
+        subject: parsed.subjectOverride,
+        text: channel === 'Email' ? stripLeadingEmailHeaders(newest) : undefined,
+      }) ||
+      parsed.bodyLooksAutomated === true)
   ) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'automated' };
   }
 
-  // An unparsed summary/container note with no real person sender must never raise the Comms badge.
+  // An unparsed summary/container note with no real person sender must never raise the Comms badge,
+  // unless an earlier real person's question in the thread is still unanswered.
   const cleanSender = effectiveLastSender.trim();
-  if (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender)) {
+  if (!hasEarlierUnanswered && (!cleanSender || GENERIC_UNPARSED_SENDER_RE.test(cleanSender))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'unparsed' };
   }
 
@@ -699,17 +1322,19 @@ export function classifyCommsAttention(input: {
     channel === 'Email'
       ? run.map((m, idx) =>
           stripEmailSignOff(
-            stripLeadingEmailHeaders(
-              idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+            stripForwardedAndQuoted(
+              stripLeadingEmailHeaders(
+                idx === run.length - 1 && parsed.attentionText ? parsed.attentionText : m.text
+              )
             )
           )
         )
-      : run.map((m) => m.text);
-  if (runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers))) {
+      : run.map((m) => stripForwardedAndQuoted(m.text));
+  if (!unanswered && runTexts.length > 0 && runTexts.every((t) => isClosingAcknowledgment(t, nameFillers))) {
     return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
   }
 
-  return { direction: 'inbound', state: 'needs_reply', waitReason: null };
+  return { direction: 'inbound', state: 'needs_reply', waitReason: null, pending };
 }
 
 // ---------------------------------------------------------------------------
@@ -934,7 +1559,7 @@ function parseWaTimestampToIso(rawTs: string): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
-const MAX_COMMS_MSG_CHARS = 2000;
+const MAX_COMMS_MSG_CHARS = 4000;
 
 function makeStableCommsMsgId(prefix: string, sender: string, sentAt: string | null, text: string): string {
   return `${prefix}_${crypto
@@ -1044,6 +1669,18 @@ export function stripHtmlToText(html: string, dropBlockquotes = true): string {
   return cleaned;
 }
 
+function stripQuotedPlainText(raw: string): string {
+  if (!raw) return '';
+  const quoteBoundary = raw.search(
+    /^(?:On\s+.{8,140}\bwrote:\s*|-{3,}\s*Original Message\s*-{3,}|From:\s+.+\r?\nSent:\s+|>\s*)/im
+  );
+  if (quoteBoundary > 0) {
+    const top = raw.slice(0, quoteBoundary).trim();
+    if (top) return top;
+  }
+  return raw.trim();
+}
+
 function parseMissiveBody(
   body: string,
   operatorNames: string[],
@@ -1062,11 +1699,13 @@ function parseMissiveBody(
     try {
       const payload = JSON.parse(jsonFence[1]) as {
         internal_comments?: {
+          id?: string;
           body?: string;
           created_at?: number;
           author?: { name?: string };
         }[];
         comments?: {
+          id?: string;
           body?: string;
           created_at?: number;
           author?: { name?: string };
@@ -1102,9 +1741,13 @@ function parseMissiveBody(
         ...(Array.isArray(payload.comments) ? payload.comments : []),
       ];
       for (const c of commentList) {
-        const text = String(c.body ?? '').replace(/\s+/g, ' ').trim();
+        const rawComment = String(c.body ?? '');
+        const text = (looksLikeHtml(rawComment) ? stripHtmlToText(rawComment) : rawComment)
+          .replace(/\s+/g, ' ')
+          .trim();
         if (!text) continue;
         entries.push({
+          sourceId: typeof c.id === 'string' ? c.id : undefined,
           ts: Number(c.created_at ?? 0),
           sender: c.author?.name?.trim() || 'Teammate',
           text,
@@ -1121,25 +1764,30 @@ function parseMissiveBody(
         const rawPreview = String(m.preview ?? '');
         const rawBody = String(m.body ?? '');
         const previewLines = (looksLikeHtml(rawPreview) ? stripHtmlToText(rawPreview) : rawPreview).trim();
-        const bodyLines = (looksLikeHtml(rawBody) ? stripHtmlToText(rawBody) : rawBody).trim();
+        const bodyRawLines = (looksLikeHtml(rawBody) ? stripHtmlToText(rawBody) : rawBody).trim();
+        const bodyCurrentLines = stripQuotedPlainText(bodyRawLines);
         const previewClean = previewLines.replace(/\s+/g, ' ').trim();
-        const bodyClean = bodyLines.replace(/\s+/g, ' ').trim();
-        const text = previewClean || bodyClean;
-        const bodyText = bodyClean || previewClean;
+        const bodyClean = bodyCurrentLines.replace(/\s+/g, ' ').trim();
+        // Prefer complete current message body over truncated Missive preview so questions or
+        // withdrawals beyond the first snippet are classified and displayed accurately.
+        const text = bodyClean || previewClean;
+        const bodyText = bodyRawLines.replace(/\s+/g, ' ').trim() || previewClean;
         if (!text) continue;
+        const entrySender = m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact';
+        const entryAddress = m.from_field?.address?.trim() || undefined;
+        const senderForAuto = entryAddress || entrySender;
         entries.push({
           sourceId: typeof m.id === 'string' ? m.id : undefined,
           ts: Number(m.delivered_at ?? 0),
-          sender: m.from_field?.name?.trim() || m.from_field?.address?.trim() || 'Contact',
+          sender: entrySender,
           text,
           bodyText,
           external: true,
           automatedEvidence:
-            AUTOMATED_BODY_RE.test(bodyLines) ||
-            AUTOMATED_BODY_RE.test(previewLines) ||
-            AUTOMATED_BODY_RE.test(bodyText) ||
-            AUTOMATED_BODY_RE.test(text),
-          address: m.from_field?.address?.trim() || undefined,
+            isAutomatedSender(entrySender) ||
+            (entryAddress ? isAutomatedSender(entryAddress) : false) ||
+            isAutomatedEmailBody(bodyRawLines || previewLines, senderForAuto),
+          address: entryAddress,
         });
       }
 
@@ -1154,9 +1802,10 @@ function parseMissiveBody(
           })
           .join('\n');
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
-        const structuredMessages: CommsMessage[] = entries.slice(-40).map((e) => {
+        const structuredMessages: CommsMessage[] = entries.map((e) => {
           const sentAt = e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null;
-          const boundedText = e.text.slice(0, MAX_COMMS_MSG_CHARS);
+          const truncated = e.text.length > MAX_COMMS_MSG_CHARS;
+          const boundedText = truncated ? e.text.slice(0, MAX_COMMS_MSG_CHARS) : e.text;
           return {
             id: e.sourceId || makeStableCommsMsgId('missive', e.sender, sentAt, boundedText),
             sender: e.sender,
@@ -1165,6 +1814,8 @@ function parseMissiveBody(
             text: boundedText,
             external: e.external,
             automatedEvidence: e.automatedEvidence || undefined,
+            ...(truncated ? { truncated: true } : {}),
+            ...(!e.sourceId ? { syntheticId: true } : {}),
           };
         });
         return {
@@ -1216,21 +1867,15 @@ function parseEmailBody(
   const unquotedUnfenced = quoteBoundary > 0 ? unfenced.slice(0, quoteBoundary) : unfenced;
   const topSection = unquotedUnfenced.split(/\r?\n/).slice(0, 25).join('\n');
 
-  let sender = '';
-  let subject = '';
-  // Require an explicit colon and take the first header match in the top metadata section
-  const senderMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:\s*(.+)$/im);
-  if (senderMatch) {
-    sender = senderMatch[1].replace(/[`*]/g, '').trim();
-  }
-  const subjectMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:\s*(.+)$/im);
-  if (subjectMatch) {
-    subject = subjectMatch[1].replace(/[`*]/g, '').trim();
-  }
-  const recipientMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?To(?:\*\*)?:\s*(.+)$/im);
-  const recipient = recipientMatch
-    ? recipientMatch[1].replace(/[`*]/g, '').split(/[,;]/)[0].trim()
-    : '';
+  // Match even an empty first header. Only spaces and tabs can precede its value.
+  const senderHeader = /^(?:-[ \t]*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:[ \t]*(.*)$/im;
+  const subjectHeader = /^(?:-[ \t]*)?(?:\*\*)?Subject(?:\*\*)?:[ \t]*(.*)$/im;
+  const headerValue = (section: string, pattern: RegExp) =>
+    section.match(pattern)?.[1].replace(/[`*]/g, '').trim();
+  let sender = headerValue(topSection, senderHeader) ?? '';
+  let subject = headerValue(topSection, subjectHeader) ?? '';
+  const recipient = headerValue(topSection, /^(?:-[ \t]*)?(?:\*\*)?To(?:\*\*)?:[ \t]*(.*)$/im)
+    ?.split(/[,;]/)[0].trim();
 
   // Extract prose strictly from the unquoted section outside fenced blocks (skipping boilerplate metadata lines)
   const proseLines = unquotedUnfenced
@@ -1279,19 +1924,17 @@ function parseEmailBody(
       if (html.trim()) {
         decodedBody = stripHtmlToText(html);
         const blockStart = jsonBlocks[i].index ?? 0;
-        const localHeaderWindow = body.slice(Math.max(0, blockStart - 900), blockStart);
-        const localSender = localHeaderWindow.match(
-          /^(?:-\s*)?(?:\*\*)?(?:Sender|From)(?:\*\*)?:\s*(.+)$/im
-        )?.[1]?.replace(/[`*]/g, '').trim();
-        const localSubject = localHeaderWindow.match(
-          /^(?:-\s*)?(?:\*\*)?Subject(?:\*\*)?:\s*(.+)$/im
-        )?.[1]?.replace(/[`*]/g, '').trim();
+        const previous = jsonBlocks[i - 1];
+        const previousEnd = previous ? previous.index + previous[0].length : 0;
+        const localHeaderWindow = body.slice(Math.max(previousEnd, blockStart - 900), blockStart);
+        const localSender = headerValue(localHeaderWindow, senderHeader);
+        const localSubject = headerValue(localHeaderWindow, subjectHeader);
 
         if (typeof parsed.sender === 'string' && parsed.sender.trim()) {
           sender = parsed.sender.trim();
         } else if (typeof parsed.fromAddress === 'string' && parsed.fromAddress.trim()) {
           sender = parsed.fromAddress.trim();
-        } else if (localSender) {
+        } else if (localSender !== undefined) {
           sender = localSender;
         } else if (jsonBlocks.length > 1) {
           // Multi-message file without a sender on or right above the newest block: do not borrow
@@ -1301,7 +1944,7 @@ function parseEmailBody(
 
         if (typeof parsed.subject === 'string' && parsed.subject.trim()) {
           subject = parsed.subject.trim();
-        } else if (localSubject) {
+        } else if (localSubject !== undefined) {
           subject = localSubject;
         }
         break;
@@ -1344,8 +1987,8 @@ function parseEmailBody(
 
   const resolvedSender = sender || 'Email';
   const isOp = isOperatorSender(resolvedSender, operatorNames, operatorEmail);
-  const sourceId = topSection.match(/^(?:-\s*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:\s*(.+)$/im)?.[1].trim();
-  const receivedMatch = topSection.match(/^(?:-\s*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:\s*(.+)$/im);
+  const sourceId = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?Message[- ]?ID(?:\*\*)?:[ \t]*(.*)$/im)?.[1].trim();
+  const receivedMatch = topSection.match(/^(?:-[ \t]*)?(?:\*\*)?(?:Received|Date)(?:\*\*)?:[ \t]*(.*)$/im);
   const parsedReceived =
     receivedMatch && Number.isFinite(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim()))
       ? new Date(Date.parse(receivedMatch[1].replace(/[`*]/g, '').trim())).toISOString()
@@ -1358,7 +2001,7 @@ function parseEmailBody(
     subjectOverride: subject || undefined,
     recipient: recipient || undefined,
     attentionText: decodedBody || proseSummary,
-    bodyLooksAutomated: AUTOMATED_BODY_RE.test(combined),
+    bodyLooksAutomated: isAutomatedEmailBody(decodedBody || combined, resolvedSender),
     messages: [
       {
         id: sourceId || makeStableCommsMsgId('email', resolvedSender, parsedReceived, combined),
@@ -1366,6 +2009,8 @@ function parseEmailBody(
         isOperator: isOp,
         sentAt: parsedReceived,
         text: combined.slice(0, MAX_COMMS_MSG_CHARS),
+        ...(combined.length > MAX_COMMS_MSG_CHARS ? { truncated: true } : {}),
+        ...(!sourceId ? { syntheticId: true } : {}),
       },
     ],
   };
@@ -1442,14 +2087,23 @@ export function extractLastMessages(
   if (rawLines.length === 0) return null;
 
   // Parse timestamped bridge lines: [2026-12-17 22:47:55 +03:00] [id HEX] Sender Name: text
-  const messages: { id: string; time: string; sentAt: string | null; sender: string; text: string }[] = [];
+  const messages: {
+    id: string;
+    hasExplicitId: boolean;
+    time: string;
+    sentAt: string | null;
+    sender: string;
+    text: string;
+  }[] = [];
   for (const line of rawLines) {
     const waMatch = line.match(
       /^\[(\d{4}-\d{2}-\d{2}\s+(\d{2}:\d{2})(?::\d{2})?(?:\s+[+-]\d{2}:\d{2})?)\]\s*(?:\[id\s+([^\]]+)\]\s*)?([^:]{1,64}):\s*(.+)$/
     );
     if (waMatch) {
+      const explicitId = waMatch[3]?.trim() ?? '';
       messages.push({
-        id: waMatch[3]?.trim() || `wa_${messages.length}`,
+        id: explicitId || `wa_${messages.length}`,
+        hasExplicitId: Boolean(explicitId),
         time: waMatch[2],
         sentAt: parseWaTimestampToIso(waMatch[1]),
         sender: waMatch[4].trim(),
@@ -1465,6 +2119,7 @@ export function extractLastMessages(
       if (simpleMatch.length === 3) {
         messages.push({
           id: `wa_${messages.length}`,
+          hasExplicitId: false,
           time: '',
           sentAt: null,
           sender: simpleMatch[1].trim(),
@@ -1473,6 +2128,7 @@ export function extractLastMessages(
       } else {
         messages.push({
           id: `wa_${messages.length}`,
+          hasExplicitId: false,
           time: simpleMatch[1].trim(),
           sentAt: parseWaTimestampToIso(simpleMatch[1]),
           sender: simpleMatch[2].trim(),
@@ -1485,7 +2141,7 @@ export function extractLastMessages(
     if (messages.length > 0) {
       messages[messages.length - 1].text += `\n${line}`;
     } else {
-      messages.push({ id: 'wa_0', time: '', sentAt: null, sender: 'Contact', text: line });
+      messages.push({ id: 'wa_0', hasExplicitId: false, time: '', sentAt: null, sender: 'Contact', text: line });
     }
   }
 
@@ -1497,14 +2153,17 @@ export function extractLastMessages(
     .join('\n')
     .slice(0, 2400);
 
-  const structured: CommsMessage[] = messages.slice(-40).map((m) => {
-    const boundedText = m.text.slice(0, MAX_COMMS_MSG_CHARS);
+  const structured: CommsMessage[] = messages.map((m) => {
+    const truncated = m.text.length > MAX_COMMS_MSG_CHARS;
+    const boundedText = truncated ? m.text.slice(0, MAX_COMMS_MSG_CHARS) : m.text;
     return {
-      id: m.id.startsWith('wa_') ? makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText) : m.id,
+      id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText),
       sender: m.sender,
       isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
       sentAt: m.sentAt,
       text: boundedText,
+      ...(truncated ? { truncated: true } : {}),
+      ...(m.hasExplicitId ? { syntheticId: false } : { syntheticId: true }),
     };
   });
 
@@ -1524,12 +2183,43 @@ export interface VaultCommsResult {
   supersededFiles: string[];
 }
 
-const MAX_VAULT_COMMS_ITEMS = 40;
-/** Email files must be parsed to learn their thread, so the scan is bounded. */
-const MAX_EMAIL_FILES_PARSED = 160;
-/** WhatsApp logs are one file per day; older days are merged so a thread reads across midnight. */
-const MAX_WHATSAPP_MERGE_FILES = 6;
-const MAX_MERGED_MESSAGES = 40;
+const MAX_RECENT_NON_WAITING = 500;
+const MAX_STORED_MESSAGES = 40;
+type StoredMessage = CommsMessage & { earlierMessagesOmitted?: true };
+/** WhatsApp logs are one file per day; Email threads are one file per message. */
+const MAX_WHATSAPP_MERGE_FILES = 24;
+const MAX_EMAIL_MERGE_FILES = 60;
+
+function conversationPreview(messages: CommsMessage[], latest: string, pending: PendingAsk[] = []) {
+  if (messages.length <= MAX_STORED_MESSAGES) return { messages, preview: latest };
+
+  // Keep each unanswered source turn once. Moving the cutoff can displace
+  // another pending turn, so check it again for each question in source order.
+  const earlier: CommsMessage[] = [];
+  let start = messages.length - MAX_STORED_MESSAGES;
+  for (const { messageIndex } of pending) {
+    if (messageIndex >= start || start === messages.length - 1) break;
+    const original = messages[messageIndex];
+    if (earlier.at(-1) === original) continue;
+    earlier.push(original);
+    start++;
+  }
+  const stored: StoredMessage[] = [...earlier, ...messages.slice(start)];
+  stored[0] = { ...stored[0], earlierMessagesOmitted: true };
+  const preview = earlier.length
+    ? pending.slice(0, MAX_STORED_MESSAGES).map((ask) => `${ask.sender}: ${ask.text}`).join(' · ').replace(/\s+/g, ' ').slice(0, 260)
+    : latest;
+  return { messages: stored, preview };
+}
+
+function selectVaultConversations(items: CommsItem[], resolved: Set<string>): CommsItem[] {
+  const recent = items.filter((item) => item.state !== 'needs_reply');
+  if (recent.length <= MAX_RECENT_NON_WAITING) return items;
+  // Refresh real answers before incidental chatter so an older open row can close.
+  recent.sort((a, b) => Number(resolved.has(b.id)) - Number(resolved.has(a.id)) || b.updatedAt.localeCompare(a.updatedAt));
+  const keep = new Set(recent.slice(0, MAX_RECENT_NON_WAITING));
+  return items.filter((item) => item.state === 'needs_reply' || keep.has(item));
+}
 
 function senderDisplayName(sender: string): string {
   const display = sender
@@ -1567,7 +2257,12 @@ function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
 export function classifyStoredCommsItem(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): CommsAttention {
-  const messages = item.messages ?? [];
+  const messages: StoredMessage[] = item.messages ?? [];
+  // A clipped preview may omit the question or its answer. Only a fresh
+  // source scan can safely replace the full conversation's verdict.
+  if (messages[0]?.earlierMessagesOmitted && (item.state === 'needs_reply' || item.state === 'waiting')) {
+    return { direction: item.direction, state: item.state, waitReason: item.waitReason ?? null };
+  }
   const last = messages[messages.length - 1];
   const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
   const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? item.contact;
@@ -1597,8 +2292,8 @@ export function classifyStoredCommsItem(
         scansBody &&
         (Boolean(last?.automatedEvidence) ||
           (item.channel === 'Email'
-            ? AUTOMATED_BODY_RE.test(item.fullText) || AUTOMATED_BODY_RE.test(lastText)
-            : AUTOMATED_BODY_RE.test(lastText))),
+            ? isAutomatedEmailBody(lastText || item.fullText, lastSender)
+            : isAutomatedEmailBody(lastText, lastSender))),
     },
   });
 }
@@ -1609,6 +2304,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
 
   const cutoffMs = Date.now() - 7 * 24 * 3600 * 1000;
   const items: CommsItem[] = [];
+  const resolved = new Set<string>();
   const supersededFiles: string[] = [];
 
   interface Candidate {
@@ -1700,12 +2396,9 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     // group is newest first too, so an empty or half-written newest snapshot falls back to the
     // previous valid one for the same conversation.
     const groups = new Map<string, Candidate[]>();
-    let emailParsed = 0;
     for (const entry of candidates) {
       let key: string;
       if (entry.channel === 'Email') {
-        if (emailParsed >= MAX_EMAIL_FILES_PARSED) continue;
-        emailParsed++;
         const loaded = load(entry);
         if (!loaded) continue;
         key = conversationKeyForVaultFile(
@@ -1728,7 +2421,6 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
     );
 
     for (const [conversationKey, group] of orderedGroups) {
-      if (items.length >= MAX_VAULT_COMMS_ITEMS) break;
       const winnerIndex = group.findIndex((entry) => load(entry) !== null);
       if (winnerIndex < 0) continue;
       const entry = group[winnerIndex];
@@ -1736,39 +2428,82 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       const channel = fm.channel ?? entry.channel;
 
       // Merge earlier files of the same WhatsApp chat or Email thread so the full conversation
-      // and unanswered-question burst stay intact across snapshots and days. Repeated snapshots
-      // that add zero new messages do not consume the merge budget.
-      let messages = parsed.messages.map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(entry.mtimeMs).toISOString() }));
+      // and unanswered-question burst stay intact across snapshots and days. Preserve distinct
+      // event/message IDs and distinct timestamps (never collapsing two separate "Yes." replies),
+      // while deduplicating replayed identical IDs across snapshots.
+      const isSyntheticCommsId = (msg: Pick<CommsMessage, 'id' | 'syntheticId'>) =>
+        msg.syntheticId !== undefined
+          ? msg.syntheticId
+          : /^(?:wa|email|missive|call)_[a-f0-9]{12}$/i.test(msg.id) || /^missive_\d+$/i.test(msg.id);
+      const initialSeen = new Set<string>();
+      let messages = parsed.messages
+        .filter((m) => {
+          if (!isSyntheticCommsId(m)) {
+            if (initialSeen.has(m.id)) return false;
+            initialSeen.add(m.id);
+          }
+          return true;
+        })
+        .map((m) => ({
+          ...m,
+          sentAt: m.sentAt ?? new Date(entry.mtimeMs).toISOString(),
+          _hasExplicitSentAt: Boolean(m.sentAt),
+        }));
       if (channel === 'WhatsApp' || channel === 'Email') {
-        const older = group.slice(winnerIndex + 1, winnerIndex + 1 + 24);
+        const maxMergeFiles = channel === 'Email' ? MAX_EMAIL_MERGE_FILES : MAX_WHATSAPP_MERGE_FILES;
+        const older = group.slice(winnerIndex + 1, winnerIndex + 1 + maxMergeFiles * 2);
         let mergedFiles = 0;
         for (const prev of older) {
-          if (messages.length >= MAX_MERGED_MESSAGES || mergedFiles >= MAX_WHATSAPP_MERGE_FILES) break;
+          if (mergedFiles >= maxMergeFiles) break;
           const prevLoaded = load(prev);
           if (!prevLoaded) continue;
           const seen = new Set(messages.map((m) => m.id));
-          const seenBodies = new Set(
-            messages.map((m) => `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`)
+          const seenSyntheticTimed = new Set(
+            messages
+              .filter((m) => isSyntheticCommsId(m) && m._hasExplicitSentAt && m.sentAt)
+              .map((m) => `${m.sender.toLowerCase()}|${m.sentAt}|${m.text.replace(/\s+/g, ' ').trim()}`)
+          );
+          const seenUndatedBodies = new Set(
+            messages
+              .filter((m) => isSyntheticCommsId(m) && !m._hasExplicitSentAt)
+              .map((m) => `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`)
           );
           const prevMessages = prevLoaded.parsed.messages
             .filter((m) => {
               if (seen.has(m.id)) return false;
-              const bodyKey = `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`;
-              return !seenBodies.has(bodyKey);
+              if (!isSyntheticCommsId(m)) {
+                seen.add(m.id);
+                return true;
+              }
+              const normText = m.text.replace(/\s+/g, ' ').trim();
+              if (m.sentAt) {
+                const key = `${m.sender.toLowerCase()}|${m.sentAt}|${normText}`;
+                if (seenSyntheticTimed.has(key)) return false;
+                seen.add(m.id);
+                seenSyntheticTimed.add(key);
+                return true;
+              }
+              const key = `${m.sender.toLowerCase()}|${normText}`;
+              if (seenUndatedBodies.has(key)) return false;
+              seen.add(m.id);
+              seenUndatedBodies.add(key);
+              return true;
             })
-            .map((m) => ({ ...m, sentAt: m.sentAt ?? new Date(prev.mtimeMs).toISOString() }));
+            .map((m) => ({
+              ...m,
+              sentAt: m.sentAt ?? new Date(prev.mtimeMs).toISOString(),
+              _hasExplicitSentAt: Boolean(m.sentAt),
+            }));
           if (prevMessages.length === 0) continue;
           mergedFiles++;
-          messages = [...prevMessages, ...messages].slice(-MAX_MERGED_MESSAGES);
+          messages = [...prevMessages, ...messages];
         }
       }
-
-      for (let i = 0; i < group.length; i++) {
-        if (i !== winnerIndex) supersededFiles.push(group[i].f);
-      }
+      const cleanMessages = messages.map(({ _hasExplicitSentAt: _ignored, ...rest }) => rest);
+      const updatedIso = lastActivityIso(cleanMessages, entry.mtimeMs);
+      for (const candidate of group) loadedCache.delete(candidate.f);
 
       const id = `comm_${crypto.createHash('sha1').update(conversationKey).digest('hex').slice(0, 14)}`;
-      const updatedIso = lastActivityIso(messages, entry.mtimeMs);
 
       // An email row is one thread with one person, so it is named after that person, not the
       // inbox. Classify workspace strictly from file name + account/source first so an external
@@ -1799,21 +2534,28 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         matchWorkspaceExplicit(trustedWorkspaceHint) ??
         classifyWorkspace(config, fallbackWorkspaceHint, 'comms');
 
-      const attention = classifyCommsAttention({
+      const attention = classifyConversation({
         channel,
-        parsed: { ...parsed, messages },
+        parsed: { ...parsed, messages: cleanMessages },
         sourceFile: entry.f,
         operatorNames: config.operatorNames,
         teamMemberNames: config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames,
       });
-      const inbound = parsed.messages.findLast((message) => !message.isOperator);
+      if (attention.waitReason === 'handled_by_team' || attention.waitReason === 'operator_replied' ||
+          (attention.waitReason === 'acknowledged' && cleanMessages.some((m) => m.isOperator || withdrawalScope(m.text)))) {
+        resolved.add(id);
+      }
+      const latest = channel === 'Calls' ? parsed.lastLine : `${parsed.lastSender}: ${parsed.lastLine}`;
+      const inbound =
+        cleanMessages.findLast((message) => !message.isOperator && message.external !== false) ??
+        cleanMessages.findLast((message) => !message.isOperator);
       items.push({
         id,
         workspace,
         channel,
         sourceMessageId: inbound?.id ?? null,
         lastInboundAt: inbound?.sentAt ?? null,
-        lastActivityAt: parsed.messages.at(-1)?.sentAt ?? null,
+        lastActivityAt: cleanMessages.at(-1)?.sentAt ?? null,
         direction: attention.direction,
         state: attention.state,
         conversationKey,
@@ -1822,9 +2564,8 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         subject: parsed.subjectOverride
           ? `${parsed.subjectOverride} · ${fm.date}`
           : `${fm.title} · ${fm.date}`,
-        preview: channel === 'Calls' ? parsed.lastLine : `${parsed.lastSender}: ${parsed.lastLine}`,
         fullText: parsed.tailBlock,
-        messages,
+        ...conversationPreview(cleanMessages, latest, attention.pending),
         sourceFile: entry.f,
         threadId: null,
         threadLink: null,
@@ -1832,7 +2573,14 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         updatedAt: updatedIso,
       });
     }
-    return { items, scannedOk: true, supersededFiles };
+    const selected = selectVaultConversations(items, resolved);
+    // Only prune older snapshots when we are returning their replacement.
+    for (const item of selected) {
+      for (const candidate of groups.get(item.conversationKey!) ?? []) {
+        if (candidate.f !== item.sourceFile) supersededFiles.push(candidate.f);
+      }
+    }
+    return { items: selected, scannedOk: true, supersededFiles };
   } catch (err) {
     console.warn('[comms-collector] failed:', (err as Error).message);
     return { items, scannedOk: false, supersededFiles };

@@ -1,5 +1,6 @@
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
+import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from '../../../../server/src/services/decision-policy';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
@@ -19,11 +20,12 @@ export interface RowModel {
   context: string | null;
   defaultAction: string;
   hasDefault: boolean;
+  reversible: boolean;
+  requiresAnswer: boolean;
   proposal: ProposalKind;
   /**
-   * The one-click way to accept the agent's proposal, when the server allows one: `default`
-   * for a reversible step, `approve` for an irreversible one. Null when the item has no
-   * proposal, or is an outbound message or a sign-in, which always take the operator's own words.
+   * A staged choice. Only `default` rows can also participate in Take all defaults.
+   * Sign-ins and outbound messages require a separate human action.
    */
   accept: 'default' | 'approve' | null;
   /** The operator can report the step as done by hand (sign-ins and grants). */
@@ -31,12 +33,36 @@ export interface RowModel {
   sensitive: boolean;
   deadline: string | null;
   answered: StoredAnswer | null;
+  /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
+  revision: string | null;
 }
 
 export interface RowDraft {
   choice: DecisionChoice | null;
   text: string;
+  /**
+   * Server `answeredAt` observed when this row was first staged or reopened (`null` if unanswered).
+   * Preserved across live SSE refreshes and reloads so stale drafts never silently overwrite a
+   * newer answer saved in another tab.
+   */
+  baseAnsweredAt?: string | null;
+  /**
+   * Proposed default action observed when `'approve'` or `'default'` was staged (`''` when no
+   * default existed at staging time). Preserved across live SSE refreshes and reloads so a staged
+   * approval never silently adopts a changed or newly added proposal.
+   */
+  baseDefaultAction?: string;
+  /**
+   * Question text observed when this item draft was staged or reopened. Preserved across live SSE
+   * refreshes, navigation, and reloads so edited, swapped, or shifted items never silently receive
+   * a choice written for a different question.
+   */
+  baseAsk?: string;
+  /** Context text observed when this item draft was staged or reopened (`''` if none). */
+  baseContext?: string;
 }
+
+export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | null;
 
 export interface DecisionDraft {
   /** The ask this draft was written against. A draft for an older ask is thrown away. */
@@ -46,6 +72,8 @@ export interface DecisionDraft {
   reopened: number[];
   /** The composer's text: a free reply, or a note that rides along with the answers. */
   note: string;
+  /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
+  baseQuestionsHash?: string | null;
 }
 
 export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
@@ -80,16 +108,70 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
   return out;
 }
 
+/**
+ * Per-item revision timestamps recorded by the server for this ask (advances on both answers and
+ * defers so a deferred item still carries a newer revision even after `items[i]` is cleared).
+ */
+export function readRevisions(
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+): Record<number, string> {
+  const raw = card.metadata?.answeredDecisions;
+  if (!raw || typeof raw !== 'object') return {};
+  const state = raw as { askMessageId?: unknown; revisions?: unknown };
+  if (!state.revisions || typeof state.revisions !== 'object') return {};
+  const storedAsk = typeof state.askMessageId === 'string' ? state.askMessageId : null;
+  if (storedAsk !== (card.askMessageId ?? null)) return {};
+
+  const out: Record<number, string> = {};
+  const entries = state.revisions as Record<string, unknown>;
+  for (let i = 0; i < card.items.length; i++) {
+    const rev = entries[String(i)];
+    if (typeof rev === 'string' && rev.trim()) {
+      out[i] = rev;
+    }
+  }
+  return out;
+}
+
+/** Effective server revision for a row (`revisions[i] ?? answered?.answeredAt ?? null`). */
+export function rowRevision(
+  row: Pick<RowModel, 'answered'> & { revision?: string | null }
+): string | null {
+  return row.revision !== undefined ? row.revision : (row.answered?.answeredAt ?? null);
+}
+
+/** Effective proposed default string for a row (`row.defaultAction` when `row.hasDefault`, else `''`). */
+export function rowDefaultAction(
+  row: Partial<Pick<RowModel, 'hasDefault' | 'defaultAction'>>
+): string {
+  return row.hasDefault ? (row.defaultAction ?? '') : '';
+}
+
+/** Normalized question text for a row, used to pin staged drafts to the exact question viewed. */
+export function rowAskText(row: Partial<Pick<RowModel, 'ask'>>): string {
+  return (row.ask ?? '').trim();
+}
+
+/** Normalized context text for a row, used to pin staged drafts to the exact context viewed. */
+export function rowContextText(row: Partial<Pick<RowModel, 'context'>>): string {
+  return (row.context ?? '').trim();
+}
+
 function describeItem(
-  card: Pick<InboxCard, 'kind'>,
+  card: Pick<InboxCard, 'kind' | 'items' | 'metadata'>,
   item: NeedsOperatorItem,
   index: number,
-  answered: StoredAnswer | null
+  answered: StoredAnswer | null,
+  revision: string | null
 ): RowModel {
-  const defaultAction = (item.defaultAction ?? '').trim();
-  const hasDefault = Boolean(item.hasDefault && defaultAction.length > 0);
-  const sensitive = Boolean(item.sensitive) || card.kind === 'outbound_draft' || card.kind === 'auth_grant';
-  const accept = !hasDefault || sensitive ? null : item.reversible ? 'default' : 'approve';
+  const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
+  const hasDefault = Boolean(defaultAction);
+  const reversible = hasDefault && item.reversible;
+  const requiresAnswer = (!hasDefault && requiresExplicitAnswer(item.ask)) || isImplicitReferenceApproval(item.ask);
+  const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
+  const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
+  const safe = reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
+  const accept = sensitive || requiresAnswer ? null : safe ? 'default' : 'approve';
   return {
     index,
     number: item.itemNumber ?? index + 1,
@@ -97,47 +179,142 @@ function describeItem(
     context: item.context?.trim() ? item.context.trim() : null,
     defaultAction,
     hasDefault,
+    reversible,
+    requiresAnswer,
     proposal: !hasDefault ? 'none' : accept === 'default' ? 'will' : 'needs_approval',
     accept,
-    canDone: card.kind === 'auth_grant' || Boolean(item.sensitive),
+    canDone: sensitive && card.kind === 'auth_grant' && !card.metadata?.t3RuntimeRequest,
     sensitive,
     deadline: item.deadlinePkt ?? null,
     answered,
+    revision,
   };
 }
 
 /** One model per item of the card: what it asks, what the agent proposes, what can be chosen. */
 export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'metadata'>): RowModel[] {
   const answered = readAnswered(card);
-  return card.items.map((item, index) => describeItem(card, item, index, answered[index] ?? null));
+  const revisions = readRevisions(card);
+  return card.items.map((item, index) => {
+    const ans = answered[index] ?? null;
+    const revision = revisions[index] ?? ans?.answeredAt ?? null;
+    return describeItem(card, item, index, ans, revision);
+  });
 }
 
 /** The choices a row offers, in display order. Only what the server will accept. */
 export function choicesFor(row: RowModel): DecisionChoice[] {
-  const choices: DecisionChoice[] = [];
-  if (row.accept) choices.push(row.accept);
-  choices.push('override', 'hold');
+  if (row.requiresAnswer) return ['override', 'hold'];
+  const choices: DecisionChoice[] = [row.accept ?? 'approve', 'override', 'hold'];
   if (row.canDone) choices.push('done');
   return choices;
 }
 
 export const CHOICE_LABELS: Record<DecisionChoice, string> = {
-  default: 'Use default',
+  default: 'Approve default',
   approve: 'Approve',
   override: 'Override',
-  hold: 'Hold',
-  done: 'Done on my side',
+  hold: 'Defer',
+  done: 'Completed',
 };
 
 /** The line under an ask that says what the agent does next. */
 export function proposalLead(row: RowModel): string {
   if (row.proposal === 'none') return 'No default. Agent waits.';
+  if (row.sensitive) return 'Proposed step:';
   return row.proposal === 'will' ? 'Agent will:' : 'Agent will, once you approve:';
 }
 
-/** A row still needs the operator: not answered yet, or answered and opened again. */
+/**
+ * True when a staged `'approve'` or `'default'` choice was recorded against a different proposed
+ * default (or is a legacy stored draft lacking `baseDefaultAction` while a concrete default now
+ * exists), so Send never silently adopts a changed or newly added proposal.
+ */
+export function isRowDefaultStale(
+  row: Partial<Pick<RowModel, 'hasDefault' | 'defaultAction'>>,
+  entry: RowDraft | undefined
+): boolean {
+  if (!entry || (entry.choice !== 'approve' && entry.choice !== 'default')) return false;
+  const currentDefault = rowDefaultAction(row);
+  if (entry.baseDefaultAction !== undefined) {
+    return entry.baseDefaultAction !== currentDefault;
+  }
+  // Legacy stored drafts created before `baseDefaultAction` existed have unknown proposal
+  // provenance; treat them conservatively as stale whenever a concrete default is present.
+  return Boolean(row.hasDefault);
+}
+
+/**
+ * True when a staged or reopened draft row was recorded against a different question text
+ * (or came from legacy storage lacking `baseAsk`), so edited, swapped, or shifted items
+ * never silently receive an answer written for another question.
+ */
+export function isRowAskStale(
+  row: Partial<Pick<RowModel, 'ask' | 'context'>>,
+  entry: RowDraft | undefined,
+  isReopened = false
+): boolean {
+  const hasEdits =
+    isReopened || Boolean(entry && (entry.choice !== null || entry.text.trim().length > 0));
+  if (!hasEdits) return false;
+  const currentAsk = rowAskText(row);
+  if (!currentAsk) return false;
+  if (entry?.baseAsk === undefined) return true;
+  if (entry.baseAsk.trim() !== currentAsk) return true;
+  const currentContext = rowContextText(row);
+  if (entry.baseContext !== undefined) {
+    return entry.baseContext.trim() !== currentContext;
+  }
+  return false;
+}
+
+/**
+ * Classifies why a staged or reopened draft row is stale, or `null` when it is still current:
+ * - `'revision'`: server answer/deferral revision changed since staging/reopening (or legacy draft).
+ * - `'default_changed'`: proposed default changed since `'approve'`/`'default'` was staged.
+ * - `'ask_changed'`: question text changed or shifted since staging/reopening (or legacy draft lacking `baseAsk`).
+ */
+export function rowDraftStaleReason(
+  row: Pick<RowModel, 'answered'> &
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask' | 'context'>> & { revision?: string | null },
+  entry: RowDraft | undefined,
+  isReopened: boolean
+): RowStaleReason {
+  const hasEdits =
+    isReopened || Boolean(entry && (entry.choice !== null || entry.text.trim().length > 0));
+  if (!hasEdits) return null;
+  const currentRevision = rowRevision(row);
+  // Legacy drafts (saved before `baseAnsweredAt` existed) have unknown provenance (`null`),
+  // so any server answer or revision triggers a conflict instead of silently adopting it.
+  const baseRevision = entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
+  if (currentRevision !== baseRevision) return 'revision';
+  if (isRowDefaultStale(row, entry)) return 'default_changed';
+  if (isRowAskStale(row, entry, isReopened)) return 'ask_changed';
+  return null;
+}
+
+/**
+ * True when a staged or reopened draft row was opened against an earlier server revision
+ * (or legacy unknown revision when `baseAnsweredAt` is missing), or when the row's question
+ * or proposed default changed since staging.
+ */
+export function isRowDraftStale(
+  row: Pick<RowModel, 'answered'> &
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask' | 'context'>> & { revision?: string | null },
+  entry: RowDraft | undefined,
+  isReopened: boolean
+): boolean {
+  return rowDraftStaleReason(row, entry, isReopened) !== null;
+}
+
+/** A row still needs the operator: not answered yet, opened again, or holding a stale staged edit. */
 export function isPending(row: RowModel, draft: DecisionDraft): boolean {
-  return row.answered === null || draft.reopened.includes(row.index);
+  const reopened = draft.reopened.includes(row.index);
+  return (
+    row.answered === null ||
+    reopened ||
+    isRowDraftStale(row, draft.rows[String(row.index)], reopened)
+  );
 }
 
 export function pendingRows(rows: RowModel[], draft: DecisionDraft): RowModel[] {
@@ -155,13 +332,98 @@ export function canTakeAllDefaults(rows: RowModel[], draft: DecisionDraft): bool
   return pending.length > 0 && pending.every((row) => row.accept === 'default');
 }
 
+/**
+ * Resolves a stale per-row conflict when the operator clicks "Review latest":
+ * - When another tab saved a confirmed answer (`row.answered !== null`), drops the stale draft
+ *   for that row and collapses it back to the confirmed answer.
+ * - When the staged `'approve'`/`'default'` proposal changed (`isRowDefaultStale`), clears the
+ *   stale choice (and drops the row if no override text was typed) so the operator consciously
+ *   re-selects against the latest proposal.
+ * - When another tab deferred the item (`row.answered === null`) without changing the proposal,
+ *   clears the reopened/stale flag and syncs `baseAnsweredAt` to `row.revision` so Send re-enables.
+ */
+export function applyReviewLatestToDraft(
+  row: Pick<RowModel, 'index' | 'answered'> &
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask' | 'context'>> & { revision?: string | null },
+  draft: DecisionDraft
+): DecisionDraft {
+  const index = row.index;
+  const wasReopened = draft.reopened.includes(index);
+  const nextReopened = draft.reopened.filter((n) => n !== index);
+  const existing = draft.rows[String(index)];
+  const defaultStale = isRowDefaultStale(row, existing);
+  const askStale = isRowAskStale(row, existing, wasReopened);
+  const currentAsk = rowAskText(row);
+  if (
+    row.answered !== null ||
+    !existing ||
+    (existing.choice === null && existing.text.trim() === '') ||
+    ((defaultStale || askStale) && existing.text.trim() === '')
+  ) {
+    const rest = { ...draft.rows };
+    delete rest[String(index)];
+    return { ...draft, rows: rest, reopened: nextReopened };
+  }
+  if (defaultStale || askStale) {
+    const currentContext = rowContextText(row);
+    return {
+      ...draft,
+      rows: {
+        ...draft.rows,
+        [String(index)]: {
+          choice: null,
+          text: existing.text,
+          baseAnsweredAt: rowRevision(row),
+          ...(currentAsk ? { baseAsk: currentAsk } : {}),
+          baseContext: currentContext,
+        },
+      },
+      reopened: nextReopened,
+    };
+  }
+  const currentContext = rowContextText(row);
+  return {
+    ...draft,
+    rows: {
+      ...draft.rows,
+      [String(index)]: {
+        ...existing,
+        baseAnsweredAt: rowRevision(row),
+        ...(currentAsk ? { baseAsk: currentAsk } : {}),
+        baseContext: currentContext,
+      },
+    },
+    reopened: nextReopened,
+  };
+}
+
 /** Mark every safe row as "use default" without touching rows the operator already set. */
 export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): DecisionDraft {
   const next: Record<string, RowDraft> = { ...draft.rows };
   for (const row of safeDefaultRows(rows, draft)) {
     const current = next[String(row.index)];
     if (current?.choice) continue;
-    next[String(row.index)] = { choice: 'default', text: current?.text ?? '' };
+    const isReopened = draft.reopened.includes(row.index);
+    const hasLegacyDraft =
+      isReopened || Boolean(current && (current.choice !== null || current.text.trim().length > 0));
+    const baseAnsweredAt =
+      current?.baseAnsweredAt !== undefined
+        ? current.baseAnsweredAt
+        : hasLegacyDraft
+          ? null
+          : rowRevision(row);
+    const baseAsk =
+      current?.baseAsk !== undefined ? current.baseAsk : hasLegacyDraft ? undefined : rowAskText(row);
+    const baseContext =
+      current?.baseContext !== undefined ? current.baseContext : hasLegacyDraft ? undefined : rowContextText(row);
+    next[String(row.index)] = {
+      choice: 'default',
+      text: current?.text ?? '',
+      baseAnsweredAt,
+      baseDefaultAction: rowDefaultAction(row),
+      ...(baseAsk !== undefined ? { baseAsk } : {}),
+      ...(baseContext !== undefined ? { baseContext } : {}),
+    };
   }
   return { ...draft, rows: next };
 }
@@ -185,50 +447,324 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
     const entry = draft.rows[String(row.index)];
     if (!entry?.choice) continue;
     if (!choicesFor(row).includes(entry.choice)) continue;
+    const expectedPriorAnsweredAt =
+      entry.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
+    const expectedAsk = entry.baseAsk !== undefined ? entry.baseAsk : rowAskText(row);
+    const expectedContext =
+      entry.baseContext !== undefined ? entry.baseContext : rowContextText(row);
     if (entry.choice === 'override') {
       const text = entry.text.trim();
       if (!text) {
         problems.push({ index: row.index, number: row.number, message: `Item ${row.number} needs your answer` });
         continue;
       }
-      selections.push({ index: row.index, choice: 'override', overrideText: text });
+      selections.push({
+        index: row.index,
+        choice: 'override',
+        overrideText: text,
+        expectedAsk,
+        expectedContext,
+        expectedPriorAnsweredAt,
+      });
+    } else if (entry.choice === 'approve' && row.sensitive) {
+      selections.push({
+        index: row.index,
+        choice: 'approve',
+        awaitOperator: true,
+        expectedDefaultAction: '',
+        expectedAsk,
+        expectedContext,
+        expectedPriorAnsweredAt,
+      });
     } else if (entry.choice === 'default' || entry.choice === 'approve') {
-      selections.push({ index: row.index, choice: entry.choice, expectedDefaultAction: row.defaultAction });
+      selections.push({
+        index: row.index,
+        choice: entry.choice,
+        expectedDefaultAction:
+          entry.baseDefaultAction !== undefined
+            ? entry.baseDefaultAction
+            : rowDefaultAction(row),
+        expectedAsk,
+        expectedContext,
+        expectedPriorAnsweredAt,
+      });
     } else {
-      selections.push({ index: row.index, choice: entry.choice });
+      selections.push({ index: row.index, choice: entry.choice, expectedAsk, expectedContext, expectedPriorAnsweredAt });
     }
   }
   return { selections, problems };
 }
 
+/**
+ * Reconciles Tab A's unsent decision draft after a `409 Conflict` refresh:
+ * - Drops any staged or reopened entry for items that are now answered/changed on the refreshed card
+ *   so Tab B's confirmed answers render immediately (never staying stale or reopened).
+ * - Preserves Tab A's staged choices, override text, and composer note for items that are STILL
+ *   unanswered after the refresh.
+ */
+export function reconcileDecisionDraftAfterConflict(args: {
+  currentDraft: DecisionDraft;
+  previousDraft?: DecisionDraft | null;
+  submittedDecisions?: DecisionSelection[];
+  submittedNote?: string;
+  refreshedCard: Pick<InboxCard, 'status' | 'askMessageId' | 'items' | 'metadata'>;
+}): DecisionDraft {
+  const { currentDraft, previousDraft, submittedDecisions = [], submittedNote = '', refreshedCard } = args;
+  const refreshedAskId = refreshedCard.askMessageId ?? null;
+  if (refreshedCard.status !== 'open') {
+    return emptyDraft(refreshedAskId);
+  }
+  if (
+    previousDraft &&
+    (previousDraft.askMessageId ?? null) !== refreshedAskId &&
+    (currentDraft.askMessageId ?? null) !== refreshedAskId
+  ) {
+    return emptyDraft(refreshedAskId);
+  }
+
+  const latestAnswered = readAnswered(refreshedCard);
+  const latestRevisions = readRevisions(refreshedCard);
+  const priorBaseFor = (idx: number): string | null | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseAnsweredAt
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedPriorAnsweredAt;
+    return fromSubmitted;
+  };
+  const revisionChanged = (idx: number): boolean => {
+    const latestRev = latestRevisions[idx] ?? null;
+    if (!latestRev) return false;
+    const prior = priorBaseFor(idx) ?? null;
+    return latestRev !== prior;
+  };
+  const latestDefaultFor = (idx: number): string => {
+    const item = refreshedCard.items[idx];
+    if (!item || !item.hasDefault) return '';
+    return proposedDefaultAction(item.defaultAction);
+  };
+  const priorDefaultFor = (idx: number): string | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseDefaultAction
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedDefaultAction;
+    return fromSubmitted;
+  };
+  const latestAskFor = (idx: number): string => (refreshedCard.items[idx]?.ask ?? '').trim();
+  const latestContextFor = (idx: number): string => (refreshedCard.items[idx]?.context ?? '').trim();
+  const priorAskFor = (idx: number): string | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseAsk
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedAsk;
+    return fromSubmitted;
+  };
+  const priorContextFor = (idx: number): string | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseContext
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedContext;
+    return typeof fromSubmitted === 'string' ? fromSubmitted : undefined;
+  };
+  const askChanged = (idx: number): boolean => {
+    const prior = priorAskFor(idx);
+    const latest = latestAskFor(idx);
+    if (!latest) return false;
+    if (prior === undefined) return true;
+    if (prior.trim() !== latest) return true;
+    const priorCtx = priorContextFor(idx);
+    if (priorCtx !== undefined && priorCtx.trim() !== latestContextFor(idx)) return true;
+    return false;
+  };
+  const defaultChanged = (idx: number, choice: DecisionChoice | null): boolean => {
+    if (choice !== 'approve' && choice !== 'default') return false;
+    const prior = priorDefaultFor(idx);
+    const latest = latestDefaultFor(idx);
+    if (prior !== undefined) return prior !== latest;
+    return Boolean(latest);
+  };
+  const nextRows: Record<string, RowDraft> = {};
+
+  // 1. Seed from the pre-submit draft (if it belonged to this same ask).
+  if (previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId) {
+    for (const [key, row] of Object.entries(previousDraft.rows)) {
+      const idx = Number(key);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
+      if (latestAnswered[idx] || revisionChanged(idx) || askChanged(idx) || defaultChanged(idx, row.choice)) continue;
+      if (row.choice === null && row.text.trim() === '') continue;
+      const entry: RowDraft = {
+        choice: row.choice,
+        text: row.text,
+        baseAnsweredAt: latestRevisions[idx] ?? null,
+        baseAsk: latestAskFor(idx),
+        baseContext: latestContextFor(idx),
+      };
+      if (row.choice === 'approve' || row.choice === 'default') {
+        entry.baseDefaultAction = priorDefaultFor(idx) ?? latestDefaultFor(idx);
+      }
+      nextRows[key] = entry;
+    }
+  }
+
+  // 2. Include any still-unanswered items from the rejected payload (covers Take all defaults too).
+  for (const sel of submittedDecisions) {
+    if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= refreshedCard.items.length) continue;
+    if (latestAnswered[sel.index] || revisionChanged(sel.index) || askChanged(sel.index) || defaultChanged(sel.index, sel.choice)) continue;
+    const key = String(sel.index);
+    if (nextRows[key]?.choice) continue;
+    const entry: RowDraft = {
+      choice: sel.choice,
+      text: sel.choice === 'override' ? (sel.overrideText ?? '') : (nextRows[key]?.text ?? ''),
+      baseAnsweredAt: latestRevisions[sel.index] ?? null,
+      baseAsk: latestAskFor(sel.index),
+      baseContext: latestContextFor(sel.index),
+    };
+    if (sel.choice === 'approve' || sel.choice === 'default') {
+      entry.baseDefaultAction =
+        sel.expectedDefaultAction !== undefined
+          ? sel.expectedDefaultAction
+          : latestDefaultFor(sel.index);
+    }
+    nextRows[key] = entry;
+  }
+
+  // 3. Preserve any fresh edits the operator made while the 409 request was in flight (only for still-unanswered items).
+  if ((currentDraft.askMessageId ?? null) === refreshedAskId) {
+    for (const [key, row] of Object.entries(currentDraft.rows)) {
+      const idx = Number(key);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
+      if (latestAnswered[idx]) continue;
+      if (row.choice === null && row.text.trim() === '') continue;
+      const entry: RowDraft = {
+        choice: row.choice,
+        text: row.text,
+        baseAnsweredAt:
+          row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : (latestRevisions[idx] ?? null),
+      };
+      if (row.baseDefaultAction !== undefined) {
+        entry.baseDefaultAction = row.baseDefaultAction;
+      }
+      if (row.baseAsk !== undefined) {
+        entry.baseAsk = row.baseAsk;
+      } else if (nextRows[key]?.baseAsk !== undefined) {
+        entry.baseAsk = nextRows[key].baseAsk;
+      }
+      if (row.baseContext !== undefined) {
+        entry.baseContext = row.baseContext;
+      } else if (nextRows[key]?.baseContext !== undefined) {
+        entry.baseContext = nextRows[key].baseContext;
+      }
+      nextRows[key] = entry;
+    }
+  }
+
+  // Preserve composer note without duplicating.
+  const currentNote = (currentDraft.askMessageId ?? null) === refreshedAskId ? currentDraft.note : '';
+  const priorNote =
+    submittedNote.trim() ||
+    (previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId ? previousDraft.note.trim() : '');
+  let note = currentNote;
+  if (priorNote) {
+    if (!currentNote.trim()) {
+      note = priorNote;
+    } else if (currentNote.trim() !== priorNote) {
+      note = `${priorNote}\n\n${currentNote}`;
+    }
+  }
+
+  // Never keep externally answered/updated items reopened after a conflict refresh.
+  return {
+    askMessageId: refreshedAskId,
+    rows: nextRows,
+    reopened: [],
+    note,
+  };
+}
+
+/**
+ * The ask text for the first selected decision row (in item order), used as the `[Re: ...]`
+ * context prefix when previewing or dispatching `/decide` selections so partial answers and
+ * reopened overrides always reference the item being answered, never an unselected card summary.
+ */
+export function selectedDecisionAsk(
+  rows: Pick<RowModel, 'index' | 'ask'>[],
+  selections: Pick<DecisionSelection, 'index'>[]
+): string | null {
+  if (selections.length === 0) return null;
+  const byIndex = new Map(rows.map((row) => [row.index, row]));
+  const ordered = selections.slice().sort((a, b) => a.index - b.index);
+  for (const selection of ordered) {
+    const ask = byIndex.get(selection.index)?.ask?.trim();
+    if (ask) return ask;
+  }
+  return null;
+}
+
+/**
+ * True when the active decision surface spans more than one item (`|unansweredIndices ∪ selectedIndices| > 1`),
+ * matching the server's `[Re: ...]` reply-context rule when reopening an answered item alongside an unanswered one.
+ */
+export function hasMultipleDecisionAsksInPlay(
+  rows: Pick<RowModel, 'index' | 'answered'>[],
+  selections: Pick<DecisionSelection, 'index'>[]
+): boolean {
+  const active = new Set<number>();
+  for (const row of rows) {
+    if (row.answered === null) active.add(row.index);
+  }
+  for (const sel of selections) {
+    active.add(sel.index);
+  }
+  return active.size > 1;
+}
+
+export function decisionContextCard<
+  T extends { summary: string; title: string; buriedTurns: number; askCreatedAt: string },
+>(
+  card: T,
+  rows: Pick<RowModel, 'index' | 'ask'>[],
+  selections: Pick<DecisionSelection, 'index'>[]
+): T {
+  const ask = selectedDecisionAsk(rows, selections);
+  return ask ? { ...card, summary: ask } : card;
+}
+
 /** Whether sending these selections answers every item and so closes the card. */
 export function willResolve(rows: RowModel[], selections: DecisionSelection[]): boolean {
   if (rows.length === 0) return false;
-  if (selections.some((s) => s.choice === 'hold')) return false;
+  if (selections.some((s) => s.choice === 'hold' || s.awaitOperator)) return false;
   const sent = new Set(selections.map((s) => s.index));
   return rows.every((row) => sent.has(row.index) || row.answered !== null);
 }
 
 /** How many items stay open after sending these selections. */
 export function remainingAfter(rows: RowModel[], selections: DecisionSelection[]): number {
-  const closing = new Set(selections.filter((s) => s.choice !== 'hold').map((s) => s.index));
-  const holding = new Set(selections.filter((s) => s.choice === 'hold').map((s) => s.index));
+  const closing = new Set(selections.filter((s) => s.choice !== 'hold' && !s.awaitOperator).map((s) => s.index));
+  const holding = new Set(selections.filter((s) => s.choice === 'hold' || s.awaitOperator).map((s) => s.index));
   return rows.filter((row) => holding.has(row.index) || (!closing.has(row.index) && row.answered === null)).length;
 }
 
 function decisionLine(row: RowModel, selection: DecisionSelection, multi: boolean): string {
   const prefix = multi ? `${row.number}. ` : '';
+  if (selection.awaitOperator) return `${prefix}I approve the plan. Wait for me to complete this step.`;
   switch (selection.choice) {
     case 'default':
       return multi ? `${prefix}Default: ${row.defaultAction}` : `Go with your default: ${row.defaultAction}`;
     case 'approve':
-      return `${prefix}Approved: ${row.defaultAction}`;
+      return row.hasDefault ? `${prefix}Approved: ${row.defaultAction}` : `${prefix}Approved. Please proceed.`;
     case 'override':
       return multi ? `${prefix}Override: ${(selection.overrideText ?? '').trim()}` : (selection.overrideText ?? '').trim();
     case 'done':
-      return `${prefix}Done on my side.`;
+      return `${prefix}Completed.`;
     case 'hold':
-      return multi ? `${prefix}Hold. Do not act on this yet.` : 'Hold on this for now.';
+      return `${prefix}Defer for now. Do not act on this yet.`;
   }
 }
 
@@ -286,12 +822,39 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     for (const [key, value] of Object.entries(parsed.rows ?? {})) {
       if (!/^\d+$/.test(key) || !value || typeof value !== 'object') continue;
       const choice = valid.includes(value.choice as DecisionChoice) ? (value.choice as DecisionChoice) : null;
-      rows[key] = { choice, text: typeof value.text === 'string' ? value.text : '' };
+      const baseAnsweredAt =
+        typeof value.baseAnsweredAt === 'string'
+          ? value.baseAnsweredAt
+          : value.baseAnsweredAt === null
+            ? null
+            : undefined;
+      const baseDefaultAction =
+        typeof value.baseDefaultAction === 'string' ? value.baseDefaultAction : undefined;
+      const baseAsk = typeof value.baseAsk === 'string' ? value.baseAsk : undefined;
+      const baseContext = typeof value.baseContext === 'string' ? value.baseContext : undefined;
+      const rowDraft: RowDraft = { choice, text: typeof value.text === 'string' ? value.text : '' };
+      if (baseAnsweredAt !== undefined) rowDraft.baseAnsweredAt = baseAnsweredAt;
+      if (baseDefaultAction !== undefined) rowDraft.baseDefaultAction = baseDefaultAction;
+      if (baseAsk !== undefined) rowDraft.baseAsk = baseAsk;
+      if (baseContext !== undefined) rowDraft.baseContext = baseContext;
+      rows[key] = rowDraft;
     }
     const reopened = Array.isArray(parsed.reopened)
       ? parsed.reopened.filter((n): n is number => Number.isInteger(n) && n >= 0)
       : [];
-    return { askMessageId, rows, reopened, note: typeof parsed.note === 'string' ? parsed.note : '' };
+    const baseQuestionsHash =
+      typeof parsed.baseQuestionsHash === 'string' && parsed.baseQuestionsHash.trim()
+        ? parsed.baseQuestionsHash.trim()
+        : parsed.baseQuestionsHash === null
+          ? null
+          : undefined;
+    return {
+      askMessageId,
+      rows,
+      reopened,
+      note: typeof parsed.note === 'string' ? parsed.note : '',
+      ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
+    };
   } catch {
     return emptyDraft(askMessageId);
   }

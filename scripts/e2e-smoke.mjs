@@ -324,8 +324,8 @@ async function main() {
       equal(await navBadge('inbox'), FIXTURE.openCardCount, 'Needs you badge');
       equal(
         await js(`Array.from(document.querySelectorAll('[data-queue-section]')).map((s) => s.getAttribute('data-queue-section'))`),
-        ['urgent', 'due', 'waiting'],
-        'the queue is grouped by urgency'
+        ['due', 'waiting'],
+        'the queue groups dated cards first by fulfillment deadline'
       );
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-card-id')`), CARD.urgent, 'the urgent card leads');
       equal(await js(`document.querySelector('[data-queue-row]').getAttribute('data-urgency')`), 'urgent', 'its urgency is marked');
@@ -368,6 +368,30 @@ async function main() {
       if (await js(`Boolean(document.querySelector('[data-batch-bar]'))`)) await cdp.click('[data-select-toggle]', 'leave Select');
       await cdp.waitFor(`!document.querySelector('[data-batch-bar]')`, 'Select mode left');
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue restored');
+    });
+
+    await section('reload: missing attachments stay visible above four decisions and quota stays quiet', async () => {
+      await cdp.setViewport({ width: 1376, height: 836, scale: 1 });
+      const reminder = { askMessageId: ASK.urgent, attachments: [{ name: 'rehearsal.csv', status: 'ready' }] };
+      await js(`sessionStorage.setItem(${q('ci.staged.' + CARD.urgent)}, ${q(JSON.stringify(reminder))})`);
+      await browser.navigate(synthetic.baseUrl);
+      await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount}`, 'queue after attachment reload');
+      await openCard(CARD.urgent);
+      await until(`document.querySelectorAll('[data-decision-row]').length === 4 && !!document.querySelector('[data-missing-attachments]')`, 'restored missing file');
+      check(await js(`(() => {
+        const banner = document.querySelector('[data-missing-attachments]');
+        const rect = banner.getBoundingClientRect();
+        const dock = document.querySelector('[data-detail-dock]');
+        return rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight &&
+          rect.bottom <= dock.getBoundingClientRect().top &&
+          banner.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+      })()`), 'the warning is visible without scrolling, outside the dock');
+      check((await text('[data-missing-attachments]')).includes('rehearsal.csv'), 'the warning names the missing file');
+      equal(await count('[data-edge-banner="limited"]'), 0, 'quota exhaustion has no card banner');
+      check(!(await text('[data-card-detail]')).includes('Usage limit reached'), 'the exhausted provider stays quiet');
+      await cdp.click('[data-missing-attachments] button', 'Remove missing files');
+      await until(`!document.querySelector('[data-missing-attachments]')`, 'warning cleared by removal');
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
     });
 
     // ── 5. A card: three rows, the ask open in full, the reply field always there ──
@@ -448,6 +472,8 @@ async function main() {
         ask: el.querySelector('[data-decision-ask]').innerText.replace(/^Item \\d+:\\s*/, '').trim(),
         proposal: el.querySelector('[data-decision-default]').innerText.trim(),
         choices: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.getAttribute('data-choice-button')),
+        labels: Array.from(el.querySelectorAll('[data-choice-button]')).map((b) => b.innerText.trim()),
+        deferTitle: el.querySelector('[data-choice-button="hold"]')?.title,
       }))`);
       equal(rows.map((r) => r.ask), [
         'Approve prod-db-cutover before 18:00 PKT',
@@ -465,6 +491,11 @@ async function main() {
         ['default', 'override', 'hold'],
         ['override', 'hold'],
       ], 'each row offers the choices that fit it');
+      for (const [index, r] of rows.entries()) {
+        equal(r.labels, index === 3 ? ['Override', 'Defer'] : ['Approve default', 'Override', 'Defer'], 'staged choices');
+        equal(r.deferTitle, 'Defer for now, keep ask open', 'defer explains the open state');
+      }
+      equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'no decisions sent on open');
 
       check((await text('[data-safe-defaults]')).includes('Use 2 safe defaults'), 'safe defaults are offered together');
       await cdp.click('[data-safe-defaults]', 'Use 2 safe defaults');
@@ -474,6 +505,8 @@ async function main() {
       // Keyboard: 4 picks the fourth decision, O overrides it.
       await blurActive();
       await cdp.press('4');
+      await cdp.press('d');
+      equal(await js(`document.querySelector(${q(row(3))}).getAttribute('data-choice')`), 'none', 'D cannot approve an open question');
       await cdp.press('o');
       await until(`document.activeElement === document.querySelector(${q(`${row(3)} textarea[data-decision-override]`)})`, '4 then O opens the fourth override');
       await cdp.type('Contact A is on call');
@@ -482,6 +515,7 @@ async function main() {
       await cdp.click(`${row(0)} [data-choice-button="approve"]`, 'Approve');
       await until(`document.querySelector(${q(row(0))}).getAttribute('data-choice') === 'approve'`, 'approve chosen');
 
+      equal(requestsTo(`/api/cards/${CARD.urgent}/decide`).length, 0, 'staging approval never sends');
       check((await text('[data-send-summary]')).includes('Sends 4 answers'), 'the footer says what will be sent');
       await cdp.click('[data-preview-toggle]', 'preview toggle');
       await cdp.waitFor(`Boolean(document.querySelector('[data-reply-preview]'))`, 'reply preview');
@@ -531,12 +565,12 @@ async function main() {
       );
       await waitBadge('inbox', FIXTURE.openCardCount - 2);
 
-      // A sign-in card: nothing to accept, the operator says it is done.
+      // The operator can approve a plan or report a completed sign-in.
       await openCard(CARD.grant);
       equal(
         await js(`Array.from(document.querySelectorAll('[data-decision-row] [data-choice-button]')).map((b) => b.getAttribute('data-choice-button'))`),
-        ['override', 'hold', 'done'],
-        'a sign-in card offers Done on my side instead of a default'
+        ['approve', 'override', 'hold', 'done'],
+        'a sign-in card offers completion after the operator acts'
       );
     });
 
@@ -662,14 +696,20 @@ async function main() {
       await goTo('health');
       await waitText('All connectors healthy', 'health');
       check(await bodyHas('2 subscription accounts authenticated'), 'Health counts the signed-in accounts');
+      check(!(await bodyHas('Push & Local Voice')), 'Health no longer renders Push & Local Voice');
+      check(!(await bodyHas('Priority & Noise Rules')), 'Health no longer renders Priority & Noise Rules');
       equal(await navBadge('health'), 0, 'a healthy host raises no badge');
+
+      await goTo('settings');
+      await waitText('Push & Local Voice', 'settings push & local voice');
+      check(await bodyHas('Priority & Noise Rules'), 'Settings renders Priority & Noise Rules');
     });
 
     // ── 12. Phone layout ──
     await section('phone: 390 x 844, no sideways scroll', async () => {
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(400);
-      for (const view of ['health', 'workstreams', 'comms', 'inbox']) {
+      for (const view of ['settings', 'health', 'workstreams', 'comms', 'inbox']) {
         await goTo(view);
         await sleep(350);
         await noOverflow(`phone ${view}`);

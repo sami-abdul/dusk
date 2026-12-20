@@ -4,13 +4,15 @@ import { classifyDefaultAction } from '../collectors/t3.js';
 
 type Candidate = Omit<InboxCard, 'id' | 'updatedAt'>;
 type Reason = NonNullable<InboxCard['resolutionReason']>;
-export type PullRequestState = { repository: string; number: number; state: string };
+export type PullRequestState = { repository: string; number: number; state: string; title?: string };
 
 export function trackedPullRequests(raw: unknown): PullRequestState[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((pr) => {
     if (!pr || typeof pr.repository !== 'string' || !Number.isSafeInteger(pr.number) || pr.number <= 0) return [];
+    const title = pr.snapshot?.title ?? pr.title;
     return [{ repository: pr.repository.toLowerCase(), number: pr.number,
+      ...(typeof title === 'string' && title.trim() ? { title: title.trim() } : {}),
       state: String(pr.snapshot?.state ?? pr.state ?? '').toUpperCase() }];
   });
 }
@@ -143,7 +145,12 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
       .replace(PR_DEADLINE_SUFFIX_RE, '')
       .replace(/[\s.!)]*$/, '')
       .trim();
-    if (trailingAfter.length > 0) return;
+    const tracked = prs.filter((pr) => pr.number === Number(number) &&
+      (!repository || pr.repository === repository.toLowerCase()));
+    if (tracked.length !== 1) return;
+    // A plain-text reference may include its exact tracked title. Any other
+    // trailing request still needs the operator, even after this PR merges.
+    if (trailingAfter && trailingAfter.replace(/^[:\s-]+/, '') !== tracked[0].title) return;
     // Also reject when the full card body includes a separate action line (e.g. publish/deploy/notify)
     // alongside the PR review/merge ask, even if that extra line also mentions the PR reference.
     if (card.items.length <= 1 && card.body) {
@@ -165,9 +172,6 @@ function resolvedPullRequest(card: Candidate, prs: PullRequestState[]): Reason |
         return;
       }
     }
-    const tracked = prs.filter((pr) => pr.number === Number(number) &&
-      (!repository || pr.repository === repository.toLowerCase()));
-    if (tracked.length !== 1) return;
     const state = tracked[0].state;
     if (state !== 'MERGED' && state !== 'CLOSED') return;
     const next = state === 'MERGED' ? 'pr_merged' : 'pr_closed';
@@ -225,22 +229,23 @@ function canonicalLoginUrlIdentity(raw: string): string {
 
 function loginIdentity(card: Candidate): string | null {
   const text = asks(card).join('\n');
-  if (!/\b(?:log[ -]?in|sign[ -]?in|reauth|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
+  if (!/\b(?:log[ -]?in(?:to)?|sign[ -]?in(?:to)?|re-?auth(?:enticate)?|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
   // Keep account names, email addresses, profiles, access levels, scopes and service domains.
   // Only volatile link material and link-introduction phrasing change on refreshed sign-in asks.
   const normalize = (value: string) => value.toLowerCase()
-    .replace(/\b(?:please|again|still|now)\b/g, '')
+    .replace(/\b(?:please|again|still|now)\b/g, ' ')
     .replace(
-      /^\s*(?:use|open|visit|follow|click)\s+(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)\s+(?:to\s+)?/i,
+      /^\s*(?:use|open|visit|follow|click)\s+(?:https?:\/\/[^\s)]+\s+(?:and|to)\s+|(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)\s+(?:and\s+|to\s+)?)/i,
       ''
     )
+    .replace(/\b(?:sign|log)[ -]?into\b/g, 'login to')
     .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
     .replace(
       /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)(?=\s*(?:https?:\/\/|[:=.,!?;)]|$))/gi,
       ' '
     )
-    .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+(?=https?:\/\/)/gi, ' ')
-    .replace(/https?:\/\/[^\s)]+/gi, (raw) => ' ' + canonicalLoginUrlIdentity(raw))
+    .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+https?:\/\/[^\s)]+/gi, ' ')
+    .replace(/https?:\/\/[^\s)]+/gi, ' ')
     .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:login )?(?:link|url|code)\b)/g, '')
     .replace(/\b(?:the )?(?:link )?expires? (?:in|at|by) [\d:]+(?:\s*(?:seconds?|minutes?|mins?|hours?|pkt|utc))?/g, '')
     .replace(/\b(?:device |user )?code\s*[:=]\s*[\w-]+/g, '')
@@ -248,11 +253,11 @@ function loginIdentity(card: Candidate): string | null {
   const scope = ['provider', 'account', 'service', 'accountId', 'accountEmail', 'providerId', 'tenant']
     .map((field) => card.metadata[field] ?? null);
   // Preserve host + normalized path + identity query params (role, profile, access, etc.)
-  // for URLs appearing anywhere in card.body, not only the hostname.
-  const bodyUrlIdentities = [...card.body.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
+  // for URLs appearing anywhere in asks or card.body, not only the hostname.
+  const urlIdentities = [...`${text}\n${card.body}`.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
     canonicalLoginUrlIdentity(m[0])
   );
-  return JSON.stringify([scope, normalize(text), [...new Set(bodyUrlIdentities)].sort()]);
+  return JSON.stringify([scope, normalize(text), [...new Set(urlIdentities)].sort()]);
 }
 
 function tokens(text: string): Set<string> {
@@ -302,6 +307,47 @@ function scopeBuckets(text: string): Map<string, Set<string>> {
   return out;
 }
 
+const NON_ENTITY_CAPITALIZED = new Set([
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'their', 'his', 'her', 'its',
+  'i', 'we', 'you', 'they', 'he', 'she', 'it', 'yes', 'no', 'none', 'null', 'true', 'false', 'ok', 'okay',
+  'today', 'tomorrow', 'yesterday', 'now', 'soon', 'asap', 'urgent', 'high', 'normal', 'low', 'default',
+  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'mon', 'tue', 'tues', 'wed', 'thu', 'thur', 'thurs', 'fri', 'sat', 'sun',
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
+  'pkt', 'utc', 'gmt', 'est', 'edt', 'cst', 'cdt', 'mst', 'mdt', 'pst', 'pdt', 'bst', 'cet', 'cest', 'ist',
+  'prod', 'production', 'staging', 'stage', 'preview', 'sandbox', 'dev', 'development', 'local', 'live', 'qa',
+  'east', 'west', 'north', 'south', 'central', 'primary', 'secondary', 'canary', 'stable', 'blue', 'green',
+  'ios', 'android', 'web', 'mobile', 'desktop',
+  'choose', 'confirm', 'approve', 'please', 'review', 'reply', 'select', 'pick', 'decide', 'check', 'file',
+  'send', 'run', 'use', 'update', 'merge', 'deploy', 'release', 'wait', 'needs', 'type', 'sign', 'log',
+  'open', 'close', 'keep', 'set', 'add', 'remove', 'delete', 'fix', 'verify', 'test', 'schedule', 'done',
+  'running', 'failed', 'note', 'pull', 'request', 'issue', 'ticket', 'grant', 'account', 'profile',
+  'workspace', 'team', 'report', 'window', 'draft', 'message', 'email', 'thread', 'card', 'item', 'task',
+]);
+
+function namedTargetEntities(text: string): Set<string> {
+  const entities = new Set<string>();
+  const add = (raw: string) => {
+    const low = raw.toLowerCase();
+    if (low.length < 2 || NON_ENTITY_CAPITALIZED.has(low) || /^[a-z]{2,10}-\d+$/i.test(raw)) return;
+    entities.add(low);
+  };
+  // Capitalized targets after a sentence-leading preposition (e.g. "For Amber on QA-148")
+  for (const m of text.matchAll(
+    /(?:^|[.!?]\s+)(?:For|On|In|To|From|Of|With|About|Against|Under|By|Per)\s+(?:the\s+)?([A-Z][a-z][A-Za-z0-9_-]{1,28})\b/g
+  )) {
+    add(m[1]);
+  }
+  // Mid-sentence capitalized entities (e.g. "for the France report", "for Amber on QA-148")
+  for (const m of text.matchAll(
+    /(?<=[a-z0-9,;:)\]"'”’]\s+)([A-Z][a-z][A-Za-z0-9_-]{1,28})\b/g
+  )) {
+    add(m[1]);
+  }
+  return entities;
+}
+
 // A shared workstream is insufficient when the source names different issues, environments, regions, or accounts.
 export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
   const olderText = asks(older).join(' ');
@@ -311,6 +357,13 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
   if (olderEnvs.size > 0 && newerEnvs.size > 0) {
     for (const env of olderEnvs) {
       if (!newerEnvs.has(env)) return false;
+    }
+  }
+  const olderEntities = namedTargetEntities(olderText);
+  const newerEntities = namedTargetEntities(newerText);
+  if (olderEntities.size > 0 && newerEntities.size > 0) {
+    for (const ent of olderEntities) {
+      if (!newerEntities.has(ent)) return false;
     }
   }
   const olderScopes = scopeBuckets(olderText);
@@ -323,6 +376,16 @@ export function compatibleTargets(older: Candidate, newer: Candidate): boolean {
       }
     } else {
       return false;
+    }
+  }
+  // Distinct region/platform qualifiers (e.g. "Copper" vs "Copper East") must never collapse into each other.
+  for (const axis of ['region', 'platform'] as const) {
+    const newVals = newerScopes.get(axis);
+    if (!newVals || newVals.size === 0) continue;
+    const oldVals = olderScopes.get(axis);
+    if (!oldVals || oldVals.size === 0) return false;
+    for (const val of newVals) {
+      if (!oldVals.has(val)) return false;
     }
   }
   const olderDirs = directionalPairs(olderText);
@@ -383,7 +446,6 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
 }
 
 function subsumes(older: Candidate, newer: Candidate): boolean {
-  if (!compatibleTargets(older, newer)) return false;
   const priorText = asks(older).join(' ');
   const currentText = asks(newer).join(' ');
   const negative = /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i;
@@ -395,6 +457,7 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
     // Grant lists may grow, but a login is never evidence for a different grant.
     if (loginIdentity(newer)) return false;
   }
+  if (!compatibleTargets(older, newer)) return false;
   if (older.kind === 'failed_run' || newer.kind === 'failed_run') return false;
   const current = tokens(currentText);
   const currentSeq = orderedWords(currentText);
@@ -419,8 +482,54 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
       if (matchedBigrams / totalBigrams < 0.6) return false;
     }
     const sharedKey = [...prior].some((word) => /[a-z]+-\d+/.test(word) && current.has(word));
-    if (sharedKey && prior.size >= 2 && missing.length / prior.size <= 0.25) return true;
-    return prior.size >= 3 && missing.length === 0;
+    if (sharedKey && prior.size >= 2 && missing.length / prior.size <= 0.25) {
+      const missingDomain = missing.filter(
+        (word) => !GENERIC_SUPERSEDE_WORDS.has(word) && !/[a-z]+-\d+/.test(word)
+      );
+      const addedDomain = [...current].filter(
+        (word) => !prior.has(word) && !GENERIC_SUPERSEDE_WORDS.has(word) && !/[a-z]+-\d+/.test(word)
+      );
+      if (missingDomain.length > 0 && addedDomain.length > 0) return false;
+      return true;
+    }
+    if (prior.size < 3 || missing.length !== 0) return false;
+    // Prevent distinct compound names (e.g. "the Copper label" vs "the Copper East/Studio label")
+    // from falsely collapsing when a new content modifier is inserted inside the older ask phrase.
+    if (priorSeq.length >= 2 && currentSeq.length > priorSeq.length) {
+      let hasContiguousMatch = false;
+      for (let start = 0; start <= currentSeq.length - priorSeq.length; start++) {
+        let allEqual = true;
+        for (let k = 0; k < priorSeq.length; k++) {
+          if (currentSeq[start + k] !== priorSeq[k]) {
+            allEqual = false;
+            break;
+          }
+        }
+        if (allEqual) {
+          hasContiguousMatch = true;
+          break;
+        }
+      }
+      if (!hasContiguousMatch) {
+        let cursor = 0;
+        const matchedIdx: number[] = [];
+        for (const word of priorSeq) {
+          const found = currentSeq.indexOf(word, cursor);
+          if (found === -1) break;
+          matchedIdx.push(found);
+          cursor = found + 1;
+        }
+        if (matchedIdx.length === priorSeq.length) {
+          const spanStart = matchedIdx[0];
+          const spanEnd = matchedIdx[matchedIdx.length - 1];
+          for (let pos = spanStart + 1; pos < spanEnd; pos++) {
+            const word = currentSeq[pos];
+            if (current.has(word) && !prior.has(word)) return false;
+          }
+        }
+      }
+    }
+    return true;
   });
 }
 

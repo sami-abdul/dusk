@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Play } from 'lucide-react';
+import { Play, RotateCw } from 'lucide-react';
+import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
-import { TABLE_CAPTION, TABLE_FRAME, TABLE_TOOLBAR } from './tableStyles';
+import { TABLE_FRAME, TABLE_TOOLBAR } from './tableStyles';
 import { buildPreviewDocument, fileNameOf, looksLikeHtmlDocument } from './text';
 
 const WIDTHS = [
@@ -19,7 +20,7 @@ type Source =
   | { status: 'loading' }
   | { status: 'error'; message: string };
 
-function useHtmlSource(code: string | undefined, path: string | undefined): Source {
+function useHtmlSource(code: string | undefined, path: string | undefined, retryNonce: number): Source {
   const [loaded, setLoaded] = useState<Source>({ status: 'loading' });
   useEffect(() => {
     if (code !== undefined || !path) return;
@@ -33,7 +34,7 @@ function useHtmlSource(code: string | undefined, path: string | undefined): Sour
         setLoaded({ status: 'error', message: err instanceof Error ? err.message : 'Could not read the file' });
       });
     return () => controller.abort();
-  }, [code, path]);
+  }, [code, path, retryNonce]);
   if (code !== undefined) return { status: 'ready', code };
   if (!path) return { status: 'error', message: 'Nothing to show' };
   return loaded;
@@ -59,7 +60,8 @@ export default function HtmlPreview({
   path?: string;
   name?: string;
 }) {
-  const source = useHtmlSource(code, path);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const source = useHtmlSource(code, path, retryNonce);
   const html = source.status === 'ready' ? source.code : '';
   // A whole page opens on the preview. A fragment opens on its code: a lone tag previews as
   // very little, and the code is what the reader came for.
@@ -76,10 +78,7 @@ export default function HtmlPreview({
   if (source.status === 'loading') {
     return (
       <figure data-html-preview="loading" className={TABLE_FRAME} aria-busy="true">
-        <div className={TABLE_TOOLBAR}>
-          <span className={TABLE_CAPTION}>{label} · reading</span>
-        </div>
-        <div className="h-24 animate-pulse bg-[var(--surface-subtle)]" aria-hidden />
+        <InlineMediaSkeleton variant="html" label={label} />
       </figure>
     );
   }
@@ -87,9 +86,23 @@ export default function HtmlPreview({
   if (source.status === 'error') {
     return (
       <figure data-html-preview="error" className={TABLE_FRAME}>
-        <div className="px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
-          <span className="text-[var(--ink)]">Could not open this page.</span> {source.message}
-          {path && <code className="mt-1 block font-mono text-[11px] break-all text-[var(--ink-tertiary)]">{path}</code>}
+        <div className="flex flex-wrap items-start justify-between gap-2.5 px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
+          <div className="min-w-0 flex-1">
+            <span className="text-[var(--ink)]">Could not open this page.</span> {source.message}
+            {path && <code className="mt-1 block font-mono text-[11px] break-all text-[var(--ink-tertiary)]">{path}</code>}
+          </div>
+          {path && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              leadingIcon={RotateCw}
+              data-retry-html
+              onClick={() => setRetryNonce((n) => n + 1)}
+            >
+              Retry
+            </Button>
+          )}
         </div>
       </figure>
     );

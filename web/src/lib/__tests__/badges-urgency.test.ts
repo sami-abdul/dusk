@@ -1,3 +1,11 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { resolveWorkspaceFilter } from '@/App';
+import { InboxQueue } from '@/components/inbox/InboxQueue';
+import { matchesStreamFilter, WorkstreamsView } from '@/components/WorkstreamsView';
+import {
+  clearAllScopedDrafts, preserveRetiredWorkspaceDrafts, readScopedDraft, scopedDraftKey, writeScopedDraft,
+} from '../draft-store';
 import { describe, expect, it } from 'vitest';
 import {
   computeRailBadges,
@@ -20,6 +28,7 @@ import type {
   HealthCheck,
   InboxCard,
   SubscriptionStatus,
+  Workstream,
 } from '../types';
 import {
   formatDueChip,
@@ -110,7 +119,7 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
 describe('urgency sorting and grouping', () => {
   const nowMs = Date.parse('2026-12-18T12:00:00.000Z');
 
-  it('sorts open cards strictly by Urgent -> earliest dueAt -> oldest askCreatedAt -> id', () => {
+  it('keeps dated asks first, then urgent and undated asks by priority and wait', () => {
     const waitingNewer = makeCard({
       id: 'c-wait-new',
       priority: 'high',
@@ -158,20 +167,88 @@ describe('urgency sorting and grouping', () => {
     ]);
 
     expect(sorted.map((c) => c.id)).toEqual([
-      'c-urg-due',
-      'c-urg-nodue',
       'c-due-soon',
+      'c-urg-due',
       'c-due-late',
-      'c-wait-old',
+      'c-urg-nodue',
       'c-wait-new',
+      'c-wait-old',
     ]);
 
     const sections = groupOpenCards(sorted);
     expect(sections.map((s) => [s.id, s.cards.map((c) => c.id)])).toEqual([
-      ['urgent', ['c-urg-due', 'c-urg-nodue']],
-      ['due', ['c-due-soon', 'c-due-late']],
-      ['waiting', ['c-wait-old', 'c-wait-new']],
+      ['due', ['c-due-soon', 'c-urg-due', 'c-due-late']],
+      ['urgent', ['c-urg-nodue']],
+      ['waiting', ['c-wait-new', 'c-wait-old']],
     ]);
+  });
+
+  it('displays a fulfillment badge for every open ask using the PKT calendar', () => {
+    const thursday = Date.parse('2026-12-17T05:00:00.000Z');
+    const label = (dueAt: string | null, defaultDeadlinePkt: string | null = null) =>
+      formatDueChip(makeCard({ dueAt, defaultDeadlinePkt }), thursday).label;
+    expect(label('2026-12-17T03:00:00Z')).toBe('Overdue 2h');
+    expect(label('2026-12-17T06:25:00Z')).toBe('Due Today 11:25 PKT');
+    expect(label('2026-12-17T10:00:00Z', '10:00 UTC')).toBe('Due Today 15:00 PKT');
+    expect(label('2026-12-18T04:00:00Z', '9 AM PKT')).toBe('Due Fri 09:00 PKT');
+    expect(label('2026-12-17T19:00:00Z')).toBe('Due Fri 00:00 PKT');
+    expect(label('2026-12-18T06:20:00Z')).toBe('Due Fri 11:20 PKT');
+    expect(label('2026-12-21T18:59:00Z', '21 Dec')).toBe('Due 21 Dec');
+    expect(label(null, 'Now')).toBe('Now');
+    expect(label(null)).toBe('No deadline');
+    expect(label('bad timestamp')).toBe('No deadline');
+  });
+
+  it('puts Now after overdue and before future deadlines, including partially answered cards', () => {
+    const immediate = makeCard({ id: 'now', items: [
+      { ask: 'Choose now', deadlinePkt: 'Now', defaultAction: '', reversible: false },
+      { ask: 'Pick a colour', deadlinePkt: null, defaultAction: '', reversible: false },
+    ] });
+    const cards = [makeCard({ id: 'later', priority: 'high' }), immediate,
+      makeCard({ id: 'old', priority: 'high', askCreatedAt: '2026-12-17T12:00:00Z' }),
+      makeCard({ id: 'future', dueAt: '2026-12-21T12:00:00Z' }),
+      makeCard({ id: 'past', dueAt: '2026-12-16T12:00:00Z' })];
+    const sorted = sortOpenCards(cards, nowMs);
+    expect(sorted.map((card) => card.id)).toEqual(['past', 'now', 'future', 'old', 'later']);
+    expect(groupOpenCards(sorted, nowMs).flatMap((section) => section.cards)).toEqual(sorted);
+    expect(groupOpenCards(sorted, nowMs)[0].cards).toEqual(sorted.slice(0, 3));
+    expect(formatDueChip(immediate, nowMs).label).toBe('Now');
+    immediate.metadata = { answeredDecisions: { '0': { choice: 'done' } } };
+    expect(formatDueChip(immediate, nowMs).label).toBe('No deadline');
+    expect(sortOpenCards(cards, nowMs).at(-1)?.id).toBe('now');
+  });
+
+  it('uses only unanswered clocks for both the chip and queue, even with a stale card roll-up', () => {
+    const now = { ask: 'Choose', deadlinePkt: 'Now', defaultAction: '', reversible: false };
+    const soon = { ...now, deadlinePkt: '18:00 PKT', deadlineAt: '2026-12-18T13:00:00Z' };
+    const past = { ...now, deadlinePkt: '15:00 PKT', deadlineAt: '2026-12-18T10:00:00Z' };
+    const earlier = { ...past, deadlineAt: '2026-12-18T09:00:00Z' };
+    for (const items of [[now, soon], [soon, now]]) {
+      const multi = makeCard({ id: 'multi', items, dueAt: soon.deadlineAt });
+      expect(formatDueChip(multi, nowMs)).toMatchObject({ label: 'Now', ms: nowMs });
+      expect(sortOpenCards([makeCard({ dueAt: soon.deadlineAt, priority: 'urgent' }), multi], nowMs)[0]).toBe(multi);
+    }
+    const multi = makeCard({ id: 'multi', items: [soon, past, now, earlier], dueAt: earlier.deadlineAt });
+    expect(formatDueChip(multi, nowMs).label).toBe('Overdue 3h');
+    multi.metadata = { answeredDecisions: { 3: {} } };
+    expect(formatDueChip(multi, nowMs).label).toBe('Overdue 2h');
+    multi.metadata = { answeredDecisions: { 3: {}, 1: {} } };
+    expect(formatDueChip(multi, nowMs).label).toBe('Now');
+    multi.metadata = { answeredDecisions: { 3: {}, 1: {}, 2: {} } };
+    expect(formatDueChip(multi, nowMs).label).toBe('Due Today 18:00 PKT');
+    multi.metadata = { answeredDecisions: { 3: {}, 1: {}, 2: {}, 0: {} } };
+    expect(formatDueChip(multi, nowMs).label).toBe('No deadline');
+    expect(groupOpenCards([multi], nowMs)[0].id).toBe('waiting');
+  });
+
+  it('breaks Now ties by priority then oldest ask and groups undated urgent work separately', () => {
+    const current = makeCard({ id: 'current', defaultDeadlinePkt: 'Now' });
+    const high = { ...current, id: 'high', priority: 'high' as const };
+    const old = { ...current, id: 'old', askCreatedAt: '2026-12-17T12:00:00Z' };
+    const urgent = makeCard({ id: 'urgent', priority: 'urgent' });
+    const sorted = sortOpenCards([urgent, current, old, high], nowMs);
+    expect(sorted.map((card) => card.id)).toEqual(['high', 'old', 'current', 'urgent']);
+    expect(groupOpenCards(sorted, nowMs).map((s) => s.id)).toEqual(['due', 'urgent']);
   });
 
   it('keeps urgency level aligned with grouping and formats overdue and due chips cleanly', () => {
@@ -210,7 +287,7 @@ describe('urgency sorting and grouping', () => {
     });
     expect(getUrgencyLevel(dueSoon, nowMs)).toBe('high');
     expect(formatDueChip(dueSoon, nowMs)).toMatchObject({
-      label: 'Due 4h',
+      label: 'Due Today 21:00 PKT',
       tone: 'soon',
     });
 
@@ -218,6 +295,91 @@ describe('urgency sorting and grouping', () => {
     expect(formatElapsedShort('2026-12-18T11:30:00.000Z', nowMs)).toBe('30m');
     expect(formatElapsedShort('2026-12-18T09:00:00.000Z', nowMs)).toBe('3h');
     expect(formatElapsedShort('2026-12-16T12:00:00.000Z', nowMs)).toBe('2d');
+  });
+});
+
+describe('live workspace and queue rendering', () => {
+  const noop = () => {};
+
+  it('renders one timing badge per open row and keeps urgent styling without reordering the queue', () => {
+    const cards = sortOpenCards([
+      makeCard({ id: 'untimed' }),
+      makeCard({ id: 'urgent', priority: 'urgent', dueAt: '2026-12-18T08:00:00Z' }),
+      makeCard({ id: 'early', dueAt: '2026-12-18T06:25:00Z' }),
+      makeCard({ id: 'immediate', defaultDeadlinePkt: 'Now' }),
+    ], Date.parse('2026-12-18T05:00:00Z'));
+    const html = renderToStaticMarkup(createElement(InboxQueue, {
+      hiddenOnMobile: false, statusTab: 'open', onStatusTab: noop, query: '', onQuery: noop,
+      threadFilter: null, onClearThreadFilter: noop, cards, sections: groupOpenCards(cards),
+      activeCardId: null, nowMs: Date.parse('2026-12-18T05:00:00Z'), workspaceLabelFor: null,
+      selectMode: false, selectedIds: new Set<string>(), selectedCount: 0, batchBusy: false,
+      onToggleSelectMode: noop, onToggleSelected: noop, onSelectAll: noop, onBatch: noop, onOpenCard: noop,
+    }));
+    expect([...html.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1]))
+      .toEqual(['immediate', 'early', 'urgent', 'untimed']);
+    expect(html.match(/data-queue-deadline/g)).toHaveLength(4);
+    expect(html).toContain('Due Today 11:25 PKT');
+    expect(html).toContain('data-urgency="urgent"');
+    expect(html).toContain('>Now<');
+    expect(html).toContain('No deadline');
+  });
+
+  it('filters by verified runs independently of open asks and renders Settle for each row', () => {
+    const active: Workstream = {
+      id: 'active', threadId: 'thread-active', workspace: 'ws-alpha', title: 'Active task', threadLink: '',
+      activeProvider: 'slot', activeModel: 'model', lane: 'min', status: 'running', hasActiveRun: true,
+      blockedOnMeCount: 0, waitingOnOthersCount: 0, runningWorkersCount: 0, itemCount: 1,
+      compactionRisk: false, openPrs: [], blockedOnMeSummary: [], waitingOnOthersSummary: [],
+      runningSummary: [], lastActivityAt: '2026-12-19T02:00:00Z',
+    };
+    const blocked: Workstream = { ...active, id: 'blocked', threadId: 'thread-blocked', title: 'Blocked task',
+      status: 'needs_you', blockedOnMeCount: 1, blockedOnMeSummary: ['Approve the change'] };
+    expect(matchesStreamFilter(blocked, 'running')).toBe(true);
+    expect(matchesStreamFilter(blocked, 'blocked')).toBe(true);
+    expect(matchesStreamFilter(active, 'blocked')).toBe(false);
+    expect(matchesStreamFilter({ ...active, hasActiveRun: false, runningSummary: ['RUNNING'] }, 'running')).toBe(false);
+    const idle: Workstream = { ...active, id: 'idle', threadId: 'thread-idle', title: 'Quiet task',
+      hasActiveRun: false, status: 'idle' };
+    expect(matchesStreamFilter(idle, 'all')).toBe(true);
+    const html = renderToStaticMarkup(createElement(WorkstreamsView, {
+      snapshot: makeSnapshot({ workstreams: [active, blocked, idle] }), workspaceFilter: 'all',
+      onSnapshot: noop, onJumpToCard: noop, onSettle: noop, settlingThreadIds: { 'thread-blocked': 'Settle' },
+    }));
+    expect(html.match(/aria-label="Settle /g)).toHaveLength(3);
+    expect(html).toContain('aria-label="Settle Quiet task"');
+    expect(html).toMatch(/aria-label="Settle Blocked task"[^>]*disabled=""[^>]*aria-busy="true"/);
+    expect(html).toMatch(/aria-label="Settle Active task"[^>]*aria-busy="false"/);
+    expect(html.match(/Settling…/g)).toHaveLength(1);
+  });
+
+  it('resets only retired filters and follows the same record with its unsent edits', () => {
+    clearAllScopedDrafts();
+    const card = makeCard({ id: 'draft', workspace: 'old', threadId: 'same-thread',
+      metadata: { t3RuntimeRequest: { type: 'user_input_request', turnItemId: 'question' } } });
+    const comm: CommsItem = { id: 'conversation', workspace: 'old', channel: 'Email', direction: 'outbound_draft',
+      state: 'pending_review', contact: 'Contact', subject: 'Subject', preview: '', fullText: '', sourceFile: null,
+      threadId: null, threadLink: null, createdAt: card.updatedAt, updatedAt: card.updatedAt };
+    const previous = makeSnapshot({ workspaces: [{ id: 'old', label: 'Previous' }, { id: 'ws-beta', label: 'Beta' }],
+      cards: [card], comms: [comm] });
+    const next = makeSnapshot({ cards: [{ ...card, workspace: 'ws-alpha' }], comms: [{ ...comm, workspace: 'ws-beta' }] });
+    expect(resolveWorkspaceFilter('old', next.workspaces)).toBe('all');
+    expect(resolveWorkspaceFilter('ws-beta', next.workspaces)).toBe('ws-beta');
+    expect(resolveWorkspaceFilter('all', next.workspaces)).toBe('all');
+    expect(resolveWorkspaceFilter('old', undefined)).toBe('old');
+    expect(resolveWorkspaceFilter('old', [])).toBe('all');
+    writeScopedDraft(scopedDraftKey('old', 'card-draft', card.id), 'Unsent reply', 'v1');
+    writeScopedDraft(scopedDraftKey('old::draft', 't3-user-input', 'question'), 'Choice', 'v1');
+    writeScopedDraft(scopedDraftKey('old', 'comms-revision', comm.id), 'Revise this', 'v1');
+    writeScopedDraft(scopedDraftKey('old', 'comms-draft', comm.id), 'Old draft', 'v1');
+    writeScopedDraft(scopedDraftKey('ws-beta', 'comms-draft', comm.id), 'Newer draft', 'v2');
+    preserveRetiredWorkspaceDrafts(previous, next);
+    expect(readScopedDraft(scopedDraftKey('ws-alpha', 'card-draft', card.id), 'v2'))
+      .toEqual({ value: 'Unsent reply', sourceChanged: true });
+    expect(readScopedDraft(scopedDraftKey('ws-alpha::draft', 't3-user-input', 'question'), 'v1')?.value).toBe('Choice');
+    expect(readScopedDraft(scopedDraftKey('ws-beta', 'comms-revision', comm.id), 'v1')?.value).toBe('Revise this');
+    expect(readScopedDraft(scopedDraftKey('ws-beta', 'comms-draft', comm.id), 'v2')?.value).toBe('Newer draft');
+    expect(readScopedDraft(scopedDraftKey('ws-beta', 'card-draft', card.id), 'v1')).toBeNull();
+    clearAllScopedDrafts();
   });
 });
 

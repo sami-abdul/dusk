@@ -77,7 +77,7 @@ export function CopyAction({
   const [copied, copy, failed] = useCopied();
   const [manualText, setManualText] = useState<string | null>(null);
   return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
+    <span className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1.5">
       <Button
         type="button"
         variant="ghost"
@@ -89,7 +89,7 @@ export function CopyAction({
         }}
         leadingIcon={copied ? Check : failed ? AlertCircle : Copy}
         className={cn(
-          'px-2',
+          'max-w-full shrink-0 px-2',
           copied && '[&_svg]:text-[var(--ok-ink)]',
           failed && 'text-[var(--u-urgent-ink)] [&_svg]:text-[var(--u-urgent-ink)]'
         )}
@@ -97,7 +97,11 @@ export function CopyAction({
         <span aria-live="polite">{copied ? copiedLabel : failed ? 'Copy blocked' : label}</span>
       </Button>
       {manualText !== null && (
-        <span role="alert" data-copy-fallback className="inline-flex items-center gap-1.5">
+        <span
+          role="alert"
+          data-copy-fallback
+          className="inline-flex max-w-full min-w-0 flex-wrap items-center gap-1.5"
+        >
           <textarea
             readOnly
             aria-label="Manual copy text"
@@ -105,12 +109,12 @@ export function CopyAction({
             onFocus={(e) => e.currentTarget.select()}
             onClick={(e) => e.currentTarget.select()}
             rows={1}
-            className="h-7 w-44 resize-none rounded border border-[var(--u-urgent-edge)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+            className="h-7 w-36 max-w-full min-w-0 flex-1 resize-none rounded border border-[var(--u-urgent-edge)] bg-[var(--surface)] px-2 py-1 font-mono text-[11px] text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)] sm:w-44"
           />
           <button
             type="button"
             onClick={() => setManualText(null)}
-            className="text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
+            className="shrink-0 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink)]"
           >
             Close
           </button>

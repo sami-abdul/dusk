@@ -93,7 +93,15 @@ export function ChatThread({
                 channelIcon={channelIcon}
                 animateIn={!seen.current?.has(row.message.id)}
                 tone={askTone}
-                badge={variant === 'ask' ? askBadge : variant === 'draft' ? draftBadge : undefined}
+                badge={
+                  variant === 'ask'
+                    ? askBadge
+                    : variant === 'draft'
+                      ? draftBadge
+                      : variant === 'note'
+                        ? 'Internal comment'
+                        : undefined
+                }
                 onLoadFull={onLoadFull}
                 footer={renderFooter?.(row.message)}
               >

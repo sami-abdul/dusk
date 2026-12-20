@@ -4,6 +4,32 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Command Inbox</title>
+    <script>
+      // This must run before Vite's entry script and module preloads.
+      (function () {
+        function showFailure() {
+          var root = document.getElementById('root');
+          if (!root) {
+            document.addEventListener('DOMContentLoaded', showFailure, { once: true });
+            return;
+          }
+          if (root.hasChildNodes()) return;
+          root.appendChild(document.getElementById('boot-failure').content.cloneNode(true));
+          root.querySelector('button').onclick = function () { window.location.reload(); };
+        }
+        function onError(event) {
+          var el = event.target;
+          if (el.tagName === 'SCRIPT' || (el.tagName === 'LINK' && el.rel === 'modulepreload')) showFailure();
+        }
+        var timer = window.setTimeout(showFailure, 8000);
+        window.addEventListener('error', onError, true);
+        window.addEventListener('ci:mounted', function () {
+          window.clearTimeout(timer);
+          window.removeEventListener('error', onError, true);
+          document.removeEventListener('DOMContentLoaded', showFailure);
+        }, { once: true });
+      })();
+    </script>
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -25,6 +51,12 @@
     </script>
   </head>
   <body>
+    <template id="boot-failure">
+      <main style="max-width:30rem;margin:15vh auto;padding:1.5rem;font:1rem/1.5 system-ui">
+        <p role="status">Command Inbox could not load. Check your connection and reload to try again.</p>
+        <button type="button" data-chunk-reload style="margin-top:1rem;padding:.5rem 1rem;border:1px solid currentColor;border-radius:.5rem;cursor:pointer">Reload</button>
+      </main>
+    </template>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

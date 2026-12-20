@@ -4,7 +4,7 @@ import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
-  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, DashboardSnapshot,
+  AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage, DashboardSnapshot,
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
 import { EFFORT_PATTERN, runStructuredLlm } from './automation-llm.js';
@@ -256,29 +256,128 @@ const DIRECT_UNANSWERED_ASK_RE =
  * context or non-interrogative phrasing; never allow a bad model judgment to dismiss a solitary
  * unanswered direct question from a single sender.
  */
-function canLlmResolveComms(item: CommsItem): boolean {
+export function canLlmResolveComms(item: CommsItem): boolean {
   const msgs = item.messages ?? [];
   if (msgs.length <= 1) {
     const text = (msgs[0]?.text ?? item.fullText ?? item.preview ?? '').trim();
     return !DIRECT_UNANSWERED_ASK_RE.test(text);
   }
-  let runStart = msgs.length;
-  while (runStart > 0 && !msgs[runStart - 1].isOperator) runStart--;
-  const inboundRun = msgs.slice(runStart);
-  if (inboundRun.length === 0) return true;
-  const distinctSenders = new Set(inboundRun.map((m) => m.sender.trim().toLowerCase()).filter(Boolean));
-  // Single external sender whose unanswered burst contains ANY direct ask (e.g. "Can you approve the
-  // invoice?" followed by "Thanks") -> preserve unconditionally; require a second distinct speaker.
-  if (distinctSenders.size <= 1 && inboundRun.some((m) => DIRECT_UNANSWERED_ASK_RE.test((m.text ?? '').trim()))) {
-    return false;
+  const hasExternalMessages = msgs.some((m) => m.external === true);
+  // 1. On conversations with external contact messages (e.g. Missive), private internal comments
+  // (`external === false`) are never visible to the contact and cannot answer an external ask.
+  const isEffectiveExternalOperatorReply = (m: CommsMessage) =>
+    m.isOperator && (!hasExternalMessages || m.external !== false);
+  let extRunStart = msgs.length;
+  while (extRunStart > 0 && !isEffectiveExternalOperatorReply(msgs[extRunStart - 1])) extRunStart--;
+  const extInboundRun = msgs.slice(extRunStart);
+  const visibleRun = hasExternalMessages
+    ? extInboundRun.filter((m) => m.external !== false)
+    : extInboundRun;
+  if (visibleRun.length > 0) {
+    const distinctVisibleSenders = new Set(
+      visibleRun.map((m) => m.sender.trim().toLowerCase()).filter(Boolean)
+    );
+    if (
+      distinctVisibleSenders.size <= 1 &&
+      visibleRun.some((m) => DIRECT_UNANSWERED_ASK_RE.test((m.text ?? '').trim()))
+    ) {
+      return false;
+    }
+  }
+  // 2. Also protect solitary unanswered direct asks (including an internal teammate asking the
+  // operator a fresh question after an earlier external reply) after the last operator turn.
+  let anyOpRunStart = msgs.length;
+  while (anyOpRunStart > 0 && !msgs[anyOpRunStart - 1].isOperator) anyOpRunStart--;
+  const tailRun = msgs.slice(anyOpRunStart);
+  if (tailRun.length > 0) {
+    const distinctTailSenders = new Set(
+      tailRun.map((m) => m.sender.trim().toLowerCase()).filter(Boolean)
+    );
+    if (
+      distinctTailSenders.size <= 1 &&
+      tailRun.some((m) => DIRECT_UNANSWERED_ASK_RE.test((m.text ?? '').trim()))
+    ) {
+      return false;
+    }
   }
   return true;
+}
+
+const RECONCILE_COMMS_MAX_MESSAGES = 24;
+const RECONCILE_COMMS_MAX_MESSAGE_CHARS = 4000;
+
+function sanitizeReconcileText(value: string): string {
+  return value.replace(/https?:\/\/\S+/gi, '[link]').replace(/\b[\w-]{32,}\b/g, '[redacted]');
+}
+
+interface ReconcileCommsEvidence {
+  complete: boolean;
+  messages:
+    | Array<{
+        sender: string;
+        operator: boolean;
+        visibility?: 'external' | 'internal_comment';
+        external?: boolean;
+        text: string;
+      }>
+    | string;
+}
+
+export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvidence {
+  const msgs = item.messages ?? [];
+  if (msgs.length === 0) {
+    const sanitized = sanitizeReconcileText(item.fullText ?? '');
+    return {
+      complete: sanitized.length <= RECONCILE_COMMS_MAX_MESSAGE_CHARS,
+      messages: sanitized.slice(0, RECONCILE_COMMS_MAX_MESSAGE_CHARS),
+    };
+  }
+  let selected: CommsMessage[];
+  let omittedInbound = false;
+  if (msgs.length <= RECONCILE_COMMS_MAX_MESSAGES) {
+    selected = msgs;
+  } else {
+    const tailStart = msgs.length - 12;
+    const earlierInbound: CommsMessage[] = [];
+    for (let idx = 0; idx < tailStart; idx++) {
+      const m = msgs[idx];
+      if (!m.isOperator) {
+        if (earlierInbound.length < 12) {
+          earlierInbound.push(m);
+        } else {
+          omittedInbound = true;
+        }
+      }
+    }
+    selected = [...earlierInbound, ...msgs.slice(tailStart)];
+  }
+  let truncatedText = false;
+  const formatted = selected.map((m) => {
+    const sanitized = sanitizeReconcileText(m.text ?? '');
+    if (m.truncated || sanitized.length > RECONCILE_COMMS_MAX_MESSAGE_CHARS) {
+      if (!m.isOperator || DIRECT_UNANSWERED_ASK_RE.test(sanitized)) {
+        truncatedText = true;
+      }
+    }
+    return {
+      sender: m.sender,
+      operator: m.isOperator,
+      ...(m.external !== undefined
+        ? { visibility: m.external ? ('external' as const) : ('internal_comment' as const), external: m.external }
+        : {}),
+      text: sanitized.slice(0, RECONCILE_COMMS_MAX_MESSAGE_CHARS),
+    };
+  });
+  return {
+    complete: !omittedInbound && !truncatedText,
+    messages: formatted,
+  };
 }
 
 async function reconcileComms({ store, config, settings, signal }: TaskContext): Promise<TaskResult> {
   let count = 0;
   const summary = () => 'Cleared ' + count + ' conversations from the reply queue.';
-  const pending = new Map<string, CommsItem[]>();
+  const pending = new Map<string, Array<{ item: CommsItem; evidence: ReconcileCommsEvidence }>>();
   for (const item of store.listComms()) {
     if (item.state !== 'needs_reply' || item.direction !== 'inbound') continue;
     const team = config.workspaces.find((ws) => ws.id === item.workspace)?.teamMemberNames;
@@ -288,29 +387,34 @@ async function reconcileComms({ store, config, settings, signal }: TaskContext):
       continue;
     }
     if (!canLlmResolveComms(item)) continue;
+    const evidence = buildReconcileCommsEvidence(item);
+    // Never dismiss a conversation when earlier inbound messages or long ask text had to be omitted/clipped.
+    if (!evidence.complete) continue;
     const batch = pending.get(item.workspace) ?? [];
-    batch.push(item);
+    batch.push({ item, evidence });
     pending.set(item.workspace, batch);
   }
   if (!configured(settings)) return { summary: summary() };
-  for (const [workspace, items] of pending) {
+  for (const [workspace, entries] of pending) {
     const team = config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [];
-    for (let i = 0; i < items.length; i += 12) {
-      const batch = items.slice(i, i + 12);
-      const byId = new Map(batch.map((item) => [item.id, item]));
+    for (let i = 0; i < entries.length; i += 12) {
+      const batch = entries.slice(i, i + 12);
+      const byId = new Map(batch.map((entry) => [entry.item.id, entry]));
       const result = await runStructuredLlm(config, settings,
-        prompt('Return resolvedIds only when the operator or a teammate already answered the last request. A question followed by thanks alone remains open.', {
-          team, conversations: batch.map((item) => ({
-            id: item.id, channel: item.channel, messages: item.messages?.length
-              ? item.messages.slice(-8).map((m) => ({ sender: m.sender, operator: m.isOperator, text: excerpt(m.text) }))
-              : excerpt(item.fullText),
+        prompt('Return resolvedIds only when the operator or a teammate already answered every pending request publicly to the requester. Internal comments (visibility: "internal_comment") are private team notes NOT sent to the external contact and NEVER answer an external contact question. A question followed by thanks alone remains open.', {
+          team, conversations: batch.map(({ item, evidence }) => ({
+            id: item.id,
+            channel: item.channel,
+            messages: evidence.messages,
           })),
         }),
         objectSchema({ resolvedIds: arrayOf(stringSchema) }),
         z.object({ resolvedIds: z.array(z.string().refine((id) => byId.has(id))).max(batch.length) }).strict(), signal);
       if (!result.ok || signal.aborted) return { summary: summary(), error: result.ok ? 'Automation was interrupted.' : result.error };
       for (const id of result.data.resolvedIds) {
-        if (store.resolveCommsEvent(byId.get(id)!, 'resolved_by_reconciler')) count++;
+        const entry = byId.get(id)!;
+        if (!entry.evidence.complete || !canLlmResolveComms(entry.item)) continue;
+        if (store.resolveCommsEvent(entry.item, 'resolved_by_reconciler')) count++;
       }
     }
   }

@@ -15,8 +15,15 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { appendVoiceTranscriptToStoredCardDraft } from '@/lib/draft-store';
+import {
+  appendVoiceTranscriptToStoredCardDraft,
+  getNativeUserInputQuestionsHash,
+} from '@/lib/draft-store';
 import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+} from '@/lib/shortcut-guard';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
@@ -86,7 +93,7 @@ function VoiceBar({
           </>
         ) : (
           <>
-            <Loader2 size={14} className="shrink-0 animate-spin text-[var(--ink-tertiary)]" aria-hidden />
+            <Loader2 size={14} className="shrink-0 motion-safe:animate-spin text-[var(--ink-tertiary)]" aria-hidden />
             <span className="text-[12.5px] text-[var(--ink-secondary)]">Turning speech into text</span>
           </>
         )}
@@ -109,6 +116,7 @@ export interface PromptComposerProps {
   placeholder?: string;
   sseDisconnected?: boolean;
   providerCatalog?: ProviderCatalogEntry[];
+  onRefreshCatalog?: (force?: boolean) => void;
   onOpenHealth?: () => void;
   onRetryConnection?: () => void;
 }
@@ -128,6 +136,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     placeholder,
     sseDisconnected = false,
     providerCatalog = [],
+    onRefreshCatalog,
     onOpenHealth,
     onRetryConnection,
   },
@@ -178,12 +187,14 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const voiceCardSnapshotRef = useRef({
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
+    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   });
   voiceCardSnapshotRef.current = {
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
+    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   };
@@ -203,7 +214,12 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         });
         return;
       }
-      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text);
+      appendVoiceTranscriptToStoredCardDraft(
+        capturedCardId,
+        capturedAsk,
+        text,
+        capturedCardId === snap.cardId ? snap.questionsHash : undefined
+      );
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,
@@ -229,6 +245,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
 
   // R or / puts the caret in the reply. Cmd+Enter sends from anywhere on the card.
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     if (!keysEnabled) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -241,6 +258,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         return;
       }
       if (!isPlainKey(event) || event.shiftKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
       if (event.key === 'r' || event.key === 'R' || event.key === '/') {
         event.preventDefault();
@@ -260,6 +278,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     let holding = false;
     const onDown = (event: KeyboardEvent) => {
       if (event.code !== 'Space' || !isPlainKey(event) || event.shiftKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target) || isControlTarget(event.target)) return;
       event.preventDefault();
       if (event.repeat || timer !== null || holding) return;
@@ -343,8 +362,8 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const activeSub = useMemo(() => {
     if (!workstream) return null;
     return (
-      catalogEntries.find((e) => e.providerId === workstream.activeProvider) ??
       snapshot.subscriptions.find((s) => s.providerId === workstream.activeProvider) ??
+      catalogEntries.find((e) => e.providerId === workstream.activeProvider) ??
       null
     );
   }, [workstream, catalogEntries, snapshot.subscriptions]);
@@ -451,6 +470,29 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           </BannerDescription>
         </Banner>
       )}
+      {reply.nativeQuestionChanged && reply.open && (
+        <Banner
+          role="alert"
+          status="warning"
+          size="compact"
+          className="mb-2"
+          data-native-question-changed
+        >
+          <BannerTitle>The pending T3 question changed. Review before sending.</BannerTitle>
+          <BannerDescription>
+            Edit your draft below or confirm you still want to send it against the updated question.
+          </BannerDescription>
+          <BannerActions>
+            <BannerAction
+              variant="primary"
+              data-review-keep-draft
+              onClick={reply.acknowledgeNativeQuestionChange}
+            >
+              Review &amp; keep draft
+            </BannerAction>
+          </BannerActions>
+        </Banner>
+      )}
       <AnimatePresence initial={false}>
         {reply.unconfirmed && (
           <motion.div
@@ -470,10 +512,17 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
               </BannerDescription>
               <BannerActions>
                 <BannerAction variant="primary" onClick={() => void reply.checkUnconfirmed()} disabled={reply.checking}>
-                  {reply.checking ? 'Checking' : 'Verify'}
+                  {reply.checking ? (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Loader2 size={12} className="shrink-0 motion-safe:animate-spin" aria-hidden />
+                      <span>Checking</span>
+                    </span>
+                  ) : (
+                    'Verify'
+                  )}
                 </BannerAction>
                 {reply.unconfirmed.checked === 'missing' && (
-                  <BannerAction variant="secondary" onClick={() => void reply.retryUnconfirmed()} disabled={reply.sending}>
+                  <BannerAction variant="secondary" onClick={() => void reply.retryUnconfirmed()} disabled={reply.sending || reply.checking}>
                     Retry
                   </BannerAction>
                 )}
@@ -509,7 +558,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   failed ? 'text-[var(--u-urgent-ink)]' : 'text-[var(--ink-tertiary)]'
                 )}
               >
-                {failed ? null : <Loader2 size={11} className="shrink-0 animate-spin" aria-hidden />}
+                {failed ? null : <Loader2 size={11} className="shrink-0 motion-safe:animate-spin" aria-hidden />}
                 <span className="max-w-[220px] truncate">{file.name}</span>
                 <span>{failed ? `did not upload: ${state.message}` : 'uploading'}</span>
                 {failed && (
@@ -618,6 +667,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
                   align="start"
                   open={pickerOpen}
                   onOpenChange={setPickerOpen}
+                  onRefreshCatalog={() => onRefreshCatalog?.(false)}
                   saving={savingModel}
                   onSelect={(sel) => void applyModelEffort(sel)}
                 />
