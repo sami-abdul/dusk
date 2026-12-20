@@ -7,6 +7,7 @@ import * as dispatch from '../actions/t3-dispatch.js';
 import {
   classifyDefaultAction,
   collectFromT3,
+  evaluateT3ThreadAsks,
   extractDeadlineLabel,
   fingerprintAsk,
   getThreadTimelineMessagesWithMeta,
@@ -17,6 +18,7 @@ import {
   itemDeadline,
   parseClosingBlock,
   parseDeadlineToIso,
+  type ThreadEvalMessage,
 } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
@@ -3428,6 +3430,773 @@ if (args[0] === 'sql') {
           kind: 'auth_grant',
           priority: 'urgent',
         });
+      }
+    });
+  });
+
+  describe('R5-1. Event-loop perf (500-msg 8KB benchmark) & multi-thread responsiveness', () => {
+    it('evaluates a synthetic 500-message thread with 8KB user messages in < 100ms without event-loop freeze', () => {
+      const baseMs = Date.parse('2026-12-20T00:00:00.000Z');
+      const plain8KB =
+        'Checking the backend refactor, reviewing migration logs and inspecting test output across multiple services right now. '.repeat(
+          75
+        );
+      const realisticMsgs: ThreadEvalMessage[] = [];
+      for (let i = 0; i < 499; i++) {
+        realisticMsgs.push({
+          message_id: `r-m-${i}`,
+          role: i % 2 === 0 ? 'user' : 'assistant',
+          created_by: i % 2 === 0 ? 'user' : 'agent',
+          created_at: new Date(baseMs + i * 1000).toISOString(),
+          text: i % 2 === 0 ? plain8KB : `Completed step ${i}.\n\nRUNNING\n`,
+        });
+      }
+      realisticMsgs.push({
+        message_id: 'r-ask-last',
+        role: 'assistant',
+        created_by: 'agent',
+        created_at: new Date(baseMs + 500_000).toISOString(),
+        text: 'NEEDS YOU\nNeeds operator: Pick PostgreSQL or SQLite for the event store?\nDefault: Wait.\n',
+      });
+
+      // Warm JIT once, then assert fast execution on both realistic and worst-case deferral threads
+      evaluateT3ThreadAsks({ threadId: 'th-perf-warm', messages: realisticMsgs, dispatches: new Map() });
+      const t0 = performance.now();
+      const resReal = evaluateT3ThreadAsks({
+        threadId: 'th-perf-real',
+        messages: realisticMsgs,
+        dispatches: new Map(),
+      });
+      const elapsedReal = performance.now() - t0;
+      expect(resReal.unresolvedAsks.map((a) => a.messageId)).toEqual(['r-ask-last']);
+      expect(elapsedReal).toBeLessThan(100);
+
+      // Worst-case thread: ask at index 0 followed by 250 unique 8KB deferral user messages
+      const deferMsgs: ThreadEvalMessage[] = [
+        {
+          message_id: 'd-ask-0',
+          role: 'assistant',
+          created_by: 'agent',
+          created_at: new Date(baseMs).toISOString(),
+          text: 'NEEDS YOU\nNeeds operator: Pick PostgreSQL or SQLite for the event store?\nDefault: Wait.\n',
+        },
+      ];
+      for (let i = 1; i < 500; i++) {
+        const body =
+          i % 2 === 1
+            ? `${plain8KB}\nAny update on the migration? Hold off for now, let us review tomorrow.`
+            : `Working on step ${i}.\n\nRUNNING\n`;
+        deferMsgs.push({
+          message_id: `d-m-${i}`,
+          role: i % 2 === 1 ? 'user' : 'assistant',
+          created_by: i % 2 === 1 ? 'user' : 'agent',
+          created_at: new Date(baseMs + i * 1000).toISOString(),
+          text: body,
+        });
+      }
+      const t1 = performance.now();
+      const resDefer = evaluateT3ThreadAsks({
+        threadId: 'th-perf-defer',
+        messages: deferMsgs,
+        dispatches: new Map(),
+      });
+      const elapsedDefer = performance.now() - t1;
+      expect(resDefer.unresolvedAsks.map((a) => a.messageId)).toEqual(['d-ask-0']);
+      expect(elapsedDefer).toBeLessThan(200);
+    });
+
+    it('yields to the Node event loop between threads during collectFromT3 and syncNow', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      for (let t = 0; t < 6; t++) {
+        const tid = `th-yield-${t}`;
+        h.seedThread(tid, 10 + t);
+        h.seedMessage(
+          `${tid}-ask`,
+          tid,
+          'assistant',
+          `NEEDS YOU\nNeeds operator: Pick option A or B for stream ${t}?\nDefault: Wait.`,
+          minsAgo(60 + t)
+        );
+      }
+
+      let ticksDuringCollect = 0;
+      let active = true;
+      const pump = () => {
+        if (!active) return;
+        ticksDuringCollect++;
+        setImmediate(pump);
+      };
+      setImmediate(pump);
+
+      const collected = await collectFromT3(h.config);
+      active = false;
+      expect(collected.cards).toHaveLength(6);
+      expect(ticksDuringCollect).toBeGreaterThanOrEqual(5);
+
+      // Warm sync also yields cleanly and reuses cached evaluation results
+      let ticksDuringSync = 0;
+      active = true;
+      const pumpSync = () => {
+        if (!active) return;
+        ticksDuringSync++;
+        setImmediate(pumpSync);
+      };
+      setImmediate(pumpSync);
+      await h.syncEngine.syncNow(false);
+      await h.syncEngine.syncNow(false);
+      active = false;
+      expect(ticksDuringSync).toBeGreaterThanOrEqual(5);
+      expect(h.store.listCards('open')).toHaveLength(6);
+    }, 15_000);
+  });
+
+  describe('R5-2. Peer QA progress-status-replies & operator-window', () => {
+    const ASK_TEXT = 'Which storage engine should we use for the next release?';
+    const KEEP_OPEN_PROMPTS = [
+      'Give me a progress update.',
+      'Please give me an update.',
+      'Give me an ETA.',
+      'Please tell me how long this will take.',
+      'Please summarize what you have done so far.',
+      'Give me a status update.',
+      'Share a progress update.',
+      'Send me an ETA.',
+      'Tell me where things stand.',
+      'Summarize your progress so far.',
+      'Let me know how long this will take.',
+      'Status?',
+    ];
+    const MUST_CLOSE_REPLIES = [
+      'Use PostgreSQL. Any update on the rest?',
+      'I chose Postgres. Any updates on the migration?',
+      'Use SQLite. Give me an ETA.',
+      'Use SQLite.',
+    ];
+
+    it('keeps status-only imperatives open and closes mixed concrete answers across plain T3, scoped [Re:], and app chat', async () => {
+      for (const prompt of KEEP_OPEN_PROMPTS) {
+        expect(isGeneralFollowUp(prompt), `keep open: ${prompt}`).toBe(true);
+      }
+      for (const reply of MUST_CLOSE_REPLIES) {
+        expect(isGeneralFollowUp(reply), `close: ${reply}`).toBe(false);
+      }
+
+      // 1. Plain T3 + Scoped [Re:] (both double-newline and single-newline headers)
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const scenarios: { id: string; text: string; expectOpen: number }[] = [];
+      for (let i = 0; i < KEEP_OPEN_PROMPTS.length; i++) {
+        const p = KEEP_OPEN_PROMPTS[i];
+        scenarios.push({ id: `ps-plain-o-${i}`, text: p, expectOpen: 1 });
+        scenarios.push({ id: `ps-scoped2-o-${i}`, text: `[Re: ${ASK_TEXT}]\n\n${p}`, expectOpen: 1 });
+        scenarios.push({ id: `ps-scoped1-o-${i}`, text: `[Re: ${ASK_TEXT}]\n${p}`, expectOpen: 1 });
+      }
+      for (let i = 0; i < MUST_CLOSE_REPLIES.length; i++) {
+        const r = MUST_CLOSE_REPLIES[i];
+        scenarios.push({ id: `ps-plain-c-${i}`, text: r, expectOpen: 0 });
+        scenarios.push({ id: `ps-scoped2-c-${i}`, text: `[Re: ${ASK_TEXT}]\n\n${r}`, expectOpen: 0 });
+      }
+
+      for (const s of scenarios) {
+        h.seedThread(s.id, 30);
+        h.seedMessage(
+          `ask-${s.id}`,
+          s.id,
+          'assistant',
+          `NEEDS YOU\nNeeds operator: ${ASK_TEXT}\nDefault: Wait.`,
+          minsAgo(120)
+        );
+      }
+      await h.syncEngine.syncNow(false);
+      for (const s of scenarios) {
+        h.seedMessage(`reply-${s.id}`, s.id, 'user', s.text, minsAgo(15));
+      }
+      const snap = await h.syncEngine.syncNow(false);
+      for (const s of scenarios) {
+        const openCount = snap.cards.filter((c) => c.threadId === s.id && c.status === 'open').length;
+        expect(openCount, `${s.id}: ${s.text}`).toBe(s.expectOpen);
+      }
+
+      // 2. App chat (POST /api/cards/:id/reply with markDone: true)
+      const hApp = createHarness();
+      cleanups.push(hApp.cleanup);
+      const { app, store } = await createApp({
+        disableTimer: true,
+        dbPath: ':memory:',
+        uploadsDir: hApp.file('uploads'),
+        configOverride: hApp.config,
+      });
+      cleanups.push(() => {
+        void app.close();
+      });
+      vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+        ok: true,
+        stdout: JSON.stringify({ messageId: 'sent-msg' }),
+        stderr: '',
+      });
+
+      const mkCard = (id: string) =>
+        store.upsertCard({
+          ...makeDecisionCard(
+            [{ ask: ASK_TEXT, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+            `ask-${id}`
+          ),
+          id,
+          fingerprint: `fp-${id}`,
+          threadId: `th-${id}`,
+          summary: ASK_TEXT,
+        }).card;
+
+      for (let i = 0; i < KEEP_OPEN_PROMPTS.length; i++) {
+        const card = mkCard(`app-open-${i}`);
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${card.id}/reply`,
+          payload: { message: KEEP_OPEN_PROMPTS[i], markDone: true, expectedAskMessageId: card.askMessageId },
+        });
+        expect(res.statusCode, KEEP_OPEN_PROMPTS[i]).toBe(200);
+        expect(res.json().keptOpen, KEEP_OPEN_PROMPTS[i]).toBe(true);
+        expect(store.getCardById(card.id)?.status, KEEP_OPEN_PROMPTS[i]).toBe('open');
+      }
+
+      for (let i = 0; i < MUST_CLOSE_REPLIES.length; i++) {
+        const card = mkCard(`app-close-${i}`);
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${card.id}/reply`,
+          payload: { message: MUST_CLOSE_REPLIES[i], markDone: true, expectedAskMessageId: card.askMessageId },
+        });
+        expect(res.statusCode, MUST_CLOSE_REPLIES[i]).toBe(200);
+        expect(res.json().keptOpen, MUST_CLOSE_REPLIES[i]).toBe(false);
+        expect(store.getCardById(card.id)?.status, MUST_CLOSE_REPLIES[i]).toBe('done');
+      }
+    }, 25_000);
+  });
+
+  describe('R5-3. Codex R5 #7 (missing-value WH questions) & irreversible-verb hardening', () => {
+    it.each([
+      'Run the migration against which database?',
+      'Deploy using which account?',
+      'Route traffic via which cluster?',
+      'Send the invoice from which entity?',
+      'Copy the snapshot into which bucket?',
+      'Deploy onto which environment?',
+    ])('rejects bare Approve without a default for mid-sentence WH question "%s"', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(true);
+      const card = makeDecisionCard([
+        { ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null },
+      ]);
+      const res = validateAndComposeDecisions(
+        card,
+        { expectedAskMessageId: 'ask-msg-1', decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }] },
+        ''
+      );
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.status).toBe(400);
+    });
+
+    it.each([
+      'May I run the migration against the staging database?',
+      'May I deploy using the sandbox account?',
+      'May I proceed with what we agreed?',
+    ])('still allows bare Approve for non-value-seeking control "%s"', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(false);
+    });
+
+    it.each([
+      'Run rm -rf /tmp/old-cache',
+      'Restart the production API cluster',
+      'Rollback production to v2.1',
+      'Reset the staging database',
+      'Sign the vendor contract',
+      'Close the legacy account',
+      'Submit the Upwork proposal',
+      'Reply with the updated timeline',
+      'Answer the client on Slack',
+      'Copy the API token to clipboard',
+    ])('never classifies destructive/external/production default "%s" as reversible', (action) => {
+      const info = classifyDefaultAction(action);
+      expect(info.hasDefault, action).toBe(true);
+      expect(info.reversible, action).toBe(false);
+    });
+
+    it.each([
+      'Create a local draft branch for review.',
+      'Keep the read-only staging preview running.',
+    ])('keeps safe reversible default "%s" as reversible', (action) => {
+      const info = classifyDefaultAction(action);
+      expect(info.hasDefault, action).toBe(true);
+      expect(info.reversible, action).toBe(true);
+    });
+  });
+
+  describe('R5-4. Codex R5 #8: Per-thread 10-card cap respects rule & manual effective priority', () => {
+    function seedElevenNormalAsks(h: ReturnType<typeof createHarness>, tid: string) {
+      h.seedThread(tid, 5);
+      for (let i = 1; i <= 11; i++) {
+        const extra = i === 11 ? ' hypernova rollout' : '';
+        h.seedMessage(
+          `${tid}-ask-${i}`,
+          tid,
+          'assistant',
+          `NEEDS YOU\nNeeds operator: Decide choice ${i} for alpha${extra}?\nDefault: Wait.`,
+          minsAgo(200 - i * 10)
+        );
+      }
+    }
+
+    it('manual demotion alone keeps the newest 11th ask in top 10 and caps the demoted low ask across forced syncs', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const tid = 'th-cap-manual';
+      seedElevenNormalAsks(h, tid);
+
+      await h.syncEngine.syncNow(false);
+      const oldest = h.store.listCards('open').find((c) => c.askMessageId === `${tid}-ask-1`)!;
+      expect(oldest).toBeTruthy();
+      h.store.updateCardPriorityAndScore(oldest.id, 'low', 10, [], true);
+
+      await h.syncEngine.syncNow(false);
+      await h.syncEngine.syncT3Fast({ force: true });
+
+      const openIds = h.store
+        .listCards('open')
+        .filter((c) => c.threadId === tid)
+        .map((c) => c.askMessageId);
+      expect(openIds).toHaveLength(10);
+      expect(openIds).toContain(`${tid}-ask-11`);
+      expect(openIds).not.toContain(`${tid}-ask-1`);
+      expect(h.store.getCardById(oldest.id)).toMatchObject({
+        status: 'done',
+        resolutionNote: 'capped_by_per_thread_limit',
+        priority: 'low',
+        manualPriorityOverride: true,
+      });
+    }, 15_000);
+
+    it('keyword rule boost alone retains the boosted urgent 11th ask in top 10 across forced syncs', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const tid = 'th-cap-rule';
+      seedElevenNormalAsks(h, tid);
+
+      h.store.addRule({
+        ruleType: 'boost',
+        matchField: 'keyword',
+        matchValue: 'hypernova',
+        priorityOverride: 'urgent',
+        reason: 'Boost hypernova asks',
+        active: true,
+      });
+
+      await h.syncEngine.syncNow(false);
+      await h.syncEngine.syncT3Fast({ force: true });
+
+      const open = h.store.listCards('open').filter((c) => c.threadId === tid);
+      const openIds = open.map((c) => c.askMessageId);
+      expect(open).toHaveLength(10);
+      expect(openIds).toContain(`${tid}-ask-11`);
+      expect(open.find((c) => c.askMessageId === `${tid}-ask-11`)?.priority).toBe('urgent');
+      expect(openIds).not.toContain(`${tid}-ask-10`);
+    }, 15_000);
+
+    it('combined manual demotion + keyword rule boost retains urgent and omits low across two forced syncs', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const tid = 'th-cap-both';
+      seedElevenNormalAsks(h, tid);
+
+      await h.syncEngine.syncNow(false);
+      const oldest = h.store.listCards('open').find((c) => c.askMessageId === `${tid}-ask-1`)!;
+      h.store.updateCardPriorityAndScore(oldest.id, 'low', 10, [], true);
+      h.store.addRule({
+        ruleType: 'boost',
+        matchField: 'keyword',
+        matchValue: 'hypernova',
+        priorityOverride: 'urgent',
+        reason: 'Urgent hypernova rollout',
+        active: true,
+      });
+      h.syncEngine.reapplyRules();
+
+      await h.syncEngine.syncNow(false);
+      await h.syncEngine.syncT3Fast({ force: true });
+      await h.syncEngine.syncNow(false);
+
+      const open = h.store.listCards('open').filter((c) => c.threadId === tid);
+      const openIds = open.map((c) => c.askMessageId);
+      expect(open).toHaveLength(10);
+      expect(openIds).toContain(`${tid}-ask-11`);
+      expect(open.find((c) => c.askMessageId === `${tid}-ask-11`)?.priority).toBe('urgent');
+      expect(openIds).not.toContain(`${tid}-ask-1`);
+      expect(h.store.getCardById(oldest.id)).toMatchObject({
+        status: 'done',
+        resolutionNote: 'capped_by_per_thread_limit',
+      });
+    }, 15_000);
+  });
+
+  describe('R5-5. Peer QA amended-source reconciliation (all 7 cases)', () => {
+    it.each(['syncNow', 'syncT3Fast'] as const)(
+      'handles all 7 amended-source cases cleanly via %s',
+      async (mode) => {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+        const runSync = async () =>
+          mode === 'syncNow' ? h.syncEngine.syncNow(false) : h.syncEngine.syncT3Fast({ force: true });
+
+        const askAt = minsAgo(60);
+        // 1. Edited question under same (threadId, askMessageId)
+        h.seedThread('am-edit', 10);
+        h.seedMessage(
+          'am-edit-m1',
+          'am-edit',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Pick Redis or Memcached?\nDefault: Wait.',
+          askAt
+        );
+        // 2. Changed to explicit DONE
+        h.seedThread('am-done', 10);
+        h.seedMessage(
+          'am-done-m1',
+          'am-done',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Approve release notes?\nDefault: Wait.',
+          askAt
+        );
+        // 3. Changed to "no action required"
+        h.seedThread('am-noop', 10);
+        h.seedMessage(
+          'am-noop-m1',
+          'am-noop',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Confirm staging port?\nDefault: Wait.',
+          askAt
+        );
+        // 4. Withdrawn (plain prose, no closing block)
+        h.seedThread('am-withdraw', 10);
+        h.seedMessage(
+          'am-withdraw-m1',
+          'am-withdraw',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Pick canary region?\nDefault: Wait.',
+          askAt
+        );
+        // 5. Changed kind (NEEDS YOU decision -> FAILED failed_run)
+        h.seedThread('am-kind', 10);
+        h.seedMessage(
+          'am-kind-m1',
+          'am-kind',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Proceed with build step?\nDefault: Wait.',
+          askAt
+        );
+        // 6. Deleted row under full coverage (with an independent sibling ask preserved)
+        h.seedThread('am-delete', 10);
+        h.seedMessage(
+          'am-delete-m1',
+          'am-delete',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Choose database tier?\nDefault: Wait.',
+          minsAgo(70)
+        );
+        h.seedMessage(
+          'am-delete-m2',
+          'am-delete',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Choose backup schedule?\nDefault: Wait.',
+          minsAgo(50)
+        );
+        // 7a. Truncated window (>500 newer messages) must preserve older pre-window card
+        h.seedThread('am-trunc', 10);
+        h.seedMessage(
+          'am-trunc-m0',
+          'am-trunc',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Pick archive bucket for logs?\nDefault: Wait.',
+          minsAgo(600)
+        );
+
+        await runSync();
+        const origEdit = h.store.listCards('open').find((c) => c.threadId === 'am-edit')!;
+        const origDone = h.store.listCards('open').find((c) => c.threadId === 'am-done')!;
+        const origNoop = h.store.listCards('open').find((c) => c.threadId === 'am-noop')!;
+        const origWithdraw = h.store.listCards('open').find((c) => c.threadId === 'am-withdraw')!;
+        const origKind = h.store.listCards('open').find((c) => c.threadId === 'am-kind')!;
+        const origDel1 = h.store.listCards('open').find((c) => c.askMessageId === 'am-delete-m1')!;
+        const origDel2 = h.store.listCards('open').find((c) => c.askMessageId === 'am-delete-m2')!;
+        const origTrunc = h.store.listCards('open').find((c) => c.threadId === 'am-trunc')!;
+        expect(
+          [origEdit, origDone, origNoop, origWithdraw, origKind, origDel1, origDel2, origTrunc].every(Boolean)
+        ).toBe(true);
+
+        // Apply all 7 mutations in T3 projection SQLite (preserving original created_at on in-place edits)
+        h.seedMessage(
+          'am-edit-m1',
+          'am-edit',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Pick Dragonfly or Valkey instead?\nDefault: Wait.',
+          askAt
+        );
+        h.seedMessage('am-done-m1', 'am-done', 'assistant', 'Release notes published.\n\nDONE\n', askAt);
+        h.seedMessage(
+          'am-noop-m1',
+          'am-noop',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: No action required.\nDefault: Continue.',
+          askAt
+        );
+        h.seedMessage(
+          'am-withdraw-m1',
+          'am-withdraw',
+          'assistant',
+          'Actually I resolved the canary region automatically.',
+          askAt
+        );
+        h.seedMessage(
+          'am-kind-m1',
+          'am-kind',
+          'assistant',
+          'FAILED\nNeeds operator: Build pipeline crashed — retry or abort?\nDefault: Wait.',
+          askAt
+        );
+        h.projection
+          .prepare('DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?')
+          .run('am-delete-m1');
+        // Push am-trunc-m0 past the 500-message ceiling
+        const truncBaseMs = Date.now() - 550 * 1000;
+        for (let i = 1; i <= 510; i++) {
+          h.seedMessage(
+            `am-trunc-pad-${i}`,
+            'am-trunc',
+            'assistant',
+            `Progress log ${i}`,
+            new Date(truncBaseMs + i * 1000).toISOString()
+          );
+        }
+
+        await runSync();
+
+        // 1. Edited question -> old retired, only replacement open
+        expect(h.store.getCardById(origEdit.id)).toMatchObject({
+          status: 'done',
+          resolutionNote: 'superseded_duplicate',
+        });
+        const openEdit = h.store.listCards('open').filter((c) => c.threadId === 'am-edit');
+        expect(openEdit).toHaveLength(1);
+        expect(openEdit[0]?.summary).toContain('Dragonfly or Valkey');
+
+        // 2. Changed to DONE -> retired
+        expect(h.store.getCardById(origDone.id)).toMatchObject({
+          status: 'done',
+          resolutionNote: 'superseded_duplicate',
+        });
+        expect(h.store.listCards('open').filter((c) => c.threadId === 'am-done')).toHaveLength(0);
+
+        // 3. No action required -> retired
+        expect(h.store.getCardById(origNoop.id)).toMatchObject({
+          status: 'done',
+          resolutionNote: 'superseded_duplicate',
+        });
+        expect(h.store.listCards('open').filter((c) => c.threadId === 'am-noop')).toHaveLength(0);
+
+        // 4. Withdrawn -> retired
+        expect(h.store.getCardById(origWithdraw.id)).toMatchObject({
+          status: 'done',
+          resolutionNote: 'superseded_duplicate',
+        });
+        expect(h.store.listCards('open').filter((c) => c.threadId === 'am-withdraw')).toHaveLength(0);
+
+        // 5. Changed kind -> old decision retired, only failed_run open
+        expect(h.store.getCardById(origKind.id)).toMatchObject({
+          status: 'done',
+          resolutionNote: 'superseded_duplicate',
+        });
+        const openKind = h.store.listCards('open').filter((c) => c.threadId === 'am-kind');
+        expect(openKind).toHaveLength(1);
+        expect(openKind[0]?.kind).toBe('failed_run');
+
+        // 6. Deleted row under full coverage -> deleted retired, sibling preserved open
+        expect(h.store.getCardById(origDel1.id)).toMatchObject({
+          status: 'done',
+          resolutionNote: 'superseded_duplicate',
+        });
+        expect(h.store.getCardById(origDel2.id)?.status).toBe('open');
+
+        // 7a. Truncated window -> older pre-window card PRESERVED open!
+        expect(h.store.getCardById(origTrunc.id)?.status).toBe('open');
+
+        // 7b. Read error (t3Error) -> ALL remaining open cards PRESERVED open!
+        h.projection
+          .prepare('DELETE FROM orchestration_v2_projection_messages WHERE message_id = ?')
+          .run('am-delete-m2');
+        const origBin = h.config.t3HistoryBin;
+        h.config.t3HistoryBin = h.file('missing-t3-cli.cjs');
+        await runSync();
+        h.config.t3HistoryBin = origBin;
+        expect(h.store.getCardById(origDel2.id)?.status).toBe('open');
+        expect(h.store.getCardById(origTrunc.id)?.status).toBe('open');
+      },
+      25_000
+    );
+  });
+
+  describe('R5-6. Opus R5 additions: refill parked capped cards past >500 msgs & past-tense today filter', () => {
+    it('reopens parked capped_by_per_thread_limit cards after >500 newer messages and keeps asksOmitted honest', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const tid = 'th-parked-refill';
+      h.seedThread(tid, 5);
+
+      const baseMs = Date.now() - 800 * 1000;
+      for (let i = 1; i <= 12; i++) {
+        const createdAt = new Date(baseMs + i * 1000).toISOString();
+        const ask = `Decide milestone item ${i} for alpha?`;
+        const msgId = `${tid}-ask-${i}`;
+        h.seedMessage(msgId, tid, 'assistant', `NEEDS YOU\nNeeds operator: ${ask}\nDefault: Wait.`, createdAt);
+        // Persist all 12 asks (simulating warm upgrade/overflow state where asks 11-12 get parked)
+        h.store.upsertCard({
+          ...makeDecisionCard(
+            [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+            msgId
+          ),
+          id: `card-${tid}-${i}`,
+          fingerprint: fingerprintAsk(tid, 'decision', ask),
+          threadId: tid,
+          sourceRef: `t3:${tid}`,
+          summary: ask,
+          askCreatedAt: createdAt,
+        });
+      }
+
+      // First sync parks asks 11 & 12 as capped_by_per_thread_limit
+      await h.syncEngine.syncNow(false);
+      expect(h.store.listCards('open').filter((c) => c.threadId === tid)).toHaveLength(10);
+      expect(h.store.getCardById(`card-${tid}-11`)).toMatchObject({
+        status: 'done',
+        resolutionNote: 'capped_by_per_thread_limit',
+      });
+      expect(h.store.getCardById(`card-${tid}-12`)).toMatchObject({
+        status: 'done',
+        resolutionNote: 'capped_by_per_thread_limit',
+      });
+
+      // Push all 12 asks past the 500-message ceiling
+      for (let p = 1; p <= 510; p++) {
+        h.seedMessage(
+          `${tid}-pad-${p}`,
+          tid,
+          'assistant',
+          `Background progress ${p}`,
+          new Date(baseMs + (20 + p) * 1000).toISOString()
+        );
+      }
+
+      const snapTrunc = await h.syncEngine.syncNow(false);
+      expect(snapTrunc.t3Coverage?.asksOmitted).toBe(2);
+
+      // Mark 1 open card done -> ask 11 automatically reopens from SQLite, asksOmitted drops to 1
+      h.store.updateCardStatus(`card-${tid}-1`, 'done');
+      const snapOneFree = await h.syncEngine.syncNow(false);
+      expect(h.store.listCards('open').filter((c) => c.threadId === tid)).toHaveLength(10);
+      expect(h.store.getCardById(`card-${tid}-11`)?.status).toBe('open');
+      expect(h.store.getCardById(`card-${tid}-12`)).toMatchObject({
+        status: 'done',
+        resolutionNote: 'capped_by_per_thread_limit',
+      });
+      expect(snapOneFree.t3Coverage?.asksOmitted).toBe(1);
+
+      // Mark all remaining 10 open cards done -> ask 12 reopens and asksOmitted drops to 0
+      for (const openCard of h.store.listCards('open').filter((c) => c.threadId === tid)) {
+        h.store.updateCardStatus(openCard.id, 'done');
+      }
+      const snapAllFree = await h.syncEngine.syncT3Fast({ force: true });
+      expect(h.store.getCardById(`card-${tid}-12`)?.status).toBe('open');
+      expect(snapAllFree.snapshot?.t3Coverage?.asksOmitted).toBe(0);
+
+      // Guard: if a thread receives DONE while cards are parked past >500 messages, never reopen them
+      const tidDone = 'th-parked-done-guard';
+      h.seedThread(tidDone, 5);
+      for (let i = 1; i <= 11; i++) {
+        const createdAt = new Date(baseMs + i * 1000).toISOString();
+        const ask = `Review step ${i} for beta?`;
+        const msgId = `${tidDone}-ask-${i}`;
+        h.seedMessage(msgId, tidDone, 'assistant', `NEEDS YOU\nNeeds operator: ${ask}\nDefault: Wait.`, createdAt);
+        h.store.upsertCard({
+          ...makeDecisionCard(
+            [{ ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+            msgId
+          ),
+          id: `card-${tidDone}-${i}`,
+          fingerprint: fingerprintAsk(tidDone, 'decision', ask),
+          threadId: tidDone,
+          sourceRef: `t3:${tidDone}`,
+          summary: ask,
+          askCreatedAt: createdAt,
+        });
+      }
+      await h.syncEngine.syncNow(false);
+      expect(h.store.getCardById(`card-${tidDone}-11`)).toMatchObject({
+        status: 'done',
+        resolutionNote: 'capped_by_per_thread_limit',
+      });
+      for (let p = 1; p <= 505; p++) {
+        h.seedMessage(
+          `${tidDone}-pad-${p}`,
+          tidDone,
+          'assistant',
+          `Progress ${p}`,
+          new Date(baseMs + (20 + p) * 1000).toISOString()
+        );
+      }
+      h.seedMessage(
+        `${tidDone}-done`,
+        tidDone,
+        'assistant',
+        'All work complete.\n\nDONE\n',
+        new Date(baseMs + 600 * 1000).toISOString()
+      );
+      await h.syncEngine.syncNow(false);
+      expect(h.store.listCards('open').filter((c) => c.threadId === tidDone)).toHaveLength(0);
+      expect(h.store.getCardById(`card-${tidDone}-11`)).toMatchObject({
+        status: 'done',
+        resolutionNote: 'answered_in_t3',
+      });
+    }, 25_000);
+
+    it('does not invent a 23:59 PKT deadline for past-tense "today" phrases while keeping real today deadlines', () => {
+      const anchor = '2026-12-20T05:00:00.000Z';
+      for (const pastTense of [
+        'Approve the release we shipped today.',
+        'Review the PR merged today.',
+        'Check the hotfix deployed today.',
+        'Inspect the bug reported today.',
+        'Verify the invoice sent today.',
+        'Review the issue filed today.',
+        'Check the artifact built today.',
+        'Confirm the announcement published today.',
+        'Inspect the patch fixed today.',
+        'Review the alert flagged today.',
+      ]) {
+        const block = parseClosingBlock(
+          `NEEDS YOU\nNeeds operator: ${pastTense}\nDefault: Wait.`,
+          anchor
+        );
+        expect(block?.items[0], pastTense).toMatchObject({ deadlinePkt: null, deadlineAt: null });
+      }
+
+      for (const realToday of [
+        'Please approve this budget today.',
+        'Approve the release we shipped by today.',
+        'We shipped v2, please approve this today.',
+      ]) {
+        const block = parseClosingBlock(
+          `NEEDS YOU\nNeeds operator: ${realToday}\nDefault: Wait.`,
+          anchor
+        );
+        expect(block?.items[0]?.deadlinePkt, realToday).toBe('today');
+        expect(block?.items[0]?.deadlineAt, realToday).toBe('2026-12-20T18:59:00.000Z');
       }
     });
   });

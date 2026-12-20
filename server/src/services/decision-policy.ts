@@ -33,7 +33,7 @@ const POLITE_REQUEST_PREFIX =
 const WH_WORDS = '(?:who|whom|whose|what|which|where|when|why|how)';
 
 const PREP_WH_PREFIX_RE = new RegExp(
-  `^(?:in|on|at|to|from|for|by|with|of|under|into|onto|about|after|before|via|through|against|between|among|over)\\s+${WH_WORDS}\\b`,
+  `^(?:in|on|at|to|from|for|by|with|of|under|into|onto|about|after|before|via|through|against|using|between|among|over|until)\\s+${WH_WORDS}\\b`,
   'i'
 );
 
@@ -95,7 +95,7 @@ const CONDITIONAL_BRIDGE_PREFIX_RE =
   /^(?:(?:if\s+(?:so|yes|approved|confirmed|needed|necessary|possible|ready|applicable|that\s+(?:works|helps|sounds\s+good|is\s+ok(?:ay)?)|we\s+do|you\s+(?:agree|approve|confirm))|when\s+(?:ready|approved|confirmed|applicable)|once\s+(?:ready|approved|confirmed)|in\s+that\s+case)\s*,?\s*)+/i;
 
 const EMBEDDED_PREP_WH_QUESTION_RE =
-  /\b(?:to|in|into|for|on|with|from|at|by|under|via)\s+(?:(?:which|what|whose)(?!\s+(?:i|we|you|he|she|it|they|this|that|these|those|there)\b)|who|whom|where|when)\b/i;
+  /\b(?:against|using|to|in|into|onto|for|on|with|from|at|by|under|over|via|through|until)\s+(?:(?:which|what|whose)(?!\s+(?:i|we|you|he|she|it|they|this|that|these|those|there)\b)|who|whom|where|when)\b/i;
 
 const EMBEDDED_INTERROGATIVE_WH_RE =
   /\b(?:(?:which|what|whose)\s+(?:[a-z0-9_-]+\s+){0,3}|(?:who|whom|where|when)\s+)(?:should|shall|can|could|would|will|do|does|did)\s+(?:i|we|you|it|they|this|that|the\b)|\b(?:run|execute|deploy|merge|ship|publish|push|rebase|use|target|update|delete|drop|remove|restart|rollback|enable|disable|migrate|apply|tag|notify|ping|email|send|review|approve|pick|choose|select|check|set|open|close|reopen|keep|edit|fix|test|build|schedule|assign|route|promote|scale|connect|grant)\s+(?:which|what|whose)\s+(?!(?:i|we|you|he|she|it|they|this|that|these|those|there)\b)[a-z0-9_-]+(?:\s+[a-z0-9_-]+){0,3}\s*\?$|\b(?:which|what|who|whom|whose|where|when)\s*\?$/i;

@@ -7,6 +7,7 @@ import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-
 import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { proposedDefaultAction } from '../services/decision-policy.js';
+import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
 import type {
   ActiveRunInfo,
@@ -15,6 +16,7 @@ import type {
   InboxCard,
   NeedsOperatorItem,
   OpenPullRequest,
+  PreferenceRule,
   Priority,
   RuntimeConfig,
   T3Coverage,
@@ -25,6 +27,7 @@ import type {
 } from '../types.js';
 
 const execFileAsync = promisify(execFile);
+const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 export interface ParsedClosingBlock {
   state: 'NEEDS YOU' | 'DONE' | 'RUNNING' | 'FAILED';
@@ -98,7 +101,7 @@ const START_CUE = /\b(?:from|since|starting|starts?|started|began|opened|no earl
 const IMMEDIATE_DECISION_CUE =
   /\b(?:(?:need(?:s|ed)?|require[sd]?|want(?:s)?)\s+(?:your\s+|an?\s+|operator\s+)?(?:decision|approval|answer|reply|response|confirmation|input|sign[- ]?off|choice|this|it)\s+(?:right\s+)?(?:now|immediately|asap)|(?:please\s+|kindly\s+)?(?:decide|approve|confirm|answer|reply|respond|choose|pick|select|grant|sign[- ]?in|log[- ]?in|authorize|review)(?:\s+(?:on\s+|for\s+)?(?:this|that|it|(?:the|this|that|my|our|your)\s+[\w-]+(?:\s+[\w-]+)?))?\s+(?:right\s+)?(?:now|immediately|asap)|(?:decision|approval|answer|reply|confirmation|input|sign[- ]?off)\s+(?:is\s+)?(?:needed|required)\s+(?:right\s+)?(?:now|immediately|asap))\b/i;
 const NON_DEADLINE_TODAY_PREFIX =
-  /(?:earlier|so\s+far|as\s+of|for|not|since|from)\s+$|\b(?:started|failed|passed|merged|updated|created|opened|closed|happened|landed|ran|checked|received|completed|finished|occurred|broke|crashed|expired|timed\s+out|was|were|did|had)\s+(?:[^.!?]{0,30}\s+)?$/i;
+  /(?:earlier|so\s+far|as\s+of|for|not|since|from)\s+$|\b(?:started|failed|passed|merged|updated|created|opened|closed|happened|landed|ran|checked|received|completed|finished|occurred|broke|crashed|expired|timed\s+out|shipped|deployed|built|sent|published|released|fixed|reported|flagged|filed|was|were|did|had)\s+(?:[^.!?,;]{0,30}\s+)?$/i;
 
 interface DeadlineToken {
   label: string;
@@ -266,7 +269,7 @@ export function classifyDefaultAction(
     .trim();
 
   const nonReversibleRe =
-    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+to\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|dm\b|post\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|stale|user|customer|prod|production|snapshot|backup)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|upgrade\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|hosting|server|billing|order)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|merge\b|(?:squash|rebase)\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release|migration)|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|snapshots?|volumes?|data|files?|users?|accounts?|stack|cluster|bucket|infra|secrets?|keys?|tokens?)\b|(?:(?:squash|rebase)\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:(?:the|this|that|all|our|my)\s+)?(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?))|\bmerge\s+(?:this|that|it|them)\b|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service|paid\s+seat)\b|(?:upgrade|switch(?:ing)?)\b.{0,35}\b(?:annual|paid|pro|enterprise|business|team)\b.{0,20}\b(?:plan|tier|subscription|billing)?\b|(?:enable|turn\s+on|activate|set\s+up)\b.{0,25}\b(?:billing|autopay|auto-?pay|payment|charges?)\b|(?:automatic|auto)[- ]?billing\b|(?:\$|€|£)\s*\d+|\b\d+\s*(?:dollars?|usd)\b|\bper\s+(?:month|year|seat)\b|\bannual\s+plan\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance|hosting|server|billing|order)\b|(?:add|create|invite|make|promote|grant|give|assign)\b.{0,35}\b(?:admin(?:istrator)?|owner|superuser|sudo|root|access|permissions?|role)\b|post\b.{0,40}\b(?:tweet|customer\s+channel|public|slack|discord|social)\b|\b(?:by|via|over)\s+(?:email|whatsapp|missive|sms|text|slack|discord|phone)\b)|\b(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform|dm|respond\s+to)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|qa|her|him|them)\b/i;
+    /^(?:send\b|email\b|whatsapp\b|message\b|reply\s+(?:to|with)\b|ask\s+\w+\b|ping\s+\w+\b|text\s+\w+\b|contact\s+\w+\b|tell\b|notify\b|inform\b|dm\b|post\b|delete\b|drop\b|wipe\b|purge\b|erase\b|destroy\b|terminate\b|remove\s+(?:all|every|the\s+old|old|stale|user|customer|prod|production|snapshot|backup)\b|permanently\s+(?:delete|erase|remove|wipe|purge|drop|destroy)\b|pay\b|buy\b|charge\b|purchase\b|refund\b|wire\b|transfer\b|upgrade\b|cancel\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|hosting|server|billing|order)\b|revoke\b|rotate\b|grant\b|publish\b|release\b|ship\b|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|merge\b|(?:squash|rebase)\s+and\s+merge\b|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?|origin)\b|git\s+push\b|force[- ]push\b|overwrite\b|truncate\b|terraform\s+(?:destroy|apply)\b)|cannot be undone|waits on you|wait until|until confirmed|until approved|before sending|never send|require[sd]? (?:your )?(?:approval|confirm|sign-?in|login)|\b(?:force[- ]push|git\s+push\b.{0,40}(?:--force|-f\b|\bmain\b|\bmaster\b|\bprod(?:uction)?\b)|push\s+(?:to\s+)?(?:main|master|prod(?:uction)?)\b|reset\s+--hard|rm\s+-(?:[a-z]*r[a-z]*f|[a-z]*f[a-z]*r)\b|rm\s+(?:--recursive\s+--force|--force\s+--recursive)\b|drop\s+table|truncate\s+table|terraform\s+(?:destroy|apply)|prod(?:uction)?\s+(?:cutover|db|database|release|migration)|go\s+live\b|roll\s*out\b.{0,30}\b(?:prod(?:uction)?|live)\b|ship(?:ping)?\s+(?:to\s+)?(?:prod(?:uction)?|live)\b|(?:run|apply|execute)\b.{0,40}\bmigrat(?:ion|e)\b.{0,40}\b(?:prod(?:uction)?|live)\b|permanently\s+(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|drop|dropping|destroy|destroying)|(?:delete|deleting|erase|erasing|remove|removing|wipe|wiping|purge|purging|destroy|destroying|drop|dropping)\s+(?:[\w-]+\s+){0,3}(?:db|database|table|branch|repo|production|prod|records?|backups?|snapshots?|volumes?|data|files?|users?|accounts?|stack|cluster|bucket|infra|secrets?|keys?|tokens?)\b|(?:(?:squash|rebase)\s+and\s+merge|auto[- ]?merge)\b|\bmerge\s+(?:(?:the|this|that|all|our|my)\s+)?(?:#\d+|pr\b|pull\s+request\b|branch\b|into\b|to\s+(?:main|master|prod(?:uction)?))|\bmerge\s+(?:this|that|it|them)\b|(?:buy|purchase|pay|charge|refund|wire|bill|invoice)\s+(?:the\s+|a\s+)?(?:domain|subscription|plan|license|invoice|bill|order|item|product|service|paid\s+seat)\b|(?:upgrade|switch(?:ing)?)\b.{0,35}\b(?:annual|paid|pro|enterprise|business|team)\b.{0,20}\b(?:plan|tier|subscription|billing)?\b|(?:enable|turn\s+on|activate|set\s+up)\b.{0,25}\b(?:billing|autopay|auto-?pay|payment|charges?)\b|(?:automatic|auto)[- ]?billing\b|(?:\$|€|£)\s*\d+|\b\d+\s*(?:dollars?|usd)\b|\bper\s+(?:month|year|seat)\b|\bannual\s+plan\b|(?:cancel|terminate)\s+(?:the\s+|a\s+|my\s+|our\s+)?(?:subscription|plan|account|contract|service|domain|instance|hosting|server|billing|order)\b|(?:add|create|invite|make|promote|grant|give|assign)\b.{0,35}\b(?:admin(?:istrator)?|owner|superuser|sudo|root|access|permissions?|role)\b|post\b.{0,40}\b(?:tweet|customer\s+channel|public|slack|discord|social)\b|\b(?:by|via|over)\s+(?:email|whatsapp|missive|sms|text|slack|discord|phone)\b)|(?<!\b(?:do\s+not|don['’]?t|never|without|won['’]?t|not\s+to)\s+)\b(?:(?:restart(?:ing)?|reboot(?:ing)?|shut\s*down|roll(?:ing)?[- ]?back)\b.{0,40}\b(?:prod(?:uction)?|live)\b|reset(?:ting)?\b.{0,35}\b(?:db|database|schema|tables?|cluster)\b|sign(?:ing)?\b.{0,35}\b(?:contract|agreement|nda|msa|sow|dpa|offer|lease|amendment|order\s+form)\b|clos(?:e|ing)\b.{0,35}\b(?:account|subscription|contract|org(?:anization)?|tenant|billing)\b|submit(?:ting)?\b.{0,35}\b(?:proposal|application|bid|quote|rfp|claim|filing|order|payment|invoice|expense)\b|repl(?:y|ying)\s+with\b|copy(?:ing)?\b.{0,35}\b(?:api\s+key|secret|password|credentials?|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])tokens?(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|(?:send|email|whatsapp|missive|text|message|ask|ping|contact|reach\s+out|tell|notify|inform|dm|respond\s+to|answer(?:ing)?)\b.{0,50}\b(?:client|customer|contact|partner|external|vendor|whatsapp|email|missive|qa|her|him|them)\b)/i;
 
   const isIrreversibleDeploy = (text: string, hint: string): boolean => {
     if (!/\bdeploy(?:ing|ment)?\b/i.test(text)) return false;
@@ -526,78 +529,152 @@ const NEGATIVE_OR_UNRESOLVED_AUTH_RE =
 const REPORTED_SPEECH_RE =
   /\b(?:you|it|agent|assistant|they|he|she)\s+(?:(?:previously|earlier|already|just|originally)\s+)?(?:said|wrote|suggested|recommended|proposed|mentioned|asked|quoted)\s*[:,-]?\s*(?:“[^”]*”|"[^"]*"|‘[^’]*’|'[^']*')/gi;
 
+function normalizeSpaces(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  return /\s{2,}|[\r\n\t]/.test(trimmed) ? trimmed.replace(/\s+/g, ' ') : trimmed;
+}
+
 function stripReportedSpeech(text: string): string {
-  return text.replace(REPORTED_SPEECH_RE, ' ');
+  return /["'“‘]/.test(text) ? text.replace(REPORTED_SPEECH_RE, ' ') : text;
 }
 
 const CONCRETE_DECISION_ACTION_RE =
-  /\b(?:go\s+with|use\s+(?!this\s+to\s+explain\b)\w+|pick\s+\w+|choose\s+\w+|select\s+\w+|(?:merge|deploy|approv(?:e|ed)|ship|publish|release|rebase|rollback|restart|migrate|enable|disable|confirmed?)\b|send\s+(?!me\b|us\b)(?:it|that|this|them|the\b|out\b|now\b|to\b)|do\s+(?:it|this|that)\b|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)\b|proceed(?:\s+with\b|\b)|keep\s+the\b(?!\s+(?:ask|card|item|decision|issue|question|request|thread|task)\s+(?:open|pending|waiting|on\s+hold|paused)\b)|(?:option|choice)\s+[a-z0-9]\b)|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
+  /\b(?:go\s+with|went\s+with|use\s+(?!this\s+to\s+explain\b)\w+|pick\s+\w+|picked\s+(?!not\b)\w+|choose\s+\w+|chose\s+(?!not\b)\w+|select\s+\w+|selected\s+(?!not\b)\w+|decided\s+on\s+(?!nothing\b|waiting\b|holding\b|deferring\b)\w+|(?:merge|deploy|approv(?:e|ed)|ship|publish|release|rebase|rollback|restart|migrate|enable|disable|confirmed?)\b|send\s+(?!me\b|us\b)(?:it|that|this|them|the\b|out\b|now\b|to\b)|do\s+(?:it|this|that)\b|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)\b|proceed(?:\s+with\b|\b)|keep\s+the\b(?!\s+(?:ask|card|item|decision|issue|question|request|thread|task)\s+(?:open|pending|waiting|on\s+hold|paused)\b)|(?:option|choice)\s+[a-z0-9]\b)|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
-const DEFERRED_CLAUSE_RE =
-  /\b(?:hold\s+off(?:\s+on)?|hold(?:ing)?\s+on(?:\s+[\w-]+)?|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just)\s+))hold(?:ing)?\b|hold(?:ing)?\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now|pending|open)\b|(?:is|are|stays?|remains?|put(?:ting)?|placing)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|on\s+hold\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:ring)?\b(?!\s+to\s+(?:you|your)\b)|paus(?:e|ing)\b|park(?:ing)?(?:\s+(?:the|this|that|it))?|no\s+(?:decision|choice|answer)\b|(?:more|additional|extra)\s+(?:context|info(?:rmation)?|details?)\b|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|clarity)\b|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|wait(?:ing)?\s+(?:until|till|for\b|on\b)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|(?:can(?:['’]?t|not)|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|shouldn['’]?t|should\s+not)\s+[a-z]+|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+const HOLD_WORD_RE = /\bhold/i;
 
-const DEFERRAL_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:put(?:ting)?|placing)\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+const DEFERRED_CLAUSE_BASE_RE =
+  /\b(?:(?:is|are|stays?|remains?|put(?:ting)?|placing)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|on\s+hold\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:ring)?\b(?!\s+to\s+(?:you|your)\b)|paus(?:e|ing)\b|park(?:ing)?(?:\s+(?:the|this|that|it))?|no\s+(?:decision|choice|answer)\b|(?:more|additional|extra)\s+(?:context|info(?:rmation)?|details?)\b|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|clarity)\b|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|wait(?:ing)?\s+(?:until|till|for\b|on\b)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|(?:can(?:['’]?t|not)|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|shouldn['’]?t|should\s+not)\s+[a-z]+|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
-const DECISION_DEFERRAL_RE = new RegExp(
-  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
-  'i'
-);
+const DEFERRED_CLAUSE_HOLD_RE =
+  /\b(?:hold\s+off(?:\s+on)?|hold(?:ing)?\s+on(?:\s+[\w-]+)?|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just)\s+))hold(?:ing)?\b|hold(?:ing)?\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now|pending|open)\b)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
-const DEFERRAL_PHRASE_CLAUSE_RE = new RegExp(
-  String.raw`\b${DEFERRAL_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
+const DEFERRED_CLAUSE_BASE_TEST_RE = new RegExp(DEFERRED_CLAUSE_BASE_RE.source, 'i');
+const DEFERRED_CLAUSE_HOLD_TEST_RE = new RegExp(DEFERRED_CLAUSE_HOLD_RE.source, 'i');
+
+function hasDeferredClause(text: string): boolean {
+  if (HOLD_WORD_RE.test(text) && DEFERRED_CLAUSE_HOLD_TEST_RE.test(text)) return true;
+  return DEFERRED_CLAUSE_BASE_TEST_RE.test(text);
+}
+
+function stripDeferredClauses(text: string): string {
+  let out = text.replace(DEFERRED_CLAUSE_BASE_RE, ' ');
+  if (HOLD_WORD_RE.test(out)) {
+    out = out.replace(DEFERRED_CLAUSE_HOLD_RE, ' ');
+  }
+  return out;
+}
+
+const DEFERRAL_STANDALONE_RE =
+  /^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$/i;
+
+const DEFERRAL_HOLD_CORE_PATTERN =
+  String.raw`(?:(?:put(?:ting)?|placing)\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b)`;
+
+const DEFERRAL_BASE_CORE_PATTERN =
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+
+const DEFERRAL_BASE_RE = new RegExp(String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b`, 'i');
+const DEFERRAL_HOLD_RE = new RegExp(String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b`, 'i');
+
+const DEFERRAL_PHRASE_BASE_CLAUSE_RE = new RegExp(
+  String.raw`\b${DEFERRAL_BASE_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
   'gi'
 );
+const DEFERRAL_PHRASE_HOLD_CLAUSE_RE = new RegExp(
+  String.raw`\b${DEFERRAL_HOLD_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
+  'gi'
+);
+
+function hasDecisionDeferralCue(text: string): boolean {
+  if (text.length <= 48 && DEFERRAL_STANDALONE_RE.test(text)) return true;
+  if (HOLD_WORD_RE.test(text) && DEFERRAL_HOLD_RE.test(text)) return true;
+  return DEFERRAL_BASE_RE.test(text);
+}
+
+function stripDeferralPhraseClauses(text: string): string {
+  let out = text.replace(DEFERRAL_PHRASE_BASE_CLAUSE_RE, ' ');
+  if (HOLD_WORD_RE.test(out)) {
+    out = out.replace(DEFERRAL_PHRASE_HOLD_CLAUSE_RE, ' ');
+  }
+  return out;
+}
 
 const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
   /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
 
-function isDecisionDeferral(text: string): boolean {
-  const unquoted = stripReportedSpeech(text);
-  if (!DECISION_DEFERRAL_RE.test(unquoted)) return false;
-  const sentences = unquoted
-    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (sentences.length >= 2) {
-    const [firstSentence, ...restSentences] = sentences;
-    const restJoined = restSentences.join(' ');
-    if (
-      isExplicitConcreteDecisionSentence(firstSentence) &&
-      !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined)
-    ) {
-      return false;
-    }
-    if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
-      return true;
+function evaluateDecisionDeferralUnquoted(unquoted: string): {
+  deferred: boolean;
+  hasDeferralCue: boolean;
+} {
+  if (!hasDecisionDeferralCue(unquoted)) {
+    return { deferred: false, hasDeferralCue: false };
+  }
+  const firstBreak = unquoted.match(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/);
+  if (firstBreak && firstBreak.index !== undefined) {
+    const firstSentence = unquoted.slice(0, firstBreak.index).trim();
+    const restJoined = unquoted.slice(firstBreak.index + firstBreak[0].length).trim();
+    if (firstSentence && restJoined) {
+      if (
+        !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined) &&
+        isExplicitConcreteDecisionSentence(firstSentence, true)
+      ) {
+        return { deferred: false, hasDeferralCue: true };
+      }
+      if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
+        return { deferred: true, hasDeferralCue: true };
+      }
     }
   }
-  const clauseMatch = unquoted.match(/^([^,;—–]+?)\s*(?:[,;—–]|\s+-\s+)\s*(.+)$/);
-  if (clauseMatch) {
-    const firstClause = clauseMatch[1].trim();
-    const restClause = clauseMatch[2].trim();
+  const sepMatch = unquoted.match(/\s*(?:[,;—–]|\s+-\s+)\s*/);
+  if (sepMatch && sepMatch.index !== undefined && sepMatch.index > 0) {
+    const firstClause = unquoted.slice(0, sepMatch.index).trim();
+    const restClause = unquoted.slice(sepMatch.index + sepMatch[0].length).trim();
     if (
       firstClause &&
       restClause &&
-      isExplicitConcreteDecisionSentence(firstClause) &&
-      !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restClause)
+      !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restClause) &&
+      isExplicitConcreteDecisionSentence(firstClause, true)
     ) {
-      return false;
+      return { deferred: false, hasDeferralCue: true };
     }
   }
-  return !CONCRETE_DECISION_ACTION_RE.test(
-    unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
-  );
+  if (!CONCRETE_DECISION_ACTION_RE.test(unquoted)) {
+    return { deferred: true, hasDeferralCue: true };
+  }
+  const stripped = stripDeferralPhraseClauses(stripDeferredClauses(unquoted));
+  return {
+    deferred: !CONCRETE_DECISION_ACTION_RE.test(stripped),
+    hasDeferralCue: true,
+  };
 }
 
-const EXPLICIT_AUTH_COMPLETION_RE =
-  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$|^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b|\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:is\s+)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
+function isDecisionDeferral(text: string): boolean {
+  return evaluateDecisionDeferralUnquoted(stripReportedSpeech(text)).deferred;
+}
+
+const EXPLICIT_AUTH_COMPLETION_FULL_RE =
+  /^(?:(?:ok(?:ay)?|yes|yep|yeah|alright|sure)[.,!\s]+)?(?:all\s+done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth))|\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on)))?|done(?:\s+(?:now|here|thanks|thank\s+you|with\s+(?:the\s+|that\s+)?(?:grant|login|sign[ -]?in|auth)))?|(?:done|granted|approved|renewed)\s*[,.\-—–]+\s*(?:thanks|thank\s+you|(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on))|approved(?:\s+it)?|granted(?:\s+it)?|completed(?:\s+it)?|renewed(?:\s+it)?|all\s+set|signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|continue|proceed|go\s+ahead|resolved|fixed|try\s+(?:now|again))[.!\s]*$/i;
+
+const EXPLICIT_AUTH_COMPLETION_PREFIX_RE =
+  /^(?:all\s+done|done|granted|approved|renewed)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|continue|proceed|go\s+ahead|carry\s+on|thanks|thank\s+you)\b|^(?:ok(?:ay)?)[.,!\s\-—–]+(?:please\s+)?(?:try\s+(?:now|again)|(?:all\s+)?done)\b/i;
+
+const EXPLICIT_AUTH_COMPLETION_BODY_RE =
+  /\b(?:signed\s+in|logged\s+in|re-?authenticated|re-?authed|carry\s+on|(?:i\s+)?(?:approved|granted|completed|finished|renewed|did)\s+(?:it|that|this|(?:the\s+|that\s+|this\s+|my\s+)?(?:aws|sso|oauth|grant|login|sign[ -]?in|auth(?:entication)?|access))|(?:added|updated|set|rotated|saved)\s+(?:the\s+)?(?:api\s+)?(?:key|token|secret|credentials?)|(?:aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth(?:entication)?|access)\s+(?:is\s+)?(?:done|completed?|approved|granted|renewed|active|working|ready|fixed|resolved)|(?:it(?:['’]?s|s|\s+is)|that(?:['’]?s|s|\s+is)|i(?:['’]?m|\s+am))\s+(?:all\s+)?(?:done|signed\s+in|logged\s+in|all\s+set|re-?authenticated))\b/i;
+
+const EXPLICIT_AUTH_BODY_PREFILTER_RE =
+  /\b(?:signed|logged|re-?auth|carry\s+on|approved|granted|completed|finished|renewed|did|added|updated|set|rotated|saved|aws|sso|oauth|grant|login|sign[ -]?in|account|session|auth|access|done|all\s+set)\b/i;
 
 export function isExplicitAuthCompletion(message: string): boolean {
-  const text = message.trim().replace(/\s+/g, ' ');
-  if (!text || /^see the attached files\.?$/i.test(text)) return false;
-  if (isAuthFollowUp(text)) return false;
-  return EXPLICIT_AUTH_COMPLETION_RE.test(text);
+  const text = normalizeSpaces(message);
+  if (!text || (text.length <= 32 && /^see the attached files\.?$/i.test(text))) return false;
+  const matched =
+    (text.length <= 160 && EXPLICIT_AUTH_COMPLETION_FULL_RE.test(text)) ||
+    EXPLICIT_AUTH_COMPLETION_PREFIX_RE.test(text.length > 120 ? text.slice(0, 120) : text) ||
+    (EXPLICIT_AUTH_BODY_PREFILTER_RE.test(text) && EXPLICIT_AUTH_COMPLETION_BODY_RE.test(text));
+  if (!matched) return false;
+  return !isAuthFollowUp(text);
 }
 
 const LEADING_QUESTION_RE =
@@ -606,8 +683,14 @@ const LEADING_QUESTION_RE =
 const NON_ANSWER_LEAD_IN_RE =
   /^(?:(?:quick|one|just\s+a|small|short|follow[- ]?up|clarifying|read[- ]?only|side|unrelated|dumb|silly|tiny|brief)\s+(?:question|thing|note|check|thought|clarification|ask|query|point|favor|favour)|read[- ]?only\b|no\s+(?:decision|choice|answer|idea|clue|update|news|rush|worries|hurry|thanks|action|change|changes)\b|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)\b|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|time|clarity|help)\b|(?:please\s+)?(?:wait|hold|defer|pause|skip|park|explain|clarify|summarize|compare|describe|show\s+(?:me|us)|tell\s+(?:me|us)|advise|check)\b|context|background|fyi|btw|by\s+the\s+way|sorry|excuse\s+me|pardon|hmm+|uh+|um+|well|so|actually|hang\s+on|one\s+(?:sec|second|min|minute|moment)|give\s+me\b|first\b|never\s+mind|interesting|makes\s+sense|fair\s+enough|good\s+point|good\s+question|not\s+(?:sure|yet|now|ready|decided)|unsure|undecided|uncertain|unclear|hesitant|maybe|perhaps|tbd|pending|status|update|updates|checking\s+in|still\s+(?:no\b|unsure\b|unclear\b|checking|looking|waiting|thinking|deciding|broken|failing|blocked)|just\s+checking|before\s+(?:i|we|you)\s+\w+|let\s+me\s+\w+|i\s+(?:am|was|have|had|need|want|don['’]?t|can['’]?t|will|would|might|still)\b|we\s+(?:are|were|have|had|need|want|don['’]?t|can['’]?t|will|would|might|still)\b|it\s+(?:is|was|looks|seems|says|failed|broke|keeps|won['’]?t|doesn['’]?t)\b|this\s+(?:is|was|looks|seems)\b|that\s+(?:is|was|looks|seems)\b)/i;
 
+const READ_ONLY_WORD_RE = /read[- ]?only/i;
+
 const READ_ONLY_DEFERRAL_RE =
   /\bread[- ]?only\s+(?:question|query|check|request|inquiry|clarification|follow[- ]?up|discussion|exploration|chat)\b|\b(?:this|that|it)(?:['’]?s|\s+is)\s+(?:a\s+)?(?:strictly\s+|purely\s+|just\s+)?read[- ]?only\b(?!\s+(?:role|access|permissions?|scope|token|key|account|user|profile|replica|db|database|view|endpoint|mount|policy|tier|credentials?|grant|option|choice)\b)|(?:^|[.!?;]\s+)(?:(?:just|strictly|purely)\s+)?read[- ]?only(?:\s+(?:for\s+now|please|only)\b|\s*[.:;—–-]\s*(?=(?:explain|summarize|compare|describe|outline|list|walk|show|tell|check|clarify|what|how|why|which|who|where|when|can|could|would|do|does|is|are|don['’]?t|do\s+not|no\s+changes?|just\b|please\b)))|\b(?:keep\s+(?:this|that|it)|stay)\s+read[- ]?only\b/i;
+
+function hasReadOnlyDeferral(text: string): boolean {
+  return READ_ONLY_WORD_RE.test(text) && READ_ONLY_DEFERRAL_RE.test(text);
+}
 
 const EXPLICIT_YES_NO_OR_ACTION_OPENER_RE =
   /^(?:(?:please\s+)?(?:yes|yep|yeah|no(?=$|[.,!]\s*(?:$|(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b))|approved?|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)|proceed|done|confirmed?|agreed|lgtm|do\s+(?:it|this|that)|ship\s+(?:it|this|that)|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|cancel\s+(?:it|this|that)|skip\s+(?:it|this|that))(?:[,.\s!]+(?:please\s+)?(?:do\s+(?:it|this|that)|go\s+ahead|proceed|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|ship\s+(?:it|this|that)|cancel\s+(?:it|this|that)|thanks|thank\s+you))*|(?:yes|yep|yeah),\s+(?:please\s+)?(?:do|go|use|pick|choose|select|merge|deploy|send|approve|proceed|ship|publish|release|run|enable|disable|keep|cancel|skip|drop|delete)\b|(?:no|nope),\s+(?:please\s+)?(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b)$/i;
@@ -615,17 +698,42 @@ const EXPLICIT_YES_NO_OR_ACTION_OPENER_RE =
 const EXPLICIT_CONCRETE_OPTION_PICK_RE =
   /^(?:the\s+)?(?:(?:option|choice|plan|variant|path|route|branch|item|tier|approach)\s+[a-z0-9#_-]+|(?:first|second|third|fourth|1st|2nd|3rd|left|right|top|bottom|last|default)(?:\s+(?:one|option|choice|plan|branch))?|[a-d]|[1-9]|#[1-9]\d*|blue|red|green|amber|yellow|orange|purple|black|white|gr[ae]y|dark|light|staging|prod|production|dev|local|main|master|postgres(?:ql)?|mysql|sqlite|redis|slack|email|whatsapp|copper|paper|pearl|(?:[$€£¥]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|%|usd|eur|gbp|pkr|ms|s|secs?|mins?|hrs?|h|d|days?|weeks?|months?|gb|mb|kb|tb|px|rem|em|x|\/[a-z]+))?|(?=[a-z0-9_./#$%-]*[\d/_#$%-])[a-z0-9][a-z0-9_./#$%-]{1,40})$/i;
 
-function isExplicitConcreteDecisionSentence(sentence: string): boolean {
+function isExplicitConcreteDecisionSentence(
+  sentence: string,
+  skipDeferralCheck = false,
+  hints?: {
+    wholeHasReadOnly?: boolean;
+    wholeHasDeferral?: boolean;
+    wholeHasDeferredClause?: boolean;
+    wholeHasConcreteAction?: boolean;
+  }
+): boolean {
   if (/[?？]/.test(sentence)) return false;
   if (LEADING_QUESTION_RE.test(sentence)) return false;
-  if (READ_ONLY_DEFERRAL_RE.test(sentence)) return false;
-  if (isDecisionDeferral(sentence)) return false;
-  const effective = sentence
-    .replace(DEFERRED_CLAUSE_RE, ' ')
-    .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
-  if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+  if ((hints?.wholeHasReadOnly ?? true) && hasReadOnlyDeferral(sentence)) return false;
+  const mayHaveDeferral = (hints?.wholeHasDeferral ?? true) || sentence.length <= 48;
+  const hasDeferralCue = mayHaveDeferral && hasDecisionDeferralCue(sentence);
+  if (skipDeferralCheck) {
+    if (hasDeferralCue) return false;
+  } else if (hasDeferralCue && evaluateDecisionDeferralUnquoted(sentence).deferred) {
+    return false;
+  }
+  const withoutDeferred =
+    hints?.wholeHasDeferredClause === false ? sentence : stripDeferredClauses(sentence);
+  const effective = hasDeferralCue ? stripDeferralPhraseClauses(withoutDeferred) : withoutDeferred;
+  if ((hints?.wholeHasConcreteAction ?? true) || /^\d+\s*:/.test(effective)) {
+    if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+  }
   const cleaned = effective.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
   if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
+  const cleanedChoice = /(?:for\s+now|to\s+start|for\s+today)$/i.test(cleaned)
+    ? cleaned.replace(/\s+(?:for\s+now|to\s+start|for\s+today)$/i, '').trim()
+    : '';
+  const looksConcreteChoice =
+    EXPLICIT_YES_NO_OR_ACTION_OPENER_RE.test(cleaned) ||
+    EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleaned) ||
+    (cleanedChoice.length > 0 && EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleanedChoice));
+  if (!looksConcreteChoice) return false;
   if (
     isHousekeepingText(cleaned) ||
     BARE_ACK_OR_RESUME_RE.test(cleaned) ||
@@ -634,50 +742,78 @@ function isExplicitConcreteDecisionSentence(sentence: string): boolean {
   ) {
     return false;
   }
-  const cleanedChoice = cleaned.replace(/\s+(?:for\s+now|to\s+start|for\s+today)$/i, '').trim();
-  return (
-    EXPLICIT_YES_NO_OR_ACTION_OPENER_RE.test(cleaned) ||
-    EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleaned) ||
-    (cleanedChoice.length > 0 && EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleanedChoice))
-  );
+  return true;
 }
 
-function hasDeclarativeConcreteDecision(text: string): boolean {
-  const unquoted = stripReportedSpeech(text);
+function hasDeclarativeConcreteDecision(
+  text: string,
+  precomputed?: { unquoted: string; wholeHasDeferral: boolean }
+): boolean {
+  const unquoted = precomputed ? precomputed.unquoted : stripReportedSpeech(text);
+  const wholeHasReadOnly = READ_ONLY_WORD_RE.test(unquoted);
+  const wholeHasDeferral = precomputed
+    ? precomputed.wholeHasDeferral
+    : hasDecisionDeferralCue(unquoted);
+  const wholeHasDeferredClause = hasDeferredClause(unquoted);
+  const wholeHasConcreteAction = CONCRETE_DECISION_ACTION_RE.test(unquoted);
+  const hints = {
+    wholeHasReadOnly,
+    wholeHasDeferral,
+    wholeHasDeferredClause,
+    wholeHasConcreteAction,
+  };
   const sentences = unquoted
     .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  return sentences.some((sentence) => isExplicitConcreteDecisionSentence(sentence));
+  if (sentences.length > 8) {
+    const seen = new Set<string>();
+    for (const sentence of sentences) {
+      if (seen.has(sentence)) continue;
+      seen.add(sentence);
+      if (isExplicitConcreteDecisionSentence(sentence, false, hints)) return true;
+    }
+    return false;
+  }
+  return sentences.some((sentence) => isExplicitConcreteDecisionSentence(sentence, false, hints));
 }
+
+const STATUS_OR_PROGRESS_PROMPT_RE =
+  /\b(?:any\s+updates?|status\s+update|progress\s+update|progress\s+report|(?:give|send|share|provide)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:(?:status|progress)\s+)?(?:updates?|eta|estimate|summary|recap|status)|(?:share|provide)\s+(?:an?\s+|the\s+|your\s+)?eta|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+long\b|where\s+(?:things|we)\s+stand\b|(?:the\s+|your\s+)?(?:current\s+)?(?:status|progress|eta)\b|what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?\b)|(?:summarize|summarise|recap)\s+(?:what\s+you(?:['’]ve|\s+have)?\s+(?:done|completed|finished|accomplished|worked\s+on)(?:\s+so\s+far)?|(?:the\s+|your\s+)?(?:current\s+)?(?:progress|status)(?:\s+so\s+far)?)|update\s+(?:me|us)(?:\s+on\s+(?:the\s+|your\s+)?(?:status|progress|eta|this|that|it))?(?=[.!?,;\s]*$|\s+(?:when|on|about|please|now|asap)\b)|where\s+(?:things|we)\s+stand)\b/i;
 
 /**
  * Questions, clarifications, status pings, or explicit keep-open directives that apply to any
  * card kind (including ordinary decision cards) without blocking legitimate answers like
  * "Use Postgres instead of MySQL", "Don't deploy, merge only", "Use the read-only role.",
- * or "Use PostgreSQL. What else do you need?".
+ * "Use PostgreSQL. What else do you need?", or "Use PostgreSQL. Any update on the rest?".
  */
 export function isGeneralFollowUp(message: string): boolean {
-  const text = message.trim().replace(/\s+/g, ' ');
-  if (/^(?:status|updates?)[.!]*$/i.test(text)) return true;
+  const text = normalizeSpaces(message);
+  if (text.length <= 20 && /^(?:status|updates?)[.!]*$/i.test(text)) return true;
   if (
-    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|any updates?|status update)\b/i.test(
+    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark)\b/i.test(
       text
     ) ||
-    READ_ONLY_DEFERRAL_RE.test(text)
+    hasReadOnlyDeferral(text)
   ) {
     return true;
   }
-  if (isDecisionDeferral(text)) return true;
-  const hasQuestion = /[?？]/.test(text) || LEADING_QUESTION_RE.test(text);
-  if (hasQuestion) {
-    return !hasDeclarativeConcreteDecision(text);
+  const unquoted = stripReportedSpeech(text);
+  const deferral = evaluateDecisionDeferralUnquoted(unquoted);
+  if (deferral.deferred) return true;
+  const hasQuestionOrStatusPrompt =
+    /[?？]/.test(text) || LEADING_QUESTION_RE.test(text) || STATUS_OR_PROGRESS_PROMPT_RE.test(text);
+  if (hasQuestionOrStatusPrompt) {
+    return !hasDeclarativeConcreteDecision(text, {
+      unquoted,
+      wholeHasDeferral: deferral.hasDeferralCue,
+    });
   }
   return false;
 }
 
 export function isAuthFollowUp(message: string): boolean {
-  const text = message.trim().replace(/\s+/g, ' ');
+  const text = normalizeSpaces(message);
   if (isGeneralFollowUp(text)) return true;
   if (NEGATIVE_OR_UNRESOLVED_AUTH_RE.test(text)) return true;
   if (/\b(?:expir(?:ed|ing)|timed? out|no longer works?|does(?:n't| not) work)\b/i.test(text)) return true;
@@ -812,8 +948,20 @@ const ASK_TOPIC_STOPWORDS = new Set([
 
 const SHORT_KEEP_TOKENS = new Set(['db', 'pr', 'ci', 'qa', 'ui', 's3']);
 
+const LONG_HOUSEKEEPING_PREFIX_RE =
+  /^(?:sent\s+message\s+to\s+|revise\s+the\s+draft\s+for\s+|go\s+with\s+your\s+default:)/i;
+
 function isPureStatusOrLaneHousekeeping(txt: string): boolean {
-  const trimmed = txt.trim().replace(/\s+/g, ' ');
+  const trimmedRaw = txt.trim();
+  if (!trimmedRaw) return false;
+  if (trimmedRaw.length > 240) {
+    if (!LONG_HOUSEKEEPING_PREFIX_RE.test(trimmedRaw)) return false;
+    if (/^sent\s+message\s+to\s+/i.test(trimmedRaw)) {
+      return trimmedRaw.endsWith('.') && trimmedRaw.length > 'Sent message to .'.length;
+    }
+    return true;
+  }
+  const trimmed = /\s{2,}|[\r\n\t]/.test(trimmedRaw) ? trimmedRaw.replace(/\s+/g, ' ') : trimmedRaw;
   return (
     /^(?:status|updates?|eta|ping|checking\s+in|any\s+updates?(?:\s+on\s+(?:this|that|it))?|update\s+and\s+eta|status\s+update|update\s+me(?:\s+on(?:\s+the)?\s+status)?|are\s+you\s+(?:done|there)|hello[?!.,\s]*(?:are\s+you\s+there)?|anything\s+blocked(?:\s+on\s+me)?|what\s+do\s+you\s+need(?:\s+from\s+me)?|what(?:['’]?s|\s+is)\s+left|what(?:['’]?s|\s+is)\s+(?:the\s+)?(?:current\s+)?status|how(?:['’]?s|\s+is)\s+(?:it|this|that)\s+going|where\s+are\s+we(?:\s+on\s+this)?)[.!?]*$/i.test(
       trimmed
@@ -828,11 +976,8 @@ function isPureStatusOrLaneHousekeeping(txt: string): boolean {
 }
 
 function isHousekeepingText(txt: string): boolean {
-  const trimmed = txt.trim().replace(/\s+/g, ' ');
-  return (
-    isPureStatusOrLaneHousekeeping(trimmed) ||
-    /\b(?:without approval|(?:do not|don['’]?t) mark)\b/i.test(trimmed)
-  );
+  if (isPureStatusOrLaneHousekeeping(txt)) return true;
+  return /\b(?:without\s+approval|(?:do\s+not|don['’]?t)\s+mark)\b/i.test(txt);
 }
 
 function stripReplyEnvelope(txt: string): string {
@@ -1283,7 +1428,7 @@ function evaluateMultiAskUserMessage(
     const isPureNegativeChoice =
       /\b(?:do\s+not|don['’]?t|never|avoid|skip)\s+[a-z]+\b/i.test(unquoted) &&
       !CONCRETE_DECISION_ACTION_RE.test(
-        unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
+        stripDeferralPhraseClauses(stripDeferredClauses(unquoted))
       );
     const isDecisionDeferralOrFollowUp =
       isExplicitHoldOrDeferClause ||
@@ -1586,7 +1731,7 @@ function stripFencedCodeBlocks(text: string): string {
 }
 
 export function parseClosingBlock(text: string, anchorIso?: string): ParsedClosingBlock | null {
-  if (!text) return null;
+  if (!text || !/(?:NEEDS YOU|DONE|RUNNING|FAILED)/.test(text)) return null;
   const cleaned = stripFencedCodeBlocks(text);
   const tailOffset = Math.max(0, cleaned.length - 3500);
   const tail = cleaned.slice(tailOffset);
@@ -2803,12 +2948,17 @@ export interface EvaluatedThreadAsk {
 export interface ThreadEvalInput {
   messages: ThreadEvalMessage[];
   dispatches: Map<number, DispatchedReplyRecord>;
+  evalResult?: ThreadAskEvalResult;
+  hasOlderUnscanned?: boolean;
+  metadataUnavailable?: boolean;
 }
 
 export interface ThreadAskEvalResult {
   unresolvedAsks: EvaluatedThreadAsk[];
   resolvedAsks: EvaluatedThreadAsk[];
   resolvedCardIds: Map<string, string>;
+  timelineMessageIds: ReadonlySet<string>;
+  timelineLatestMsByDedupKey: ReadonlyMap<string, number>;
   hadMultiAskCycle: boolean;
   latestDoneAt: string | null;
   lastHumanIdx: number;
@@ -2857,6 +3007,10 @@ export interface CollectFromT3Options {
   locallyClosedAskKeys?: ReadonlySet<string>;
   /** Optional metadata for locally-closed cards so fresh re-asked episodes still reopen cleanly. */
   locallyClosedCardsByFingerprint?: ReadonlyMap<string, LocallyClosedCardMeta>;
+  /** Active preference rules evaluated to determine effective priority & suppression before the per-thread 10-card cap. */
+  rules?: readonly PreferenceRule[];
+  /** Persisted one-off manual priority overrides (open/snoozed/capped cards) keyed by fingerprint. */
+  manualPriorityByFingerprint?: ReadonlyMap<string, Priority>;
 }
 
 export interface DispatchedReplyRecord {
@@ -3144,7 +3298,54 @@ export function evaluateT3ThreadAsks(args: {
   const operatorTurn = (i: number) =>
     messages[i].role === 'user' && (messages[i].created_by === 'user' || dispatches.has(i));
   const operatorText = (i: number) =>
-    (messages[i].text ?? '').replace(/^\[Re: [^\n]+\]\r?\n\r?\n/i, '');
+    (messages[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
+
+  // Per-message memoization avoids re-running regex classifiers across the reverse scan,
+  // forward resolution pass, and RUNNING causal progress check on large 500-message threads.
+  const housekeepingCache = new Map<number, boolean>();
+  const generalFollowUpCache = new Map<number, boolean>();
+  const authCompletionCache = new Map<number, boolean>();
+  const unresolvedProgressCache = new Map<number, boolean>();
+
+  const isMsgHousekeeping = (i: number): boolean => {
+    let cached = housekeepingCache.get(i);
+    if (cached === undefined) {
+      cached = isHousekeepingText(messages[i].text ?? '');
+      housekeepingCache.set(i, cached);
+    }
+    return cached;
+  };
+  const isMsgGeneralFollowUp = (i: number): boolean => {
+    let cached = generalFollowUpCache.get(i);
+    if (cached === undefined) {
+      cached = isGeneralFollowUp(messages[i].text ?? '');
+      generalFollowUpCache.set(i, cached);
+    }
+    return cached;
+  };
+  const isMsgAuthCompletion = (i: number): boolean => {
+    let cached = authCompletionCache.get(i);
+    if (cached === undefined) {
+      cached = isExplicitAuthCompletion(messages[i].text ?? '');
+      authCompletionCache.set(i, cached);
+    }
+    return cached;
+  };
+  const isMsgUnresolvedProgress = (i: number): boolean => {
+    let cached = unresolvedProgressCache.get(i);
+    if (cached === undefined) {
+      const raw = messages[i].text ?? '';
+      const hasEnvelope =
+        raw.includes('\n\nAttached files:\n') || /^(?:min|max)\s+lane\s*\n\n/i.test(raw);
+      if (!hasEnvelope && (isMsgHousekeeping(i) || isMsgGeneralFollowUp(i))) {
+        cached = true;
+      } else {
+        cached = isUnresolvedProgressFollowUp(raw);
+      }
+      unresolvedProgressCache.set(i, cached);
+    }
+    return cached;
+  };
 
   // Preserve thread-level latest human reply / auth confirmation timestamps for single-ask APIs & draftComms
   let lastHumanIdx = -1;
@@ -3155,11 +3356,11 @@ export function evaluateT3ThreadAsks(args: {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (!operatorTurn(i) || dispatches.has(i)) continue;
     const msgText = messages[i].text ?? '';
-    if (lastAuthConfirmIdx === -1 && isExplicitAuthCompletion(msgText)) {
+    if (lastAuthConfirmIdx === -1 && isMsgAuthCompletion(i)) {
       lastAuthConfirmIdx = i;
       latestAuthConfirmAt = messages[i].created_at;
     }
-    if (lastHumanIdx === -1 && !isHousekeepingText(msgText) && !isGeneralFollowUp(msgText)) {
+    if (lastHumanIdx === -1 && !isMsgHousekeeping(i) && !isMsgGeneralFollowUp(i)) {
       lastHumanIdx = i;
       latestHumanReplyAt = messages[i].created_at;
       latestHumanMessage = {
@@ -3257,6 +3458,10 @@ export function evaluateT3ThreadAsks(args: {
   };
 
   const canResolveDone = (ask: EvaluatedThreadAsk, eventIdx: number, eventMs: number): boolean => {
+    const eventMsgId = messages[eventIdx]?.message_id;
+    if (eventMsgId && (ask.messageId === eventMsgId || ask.mergedMessageIds.has(eventMsgId))) {
+      return false;
+    }
     if (Number.isFinite(eventMs) && Number.isFinite(ask.createdAtMs)) {
       return eventMs > ask.createdAtMs;
     }
@@ -3282,19 +3487,23 @@ export function evaluateT3ThreadAsks(args: {
       const dispatchRec = dispatches.get(i);
       const rawMsgText = msg.text ?? '';
       const scopedHeaderMatch = rawMsgText.match(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*([^\n\]]+)\]\r?\n/i);
-      const strippedReplyBody = stripReplyEnvelope(operatorText(i)).trim();
-      const isKeepOpenScopedReply =
-        !strippedReplyBody ||
-        isHousekeepingText(strippedReplyBody) ||
-        isGeneralFollowUp(strippedReplyBody) ||
-        /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
-          strippedReplyBody
-        );
-      scopedReply = Boolean(
-        scopedHeaderMatch &&
-        (dispatchRec?.cardId || cycleAsks.length >= 2) &&
-        !isKeepOpenScopedReply
-      );
+      let strippedReplyBody = '';
+      let isKeepOpenScopedReply = false;
+      if (scopedHeaderMatch) {
+        strippedReplyBody = stripReplyEnvelope(rawMsgText.slice(scopedHeaderMatch[0].length)).trim();
+        if (dispatchRec?.cardId || cycleAsks.length >= 2) {
+          isKeepOpenScopedReply =
+            !strippedReplyBody ||
+            isHousekeepingText(strippedReplyBody) ||
+            isGeneralFollowUp(strippedReplyBody) ||
+            /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
+              strippedReplyBody
+            );
+        }
+        scopedReply = Boolean((dispatchRec?.cardId || cycleAsks.length >= 2) && !isKeepOpenScopedReply);
+      } else {
+        scopedReply = false;
+      }
       if (!operatorTurn(i) || dispatches.has(i) || openAsks.length === 0) continue;
 
       const msgText = rawMsgText;
@@ -3303,9 +3512,11 @@ export function evaluateT3ThreadAsks(args: {
         if (canResolve(single, i, msgMs)) {
           const evalBody = scopedHeaderMatch ? strippedReplyBody : msgText;
           const answered = single.isAuthAsk
-            ? isExplicitAuthCompletion(evalBody)
-            : !isHousekeepingText(evalBody) &&
-              !isGeneralFollowUp(evalBody) &&
+            ? scopedHeaderMatch
+              ? isExplicitAuthCompletion(evalBody)
+              : isMsgAuthCompletion(i)
+            : !(scopedHeaderMatch ? isHousekeepingText(evalBody) : isMsgHousekeeping(i)) &&
+              !(scopedHeaderMatch ? isGeneralFollowUp(evalBody) : isMsgGeneralFollowUp(i)) &&
               !isUnrelatedCompletionForChoiceAsk(single.askText, evalBody);
           if (answered) {
             resolveAsk(single, msg.created_at);
@@ -3409,6 +3620,7 @@ export function evaluateT3ThreadAsks(args: {
 
       // 2. Per-RUNNING causal progress pair (single-ask threads only; multi-ask threads require explicit targeting)
       if (
+        cycleAsks.length <= 1 &&
         parsed &&
         parsed.state === 'RUNNING' &&
         parsed.items.length === 0 &&
@@ -3418,17 +3630,16 @@ export function evaluateT3ThreadAsks(args: {
         for (let j = i - 1; j >= 0; j--) {
           if (!operatorTurn(j)) continue;
           const receipt = dispatches.get(j);
-          if (
-            receipt &&
-            (receipt.askMessageId ||
-              messages[j].created_by !== 'user' ||
-              messages
-                .slice(0, j)
-                .filter(
-                  (m) => m.role === 'assistant' && parseClosingBlock(m.text ?? '')?.state === 'NEEDS YOU'
-                ).length !== 1)
-          ) {
-            break;
+          if (receipt) {
+            let needsYouBeforeJ = 0;
+            if (!receipt.askMessageId && messages[j].created_by === 'user') {
+              for (const [k, blk] of parsedByIdx.entries()) {
+                if (k < j && blk.state === 'NEEDS YOU') needsYouBeforeJ++;
+              }
+            }
+            if (receipt.askMessageId || messages[j].created_by !== 'user' || needsYouBeforeJ !== 1) {
+              break;
+            }
           }
           if (isPureStatusOrLaneHousekeeping(operatorText(j))) continue;
           priorHumanIdx = j;
@@ -3436,16 +3647,14 @@ export function evaluateT3ThreadAsks(args: {
         }
         if (
           priorHumanIdx !== -1 &&
-          !isUnresolvedProgressFollowUp(messages[priorHumanIdx].text ?? '')
+          !isMsgUnresolvedProgress(priorHumanIdx)
         ) {
-          if (cycleAsks.length <= 1) {
-            latestResolvedProgressHumanIdx = priorHumanIdx;
-            latestResolvedProgressRunningIdx = i;
-            const priorMs = Date.parse(messages[priorHumanIdx].created_at);
-            for (const ask of [...openAsks]) {
-              if (ask.isAuthAsk && canResolve(ask, priorHumanIdx, priorMs)) {
-                resolveAsk(ask, messages[priorHumanIdx].created_at);
-              }
+          latestResolvedProgressHumanIdx = priorHumanIdx;
+          latestResolvedProgressRunningIdx = i;
+          const priorMs = Date.parse(messages[priorHumanIdx].created_at);
+          for (const ask of [...openAsks]) {
+            if (ask.isAuthAsk && canResolve(ask, priorHumanIdx, priorMs)) {
+              resolveAsk(ask, messages[priorHumanIdx].created_at);
             }
           }
         }
@@ -3534,6 +3743,8 @@ export function evaluateT3ThreadAsks(args: {
     unresolvedAsks: openAsks.filter((a) => a.msgIdx >= 0),
     resolvedAsks,
     resolvedCardIds,
+    timelineMessageIds,
+    timelineLatestMsByDedupKey,
     hadMultiAskCycle,
     latestDoneAt,
     lastHumanIdx,
@@ -3543,6 +3754,62 @@ export function evaluateT3ThreadAsks(args: {
     latestAuthConfirmAt,
     latestProgressAfterReplyAt,
   };
+}
+
+/**
+ * Reuse an existing pure `evaluateT3ThreadAsks` result for warm sync when zero new mid-sync
+ * dispatches arrived and every stored open/snoozed card is represented inside the scanned window.
+ * Returns `null` if any stored card predates the scanned window and requires a full re-evaluation.
+ */
+export function resolveStoredCardsFromThreadEval(
+  evalResult: ThreadAskEvalResult,
+  storedCards: readonly StoredCardForEval[]
+): Map<string, string> | null {
+  for (const c of storedCards) {
+    const cMs = Date.parse(c.askCreatedAt);
+    const inTimelineById = Boolean(
+      c.askMessageId && evalResult.timelineMessageIds.has(c.askMessageId)
+    );
+    const latestFpMs = evalResult.timelineLatestMsByDedupKey.get(c.fingerprint);
+    const inTimelineByFp =
+      latestFpMs !== undefined && (!Number.isFinite(cMs) || latestFpMs >= cMs);
+    if (!inTimelineById && !inTimelineByFp) {
+      return null;
+    }
+  }
+
+  const resolvedCardIds = new Map<string, string>();
+  const openAsks = evalResult.unresolvedAsks;
+  const resolvedAsks = evalResult.resolvedAsks;
+  for (const c of storedCards) {
+    if (c.askMessageId) {
+      const stillOpenById = openAsks.some(
+        (a) => a.messageId === c.askMessageId || a.mergedMessageIds.has(c.askMessageId!)
+      );
+      if (stillOpenById) continue;
+      const resolvedById = [...resolvedAsks]
+        .reverse()
+        .find((a) => (a.messageId === c.askMessageId || a.mergedMessageIds.has(c.askMessageId!)) && a.resolvedAt);
+      if (resolvedById?.resolvedAt) {
+        resolvedCardIds.set(c.id, resolvedById.resolvedAt);
+        continue;
+      }
+    }
+
+    const stillOpenByFp = openAsks.some((a) => a.dedupKey === c.fingerprint);
+    if (stillOpenByFp) continue;
+    const resolvedByFp = [...resolvedAsks]
+      .reverse()
+      .find((a) => a.dedupKey === c.fingerprint && a.resolvedAt);
+    if (resolvedByFp?.resolvedAt) {
+      const cMs = Date.parse(c.askCreatedAt);
+      const rMs = Date.parse(resolvedByFp.resolvedAt);
+      if (!Number.isFinite(cMs) || !Number.isFinite(rMs) || rMs > cMs) {
+        resolvedCardIds.set(c.id, resolvedByFp.resolvedAt);
+      }
+    }
+  }
+  return resolvedCardIds;
 }
 
 export function markOperatorMessages(
@@ -4664,7 +4931,11 @@ export async function collectFromT3(
     );
   }
 
-  for (const th of activeThreads) {
+  for (let threadIdx = 0; threadIdx < activeThreads.length; threadIdx++) {
+    if (threadIdx > 0) {
+      await yieldToEventLoop();
+    }
+    const th = activeThreads[threadIdx];
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(th.payload_json) as Record<string, unknown>;
@@ -4700,7 +4971,8 @@ export async function collectFromT3(
     }
     const operatorTurn = (i: number) => threadMsgs[i].role === 'user' &&
       (threadMsgs[i].created_by === 'user' || dispatches.has(i));
-    const operatorText = (i: number) => (threadMsgs[i].text ?? '').replace(/^\[Re: [^\n]+\]\r?\n\r?\n/i, '');
+    const operatorText = (i: number) =>
+      (threadMsgs[i].text ?? '').replace(/^(?:(?:min|max)\s+lane\s+)?\[Re:\s*[^\n\]]+\](?:\r?\n)+/i, '');
 
     // Detect lane strictly from operator user directives (never assistant quotes of docs/rulebooks)
     let lane: Workstream['lane'] = 'unknown';
@@ -4719,18 +4991,22 @@ export async function collectFromT3(
 
     // Evaluate per-ask resolution using the shared pure evaluator so cold import and warm sync
     // produce identical results for both single-ask and multi-ask threads.
-    if (scannedIds.has(th.thread_id)) {
-      threadEvalInputsByThread.set(th.thread_id, {
-        messages: threadMsgs,
-        dispatches,
-      });
-    }
     const evalResult = evaluateT3ThreadAsks({
       threadId: th.thread_id,
       threadTitle: th.title,
       messages: threadMsgs,
       dispatches,
     });
+    if (scannedIds.has(th.thread_id)) {
+      threadEvalInputsByThread.set(th.thread_id, {
+        messages: threadMsgs,
+        dispatches,
+        evalResult,
+        hasOlderUnscanned,
+        metadataUnavailable:
+          filterMeta.metadataUnavailable || filterMeta.metadataUnavailableThreads.has(th.thread_id),
+      });
+    }
     if (evalResult.latestHumanReplyAt && evalResult.latestHumanMessage) {
       latestHumanReplyByThread.set(th.thread_id, evalResult.latestHumanReplyAt);
       latestHumanMessageByThread.set(th.thread_id, evalResult.latestHumanMessage);
@@ -5021,18 +5297,42 @@ export async function collectFromT3(
 
     const activeOpenCandidates = openCandidates.filter((card) => !isLocallyClosedCandidate(card));
 
+    // Apply preference rules + persisted manual priority overrides to compute each candidate's
+    // effective priority (and exclude rule-suppressed cards from active open slots) BEFORE
+    // ranking for the per-thread 10-card cap, while keeping each emitted card's raw basePriority
+    // intact so sync.ts re-evaluates fresh rules cleanly on upsert.
+    const capRules = options?.rules ? [...options.rules] : [];
+    const manualOverrides = options?.manualPriorityByFingerprint;
+    const rankableOpen: {
+      card: (typeof activeOpenCandidates)[number];
+      rankCard: (typeof activeOpenCandidates)[number];
+      origIdx: number;
+    }[] = [];
+    for (let origIdx = 0; origIdx < activeOpenCandidates.length; origIdx++) {
+      const card = activeOpenCandidates[origIdx];
+      const evaluated = capRules.length > 0 ? evaluateCardWithRules(card, capRules) : null;
+      if (evaluated && evaluated.status === 'hidden') {
+        cards.push(card);
+        continue;
+      }
+      const manualPrio = manualOverrides?.get(card.fingerprint);
+      const effectivePriority: Priority =
+        manualPrio ?? (evaluated ? evaluated.priority : card.priority);
+      const rankCard =
+        effectivePriority === card.priority ? card : { ...card, priority: effectivePriority };
+      rankableOpen.push({ card, rankCard, origIdx });
+    }
+
     // Rank all open asks from the fetched message window deadline-first (matching browser UI
     // sortOpenCards): overdue explicit dueAt < explicit Now < future explicit dueAt <
     // undated urgent < undated high < undated normal < undated low, with oldest-first
     // (createdAt ASC) tie-breaking BEFORE applying the per-thread 10-card cap.
     const nowRankMs = Date.now();
-    const rankedOpen = activeOpenCandidates
-      .map((card, origIdx) => ({ card, origIdx }))
-      .sort((a, b) => {
-        const cmp = compareOpenT3CardsForCap(a.card, b.card, nowRankMs);
-        if (cmp !== 0) return cmp;
-        return b.origIdx - a.origIdx;
-      });
+    const rankedOpen = rankableOpen.sort((a, b) => {
+      const cmp = compareOpenT3CardsForCap(a.rankCard, b.rankCard, nowRankMs);
+      if (cmp !== 0) return cmp;
+      return b.origIdx - a.origIdx;
+    });
     let outstanding = 0;
     const threadOmittedFingerprints: string[] = [];
     for (const { card } of rankedOpen) {
