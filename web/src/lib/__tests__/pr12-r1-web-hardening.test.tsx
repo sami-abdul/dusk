@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
+import { CommandPalette } from '@/components/CommandPalette';
 import {
   classifyCommsRevisionError,
   clearAllCommsRequestIds,
@@ -39,10 +40,12 @@ import {
   WorkstreamsView,
 } from '@/components/WorkstreamsView';
 import {
+  clearAllSentHistory,
   shouldKeepCardOpenOnReply,
   useCardReply,
   type CardReplyState,
 } from '@/components/composer/useCardReply';
+import { PromptComposer } from '@/components/composer/PromptComposer';
 import {
   clearAllCardOutboxes,
   createQueuedMessageItem,
@@ -299,6 +302,7 @@ afterEach(() => {
   clearAllScopedDrafts();
   clearAllCommsRequestIds();
   clearAllCardOutboxes();
+  clearAllSentHistory();
   clearSettleT3Notices();
   setActiveChunkRecoveryCardId(null);
   vi.useRealTimers();
@@ -4502,5 +4506,164 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     const runningRow = streamChunk('ws-running-clean');
     expect(runningRow).not.toContain('data-workstream-urgency=');
     expect(runningRow).not.toContain('data-signal-level=');
+  });
+
+  it('7. shows distinct priority SignalMeter, ToneBadge, and accessible aria-label on CommandPalette Needs You search results', () => {
+    const priorities = [
+      { priority: 'urgent' as const, bars: '4', label: 'Urgent', fill: 'var(--u-urgent)' },
+      { priority: 'high' as const, bars: '3', label: 'High', fill: 'var(--u-high)' },
+      { priority: 'normal' as const, bars: '2', label: 'Normal', fill: 'var(--u-normal)' },
+      { priority: 'low' as const, bars: '1', label: 'Low', fill: 'var(--u-low)' },
+    ];
+    const cards = priorities.map(({ priority }) =>
+      makeCard({
+        id: `card-pal-${priority}`,
+        priority,
+        basePriority: priority,
+        dueAt: null,
+        items: [],
+        summary: `Palette ${priority} task`,
+      })
+    );
+    const snap = makeSnapshot({ cards, workstreams: [], comms: [], health: [] });
+
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <CommandPalette
+          open={true}
+          onClose={() => {}}
+          snapshot={snap}
+          onNavigate={() => {}}
+          onSelectCard={() => {}}
+          onSelectComms={() => {}}
+          onSyncNow={() => {}}
+        />
+      </FluidProvider>
+    );
+
+    const rowFor = (cardId: string) => {
+      const m = html.match(new RegExp(`<button[^>]*data-palette-result="${cardId}"[\\s\\S]*?</button>`));
+      return m?.[0] ?? '';
+    };
+
+    for (const { priority, bars, label, fill } of priorities) {
+      const row = rowFor(`card-pal-${priority}`);
+      expect(row, priority).toBeTruthy();
+      expect(row).toContain(`data-urgency="${priority}"`);
+      expect(row).toContain(`aria-label="Palette ${priority} task, ${label} priority, Needs you"`);
+      expect(row).toContain(`data-signal-level="${priority}"`);
+      expect(row).toContain(`data-signal-bars="${bars}"`);
+      expect(row).toContain(`background-color:${fill}`);
+      expect(row).toContain(`data-palette-urgency="${priority}"`);
+      expect(row).toContain(`data-tone="${priority}"`);
+      expect(row).toContain(`>${label}<`);
+      expect(row).toContain('>Needs you<');
+    }
+  });
+
+  it('8. resets unconfirmed banner from missing back to not_yet when Retry fails due to offline history or 503/uncertain dispatch', async () => {
+    installSessionStorage();
+    vi.spyOn(toast, 'error').mockReturnValue('err-retry-reset');
+    vi.spyOn(toast, 'warning').mockReturnValue('warn-retry-reset');
+
+    const card = makeCard({
+      id: 'card-r4-retry-reset',
+      askMessageId: 'ask-r4-reset',
+      threadId: 'th-r4-reset',
+      items: [],
+    });
+    const snap = makeSnapshot({ cards: [card] });
+
+    writeCardDraft(
+      decisionDraftStorageKey(card.id),
+      JSON.stringify({ askMessageId: card.askMessageId, rows: {}, reopened: [], note: 'Proceed now.' })
+    );
+
+    const replySpy = vi
+      .spyOn(api, 'replyCard')
+      .mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false))
+      .mockRejectedValueOnce(new ApiError('Storage offline', 503, true, true))
+      .mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false));
+    const threadSpy = vi
+      .spyOn(api, 'getThreadMessages')
+      // 1. Initial Verify succeeds with empty messages -> checked: 'missing'
+      .mockResolvedValueOnce({ ok: true, threadId: card.threadId!, messages: [] })
+      // 2. Retry pre-check fails with 503 (history offline) -> MUST reset checked back to 'not_yet'
+      .mockRejectedValueOnce(new ApiError('Thread history offline', 503, true, true))
+      // 3. Re-Verify succeeds -> 'missing'
+      .mockResolvedValueOnce({ ok: true, threadId: card.threadId!, messages: [] })
+      // 4. Retry pre-check succeeds -> 'missing', then replyCard fails with definite 503 -> MUST reset to 'not_yet'
+      .mockResolvedValueOnce({ ok: true, threadId: card.threadId!, messages: [] })
+      // 5. Re-Verify succeeds -> 'missing'
+      .mockResolvedValueOnce({ ok: true, threadId: card.threadId!, messages: [] })
+      // 6. Retry pre-check succeeds -> 'missing', then replyCard fails with uncertain 504 -> MUST reset to 'not_yet'
+      .mockResolvedValueOnce({ ok: true, threadId: card.threadId!, messages: [] });
+
+    let replyState!: CardReplyState;
+    const renderHarness = () => {
+      function Harness() {
+        const decision = useDecisionDraft(card);
+        replyState = useCardReply({ card, decision, onSnapshot: () => {}, timelineReady: true });
+        return (
+          <PromptComposer
+            card={card}
+            reply={replyState}
+            snapshot={snap}
+            onSnapshot={() => {}}
+            keysEnabled={false}
+          />
+        );
+      }
+      return renderToStaticMarkup(
+        <FluidProvider>
+          <Harness />
+        </FluidProvider>
+      );
+    };
+
+    // Initial send times out with 504 -> unverified ('not_yet')
+    renderHarness();
+    await replyState.submit();
+    let html = renderHarness();
+    expect(replyState.unconfirmed?.checked).toBe('not_yet');
+    expect(html).toContain('data-unconfirmed="not_yet"');
+    expect(html).toContain('It may still have arrived');
+
+    // Verify finds nothing -> 'missing' ("It is not in the thread yet...")
+    await replyState.checkUnconfirmed();
+    html = renderHarness();
+    expect(replyState.unconfirmed?.checked).toBe('missing');
+    expect(html).toContain('data-unconfirmed="missing"');
+    expect(html).toContain('It is not in the thread yet');
+
+    // Case A: Retry fails because thread history is offline (503) -> resets back to 'not_yet'
+    await replyState.retryUnconfirmed();
+    html = renderHarness();
+    expect(replyState.unconfirmed?.checked).toBe('not_yet');
+    expect(html).toContain('data-unconfirmed="not_yet"');
+    expect(html).not.toContain('It is not in the thread yet');
+
+    // Re-Verify -> 'missing', then Case B: Retry dispatch fails with definite 503 (storage offline) -> resets back to 'not_yet'
+    await replyState.checkUnconfirmed();
+    renderHarness();
+    expect(replyState.unconfirmed?.checked).toBe('missing');
+    await replyState.retryUnconfirmed();
+    html = renderHarness();
+    expect(replyState.unconfirmed?.checked).toBe('not_yet');
+    expect(html).toContain('data-unconfirmed="not_yet"');
+    expect(html).not.toContain('It is not in the thread yet');
+
+    // Re-Verify -> 'missing', then Case C: Retry dispatch fails with uncertain 504 -> resets back to 'not_yet'
+    await replyState.checkUnconfirmed();
+    renderHarness();
+    expect(replyState.unconfirmed?.checked).toBe('missing');
+    await replyState.retryUnconfirmed();
+    html = renderHarness();
+    expect(replyState.unconfirmed?.checked).toBe('not_yet');
+    expect(html).toContain('data-unconfirmed="not_yet"');
+    expect(html).not.toContain('It is not in the thread yet');
+
+    expect(replySpy).toHaveBeenCalledTimes(3);
+    expect(threadSpy).toHaveBeenCalledTimes(6);
   });
 });

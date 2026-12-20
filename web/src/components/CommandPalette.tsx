@@ -14,10 +14,14 @@ import {
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { Kbd } from '@/components/FluidLabel';
 import { InlineMarkdown } from '@/components/MarkdownText';
+import { SignalMeter } from '@/components/SignalMeter';
+import { ToneBadge } from '@/components/ToneBadge';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { URGENCY_TONE } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, Workstream } from '@/lib/types';
+import { getUrgencyLevel, getUrgencyStyle, type UrgencyLevel } from '@/lib/urgency';
 
 interface PaletteResult {
   id: string;
@@ -25,6 +29,7 @@ interface PaletteResult {
   label: string;
   sublabel: string;
   icon: typeof Inbox;
+  urgency?: UrgencyLevel;
   onSelect: () => void;
 }
 
@@ -42,23 +47,43 @@ function ResultRow({
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
   const Icon = item.icon;
+  const urgencyStyle = item.urgency ? getUrgencyStyle(item.urgency) : null;
   return (
     <button
       ref={ref}
       type="button"
+      data-palette-result={item.id}
+      data-urgency={item.urgency ?? undefined}
+      aria-label={urgencyStyle ? `${item.label}, ${urgencyStyle.label} priority, ${item.group}` : undefined}
       onClick={item.onSelect}
       className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm ${
         selected ? 'bg-[var(--bg-active)]' : ''
       }`}
     >
-      <Icon className="relative z-10 size-4 shrink-0 text-[var(--ink-tertiary)]" />
+      <span className="relative z-10 flex w-4 shrink-0 items-center justify-center">
+        {item.urgency ? (
+          <SignalMeter level={item.urgency} />
+        ) : (
+          <Icon className="size-4 text-[var(--ink-tertiary)]" />
+        )}
+      </span>
       <div className="relative z-10 min-w-0 flex-1">
         <div className="truncate font-medium text-[var(--ink)]">
           <InlineMarkdown plainLinks text={item.label} />
         </div>
         <div className="truncate text-xs text-[var(--ink-tertiary)]">{item.sublabel}</div>
       </div>
-      <span className="relative z-10 shrink-0 text-[11px] text-[var(--ink-tertiary)]">{item.group}</span>
+      <span className="relative z-10 flex shrink-0 items-center gap-1.5">
+        {item.urgency && urgencyStyle && (
+          <ToneBadge
+            data-palette-urgency={item.urgency}
+            tone={URGENCY_TONE[item.urgency]}
+          >
+            {urgencyStyle.label}
+          </ToneBadge>
+        )}
+        <span className="text-[11px] text-[var(--ink-tertiary)]">{item.group}</span>
+      </span>
     </button>
   );
 }
@@ -209,6 +234,7 @@ export function CommandPalette({
           label: c.summary,
           sublabel: withWsLabel(c.workspace, baseSublabel),
           icon: Inbox,
+          urgency: getUrgencyLevel(c),
           onSelect: () => {
             onSelectCard(c.id);
             onClose();

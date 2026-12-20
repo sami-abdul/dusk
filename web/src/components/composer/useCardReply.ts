@@ -865,6 +865,17 @@ export function useCardReply({
             void refresh();
           }
         } else {
+          if (original && original.checked !== 'not_yet') {
+            const resetRecord: UnconfirmedSend = { ...original, checked: 'not_yet' };
+            writeUnconfirmed(card.id, resetRecord);
+            if (
+              mounted.current &&
+              boundAskRef.current.cardId === card.id &&
+              boundAskRef.current.askMessageId === expectedAskMessageId
+            ) {
+              setUnconfirmedState(resetRecord);
+            }
+          }
           cardToast.error('Reply not sent', { ...toastLink, description: message });
         }
         return false;
@@ -1067,10 +1078,30 @@ export function useCardReply({
         }
         onSent?.();
       } else {
-        setUnconfirmed({ ...pending, checked: 'missing' });
+        const missingRecord: UnconfirmedSend = { ...current, checked: 'missing' };
+        writeUnconfirmed(snapCardId, missingRecord);
+        if (
+          mounted.current &&
+          boundAskRef.current.cardId === snapCardId &&
+          boundAskRef.current.askMessageId === snapAsk
+        ) {
+          setUnconfirmedState(missingRecord);
+        }
         return 'missing';
       }
     } catch (err) {
+      const current = readUnconfirmed(snapCardId, snapAsk);
+      if (current && current.clientRequestId === pending.clientRequestId && current.checked !== 'not_yet') {
+        const resetRecord: UnconfirmedSend = { ...current, checked: 'not_yet' };
+        writeUnconfirmed(snapCardId, resetRecord);
+        if (
+          mounted.current &&
+          boundAskRef.current.cardId === snapCardId &&
+          boundAskRef.current.askMessageId === snapAsk
+        ) {
+          setUnconfirmedState(resetRecord);
+        }
+      }
       cardToast.error('Could not read the thread', {
         ...toastLink,
         description: err instanceof Error ? err.message : 'Try again in a moment.',
