@@ -2,6 +2,7 @@ import {
   ApiError,
   assertMutationResult,
   assertStartThreadResult,
+  isValidDashboardSnapshot,
   notifyUnauthorized,
 } from './api';
 import type {
@@ -83,6 +84,115 @@ const VALID_RUN_STATUSES = new Set<AutomationRunStatus>([
   'skipped',
   'idle',
 ]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonemptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
+}
+
+function isDuration(value: unknown): boolean {
+  return value === null || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
+function isTask(value: unknown): value is AutomationTaskConfig {
+  return (
+    isRecord(value) &&
+    isNonemptyString(value.id) &&
+    typeof value.enabled === 'boolean' &&
+    isNonemptyString(value.label) &&
+    typeof value.description === 'string' &&
+    VALID_RUN_STATUSES.has(value.lastStatus as AutomationRunStatus) &&
+    isNullableString(value.lastRunAt) &&
+    isNullableString(value.lastSummary) &&
+    isNullableString(value.lastError) &&
+    isDuration(value.lastDurationMs)
+  );
+}
+
+function isRun(value: unknown): value is AutomationRunRecord {
+  return (
+    isRecord(value) &&
+    isNonemptyString(value.id) &&
+    isNonemptyString(value.taskId) &&
+    isNonemptyString(value.taskLabel) &&
+    isNonemptyString(value.startedAt) &&
+    (value.trigger === 'manual' || value.trigger === 'scheduled' || value.trigger === 'run_all') &&
+    VALID_RUN_STATUSES.has(value.status as AutomationRunStatus) &&
+    isNullableString(value.finishedAt) &&
+    isNullableString(value.summary) &&
+    isNullableString(value.error) &&
+    isDuration(value.durationMs) &&
+    isNullableString(value.provider) &&
+    isNullableString(value.model) &&
+    isNullableString(value.effort)
+  );
+}
+
+// HTTP responses must contain the full server state. The legacy normalizer below
+// fills missing fields, which would otherwise turn a broken response into a pause.
+function readSettingsResponse(raw: unknown, mutation = false): AutomationSettingsState {
+  const settings = isRecord(raw) ? raw.settings : null;
+  if (
+    !isRecord(raw) ||
+    ((mutation || raw.ok !== undefined) && raw.ok !== true) ||
+    !isRecord(settings) ||
+    typeof settings.enabled !== 'boolean' ||
+    typeof settings.provider !== 'string' ||
+    typeof settings.model !== 'string' ||
+    !isNullableString(settings.effort) ||
+    !isNullableString(settings.updatedAt) ||
+    typeof settings.intervalMinutes !== 'number' ||
+    !Number.isInteger(settings.intervalMinutes) ||
+    settings.intervalMinutes < 0 ||
+    settings.intervalMinutes > 1440 ||
+    !Array.isArray(settings.tasks) ||
+    !settings.tasks.length ||
+    !settings.tasks.every(isTask) ||
+    new Set(settings.tasks.map((task) => task.id.trim())).size !== settings.tasks.length ||
+    !Array.isArray(settings.recentRuns) ||
+    !settings.recentRuns.every(isRun)
+  ) {
+    throw new ApiError('Incomplete or invalid automation settings response', 200, false);
+  }
+  return normalizeAutomationSettings(raw);
+}
+
+async function runAutomation(taskId?: string) {
+  const raw = await pr11Fetch<unknown>('/api/automation/run', {
+    method: 'POST',
+    body: JSON.stringify({ taskId }),
+  });
+  if (isRecord(raw) && raw.ok === false) {
+    throw new ApiError(isNonemptyString(raw.summary) ? raw.summary : 'Automation run failed', 200);
+  }
+  if (
+    !isRecord(raw) ||
+    typeof raw.summary !== 'string' ||
+    !isValidDashboardSnapshot(raw.snapshot) ||
+    !Array.isArray(raw.runs) ||
+    !raw.runs.every(isRun) ||
+    raw.runs.some((run) => run.status !== 'ok' && run.status !== 'skipped') ||
+    (taskId && (raw.runs.length !== 1 || raw.runs[0].taskId !== taskId)) ||
+    (raw.run !== undefined && (!isRun(raw.run) || raw.run.id !== raw.runs[0]?.id))
+  ) {
+    throw new ApiError('Incomplete or invalid automation run response', 200, false);
+  }
+  return {
+    ok: true,
+    settings: readSettingsResponse(raw, true),
+    summary: raw.summary,
+    runs: raw.runs,
+    run: raw.runs[0],
+    snapshot: raw.snapshot,
+  } satisfies AutomationRunResult;
+}
 
 function normalizeRunStatus(raw: unknown): AutomationRunStatus {
   if (typeof raw === 'string') {
@@ -458,7 +568,7 @@ export const pr11Api = {
 
   getAutomationSettings: async (): Promise<AutomationSettingsState> => {
     const raw = await pr11Fetch<unknown>('/api/automation/settings');
-    return normalizeAutomationSettings(raw);
+    return readSettingsResponse(raw);
   },
 
   updateAutomationSettings: async (
@@ -468,18 +578,10 @@ export const pr11Api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
-    return normalizeAutomationSettings(raw);
+    return readSettingsResponse(raw, true);
   },
 
-  runAutomationTask: (taskId: string): Promise<AutomationRunResult> =>
-    pr11Fetch<AutomationRunResult>('/api/automation/run', {
-      method: 'POST',
-      body: JSON.stringify({ taskId }),
-    }),
+  runAutomationTask: (taskId: string) => runAutomation(taskId),
 
-  runAllAutomation: (): Promise<AutomationRunResult> =>
-    pr11Fetch<AutomationRunResult>('/api/automation/run', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
+  runAllAutomation: () => runAutomation(),
 };

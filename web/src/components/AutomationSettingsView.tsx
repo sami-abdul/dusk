@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -30,13 +30,14 @@ import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
-import { api, formatPktTime, formatRelativeTime } from '@/lib/api';
+import { api, ApiError, formatPktTime, formatRelativeTime } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type {
   AutomationIntervalMinutes,
   AutomationRunStatus,
   AutomationSettingsPatch,
   AutomationSettingsState,
+  AutomationTaskConfig,
   ModelEffortSelection,
   ProviderCatalogEntry,
 } from '@/lib/pr11-types';
@@ -61,6 +62,21 @@ const RUN_STATUS_META: Record<AutomationRunStatus, { label: string; tone: Tone }
   skipped: { label: 'Skipped', tone: 'neutral' },
   idle: { label: 'Never run', tone: 'neutral' },
 };
+
+type PendingSave = { patch: AutomationSettingsPatch; retry: () => void };
+type SettingsNotice = { message: string; retry?: () => void };
+type SettingsMutation = AutomationSettingsPatch | 'run';
+
+function matchesPatch(settings: AutomationSettingsState, patch: AutomationSettingsPatch) {
+  const { tasks, ...fields } = patch;
+  const keys = Object.keys(fields) as (keyof typeof fields)[];
+  return (
+    keys.every((key) => settings[key] === fields[key]) &&
+    Object.entries(tasks ?? {}).every(([id, enabled]) =>
+      settings.tasks.some((task) => task.id === id && task.enabled === enabled)
+    )
+  );
+}
 
 function ToggleSwitch({
   checked,
@@ -126,35 +142,79 @@ export function AutomationSettingsView({
   onOpenHealth,
 }: AutomationSettingsViewProps) {
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<SettingsNotice | null>(null);
+  const loading = !settings && !notice;
+  const sequence = useRef(0);
+  const superseded = useRef<SettingsMutation[]>([]);
   const [fetchedCatalog, setFetchedCatalog] = useState<ProviderCatalogEntry[]>([]);
   const [runsOpen, setRunsOpen] = useState(false);
   const [pushAction, setPushAction] = useState<'enable' | 'test' | null>(null);
 
   const actions = useActionFeedback();
+  const { clearConfirmation, setConfirmation, runAction } = actions;
   const push = usePushNotifications(snapshot.pushStatus.vapidPublicKey);
 
-  const loadSettings = useCallback(async (silent = false) => {
-    if (!silent) {
-      setLoading(true);
-      setLoadError(null);
-    }
-    try {
-      const data = await pr11Api.getAutomationSettings();
-      setSettings(data);
-      setLoadError(null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not load automation settings';
-      setLoadError(msg);
-    } finally {
-      if (!silent) setLoading(false);
-    }
+  // All requests return a whole settings snapshot, even when only one control changed.
+  const beginRequest = useCallback(() => {
+    clearConfirmation('interval');
+    clearConfirmation('model-effort');
+    setNotice(null);
+    return ++sequence.current;
+  }, [clearConfirmation]);
+
+  const isSuperseded = useCallback((request: number, mutation: SettingsMutation) => {
+    if (request === sequence.current) return false;
+    superseded.current.push(mutation);
+    return true;
   }, []);
 
+  const loadSettings = useCallback(async (pending?: PendingSave) => {
+    const request = beginRequest();
+    if (pending) setNotice({ message: 'Could not confirm the save. Checking the server…' });
+    try {
+      const data = await pr11Api.getAutomationSettings();
+      if (request !== sequence.current) return;
+      setSettings(data);
+      if (pending) {
+        setNotice(
+          matchesPatch(data, pending.patch)
+            ? { message: 'The save response was missing or invalid. The server now shows your change.' }
+            : {
+                message: 'The server does not show your change. Retry to save it again.',
+                retry: pending.retry,
+              }
+        );
+      }
+    } catch (err) {
+      if (request !== sequence.current) return;
+      const detail = err instanceof Error ? err.message : 'Server unavailable';
+      setNotice({
+        message: pending
+          ? `Could not confirm the save. Showing the last known settings. Retry to check the server. ${detail}`
+          : `Could not load automation settings. ${detail}`,
+        retry: () => void loadSettings(pending),
+      });
+    }
+  }, [beginRequest]);
+
   useEffect(() => {
-    void loadSettings(false);
+    void loadSettings();
+    return () => { ++sequence.current; };
   }, [loadSettings]);
+
+  // A newer response may still show a running task or miss a concurrent change.
+  // Wait for all controls to settle so a refresh cannot invalidate an in-flight save.
+  useEffect(() => {
+    if (actions.isAnyBusy || !superseded.current.length) return;
+    const changes = superseded.current.splice(0);
+    if (!settings || notice) return;
+    const needsRefresh = changes.some((change) =>
+      change === 'run'
+        ? settings.tasks.some((task) => task.lastStatus === 'running')
+        : !matchesPatch(settings, change)
+    );
+    if (needsRefresh) void loadSettings();
+  }, [actions.isAnyBusy, loadSettings, notice, settings]);
 
   // Load and refresh dynamic provider catalog if parent did not supply one.
   useEffect(() => {
@@ -194,25 +254,28 @@ export function AutomationSettingsView({
 
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
-      await actions.runAction(
-        key,
-        'Saving',
-        async () => {
+      await runAction(key, 'Saving', async () => {
+        const request = beginRequest();
+        try {
           const updated = await pr11Api.updateAutomationSettings(patch);
-          setSettings(updated);
-          return updated;
-        },
-        {
-          confirmLabel,
-          onError: (err) => {
-            toast.error('Settings update failed', {
-              description: err instanceof Error ? err.message : 'Could not save settings',
-            });
-          },
+          if (isSuperseded(request, patch)) return;
+          if (matchesPatch(updated, patch)) {
+            setSettings(updated);
+            setConfirmation(key, confirmLabel);
+            return;
+          }
+        } catch (err) {
+          if (isSuperseded(request, patch)) return;
+          if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+            toast.error('Settings update failed', { description: err.message });
+            return;
+          }
         }
-      );
+        // A lost or invalid acknowledgement can follow a committed write. Read before retrying.
+        await loadSettings({ patch, retry: () => void savePatch(key, patch, confirmLabel) });
+      });
     },
-    [actions]
+    [beginRequest, isSuperseded, loadSettings, runAction, setConfirmation]
   );
 
   const handleModelEffortSelect = useCallback(
@@ -230,87 +293,40 @@ export function AutomationSettingsView({
     [savePatch]
   );
 
-  const handleRunAll = useCallback(async () => {
-    await actions.runAction(
-      'run-all',
-      'Running all tasks',
-      async () => {
-        const res = await pr11Api.runAllAutomation();
-        if (res.snapshot) onSnapshot(res.snapshot);
-        if (res.settings) setSettings(res.settings);
-        else await loadSettings(true);
-        const runs = Array.isArray(res.runs) ? res.runs : res.run ? [res.run] : [];
-        const failedRuns = runs.filter((r) => r.status === 'error');
-        const skippedRuns = runs.filter((r) => r.status === 'skipped');
-        if (!res.ok || failedRuns.length > 0) {
-          const detail =
-            failedRuns
-              .map((r) => `${r.taskLabel || r.taskId}: ${r.error || 'failed'}`)
-              .join('; ') ||
-            res.summary ||
-            'One or more automation tasks failed.';
-          throw new Error(detail);
-        }
-        if (runs.length > 0 && skippedRuns.length === runs.length) {
-          actions.setConfirmation('run-all', 'Skipped', 'high');
-          toast.warning('Maintenance tasks skipped', {
-            description: res.summary || skippedRuns[0]?.summary || 'No tasks needed work.',
+  const handleRun = useCallback(
+    async (task?: AutomationTaskConfig) => {
+      const key = task ? `run-task:${task.id}` : 'run-all';
+      const label = task ? 'Running' : 'Running all tasks';
+      await runAction(key, label, async () => {
+        const request = beginRequest();
+        clearConfirmation(key);
+        try {
+          const result = await (task ? pr11Api.runAutomationTask(task.id) : pr11Api.runAllAutomation());
+          if (isSuperseded(request, 'run')) return;
+          setSettings(result.settings);
+          onSnapshot(result.snapshot);
+          if (result.runs.length && result.runs.every((run) => run.status === 'skipped')) {
+            setConfirmation(key, 'Skipped', 'high');
+            toast.warning(task ? `${task.label} skipped` : 'Maintenance tasks skipped', {
+              description: result.summary || 'No tasks needed work.',
+            });
+            return;
+          }
+          setConfirmation(key, task ? 'Ran now' : 'Completed');
+          toast.success(task ? `${task.label} finished` : 'Maintenance run finished', {
+            description: result.summary || 'All enabled tasks completed.',
           });
-          return res;
-        }
-        actions.setConfirmation('run-all', 'Completed', 'ok');
-        toast.success('Maintenance run finished', {
-          description: res.summary || 'All enabled tasks completed.',
-        });
-        return res;
-      },
-      {
-        onError: (err) => {
-          toast.error('Maintenance run failed', {
+        } catch (err) {
+          if (isSuperseded(request, 'run')) return;
+          toast.error(task ? `${task.label} failed` : 'Maintenance run failed', {
             description: err instanceof Error ? err.message : 'Run failed',
           });
-        },
-      }
-    );
-  }, [actions, onSnapshot, loadSettings]);
-
-  const handleRunTask = useCallback(
-    async (taskId: string, taskLabel: string) => {
-      await actions.runAction(
-        `run-task:${taskId}`,
-        'Running',
-        async () => {
-          const res = await pr11Api.runAutomationTask(taskId);
-          if (res.snapshot) onSnapshot(res.snapshot);
-          if (res.settings) setSettings(res.settings);
-          else await loadSettings(true);
-          const run = res.run ?? (Array.isArray(res.runs) ? res.runs[0] : undefined);
-          if (!res.ok || run?.status === 'error') {
-            throw new Error(run?.error || res.summary || `${taskLabel} failed`);
-          }
-          if (run?.status === 'skipped') {
-            actions.setConfirmation(`run-task:${taskId}`, 'Skipped', 'high');
-            toast.warning(`${taskLabel} skipped`, {
-              description: run.summary || res.summary || undefined,
-            });
-            return res;
-          }
-          actions.setConfirmation(`run-task:${taskId}`, 'Ran now', 'ok');
-          toast.success(`${taskLabel} finished`, {
-            description: res.summary || run?.summary || undefined,
-          });
-          return res;
-        },
-        {
-          onError: (err) => {
-            toast.error(`${taskLabel} failed`, {
-              description: err instanceof Error ? err.message : 'Task failed',
-            });
-          },
+          // A rejected run can still have changed task history. Never apply its response.
+          if (err instanceof ApiError && err.status === 200) await loadSettings();
         }
-      );
+      });
     },
-    [actions, onSnapshot, loadSettings]
+    [beginRequest, clearConfirmation, isSuperseded, loadSettings, onSnapshot, runAction, setConfirmation]
   );
 
   const enabledTaskCount = useMemo(
@@ -357,34 +373,42 @@ export function AutomationSettingsView({
               loading={runAllBusy}
               disabled={loading || !settings || enabledTaskCount === 0}
               data-run-all-automation
-              onClick={() => void handleRunAll()}
+              onClick={() => void handleRun()}
             >
               Run all now
             </Button>
           </div>
         </div>
 
-        {loading && !settings ? (
-          <SettingsSkeleton />
-        ) : loadError && !settings ? (
+        {notice && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] px-5 py-4 text-[13px] text-[var(--u-urgent-ink)]"
+            className={cn(
+              'flex flex-wrap items-center justify-between gap-3 rounded-2xl border px-5 py-4 text-[13px]',
+              settings
+                ? 'border-[var(--u-high-edge)] bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
+                : 'border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)]'
+            )}
           >
             <div className="flex items-center gap-2.5">
               <AlertTriangle className="size-4 shrink-0" aria-hidden />
-              <span>Could not load automation settings: {loadError}</span>
+              <span>{notice.message}</span>
             </div>
-            <Button
-              type="button"
-              size="compact"
-              variant="secondary"
-              leadingIcon={RefreshCw}
-              onClick={() => void loadSettings(false)}
-            >
-              Retry
-            </Button>
+            {notice.retry && (
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                leadingIcon={RefreshCw}
+                onClick={notice.retry}
+              >
+                Retry
+              </Button>
+            )}
           </div>
+        )}
+        {loading ? (
+          <SettingsSkeleton />
         ) : settings ? (
           <>
             {/* Master Controls Card */}
@@ -610,7 +634,7 @@ export function AutomationSettingsView({
                               loading={taskRunBusy}
                               disabled={runAllBusy}
                               data-run-task={task.id}
-                              onClick={() => void handleRunTask(task.id, task.label)}
+                              onClick={() => void handleRun(task)}
                             >
                               Run now
                             </Button>
