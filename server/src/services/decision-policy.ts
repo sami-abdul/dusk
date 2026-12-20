@@ -11,7 +11,10 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
     .replace(/^(?:(?:please|kindly)\s+)+/, '');
   if (
     /^(?:none(?!\s+(?:but|except|other\s+than)\b)|nothing(?!\s+(?:but|except|other\s+than)\b)|n\s*\/\s*a|not applicable|no[- ]?op|tbd|to\s+be\s+(?:decided|determined)|undecided|no (?:default|(?:further |additional |more )?(?:actions?|changes?))|take no (?:further |additional |other )?action|make no (?:further |additional |other )?changes?|do nothing)\b/.test(action) ||
-    /^(?:(?:i|we)\s+)?(?:wait(?:ing)?|await(?:ing)?|hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\b/.test(action) ||
+    /^(?:(?:i|we)\s+)?(?:wait(?:ing)?|await(?:ing)?)\b/.test(action) ||
+    /^(?:(?:i|we)\s+)?(?:stop(?:ping)?|paus(?:e|ing))(?=[.!,\s]*$|\s+(?:here|now|for\s+now|work|working|and\s+wait|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|on\s+(?:this|that|it)\b|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|run|work|agent)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
+    /^(?:(?:i|we)\s+)?hold(?:ing)?(?=[.!,\s]*$|\s+(?:off\b|on(?=[.!,\s]*$|\s+(?:this|that|it|for\s+now|until\b|till\b))|here|now|for\s+now|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending|off\b))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|action|change|changes)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
+    /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+[^.!?;]{1,45}\b(?:until\s+(?:you|i\s+hear|approved|confirmed|further\s+notice)|for\s+your\s+(?:approval|confirmation|decision|reply|input|answer|choice))\b/.test(action) ||
     /^(?:keep|stay|remain)\s+(?:waiting|awaiting|paused|on\s+hold|pending|idle)\b/.test(action) ||
     /^(?:leave|keep)\s+(?:(?:this|that|it|the\s+(?:ask|card|item|decision|issue|question|request|thread|task))\s+)?(?:open|pending|waiting|on\s+hold|paused|unanswered|unresolved)\b/.test(action) ||
     /^(?:not|do not|don't|will not|(?:i |we )?won't)\s+(?:proceed|act|continue|do anything|change anything|make (?:any )?(?:further )?changes?|take (?:any )?(?:further )?action|touch anything)\b/.test(action) ||
@@ -21,7 +24,7 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
 }
 
 const SUBORDINATE_CONDITION_PREFIX =
-  /^(?:(?:when|if|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
+  /^(?:(?:when(?!\s+(?:should|shall|can|could|would|will|do|does|did|is|are|was|were)\b)|if|once|after|before|while|as\s+soon\s+as|provided(?:\s+that)?|assuming(?:\s+that)?)\s+[^,?;!]+,\s*)+/i;
 
 const POLITE_REQUEST_PREFIX =
   /^(?:(?:please|kindly)\s+)*(?:(?:(?:can|could|would|will)\s+you\s+|(?:i|we)\s+(?:still\s+|also\s+)?(?:need|want)\s+you\s+to\s+)(?:(?:please|kindly)\s+)*)?/i;
@@ -29,7 +32,7 @@ const POLITE_REQUEST_PREFIX =
 const WH_WORDS = '(?:who|whom|whose|what|which|where|when|why|how)';
 
 const PREP_WH_PREFIX_RE = new RegExp(
-  `^(?:in|on|at|to|from|for|by|with|of|under|into|onto|about|after|before)\\s+${WH_WORDS}\\b`,
+  `^(?:in|on|at|to|from|for|by|with|of|under|into|onto|about|after|before|via|through|against|between|among|over)\\s+${WH_WORDS}\\b`,
   'i'
 );
 
@@ -37,7 +40,7 @@ const VALUE_SLOT_NOUN =
   '(?:region|regions|country|countries|currency|currencies|font|fonts|branch|branches|repo|repos|repository|repositories|workspace|workspaces|project(?:\\s+id)?|id|ids|name|names|owner|assignee|reviewer|contact|person|email|handle|account|profile|tenant|org|organization|environment|env|cluster|namespace|host|hostname|domain|url|endpoint|port|path|file|folder|directory|bucket|table|database|db|schema|column|key|token|secret|value|values|limit|limits|budget|cap|threshold|quota|rate|amount|count|number|size|tier|plan|price|cost|version|tag|label|color|colour|theme|option|options|choice|choices|variant|channel|provider|vendor|carrier|model|slot|lane|target|destination|source|schedule|window|date|time|timezone|deadline|priority|scope|format|language|locale|mode|strategy|policy|rule|parameter|setting|config|configuration|template|method|address|phone)';
 
 const SLOT_MODIFIER =
-  '(?:target|deployment|deploy|release|build|test|testing|staging|prod|production|spending|spend|ad|ads|advertising|marketing|billing|payment|monthly|annual|daily|weekly|budget|retry|default|preferred|desired|next|new|right|best|correct|final|primary|fallback|active|exact|full|specific|required|expected|needed|missing|on-?call|cutover|backup|destination|source|output|input|base|head|feature|working|current|selected|chosen|workspace|project|service|app|api|shipping|delivery)';
+  '(?:target|deployment|deploy|release|launch|build|test|testing|staging|prod|production|spending|spend|ad|ads|advertising|marketing|billing|payment|monthly|annual|daily|weekly|budget|retry|default|preferred|desired|next|new|right|best|correct|final|primary|fallback|active|exact|full|specific|required|expected|needed|missing|on-?call|cutover|backup|destination|source|output|input|base|head|feature|working|current|selected|chosen|workspace|project|service|app|api|shipping|delivery)';
 
 const WH_LEAD_IN_RE = new RegExp(
   `^(?:(?:tell\\s+(?:me|us)|let\\s+(?:me|us)\\s+know|say|specify|confirm|verify|clarify|share|provide|supply|indicate|advise(?:\\s+(?:me|us))?|explain|name|state|choose|pick|select|decide(?:\\s+on)?|set|know|do\\s+you\\s+know)\\s+)?${WH_WORDS}\\b`,
@@ -49,11 +52,19 @@ const POLITE_VALUE_REQUEST_RE = new RegExp(
   'i'
 );
 
+const FIRST_PERSON_INFO_REQUEST_RE = new RegExp(
+  `^(?:may|can|could|might)\\s+(?:i|we)\\s+(?:(?:please|kindly)\\s+)?(?:know(?!\\s+(?:if|whether)\\b)|ask\\s+(?:(?:you\\s+)?(?:${WH_WORDS}\\b|for\\s+(?:the|an?|your|our)\\b)|(?:the|your|our|an?)\\s+(?:[a-z0-9_-]+\\s+){0,2}(?:${VALUE_SLOT_NOUN})(?:\\s+(?:for|of|to|on|in|during)\\b|[?.!]*$))|(?:get|have)\\s+(?:(?:the|an?|your|our)\\s+(?!(?:approval|confirmation|go-?ahead|permission|green\\s*light|sign-?off|ok(?:ay)?)(?:\\s+(?:to|for|on)\\b|[?.!]*$))|${WH_WORDS}\\b)|confirm\\s+(?:${WH_WORDS}\\b|(?:the|your|our|an?)\\s+(?:[a-z0-9_-]+\\s+){0,2}(?:${VALUE_SLOT_NOUN})(?:\\s+(?:for|of|to|on|in|during)\\b|[?.!]*$)))`,
+  'i'
+);
+
 const SUPPLY_VERB_RE =
   /^(?:provide|supply|specify|share|enter|paste|fill\s+in|name|state|indicate|list|give(?:\s+(?:me|us))?|send\s+(?:me|us)|advise(?:\s+(?:me|us))?|(?:tell\s+(?:me|us)|let\s+(?:me|us)\s+know)(?!\s+(?:if|whether)\b))\b/i;
 
 const NEED_VALUE_RE =
-  /^(?:(?:i|we)\s+)?(?:still\s+|also\s+)?need\s+(?:to\s+know\b|(?:the|a|an|your|our)\s+(?!(?:approval|confirmation|go-?ahead|permission|green\s*light|sign-?off|ok(?:ay)?)(?:\s+(?:to|for|on)\b|[?.!]*$)))/i;
+  /^(?:(?:i|we)\s+)?(?:still\s+|also\s+)?need\s+(?:to\s+know\b|(?:the|a|an|your|our)\s+(?!(?:approval|confirmation|go-?ahead|permission|green\s*light|sign-?off|ok(?:ay)?)(?:\s+(?:to|for|on|before|first|now)\b|[?.!]*$)))/i;
+
+const UNSPECIFIED_ONE_OF_RE =
+  /\b(?:approve|pick|choose|select|decide(?:\s+on)?|use|go\s+with|deploy|merge|ship|enable|run|send|apply|keep|adopt|take)\s+(?:one|either)\s+of\b/i;
 
 // Concrete option selectors like "Choose the blue branch" or "Choose the first option" name a specific
 // proposal that bare Approve can confirm, unlike open value slots ("Pick the font.", "Choose the currency.",
@@ -77,12 +88,19 @@ const BARE_SLOT_QUESTION_RE = new RegExp(
 );
 
 const YES_NO_OR_ACTION_ALLOWLIST_RE =
-  /^(?:(?:may|can|could|should|shall|might)\s+(?:i|we)\b|(?:is\s+it|are\s+(?:we|you))\s+(?:ok(?:ay)?|alright|good|fine|safe|ready)\b|(?:ok(?:ay)?|alright|good|safe|ready|permission)\s+to\b|(?:do\s+you|would\s+you|will\s+you)\s+(?:approve|allow|authorize|agree|want\s+(?:me|us)\s+to|like\s+(?:me|us)\s+to|confirm\b)|(?:want|like)\s+(?:me|us)\s+to\b|does\s+(?:this|that|it)\s+look\s+(?:ok(?:ay)?|good|right|fine)\b|(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:approve|allow|authorize|merge|review|sign\s*off|confirm\b)|(?:(?:please|kindly)\s+)*(?:approve|allow|authorize|confirm|proceed|continue|merge|deploy|release|ship|publish|push|rebase|run|execute|start|enable|disable|delete|drop|remove|rotate|revoke|grant|sign[ -]?in(?:to)?|log[ -]?in(?:to)?|re-?auth(?:enticate)?|send|post|review|apply|migrate|restart|rollback|cancel|close|reopen|keep|use|go\s+with|choose|pick|select)\b)/i;
+  /^(?:(?:may|can|could|should|shall|might)\s+(?:i|we)\b|(?:is\s+it|would\s+it\s+be|are\s+(?:we|you))\s+(?:ok(?:ay)?|alright|good|fine|safe|ready)\b|(?:ok(?:ay)?|alright|good|fine|safe|all\s+good)\s+(?:to\b|if\s+(?:i|we)\b)|(?:permission|ready)\s+(?:to\b|for\s+(?:me|us)\s+to\b)|(?:(?:i|we)\s+)?(?:still\s+|also\s+)?need(?:s)?\s+(?:your\s+|an?\s+|operator\s+)?(?:approval|permission|confirmation|go-?ahead|sign-?off|green\s*light|ok(?:ay)?)\b|(?:your\s+|operator\s+)?(?:approval|permission|confirmation|sign-?off|go-?ahead|green\s*light)\s+(?:needed|required|requested|to\b|for\b)|(?:waiting\s+(?:for|on)|awaiting|requesting)\s+(?:your\s+|operator\s+)?(?:approval|permission|confirmation|go-?ahead|sign-?off|green\s*light)\b|(?:do\s+you|would\s+you|will\s+you)\s+(?:approve|allow|authorize|agree|want\s+(?:me|us)\s+to|like\s+(?:me|us)\s+to|confirm\b)|(?:want|like)\s+(?:me|us)\s+to\b|does\s+(?:this|that|it)\s+look\s+(?:ok(?:ay)?|good|right|fine)\b|(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:approve|allow|authorize|merge|review|sign\s*off|confirm\b)|(?:(?:please|kindly)\s+)*(?:approve|allow|authorize|confirm|proceed|continue|merge|deploy|release|ship|publish|push|rebase|run|execute|start|enable|disable|delete|drop|remove|rotate|revoke|grant|sign[ -]?in(?:to)?|log[ -]?in(?:to)?|re-?auth(?:enticate)?|send|post|review|apply|migrate|restart|rollback|cancel|close|reopen|keep|use|go\s+with|choose|pick|select)\b)/i;
 
-function isExplicitValueSeeking(clause: string): boolean {
+function isSingleClauseValueSeeking(clause: string): boolean {
   if (!clause) return false;
-  if (/\sor\s(?!not\b)/i.test(clause) || /\b(?:choose|pick|select|decide)\s+between\b/i.test(clause)) return true;
+  if (
+    /\sor\s(?!not\b)/i.test(clause) ||
+    /\b(?:choose|pick|select|decide)\s+between\b/i.test(clause) ||
+    UNSPECIFIED_ONE_OF_RE.test(clause)
+  ) {
+    return true;
+  }
   if (POLITE_VALUE_REQUEST_RE.test(clause)) return true;
+  if (FIRST_PERSON_INFO_REQUEST_RE.test(clause)) return true;
   if (NEED_VALUE_RE.test(clause)) return true;
   if (BARE_SLOT_QUESTION_RE.test(clause)) return true;
   if (PREP_WH_PREFIX_RE.test(clause)) return true;
@@ -96,6 +114,16 @@ function isExplicitValueSeeking(clause: string): boolean {
     SELECTION_VERB_RE.test(body) ||
     CONFIRM_VALUE_RE.test(body)
   );
+}
+
+function isExplicitValueSeeking(clause: string): boolean {
+  if (isSingleClauseValueSeeking(clause)) return true;
+  const subClauses = clause
+    .split(/(?:\s*,\s*(?:and\s+|also\s+|plus\s+)?|\s+(?:and|plus)\s+)/i)
+    .map((s) => s.replace(/^(?:also|plus|and|then)\b\s*,?\s*/i, '').trim())
+    .filter(Boolean);
+  if (subClauses.length <= 1) return false;
+  return subClauses.some((sub) => isSingleClauseValueSeeking(sub));
 }
 
 /** Approving a question cannot supply a missing value or pick between alternatives. */

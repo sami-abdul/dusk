@@ -583,7 +583,7 @@ describe('T3 parsing and coverage', () => {
         createdBy: 'user', pullRequests: [{ repository: 'org/repo', number: 4, snapshot: { state: 'MERGED' } }],
       }));
     }
-    for (let i = 0; i < 51; i++) add('thread-201', i, ask('Pick release candidate ' + i));
+    for (let i = 0; i < 11; i++) add('thread-201', i, ask('Pick release candidate ' + i));
     add('thread-202', 0, ask('Choose a time'));
     for (let i = 1; i <= 32; i++) add('thread-202', i, 'Progress ' + i);
     for (const [index, text] of ['status?', 'any update?', 'What is the current status?'].entries()) {
@@ -606,7 +606,7 @@ describe('T3 parsing and coverage', () => {
     expect(result.workstreams).toHaveLength(205);
     expect(result.coverage).toEqual({ incomplete: true, threadsScanned: 200, threadsOmitted: 5,
       messageWindowsTruncated: 1, asksOmitted: 1 });
-    expect(result.cards.filter((c) => c.threadId === 'thread-201')).toHaveLength(50);
+    expect(result.cards.filter((c) => c.threadId === 'thread-201')).toHaveLength(10);
     expect(result.cards.find((c) => c.threadId === 'thread-202')).toMatchObject({ status: 'open', buriedTurns: 32 });
     expect(result.latestHumanReplyByThread.has('thread-202')).toBe(false);
     expect(result.latestHumanReplyByThread.has('thread-200')).toBe(true);

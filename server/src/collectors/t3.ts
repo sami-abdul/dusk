@@ -515,16 +515,16 @@ function stripReportedSpeech(text: string): string {
 }
 
 const CONCRETE_DECISION_ACTION_RE =
-  /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
+  /\b(?:go\s+with|use\s+(?!this\s+to\s+explain\b)\w+|pick\s+\w+|choose\s+\w+|select\s+\w+|(?:merge|deploy|approv(?:e|ed)|ship|publish|release|rebase|rollback|restart|migrate|enable|disable|confirmed?)\b|send\s+(?!me\b|us\b)(?:it|that|this|them|the\b|out\b|now\b|to\b)|do\s+(?:it|this|that)\b|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)\b|proceed(?:\s+with\b|\b)|keep\s+the\b(?!\s+(?:ask|card|item|decision|issue|question|request|thread|task)\s+(?:open|pending|waiting|on\s+hold|paused)\b)|(?:option|choice)\s+[a-z0-9]\b)|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
 const DEFERRED_CLAUSE_RE =
-  /\b(?:hold\s+off(?:\s+on)?|hold(?:ing)?\s+on(?:\s+[\w-]+)?|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just)\s+))hold(?:ing)?\b|hold(?:ing)?\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now|pending|open)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:ring)?\b(?!\s+to\s+(?:you|your)\b)|paus(?:e|ing)\b|park(?:ing)?(?:\s+(?:the|this|that|it))?|no\s+(?:decision|choice|answer)\b|(?:more|additional|extra)\s+(?:context|info(?:rmation)?|details?)\b|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|clarity)\b|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|wait(?:ing)?\s+(?:until|till|for\b|on\b)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+  /\b(?:hold\s+off(?:\s+on)?|hold(?:ing)?\s+on(?:\s+[\w-]+)?|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just)\s+))hold(?:ing)?\b|hold(?:ing)?\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now|pending|open)\b|(?:is|are|stays?|remains?|put(?:ting)?|placing)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|on\s+hold\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:ring)?\b(?!\s+to\s+(?:you|your)\b)|paus(?:e|ing)\b|park(?:ing)?(?:\s+(?:the|this|that|it))?|no\s+(?:decision|choice|answer)\b|(?:more|additional|extra)\s+(?:context|info(?:rmation)?|details?)\b|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|clarity)\b|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|wait(?:ing)?\s+(?:until|till|for\b|on\b)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|(?:can(?:['’]?t|not)|won['’]?t|will\s+not|wouldn['’]?t|would\s+not|shouldn['’]?t|should\s+not)\s+[a-z]+|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
 const DEFERRAL_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment)\b)|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|call)(?=[.!?,;:\s]*$|\s+(?:yet|for\s+now|right\s+now|so\s+far|from\s+me|at\s+the\s+moment|on\b|for\b|about\b|regarding\b))|(?:more|additional|extra|some)\s+(?:context|info(?:rmation)?|details?|background|clarity)(?=[.!?,;:\s]*$|\s+(?:please|first|before\b))|(?:need|want)\s+(?:more\s+|some\s+|additional\s+|extra\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity|explanation)\b|(?:give|send|share|provide)\s+(?:me|us)\s+(?:more\s+|some\s+|additional\s+)?(?:context|info(?:rmation)?|details?|background|evidence|data|clarity)\b|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|(?:put(?:ting)?|placing)\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?on\s+hold\b|on\s+hold(?=[.!?,;:\s]*$|\s+(?:for\s+now|until\b|till\b|please\b))|hold\s+off|hold(?:ing)?\s+on(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold(?:ing)?\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now|pending|open)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?paus(?:e|ing)(?=[.!,\s]*$|\s+\S)|(?:please\s+)?wait(?:ing)?(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\b|on\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?|pick|choose|select|send|merge|deploy|ship|approve|confirm)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|next\s+week|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|can|need\s+to|want\s+to|should|have\s+to|gonna|going\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))\s+(?:(?:decide|pick|choose|select|answer|reply|approve|confirm|proceed|go\s+ahead)(?=[.!,\s]*$|\s+(?:(?:on|about|between|for)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|shortly|next\s+week|after\b|once\b|when\b|in\s+(?:a\s+|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+)|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:(?:it|this|that)\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:(?:this|it|that)\s+)?(?:later|tomorrow|tonight|next\s+week|after\b)|(?:decide|pick|choose|select)\s+(?:later|tomorrow|tonight|next\s+week)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?:ring)?(?=[.!,\s]*$|\s+(?!to\s+(?:you|your)\b)\S))`;
 
 const DECISION_DEFERRAL_RE = new RegExp(
-  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
+  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|on\s+hold|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
   'i'
 );
 
@@ -533,13 +533,31 @@ const DEFERRAL_PHRASE_CLAUSE_RE = new RegExp(
   'gi'
 );
 
+const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
+  /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
+
 function isDecisionDeferral(text: string): boolean {
   const unquoted = stripReportedSpeech(text);
-  return (
-    DECISION_DEFERRAL_RE.test(unquoted) &&
-    !CONCRETE_DECISION_ACTION_RE.test(
-      unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
-    )
+  if (!DECISION_DEFERRAL_RE.test(unquoted)) return false;
+  const sentences = unquoted
+    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length >= 2) {
+    const [firstSentence, ...restSentences] = sentences;
+    const restJoined = restSentences.join(' ');
+    if (
+      isExplicitConcreteDecisionSentence(firstSentence) &&
+      !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined)
+    ) {
+      return false;
+    }
+    if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
+      return true;
+    }
+  }
+  return !CONCRETE_DECISION_ACTION_RE.test(
+    unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
   );
 }
 
@@ -562,29 +580,44 @@ const NON_ANSWER_LEAD_IN_RE =
 const READ_ONLY_DEFERRAL_RE =
   /\bread[- ]?only\s+(?:question|query|check|request|inquiry|clarification|follow[- ]?up|discussion|exploration|chat)\b|\b(?:this|that|it)(?:['’]?s|\s+is)\s+(?:a\s+)?(?:strictly\s+|purely\s+|just\s+)?read[- ]?only\b(?!\s+(?:role|access|permissions?|scope|token|key|account|user|profile|replica|db|database|view|endpoint|mount|policy|tier|credentials?|grant|option|choice)\b)|(?:^|[.!?;]\s+)(?:(?:just|strictly|purely)\s+)?read[- ]?only(?:\s+(?:for\s+now|please|only)\b|\s*[.:;—–-]\s*(?=(?:explain|summarize|compare|describe|outline|list|walk|show|tell|check|clarify|what|how|why|which|who|where|when|can|could|would|do|does|is|are|don['’]?t|do\s+not|no\s+changes?|just\b|please\b)))|\b(?:keep\s+(?:this|that|it)|stay)\s+read[- ]?only\b/i;
 
+const EXPLICIT_YES_NO_OR_ACTION_OPENER_RE =
+  /^(?:(?:please\s+)?(?:yes|yep|yeah|no(?=$|[.,!]\s*(?:$|(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b))|approved?|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)|proceed|done|confirmed?|agreed|lgtm|do\s+(?:it|this|that)|ship\s+(?:it|this|that)|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|cancel\s+(?:it|this|that)|skip\s+(?:it|this|that))(?:[,.\s!]+(?:please\s+)?(?:do\s+(?:it|this|that)|go\s+ahead|proceed|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|ship\s+(?:it|this|that)|cancel\s+(?:it|this|that)|thanks|thank\s+you))*|(?:yes|yep|yeah),\s+(?:please\s+)?(?:do|go|use|pick|choose|select|merge|deploy|send|approve|proceed|ship|publish|release|run|enable|disable|keep|cancel|skip|drop|delete)\b|(?:no|nope),\s+(?:please\s+)?(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b)$/i;
+
+const EXPLICIT_CONCRETE_OPTION_PICK_RE =
+  /^(?:the\s+)?(?:(?:option|choice|plan|variant|path|route|branch|item|tier|approach)\s+[a-z0-9#_-]+|(?:first|second|third|fourth|1st|2nd|3rd|left|right|top|bottom|last|default)(?:\s+(?:one|option|choice|plan|branch))?|[a-d]|[1-9]|#[1-9]\d*|blue|red|green|amber|yellow|orange|purple|black|white|gr[ae]y|dark|light|staging|prod|production|dev|local|main|master|postgres(?:ql)?|mysql|sqlite|redis|slack|email|whatsapp|copper|paper|pearl|(?=[a-z0-9_./#$%-]*[\d/_#$%-])[a-z0-9][a-z0-9_./#$%-]{1,40})$/i;
+
+function isExplicitConcreteDecisionSentence(sentence: string): boolean {
+  if (/[?？]/.test(sentence)) return false;
+  if (LEADING_QUESTION_RE.test(sentence)) return false;
+  if (READ_ONLY_DEFERRAL_RE.test(sentence)) return false;
+  if (isDecisionDeferral(sentence)) return false;
+  const effective = sentence
+    .replace(DEFERRED_CLAUSE_RE, ' ')
+    .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
+  if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+  const cleaned = effective.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
+  if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
+  if (
+    isHousekeepingText(cleaned) ||
+    BARE_ACK_OR_RESUME_RE.test(cleaned) ||
+    NON_ANSWER_LEAD_IN_RE.test(cleaned) ||
+    /^read[- ]?only$/i.test(cleaned)
+  ) {
+    return false;
+  }
+  return (
+    EXPLICIT_YES_NO_OR_ACTION_OPENER_RE.test(cleaned) ||
+    EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleaned)
+  );
+}
+
 function hasDeclarativeConcreteDecision(text: string): boolean {
   const unquoted = stripReportedSpeech(text);
   const sentences = unquoted
     .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  return sentences.some((sentence) => {
-    if (/[?？]/.test(sentence)) return false;
-    if (LEADING_QUESTION_RE.test(sentence)) return false;
-    if (READ_ONLY_DEFERRAL_RE.test(sentence)) return false;
-    if (isDecisionDeferral(sentence)) return false;
-    const effective = sentence
-      .replace(DEFERRED_CLAUSE_RE, ' ')
-      .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
-    if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
-    const cleaned = effective.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
-    if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
-    if (isHousekeepingText(cleaned) || BARE_ACK_OR_RESUME_RE.test(cleaned) || NON_ANSWER_LEAD_IN_RE.test(cleaned)) {
-      return false;
-    }
-    const wordCount = cleaned.split(/\s+/).length;
-    return wordCount <= 5;
-  });
+  return sentences.some((sentence) => isExplicitConcreteDecisionSentence(sentence));
 }
 
 /**
@@ -668,7 +701,7 @@ const ALL_QUANTIFIER_TAIL_RE = new RegExp(
 );
 
 const ALL_EXCEPT_CLAUSE_RE = new RegExp(
-  String.raw`^(.*?\b${ALL_QUANTIFIER_CORE}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+except(?:\s+for)?\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+but\s+not\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE}\b)\s+but\s+(.+)$`,
+  String.raw`^(.*?\b${ALL_QUANTIFIER_CORE}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+(?:except(?:\s+for)?|apart\s+from|other\s+than|aside\s+from|excluding|besides)\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+but\s+not\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE}\b)\s+but\s+(.+)$`,
   'i'
 );
 
@@ -701,8 +734,13 @@ function matchesPluralAllQuantifier(
 const MULTI_ASK_CLARIFICATION_RE =
   /^(?:status|updates?)\s+(?:on|for|about)\b|\b(?:(?:please\s+)?(?:explain|clarify|tell\s+me\s+(?:more|about)|walk\s+me\s+through|what\s+happens|how\s+does|can\s+you\s+(?:explain|clarify|check|send|resend|share)|could\s+you\s+(?:explain|clarify|check|send|resend|share))|still\s+waiting|waiting\s+(?:on|for))\b/i;
 
-const BARE_ACK_OR_RESUME_RE =
-  /^(?:ok(?:ay)?|k|got\s+it|understood|noted|thanks|thank\s+you|ty|thx|cool|sure|alright|roger|ack|resume|continue|proceed|go\s+ahead|ping|hello|hi|hey)[.!\s]*$/i;
+const PURE_ACK_WORD_PATTERN =
+  String.raw`(?:ok(?:ay)?|k|got\s+it|understood|noted|thanks|thank\s+you(?:\s+(?:very\s+|so\s+)much)?|ty|thx|cool|sure|alright|roger|ack|cheers|appreciate\s+it|great|nice|awesome|sounds\s+good)`;
+
+const BARE_ACK_OR_RESUME_RE = new RegExp(
+  String.raw`^(?:${PURE_ACK_WORD_PATTERN}(?:[,.\s!]+(?:${PURE_ACK_WORD_PATTERN}|for\s+(?:the\s+|sending\s+(?:the\s+)?)?(?:link|url|code|info|update|heads\s+up|note)))*|resume|continue|proceed|go\s+ahead|ping|hello|hi|hey)[.!\s]*$`,
+  'i'
+);
 
 const ASK_TOPIC_STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'these', 'those', 'your', 'you', 'our',
@@ -921,7 +959,7 @@ interface TextClause {
 }
 
 const CLAUSE_SPLIT_RE =
-  /\s*,\s+(?=(?:but|however|though|although|yet|while|whereas|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not|except)\b)|\s+(?=(?:but|however|though|although|while|whereas)\b)|(?:\s*,\s+|\s+)(?=and\s+(?:(?:i|we|you|it|that|this)(?:['’](?:m|re|s|ve|ll|d))?\b|still\b|not\b|don['’]?t\b|do\s+not\b|haven['’]?t\b|hasn['’]?t\b|didn['’]?t\b|can['’]?t\b|cannot\b|won['’]?t\b|hold(?:ing)?\b|defer(?:ring)?\b|paus(?:e|ing)\b|wait(?:ing)?\b|park(?:ing)?\b|skip(?:ping)?\b|leave\b|need\b|please\b|use\b|pick\b|choose\b|go\s+with\b|keep\b|approve\b|merge\b|deploy\b|ship\b|sign(?:ed)?\b|log(?:ged)?\b|what\b|how\b|why\b|can\b|could\b|would\b|should\b|(?:[a-z0-9_-]+\s+){1,2}(?:is|isn['’]?t|are|aren['’]?t|was|wasn['’]?t|has|hasn['’]?t|have|haven['’]?t|still|needs?|failed|broken)\b))/gi;
+  /\s*,\s+(?=(?:but|however|though|although|yet|while|whereas|not|leave|keep|hold(?:ing)?|defer(?:ring)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?|don['’]?t|do\s+not|except|apart\s+from|other\s+than|aside\s+from|excluding|besides)\b)|\s+(?=(?:but|however|though|although|while|whereas)\b)|(?:\s*,\s+|\s+)(?=and\s+(?:(?:i|we|you|it|that|this)(?:['’](?:m|re|s|ve|ll|d))?\b|still\b|not\b|don['’]?t\b|do\s+not\b|haven['’]?t\b|hasn['’]?t\b|didn['’]?t\b|can['’]?t\b|cannot\b|won['’]?t\b|hold(?:ing)?\b|defer(?:ring)?\b|paus(?:e|ing)\b|wait(?:ing)?\b|park(?:ing)?\b|skip(?:ping)?\b|leave\b|need\b|please\b|use\b|pick\b|choose\b|go\s+with\b|keep\b|approve\b|merge\b|deploy\b|ship\b|sign(?:ed)?\b|log(?:ged)?\b|what\b|how\b|why\b|can\b|could\b|would\b|should\b|(?:[a-z0-9_-]+\s+){1,2}(?:is|isn['’]?t|are|aren['’]?t|was|wasn['’]?t|has|hasn['’]?t|have|haven['’]?t|still|needs?|failed|broken)\b))/gi;
 
 function splitSentenceClauses(sentence: string): string[] {
   const parts: string[] = [];
@@ -933,11 +971,11 @@ function splitSentenceClauses(sentence: string): string[] {
     const afterPos = splitPos + m[0].length;
     const remainder = sentence.slice(afterPos);
     const prefix = sentence.slice(lastIdx, splitPos);
-    // Keep "all ... but <target>", "all ... except <target>", and "everything ... but not <target>" intact.
-    if (/^(?:but|except)\b/i.test(remainder) && ALL_QUANTIFIER_TAIL_RE.test(prefix)) {
+    // Keep "all ... but <target>", "all ... except/apart from/other than <target>", and "everything ... but not <target>" intact.
+    if (/^(?:but|except|apart\s+from|other\s+than|aside\s+from|excluding|besides)\b/i.test(remainder) && ALL_QUANTIFIER_TAIL_RE.test(prefix)) {
       continue;
     }
-    if (/^(?:but\s+not|except)\b/i.test(remainder) && /\b(?:all|everything)\b/i.test(prefix)) {
+    if (/^(?:but\s+not|except|apart\s+from|other\s+than|aside\s+from|excluding|besides)\b/i.test(remainder) && /\b(?:all|everything)\b/i.test(prefix)) {
       continue;
     }
     const seg = prefix.trim();
@@ -1023,10 +1061,54 @@ function isAnaphoricClause(clauseText: string): boolean {
 }
 
 const CLAUSE_HOLD_OR_DEFER_VERB_RE =
-  /^(?:(?:please|just)\s+)?(?:(?:(?:i|we)(?:['’]?ll|\s+(?:will|should|can|need\s+to|want\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))|let['’]?s|let\s+us)\s+)?(?:defer(?:ring)?|hold(?:ing)?(?:\s+off(?:\s+on)?|\s+on)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?\s+(?:on|for)|(?:leave|keep)\b[^.!?;]{0,40}\b(?:pending|open|on\s+hold))\b/i;
+  /^(?:(?:please|just)\s+)?(?:(?:(?:i|we)(?:['’]?ll|\s+(?:will|should|can|need\s+to|want\s+to|am\s+going\s+to|are\s+going\s+to|'m\s+going\s+to|'re\s+going\s+to))|let['’]?s|let\s+us)\s+)?(?:defer(?:ring)?|hold(?:ing)?(?:\s+off(?:\s+on)?|\s+on)?|paus(?:e|ing)|park(?:ing)?|skip(?:ping)?|wait(?:ing)?\s+(?:on|for)|(?:leave|keep)\b[^.!?;]{0,40}\b(?:pending|open|on\s+hold))\b|\b(?:is|are|stays?|remains?)\s+(?:still\s+)?(?:on\s+hold|pending|paused|deferred|undecided)\b|\b(?:put(?:ting)?|placing)\b[^.!?;]{0,30}\bon\s+hold\b/i;
 
-const REMAINDER_REF_RE =
-  /\b(?:the\s+)?(?:other|remaining|last|final|second|third|next|leftover)\s+(?:one|ones|ask|asks|item|items|label|labels|connector|connectors|account|accounts|decision|decisions|task|tasks|option|options|deployment|deployments|service|services|pr|prs|branch|branches|env(?:ironment)?s?)\b|\b(?:(?:for|on|to)\s+)?the\s+(?:other|others|remaining|last|rest)\b|\b(?:everything|anything)\s+else\b|\ball\s+others?\b/i;
+const GENERIC_REMAINDER_REF_RE =
+  /\b(?:the\s+)?(?:other|remaining|last|final|second|third|leftover)\s+(?:one|ones|ask|asks|item|items|decision|decisions|option|options)\b|\b(?:(?:for|on|to)\s+)?the\s+(?:other|others|remaining|last|rest)\b|\b(?:everything|anything)\s+else\b|\ball\s+others?\b/i;
+
+const DOMAIN_REMAINDER_REF_RE =
+  /\b(?:the\s+)?(?:other|remaining|last|final|second|third|leftover)\s+(label|labels|connector|connectors|account|accounts|task|tasks|deployment|deployments|service|services|pr|prs|branch|branches|env|envs|environment|environments)\b/i;
+
+const REMAINDER_DOMAIN_STEMS: Record<string, string> = {
+  label: 'label',
+  labels: 'label',
+  connector: 'connector',
+  connectors: 'connector',
+  account: 'account',
+  accounts: 'account',
+  task: 'task',
+  tasks: 'task',
+  deployment: 'deploy',
+  deployments: 'deploy',
+  service: 'service',
+  services: 'service',
+  pr: 'pr',
+  prs: 'pr',
+  branch: 'branch',
+  branches: 'branch',
+  env: 'env',
+  envs: 'env',
+  environment: 'env',
+  environments: 'env',
+};
+
+function matchesRemainderRefForAsk(clause: string, askText: string): boolean {
+  if (GENERIC_REMAINDER_REF_RE.test(clause)) {
+    const leadVerb = clause.match(/^(?:please\s+)?([a-z]+)\b/i)?.[1]?.toLowerCase();
+    if (
+      leadVerb &&
+      SOLE_ASK_GENERIC_ACTION_VERBS.has(leadVerb) &&
+      !askText.toLowerCase().includes(leadVerb)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  const domMatch = clause.match(DOMAIN_REMAINDER_REF_RE);
+  if (!domMatch) return false;
+  const stem = REMAINDER_DOMAIN_STEMS[domMatch[1].toLowerCase()];
+  return Boolean(stem && askText.toLowerCase().includes(stem));
+}
 
 const SOLE_ASK_GENERIC_ACTION_VERBS = new Set([
   'deploy', 'merge', 'ship', 'release', 'publish', 'push', 'rebase', 'rollback', 'restart',
@@ -1128,7 +1210,7 @@ function evaluateMultiAskUserMessage(
 
     const stripped = stripLeadingConjunction(unquoted);
     const isExplicitExclusionClause =
-      /^(?:not(?:\s+(?:for|to|into|on|about|yet))?\b|except(?:\s+for)?\b|other\s+than\b|skip(?:ping)?\b)/i.test(
+      /^(?:not(?:\s+(?:for|to|into|on|about|yet))?\b|except(?:\s+for)?\b|apart\s+from\b|other\s+than\b|aside\s+from\b|excluding\b|besides\b|skip(?:ping)?\b)/i.test(
         stripped
       );
     const isExplicitHoldOrDeferClause = CLAUSE_HOLD_OR_DEFER_VERB_RE.test(stripped);
@@ -1183,7 +1265,7 @@ function evaluateMultiAskUserMessage(
       if (eligibleOpenAsks.length !== 1 || allMatchedCycleKeys.length > 0 || hasPluralAll) {
         return false;
       }
-      if (REMAINDER_REF_RE.test(stripped)) return true;
+      if (matchesRemainderRefForAsk(stripped, ask.askText)) return true;
       if (ask.isAuthAsk) return false;
 
       const askTokens = tokenizeTopicText(ask.askText);
@@ -1200,9 +1282,9 @@ function evaluateMultiAskUserMessage(
         }
       }
 
-      // (a) Short concise confirmation / approval / option-selector replies
+      // (a) Short concise confirmation / approval / option-selector replies (never pure acknowledgments)
       if (
-        /^(?:(?:yes|yep|yeah|sure|ok(?:ay)?|alright|agreed|confirmed|lgtm|approved?)(?:[,.\s!]+(?:please\s+)?(?:go\s+ahead|proceed|do\s+it|continue|approved?|confirmed|thanks|thank\s+you))*|(?:please\s+)?(?:do\s+it|approve(?:\s+(?:it|this|that))?|go\s+ahead(?:\s+and\s+do\s+it)?|proceed(?:\s+with\s+(?:it|this|that))?)(?:[,.\s!]+(?:please|thanks|thank\s+you))*)[.!\s]*$/i.test(
+        /^(?:(?:yes|yep|yeah|agreed|confirmed|lgtm|approved?)(?:[,.\s!]+(?:please\s+)?(?:go\s+ahead|proceed|do\s+it|continue|approved?|confirmed|thanks|thank\s+you))*|(?:ok(?:ay)?|sure|alright)[,.\s!]+(?:please\s+)?(?:go\s+ahead|proceed|do\s+it|approved?|confirmed)(?:[,.\s!]+(?:please|thanks|thank\s+you))*|(?:please\s+)?(?:do\s+it|approve(?:\s+(?:it|this|that))?|go\s+ahead(?:\s+and\s+do\s+it)?|proceed(?:\s+with\s+(?:it|this|that))?)(?:[,.\s!]+(?:please|thanks|thank\s+you))*)[.!\s]*$/i.test(
           stripped
         )
       ) {
@@ -1278,7 +1360,7 @@ function evaluateMultiAskUserMessage(
       }
     }
     if (!handledAnyAsk && allMatchedCycleKeys.length === 0 && !hasPluralAll) {
-      if ((isDecisionNeg || isAuthNeg) && REMAINDER_REF_RE.test(stripped)) {
+      if ((isDecisionNeg || isAuthNeg) && (GENERIC_REMAINDER_REF_RE.test(stripped) || DOMAIN_REMAINDER_REF_RE.test(stripped))) {
         // Explicit remainder hold/deferral (e.g. "Deploy Copper only, leave the rest pending.")
         // vetoes every sibling NOT explicitly approved rather than cancelling the approved target.
         if (isDecisionNeg) hasRemainderDecisionVeto = true;
@@ -1608,29 +1690,69 @@ export function extractDraftBlocks(text: string): {
   return results;
 }
 
-// An auth card waits for the operator to perform a step. A login mentioned as a
-// feature, an object to share or a future prerequisite is an ordinary ask.
+// An auth card waits for the operator to perform a step. Restore main's broad
+// sign-in / SSO / OAuth / grant / credential match while subtracting PR reviews,
+// login UI/page/copy/design tasks, negations, future conditionals, and credential shares.
 function asksForAuthentication(text: string): boolean {
-  const clauses = text.replace(/[*`_]/g, '')
-    .replace(/\b(?:pr|pull request)\s+#\d+\s*:\s*[^\n.!?]+/gi, '')
-    .split(/(?:\n|[.!?;:]\s+|,\s+(?:then\s+)?|\s+and\s+then\s+)/);
+  const cleaned = text
+    .replace(/[*`_]/g, '')
+    .replace(/\[\s*(?:pr|pull request)\s+#\d+[^\]]*\]/gi, '')
+    .replace(/\b(?:pr|pull request)\s+#\d+\s*:\s*[^\n.!?]+/gi, '');
+  const clauses = cleaned.split(
+    /(?:\n|[.!?;]\s+|:\s+(?=(?:sign|log|re-?auth|run|open|use|follow|visit|click|complete|finish|approve|grant|enter|paste|submit|aws|sso|oauth))|,\s+(?:then\s+)?|\s+and\s+then\s+)/i
+  );
   return clauses.some((clause) => {
-    const action = clause.trim()
+    const action = clause
+      .trim()
       .replace(/^(?:[-•]\s+|\d+[.)]\s*)/, '')
-      .replace(/^(?:(?:can|could|would|will)\s+you\s+|you\s+(?:must|need to|have to|should)\s+|(?:i|we)\s+need\s+you\s+to\s+|(?:please|kindly|now|then)\s+)+/i, '');
+      .replace(
+        /^(?:(?:can|could|would|will)\s+you\s+|you\s+(?:must|need to|have to|should)\s+|(?:i|we)\s+need\s+you\s+to\s+|(?:please|kindly|now|then)\s+)+/i,
+        ''
+      );
+    if (!action) return false;
     if (/^(?:review|approve|merge)\b.*\b(?:pr|pull request)\b/i.test(action)) return false;
-    if (/^(?:use|open|follow|visit|click)\s+.+?\s+(?:and|to)\s+(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|re-?auth(?:enticate)?)\b/i.test(action)) return true;
-    if (/^(?:sign[ -]?into|log[ -]?into|re-?auth(?:enticate)?)(?=$|[.!?]|\s+)(?!\s+(?:page|flow|feature|screen|form|test|button|design|ui|ux|styling|copy|text|bug|issue|error)\b)/i.test(action)) return true;
-    if (/^(?:sign[ -]?in|log[ -]?in)(?=$|[.!?]|\s+(?:to|into|with|via|using|as|on|at|for|again|here|now|first|before|and|so|through|from|the|your|aws|sso|oauth|https?)\b)/i.test(action)) return true;
-    if (/^(?:run\s+[\w-]+(?:\s+[\w-]+){0,2}\s+login|(?:aws\s+sso|gh\s+auth|gcloud\s+auth|az|npm|pnpm|docker|fly(?:\s+auth)?|vercel|stripe|tailscale|heroku|wrangler|supabase|firebase)\s+login)(?:$|[.!?]|\s+--|\s+-)/i.test(action)) return true;
-    if (/^(?:complete|finish|renew|refresh|perform)\s+(?:[\w.-]+\s+){0,5}(?:sign[ -]?in|log[ -]?in|re-?auth(?:entication)?|authentication|authorization|mfa|2fa)\b(?!\s+(?:page|flow|feature|screen|form|test|button|design|ui|ux|styling|copy|text)\b)/i.test(action)) return true;
-    if (/^(?:approve|allow|file|renew|extend|confirm|authorize|grant)\s+(?:[\w-]+\s+){0,5}(?:grant|access|permissions?|role|oauth consent|sso request|mfa|2fa)\b(?!\s+(?:page|flow|feature|screen|form|test|button|design|ui|ux|styling|copy|text|controls?)\b)/i.test(action)) return true;
+    if (/^(?:do\s+not|don['’]?t|never)\b/i.test(action)) return false;
+    if (/^(?:once|when|after|if|until|before)\s+you\b/i.test(action)) return false;
+    if (/^(?:it|this|that)\s+will\s+(?:need|require)\b/i.test(action)) return false;
+    if (/^(?:send|share|give|forward)\b[^.\n]{0,50}\blog[ -]?in\b/i.test(action)) return false;
     if (
-      !/^(?:review|fix|check|test|update|build|add|design|style|write|edit|discuss)\b/i.test(action) &&
-      !/\b(?:page|flow|feature|screen|form|button|design|ui|ux|styling|copy)\b/i.test(action) &&
-      /\b(?:sign[ -]?in|log[ -]?in|re-?auth(?:entication)?|authentication|authorization|sso|oauth|mfa|2fa|access\s+grant)\s+(?:is\s+)?(?:needed|required|expired|pending)\b/i.test(action)
-    ) return true;
-    return /^(?:enter|type|use|provide|paste|submit|confirm|verify|approve)\s+(?:(?:your|the|this|a|an|aws|sso|oauth|six-digit|6-digit)\s+){0,4}(?:device[ -]code|verification code|one[ -]time (?:code|password)|otp|mfa|2fa|authenticator code)\b/i.test(action);
+      /^(?:fix|review|test|check|build|add|design|style|write|edit|update|discuss|debug|refactor|implement|should\s+(?:i|we)\s+(?:add|build|fix|test|change|update|remove|refactor|review))\b/i.test(
+        action
+      )
+    ) {
+      return false;
+    }
+    if (
+      /\b(?:sign[ -]?in|log[ -]?in|sso|oauth|mfa|2fa|auth(?:entication|orization)?|access|device[ -]code)\s+(?:page|flow|feature|screen|form|button|design|ui|ux|styling|copy|text|bug|issue|error|prompt|setup\s+page|controls?)\b/i.test(
+        action
+      )
+    ) {
+      return false;
+    }
+    if (
+      /\b(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|sso|oauth|reauth|re-?auth(?:enticate|entication)?|search\s+console|2fa|mfa|otp|device[ -]code|verification\s+code|productionmaintenance)\b/i.test(
+        action
+      )
+    ) {
+      return true;
+    }
+    if (
+      /\baws\b[^.\n]{0,40}\b(?:grant|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|console|session|credentials?|access)\b|\b(?:grant|auth(?:enticat(?:e|ion)|oriz(?:e|ation))?|console|session|credentials?|access|file)\b[^.\n]{0,40}\baws\b/i.test(
+        action
+      )
+    ) {
+      return true;
+    }
+    if (
+      /\b(?:grant\s+(?:the\s+|my\s+|our\s+|[\w-]+\s+){0,4}(?:access|permissions?|role|approval|aws|sso)|(?:file|approve|allow|renew|extend|confirm|authorize)\s+(?:the\s+|this\s+|a\s+|an\s+|[\w-]+\s+){0,4}(?:access(?:\s+(?:grant|request))?|grant|permissions?|role|oauth\s+consent|sso\s+request))\b/i.test(
+        action
+      )
+    ) {
+      return true;
+    }
+    return /\b(?:rotate|revoke|renew|refresh|expired|missing|provide|enter|paste|re-?enter|unlock|add|share|set|configure)\b[^.\n]{0,40}\b(?:api\s+key|credential|secret|password|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b|\b(?:api\s+key|credential|secret|(?<!design[\s-]|color[\s-]|css[\s-]|context[\s-]|input[\s-]|output[\s-]|prompt[\s-]|max[\s-])token(?![\s-]+(?:bucket|limit|budget|count|window|usage|length|size|rate|cost)))\b[^.\n]{0,30}\b(?:expired|invalid|revoked|missing|required)\b/i.test(
+      action
+    );
   });
 }
 
@@ -1717,7 +1839,7 @@ async function runT3SqlDetailed<T>(
     const { stdout } = await execFileAsync(
       config.t3HistoryBin,
       ['sql', '--json', '--max-rows', '400', '--timeout', '15', query],
-      { maxBuffer: 12 * 1024 * 1024, timeout: 20000 }
+      { maxBuffer: 32 * 1024 * 1024, timeout: 20000 }
     );
     const parsed = JSON.parse(stdout);
     return Array.isArray(parsed)
@@ -2676,7 +2798,114 @@ const DISPATCH_MATCH_BACKWARD_MS = 15_000;
 const DISPATCH_MATCH_FORWARD_MS = 10 * 60_000;
 const THREAD_MSG_WINDOW_SIZE = 60;
 const THREAD_DEEP_MSG_CEILING = 500;
-const THREAD_DEEP_PAGE_SIZE = 220;
+const INITIAL_MSG_THREAD_BATCH_SIZE = 20;
+const DEEP_BACKFILL_MAX_ROWS_PER_BATCH = 1000;
+const DEEP_BACKFILL_MAX_THREADS_PER_BATCH = 20;
+const T3_SQL_BATCH_CONCURRENCY = 4;
+const MAX_DEEP_SCAN_CACHE_ENTRIES = 500;
+
+interface DeepThreadScanCacheEntry {
+  signature: string;
+  olderMessages: RawCollectedMsgRow[];
+}
+
+const deepThreadScanCache = new Map<string, DeepThreadScanCacheEntry>();
+
+function getDeepScanCacheKey(config: RuntimeConfig, threadId: string): string {
+  return `${config.t3DataDir || ''}\0${config.t3HistoryBin || ''}\0${threadId}`;
+}
+
+function getCachedDeepScan(key: string, signature: string): RawCollectedMsgRow[] | null {
+  const entry = deepThreadScanCache.get(key);
+  if (!entry || entry.signature !== signature) return null;
+  deepThreadScanCache.delete(key);
+  deepThreadScanCache.set(key, entry);
+  return entry.olderMessages;
+}
+
+function setCachedDeepScan(key: string, signature: string, olderMessages: RawCollectedMsgRow[]): void {
+  if (deepThreadScanCache.has(key)) {
+    deepThreadScanCache.delete(key);
+  } else if (deepThreadScanCache.size >= MAX_DEEP_SCAN_CACHE_ENTRIES) {
+    const oldestKey = deepThreadScanCache.keys().next().value;
+    if (oldestKey !== undefined) deepThreadScanCache.delete(oldestKey);
+  }
+  deepThreadScanCache.set(key, { signature, olderMessages });
+}
+
+function hasUnscopedDoneBoundary(msgs: readonly RawCollectedMsgRow[]): boolean {
+  let sawScopedUser = false;
+  for (const m of msgs) {
+    if (m.role === 'user') {
+      sawScopedUser = /^\[Re: [^\n]+\]\r?\n/i.test(m.text ?? '');
+      continue;
+    }
+    if (m.role !== 'assistant' || !m.text) continue;
+    const parsed = parseClosingBlock(m.text, m.created_at);
+    if (!parsed) continue;
+    if (parsed.state === 'DONE') {
+      if (!sawScopedUser) return true;
+      sawScopedUser = false;
+    } else {
+      sawScopedUser = false;
+    }
+  }
+  return false;
+}
+
+function sortCollectedMsgsAsc(rows: RawCollectedMsgRow[]): RawCollectedMsgRow[] {
+  return rows.sort((a, b) => {
+    if (a.created_at !== b.created_at) return a.created_at < b.created_at ? -1 : 1;
+    if (a.message_id !== b.message_id) return a.message_id < b.message_id ? -1 : 1;
+    return 0;
+  });
+}
+
+function unpackGroupedMessageRows(
+  rows: readonly (Partial<RawCollectedMsgRow> & { msgs_json?: string | null })[]
+): RawCollectedMsgRow[] {
+  const out: RawCollectedMsgRow[] = [];
+  for (const row of rows) {
+    if (!row) continue;
+    if (typeof row.msgs_json === 'string') {
+      try {
+        const parsed = JSON.parse(row.msgs_json);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item.message_id === 'string' && typeof item.thread_id === 'string') {
+              out.push(item as RawCollectedMsgRow);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed grouped JSON
+      }
+    } else if (typeof row.message_id === 'string' && typeof row.thread_id === 'string') {
+      out.push(row as RawCollectedMsgRow);
+    }
+  }
+  return out;
+}
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      while (nextIdx < items.length) {
+        const idx = nextIdx++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    })
+  );
+  return results;
+}
 type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
 
 /** One receipt per echo. A receipt with a T3 ID can never claim a different turn by text. */
@@ -3302,15 +3531,19 @@ async function filterInactiveAndQueuedT3Messages(
   let turnItemsTableMissing = false;
   let firstMetadataError: string | null = runsMetadataError;
 
-  for (let i = 0; i < threadIds.length && turnItemsAvailable; i += 50) {
-    const chunk = threadIds.slice(i, i + 50);
+  // Query 1: Single batched presence query across all scanned threads (1 row per thread via GROUP BY).
+  for (let i = 0; i < threadIds.length && turnItemsAvailable; i += 350) {
+    const chunk = threadIds.slice(i, i + 350);
     const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-    const res = await runT3SqlDetailed<{ thread_id: string; type: string }>(
+    const res = await runT3SqlDetailed<{ thread_id: string; has_assistant?: number; type?: string }>(
       config,
-      `SELECT DISTINCT thread_id, type
+      `SELECT
+        thread_id,
+        MAX(CASE WHEN type = 'assistant_message' THEN 1 ELSE 0 END) AS has_assistant
       FROM orchestration_v2_projection_turn_items
       WHERE thread_id IN (${idList})
         AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
+      GROUP BY thread_id
       LIMIT 400`
     );
     if (res.error) {
@@ -3326,44 +3559,71 @@ async function filterInactiveAndQueuedT3Messages(
     for (const r of res.rows) {
       if (!r || typeof r.thread_id !== 'string') continue;
       threadsUsingTurnItems.add(r.thread_id);
-      if (r.type === 'assistant_message') {
+      if (Number(r.has_assistant) === 1 || r.type === 'assistant_message') {
         threadsWithAssistantTurnItems.add(r.thread_id);
       }
     }
   }
 
+  // Query 2: Batched turn_items detail lookup grouped per thread (1 row per thread via json_group_array),
+  // chunked only by SQL argument-length budget so large sync passes use ~1-2 queries instead of dozens.
   const turnItemByThreadAndMsg = new Map<string, RawTurnItemMetaRow>();
   const turnItemsFailedThreads = new Set<string>();
   if (turnItemsAvailable && threadsUsingTurnItems.size > 0) {
-    const pairs: { threadId: string; messageId: string }[] = [];
+    const TI_MSG_IDS_CHAR_BUDGET = 22_000;
+    interface TurnItemBatch {
+      threadIds: Set<string>;
+      msgIds: Set<string>;
+      msgIdChars: number;
+    }
+    const tiBatches: TurnItemBatch[] = [];
+    let currentBatch: TurnItemBatch = { threadIds: new Set(), msgIds: new Set(), msgIdChars: 0 };
     for (const tid of threadsUsingTurnItems) {
       for (const m of msgsByThread.get(tid) ?? []) {
-        if (m.message_id) pairs.push({ threadId: tid, messageId: m.message_id });
+        if (!m.message_id) continue;
+        const estChars = m.message_id.length + 4;
+        if (
+          currentBatch.msgIds.size > 0 &&
+          (currentBatch.msgIdChars + estChars > TI_MSG_IDS_CHAR_BUDGET ||
+            (currentBatch.threadIds.size >= 200 && !currentBatch.threadIds.has(tid)))
+        ) {
+          tiBatches.push(currentBatch);
+          currentBatch = { threadIds: new Set(), msgIds: new Set(), msgIdChars: 0 };
+        }
+        currentBatch.threadIds.add(tid);
+        if (!currentBatch.msgIds.has(m.message_id)) {
+          currentBatch.msgIds.add(m.message_id);
+          currentBatch.msgIdChars += estChars;
+        }
       }
     }
-    for (let i = 0; i < pairs.length; i += 120) {
-      const chunk = pairs.slice(i, i + 120);
-      const chunkThreadIds = Array.from(new Set(chunk.map((p) => p.threadId)));
-      const chunkMsgIds = Array.from(new Set(chunk.map((p) => p.messageId)));
+    if (currentBatch.msgIds.size > 0) tiBatches.push(currentBatch);
+
+    const tiResults = await runWithConcurrency(tiBatches, T3_SQL_BATCH_CONCURRENCY, async (batch) => {
+      const chunkThreadIds = Array.from(batch.threadIds);
+      const chunkMsgIds = Array.from(batch.msgIds);
       const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
       const mIds = chunkMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-      const res = await runT3SqlDetailed<RawTurnItemMetaRow>(
+      const res = await runT3SqlDetailed<{ thread_id: string; items_json?: string | null } & Partial<RawTurnItemMetaRow>>(
         config,
         `SELECT
-          turn_item_id,
           thread_id,
-          type,
-          status,
-          updated_at,
-          json_extract(payload_json, '$.runId') AS run_id,
-          json_extract(payload_json, '$.turnId') AS turn_id,
-          json_extract(payload_json, '$.messageId') AS message_id,
-          json_extract(payload_json, '$.inputIntent') AS input_intent,
-          json_extract(payload_json, '$.startedAt') AS started_at,
-          json_extract(payload_json, '$.completedAt') AS completed_at,
-          json_extract(payload_json, '$.queuePosition') AS queue_position,
-          json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
-          json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+          json_group_array(json_object(
+            'turn_item_id', turn_item_id,
+            'thread_id', thread_id,
+            'type', type,
+            'status', status,
+            'updated_at', updated_at,
+            'run_id', json_extract(payload_json, '$.runId'),
+            'turn_id', json_extract(payload_json, '$.turnId'),
+            'message_id', json_extract(payload_json, '$.messageId'),
+            'input_intent', json_extract(payload_json, '$.inputIntent'),
+            'started_at', json_extract(payload_json, '$.startedAt'),
+            'completed_at', json_extract(payload_json, '$.completedAt'),
+            'queue_position', json_extract(payload_json, '$.queuePosition'),
+            'promoted_to_steer', json_extract(payload_json, '$.promotedToSteer'),
+            'promoted_to_steering', json_extract(payload_json, '$.promotedToSteering')
+          )) AS items_json
         FROM orchestration_v2_projection_turn_items
         WHERE thread_id IN (${tIds})
           AND type IN ('user_message', 'assistant_message')
@@ -3371,64 +3631,118 @@ async function filterInactiveAndQueuedT3Messages(
             json_extract(payload_json, '$.messageId') IN (${mIds})
             OR turn_item_id IN (${mIds})
           )
+        GROUP BY thread_id
         LIMIT 400`
       );
+      return { chunkThreadIds, res };
+    });
+
+    for (const { chunkThreadIds, res } of tiResults) {
       if (res.error) {
         for (const tid of chunkThreadIds) turnItemsFailedThreads.add(tid);
         firstMetadataError ??= res.error;
         continue;
       }
-      for (const ti of res.rows) {
-        if (
-          !ti ||
-          typeof ti.turn_item_id !== 'string' ||
-          typeof ti.thread_id !== 'string' ||
-          (ti.type !== 'user_message' && ti.type !== 'assistant_message')
-        ) {
-          continue;
+      for (const row of res.rows) {
+        if (!row) continue;
+        let items: RawTurnItemMetaRow[] = [];
+        if (typeof row.items_json === 'string') {
+          try {
+            const parsed = JSON.parse(row.items_json);
+            if (Array.isArray(parsed)) items = parsed as RawTurnItemMetaRow[];
+          } catch {
+            // ignore malformed grouped JSON
+          }
+        } else if (typeof row.turn_item_id === 'string') {
+          items = [row as RawTurnItemMetaRow];
         }
-        const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
-        const primaryKey = `${ti.thread_id}\0${msgKey}`;
-        if (!turnItemByThreadAndMsg.has(primaryKey)) {
-          turnItemByThreadAndMsg.set(primaryKey, ti);
-        }
-        const idKey = `${ti.thread_id}\0${ti.turn_item_id}`;
-        if (!turnItemByThreadAndMsg.has(idKey)) {
-          turnItemByThreadAndMsg.set(idKey, ti);
+        for (const ti of items) {
+          if (
+            !ti ||
+            typeof ti.turn_item_id !== 'string' ||
+            typeof ti.thread_id !== 'string' ||
+            (ti.type !== 'user_message' && ti.type !== 'assistant_message')
+          ) {
+            continue;
+          }
+          const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
+          const primaryKey = `${ti.thread_id}\0${msgKey}`;
+          if (!turnItemByThreadAndMsg.has(primaryKey)) {
+            turnItemByThreadAndMsg.set(primaryKey, ti);
+          }
+          const idKey = `${ti.thread_id}\0${ti.turn_item_id}`;
+          if (!turnItemByThreadAndMsg.has(idKey)) {
+            turnItemByThreadAndMsg.set(idKey, ti);
+          }
         }
       }
     }
   }
 
-  const runLookupItems: { threadId: string; userMsgId: string | null; runIds: string[] }[] = [];
+  // Query 3: Batched projection_runs detail lookup grouped per thread (1 row per thread via json_group_array),
+  // chunked only by SQL argument-length budget.
+  const RUNS_PRED_CHAR_BUDGET = 42_000;
+  interface RunLookupBatch {
+    threadIds: Set<string>;
+    runIds: Set<string>;
+    userMsgIds: Set<string>;
+    predChars: number;
+  }
+  const runBatches: RunLookupBatch[] = [];
+  let currentRunBatch: RunLookupBatch = {
+    threadIds: new Set(),
+    runIds: new Set(),
+    userMsgIds: new Set(),
+    predChars: 0,
+  };
+  let hasRunLookupItems = false;
+
   for (const tid of threadIds) {
     for (const m of msgsByThread.get(tid) ?? []) {
       const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
       const rIds = [nonEmptyString(m.run_id), nonEmptyString(ti?.run_id), nonEmptyString(ti?.turn_id)].filter(
         (id): id is string => id !== null
       );
-      if (m.role === 'user' || rIds.length > 0) {
-        runLookupItems.push({
-          threadId: tid,
-          userMsgId: m.role === 'user' && m.message_id ? m.message_id : null,
-          runIds: rIds,
-        });
+      const userMsgId = m.role === 'user' && m.message_id ? m.message_id : null;
+      if (!userMsgId && rIds.length === 0) continue;
+      hasRunLookupItems = true;
+      const addedChars =
+        rIds.reduce((sum, id) => sum + (currentRunBatch.runIds.has(id) ? 0 : id.length + 4), 0) +
+        (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId) ? userMsgId.length + 4 : 0);
+      if (
+        (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) &&
+        (currentRunBatch.predChars + addedChars > RUNS_PRED_CHAR_BUDGET ||
+          (currentRunBatch.threadIds.size >= 200 && !currentRunBatch.threadIds.has(tid)))
+      ) {
+        runBatches.push(currentRunBatch);
+        currentRunBatch = { threadIds: new Set(), runIds: new Set(), userMsgIds: new Set(), predChars: 0 };
+      }
+      currentRunBatch.threadIds.add(tid);
+      for (const id of rIds) {
+        if (!currentRunBatch.runIds.has(id)) {
+          currentRunBatch.runIds.add(id);
+          currentRunBatch.predChars += id.length + 4;
+        }
+      }
+      if (userMsgId && !currentRunBatch.userMsgIds.has(userMsgId)) {
+        currentRunBatch.userMsgIds.add(userMsgId);
+        currentRunBatch.predChars += userMsgId.length + 4;
       }
     }
+  }
+  if (currentRunBatch.runIds.size > 0 || currentRunBatch.userMsgIds.size > 0) {
+    runBatches.push(currentRunBatch);
   }
 
   const runsByRunId = new Map<string, RawRunMetaRow>();
   const runsByThreadAndUserMsgId = new Map<string, RawRunMetaRow[]>();
-  let runsAvailable = true;
   let runsQueryFailed = Boolean(runsMetadataError);
   let legacyRunsSchema = false;
-  for (let i = 0; i < runLookupItems.length && runsAvailable; i += 80) {
-    const chunk = runLookupItems.slice(i, i + 80);
-    const chunkThreadIds = Array.from(new Set(chunk.map((c) => c.threadId)));
-    const chunkRunIds = Array.from(new Set(chunk.flatMap((c) => c.runIds)));
-    const chunkUserMsgIds = Array.from(
-      new Set(chunk.map((c) => c.userMsgId).filter((id): id is string => id !== null))
-    );
+
+  const runResults = await runWithConcurrency(runBatches, T3_SQL_BATCH_CONCURRENCY, async (batch) => {
+    const chunkThreadIds = Array.from(batch.threadIds);
+    const chunkRunIds = Array.from(batch.runIds);
+    const chunkUserMsgIds = Array.from(batch.userMsgIds);
     const predicates: string[] = [];
     if (chunkRunIds.length > 0) {
       predicates.push(`run_id IN (${chunkRunIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
@@ -3438,50 +3752,74 @@ async function filterInactiveAndQueuedT3Messages(
         `json_extract(payload_json, '$.userMessageId') IN (${chunkUserMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`
       );
     }
-    if (predicates.length === 0) continue;
+    if (predicates.length === 0) return { rows: [], error: null, stderr: '' };
     const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
-    const res = await runT3SqlDetailed<RawRunMetaRow>(
+    return runT3SqlDetailed<{ thread_id: string; runs_json?: string | null } & Partial<RawRunMetaRow>>(
       config,
       `SELECT
-        run_id,
         thread_id,
-        status,
-        requested_at,
-        completed_at,
-        provider,
-        json_extract(payload_json, '$.userMessageId') AS user_message_id,
-        json_extract(payload_json, '$.startedAt') AS started_at,
-        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
-        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
-        json_extract(payload_json, '$.queuePosition') AS queue_position,
-        json_extract(payload_json, '$.queueHeld') AS queue_held
+        json_group_array(json_object(
+          'run_id', run_id,
+          'thread_id', thread_id,
+          'status', status,
+          'requested_at', requested_at,
+          'completed_at', completed_at,
+          'provider', provider,
+          'user_message_id', json_extract(payload_json, '$.userMessageId'),
+          'started_at', json_extract(payload_json, '$.startedAt'),
+          'work_started_at', json_extract(payload_json, '$.workStartedAt'),
+          'payload_completed_at', json_extract(payload_json, '$.completedAt'),
+          'queue_position', json_extract(payload_json, '$.queuePosition'),
+          'queue_held', json_extract(payload_json, '$.queueHeld')
+        )) AS runs_json
       FROM orchestration_v2_projection_runs
       WHERE thread_id IN (${tIds})
         AND (${predicates.join(' OR ')})
-      ORDER BY requested_at DESC
+      GROUP BY thread_id
       LIMIT 400`
     );
+  });
+
+  for (const res of runResults) {
     if (res.error) {
-      runsAvailable = false;
       if (isLegacyRunsSchemaError(res.stderr)) {
         legacyRunsSchema = true;
       } else {
         runsQueryFailed = true;
         firstMetadataError ??= res.error;
       }
-      break;
+      continue;
     }
-    for (const r of res.rows) {
-      if (!r || typeof r.run_id !== 'string' || typeof r.thread_id !== 'string' || typeof r.status !== 'string') {
-        continue;
+    for (const row of res.rows) {
+      if (!row) continue;
+      let runRows: RawRunMetaRow[] = [];
+      if (typeof row.runs_json === 'string') {
+        try {
+          const parsed = JSON.parse(row.runs_json);
+          if (Array.isArray(parsed)) runRows = parsed as RawRunMetaRow[];
+        } catch {
+          // ignore malformed grouped JSON
+        }
+      } else if (typeof row.run_id === 'string') {
+        runRows = [row as RawRunMetaRow];
       }
-      runsByRunId.set(r.run_id, r);
-      const uMsgId = nonEmptyString(r.user_message_id);
-      if (uMsgId) {
-        const key = `${r.thread_id}\0${uMsgId}`;
-        const list = runsByThreadAndUserMsgId.get(key) ?? [];
-        list.push(r);
-        runsByThreadAndUserMsgId.set(key, list);
+      runRows.sort((a, b) => {
+        const ra = a?.requested_at ?? '';
+        const rb = b?.requested_at ?? '';
+        return ra < rb ? 1 : ra > rb ? -1 : 0;
+      });
+      for (const r of runRows) {
+        if (!r || typeof r.run_id !== 'string' || typeof r.thread_id !== 'string' || typeof r.status !== 'string') {
+          continue;
+        }
+        runsByRunId.set(r.run_id, r);
+        const uMsgId = nonEmptyString(r.user_message_id);
+        if (uMsgId) {
+          const key = `${r.thread_id}\0${uMsgId}`;
+          const list = runsByThreadAndUserMsgId.get(key) ?? [];
+          list.push(r);
+          runsByThreadAndUserMsgId.set(key, list);
+        }
       }
     }
   }
@@ -3489,7 +3827,7 @@ async function filterInactiveAndQueuedT3Messages(
   // If turn_items table was absent on a modern v2 database (whose runs table has run_id/payload_json,
   // or whose runs lookup also failed), treat turn_items metadata as unavailable rather than empty.
   if (turnItemsTableMissing) {
-    if (runLookupItems.length === 0 && !runsQueryFailed && !legacyRunsSchema) {
+    if (!hasRunLookupItems && !runsQueryFailed && !legacyRunsSchema) {
       const probe = await runT3SqlDetailed<{ run_id: string }>(
         config,
         `SELECT run_id FROM orchestration_v2_projection_runs LIMIT 1`
@@ -3715,25 +4053,55 @@ export async function collectFromT3(
     };
   }
 
-  // 1b. Active non-excluded T3 projects for direct New Workstream launch
+  // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');
-  const projectsRes = await runT3Sql<{
-    project_id: string;
-    title: string;
-    default_model_selection_json: string | null;
-  }>(
-    config,
-    `SELECT
-      p.project_id,
-      p.title,
-      p.default_model_selection_json
-    FROM projection_projects p
-    WHERE p.deleted_at IS NULL
-      AND p.archived_at IS NULL
-      ${projectTitleExclSql}
-    ORDER BY p.title COLLATE NOCASE ASC
-    LIMIT 100`
-  );
+  const [projectsRes, workersRes, runsRes, liveRuns] = await Promise.all([
+    runT3Sql<{
+      project_id: string;
+      title: string;
+      default_model_selection_json: string | null;
+    }>(
+      config,
+      `SELECT
+        p.project_id,
+        p.title,
+        p.default_model_selection_json
+      FROM projection_projects p
+      WHERE p.deleted_at IS NULL
+        AND p.archived_at IS NULL
+        ${projectTitleExclSql}
+      ORDER BY p.title COLLATE NOCASE ASC
+      LIMIT 100`
+    ),
+    runT3Sql<RawWorkerRow>(
+      config,
+      `SELECT
+        s.thread_id AS parent_id,
+        COALESCE(json_extract(s.payload_json, '$.title'), s.subagent_id) AS title,
+        COALESCE(s.status, 'idle') AS status,
+        s.updated_at
+      FROM orchestration_v2_projection_subagents s
+      JOIN orchestration_v2_projection_threads pt ON pt.thread_id = s.thread_id
+      WHERE s.updated_at >= '${since24h}'
+        AND pt.deleted_at IS NULL
+        AND pt.archived_at IS NULL
+        ${parentTitleExclSql}
+      ORDER BY s.updated_at DESC
+      LIMIT 200`
+    ),
+    runT3Sql<{ acct: string; runs: number; failed: number }>(
+      config,
+      `SELECT
+        COALESCE(provider_instance_id, provider) AS acct,
+        COUNT(*) AS runs,
+        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+      FROM orchestration_v2_projection_runs
+      WHERE requested_at >= '${since24h}'
+      GROUP BY 1`
+    ),
+    collectActiveRunsByThread(config),
+  ]);
+
   const projects: T3Project[] = projectsRes.rows
     .filter((p) => isValidProjectId(p.project_id) && !isExcludedThreadTitle(config, p.title))
     .map((p) => {
@@ -3775,24 +4143,6 @@ export async function collectFromT3(
     return true;
   });
 
-  // 2. Fetch recent subagent workers (last 24h) from subagents projection
-  const workersRes = await runT3Sql<RawWorkerRow>(
-    config,
-    `SELECT
-      s.thread_id AS parent_id,
-      COALESCE(json_extract(s.payload_json, '$.title'), s.subagent_id) AS title,
-      COALESCE(s.status, 'idle') AS status,
-      s.updated_at
-    FROM orchestration_v2_projection_subagents s
-    JOIN orchestration_v2_projection_threads pt ON pt.thread_id = s.thread_id
-    WHERE s.updated_at >= '${since24h}'
-      AND pt.deleted_at IS NULL
-      AND pt.archived_at IS NULL
-      ${parentTitleExclSql}
-    ORDER BY s.updated_at DESC
-    LIMIT 200`
-  );
-
   const workersByParent = new Map<string, RawWorkerRow[]>();
   for (const w of workersRes.rows) {
     if (!w.parent_id) continue;
@@ -3801,20 +4151,6 @@ export async function collectFromT3(
     workersByParent.set(w.parent_id, arr);
   }
 
-  // 3. Provider run counts in last 24h & active/queued runs per thread
-  const [runsRes, liveRuns] = await Promise.all([
-    runT3Sql<{ acct: string; runs: number; failed: number }>(
-      config,
-      `SELECT
-        COALESCE(provider_instance_id, provider) AS acct,
-        COUNT(*) AS runs,
-        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-      FROM orchestration_v2_projection_runs
-      WHERE requested_at >= '${since24h}'
-      GROUP BY 1`
-    ),
-    collectActiveRunsByThread(config),
-  ]);
   const providerRuns24h = new Map<string, { runs: number; failed: number }>();
   for (const r of runsRes.rows) {
     providerRuns24h.set(r.acct, { runs: Number(r.runs), failed: Number(r.failed) });
@@ -3867,7 +4203,6 @@ export async function collectFromT3(
 
   const msgsByThread = new Map<string, RawCollectedMsgRow[]>();
   const rawScannedCountByThread = new Map<string, number>();
-  const THREAD_BATCH_SIZE = Math.floor(400 / THREAD_MSG_WINDOW_SIZE);
   const withMessages = topThreads.filter((thread) => thread.msg_count !== 0);
   const msgSelectColumns = `
           m.message_id,
@@ -3889,27 +4224,56 @@ export async function collectFromT3(
             THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
             ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
           END AS text`;
-  for (let b = 0; b < withMessages.length; b += THREAD_BATCH_SIZE) {
-    const batch = withMessages.slice(b, b + THREAD_BATCH_SIZE);
-    const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
-    const batchRes = await runT3Sql<RawCollectedMsgRow>(
-      config,
-      `WITH ranked AS (
-        SELECT
-          ${msgSelectColumns},
-          ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.message_id DESC) AS rn
-        FROM orchestration_v2_projection_messages m
-        WHERE m.thread_id IN (${idList})
-      )
-      SELECT
-        message_id, thread_id, role, created_by, created_at,
-        run_id, is_streaming, msg_started_at, msg_queue_position, msg_input_intent,
-        msg_status, msg_deleted_at, msg_cancelled_at, msg_canceled_at, text
-      FROM ranked
-      WHERE rn <= ${THREAD_MSG_WINDOW_SIZE}
-      ORDER BY thread_id, created_at ASC, message_id ASC`
-    );
+  const msgJsonObjectExpr = `json_object(
+          'message_id', message_id,
+          'thread_id', thread_id,
+          'role', role,
+          'created_by', created_by,
+          'created_at', created_at,
+          'run_id', run_id,
+          'is_streaming', is_streaming,
+          'msg_started_at', msg_started_at,
+          'msg_queue_position', msg_queue_position,
+          'msg_input_intent', msg_input_intent,
+          'msg_status', msg_status,
+          'msg_deleted_at', msg_deleted_at,
+          'msg_cancelled_at', msg_cancelled_at,
+          'msg_canceled_at', msg_canceled_at,
+          'text', text
+        )`;
 
+  const initialBatches: RawThreadRow[][] = [];
+  for (let b = 0; b < withMessages.length; b += INITIAL_MSG_THREAD_BATCH_SIZE) {
+    initialBatches.push(withMessages.slice(b, b + INITIAL_MSG_THREAD_BATCH_SIZE));
+  }
+
+  const initialBatchResults = await runWithConcurrency(
+    initialBatches,
+    T3_SQL_BATCH_CONCURRENCY,
+    async (batch) => {
+      const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
+      const batchRes = await runT3Sql<Partial<RawCollectedMsgRow> & { msgs_json?: string | null }>(
+        config,
+        `WITH ranked AS (
+          SELECT
+            ${msgSelectColumns},
+            ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.message_id DESC) AS rn
+          FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id IN (${idList})
+        )
+        SELECT
+          thread_id,
+          json_group_array(${msgJsonObjectExpr}) AS msgs_json
+        FROM ranked
+        WHERE rn <= ${THREAD_MSG_WINDOW_SIZE}
+        GROUP BY thread_id
+        LIMIT 400`
+      );
+      return { batch, batchRes };
+    }
+  );
+
+  for (const { batch, batchRes } of initialBatchResults) {
     if (batchRes.error) {
       return {
         cards: [],
@@ -3929,7 +4293,9 @@ export async function collectFromT3(
       };
     }
 
-    for (const m of batchRes.rows) {
+    const batchIds = new Set(batch.map((t) => t.thread_id));
+    for (const m of unpackGroupedMessageRows(batchRes.rows)) {
+      if (!batchIds.has(m.thread_id)) continue;
       const arr = msgsByThread.get(m.thread_id) ?? [];
       arr.push(m);
       msgsByThread.set(m.thread_id, arr);
@@ -3937,15 +4303,22 @@ export async function collectFromT3(
   }
 
   for (const [tid, list] of msgsByThread.entries()) {
+    sortCollectedMsgsAsc(list);
     rawScannedCountByThread.set(tid, list.length);
   }
 
-  // Busy-thread reconnect coverage: when a thread with open cards, unread activity, dispatched replies,
-  // active runs, or asks within the deep ceiling exceeds the initial 60-message window, page back up to
-  // THREAD_DEEP_MSG_CEILING so neither new buried asks nor resolution evidence get dropped after outages.
+  // Busy-thread reconnect coverage: only page back beyond the initial 60 messages when the
+  // initial 60-message window is full, has no unscoped DONE boundary, and the thread has open
+  // asks/activity requiring backfill. Reuse cached older messages when unchanged; otherwise fetch
+  // the remaining messages up to THREAD_DEEP_MSG_CEILING in batched single queries (never per-page loops).
   const deepCandidates = withMessages.filter((th) => {
     const initialCount = rawScannedCountByThread.get(th.thread_id) ?? 0;
-    if (th.msg_count <= initialCount || initialCount === 0) return false;
+    if (initialCount < THREAD_MSG_WINDOW_SIZE || th.msg_count <= initialCount) return false;
+    const existing = msgsByThread.get(th.thread_id) ?? [];
+    if (hasUnscopedDoneBoundary(existing)) {
+      deepThreadScanCache.delete(getDeepScanCacheKey(config, th.thread_id));
+      return false;
+    }
     return (
       openThreadSet.has(th.thread_id) ||
       runtimeThreadIds.has(th.thread_id) ||
@@ -3956,44 +4329,106 @@ export async function collectFromT3(
     );
   });
 
+  interface UncachedDeepCandidate {
+    th: RawThreadRow;
+    cacheKey: string;
+    sig: string;
+    expectedOlder: number;
+  }
+  const uncachedDeepCandidates: UncachedDeepCandidate[] = [];
+
   for (const th of deepCandidates) {
     const existing = msgsByThread.get(th.thread_id) ?? [];
-    const seenMsgIds = new Set(existing.map((m) => m.message_id));
-    const escapedThread = th.thread_id.replace(/'/g, "''");
-    let combined = existing.slice();
-    let oldest = combined[0];
+    const oldestInitial = existing[0];
+    const latestInitial = existing[existing.length - 1];
+    const cacheKey = getDeepScanCacheKey(config, th.thread_id);
+    const sig = `${th.updated_at}|${th.msg_count}|${latestInitial?.message_id ?? ''}|${latestInitial?.created_at ?? ''}|${oldestInitial?.message_id ?? ''}`;
+    const cachedOlder = getCachedDeepScan(cacheKey, sig);
+    if (cachedOlder) {
+      const seenMsgIds = new Set(existing.map((m) => m.message_id));
+      const freshOlder = cachedOlder.filter((row) => !seenMsgIds.has(row.message_id));
+      const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
+      msgsByThread.set(th.thread_id, combined);
+      rawScannedCountByThread.set(th.thread_id, combined.length);
+      continue;
+    }
+    uncachedDeepCandidates.push({
+      th,
+      cacheKey,
+      sig,
+      expectedOlder: Math.max(1, Math.min(th.msg_count, THREAD_DEEP_MSG_CEILING) - existing.length),
+    });
+  }
 
-    while (oldest && combined.length < THREAD_DEEP_MSG_CEILING && combined.length < th.msg_count) {
-      const remaining = THREAD_DEEP_MSG_CEILING - combined.length;
-      const pageLimit = Math.min(THREAD_DEEP_PAGE_SIZE, remaining);
-      const escTime = oldest.created_at.replace(/'/g, "''");
-      const escMsgId = oldest.message_id.replace(/'/g, "''");
-      const pageRes = await runT3Sql<RawCollectedMsgRow>(
+  const deepBatches: UncachedDeepCandidate[][] = [];
+  let curDeepBatch: UncachedDeepCandidate[] = [];
+  let curDeepRows = 0;
+  for (const cand of uncachedDeepCandidates) {
+    if (
+      curDeepBatch.length > 0 &&
+      (curDeepBatch.length >= DEEP_BACKFILL_MAX_THREADS_PER_BATCH ||
+        curDeepRows + cand.expectedOlder > DEEP_BACKFILL_MAX_ROWS_PER_BATCH)
+    ) {
+      deepBatches.push(curDeepBatch);
+      curDeepBatch = [];
+      curDeepRows = 0;
+    }
+    curDeepBatch.push(cand);
+    curDeepRows += cand.expectedOlder;
+  }
+  if (curDeepBatch.length > 0) deepBatches.push(curDeepBatch);
+
+  const deepOverlapStart = Math.max(0, THREAD_MSG_WINDOW_SIZE - 5);
+  const deepBatchResults = await runWithConcurrency(
+    deepBatches,
+    T3_SQL_BATCH_CONCURRENCY,
+    async (batch) => {
+      const idList = batch.map((c) => `'${c.th.thread_id.replace(/'/g, "''")}'`).join(',');
+      const res = await runT3Sql<Partial<RawCollectedMsgRow> & { msgs_json?: string | null }>(
         config,
-        `SELECT
-          ${msgSelectColumns}
-        FROM orchestration_v2_projection_messages m
-        WHERE m.thread_id = '${escapedThread}'
-          AND (m.created_at < '${escTime}' OR (m.created_at = '${escTime}' AND m.message_id < '${escMsgId}'))
-        ORDER BY m.created_at DESC, m.message_id DESC
-        LIMIT ${pageLimit}`
+        `WITH ranked AS (
+          SELECT
+            ${msgSelectColumns},
+            ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.message_id DESC) AS rn
+          FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id IN (${idList})
+        )
+        SELECT
+          thread_id,
+          json_group_array(${msgJsonObjectExpr}) AS msgs_json
+        FROM ranked
+        WHERE rn > ${deepOverlapStart} AND rn <= ${THREAD_DEEP_MSG_CEILING}
+        GROUP BY thread_id
+        LIMIT 400`
       );
-      if (pageRes.error || pageRes.rows.length === 0) break;
+      return { batch, res };
+    }
+  );
+
+  for (const { batch, res } of deepBatchResults) {
+    if (res.error) continue;
+    const olderByThread = new Map<string, RawCollectedMsgRow[]>();
+    for (const m of unpackGroupedMessageRows(res.rows)) {
+      const arr = olderByThread.get(m.thread_id) ?? [];
+      arr.push(m);
+      olderByThread.set(m.thread_id, arr);
+    }
+    for (const cand of batch) {
+      const existing = msgsByThread.get(cand.th.thread_id) ?? [];
+      const seenMsgIds = new Set(existing.map((m) => m.message_id));
+      const fetched = olderByThread.get(cand.th.thread_id) ?? [];
       const freshOlder: RawCollectedMsgRow[] = [];
-      for (const row of pageRes.rows) {
+      for (const row of fetched) {
         if (seenMsgIds.has(row.message_id)) continue;
         seenMsgIds.add(row.message_id);
         freshOlder.push(row);
       }
-      if (freshOlder.length === 0) break;
-      freshOlder.reverse();
-      combined = [...freshOlder, ...combined];
-      oldest = combined[0];
-      if (pageRes.rows.length < pageLimit) break;
+      sortCollectedMsgsAsc(freshOlder);
+      const combined = sortCollectedMsgsAsc([...freshOlder, ...existing]);
+      msgsByThread.set(cand.th.thread_id, combined);
+      rawScannedCountByThread.set(cand.th.thread_id, combined.length);
+      setCachedDeepScan(cand.cacheKey, cand.sig, freshOlder);
     }
-
-    msgsByThread.set(th.thread_id, combined);
-    rawScannedCountByThread.set(th.thread_id, combined.length);
   }
 
   const filterMeta = await filterInactiveAndQueuedT3Messages(
@@ -4376,7 +4811,7 @@ export async function collectFromT3(
         if (a.key.createdMs !== b.key.createdMs) return b.key.createdMs - a.key.createdMs;
         return a.origIdx - b.origIdx;
       });
-    const PER_THREAD_OPEN_ASK_CAP = 50;
+    const PER_THREAD_OPEN_ASK_CAP = 10;
     let outstanding = 0;
     for (const { card } of rankedOpen) {
       if (outstanding >= PER_THREAD_OPEN_ASK_CAP) {
