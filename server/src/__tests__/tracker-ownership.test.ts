@@ -185,7 +185,7 @@ describe('Linear Inbox items', () => {
 interface PlaneFixture {
   projects?: unknown[];
   issues?: Record<string, unknown[]>;
-  modules?: Record<string, unknown[]>;
+  modules?: Record<string, unknown[] | number>;
   moduleIssues?: Record<string, unknown[] | number>;
 }
 function planeApi(fixture: PlaneFixture = {}) {
@@ -202,7 +202,10 @@ function planeApi(fixture: PlaneFixture = {}) {
     match = route.match(/^projects\/([^/]+)\/issues\/$/);
     if (match) return page(fixture.issues?.[match[1]] ?? []);
     match = route.match(/^projects\/([^/]+)\/modules\/$/);
-    if (match) return page(fixture.modules?.[match[1]] ?? []);
+    if (match) {
+      const rows = fixture.modules?.[match[1]] ?? [];
+      return typeof rows === 'number' ? new Response(null, { status: rows }) : page(rows);
+    }
     match = route.match(/^projects\/[^/]+\/modules\/([^/]+)\/module-issues\/$/);
     if (match) {
       const rows = fixture.moduleIssues?.[match[1]] ?? [];
@@ -265,6 +268,30 @@ describe('Plane Inbox items', () => {
     const hidden = ws('hidden', { trackerSources: ['plane'], planeModules: ['Alerts'] });
     const { error } = await collectPlaneTrackers(runtime([visible, hidden]));
     expect(error).toMatch(/PAY module membership unavailable/);
+  });
+
+  it('fails a project closed when its module list is missing and a workspace claims by module', async () => {
+    planeApi({
+      issues: { p1: [planeIssue('w1', 1)], p2: [planeIssue('w2', 2)] },
+      modules: { p1: 404, p2: [] },
+    });
+    const hidden = ws('hidden', { trackerSources: ['plane'], planeModules: ['Alerts'] });
+    const { items, error } = await collectPlaneTrackers(runtime([visible, hidden]));
+    // PAY's items could belong to the hidden module's owner, so none of them is filed anywhere.
+    expect(error).toMatch(/PAY module list unavailable/);
+    expect(items.map((i) => [i.issueKey, i.workspace])).toEqual([['WEB-2', 'visible']]);
+  });
+
+  it('fails a project closed when a claimed module\'s members cannot be read, even if other modules can', async () => {
+    planeApi({
+      issues: { p1: [planeIssue('w1', 1), planeIssue('w2', 2)], p2: [] },
+      modules: { p1: [{ id: 'alerts', name: 'Alerts' }, { id: 'other', name: 'Other' }] },
+      moduleIssues: { alerts: 404, other: [{ id: 'link', issue: 'w2' }] },
+    });
+    const hidden = ws('hidden', { trackerSources: ['plane'], planeModules: ['Alerts'] });
+    const { items, error } = await collectPlaneTrackers(runtime([visible, hidden]));
+    expect(error).toMatch(/PAY module membership unavailable/);
+    expect(items).toEqual([]);
   });
 
   it('does not read a project no workspace could own', async () => {

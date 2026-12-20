@@ -144,12 +144,15 @@ export class PushService {
     if (!verdict.shouldSend) return false;
 
     const dedupeKey = `${card.fingerprint}:${card.askCreatedAt}`;
-    // The same ask can reach the inbox from this device's store and from its paired stream.
+    // The same ask can reach the inbox from this device's store and from its paired stream, at the
+    // same moment. The keys are claimed before the first await, so only one of them sends.
     const alias = askPushAlias(card, this.config.t3EnvironmentId);
-    if (this.store.hasPushBeenSent(dedupeKey) || (alias && this.store.hasPushBeenSent(alias))) return false;
+    const keys = alias ? [dedupeKey, alias] : [dedupeKey];
+    if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
 
     const subs = this.store.listPushSubscriptions();
     if (subs.length === 0) return false;
+    if (!this.store.claimPush(keys, card.id)) return false;
 
     const payload = JSON.stringify({
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${card.title}`,
@@ -175,10 +178,8 @@ export class PushService {
         }
       }
     }
-    if (delivered) {
-      this.store.markPushSent(dedupeKey, card.id);
-      if (alias) this.store.markPushSent(alias, card.id);
-    }
+    // Nothing reached a device, so the claim is given back for a later pass.
+    if (!delivered) this.store.releasePush(keys, card.id);
     return delivered;
   }
 

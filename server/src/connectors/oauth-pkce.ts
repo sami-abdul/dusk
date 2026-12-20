@@ -75,13 +75,23 @@ function normalizeScope(scope: string): string {
   return trimmed.toLowerCase().startsWith(GRAPH_PREFIX) ? trimmed.slice(GRAPH_PREFIX.length) : trimmed;
 }
 
-/** The scopes in a token answer, split on spaces or commas, or null when the answer names none. */
+/**
+ * The scopes in a token answer, from a string split on spaces or commas or from an array of strings,
+ * or null when the answer names none. Any other shape throws: a grant that cannot be read cannot be
+ * checked against what the operator agreed to, so it is never taken on trust.
+ */
 export function parseGrantedScopes(raw: unknown): string[] | null {
-  if (typeof raw !== 'string' || !raw.trim()) return null;
-  const scopes = raw
-    .split(/[\s,]+/)
-    .map(normalizeScope)
-    .filter(Boolean);
+  if (raw === undefined || raw === null) return null;
+  let parts: string[];
+  if (typeof raw === 'string') parts = raw.split(/[\s,]+/);
+  else if (Array.isArray(raw) && raw.every((item) => typeof item === 'string')) {
+    parts = raw.flatMap((item: string) => item.split(/[\s,]+/));
+  } else {
+    throw new OAuthPkceError(502, 'MALFORMED_SCOPE', 'The provider described the granted access in a form that cannot be checked.', {
+      providerError: 'malformed_scope',
+    });
+  }
+  const scopes = parts.map(normalizeScope).filter(Boolean);
   return scopes.length > 0 ? Array.from(new Set(scopes)) : null;
 }
 
@@ -628,7 +638,13 @@ export class OAuthPkceManager {
 
       // The grant must stay inside what the operator agreed to. A provider can widen it on its own,
       // for example GitHub returns every scope the app was ever granted. Nothing is stored then.
-      const granted = parseGrantedScopes(payload.scope) ?? [...tx.scopes];
+      let granted: string[];
+      try {
+        granted = parseGrantedScopes(payload.scope) ?? [...tx.scopes];
+      } catch (err) {
+        await this.discardIssuedToken(entry.id, accessToken);
+        throw err;
+      }
       const beyond = scopesBeyondConsent(granted, tx.scopes);
       if (beyond.length > 0) {
         await this.discardIssuedToken(entry.id, accessToken);
@@ -675,6 +691,9 @@ export class OAuthPkceManager {
     }
 
     this.assertSameGeneration(entry.id, tx.generation);
+    // A new account starts a new generation, so a refresh or health check begun for the account
+    // before it can never write over this one.
+    this.connectorStore.bumpGeneration(entry.id, obtainedAt);
     this.tokenStore.setToken(tokenRecord);
     this.connectorStore.upsertConnector({
       id: entry.id,
@@ -709,9 +728,11 @@ export class OAuthPkceManager {
       throw new OAuthPkceError(400, 'NO_REFRESH_TOKEN', `No refresh token stored for ${entry.name}`);
     }
 
+    // Taken before anything is awaited. A disconnect or a new account moves it on, and the refreshed
+    // token is then thrown away instead of written over whatever is stored by then.
+    const generation = this.connectorStore.getGeneration(entry.id);
     const nowMs = this.now();
     const obtainedAt = new Date(nowMs).toISOString();
-    const generation = this.connectorStore.getGeneration(entry.id);
 
     if (existing.authMode === 'local_demo') {
       const updated: StoredOAuthToken = {
@@ -772,17 +793,27 @@ export class OAuthPkceManager {
     }
 
     // A disconnect while the refresh was in flight wins, and the new token is thrown away.
-    if (this.connectorStore.getGeneration(entry.id) !== generation || !this.tokenStore.hasToken(entry.id)) {
+    const superseded = () =>
+      this.connectorStore.getGeneration(entry.id) !== generation || !this.tokenStore.hasToken(entry.id);
+    const discardSuperseded = async (): Promise<never> => {
       await this.discardIssuedToken(entry.id, accessToken);
       throw new OAuthPkceError(
         409,
         'AUTHORIZATION_SUPERSEDED',
         `${entry.name} was disconnected while its session was refreshing, so the new token was discarded.`
       );
-    }
+    };
+    if (superseded()) await discardSuperseded();
 
-    // A refresh may never widen the grant past what was consented and stored at sign-in.
-    const refreshedScopes = parseGrantedScopes(payload.scope);
+    // A refresh may never widen the grant past what was consented and stored at sign-in, and a grant
+    // in a shape that cannot be checked is not saved either.
+    let refreshedScopes: string[] | null;
+    try {
+      refreshedScopes = parseGrantedScopes(payload.scope);
+    } catch (err) {
+      await this.discardIssuedToken(entry.id, accessToken);
+      throw err;
+    }
     if (refreshedScopes) {
       const beyond = scopesBeyondConsent(refreshedScopes, existing.scopes);
       if (beyond.length > 0) {
@@ -813,6 +844,8 @@ export class OAuthPkceManager {
       expiresAt,
       obtainedAt,
     };
+    // Checked again in the same synchronous step as the write, with nothing awaited in between.
+    if (superseded()) await discardSuperseded();
     this.tokenStore.setToken(updated);
     this.connectorStore.upsertConnector({
       id: entry.id,
@@ -837,26 +870,13 @@ export class OAuthPkceManager {
     for (const [state, tx] of this.pending.entries()) {
       if (tx.connectorId === entry.id) this.pending.delete(state);
     }
-    this.connectorStore.bumpGeneration(entry.id, new Date(this.now()).toISOString());
-
-    const existing = this.tokenStore.getToken(connectorId);
-    let remoteRevoked = false;
-
-    if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
-      try {
-        const form: Record<string, string> = { token: existing.accessToken };
-        const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
-        if (clientId) form.client_id = clientId;
-        const res = await this.transport.postForm(entry.oauth.revokeUrl, form);
-        remoteRevoked = res.status >= 200 && res.status < 300;
-      } catch {
-        // Always wipe local encrypted vault even if remote revoke endpoint is unreachable.
-        remoteRevoked = false;
-      }
-    }
-
-    const wiped = this.tokenStore.deleteToken(connectorId);
     const nowIso = new Date(this.now()).toISOString();
+    this.connectorStore.bumpGeneration(entry.id, nowIso);
+
+    // The local token goes in the same step, before the provider is asked, so nothing can read or
+    // refresh it while that call is out. A slow or unreachable revoke endpoint changes nothing here.
+    const existing = this.tokenStore.getToken(connectorId);
+    const wiped = this.tokenStore.deleteToken(connectorId);
     this.connectorStore.upsertConnector({
       id: entry.id,
       tier: 'tier_b',
@@ -879,6 +899,20 @@ export class OAuthPkceManager {
       summary: `${entry.name} disconnected and local encrypted token wiped.`,
       createdAt: nowIso,
     });
+
+    let remoteRevoked = false;
+    if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
+      try {
+        const form: Record<string, string> = { token: existing.accessToken };
+        const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+        if (clientId) form.client_id = clientId;
+        const res = await this.transport.postForm(entry.oauth.revokeUrl, form);
+        remoteRevoked = res.status >= 200 && res.status < 300;
+      } catch {
+        // The local token is already gone, whatever the provider says.
+        remoteRevoked = false;
+      }
+    }
 
     return { connectorId: entry.id, revoked: wiped || Boolean(existing), remoteRevoked };
   }

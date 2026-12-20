@@ -698,7 +698,8 @@ function writeSyntheticVault(meetingsDir, nowMs) {
 // ---------------------------------------------------------------------------
 
 // Only the external reads are simulated. The tracker routes, joins, cache and UI run as shipped.
-// Linear always answers a connection with its page info, and the reader refuses a page without it.
+// Linear and GitHub always answer a connection with its page info, and the readers refuse a page
+// without it.
 const LAST_PAGE = { hasNextPage: false, endCursor: null };
 
 function trackerFixtures(now) {
@@ -725,7 +726,7 @@ function trackerFixtures(now) {
   }));
   return {
     readKey: () => 'fixture',
-    runGh: async () => JSON.stringify([{ data: { repository: { pullRequests: { nodes: prs } } } }]),
+    runGh: async () => JSON.stringify([{ data: { repository: { pullRequests: { nodes: prs, pageInfo: LAST_PAGE } } } }]),
     request: async url => {
       const path = new URL(url).pathname;
       if (path === '/graphql') return Response.json({ data: { issues: { nodes: issues, pageInfo: LAST_PAGE } } });

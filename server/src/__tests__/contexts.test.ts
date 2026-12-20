@@ -468,6 +468,36 @@ describe('tracker issues a hidden context claims', () => {
   });
 });
 
+describe('a tracker issue that moves between contexts', () => {
+  it('closes a snoozed triage card whose issues moved to a hidden context, so it never wakes under the old one', async () => {
+    const open = (ws: string) => server.store.listCards()
+      .filter((c) => c.kind === 'tracker_triage' && c.workspace === ws && c.status !== 'done');
+    sources.trackers = [tracker('MOVE-1', 'alpha')];
+    await server.sync.syncNow();
+    const [card] = open('alpha');
+    expect(card).toMatchObject({ status: 'open', body: expect.stringContaining('MOVE-1') });
+    server.store.updateCardStatus(card.id, 'snoozed', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() });
+
+    // The issue moves into a project of the hidden Studio context.
+    await setHidden('Studio', true);
+    sources.trackers = [tracker('MOVE-1', 'services')];
+    await server.sync.syncNow();
+    expect(server.store.getCardById(card.id)).toMatchObject({
+      status: 'done', resolutionNote: 'all_due_items_cleared', snoozedUntil: null,
+    });
+    expect(open('services')).toMatchObject([{ status: 'open', body: expect.stringContaining('MOVE-1') }]);
+
+    // When the snooze would have ended, nothing comes back under alpha.
+    server.store.db.prepare(`UPDATE cards SET snoozed_until = ? WHERE id = ? AND status = 'snoozed'`)
+      .run(new Date(Date.now() - 60_000).toISOString(), card.id);
+    const synced = await server.sync.syncNow();
+    expect(open('alpha')).toEqual([]);
+    // Only the closed card's history still names it; nothing open in view does.
+    expect(synced.cards.filter((c) => c.status !== 'done' && JSON.stringify(c).includes('MOVE-1'))).toEqual([]);
+    expect(synced.counts.dueTrackerMe).toBe(0);
+  });
+});
+
 describe('background work of a hidden context', () => {
   /** Everything the collectors can bring in for one workspace. */
   function newWorkFor(ws: string) {

@@ -81,7 +81,11 @@ export type Provider = z.infer<typeof provider>;
 export const runtimeRequest = pending.extend({ status: z.string() });
 export const run = z.object({ id: threadId, status: z.string(), startedAt: z.string().nullish() });
 export const projection = z.object({
-  thread: shellThread.pick({ id: true, title: true, archivedAt: true, settledAt: true }).optional(),
+  // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
+  thread: shellThread.pick({
+    id: true, title: true, archivedAt: true, settledAt: true, deletedAt: true,
+    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true,
+  }).optional(),
   messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
   runs: z.array(run).default([]),
 });

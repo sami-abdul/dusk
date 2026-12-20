@@ -15,7 +15,9 @@ import {
   flowKeyIntent,
   flowReducer,
   initialFlowState,
+  newerChoices,
   preferencesPatch,
+  rebasePatch,
   startStep,
   withTimeZone,
 } from './flow-state';
@@ -110,12 +112,19 @@ export function OnboardingFlow({
   const pending = useRef<OnboardingStatePatch | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scanSeq = useRef(0);
-  // The server's version of setup as this window last saw it. Every write names it, so a write
-  // based on an older read is refused with 409 instead of undoing another window's choices.
+  // The server's setup as this window last saw it. Every write names its version, so a write based
+  // on an older read is refused with 409 instead of undoing another window's choices.
+  const base = useRef<OnboardingStateDto | undefined>(state ?? undefined);
   const version = useRef<number | undefined>(state?.version);
   const track = useMemo<SaveHooks>(() => ({
-    onSaved: (next) => { version.current = next.version; },
-    onConflict: (current) => { version.current = current.version; },
+    onSaved: (next) => {
+      base.current = next;
+      version.current = next.version;
+    },
+    onConflict: (current) => {
+      base.current = current;
+      version.current = current.version;
+    },
   }), []);
   const withVersion = useCallback(<T extends object>(body: T): T & { expectedVersion?: number } =>
     version.current === undefined ? body : { ...body, expectedVersion: version.current }, []);
@@ -129,12 +138,24 @@ export function OnboardingFlow({
   }, []);
 
   const flush = useCallback(() => {
-    const patch = pending.current;
+    let patch = pending.current;
     cancelSave();
     if (!patch || done.current) return;
     // A lost draft save costs nothing: finishing sends every choice again. Saves leave in order and
     // finishing waits for them, so none lands after the commit.
-    onboardingApi.patchState(() => withVersion(patch), track).catch(() => undefined);
+    onboardingApi.patchState(() => withVersion(patch ?? {}), {
+      onSaved: track.onSaved,
+      // Another window saved first, and its newer choices win. They show here, they leave this patch
+      // and the one still waiting, and only the rest is sent again.
+      onConflict: (current) => {
+        const before = base.current;
+        patch = rebasePatch(patch ?? {}, before, current);
+        if (pending.current) pending.current = rebasePatch(pending.current, before, current);
+        const newer = newerChoices(before, current);
+        if (Object.keys(newer).length > 0 && mounted.current) dispatch({ type: 'prefs', patch: newer });
+        track.onConflict?.(current);
+      },
+    }).catch(() => undefined);
   }, [cancelSave, track, withVersion]);
 
   const queue = useCallback(
@@ -219,7 +240,10 @@ export function OnboardingFlow({
       finishing.current = false;
       const conflict = err instanceof OnboardingConflictError;
       // The next try commits what this window shows, on top of what the other window saved.
-      if (conflict) version.current = err.state.version;
+      if (conflict) {
+        base.current = err.state;
+        version.current = err.state.version;
+      }
       const message = conflict
         ? 'Setup was changed in another window. Check your choices here, then finish again.'
         : errorMessage(err, 'Setup was not saved. Try again.');

@@ -411,6 +411,8 @@ describe('screen 2: connect T3', () => {
     expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Enter')).toMatchObject({ prevented: true });
     expect(onDirectPair).not.toHaveBeenCalled();
     expect(screen.markup()).toContain('Enter the machine&#x27;s address first.');
+    // The example address is an https one, the scheme a machine across the network should use.
+    expect(byAttr(screen.view(), 'data-onb-pair-url', true).placeholder).toBe('Machine address, such as https://192.168.1.20:3773');
     await type(byAttr(screen.view(), 'data-onb-pair-url', true), ' http://192.168.1.20:3773 ');
     expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Enter')).toMatchObject({ prevented: true });
     expect(onDirectPair).toHaveBeenCalledWith({ kind: 'code', value: 'K7Q2-9XPA', url: 'http://192.168.1.20:3773' });

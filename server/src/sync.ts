@@ -146,6 +146,11 @@ export class SyncEngine {
     };
   }
 
+  /** The workspaces of hidden contexts, which every view and live stream leaves out. */
+  hiddenWorkspaceIds(): ReadonlySet<string> {
+    return new Set(this.contexts.getState().hiddenWorkspaceIds);
+  }
+
   emitTimelineUpdated(event: TimelineUpdatedEvent): void {
     // A hidden context's thread IDs stay off the live stream, as they stay out of the snapshot.
     const hidden = new Set(this.contexts.getState().hiddenWorkspaceIds);

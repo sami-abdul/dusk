@@ -18,7 +18,18 @@ export function registerTrackerWorkstreamsRoutes(
   app: FastifyInstance,
   { contexts, broadcast, listening, refreshMs, ...deps }: Dependencies,
 ) {
-  const tracker = createTrackerWorkstreamsService(deps);
+  // Set while the server reads the trackers on its own schedule.
+  let scheduled: (() => void) | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const tracker = createTrackerWorkstreamsService({
+    ...deps,
+    // A source that failed with nothing cached is read again soon, not at the next scheduled read.
+    retrySoon: (delayMs) => {
+      if (!scheduled || retry) return;
+      retry = setTimeout(() => { retry = undefined; scheduled?.(); }, delayMs);
+      retry.unref?.();
+    },
+  });
   const url = '/api/workstreams/tracker';
 
   // Contexts are added after the read, so a new choice shows without asking the trackers again.
@@ -47,15 +58,20 @@ export function registerTrackerWorkstreamsRoutes(
   // The server decides when the board is read again, so open windows only fetch what it holds.
   if (refreshMs && refreshMs > 0) {
     let running = false;
-    const timer = setInterval(() => {
+    scheduled = () => {
       if (running || !listening?.()) return;
       running = true;
       tracker.get(true)
         .then((snapshot) => broadcast?.({ changed: [], syncedAt: snapshot.syncedAt }))
         .catch((err) => app.log.warn({ err }, 'scheduled tracker read failed'))
         .finally(() => { running = false; });
-    }, refreshMs);
+    };
+    const timer = setInterval(scheduled, refreshMs);
     timer.unref();
-    app.addHook('onClose', async () => clearInterval(timer));
+    app.addHook('onClose', async () => {
+      scheduled = undefined;
+      clearInterval(timer);
+      clearTimeout(retry);
+    });
   }
 }

@@ -5,6 +5,7 @@ import {
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
   type OnboardingStateDto,
+  type OnboardingStatePatch,
   type ScanPreviewResult,
 } from './onboarding-types';
 
@@ -113,4 +114,64 @@ export function flowKeyIntent(key: {
 
 export function errorMessage(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
+}
+
+/** Choices kept as objects, which another window can change one key at a time. */
+const NESTED_CHOICES = new Set<string>(['quietHours', 'alerts', 'connectorIntents']);
+const PREFERENCE_KEYS: readonly (keyof OnboardingPreferences)[] = [
+  'maintenanceModel', 'quietHours', 'alerts', 'workspaceOverrides', 'connectorIntents',
+];
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value && typeof value === 'object' && !Array.isArray(value));
+
+/**
+ * The choices another window saved since `base`, the setup this window last read, as a patch that
+ * brings this window up to `current`. Objects such as quiet hours are compared key by key.
+ */
+export function newerChoices(base: OnboardingStateDto | undefined, current: OnboardingStateDto): OnboardingPreferencesPatch {
+  if (!base) return preferencesPatch(current.preferences);
+  const out: Record<string, unknown> = {};
+  for (const key of PREFERENCE_KEYS) {
+    const before: unknown = base.preferences[key];
+    const now: unknown = current.preferences[key];
+    if (same(before, now)) continue;
+    if (NESTED_CHOICES.has(key) && isObject(before) && isObject(now)) {
+      out[key] = Object.fromEntries(Object.entries(now).filter(([sub, value]) => !same(before[sub], value)));
+    } else {
+      out[key] = now;
+    }
+  }
+  return out as OnboardingPreferencesPatch;
+}
+
+/**
+ * A draft patch with every field another window changed since `base` taken out, so sending it again
+ * never writes over a newer choice. What is left still names this window's own changes. With no
+ * `base` nothing can be told apart, so nothing is kept.
+ */
+export function rebasePatch(
+  patch: OnboardingStatePatch,
+  base: OnboardingStateDto | undefined,
+  current: OnboardingStateDto
+): OnboardingStatePatch {
+  if (!base) return {};
+  const newer = newerChoices(base, current) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'expectedVersion' || value === undefined) continue;
+    if (key === 'currentStep') {
+      if (base.currentStep === current.currentStep) out[key] = value;
+    } else if (key === 'mobileNudgeDismissed') {
+      out[key] = value;
+    } else if (!(key in newer)) {
+      out[key] = value;
+    } else if (NESTED_CHOICES.has(key) && isObject(value) && isObject(newer[key])) {
+      const changed = newer[key] as Record<string, unknown>;
+      const kept = Object.fromEntries(Object.entries(value).filter(([sub]) => !(sub in changed)));
+      if (Object.keys(kept).length > 0) out[key] = kept;
+    }
+  }
+  return out as OnboardingStatePatch;
 }

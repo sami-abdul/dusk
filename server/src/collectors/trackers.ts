@@ -1,6 +1,6 @@
 import { readEnvValue } from './tracker-credentials.js';
 import {
-  planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
+  planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
   type TrackerEntity, type TrackerGroup,
 } from './tracker-ownership.js';
 import type { Priority, RuntimeConfig, TrackerItem } from '../types.js';
@@ -398,7 +398,9 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
   type ModuleRef = string | TrackerEntity;
   /**
    * Which modules each work item is in. Items that name their modules are read as they are. Servers
-   * that keep membership apart are asked module by module, and a module removed meanwhile is skipped.
+   * that keep membership apart are asked module by module. A module no workspace claims may vanish
+   * meanwhile and is skipped. When the module list, or a claimed module's members, cannot be read,
+   * the project fails closed: a claimed module's items must never fall to another workspace.
    */
   async function moduleMembership(
     projectId: string,
@@ -412,8 +414,8 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
     const modules = new Map<string, TrackerEntity>();
     if (needsList) {
       const listed = await readAll<TrackerEntity>(`${prefix}/modules`);
-      if ('error' in listed && listed.status !== 404) return { error: `modules ${listed.error}` };
-      for (const mod of 'rows' in listed ? listed.rows : []) {
+      if ('error' in listed) return { error: listed.status === 404 ? 'module list unavailable' : `modules ${listed.error}` };
+      for (const mod of listed.rows) {
         if (typeof mod?.id === 'string' && typeof mod.name === 'string') modules.set(mod.id, mod);
       }
     }
@@ -433,11 +435,11 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         `${prefix}/modules/${encodeURIComponent(mod.id)}/module-issues`
       );
       if ('error' in linked) {
-        if (linked.status === 404) {
+        if (linked.status === 404 && !planeModuleClaimed(config.workspaces, mod)) {
           missing++;
           continue;
         }
-        return { error: `module issues ${linked.error}` };
+        return { error: linked.status === 404 ? 'module membership unavailable' : `module issues ${linked.error}` };
       }
       for (const item of linked.rows) {
         const issueId = item && typeof item === 'object' ? planeModuleIssueId(item) : null;

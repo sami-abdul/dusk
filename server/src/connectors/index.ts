@@ -17,6 +17,7 @@ import {
 } from './t3-mcp-reuse.js';
 import { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorRouteDeps } from './routes.js';
+import type { ConnectorConnectionStatus } from './types.js';
 
 export * from './types.js';
 export * from './catalog.js';
@@ -29,6 +30,17 @@ export * from './t3-mcp-reuse.js';
 export * from './mcp-import.js';
 export * from './routes.js';
 export * from './url-secrets.js';
+
+/**
+ * Connector states that stop a send even while a token is stored, each with the reason shown to the
+ * operator. `expired` also covers a token the provider rejected, as the health monitor files it.
+ */
+const BLOCKED_SEND_STATUSES: Partial<Record<ConnectorConnectionStatus, (name: string) => string>> = {
+  expired: (name) => `${name} no longer accepts this session. Sign in again first.`,
+  error: (name) => `${name} failed its last health check, so nothing can be sent through it until it recovers.`,
+  disabled: (name) => `${name} is turned off, so nothing can be sent through it.`,
+  disconnected: (name) => `${name} is not connected, so nothing can be sent through it.`,
+};
 
 export interface CreateConnectorRuntimeOptions {
   db: DatabaseSync;
@@ -85,7 +97,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     });
   const t3McpReuse = new T3McpReuseService(connectorStore, t3Provider);
 
-  /** A real OAuth account that has not expired. A local demo connection never counts. */
+  /** A real OAuth account that has not expired and that the provider still accepts. A local demo connection never counts. */
   const linkedAccount = (connectorId: string): LinkedAccountState => {
     const name = getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
     const generation = connectorStore.getGeneration(connectorId);
@@ -104,8 +116,13 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     if (meta.isExpired) {
       return { linked: false, account: null, generation, reason: `${name}'s session expired. Sign in again first.` };
     }
+    // A token that has not expired can still be dead: the provider rejected it, as Slack does with
+    // `invalid_auth`, or the last health check failed. Nothing is sent through it until it recovers.
+    const state = connectorStore.getConnector(connectorId);
+    const blocked = state ? BLOCKED_SEND_STATUSES[state.status] : undefined;
+    if (blocked) return { linked: false, account: null, generation, reason: blocked(name) };
     // A new sign-in changes when the account was connected; a refresh does not.
-    const connectedAt = connectorStore.getConnector(connectorId)?.connectedAt ?? meta.obtainedAt ?? '';
+    const connectedAt = state?.connectedAt ?? meta.obtainedAt ?? '';
     return { linked: true, account: `${meta.accountLabel ?? ''}|${connectedAt}`, generation };
   };
   const sendGuard = new OutboundSendGuard({ now: opts.now, linkedAccount });

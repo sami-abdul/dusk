@@ -189,7 +189,9 @@ async function mockServer(id: string) {
   const code = randomUUID();
   const tickets = new Set<string>();
   const state = { lastMessage: ask, messages: null as object[] | null, reads: 0, reject: false, sockets: 0, acks: 0,
-    pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[] };
+    pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[],
+    /** What a full read says about the thread and its runs, when a test sets them. */
+    thread: null as object | null, runs: [] as object[] };
   const server = createServer(async (req, res) => {
     const respond = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -248,7 +250,8 @@ async function mockServer(id: string) {
       if (frame.tag === 'orchestration.getThreadProjection') state.reads++;
       const value = frame.tag === 'server.getConfig' ? config :
         frame.tag === 'orchestration.getThreadProjection'
-          ? { messages: state.messages ?? [state.lastMessage], runtimeRequests: [], runs: [] } : { sequence: 42 };
+          ? { messages: state.messages ?? [state.lastMessage], runtimeRequests: [], runs: state.runs,
+            ...(state.thread ? { thread: state.thread } : {}) } : { sequence: 42 };
       client.send(JSON.stringify({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } }));
     });
   });
@@ -562,16 +565,22 @@ it('hides a context on every paired machine while their feeds keep running, and 
   other.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: {
     ...rollout, id: 'rollout-2', status: 'running', activeRunId: 'run-1',
   } });
-  await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(5));
+  await vi.waitFor(() => expect(sync.buildSnapshot({ includeHidden: true }).counts.needsYou).toBe(5));
   const hidden = sync.buildSnapshot();
   expect(shown(hidden)).toMatchObject({ needsYou: 2, waiting: [2, 3] });
   expect(JSON.stringify([hidden.cards, hidden.workstreams, hidden.activeRunsByThread])).not.toContain('rollout');
   expect(shown(sync.buildSnapshot({ includeHidden: true })).needsYou).toBe(5);
+  // The raw machine feed keeps the hidden context out too: no card, thread, run, request or deep
+  // link, and no copy of an ask this device's own store already holds.
+  const raw = await feed();
+  expect(JSON.stringify(raw)).not.toContain('rollout');
+  expect(raw.cards.map((c: InboxCard) => c.threadId)).toEqual(['@workstation-alpha/same-thread']);
+  expect(raw.activeRuns).toEqual([]);
 
   // A machine to pair again holds up every context, so its card shows wherever it was filed.
   other.state.reject = true;
   await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
-  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'beta' });
+  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'alpha' });
   expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'auth_grant')).toMatchObject([
     { title: 'Pair workstation-alpha again', workspace: 'alpha' },
   ]);
@@ -607,7 +616,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
   }
 
   it('keeps a snoozed, done or hidden local card from coming back as an open duplicate, past the snapshot limit', async () => {
-    const { sync, store, keep, reply, host } = await selfPaired();
+    const { sync, store, keep, reply, host, call } = await selfPaired();
     // Before this device's store has read the ask, the stream's card is the only one.
     expect(shown(sync.buildSnapshot())).toEqual([askCardId('ask-id')]);
     const local = keep('local-ask');
@@ -619,6 +628,8 @@ describe('Paired-machine asks are stored and reconciled', () => {
       const snapshot = sync.buildSnapshot();
       expect(snapshot.cards.map((c) => c.id)).not.toContain(askCardId('ask-id'));
       expect(snapshot.counts.needsYou).toBe(0);
+      // The machine's own feed leaves it out too, so no client shows it as open.
+      expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).not.toContain(askCardId('ask-id'));
       expect((await reply(askCardId('ask-id'))).status).toBe(409);
     }
     // Seventy newer resolved cards push the local one past the snapshot's 60-row archive.
@@ -717,6 +728,184 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect(feed.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('ask-id')]);
   });
 
+  it('keeps a newer ask open when a delayed read still holds only the older one', async () => {
+    const { host, call, reply } = await selfPaired();
+    const ids = async () => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
+    // The thread starts a run, so its own stream opens. Its first answer holds only the first ask.
+    host.update('orchestration.subscribeShell', shell({ status: 'running', activeRunId: 'run-1', updatedAt: at(1) }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const q2 = said('q2', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: medium', 5);
+    host.update('orchestration.subscribeThread', { kind: 'event', event: { type: 'message.updated', payload: q2 } });
+    await vi.waitFor(async () => expect(await ids()).toEqual([askCardId('q2')]));
+    // A read T3 answered before q2 arrives late, holding only the first ask. It closes nothing.
+    host.update('orchestration.subscribeThread', { kind: 'snapshot', projection: { messages: [ask], runs: [] } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await ids()).toEqual([askCardId('q2')]);
+    // A full read that holds q2 keeps it, and it can still be answered.
+    host.update('orchestration.subscribeThread', { kind: 'snapshot', projection: { messages: [ask, q2], runs: [] } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await ids()).toEqual([askCardId('q2')]);
+    host.state.messages = [ask, q2];
+    expect((await reply(askCardId('q2'))).status).toBe(200);
+  });
+
+  it('opens an ask again when a full read from T3 still waits on it after it was closed by inference', async () => {
+    const { host, call, store } = await selfPaired();
+    const ids = async () => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
+    // An earlier build closed the ask on a partial read.
+    store.db.prepare(`UPDATE environment_asks SET status = 'done', resolution_note = 'superseded_in_t3', resolved_at = ?
+      WHERE id = ?`).run(at(1), askCardId('ask-id'));
+    expect(await ids()).toEqual([]);
+    // T3's own read still ends on that ask, with nothing after it.
+    host.update('orchestration.subscribeShell', shell({ status: 'running', activeRunId: 'run-1', updatedAt: at(1) }));
+    await vi.waitFor(async () => expect(await ids()).toEqual([askCardId('ask-id')]));
+    // An ask answered from the inbox never opens again, whatever a read says.
+    store.db.prepare(`UPDATE environment_asks SET status = 'done', resolution_note = 'answered_in_dusk' WHERE id = ?`)
+      .run(askCardId('ask-id'));
+    host.update('orchestration.subscribeThread', { kind: 'snapshot', projection: { messages: [ask], runs: [] } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await ids()).toEqual([]);
+  });
+
+  it('files a failed run under the same card as this device\'s reader, so a closed one stays closed and silent', async () => {
+    const { OnboardingAwarePushService } = await import('../onboarding/apply.js');
+    const notified = vi.spyOn(OnboardingAwarePushService.prototype, 'notifyForCard').mockResolvedValue(false);
+    const { host, call, keep, store, sync } = await selfPaired();
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    // This device's reader filed the agent's FAILED report, and the operator closed it.
+    const local = keep('local-failed', { kind: 'failed_run', askMessageId: 'failed-report' });
+    store.updateCardStatus(local.id, 'done', { resolutionNote: 'manual_done' });
+    notified.mockClear();
+    host.update('orchestration.subscribeShell', shell({
+      status: 'failed', latestVisibleMessage: report, updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2),
+    }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage.id).toBe('failed-report'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await call('GET', '/feed')).body.cards).toEqual([]);
+    // The snapshot keeps the closed local card in its archive, and adds no open one beside it.
+    expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'failed_run').map((c) => [c.id, c.status]))
+      .toEqual([['local-failed', 'done']]);
+    // Nothing alerted when the stream filed it, and the sync's alert pass finds nothing to push.
+    expect(notified.mock.calls.filter(([card]) => card.kind === 'failed_run')).toEqual([]);
+    expect(sync.environmentPushCards?.() ?? []).toEqual([]);
+  });
+
+  it('keeps an unanswered ask and its hidden context count through more progress than one window holds', async () => {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const workspace = (id: string, title: string) => ({ id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [] });
+    const { app, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+    } });
+    cleanup.push(async () => { await app.close(); });
+    const id = '@workstation-alpha/same-thread/ask-id';
+    const feed = async () => (await app.inject('/api/environments/feed')).json();
+    const waiting = () => sync.buildSnapshot().contextVisibility?.contexts.find((c) => c.contextId === 'alpha')?.activeItemCount;
+    await vi.waitFor(async () => expect((await feed()).cards.map((c: InboxCard) => c.id)).toEqual([id]), { timeout: 2500 });
+    expect((await app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'alpha', hidden: true } })).statusCode).toBe(200);
+    expect(waiting()).toBe(1);
+    // More progress than one window of messages holds pushes the ask out of what this inbox keeps.
+    const progress = Array.from({ length: 205 }, (_, i) => ({
+      id: 'progress-' + i, role: 'assistant' as const, text: 'Still working, step ' + i,
+      updatedAt: new Date(Date.parse(date) + (i + 1) * 1000).toISOString(),
+    }));
+    // A thread of a shown context comes last in the same frame, so once it shows, all of it was read.
+    const rollout = { ...row, id: 'rollout', title: 'Plan the rollout',
+      latestVisibleMessage: { id: 'rollout-1', role: 'assistant' as const, text: 'Working', updatedAt: progress.at(-1)!.updatedAt } };
+    host.update('orchestration.subscribeShell', ...progress.map((message) => ({
+      kind: 'thread.updated', thread: { ...row, latestVisibleMessage: message, updatedAt: message.updatedAt },
+    })), { kind: 'thread.updated', thread: rollout });
+    await vi.waitFor(async () => expect((await feed()).threads.map((t: { threadId: string }) => t.threadId)).toContain('rollout'),
+      { timeout: 2500 });
+    const asks = () => sync.buildSnapshot({ includeHidden: true }).cards
+      .filter((c) => c.threadId === '@workstation-alpha/same-thread').map((c) => c.id);
+    expect(asks()).toEqual([id]);
+    expect(waiting()).toBe(1);
+    // After a reconnect the read holds only the latest window. The ask is older than all of it, not gone.
+    host.state.messages = [ask, ...progress];
+    host.drop();
+    await vi.waitFor(() => expect(host.state.sockets).toBe(2), { timeout: 2500 });
+    await vi.waitFor(() => expect(host.state.reads).toBeGreaterThanOrEqual(2), { timeout: 2500 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(asks()).toEqual([id]);
+    expect(waiting()).toBe(1);
+  }, 15_000);
+
+  it('sends no live update for a removed thread of a hidden context or one the inbox never held', async () => {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const workspace = (id: string, title: string) => ({ id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [] });
+    const { app, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+    } });
+    cleanup.push(async () => { await app.close(); });
+    // A live stream is open, so the machine's news is passed on.
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as AddressInfo;
+    const abort = new AbortController();
+    cleanup.push(() => abort.abort());
+    const stream = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: abort.signal });
+    await stream.body!.getReader().read();
+    const events: string[][] = [];
+    cleanup.push(sync.subscribeTimeline((event) => events.push(event.threadIds)));
+    const feed = async () => (await app.inject('/api/environments/feed')).json();
+    await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(1), { timeout: 2500 });
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, id: 'rollout', title: 'Plan the rollout' } });
+    await vi.waitFor(() => expect(events.flat()).toContain('@workstation-alpha/rollout'));
+    expect((await app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'beta', hidden: true } })).statusCode).toBe(200);
+    events.length = 0;
+    host.update('orchestration.subscribeShell', { kind: 'thread.removed', threadId: 'rollout' });
+    host.update('orchestration.subscribeShell', { kind: 'thread.removed', threadId: 'never-held' });
+    // A visible thread's news still goes out, which shows the stream is live.
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, updatedAt: at(9) } });
+    await vi.waitFor(() => expect(events.flat()).toContain('@workstation-alpha/same-thread'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(events.flat()).not.toContain('@workstation-alpha/rollout');
+    expect(events.flat()).not.toContain('@workstation-alpha/never-held');
+  });
+
+  it('checks, just before a reply goes out, that the thread is still the operator\'s and a failed run has not recovered', async () => {
+    const { host, call, reply } = await selfPaired();
+    // The thread became an agent's own fork since the card was read.
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user', lineage: { parentThreadId: 'other', relationshipToParent: 'fork', rootThreadId: 'other' } };
+    expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    expect(host.state.sent).toEqual([]);
+
+    // A failed run: the reply goes out only while that run is still the latest and still failed.
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    host.update('orchestration.subscribeShell', shell({
+      status: 'failed', latestVisibleMessage: report, updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2),
+    }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id))
+      .toEqual([askCardId('failed-report')]));
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user' };
+    host.state.messages = [ask, report];
+    host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }, { id: 'run-2', status: 'running', startedAt: at(4) }];
+    expect((await reply(askCardId('failed-report'))).status).toBe(409);
+    host.state.runs = [{ id: 'run-1', status: 'completed', startedAt: at(2) }];
+    expect((await reply(askCardId('failed-report'))).status).toBe(409);
+    expect(host.state.sent).toEqual([]);
+    host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+    expect((await reply(askCardId('failed-report'))).status).toBe(200);
+    expect(host.state.sent).toHaveLength(1);
+  });
+
   it('keeps stored asks across a restart while the machine is offline, counts them and alerts once per ask', async () => {
     const host = await mockServer('workstation-alpha');
     const dir = temporary();
@@ -746,10 +935,17 @@ describe('Paired-machine asks are stored and reconciled', () => {
     host.drop();
     const second = await createApp(options);
     cleanup.push(async () => { await second.app.close(); });
+    // The startup probe settles first: the refused machine files its sign-in alert. Every check
+    // below then sees the same state, however slowly the probe ran.
+    await vi.waitFor(async () => expect((await feed(second.app)).cards.map((c: InboxCard) => c.id))
+      .toContain('@signin/workstation-alpha'), { timeout: 5000 });
     const cards: InboxCard[] = (await feed(second.app)).cards;
-    expect(cards.map((c) => [c.id, (c as InboxCard & { stale: boolean }).stale])).toEqual([['@workstation-alpha/same-thread/ask-id', true]]);
+    expect(cards.filter((c) => c.kind !== 'auth_grant').map((c) => [c.id, (c as InboxCard & { stale: boolean }).stale]))
+      .toEqual([['@workstation-alpha/same-thread/ask-id', true]]);
     const snapshot = second.sync.buildSnapshot();
-    expect(snapshot.counts.needsYou).toBe(1);
+    // The stored ask, and the machine's own sign-in alert, which no context counts as its work.
+    expect(snapshot.cards.map((c) => c.id).sort()).toEqual(['@signin/workstation-alpha', '@workstation-alpha/same-thread/ask-id']);
+    expect(snapshot.counts.needsYou).toBe(2);
     expect(snapshot.contextVisibility?.contexts.map((c) => [c.contextId, c.activeItemCount])).toEqual([['alpha', 1], ['beta', 0]]);
     // The sync's alert pass takes it up with the stored cards. The push log keeps it to one alert.
     notified.mockClear();

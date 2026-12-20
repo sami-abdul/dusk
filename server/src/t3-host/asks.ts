@@ -21,6 +21,8 @@ export interface AskContent {
   body: string;
   items: NeedsOperatorItem[];
   priority: 'urgent' | 'high';
+  /** The run a failed-run ask is about, so a reply can check that the run has not recovered since. */
+  runId?: string | null;
 }
 
 export interface StoredAsk {
@@ -43,6 +45,12 @@ export interface StoredAsk {
 export type AskInput = Pick<StoredAsk, 'id' | 'environmentId' | 'nativeThreadId' | 'askId' | 'kind' | 'askAt' | 'content'>;
 
 type Row = Record<string, unknown>;
+
+/**
+ * Closures drawn from what a window of messages no longer showed, not from an answer. A later full
+ * read from T3 that shows the ask still open undoes them.
+ */
+const REOPENABLE = new Set(['superseded_in_t3']);
 
 function rowToAsk(row: Row): StoredAsk {
   return {
@@ -94,9 +102,10 @@ export class EnvironmentAskStore {
 
   /**
    * Records an ask the first time it is seen, and keeps an open one's text current. A resolved ask
-   * stays resolved: a new message or request is a new ask with its own ID.
+   * stays resolved: a new message or request is a new ask with its own ID. With `reopen`, given only
+   * for a full read from T3 that shows the ask still open, an ask closed by inference opens again.
    */
-  record(ask: AskInput): 'created' | 'updated' | 'unchanged' | 'resolved' {
+  record(ask: AskInput, reopen = false): 'created' | 'updated' | 'unchanged' | 'resolved' | 'reopened' {
     const existing = this.get(ask.id);
     const now = new Date().toISOString();
     const content = JSON.stringify(ask.content);
@@ -107,7 +116,14 @@ export class EnvironmentAskStore {
       ).run(ask.id, ask.environmentId, ask.nativeThreadId, ask.askId, ask.kind, ask.askAt, content, now, now);
       return 'created';
     }
-    if (existing.status === 'done') return 'resolved';
+    if (existing.status === 'done') {
+      if (!reopen || !REOPENABLE.has(existing.resolutionNote ?? '')) return 'resolved';
+      this.db.prepare(
+        `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, content_json = ?,
+           updated_at = ? WHERE id = ? AND status = 'done'`
+      ).run(content, now, ask.id);
+      return 'reopened';
+    }
     if (JSON.stringify(existing.content) === content) return 'unchanged';
     this.db.prepare('UPDATE environment_asks SET content_json = ?, updated_at = ? WHERE id = ? AND status = ?')
       .run(content, now, ask.id, 'open');
@@ -162,25 +178,37 @@ export interface MessageMark {
   closing: ReturnType<typeof parseClosingBlock>;
   /** The text of a message with a closing block, which a card shows. */
   text: string | null;
+  /** The run that wrote it, when T3 says. */
+  runId: string | null;
 }
 
 export interface ThreadEvidence {
   /** The messages seen, oldest first. */
   marks: MessageMark[];
-  /** The time of the oldest message in the last full window read, if one was read. */
+  /**
+   * The span of the last full window T3 sent: the times of its oldest and newest messages. Both are
+   * null once that window has lost messages to the size limit, since what it no longer holds then
+   * shows nothing.
+   */
   windowStart: number | null;
+  windowEnd: number | null;
   /** When a person last wrote in the thread, as T3's thread list reports it. */
   humanAt: number;
 }
 
-const MAX_MARKS = 200;
-const time = (value: string | null | undefined) => {
+export const MAX_MARKS = 200;
+export const time = (value: string | null | undefined) => {
   const ms = value ? Date.parse(value) : NaN;
   return Number.isFinite(ms) ? ms : -Infinity;
 };
 
+/** The newest time among messages, by T3's own timestamps. */
+export function newestOf(messages: readonly { updatedAt: string }[]): number {
+  return messages.reduce((max, m) => Math.max(max, time(m.updatedAt)), -Infinity);
+}
+
 export function emptyEvidence(): ThreadEvidence {
-  return { marks: [], windowStart: null, humanAt: -Infinity };
+  return { marks: [], windowStart: null, windowEnd: null, humanAt: -Infinity };
 }
 
 export function markOf(message: Message): MessageMark {
@@ -191,22 +219,54 @@ export function markOf(message: Message): MessageMark {
   return {
     id: message.id, updatedAt: message.updatedAt, at: time(human ? message.createdAt ?? message.updatedAt : message.updatedAt),
     human, streaming: Boolean(message.streaming), closing, text: closing ? message.text : null,
+    runId: message.runId ?? null,
   };
+}
+
+/**
+ * Keeps the newest marks. Ordinary progress can push an unanswered ask out; that closes nothing, so
+ * the last full window stops counting as proof that a missing message was removed.
+ */
+function keepLatest(evidence: ThreadEvidence): void {
+  if (evidence.marks.length <= MAX_MARKS) return;
+  evidence.marks.splice(0, evidence.marks.length - MAX_MARKS);
+  evidence.windowStart = evidence.windowEnd = null;
 }
 
 /** A message seen on its own: an update to one already seen, or a new one after them. */
 export function noteMessage(evidence: ThreadEvidence, message: Message): void {
   const mark = markOf(message);
   const index = evidence.marks.findIndex((m) => m.id === mark.id);
-  if (index >= 0) evidence.marks[index] = mark;
-  else evidence.marks.push(mark);
-  if (evidence.marks.length > MAX_MARKS) evidence.marks.splice(0, evidence.marks.length - MAX_MARKS);
+  if (index >= 0) {
+    // A copy older than the one already held arrived late, and changes nothing.
+    if (time(evidence.marks[index].updatedAt) > time(mark.updatedAt)) return;
+    evidence.marks[index] = mark;
+  } else {
+    evidence.marks.push(mark);
+  }
+  keepLatest(evidence);
 }
 
-/** A window of the thread's latest messages, in T3's order. It replaces what was seen before. */
+/**
+ * A window of the thread's latest messages, in T3's order, read in full. It replaces the messages
+ * it holds. Messages newer than its newest one stay: a read that T3 answered before they arrived
+ * never takes them back, and a copy of a message older than the one already held never replaces it.
+ */
 export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[]): void {
-  evidence.marks = messages.slice(-MAX_MARKS).map(markOf);
-  evidence.windowStart = evidence.marks.length ? Math.min(...evidence.marks.map((m) => m.at)) : null;
+  const window = messages.slice(-MAX_MARKS).map(markOf);
+  if (!window.length) return;
+  const end = newestOf(window);
+  const held = new Map(evidence.marks.map((m) => [m.id, m]));
+  const inWindow = new Set(window.map((m) => m.id));
+  const merged = window.map((m) => {
+    const known = held.get(m.id);
+    return known && time(known.updatedAt) > time(m.updatedAt) ? known : m;
+  });
+  const later = evidence.marks.filter((m) => !inWindow.has(m.id) && time(m.updatedAt) > end);
+  evidence.marks = [...merged, ...later];
+  evidence.windowStart = Math.min(...window.map((m) => m.at));
+  evidence.windowEnd = end;
+  keepLatest(evidence);
 }
 
 export function noteHuman(evidence: ThreadEvidence, at: string | null | undefined): void {
@@ -255,14 +315,37 @@ export function closedBy(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { ki
       if (!later.streaming && later.closing) return 'superseded_in_t3';
     }
   } else {
-    // A full window that reaches back past the ask but no longer holds it: the message is gone.
-    if (evidence.windowStart !== null && askAt >= evidence.windowStart) return 'superseded_in_t3';
+    // A full window that spans the ask's time but no longer holds it: T3 removed the message. A
+    // window older than the ask, or one cut short by the size limit since, shows nothing about it.
+    const { windowStart, windowEnd } = evidence;
+    if (windowStart !== null && windowEnd !== null && askAt >= windowStart && askAt <= windowEnd) return 'superseded_in_t3';
     for (const mark of evidence.marks) {
       if (mark.human && mark.at > askAt) return 'answered_in_t3';
       if (!mark.streaming && mark.closing && mark.at >= askAt) return 'superseded_in_t3';
     }
   }
   return evidence.humanAt > askAt ? 'answered_in_t3' : null;
+}
+
+/** A run as T3's thread projection lists it. */
+export interface RunMark { id: string; status: string; startedAt?: string | null }
+
+/**
+ * Whether T3's runs show that a failed run is no longer the thread's latest word: it recovered, or a
+ * newer run started or was queued after it. Without a run list nothing is known, and the ask stands.
+ */
+export function runMovedOn(runs: readonly RunMark[], runId: string | null | undefined): boolean {
+  if (!runs.length) return false;
+  // A run that has not started yet is the newest one.
+  const start = (run: RunMark) => (run.startedAt ? time(run.startedAt) : Infinity);
+  const latest = runs.reduce((a, b) => (start(b) >= start(a) ? b : a));
+  return latest.status !== 'failed' || Boolean(runId && latest.id !== runId);
+}
+
+/** The run a stored failed-run ask is about, including asks stored before the run was kept with them. */
+export function failedRunOf(ask: Pick<StoredAsk, 'askId' | 'content'>): string | null {
+  if (ask.content.runId) return ask.content.runId;
+  return ask.askId.startsWith('failed:') ? ask.askId.slice('failed:'.length) : null;
 }
 
 /**

@@ -182,10 +182,42 @@ describe('onboarding store: draft, commit, replay', () => {
     store.close();
   });
 
+  it('refuses a write that names no version once setup was saved, except the two that cannot undo anything', () => {
+    const { store, onboarding } = clockStore();
+    // The first write of a new install may leave the version out.
+    const first = onboarding.patch({ currentStep: 2 });
+    expect(first.version).toBe(1);
+    // After that, a write without a version could undo another window's choices, so it is refused.
+    expect(() => onboarding.patch({ quietHours: { start: '23:00' } })).toThrow(OnboardingConflictError);
+    expect(() => onboarding.patch({ currentStep: 3 })).toThrow(OnboardingConflictError);
+    expect(() => onboarding.complete({ preferences: { alerts: { urgentFailures: false } } })).toThrow(OnboardingConflictError);
+    expect(() => onboarding.complete({})).toThrow(OnboardingConflictError);
+    expect(onboarding.read()).toMatchObject({ version: 1, currentStep: 2, committedPreferences: null });
+    expect(onboarding.read().preferences.quietHours.start).toBe(defaultOnboardingPreferences().quietHours.start);
+    // Hiding the phone reminder and a skip that sends no choices cannot undo anything.
+    expect(onboarding.patch({ mobileNudgeDismissed: true }).mobileNudgeDismissed).toBe(true);
+    expect(onboarding.complete({ skipped: true }).record.status).toBe('skipped');
+    // A skip that carries choices still needs the version.
+    expect(() => onboarding.complete({ skipped: true, preferences: { alerts: { urgentFailures: false } } }))
+      .toThrow(OnboardingConflictError);
+    store.close();
+  });
+
+  it('keeps a finished setup finished when a window opened earlier skips afterwards', () => {
+    const { store, onboarding, advance } = clockStore();
+    const draft = onboarding.patch({ currentStep: 4 });
+    const done = onboarding.complete({ expectedVersion: draft.version });
+    advance(60_000);
+    const late = onboarding.complete({ skipped: true });
+    expect(late.record).toMatchObject({ status: 'completed', completedAt: done.record.completedAt });
+    expect(late.record.committedPreferences).toEqual(done.committed);
+    store.close();
+  });
+
   it('commits the draft on completion and keeps the earlier commit on skip', () => {
     const { store, onboarding } = clockStore();
-    onboarding.patch({ maintenanceModel: { rulesOnly: true } });
-    const done = onboarding.complete({ preferences: { alerts: { humanBlockingAsks: false } } });
+    const draft = onboarding.patch({ maintenanceModel: { rulesOnly: true } });
+    const done = onboarding.complete({ preferences: { alerts: { humanBlockingAsks: false } }, expectedVersion: draft.version });
     expect(done.committedChanged).toBe(true);
     expect(done.record).toMatchObject({ status: 'completed', autoStart: false, currentStep: 5 });
     expect(done.committed?.maintenanceModel).toEqual({ rulesOnly: true });
@@ -196,7 +228,7 @@ describe('onboarding store: draft, commit, replay', () => {
     expect(replay).toMatchObject({ status: 'not_started', currentStep: 1, autoStart: true, completedAt: null });
     // The replay starts from what is in force, which stays in force until completion.
     expect(replay.preferences).toEqual(done.committed);
-    onboarding.patch({ alerts: { humanBlockingAsks: true } });
+    onboarding.patch({ alerts: { humanBlockingAsks: true }, expectedVersion: replay.version });
     const skipped = onboarding.complete({ skipped: true });
     expect(skipped.committedChanged).toBe(false);
     expect(skipped.record.status).toBe('skipped');
@@ -222,8 +254,8 @@ describe('onboarding store: draft, commit, replay', () => {
         }[]).map(({ name }) => [name, store.db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get()])
       );
     const before = tables();
-    onboarding.patch({ currentStep: 3, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }] });
-    onboarding.complete({});
+    const draft = onboarding.patch({ currentStep: 3, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }] });
+    onboarding.complete({ expectedVersion: draft.version });
     onboarding.reset();
     onboarding.issuePairCode(600);
     expect(tables()).toEqual(before);
@@ -985,6 +1017,13 @@ describe('onboarding API', () => {
     const stale = await inject('PATCH', '/api/onboarding/state', { currentStep: 4, expectedVersion: 0 });
     expect(stale.statusCode).toBe(409);
     expect(stale.json().state.version).toBe(1);
+    // A write that names no version is refused the same way, with the state the server holds.
+    const blind = await inject('PATCH', '/api/onboarding/state', { currentStep: 4 });
+    expect(blind.statusCode).toBe(409);
+    expect(blind.json().state).toMatchObject({ version: 1, currentStep: 3 });
+    const blindFinish = await inject('POST', '/api/onboarding/complete', { preferences: { alerts: { urgentFailures: false } } });
+    expect(blindFinish.statusCode).toBe(409);
+    expect((await inject('GET', '/api/onboarding/state')).json().state).toMatchObject({ version: 1, status: 'in_progress' });
   });
 
   it('applies committed choices to automation and quiet hours, and replays without losing them', async () => {
@@ -1007,7 +1046,10 @@ describe('onboarding API', () => {
     expect(replay.committedPreferences.maintenanceModel.model).toBe('small-model');
     expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
 
-    await inject('POST', '/api/onboarding/complete', { preferences: { maintenanceModel: { rulesOnly: true } } });
+    const finished = await inject('POST', '/api/onboarding/complete', {
+      preferences: { maintenanceModel: { rulesOnly: true } }, expectedVersion: replay.version,
+    });
+    expect(finished.statusCode).toBe(200);
     expect((await inject('GET', '/api/automation/settings')).json().settings).toMatchObject({ provider: '', model: '' });
   });
 

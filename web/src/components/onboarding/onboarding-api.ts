@@ -77,7 +77,10 @@ function state(body: { state?: unknown }): OnboardingStateDto {
 /** Called inside the write, before the next one leaves, so a version kept from them is never stale. */
 export interface SaveHooks {
   onSaved?: (state: OnboardingStateDto) => void;
-  /** Another window or the phone pairing saved first. The patch is built again and sent once more. */
+  /**
+   * Another window or the phone pairing saved first. The patch is built again and sent once more,
+   * unless nothing is left of it: the builder takes out what the other window changed.
+   */
   onConflict?: (state: OnboardingStateDto) => void;
 }
 
@@ -113,16 +116,19 @@ export const onboardingApi = {
    */
   patchState(patch: OnboardingStatePatch | (() => OnboardingStatePatch), hooks: SaveHooks = {}): Promise<OnboardingStateDto> {
     return inOrder(async () => {
-      const send = async () => state(await request<{ state?: unknown }>('/api/onboarding/state', {
-        method: 'PATCH', body: JSON.stringify(typeof patch === 'function' ? patch() : patch),
+      const build = () => (typeof patch === 'function' ? patch() : patch);
+      const send = async (body: OnboardingStatePatch) => state(await request<{ state?: unknown }>('/api/onboarding/state', {
+        method: 'PATCH', body: JSON.stringify(body),
       }));
       let next: OnboardingStateDto;
       try {
-        next = await send();
+        next = await send(build());
       } catch (err) {
         if (!(err instanceof OnboardingConflictError) || !hooks.onConflict) throw err;
         hooks.onConflict(err.state);
-        next = await send();
+        const retry = build();
+        // When the other window changed everything this patch held, its choices stay and nothing is sent.
+        next = Object.keys(retry).some((key) => key !== 'expectedVersion') ? await send(retry) : err.state;
       }
       hooks.onSaved?.(next);
       return next;

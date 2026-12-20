@@ -239,7 +239,7 @@ export function ConnectT3Step({
                   className="onb-input"
                   data-onb-pair-url
                   aria-label="Machine address"
-                  placeholder="Machine address, such as http://192.168.1.20:3773"
+                  placeholder="Machine address, such as https://192.168.1.20:3773"
                   value={pairUrl}
                   maxLength={2048}
                   inputMode="url"

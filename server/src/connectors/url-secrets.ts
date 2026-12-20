@@ -41,12 +41,40 @@ export function looksLikeSecretValue(raw: string): boolean {
   return value.length >= 32 && /^[A-Za-z0-9_-]+$/.test(value);
 }
 
-/** True when a path segment holds a credential, judged by itself or by the segment before it. */
-export function isSecretPathSegment(segment: string, previous?: string): boolean {
-  const value = decoded(segment);
+/**
+ * A path segment split into its own text and the parameters after it. RFC 3986 lets any segment
+ * carry `;name=value` parameters, as in `/v1/mcp;access_token=...`, and some servers read an encoded
+ * `%3B` the same way.
+ */
+function segmentParts(segment: string): { base: string; params: string[] } {
+  const [base, ...params] = segment.split(/;|%3B/i);
+  return { base: base ?? '', params };
+}
+
+/** True for a `name=value` pair whose name or value marks a credential, or a bare value that looks like one. */
+function isSecretPair(pair: string): boolean {
+  const at = pair.indexOf('=');
+  if (at < 0) return looksLikeSecretValue(pair);
+  return SENSITIVE_PARAM_NAME.test(decoded(pair.slice(0, at))) || looksLikeSecretValue(pair.slice(at + 1));
+}
+
+/** True when a segment's own text, parameters aside, is a credential or announces one with `name=value`. */
+function isSecretBase(base: string, previousBase?: string): boolean {
+  const value = decoded(base);
   if (!value) return false;
-  if (previous && KEY_SEGMENT.test(decoded(previous))) return true;
-  return looksLikeSecretValue(value);
+  if (previousBase && KEY_SEGMENT.test(decoded(previousBase))) return true;
+  if (looksLikeSecretValue(value)) return true;
+  return value.includes('=') && value.split('&').some((pair) => pair.includes('=') && isSecretPair(pair));
+}
+
+/**
+ * True when a path segment holds a credential, judged by itself, by its `;` parameters or by the
+ * segment before it.
+ */
+export function isSecretPathSegment(segment: string, previous?: string): boolean {
+  const { base, params } = segmentParts(segment);
+  return isSecretBase(base, previous === undefined ? undefined : segmentParts(previous).base) ||
+    params.some(isSecretPair);
 }
 
 export interface SanitizedEndpoint {
@@ -98,28 +126,28 @@ export function sanitizeEndpointUrl(raw: string): SanitizedEndpoint {
     if (found > 0) count('URL fragment secrets', found);
   }
 
-  const segments = parsed.pathname.split('/').slice(1);
+  // Segment parameters are dropped like a query string, and the ones that held a credential are
+  // counted. A segment that is itself a credential ends the path kept.
+  const segments = parsed.pathname.split('/').slice(1).map(segmentParts);
+  const stripped = segments.some((segment) => segment.params.length > 0);
   const kept: string[] = [];
   let secretAt = -1;
+  let secrets = 0;
   for (let i = 0; i < segments.length; i++) {
-    if (isSecretPathSegment(segments[i], segments[i - 1])) {
-      secretAt = i;
-      break;
-    }
-    kept.push(segments[i]);
+    const { base, params } = segments[i];
+    if (secretAt < 0 && isSecretBase(base, segments[i - 1]?.base)) secretAt = i;
+    if (secretAt >= 0 && isSecretBase(base, segments[i - 1]?.base)) secrets++;
+    secrets += params.filter(isSecretPair).length;
+    if (secretAt < 0) kept.push(base);
   }
   if (secretAt >= 0) {
-    let secrets = 0;
-    for (let i = secretAt; i < segments.length; i++) {
-      if (isSecretPathSegment(segments[i], segments[i - 1])) secrets++;
-    }
-    count('URL path secrets', Math.max(1, secrets));
     // A key word such as `token` stays out too, so the address never ends on a dangling label.
     while (kept.length > 0 && KEY_SEGMENT.test(decoded(kept[kept.length - 1]))) kept.pop();
   }
+  if (secrets > 0) count('URL path secrets', secrets);
 
   const clean = new URL(`${parsed.protocol}//${parsed.host}`);
-  clean.pathname = secretAt >= 0 ? `/${kept.join('/')}` : parsed.pathname;
+  clean.pathname = secretAt >= 0 || stripped ? `/${kept.join('/')}` : parsed.pathname;
   return { url: clean.toString(), redactedCount, redactedCategories: Array.from(categories) };
 }
 

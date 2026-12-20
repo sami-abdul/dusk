@@ -5,9 +5,9 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { checkThreadExclusionStatus, getT3DbChangeSignature, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
-import { isExcludedThreadTitle, isOperatorRootThread } from '../config.js';
+import { isExcludedThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import { stillOpenIn, type StoredAsk } from './asks.js';
+import { runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import { RpcClient } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
@@ -45,6 +45,17 @@ export async function localCredential(config: RuntimeConfig, signal: AbortSignal
   ], { timeout: 5000, maxBuffer: 16384, signal });
   return z.object({ credential: pairingCredential }).parse(JSON.parse(stdout)).credential;
 }
+
+/**
+ * Whether a thread T3 described just now may take a reply: a person started it at the top level.
+ * A field the read leaves out is unknown, not a refusal; the stream already let the thread in.
+ */
+export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): boolean {
+  return isOperatorRootThread(config, { ...thread, createdBy: thread.createdBy === undefined ? 'user' : thread.createdBy });
+}
+
+/** The ask a confirmed reply answers, as the reply checks it against a fresh read. */
+export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId'> };
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
@@ -182,9 +193,10 @@ export class T3HostAdapter {
   /**
    * Sends a confirmed reply. With `ask`, the thread is read from T3 first and the reply goes out only
    * while that ask is still the one the thread waits on: an agent's progress message since then is
-   * fine, a person's answer or a newer closing block is not.
+   * fine, a person's answer, a newer closing block or a failed run that has moved on is not. A thread
+   * the read shows an agent started, forked or delegated never takes a reply.
    */
-  async dispatch(input: Dispatch, ask?: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'>) {
+  async dispatch(input: Dispatch, ask?: ReplyAsk) {
     const data = dispatchPayload.parse(input);
     if (!this.host.enabled || data.environmentId !== this.host.id) throw new HostError('Check the machine.', 409);
     const changed = () => new HostError('The thread changed. Review the latest message in T3.', 409);
@@ -202,8 +214,10 @@ export class T3HostAdapter {
     if (!client?.ready || !this.connected) throw new HostError('The machine is offline.', 503);
     const live = await client.timeline(data.threadId);
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
-        || live.thread.archivedAt || live.thread.settledAt)) throw new HostError('Thread unavailable.', 403);
+        || live.thread.archivedAt || live.thread.settledAt || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
+    if (live.thread && !replyEligible(this.config, live.thread)) throw changed();
     if (ask && !stillOpenIn(ask, live.messages)) throw changed();
+    if (ask?.kind === 'failed' && runMovedOn(live.runs, ask.content?.runId ?? null)) throw changed();
     if (live.runtimeRequests.some((r) => r.status === 'pending')) {
       throw new HostError('Answer the pending request in T3 first.', 409);
     }

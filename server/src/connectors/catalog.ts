@@ -281,13 +281,14 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     id: 'slack',
     name: 'Slack',
     category: 'client_and_team_comms',
-    description: 'Read mentions and DMs waiting on you; draft responses require human confirmation.',
+    description:
+      'Reads the full message history of your public channels and direct messages to find what waits on you; draft responses require human confirmation.',
     scopes: ['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read'],
     scopeDetails: [
       { scope: 'channels:read', label: 'List joined Slack channels', access: 'read' },
-      { scope: 'channels:history', label: 'Read messages mentioning you in channels', access: 'read' },
+      { scope: 'channels:history', label: 'Read the full message history of public channels you are in', access: 'read' },
       { scope: 'im:read', label: 'List direct message conversations', access: 'read' },
-      { scope: 'im:history', label: 'Read direct messages awaiting reply', access: 'read' },
+      { scope: 'im:history', label: 'Read the full history of your direct messages', access: 'read' },
       { scope: 'users:read', label: 'Resolve sender names', access: 'read' },
     ],
     sendPolicy: 'confirm_before_send',

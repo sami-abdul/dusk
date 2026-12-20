@@ -1,6 +1,6 @@
 import {
-  claimedGroups, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
-  type TrackerEntity, type TrackerGroup, type TrackerScope, type TrackerSelectors,
+  claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
+  selectorsUse, type TrackerEntity, type TrackerGroup, type TrackerScope, type TrackerSelectors,
 } from '../collectors/tracker-ownership.js';
 import type {
   RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
@@ -89,6 +89,20 @@ function advance(cursor: string | null | undefined, seen: Set<string>) {
   return cursor;
 }
 
+/**
+ * Remembers the items of each page. A page that repeats one already read, even under a new cursor,
+ * means the tracker is not moving forward, so the read stops as unavailable instead of looping.
+ */
+function samePageGuard() {
+  const pages = new Set<string>();
+  return (ids: readonly string[]) => {
+    if (!ids.length) return;
+    const key = ids.join('\n');
+    if (pages.has(key)) throw new Error('Pagination repeated a page');
+    pages.add(key);
+  };
+}
+
 /** One page of a Linear connection. A page without nodes or page info is an error, never an empty list. */
 function linearPage<T>(page: Connection<T> | undefined): { nodes: T[]; next: string | null | undefined; more: boolean } {
   if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') {
@@ -146,6 +160,8 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
     let page = linearPage(first);
     const nodes = [...page.nodes];
     const seen = new Set<string>();
+    const repeated = samePageGuard();
+    repeated(page.nodes.map(n => n.id));
     for (let pages = 1; page.more; pages++) {
       if (pages >= PAGE_LIMIT) throw new Error('Linear pagination exceeded the page limit');
       const after = advance(page.next, seen);
@@ -156,12 +172,14 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
           }
         }`, { after, id });
       page = linearPage(next.item?.related);
+      repeated(page.nodes.map(n => n.id));
       nodes.push(...page.nodes);
     }
     return nodes;
   }
 
   const seen = new Set<string>();
+  const repeated = samePageGuard();
   const issues = new Map<string, LinearIssue>();
   let after: string | null = null;
   let pages = 0;
@@ -169,6 +187,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
     if (++pages > PAGE_LIMIT) throw new Error('Linear pagination exceeded the page limit');
     const data: { issues?: Connection<LinearIssue> } = await query(linearQuery, { after });
     const page = linearPage(data.issues);
+    repeated(page.nodes.map(issue => issue.id));
     for (const issue of page.nodes) if (!issues.has(issue.id)) issues.set(issue.id, issue);
     after = page.more ? advance(page.next, seen) : null;
   } while (after);
@@ -215,6 +234,35 @@ const UNKNOWN_STATE: Pick<PlaneState, 'name' | 'group' | 'color'> = { name: 'Ope
 
 class PlaneNotFound extends Error {}
 
+/** How Plane reads are paced and retried. Tests pass a `sleep` that returns at once. */
+export interface PlaneReadOptions {
+  sleep?: (ms: number) => Promise<void>;
+  /** The clock a `Retry-After` date is read against. */
+  now?: () => number;
+  /** The pause between two Plane requests, so one read never uses up the key's rate limit. */
+  paceMs?: number;
+  /** Where a rate limit or a failed read is reported. Nothing secret is passed to it. */
+  warn?: (message: string, details: Record<string, unknown>) => void;
+}
+
+/** Plane counts requests per key, and the Inbox reads with the same key. */
+export const PLANE_PACE_MS = 200;
+/** A rate-limited request is tried again at most this often, each time after Plane's own wait. */
+export const PLANE_RATE_RETRIES = 2;
+/** The longest wait honoured. A longer `Retry-After` makes the read unavailable at once. */
+export const PLANE_MAX_WAIT_MS = 15_000;
+
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms).unref?.());
+
+/** Plane's `Retry-After`, in seconds or as a date, as a wait in milliseconds, or null when absent or bad. */
+export function retryAfterMs(value: string | null, now = Date.now()): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const at = Date.parse(trimmed);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
 /**
  * Where the next Plane page starts. Servers page by cursor or by page number. Only the value is kept:
  * a key is never sent to a URL the tracker supplied.
@@ -229,12 +277,43 @@ function nextPlanePage<T>(page: PlanePage<T>, url: URL, seen: Set<string>): [nam
   throw new Error('Pagination did not advance');
 }
 
-export async function readPlane(config: TrackerConfig, key: string, request: typeof fetch) {
+export async function readPlane(config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) {
+  const { sleep = wait, paceMs = PLANE_PACE_MS, now = Date.now } = options;
+  const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   const groups = new Groups('plane', config.workspaces);
   const root = config.planeBaseUrl.replace(/\/+$/, '');
   const slug = encodeURIComponent(config.planeWorkspaceSlug);
   const base = root + '/api/v1/workspaces/' + slug + '/';
   const byId = (row: { id?: unknown }) => (typeof row.id === 'string' ? row.id : null);
+  // Module membership decides ownership only when a workspace claims work items by module.
+  const modulesDecide = selectorsUse(config.workspaces, 'plane', 'planeModules');
+
+  // Requests leave one at a time with a short gap, and a rate limit is waited out as Plane asks.
+  let sent = 0;
+  let queue: Promise<unknown> = Promise.resolve();
+  function paced(url: string, route: string): Promise<Response> {
+    const run = queue.then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        if (sent++ > 0 && paceMs > 0) await sleep(paceMs);
+        const res = await request(url, {
+          headers: { 'X-API-Key': key, Accept: 'application/json' },
+          redirect: 'error', signal: AbortSignal.timeout(15_000),
+        });
+        if (res.status !== 429) return res;
+        await res.body?.cancel().catch(() => undefined);
+        const after = retryAfterMs(res.headers.get('retry-after'), now());
+        const waitMs = after ?? 1000 * 2 ** attempt;
+        if (attempt >= PLANE_RATE_RETRIES || waitMs > PLANE_MAX_WAIT_MS) {
+          warn('Plane rate limit: source unavailable for now', { status: 429, route, attempts: attempt + 1, retryAfterMs: after });
+          throw new Error('Plane rate limited');
+        }
+        warn('Plane rate limit: waiting before retrying', { status: 429, route, attempt: attempt + 1, waitMs });
+        await sleep(waitMs);
+      }
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  }
   async function list<T>(
     route: string,
     options: { expand?: string; key?: (row: T) => string | null | undefined } = {},
@@ -250,13 +329,12 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
       url.searchParams.set('per_page', '100');
       if (next) url.searchParams.set(next[0], next[1]);
       if (options.expand) url.searchParams.set('expand', options.expand);
-      const res = await request(url.href, {
-        headers: { 'X-API-Key': key, Accept: 'application/json' },
-        redirect: 'error', signal: AbortSignal.timeout(15_000),
-      });
+      const res = await paced(url.href, route);
       if (!res.ok) {
         if (res.status === 400 && options.expand && pages === 1) return list<T>(route, { ...options, expand: undefined });
-        if (res.status === 404 && pages === 1 && route.endsWith('/modules')) return items;
+        // Without modules no workspace can claim a work item by module, so none is lost. When one
+        // does, an unreadable module list would hand that module's items to another workspace.
+        if (res.status === 404 && pages === 1 && route.endsWith('/modules') && !modulesDecide) return items;
         // Older self-hosted instances expose issues instead of work-items.
         if (res.status === 404 && pages === 1 && route.endsWith('/work-items')) {
           return list<T>(route.replace(/work-items$/, 'issues'), options);
@@ -286,8 +364,9 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
     return new Map([...rows.entries()].map(([id, row]) => [id, row.member ?? row]));
   }
   const projects = await list<Named>('projects');
+  // Only projects a workspace could claim are read, one at a time.
   const wanted = [...projects.values()].filter(p => planeProjectWanted(config.workspaces, p));
-  await mapLimited(wanted, 3, async project => {
+  await mapLimited(wanted, 1, async project => {
     const prefix = 'projects/' + encodeURIComponent(project.id);
     const issues = await list<PlaneIssue>(prefix + '/work-items', { expand: 'state,assignees,labels,module' });
     const rows = [...issues.values()];
@@ -310,8 +389,9 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
           linked = await list<{ id?: unknown; issue?: unknown; issue_id?: unknown }>(
             prefix + '/modules/' + encodeURIComponent(mod.id) + '/module-issues', { key: planeModuleIssueId });
         } catch (err) {
-          // A module removed since the list was read is skipped.
-          if (!(err instanceof PlaneNotFound)) throw err;
+          // A module removed since the list was read is skipped, unless a workspace claims it: its
+          // items must not fall to another workspace, so the read fails instead.
+          if (!(err instanceof PlaneNotFound) || planeModuleClaimed(config.workspaces, mod)) throw err;
           missing++;
           continue;
         }

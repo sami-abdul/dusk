@@ -4,8 +4,17 @@ import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { attachReviews, describePr, readGitHub, type GitHubPr } from './github.js';
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
-import { CACHE_MS, createTrackerWorkstreamsService } from './service.js';
-import { PAGE_LIMIT, readLinear, readPlane, streamFor, type TrackerConfig } from './sources.js';
+import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService } from './service.js';
+import {
+  PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, readLinear, readPlane as readPlaneSource, retryAfterMs,
+  streamFor,
+  type PlaneReadOptions, type TrackerConfig,
+} from './sources.js';
+
+// Tests read Plane without the pause between requests, unless they test that pause.
+const quick: PlaneReadOptions = { paceMs: 0, warn: () => undefined };
+const readPlane = (config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) =>
+  readPlaneSource(config, key, request, { ...quick, ...options });
 
 const config: TrackerConfig = {
   planeBaseUrl: 'https://plane.example.test/', planeWorkspaceSlug: 'studio', planeEnvFile: '',
@@ -213,11 +222,14 @@ describe('review summaries', () => {
   });
 });
 
+const lastPage = { hasNextPage: false, endCursor: null };
 const githubPages = () => JSON.stringify([{ data: { viewer: { login: 'viewer' }, repository: { pullRequests: { nodes: [{
   number: pr.number, title: pr.title, url: pr.url, body: 'Private body',
   reviewRequests: { nodes: [{ requestedReviewer: { login: 'Operator-login' } }] },
   reviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS' } } }] },
-}] } } } }]);
+}], pageInfo: lastPage } } } }]);
+/** GitHub's answer for a repository with no open PRs: one page, and it is the last. */
+const noPrs = () => JSON.stringify([{ data: { viewer: { login: 'viewer' }, repository: { pullRequests: { nodes: [], pageInfo: lastPage } } } }]);
 
 describe('source isolation and caching', () => {
   it('discovers configured organizations and rule matches, deduplicates and limits concurrency', async () => {
@@ -283,7 +295,7 @@ describe('source isolation and caching', () => {
     const runGh = vi.fn(async () => githubPages());
     const app = Fastify();
     registerTrackerWorkstreamsRoutes(app, {
-      config, runGh, request: planeFetch, now: () => now,
+      config, runGh, request: planeFetch, now: () => now, plane: quick,
       readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
       contexts: {
         assignWorkstream: vi.fn(),
@@ -323,7 +335,7 @@ describe('source isolation and caching', () => {
       if (failed) return Promise.resolve(Response.json({ results: [], next_cursor: 'same', next_page_results: true }));
       return planeFetch(url, init);
     };
-    const { get } = createTrackerWorkstreamsService({ config, readKey, request, runGh });
+    const { get } = createTrackerWorkstreamsService({ config, readKey, request, runGh, plane: quick, warn: () => undefined });
     const [a, b] = await Promise.all([get(), get(true)]);
     expect(a).toBe(b);
     expect(runGh).toHaveBeenCalledTimes(1);
@@ -335,10 +347,10 @@ describe('source isolation and caching', () => {
   });
 
   it('retains an unmatched PR under its only workspace stream and removes it when closed', async () => {
-    const runGh = vi.fn().mockResolvedValueOnce(githubPages()).mockResolvedValueOnce('[]');
+    const runGh = vi.fn().mockResolvedValueOnce(githubPages()).mockResolvedValueOnce(noPrs());
     const { get } = createTrackerWorkstreamsService({
       config: { ...config, workspaces: [{ ...config.workspaces[0], planeModules: ['Alerts'] }] },
-      readKey, runGh, request: planeFetch,
+      readKey, runGh, request: planeFetch, plane: quick,
     });
     const rows = (await get()).workstreams;
     attachReviews(rows, [{ ...pr, title: 'Maintenance', number: 10 }], config);
@@ -440,7 +452,9 @@ describe('Linear reads that used to stop short', () => {
       ? Response.json({ data: { issues: { nodes: [] } } })
       : linearFetch(url, init);
     const linearOnly = { ...config, workspaces: [config.workspaces[1]] };
-    const { get } = createTrackerWorkstreamsService({ config: linearOnly, readKey, request, runGh: async () => '[]' });
+    const { get } = createTrackerWorkstreamsService({
+      config: linearOnly, readKey, request, runGh: async () => noPrs(), warn: () => undefined,
+    });
     const good = await get();
     expect(good.workstreams).toHaveLength(2);
     broken = true;
@@ -511,7 +525,7 @@ describe('the app’s repository lookup', () => {
       viewer: { login: 'viewer' }, repository: { pullRequests: { nodes: [{
         number: 9, title: 'APP-7 fix', url: 'https://github.com/someone/else/pull/9', body: '',
         reviewRequests: { nodes: [] }, reviews: { nodes: [] }, commits: { nodes: [] },
-      }] } },
+      }], pageInfo: lastPage } },
     } }]) : '';
     const workspaces = [
       // Each workspace claims one team, so the same key is found in both.
@@ -544,7 +558,7 @@ describe('Workstreams live updates', () => {
     const broadcast = vi.fn();
     const app = Fastify();
     registerTrackerWorkstreamsRoutes(app, {
-      config, request: planeFetch, runGh: async () => '[]', broadcast,
+      config, request: planeFetch, runGh: async () => noPrs(), broadcast, plane: quick,
       readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
       contexts: { assignWorkstream: vi.fn(), placeWorkstreams: placed },
     });
@@ -566,10 +580,10 @@ describe('Workstreams live updates', () => {
     let listening = false;
     let now = Date.parse(timestamp);
     const broadcast = vi.fn();
-    const runGh = vi.fn(async () => '[]');
+    const runGh = vi.fn(async () => noPrs());
     const app = Fastify();
     registerTrackerWorkstreamsRoutes(app, {
-      config, request: planeFetch, runGh, broadcast, listening: () => listening, refreshMs: 60_000, now: () => now,
+      config, request: planeFetch, runGh, broadcast, listening: () => listening, refreshMs: 60_000, now: () => now, plane: quick,
       readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
       contexts: { assignWorkstream: vi.fn(), placeWorkstreams: placed },
     });
@@ -584,6 +598,306 @@ describe('Workstreams live updates', () => {
       await app.close();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(runGh).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+const planeOnly: TrackerConfig = { ...config, workspaces: [config.workspaces[0]] };
+const prNumbers = (snapshot: { workstreams: { issues: { pullRequests: { number: number }[] }[] }[] }) =>
+  snapshot.workstreams.flatMap(s => s.issues.flatMap(i => i.pullRequests.map(p => p.number)));
+
+describe('GitHub pages that stop short', () => {
+  const page = (pullRequests: unknown) => ({ data: { viewer: { login: 'viewer' }, repository: { pullRequests } } });
+
+  it('keeps the last good PRs and marks GitHub unavailable when a page has no page info', async () => {
+    let output = githubPages();
+    const { get } = createTrackerWorkstreamsService({
+      config: planeOnly, readKey, request: planeFetch, runGh: async () => output, plane: quick, warn: () => undefined,
+    });
+    const good = await get();
+    expect(good.unavailable).toEqual([]);
+    expect(prNumbers(good)).toEqual([1]);
+    output = JSON.stringify([page({ nodes: [] })]);
+    const stale = await get(true);
+    expect(stale.unavailable).toEqual(['github']);
+    expect(prNumbers(stale)).toEqual([1]);
+  });
+
+  it.each([
+    ['no pages', []],
+    ['page info that is not a flag', [page({ nodes: [], pageInfo: { hasNextPage: 'no', endCursor: null } })]],
+    ['a last page that says more follow', [page({ nodes: [], pageInfo: { hasNextPage: true, endCursor: 'c1' } })]],
+    ['a page that says more follow but has no cursor', [
+      page({ nodes: [], pageInfo: { hasNextPage: true, endCursor: null } }),
+      page({ nodes: [], pageInfo: lastPage }),
+    ]],
+  ])('treats %s as a failed read of that repository', async (_name, pages) => {
+    const { prs, partial } = await readGitHub(config, async () => JSON.stringify(pages), [pr]);
+    expect(partial).toBe(true);
+    expect(prs).toEqual([pr]);
+  });
+});
+
+describe('Linear pages that repeat under a new cursor', () => {
+  it('stops when the issue list repeats a page', async () => {
+    let calls = 0;
+    const repeating: typeof fetch = async () => {
+      calls++;
+      return Response.json({ data: { issues: {
+        nodes: [linearIssue], pageInfo: { hasNextPage: true, endCursor: 'c' + calls },
+      } } });
+    };
+    await expect(readLinear(config, readKey(), repeating)).rejects.toThrow('Pagination repeated a page');
+    expect(calls).toBe(2);
+  });
+
+  it('stops when an issue’s labels repeat a page', async () => {
+    let calls = 0;
+    const request: typeof fetch = async (url, init) => {
+      const { query } = JSON.parse(String(init?.body));
+      if (!String(query).includes('query Related')) {
+        return Response.json({ data: { issues: { nodes: [{
+          ...linearIssue, labels: { nodes: [{ id: 'l', name: 'UI' }], pageInfo: { hasNextPage: true, endCursor: 'l0' } },
+        }], pageInfo: { hasNextPage: false, endCursor: null } } } });
+      }
+      calls++;
+      return Response.json({ data: { item: { related: {
+        nodes: [{ id: 'l', name: 'UI' }], pageInfo: { hasNextPage: true, endCursor: 'l' + calls },
+      } } } });
+    };
+    await expect(readLinear(config, readKey(), request)).rejects.toThrow('Pagination repeated a page');
+    expect(calls).toBe(1);
+  });
+});
+
+describe('Plane module membership a workspace depends on', () => {
+  const claims = (planeModules: string[]): TrackerConfig => ({ ...config, workspaces: [{ ...config.workspaces[0], planeModules }] });
+  const noModuleList: typeof fetch = async (url, init) => new URL(String(url)).pathname.endsWith('/modules/')
+    ? new Response(null, { status: 404 })
+    : planeFetch(url, init);
+
+  it('fails when the module list is missing and a workspace claims work items by module', async () => {
+    // With no module selector a missing list hands nothing to the wrong workspace, so the read goes on.
+    expect((await readPlane(planeOnly, readKey(), noModuleList)).map(r => r.title)).toEqual(['Studio Core']);
+    await expect(readPlane(claims(['Alerts']), readKey(), noModuleList)).rejects.toThrow('Plane route missing');
+  });
+
+  it('fails when a claimed module’s members cannot be read, and skips only a module nobody claims', async () => {
+    const request: typeof fetch = async (url, init) => {
+      const { pathname } = new URL(String(url));
+      if (pathname.endsWith('/work-items/')) return Response.json({ results: [{ ...planeIssue, modules: undefined }] });
+      if (pathname.endsWith('/modules/')) return Response.json({ results: [{ id: 'u', name: 'Alerts' }, { id: 'g', name: 'Gone' }] });
+      if (pathname.includes('/modules/g/module-issues/')) return new Response(null, { status: 404 });
+      if (pathname.includes('/modules/u/module-issues/')) return Response.json({ results: [{ id: 'link-row', issue: '1' }] });
+      return planeFetch(url, init);
+    };
+    expect((await readPlane(claims(['Alerts']), readKey(), request)).map(r => [r.title, r.issues.map(i => i.issueKey)]))
+      .toEqual([['Alerts', ['PAY-4']]]);
+    await expect(readPlane(claims(['Gone']), readKey(), request)).rejects.toThrow('Plane route missing');
+  });
+
+  it('keeps the last good Workstreams and marks Plane unavailable when the module list goes missing', async () => {
+    let broken = false;
+    const request: typeof fetch = (url, init) => (broken ? noModuleList : planeFetch)(url, init);
+    const warn = vi.fn();
+    const { get } = createTrackerWorkstreamsService({
+      config: claims(['Alerts']), readKey, request, runGh: async () => noPrs(), plane: quick, warn,
+    });
+    const good = await get();
+    expect(good.workstreams.map(s => s.title)).toEqual(['Alerts']);
+    broken = true;
+    const stale = await get(true);
+    expect(stale.unavailable).toEqual(['plane']);
+    expect(stale.workstreams).toEqual(good.workstreams);
+    expect(warn).toHaveBeenCalledWith('Tracker source unavailable', { tracker: 'plane', cachedRows: true, reason: 'Plane route missing' });
+  });
+});
+
+describe('Plane rate limits', () => {
+  /** Answers the project list with these responses in turn, then as Plane normally does. */
+  const limitedProjects = (...answers: (() => Response)[]) => {
+    const seen: string[] = [];
+    const request: typeof fetch = async (url, init) => {
+      seen.push(String(url));
+      const next = new URL(String(url)).pathname.endsWith('/projects/') ? answers.shift() : undefined;
+      return next ? next() : planeFetch(url, init);
+    };
+    return { request, seen };
+  };
+  const tooMany = (retryAfter?: string) => () =>
+    new Response('slow down', { status: 429, headers: retryAfter === undefined ? {} : { 'Retry-After': retryAfter } });
+  const issueKeys = (rows: Awaited<ReturnType<typeof readPlane>>) => rows.flatMap(r => r.issues.map(i => i.issueKey)).sort();
+
+  it('waits as long as Plane asks, then reads on, and reports the wait without the key or the URL', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const warn = vi.fn();
+    const { request, seen } = limitedProjects(tooMany('2'));
+    expect(issueKeys(await readPlane(config, readKey(), request, { sleep, warn }))).toEqual(['PAY-4', 'PAY-42']);
+    expect(sleep.mock.calls).toEqual([[2000]]);
+    expect(seen.filter(url => url.includes('/projects/?'))).toHaveLength(2);
+    expect(warn.mock.calls).toEqual([['Plane rate limit: waiting before retrying', { status: 429, route: 'projects', attempt: 1, waitMs: 2000 }]]);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/fixture|plane\.example/);
+  });
+
+  it('reads a Retry-After date against the clock it is given', async () => {
+    const at = Date.parse('2026-08-01T12:00:00.000Z');
+    expect(retryAfterMs('Sat, 01 Aug 2026 12:00:04 GMT', at)).toBe(4000);
+    expect(retryAfterMs(' 3 ', at)).toBe(3000);
+    expect(retryAfterMs('Sat, 01 Aug 2026 11:59:00 GMT', at)).toBe(0);
+    expect(retryAfterMs('soon', at)).toBeNull();
+    expect(retryAfterMs(null, at)).toBeNull();
+    const sleep = vi.fn(async () => undefined);
+    const { request } = limitedProjects(tooMany('Sat, 01 Aug 2026 12:00:04 GMT'));
+    await readPlane(config, readKey(), request, { sleep, now: () => at });
+    expect(sleep.mock.calls).toEqual([[4000]]);
+  });
+
+  it('backs off without a Retry-After and gives up after two retries', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const warn = vi.fn();
+    const { request, seen } = limitedProjects(tooMany(), tooMany(), tooMany(), tooMany());
+    await expect(readPlane(config, readKey(), request, { sleep, warn })).rejects.toThrow('Plane rate limited');
+    expect(seen).toHaveLength(1 + PLANE_RATE_RETRIES);
+    expect(sleep.mock.calls).toEqual([[1000], [2000]]);
+    expect(warn).toHaveBeenLastCalledWith('Plane rate limit: source unavailable for now', {
+      status: 429, route: 'projects', attempts: 1 + PLANE_RATE_RETRIES, retryAfterMs: null,
+    });
+  });
+
+  it('fails at once when Plane asks for a longer wait than the cap', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const { request, seen } = limitedProjects(tooMany(String(PLANE_MAX_WAIT_MS / 1000 + 1)));
+    await expect(readPlane(config, readKey(), request, { sleep })).rejects.toThrow('Plane rate limited');
+    expect(seen).toHaveLength(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('sends one request at a time with a pause between, and reads only the projects a workspace claims', async () => {
+    let active = 0;
+    let peak = 0;
+    const seen: string[] = [];
+    const sleep = vi.fn(async () => { await new Promise(resolve => setTimeout(resolve, 1)); });
+    const request: typeof fetch = async (url, init) => {
+      peak = Math.max(peak, ++active);
+      seen.push(new URL(String(url)).pathname);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      active--;
+      if (new URL(String(url)).pathname.endsWith('/projects/')) {
+        return Response.json({ results: [project, { id: 'q', name: 'Elsewhere', identifier: 'ELS' }, { ...project, id: 'r', identifier: 'OPS', name: 'Ops' }] });
+      }
+      return planeFetch(url, init);
+    };
+    const scoped = { ...config, workspaces: [{ ...config.workspaces[0], planeProjects: ['PAY', 'OPS'] }] };
+    const rows = await readPlane(scoped, readKey(), request, { sleep, paceMs: PLANE_PACE_MS });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(peak).toBe(1);
+    expect(sleep.mock.calls).toEqual(Array.from({ length: seen.length - 1 }, () => [PLANE_PACE_MS]));
+    expect(seen.some(path => path.includes('/projects/q/'))).toBe(false);
+    expect(seen.some(path => path.includes('/projects/r/'))).toBe(true);
+  });
+});
+
+describe('Workstreams after a failed read', () => {
+  const placed = <T extends { id: string; workspaceId: string; workspaceLabel: string }>(rows: readonly T[]) =>
+    rows.map(row => ({ ...row, contextId: row.workspaceId, contextLabel: row.workspaceLabel }));
+  const flaky = () => {
+    const state = { down: true };
+    const request = vi.fn<typeof fetch>(async (url, init) => state.down ? new Response(null, { status: 503 }) : planeFetch(url, init));
+    return { state, request };
+  };
+
+  it('asks a source that failed with nothing cached again after COLD_RETRY_MS, not CACHE_MS', async () => {
+    let now = Date.parse(timestamp);
+    const { state, request } = flaky();
+    const retrySoon = vi.fn();
+    const warn = vi.fn();
+    const { get } = createTrackerWorkstreamsService({
+      config: planeOnly, readKey, request, runGh: async () => noPrs(), now: () => now, plane: quick, warn, retrySoon,
+    });
+    const first = await get();
+    expect(first).toMatchObject({ configured: ['plane'], unavailable: ['plane'], workstreams: [], syncedAt: null });
+    expect(retrySoon).toHaveBeenCalledWith(COLD_RETRY_MS);
+    expect(warn).toHaveBeenCalledWith('Tracker source unavailable', { tracker: 'plane', cachedRows: false, reason: 'Plane unavailable' });
+    state.down = false;
+    now += COLD_RETRY_MS - 1;
+    expect(await get()).toBe(first);
+    now += 1;
+    const second = await get();
+    expect(second.unavailable).toEqual([]);
+    expect(second.workstreams.map(s => s.title)).toEqual(['Alerts', 'Studio Core']);
+    expect(retrySoon).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the full cache time when the failed source still shows its last good rows', async () => {
+    let now = Date.parse(timestamp);
+    const { state, request } = flaky();
+    state.down = false;
+    const retrySoon = vi.fn();
+    const { get } = createTrackerWorkstreamsService({
+      config: planeOnly, readKey, request, runGh: async () => noPrs(), now: () => now, plane: quick,
+      warn: () => undefined, retrySoon,
+    });
+    const good = await get();
+    state.down = true;
+    const stale = await get(true);
+    expect(stale.unavailable).toEqual(['plane']);
+    expect(stale.workstreams).toEqual(good.workstreams);
+    expect(retrySoon).not.toHaveBeenCalled();
+    const reads = request.mock.calls.length;
+    now += COLD_RETRY_MS;
+    expect(await get()).toBe(stale);
+    expect(request.mock.calls.length).toBe(reads);
+    now += CACHE_MS - COLD_RETRY_MS;
+    await get();
+    expect(request.mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it('shows Linear while Plane is rate limited, and asks Plane again soon', async () => {
+    const retrySoon = vi.fn();
+    const request: typeof fetch = async (url, init) => String(url).includes('linear')
+      ? linearFetch(url, init)
+      : new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+    const { get } = createTrackerWorkstreamsService({
+      config, readKey, request, runGh: async () => noPrs(), plane: quick, warn: () => undefined, retrySoon,
+    });
+    const snapshot = await get();
+    expect(snapshot.configured).toEqual(['plane', 'linear']);
+    expect(snapshot.unavailable).toEqual(['plane']);
+    expect(snapshot.workstreams.map(s => [s.workspaceId, s.title])).toEqual([['b', 'Invoices'], ['b', 'Platform']]);
+    expect(retrySoon).toHaveBeenCalledWith(COLD_RETRY_MS);
+  });
+
+  it('reads a source that failed cold again soon on the server’s schedule, and stops when the server closes', async () => {
+    vi.useFakeTimers();
+    let now = Date.parse(timestamp);
+    const { state, request } = flaky();
+    const broadcast = vi.fn();
+    const app = Fastify();
+    registerTrackerWorkstreamsRoutes(app, {
+      config: planeOnly, request, runGh: async () => noPrs(), broadcast, listening: () => true, refreshMs: 60_000,
+      now: () => now, plane: quick, warn: () => undefined,
+      readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: placed },
+    });
+    try {
+      now += 60_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: null });
+      state.down = false;
+      now += COLD_RETRY_MS;
+      await vi.advanceTimersByTimeAsync(COLD_RETRY_MS);
+      expect(broadcast).toHaveBeenCalledTimes(2);
+      expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: new Date(now).toISOString() });
+      // With rows read, nothing is asked again before the schedule.
+      const reads = request.mock.calls.length;
+      now += COLD_RETRY_MS;
+      await vi.advanceTimersByTimeAsync(COLD_RETRY_MS);
+      expect(request.mock.calls.length).toBe(reads);
+      await app.close();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(broadcast).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }

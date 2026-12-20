@@ -8,7 +8,7 @@ import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
-import { EnvironmentAskStore } from './asks.js';
+import { EnvironmentAskStore, failedRunOf } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
 import { describe, directTarget, exchange, verifySession } from './transport.js';
@@ -43,9 +43,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
   function publish(id: string, event?: StreamEvent) {
+    // The browser never saw a thread this inbox never held, such as an agent's child thread that
+    // the stream filter dropped, so news of its removal is not passed on.
+    const unknown = event?.type === 'thread.removed' && !aggregate.lookup(id, event.threadId);
     if (event) aggregate.update(id, event);
     if (deps.listening && !deps.listening()) return;
-    if (event && 'threadId' in event) changed.add(scoped(id, event.threadId));
+    if (event && 'threadId' in event && !unknown) changed.add(scoped(id, event.threadId));
     else if (event?.type === 'thread.updated') changed.add(scoped(id, event.thread.id));
     flush ??= setTimeout(() => {
       flush = undefined;
@@ -178,7 +181,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return reply.code(502).send({ error: 'Could not reach T3. Check the route and try again.' });
     });
     api.get('/', async () => list());
-    api.get('/feed', async () => aggregate.feed());
+    api.get('/feed', async () => aggregate.publicFeed(sync.hiddenWorkspaceIds()));
     api.post('/discover-local', async () => {
       const result = await discover(signal(3500));
       return { detected: true, environmentId: result?.info.environmentId ?? config.t3EnvironmentId,
@@ -246,7 +249,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       }
       sending.add(key);
       try {
-        const result = await adapter.dispatch(data, ask);
+        const result = await adapter.dispatch(data, { ...ask, content: { runId: failedRunOf(ask) } });
         deps.store.finishClientRequest(reservation, 'confirmed');
         aggregate.answered(ask.id);
         publish(adapter.host.id);

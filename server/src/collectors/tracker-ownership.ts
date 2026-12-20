@@ -62,6 +62,14 @@ export function selectorsUse(workspaces: readonly TrackerSelectors[], tracker: T
 }
 
 /**
+ * Whether a workspace claims this Plane module by name. Membership of such a module has to be read
+ * in full: without it, the module's work items would fall to a workspace that does not claim them.
+ */
+export function planeModuleClaimed(workspaces: readonly TrackerSelectors[], module: TrackerEntity): boolean {
+  return trackerOwners(workspaces, 'plane').some(ws => matchesSelector(module, selectorValues(ws, 'planeModules')));
+}
+
+/**
  * The workspaces that own one issue. Every workspace that names one of its groups owns it. The first
  * workspace with no selectors for this tracker takes it only when no workspace names it, so a claim by a
  * hidden context is never handed to a visible one. An empty list means no workspace owns it.

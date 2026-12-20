@@ -58,6 +58,8 @@ export class RpcClient {
   private watching = new Map<string, string>();
   private hydration = new Map<string, ShellThread>();
   private reading = new Map<string, ShellThread>();
+  /** Threads updated while a read of them was in flight: that read is older news and is dropped. */
+  private outdated = new Set<string>();
   private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
 
   constructor(private readonly options: Options) {}
@@ -88,6 +90,7 @@ export class RpcClient {
     this.watching.clear();
     this.hydration.clear();
     this.reading.clear();
+    this.outdated.clear();
     for (const pending of this.requests.values()) pending.reject(offline());
     this.requests.clear();
   }
@@ -224,6 +227,7 @@ export class RpcClient {
       for (const id of this.watching.keys()) this.watch(id, false);
       this.hydration.clear();
       this.reading.clear();
+      this.outdated.clear();
       for (const t of threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) this.track(t);
     } else if (item.kind === 'thread.updated') {
       const [t] = accept(item.thread);
@@ -240,11 +244,13 @@ export class RpcClient {
   private remove(id: string) {
     this.hydration.delete(id);
     this.reading.delete(id);
+    this.outdated.delete(id);
     this.watch(id, false);
     this.options.onEvent({ type: 'thread.removed', threadId: id });
   }
 
   private track(t: ShellThread) {
+    if (this.reading.has(t.id)) this.outdated.add(t.id);
     const live = Boolean(t.activeRunId || t.pendingRuntimeRequest || t.status === 'queued');
     this.watch(t.id, live);
     if (!live && !t.latestVisibleMessage) this.hydration.set(t.id, t);
@@ -261,12 +267,15 @@ export class RpcClient {
       this.reading.set(id, row);
       this.hydration.delete(id);
       void this.timeline(id).then((data) => {
-        if (this.reading.get(id) !== row || this.hydration.has(id) || this.watching.has(id)) return;
+        if (this.reading.get(id) !== row || this.outdated.has(id) || this.hydration.has(id) || this.watching.has(id)) return;
         this.options.onEvent({ type: 'projection', threadId: id, projection: data });
       }).catch(() => {
         // A thread can disappear between the list and its detail read. The shell owns removal.
       }).finally(() => {
-        if (this.reading.get(id) === row) this.reading.delete(id);
+        if (this.reading.get(id) === row) {
+          this.reading.delete(id);
+          this.outdated.delete(id);
+        }
         this.readIdleThreads();
       });
     }

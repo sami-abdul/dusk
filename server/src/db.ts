@@ -2128,15 +2128,17 @@ export class Store {
     skipWorkspaces: Set<string> = new Set()
   ): void {
     const now = new Date().toISOString();
+    // A snoozed card closes too. Its items may have moved to another workspace, hidden or not, and
+    // waking it later would show them again under the workspace that no longer owns them.
     const rows = this.db
-      .prepare(`SELECT id, fingerprint, workspace FROM cards WHERE kind = 'tracker_triage' AND status = 'open'`)
+      .prepare(`SELECT id, fingerprint, workspace FROM cards WHERE kind = 'tracker_triage' AND status IN ('open', 'snoozed')`)
       .all() as { id: string; fingerprint: string; workspace: string }[];
     for (const row of rows) {
       if (skipWorkspaces.has(row.workspace)) continue;
       if (!activeFingerprints.has(row.fingerprint)) {
         this.db
           .prepare(
-            `UPDATE cards SET status = 'done', resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
+            `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
           )
           .run(now, now, row.id);
       }
@@ -3090,6 +3092,27 @@ export class Store {
         'INSERT OR IGNORE INTO push_sent_log (dedupe_key, card_id, sent_at) VALUES (?, ?, ?)'
       )
       .run(dedupeKey, cardId, new Date().toISOString());
+  }
+
+  /**
+   * Takes every key for one alert at once, before any delivery starts, or none if one is taken. Two
+   * paths that bring the same ask at the same moment cannot both pass, since this runs in one
+   * synchronous transaction.
+   */
+  claimPush(keys: readonly string[], cardId: string): boolean {
+    return this.transaction(() => {
+      if (keys.some((key) => this.hasPushBeenSent(key))) return false;
+      const insert = this.db.prepare('INSERT INTO push_sent_log (dedupe_key, card_id, sent_at) VALUES (?, ?, ?)');
+      const now = new Date().toISOString();
+      for (const key of keys) insert.run(key, cardId, now);
+      return true;
+    });
+  }
+
+  /** Gives back a claim whose alert reached no device, so a later pass can try again. */
+  releasePush(keys: readonly string[], cardId: string): void {
+    const remove = this.db.prepare('DELETE FROM push_sent_log WHERE dedupe_key = ? AND card_id = ?');
+    for (const key of keys) remove.run(key, cardId);
   }
 
   // ---- Persistent T3 Confirmation Receipts ----

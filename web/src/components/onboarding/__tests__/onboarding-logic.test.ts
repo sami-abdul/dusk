@@ -16,7 +16,9 @@ import {
   flowKeyIntent,
   flowReducer,
   initialFlowState,
+  newerChoices,
   preferencesPatch,
+  rebasePatch,
   startStep,
   withTimeZone,
 } from '../flow-state';
@@ -304,6 +306,40 @@ describe('flow state', () => {
       { currentStep: 3, quietHours: { end: '07:00' } }
     );
     expect(merged).toEqual({ currentStep: 3, quietHours: { start: '21:00', end: '07:00' }, alerts: { urgentFailures: false } });
+  });
+});
+
+describe('a draft save refused because another window saved first', () => {
+  const prefs = defaultOnboardingPreferences();
+  const base = stateDto({ status: 'in_progress', currentStep: 3, version: 4 });
+  const current = stateDto({
+    status: 'in_progress', currentStep: 3, version: 5,
+    preferences: { ...prefs, quietHours: { ...prefs.quietHours, start: '21:00' }, alerts: { ...prefs.alerts, urgentFailures: false } },
+  });
+
+  it('names only the choices the other window changed, key by key', () => {
+    expect(newerChoices(base, current)).toEqual({ quietHours: { start: '21:00' }, alerts: { urgentFailures: false } });
+    expect(newerChoices(base, base)).toEqual({});
+    const model = { ...current, preferences: { ...prefs, workspaceOverrides: [{ clusterId: 'a', label: 'Ops' }] } };
+    expect(newerChoices(base, model)).toEqual({ workspaceOverrides: [{ clusterId: 'a', label: 'Ops' }] });
+    // Without the setup this window read, every saved choice counts as newer.
+    expect(newerChoices(undefined, current)).toEqual(preferencesPatch(current.preferences));
+  });
+
+  it('takes the other window\'s choices out of the patch and keeps this window\'s own', () => {
+    const patch: OnboardingStatePatch = {
+      expectedVersion: 4, currentStep: 4, mobileNudgeDismissed: true, workspaceOverrides: [],
+      quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: true },
+    };
+    expect(rebasePatch(patch, base, current)).toEqual({
+      currentStep: 4, mobileNudgeDismissed: true, workspaceOverrides: [], quietHours: { end: '06:00' },
+    });
+  });
+
+  it('drops the step when the other window moved it, and keeps nothing without the setup this window read', () => {
+    const moved = { ...current, currentStep: 5 };
+    expect(rebasePatch({ currentStep: 4, alerts: { urgentFailures: true } }, base, moved)).toEqual({});
+    expect(rebasePatch({ currentStep: 4, mobileNudgeDismissed: true }, undefined, current)).toEqual({});
   });
 });
 

@@ -141,18 +141,37 @@ interface PrNode extends Omit<GitHubPr, 'repository' | 'reviewRequests' | 'revie
   commits: { nodes: { commit: { statusCheckRollup?: Check | null } }[] };
 }
 
+interface PrPage {
+  data?: {
+    viewer?: { login: string };
+    repository?: { pullRequests?: { nodes?: PrNode[]; pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } } } | null;
+  } | null;
+  errors?: unknown[];
+}
+
+/**
+ * The open PRs of one repository. `gh --paginate` follows `pageInfo`, so a page without it, or a last
+ * page that still has more, means the list stopped short. That read fails, and the caller keeps the
+ * PRs it read last time and reports GitHub unavailable, rather than dropping the rest.
+ */
 async function fetchRepo(repository: string, run: Gh) {
   const [owner, repo] = repository.split('/');
   const output = await run(['api', 'graphql', '--paginate', '--slurp',
     '-f', 'query=' + pullRequestsQuery, '-f', 'owner=' + owner, '-f', 'repo=' + repo]);
-  const pages = JSON.parse(output) as {
-    data: { viewer?: { login: string }; repository: { pullRequests: { nodes: PrNode[] } } };
-    errors?: unknown[];
-  }[];
-  return pages.flatMap(page => {
-    if (page.errors?.length) throw new Error('GitHub query failed');
-    return page.data.repository.pullRequests.nodes.map(({ reviewRequests, reviews, commits, ...pr }) => ({
-      ...pr, repository, viewerLogin: page.data.viewer?.login,
+  const pages = JSON.parse(output) as PrPage[];
+  if (!Array.isArray(pages) || pages.length === 0) throw new Error('GitHub response malformed');
+  return pages.flatMap((page, index) => {
+    if (page?.errors?.length) throw new Error('GitHub query failed');
+    const connection = page?.data?.repository?.pullRequests;
+    const info = connection?.pageInfo;
+    if (!connection || !Array.isArray(connection.nodes) || typeof info?.hasNextPage !== 'boolean') {
+      throw new Error('GitHub response malformed');
+    }
+    if (info.hasNextPage && (index === pages.length - 1 || typeof info.endCursor !== 'string' || !info.endCursor)) {
+      throw new Error('GitHub pagination stopped early');
+    }
+    return connection.nodes.map(({ reviewRequests, reviews, commits, ...pr }) => ({
+      ...pr, repository, viewerLogin: page.data?.viewer?.login,
       reviewRequests: reviewRequests.nodes.flatMap(n => n.requestedReviewer ?? []),
       reviews: reviews.nodes,
       statusCheckRollup: commits.nodes.flatMap(n => n.commit.statusCheckRollup ?? []),

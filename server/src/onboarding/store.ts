@@ -308,8 +308,14 @@ export class OnboardingStore {
     };
   }
 
-  private assertVersion(current: OnboardingRecord, expected: number | undefined): void {
-    if (expected !== undefined && expected !== current.version) throw new OnboardingConflictError(current);
+  /**
+   * Once setup has been saved, every write names the version it was built on, so a write from an
+   * older read is refused instead of undoing newer choices. A write that cannot undo anything may
+   * leave the version out: hiding the phone reminder, or a skip that sends no choices.
+   */
+  private assertVersion(current: OnboardingRecord, expected: number | undefined, harmless = false): void {
+    const stale = expected === undefined ? !harmless && current.version > 0 : expected !== current.version;
+    if (stale) throw new OnboardingConflictError(current);
   }
 
   private write(next: OnboardingRecord): void {
@@ -341,9 +347,9 @@ export class OnboardingStore {
   patch(input: OnboardingStatePatch): OnboardingRecord {
     return this.store.transaction(() => {
       const current = this.read();
-      this.assertVersion(current, input.expectedVersion);
       const { currentStep, mobileNudgeDismissed, expectedVersion: _expected, ...preferencePatch } = input;
       const touchesFlow = currentStep !== undefined || Object.keys(preferencePatch).length > 0;
+      this.assertVersion(current, input.expectedVersion, !touchesFlow);
       this.write({
         ...current,
         status: touchesFlow && current.status === 'not_started' ? 'in_progress' : current.status,
@@ -366,19 +372,21 @@ export class OnboardingStore {
   } {
     return this.store.transaction(() => {
       const current = this.read();
-      this.assertVersion(current, input.expectedVersion);
-      const draft = input.preferences ? mergePreferences(current.preferences, input.preferences) : current.preferences;
       const skipped = input.skipped === true;
+      this.assertVersion(current, input.expectedVersion, skipped && !input.preferences);
+      const draft = input.preferences ? mergePreferences(current.preferences, input.preferences) : current.preferences;
       const committed = skipped ? current.committedPreferences : draft;
+      // A skip from a window opened before another one finished leaves the finished setup as it is.
+      const keepsCompletion = skipped && current.status === 'completed';
       this.write({
         ...current,
-        status: skipped ? 'skipped' : 'completed',
+        status: keepsCompletion ? 'completed' : skipped ? 'skipped' : 'completed',
         currentStep: skipped ? current.currentStep : ONBOARDING_STEP_COUNT,
         autoStart: false,
         preferences: draft,
         committedPreferences: committed,
         mobileNudgeDismissed: input.mobileNudgeDismissed ?? current.mobileNudgeDismissed,
-        completedAt: this.nowIso(),
+        completedAt: keepsCompletion ? current.completedAt : this.nowIso(),
       });
       return { record: this.read(), committed, committedChanged: !skipped };
     });

@@ -5,11 +5,13 @@ import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { OnboardingFlow, SAVE_DELAY_MS } from '../OnboardingFlow';
+import { onboardingApi } from '../onboarding-api';
 import {
   defaultOnboardingPreferences,
   type OnboardingFinish,
   type OnboardingMode,
   type OnboardingStateDto,
+  type OnboardingStatePatch,
 } from '../onboarding-types';
 import { useOnboardingSources } from '../live-sources';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
@@ -244,6 +246,37 @@ describe('the setup flow', () => {
     expect(done).toMatchObject([{ outcome: 'completed' }]);
   });
 
+  it('shows the other window\'s newer choices after a refused save and sends only this window\'s own again', async () => {
+    vi.useFakeTimers();
+    const prefs = defaultOnboardingPreferences();
+    const theirs = stateDto({
+      status: 'in_progress', currentStep: 5, version: 7,
+      preferences: { ...prefs, quietHours: { ...prefs.quietHours, start: '20:00' } },
+    });
+    let patches = 0;
+    route({
+      'PATCH /api/onboarding/state': () => {
+        patches += 1;
+        return patches === 1
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+          : reply({ ok: true, state: { ...theirs, version: 8 } });
+      },
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, {
+      quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: false },
+    });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state')).toEqual([
+      { quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: false }, expectedVersion: 1 },
+      { quietHours: { end: '06:00' }, alerts: { urgentFailures: false }, expectedVersion: 7 },
+    ]);
+    expect(byType(flow.view(), QuietHoursMobileStep).prefs).toMatchObject({
+      quietHours: { start: '20:00', end: '06:00' }, alerts: { urgentFailures: false },
+    });
+  });
+
   it('says another window changed setup when the finish is refused, then commits on the next try', async () => {
     let refuse = true;
     route({
@@ -467,5 +500,26 @@ describe('when setup opens', () => {
     expect(sent('POST /api/onboarding/reset')).toEqual([{}]);
     expect(ctl.mode).toBe('first-run');
     expect(ctl.state).toEqual(fresh);
+  });
+});
+
+describe('a draft save another window overtook', () => {
+  it('sends nothing more when the other window changed every choice the save held', async () => {
+    const prefs = defaultOnboardingPreferences();
+    const current = stateDto({ status: 'in_progress', version: 3, preferences: { ...prefs, alerts: { ...prefs.alerts, urgentFailures: false } } });
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: false, error: 'Setup was changed in another window.', state: current }, 409),
+    });
+    let patch: OnboardingStatePatch = { alerts: { urgentFailures: true } };
+    let version = 2;
+    const saved = await onboardingApi.patchState(() => ({ ...patch, expectedVersion: version }), {
+      // The flow takes the other window's newer choices out of the patch, and here nothing is left.
+      onConflict: (state) => {
+        patch = {};
+        version = state.version;
+      },
+    });
+    expect(sent('PATCH /api/onboarding/state')).toEqual([{ alerts: { urgentFailures: true }, expectedVersion: 2 }]);
+    expect(saved).toEqual(current);
   });
 });
