@@ -9,6 +9,7 @@ import {
   extractVaultFileDate,
 } from './collectors/comms.js';
 import { classifyDefaultAction, fingerprintAsk, type DispatchedReplyRecord } from './collectors/t3.js';
+import { computeQuestionsHash, normalizeRuntimeQuestions } from './collectors/t3-runtime-requests.js';
 import { classifyWorkspace } from './config.js';
 import { evaluateCardWithRules } from './services/preferences.js';
 import { proposedDefaultAction } from './services/decision-policy.js';
@@ -326,6 +327,12 @@ export class Store {
 
       CREATE INDEX IF NOT EXISTS idx_dispatched_replies_thread ON dispatched_replies(thread_id, created_at DESC);
 
+      CREATE TABLE IF NOT EXISTS client_request_reservations (
+        request_key TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'reserved',
+        created_at TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS t3_confirm_receipts (
         receipt_key TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'confirmed',
@@ -564,8 +571,7 @@ export class Store {
     const res = this.db
       .prepare(`DELETE FROM cards WHERE status IN ('done', 'hidden') AND updated_at < ?`)
       .run(cutoff);
-    const replyCutoff = new Date(Date.now() - 14 * 24 * 3600 * 1000).toISOString();
-    this.db.prepare(`DELETE FROM dispatched_replies WHERE created_at < ?`).run(replyCutoff);
+    // The thread history remains pageable after card archival. Keep its attribution receipts.
     return Number(res.changes);
   }
 
@@ -573,6 +579,20 @@ export class Store {
     return Boolean(this.db.prepare(
       "SELECT 1 FROM cards WHERE thread_id = ? AND id != ? AND status = 'open' LIMIT 1"
     ).get(threadId, cardId));
+  }
+
+  // The unique insert is both the check and the reservation, even across
+  // server processes. An interrupted dispatch stays reserved after restart.
+  reserveClientRequest(key: string): boolean {
+    const result = this.db.prepare(
+      `INSERT INTO client_request_reservations (request_key, created_at)
+       VALUES (?, ?) ON CONFLICT(request_key) DO NOTHING`
+    ).run(key, new Date().toISOString());
+    return result.changes === 1;
+  }
+
+  releaseClientRequest(key: string): void {
+    this.db.prepare('DELETE FROM client_request_reservations WHERE request_key = ?').run(key);
   }
 
   recordDispatchedReply(
@@ -621,14 +641,14 @@ export class Store {
   }
 
   getRecentDispatchedReplies(
-    days = 14, threadId?: string
+    days: number | null = 14, threadId?: string
   ): Map<string, (DispatchedReplyRecord & { id: string })[]> {
-    const cutoff = new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
+    const cutoff = days === null ? '' : new Date(Date.now() - days * 24 * 3600 * 1000).toISOString();
     const rows = this.db
       .prepare(
         `SELECT id, thread_id, card_id, ask_message_id, client_request_id, resolve_on_echo, message_hash, message_id, created_at
          FROM dispatched_replies WHERE created_at >= ? ${threadId ? 'AND thread_id = ?' : ''}
-         ORDER BY created_at ASC`
+         ORDER BY created_at ASC, id ASC`
       )
       .all(...(threadId ? [cutoff, threadId] : [cutoff])) as {
       id: string;
@@ -796,6 +816,18 @@ export class Store {
       const inputAskMs = Date.parse(input.askCreatedAt);
       const existingAskMs = Date.parse(existing.askCreatedAt);
       const resolvedMs = existing.resolvedAt ? Date.parse(existing.resolvedAt) : NaN;
+      const previousRequest = existing.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
+      const nextRequest = input.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
+      const replacedRequest = input.status === 'open' && existing.status === 'done' &&
+        previousRequest && nextRequest && (
+          previousRequest.type !== nextRequest.type || previousRequest.requestId !== nextRequest.requestId ||
+          previousRequest.questionsHash !== nextRequest.questionsHash ||
+          existing.summary !== input.summary || existing.body !== input.body ||
+          existing.items.length !== input.items.length ||
+          input.items.some((item, index) => item.ask !== existing.items[index].ask) ||
+          computeQuestionsHash(normalizeRuntimeQuestions(previousRequest.questions)) !==
+            computeQuestionsHash(normalizeRuntimeQuestions(nextRequest.questions))
+        );
       const isFreshT3AskEpisode =
         !input.metadata.t3RuntimeRequest &&
         input.status === 'open' &&
@@ -825,7 +857,7 @@ export class Store {
           })());
 
       const isReopenedEpisode =
-        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode ||
+        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || replacedRequest ||
         (input.status === 'open' && Boolean(input.threadId) && existing.resolutionNote === 'settled_in_t3');
 
       const snoozeExpired =

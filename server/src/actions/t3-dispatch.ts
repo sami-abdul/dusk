@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { t3MutationStatus } from '../services/t3-mcp.js';
+import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
 
 const execFileAsync = promisify(execFile);
@@ -589,103 +589,18 @@ export async function getT3ThreadMessages(
   }
 }
 
-/** Streamable HTTP may return JSON or an event stream that stays open after our reply. */
-async function readMcpResult(response: Response, id: number): Promise<Record<string, unknown>> {
-  function resultOf(message: unknown): Record<string, unknown> | null {
-    if (!message || typeof message !== 'object' || !('id' in message) || message.id !== id) return null;
-    if (!('jsonrpc' in message) || message.jsonrpc !== '2.0' || 'error' in message ||
-        !('result' in message) || !message.result || typeof message.result !== 'object') {
-      throw new Error('Invalid MCP response');
-    }
-    return message.result as Record<string, unknown>;
-  }
-
-  if (response.headers.get('content-type')?.includes('text/event-stream') && response.body) {
-    let buffer = '';
-    const decoder = new TextDecoder();
-    for await (const chunk of response.body) {
-      buffer += decoder.decode(chunk, { stream: true });
-      if (buffer.length > MAX_OUTPUT_BYTES) throw new Error('Oversized MCP response');
-      const events = buffer.split(/\r?\n\r?\n/);
-      buffer = events.pop()!;
-      for (const event of events) {
-        const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trimStart()).join('\n');
-        if (!data) continue;
-        const result = resultOf(JSON.parse(data));
-        if (result) return result;
-      }
-    }
-  } else {
-    const result = resultOf(await response.json());
-    if (result) return result;
-  }
-  throw new Error('Missing MCP response');
-}
-
 export async function settleT3Thread(
-  config: RuntimeConfig, threadId: string
+  client: T3McpClient, threadId: string
 ): Promise<{ ok: true } | { ok: false; error: string; timedOut?: boolean }> {
   if (!isValidThreadId(threadId)) return { ok: false, error: 'Invalid thread identifier' };
-  const signal = AbortSignal.timeout(15_000);
-  let failure = 'T3 MCP is unavailable. Check that t3 mcp url returns an endpoint.';
-  try {
-    // The CLI prints a single URL. Never log the endpoint or pass it through to the client.
-    const { stdout } = await execFileAsync(config.t3CliBin, ['mcp', 'url'], {
-      signal, timeout: 5000, maxBuffer: 16_384,
-    });
-    const endpoint = new URL(stdout.trim());
-    if (!['https:', 'http:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
-      return { ok: false, error: failure };
-    }
-
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
-    };
-    const post = async (message: Record<string, unknown>) => {
-      const response = await fetch(endpoint, {
-        method: 'POST', headers: { ...headers }, signal, redirect: 'error',
-        body: JSON.stringify({ jsonrpc: '2.0', ...message }),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error('MCP request failed');
-      }
-      return response;
-    };
-    failure = 'Could not initialize T3 MCP. Check the local T3 connection.';
-    const init = await post({
-      id: 1, method: 'initialize',
-      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'command-inbox', version: '0.1.0' } },
-    });
-    const session = init.headers.get('mcp-session-id');
-    if (session) headers['Mcp-Session-Id'] = session;
-    try {
-      const { protocolVersion } = await readMcpResult(init, 1);
-      if (typeof protocolVersion !== 'string' || !protocolVersion) return { ok: false, error: failure };
-      headers['MCP-Protocol-Version'] = protocolVersion;
-      const ready = await post({ method: 'notifications/initialized' });
-      await ready.body?.cancel();
-      failure = 'T3 did not confirm settlement. Check the thread in T3 and retry.';
-      const result = await readMcpResult(await post({
-        id: 2, method: 'tools/call',
-        params: { name: 't3_thread_organize', arguments: { threadId, action: 'settle' } },
-      }), 2);
-      if (t3MutationStatus(result, 'settled', threadId) !== 'confirmed') {
-        return { ok: false, error: failure };
-      }
-      return { ok: true };
-    } finally {
-      // End stateful sessions without turning a successful settle into a retry.
-      if (session) {
-        await fetch(endpoint, { method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(1500) })
-          .then((res) => res.body?.cancel()).catch(() => {});
-      }
-    }
-  } catch (err) {
-    if (signal.aborted || (err instanceof Error && (err.name === 'TimeoutError' || ('killed' in err && err.killed)))) {
-      return { ok: false, timedOut: true, error: 'T3 MCP timed out. Check the thread in T3 before retrying.' };
-    }
-    return { ok: false, error: failure };
+  const result = await client.callTool('t3_thread_organize', { threadId, action: 'settle' }, {
+    timeoutMs: 15_000, rawResult: true,
+  });
+  if (!result.ok && result.timedOut) {
+    return { ok: false, timedOut: true, error: 'T3 MCP timed out. Check the thread in T3 before retrying.' };
   }
+  if (!result.ok || t3MutationStatus(result.data, 'settled', threadId) !== 'confirmed') {
+    return { ok: false, error: 'T3 did not confirm settlement. Check the thread in T3 and retry.' };
+  }
+  return { ok: true };
 }

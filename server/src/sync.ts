@@ -84,6 +84,7 @@ export class SyncEngine {
   private trackerFailureSince = new Map<string, number>();
   // A successful row action can land while collectors are reading an older snapshot.
   private readonly settledDuringSync = new Set<string>();
+  private readonly localSettlements = new Map<string, number>();
   private liveRequests = new Map<string, RuntimeCard>();
   private activeRunsByThread = new Map<string, ActiveRunInfo>();
   private lastT3DbSignature: string | null = null;
@@ -285,9 +286,26 @@ export class SyncEngine {
     );
   }
 
+  private reconcileSettlements(t3Res: T3CollectionResult): void {
+    // collectFromT3 only includes unsettled projection rows, and lastActivityAt
+    // is the thread's updated_at. A pass already reading at settle time cannot
+    // attest to reopening, even if the source clock is ahead of this process.
+    if (!t3Res.t3Error && this.localSettlements.size) {
+      for (const row of t3Res.workstreams) {
+        const settledAt = this.localSettlements.get(row.threadId);
+        if (settledAt !== undefined && !this.settledDuringSync.has(row.threadId) &&
+            Date.parse(row.lastActivityAt) > settledAt) {
+          this.localSettlements.delete(row.threadId);
+        }
+      }
+    }
+    for (const id of this.localSettlements.keys()) this.settledDuringSync.add(id);
+  }
+
   private reconcileT3Workstreams(t3Res: T3CollectionResult): void {
     if (t3Res.t3Error) return;
     this.activeRunsByThread = new Map(t3Res.activeRunsByThread);
+    for (const id of this.settledDuringSync) this.activeRunsByThread.delete(id);
     const openByThread = new Map<string, InboxCard[]>();
     for (const c of this.store.listCards('open')) {
       if (!c.threadId) continue;
@@ -323,7 +341,7 @@ export class SyncEngine {
     // Keep Workstreams consistent with Needs You even for older (>14d) threads with open runtime requests.
     const seenWsThreads = new Set(reconciledWorkstreams.map((w) => w.threadId));
     for (const [threadId, openCards] of openByThread.entries()) {
-      if (seenWsThreads.has(threadId) || openCards.length === 0) continue;
+      if (this.settledDuringSync.has(threadId) || seenWsThreads.has(threadId) || openCards.length === 0) continue;
       const primary = openCards[0];
       const hasFailed = openCards.some((c) => c.kind === 'failed_run');
       const activeProvider =
@@ -427,6 +445,7 @@ export class SyncEngine {
     }
 
     const pass = (async (): Promise<T3FastWatchResult> => {
+      this.settledDuringSync.clear();
       const nowIso = new Date().toISOString();
       const prevActiveRuns = new Map(this.activeRunsByThread);
       const before = this.captureT3StateFingerprints();
@@ -475,10 +494,12 @@ export class SyncEngine {
       }
 
       const rules = this.store.listRules();
+      this.reconcileSettlements(t3Res);
       if (!runtime.error) {
         this.liveRequests = new Map(
           runtime.cards
-            .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
+            .filter((card) => !this.settledDuringSync.has(card.threadId) &&
+              card.metadata.t3RuntimeRequest.type === 'secret_request')
             .map((card) => [card.fingerprint, card])
         );
       }
@@ -487,6 +508,7 @@ export class SyncEngine {
         ...(runtime.error ? [] : runtime.cards.map(runtimeCardForStorage)),
       ];
       for (const rawCard of candidateCards) {
+        if (rawCard.threadId && this.settledDuringSync.has(rawCard.threadId)) continue;
         const evaluated = evaluateCardWithRules(rawCard, rules);
         this.store.upsertCard({
           ...rawCard,
@@ -581,9 +603,10 @@ export class SyncEngine {
   }
 
   settleThread(threadId: string): DashboardSnapshot {
+    this.localSettlements.set(threadId, Date.now());
+    this.settledDuringSync.add(threadId);
     this.store.pruneCardsForThreadIds(new Set([threadId]), 'settled_in_t3');
     this.activeRunsByThread.delete(threadId);
-    if (this.inFlight || this.fastInFlight) this.settledDuringSync.add(threadId);
     for (const [key, request] of this.liveRequests) {
       if (request.threadId === threadId) this.liveRequests.delete(key);
     }
@@ -1192,6 +1215,7 @@ export class SyncEngine {
 
     // Read fresh preference rules AFTER slow async collectors complete so mid-sync rule edits are never undone
     const rules = this.store.listRules();
+    this.reconcileSettlements(t3Res);
     const activeRequests = runtime.cards.filter((card) => !this.settledDuringSync.has(card.threadId));
     this.liveRequests = new Map(activeRequests
       .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')

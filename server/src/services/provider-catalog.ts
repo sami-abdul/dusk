@@ -232,27 +232,33 @@ export function unwrapModelManifest(raw: unknown): Json {
   return outer;
 }
 
-function manifestModelLabels(manifest: Json, driver: string): Map<string, string> {
+function manifestModels(manifest: Json, driver: string) {
   const providers = record(manifest.providers);
   const spec = record(providers[driver]);
-  const names = new Map<string, string>();
   const entries = list(spec.models ?? providers[driver] ?? record(manifest.models)[driver]);
-  for (const raw of entries) {
-    const item = record(raw);
-    const slug = typeof raw === 'string' ? raw : item.slug ?? item.id;
-    if (!identifier(slug)) continue;
-    names.set(slug, label(item.name ?? item.label, slug));
+  const current = list(record(manifest.currentModels)[driver]);
+  return { spec, entries, current };
+}
+
+function retiredModelIds(models: unknown[]): Set<string> {
+  const ids = new Set<string>();
+  for (const model of models) {
+    const item = record(model);
+    const status = String(item.status ?? '').trim().toLowerCase();
+    if (item.enabled === false || item.retired === true || item.deprecated === true ||
+        item.hidden === true || RETIRED_STATUSES.has(status)) {
+      for (const id of [item.slug, item.id]) if (identifier(id)) ids.add(id);
+    }
   }
-  return names;
+  return ids;
 }
 
 function modelsFor(settings: Json, manifest: Json, id: string, driver: string, instance: Json): ProviderModelSpec[] {
-  const providers = record(manifest.providers);
-  const spec = record(providers[driver]);
-  const current = list(record(manifest.currentModels)[driver]).filter(identifier);
+  const { spec, entries, current } = manifestModels(manifest, driver);
+  const custom = list(record(instance.config).customModels ?? instance.customModels);
   const names = new Map<string, string>();
   const profilesBySlug = new Map<string, unknown>();
-  const retiredSlugs = new Set<string>();
+  const retiredSlugs = retiredModelIds([...entries, ...current, ...custom]);
   const models = new Map<string, string>();
   const prefs = record(record(settings.providerModelPreferences)[id]);
   const hidden = new Set(list(prefs.hiddenModels).filter(identifier));
@@ -260,37 +266,24 @@ function modelsFor(settings: Json, manifest: Json, id: string, driver: string, i
   function addModel(raw: unknown, target = models) {
     const item = record(raw);
     const slug = typeof raw === 'string' ? raw : item.slug ?? item.id;
-    if (!identifier(slug) || item.enabled === false) return;
+    if (!identifier(slug) || retiredSlugs.has(slug)) return;
     if (item.profile !== undefined) profilesBySlug.set(slug, item.profile);
     target.set(slug, label(item.name ?? item.label, names.get(slug) ?? slug));
   }
 
-  const entries = list(spec.models ?? providers[driver] ?? record(manifest.models)[driver]);
-  for (const model of entries) {
-    const item = record(model);
-    const slug = typeof model === 'string' ? model : item.slug ?? item.id;
-    if (identifier(slug) && (item.enabled === false || RETIRED_STATUSES.has(String(item.status)))) {
-      retiredSlugs.add(slug);
-    }
-    addModel(model, names);
-  }
-  if (current.length) {
-    for (const slug of current) {
-      if (!retiredSlugs.has(slug)) addModel(slug);
-    }
-  } else {
-    for (const model of entries) {
-      if (!RETIRED_STATUSES.has(String(record(model).status))) addModel(model);
-    }
-  }
-  if (!models.size) {
+  for (const model of entries) addModel(model, names);
+  for (const model of current.length ? current : entries) addModel(model);
+  // An explicitly retired catalog is authoritative, even when no models remain.
+  if (!entries.length && !current.length) {
     for (const raw of [settings.defaultModelSelection, settings.fallbackModelSelection]) {
       const selection = record(raw);
-      if (selection.instanceId === id || selection.providerInstanceId === id) addModel(selection.model);
+      if (selection.instanceId === id || selection.providerInstanceId === id) {
+        if (!retiredModelIds([selection.model]).size) addModel(selection.model);
+      }
     }
     for (const model of fallbackModels.get(driver) ?? []) addModel(model);
   }
-  for (const model of list(record(instance.config).customModels ?? instance.customModels)) addModel(model);
+  for (const model of custom) addModel(model);
 
   const order = new Set([
     ...list(prefs.modelOrder).filter(identifier),
@@ -308,6 +301,7 @@ interface ParsedLiveProvider {
   driver: string;
   displayName: string;
   disabled: boolean;
+  retired: Set<string>;
   models: ProviderModelSpec[];
 }
 
@@ -327,13 +321,21 @@ export function parseOrchestratorCapabilities(
     const disabled =
       item.enabled === false ||
       constraints.some((c) => /\bdisabled\b/i.test(c));
-    const manifestLabels = manifestModelLabels(manifest, driver);
+    const { entries, current } = manifestModels(manifest, driver);
+    const liveModels = list(item.models);
+    const retired = retiredModelIds([...entries, ...current, ...liveModels]);
+    const manifestLabels = new Map<string, string>();
+    for (const rawModel of entries) {
+      const model = record(rawModel);
+      const slug = model.slug ?? model.id;
+      if (identifier(slug) && !retired.has(slug)) manifestLabels.set(slug, label(model.name ?? model.label, slug));
+    }
     const models: ProviderModelSpec[] = [];
     const seenModels = new Set<string>();
-    for (const rawModel of list(item.models)) {
+    for (const rawModel of liveModels) {
       const m = record(rawModel);
       const slug = typeof rawModel === 'string' ? rawModel : m.id ?? m.slug;
-      if (!identifier(slug) || m.enabled === false || seenModels.has(slug)) continue;
+      if (!identifier(slug) || retired.has(slug) || seenModels.has(slug)) continue;
       seenModels.add(slug);
       models.push({
         id: slug,
@@ -346,6 +348,7 @@ export function parseOrchestratorCapabilities(
       driver,
       displayName: label(item.displayName, id),
       disabled,
+      retired,
       models,
     });
   }
@@ -389,10 +392,12 @@ function mergeCatalogEntries(
       const prefs = record(record(settings.providerModelPreferences)[providerInstanceId]);
       const hidden = new Set(list(prefs.hiddenModels).filter(identifier));
       const byId = new Map<string, ProviderModelSpec>(live.models.map((m) => [m.id, m]));
-      for (const rawCustom of list(record(instance.config).customModels ?? instance.customModels)) {
+      const custom = list(record(instance.config).customModels ?? instance.customModels);
+      const retiredCustom = retiredModelIds(custom);
+      for (const rawCustom of custom) {
         const item = record(rawCustom);
         const slug = typeof rawCustom === 'string' ? rawCustom : item.slug ?? item.id;
-        if (!identifier(slug) || item.enabled === false || byId.has(slug)) continue;
+        if (!identifier(slug) || live.retired.has(slug) || retiredCustom.has(slug) || byId.has(slug)) continue;
         byId.set(slug, {
           id: slug,
           label: label(item.name ?? item.label, slug),
@@ -502,7 +507,7 @@ export class ProviderCatalogService {
     opts?: { forceRefresh?: boolean }
   ): Promise<{ providers: ProviderCatalogEntry[]; source: 'live' | 'fallback'; changed: boolean }> {
     const live = await this.fetchLivePayload(opts?.forceRefresh === true);
-    const providers = this.buildFromCache(store, live);
+    const providers = this.buildFromCache(store, live ?? this.livePayload);
     const hash = createHash('sha256').update(JSON.stringify(providers)).digest('hex');
     const changed = this.lastCatalogHash !== null && this.lastCatalogHash !== hash;
     this.lastCatalogHash = hash;
@@ -514,11 +519,7 @@ export class ProviderCatalogService {
   }
 
   getCachedCatalog(store: StatusReader): ProviderCatalogEntry[] {
-    const freshLive =
-      this.livePayload !== null && Date.now() - this.liveFetchedAtMs < this.ttlMs
-        ? this.livePayload
-        : null;
-    return this.buildFromCache(store, freshLive);
+    return this.buildFromCache(store, this.livePayload);
   }
 
   async validateOptions(
@@ -528,18 +529,12 @@ export class ProviderCatalogService {
     options: Record<string, string> | undefined
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     const reader = store ?? { listSubscriptions: () => [] };
-    const cachedCatalog = this.getCachedCatalog(reader);
-    const initial = validateOptionsAgainstCatalog(cachedCatalog, providerId, modelId, options);
-    if (initial.ok) return initial;
-    // Only refresh from live MCP when the local/cached catalog actually knew providers and
-    // failed validation (e.g. a newly published live Antigravity model missing from stale manifest).
-    if (this.mcpClient && cachedCatalog.length > 0 && providerId) {
-      const { providers, source } = await this.getCatalog(reader, { forceRefresh: false });
-      if (source === 'live') {
-        return validateOptionsAgainstCatalog(providers, providerId, modelId, options);
-      }
+    // Refresh expired capabilities before accepting a locally valid model.
+    // A transient outage must not undo the last known live exclusions.
+    if (providerId && this.mcpClient && (this.livePayload !== null || this.getCachedCatalog(reader).length)) {
+      await this.fetchLivePayload(false);
     }
-    return initial;
+    return validateOptionsAgainstCatalog(this.getCachedCatalog(reader), providerId, modelId, options);
   }
 }
 

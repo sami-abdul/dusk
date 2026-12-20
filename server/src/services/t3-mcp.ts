@@ -1,6 +1,4 @@
 import { execFile } from 'node:child_process';
-import http from 'node:http';
-import https from 'node:https';
 import { promisify } from 'node:util';
 import type { RuntimeConfig } from '../types.js';
 
@@ -29,6 +27,8 @@ export interface T3McpTransport {
   resolveMcpUrl(config: Pick<RuntimeConfig, 't3CliBin'>): Promise<string | null>;
   issueSessionToken?(config: Pick<RuntimeConfig, 't3CliBin'>): Promise<T3McpAuthSession | null>;
   revokeSession?(config: Pick<RuntimeConfig, 't3CliBin'>, sessionId: string): Promise<void>;
+  readonly authOnChallenge?: boolean;
+  endSession?(url: string, headers: Record<string, string>): Promise<void>;
   postJson(
     url: string,
     headers: Record<string, string>,
@@ -37,9 +37,18 @@ export interface T3McpTransport {
   ): Promise<T3McpHttpResponse>;
 }
 
-export type T3McpCallResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; error: string; status?: number; unavailable?: boolean; rejected?: boolean };
+type McpFailure = {
+  ok: false;
+  error: string;
+  status?: number;
+  unavailable?: boolean;
+  rejected?: boolean;
+  timedOut?: boolean;
+};
+
+type InitResult = { ok: true } | McpFailure;
+type CallOptions = { timeoutMs?: number; rawResult?: boolean; expectedQuestionsHash?: string };
+export type T3McpCallResult<T> = { ok: true; data: T } | McpFailure;
 
 function isSafeMcpUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -74,114 +83,66 @@ function getHeader(
   return undefined;
 }
 
-function postJsonOnce(
-  targetUrl: URL,
-  headers: Record<string, string>,
-  body: string,
-  timeoutMs: number,
-  family?: 4
-): Promise<T3McpHttpResponse> {
-  return new Promise((resolve, reject) => {
-    const mod = targetUrl.protocol === 'https:' ? https : http;
-    const payload = Buffer.from(body, 'utf8');
-    let settled = false;
-
-    const req = mod.request(
-      targetUrl,
-      {
-        method: 'POST',
-        headers: {
-          ...headers,
-          'Content-Length': String(payload.byteLength),
-        },
-        ...(family ? { family } : {}),
-      },
-      (res) => {
-        const chunks: Buffer[] = [];
-        let total = 0;
-        res.on('data', (chunk: Buffer | string) => {
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          total += buf.byteLength;
-          if (total > MAX_RESPONSE_BYTES) {
-            if (!settled) {
-              settled = true;
-              clearTimeout(timer);
-              req.destroy();
-              reject(new Error('T3 MCP response exceeded size limit'));
-            }
-            return;
-          }
-          chunks.push(buf);
-        });
-        res.on('end', () => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          const outHeaders: Record<string, string | undefined> = {};
-          for (const [k, v] of Object.entries(res.headers)) {
-            outHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : v;
-          }
-          resolve({
-            status: res.statusCode ?? 0,
-            headers: outHeaders,
-            body: Buffer.concat(chunks).toString('utf8'),
-          });
-        });
-        res.on('error', (err) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(err);
-        });
+async function readRpcBody(response: Response, expectedId?: number): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const isStream = response.headers.get('content-type')?.toLowerCase().includes('text/event-stream');
+  let total = 0;
+  let buffer = '';
+  try {
+    // Notifications have no JSON-RPC response. A server can keep the HTTP stream open.
+    if (isStream && (expectedId === undefined || !response.ok)) return '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return buffer + decoder.decode();
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) throw new Error('T3 MCP response exceeded size limit');
+      buffer += decoder.decode(value, { stream: true });
+      if (!isStream) continue;
+      const events = buffer.split(/\r?\n\r?\n/);
+      buffer = events.pop()!;
+      for (const event of events) {
+        const rpc = parseMcpRpcResponse(event, 'text/event-stream', expectedId);
+        if (rpc && rpc.id === expectedId && ('result' in rpc || 'error' in rpc)) return event;
       }
-    );
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      req.destroy();
-      const timeoutErr = new Error(`T3 MCP request timed out after ${timeoutMs}ms`);
-      (timeoutErr as Error & { code?: string }).code = 'ETIMEDOUT';
-      reject(timeoutErr);
-    }, timeoutMs);
-    timer.unref?.();
-
-    req.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(err);
-    });
-
-    req.write(payload);
-    req.end();
-  });
+    }
+  } finally {
+    // Do not wait for EOF or for the peer to acknowledge cancellation.
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 export function createDefaultT3McpTransport(): T3McpTransport {
+  let plainEndpoint = false;
   return {
+    // Older CLIs return a bare URL for local sessions. Negotiate credentials
+    // on challenge there, and preauthenticate remote JSON endpoints.
+    get authOnChallenge() { return plainEndpoint; },
+
     async resolveMcpUrl(config) {
-      try {
-        const { stdout } = await execFileAsync(
-          config.t3CliBin,
-          ['mcp', 'url', '--json'],
-          { timeout: 5_000, maxBuffer: MAX_CLI_BYTES }
-        );
-        const trimmed = stdout.trim();
-        if (!trimmed) return null;
+      for (const args of [['mcp', 'url'], ['mcp', 'url', '--json']]) {
         try {
+          const { stdout } = await execFileAsync(config.t3CliBin, args, {
+            timeout: 5_000, maxBuffer: MAX_CLI_BYTES,
+          });
+          const trimmed = stdout.trim();
+          const plain = isSafeMcpUrl(trimmed.split(/\r?\n/)[0]);
+          if (plain) {
+            plainEndpoint = true;
+            return plain;
+          }
           const parsed = JSON.parse(trimmed) as { url?: unknown };
           if (typeof parsed?.url === 'string') {
+            plainEndpoint = false;
             return isSafeMcpUrl(parsed.url);
           }
-          return null;
         } catch {
-          const firstLine = trimmed.split(/\r?\n/)[0] ?? '';
-          return isSafeMcpUrl(firstLine);
+          // Retry discovery with JSON output when the bare command is unavailable.
         }
-      } catch {
-        return null;
       }
+      return null;
     },
 
     async issueSessionToken(config) {
@@ -242,20 +203,29 @@ export function createDefaultT3McpTransport(): T3McpTransport {
     },
 
     async postJson(rawUrl, headers, body, timeoutMs) {
-      const parsed = new URL(rawUrl);
-      const isIpv6Literal = parsed.hostname.startsWith('[') || parsed.hostname.includes(':');
-      if (isIpv6Literal) {
-        return postJsonOnce(parsed, headers, body, timeoutMs);
-      }
-      try {
-        return await postJsonOnce(parsed, headers, body, timeoutMs, 4);
-      } catch (err) {
-        const code = (err as { code?: string })?.code;
-        if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'EADDRNOTAVAIL') {
-          return postJsonOnce(parsed, headers, body, timeoutMs);
+      const wireHeaders: Record<string, string> = { ...headers };
+      for (const name of ['Mcp-Session-Id', 'MCP-Protocol-Version']) {
+        const value = headers[name.toLowerCase()];
+        if (value) {
+          delete wireHeaders[name.toLowerCase()];
+          wireHeaders[name] = value;
         }
-        throw err;
       }
+      const response = await fetch(rawUrl, {
+        method: 'POST', headers: wireHeaders, body, redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
+      });
+      return {
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        body: await readRpcBody(response, JSON.parse(body).id),
+      };
+    },
+
+    async endSession(url, headers) {
+      const response = await fetch(url, {
+        method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(1500),
+      });
+      await response.body?.cancel();
     },
   };
 }
@@ -316,51 +286,76 @@ export function parseMcpRpcResponse(
   return envelopes.find((env) => env.result !== undefined || env.error !== undefined) ?? envelopes.at(-1) ?? null;
 }
 
-/**
- * A successful JSON-RPC exchange alone does not confirm a write. Check both
- * representations, including contradictory results in a second content block.
- */
+type ToolPart = Record<string, unknown>;
+
+function isRecord(value: unknown): value is ToolPart {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Inspect every representation before choosing a payload. Structured content and
+// JSON text can disagree, and either one can contain further result wrappers.
+export function inspectT3Result(result: unknown) {
+  const parts: ToolPart[] = [];
+  const queue: unknown[] = [result];
+  let malformed = !isRecord(result);
+  let failed = false;
+  for (const value of queue) {
+    if (Array.isArray(value)) {
+      for (const entry of value) if (entry && typeof entry === 'object') queue.push(entry);
+      continue;
+    }
+    if (!isRecord(value)) continue;
+    parts.push(value);
+    if (value.isError === true || value.ok === false || value.success === false ||
+        (typeof value.error === 'string' ? value.error.trim() : value.error)) failed = true;
+    if ('structuredContent' in value && !isRecord(value.structuredContent)) malformed = true;
+    for (const [key, child] of Object.entries(value)) {
+      if (key !== 'content') {
+        if (child && typeof child === 'object') queue.push(child);
+        continue;
+      }
+      if (!Array.isArray(child)) {
+        malformed = true;
+        continue;
+      }
+      for (const block of child) {
+        if (!isRecord(block) || (block.type !== undefined && block.type !== 'text') || typeof block.text !== 'string') {
+          malformed = true;
+          continue;
+        }
+        queue.push(block);
+        try {
+          const parsed: unknown = JSON.parse(block.text);
+          if (isRecord(parsed)) queue.push(parsed);
+          else malformed = true;
+        } catch {
+          // A structured result may include a plain-language summary.
+          if (!isRecord(value.structuredContent) || /^\s*[\[{]/.test(block.text)) malformed = true;
+        }
+      }
+    }
+  }
+  return { parts, malformed, failed };
+}
+
 export function t3MutationStatus(
   result: unknown,
   operation: 'responded' | 'settled',
   threadId: string,
-  requestId?: string
+  requestId?: string,
+  expectedQuestionsHash?: string
 ): 'confirmed' | 'rejected' | 'unknown' {
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    !!value && typeof value === 'object' && !Array.isArray(value);
-  if (!isRecord(result)) return 'unknown';
-  const parts = [result];
-  if (result.structuredContent !== undefined) {
-    if (!isRecord(result.structuredContent)) return 'unknown';
-    parts.push(result.structuredContent);
-  }
-  if (result.content !== undefined) {
-    if (!Array.isArray(result.content)) return 'unknown';
-    for (const block of result.content) {
-      if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') return 'unknown';
-      try {
-        const parsed: unknown = JSON.parse(block.text);
-        if (!isRecord(parsed)) return 'unknown';
-        parts.push(parsed);
-      } catch {
-        // Structured results can include a human-readable summary as well.
-        if (!result.structuredContent) return 'unknown';
-      }
-    }
-  }
-  let confirmed = false;
-  for (const part of parts) {
-    if (('threadId' in part && part.threadId !== threadId) ||
-        (requestId !== undefined && 'requestId' in part && part.requestId !== requestId)) {
-      return 'unknown';
-    }
-    if (part.isError === true || part.ok === false || part.success === false || part[operation] === false ||
-        (typeof part.error === 'string' ? part.error.trim() : part.error)) {
-      return 'rejected';
-    }
-    if (part.ok === true || part.success === true || part[operation] === true) confirmed = true;
-  }
-  return confirmed ? 'confirmed' : 'unknown';
+  const { parts, malformed, failed } = inspectT3Result(result);
+  if (malformed || parts.some((part) =>
+    ('threadId' in part && part.threadId !== threadId) ||
+    (expectedQuestionsHash && 'questionsHash' in part &&
+      (typeof part.questionsHash !== 'string' || part.questionsHash.toLowerCase() !== expectedQuestionsHash)) ||
+    (requestId !== undefined && (('requestId' in part && part.requestId !== requestId) ||
+      ('turnItemId' in part && part.turnItemId !== requestId)))
+  )) return 'unknown';
+  if (failed || parts.some((part) => part.settled === false || part.responded === false)) return 'rejected';
+  return parts.some((part) => part[operation] === true || part.ok === true || part.success === true)
+    ? 'confirmed' : 'unknown';
 }
 
 function extractToolPayload<T>(result: unknown): { ok: true; data: T } | { ok: false; error: string } {
@@ -424,8 +419,9 @@ export class T3McpClient {
   private mcpSessionId: string | null = null;
   private mcpProtocolVersion: string = DEFAULT_PROTOCOL_VERSION;
   private nextRpcId = 1;
+  private activeCalls = 0;
   private inFlightAuth: Promise<T3McpAuthSession | null> | null = null;
-  private inFlightInit: Promise<{ ok: true } | { ok: false; error: string; status?: number; unavailable?: boolean }> | null = null;
+  private inFlightInit: Promise<InitResult> | null = null;
 
   constructor(
     private readonly config: Pick<RuntimeConfig, 't3CliBin'>,
@@ -513,11 +509,12 @@ export class T3McpClient {
     body: string,
     includeSession: boolean,
     timeoutMs: number
-  ): Promise<{ ok: true; response: T3McpHttpResponse } | { ok: false; error: string; status?: number; unavailable?: boolean }> {
+  ): Promise<{ ok: true; response: T3McpHttpResponse } | McpFailure> {
     let token: string | null = this.isAuthFresh() ? this.cachedAuth!.token : null;
     // Remote HTTPS MCP relay endpoints require a bearer credential; issue upfront when available
     // to avoid an extra 401 round-trip over the network.
-    if (!token && !isLoopbackUrl(url) && this.transport.issueSessionToken) {
+    if (!token && this.transport.issueSessionToken &&
+        (this.cachedAuth || (!this.transport.authOnChallenge && !isLoopbackUrl(url)))) {
       token = await this.ensureAuthToken(false);
     }
 
@@ -532,9 +529,8 @@ export class T3McpClient {
       this.initialized = false;
       this.mcpSessionId = null;
       return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'T3 MCP connection failed',
-        unavailable: true,
+        ok: false, unavailable: true, timedOut: err instanceof Error && err.name === 'TimeoutError',
+        error: 'T3 MCP connection failed',
       };
     }
 
@@ -548,9 +544,8 @@ export class T3McpClient {
         } catch (err) {
           this.cachedUrl = null;
           return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'T3 MCP connection failed',
-            unavailable: true,
+            ok: false, unavailable: true, timedOut: err instanceof Error && err.name === 'TimeoutError',
+            error: 'T3 MCP connection failed',
           };
         }
       }
@@ -562,13 +557,11 @@ export class T3McpClient {
   private async ensureInitialized(
     url: string,
     timeoutMs: number
-  ): Promise<{ ok: true } | { ok: false; error: string; status?: number; unavailable?: boolean }> {
+  ): Promise<InitResult> {
     if (this.initialized) return { ok: true };
     if (this.inFlightInit) return this.inFlightInit;
 
-    const run = async (): Promise<
-      { ok: true } | { ok: false; error: string; status?: number; unavailable?: boolean }
-    > => {
+    const run = async (): Promise<InitResult> => {
       const initId = this.nextRpcId++;
       const initPayload = JSON.stringify({
         jsonrpc: '2.0',
@@ -604,10 +597,10 @@ export class T3McpClient {
           error: typeof env.error.message === 'string' ? env.error.message : 'T3 MCP initialize error',
         };
       }
-      const resultProto =
-        env?.result && typeof env.result === 'object'
-          ? (env.result as { protocolVersion?: unknown }).protocolVersion
-          : undefined;
+      if (!env || env.id !== initId || !isRecord(env.result)) {
+        return { ok: false, error: 'Invalid T3 MCP initialization response' };
+      }
+      const resultProto = env.result.protocolVersion;
       this.mcpProtocolVersion =
         (typeof protoHeader === 'string' && protoHeader.trim()) ||
         (typeof resultProto === 'string' && resultProto.trim()) ||
@@ -633,9 +626,33 @@ export class T3McpClient {
   async callTool<T>(
     toolName: string,
     args: Record<string, unknown>,
-    opts?: { timeoutMs?: number }
+    opts: CallOptions = {}
   ): Promise<T3McpCallResult<T>> {
-    const timeoutMs = opts?.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
+    this.activeCalls++;
+    try {
+      return await this.invoke<T>(toolName, args, opts);
+    } finally {
+      this.activeCalls--;
+      // End the protocol session after a row action only when no other call
+      // uses it. The scoped bearer remains available until app shutdown.
+      if (toolName === 't3_thread_organize' && !this.activeCalls && this.transport.endSession) {
+        await this.endSession();
+      }
+    }
+  }
+
+  private async endSession(): Promise<void> {
+    if (!this.mcpSessionId || !this.cachedUrl || !this.transport.endSession) return;
+    const headers = this.buildHeaders(this.cachedAuth?.token ?? null, true);
+    this.initialized = false;
+    this.mcpSessionId = null;
+    await this.transport.endSession(this.cachedUrl.url, headers).catch(() => {});
+  }
+
+  private async invoke<T>(
+    toolName: string, args: Record<string, unknown>,
+    { timeoutMs = DEFAULT_CALL_TIMEOUT_MS, rawResult, expectedQuestionsHash }: CallOptions
+  ): Promise<T3McpCallResult<T>> {
     const url = await this.resolveUrl(false);
     if (!url) {
       return { ok: false, error: 'T3 MCP endpoint unavailable', unavailable: true };
@@ -711,10 +728,15 @@ export class T3McpClient {
         return { ok: false, error: msg };
       }
       if (responding) {
-        const status = t3MutationStatus(envelope.result, 'responded', String(args.threadId), String(args.requestId));
+        const status = t3MutationStatus(
+          envelope.result, 'responded', String(args.threadId), String(args.requestId), expectedQuestionsHash
+        );
         if (status !== 'confirmed') {
           return { ok: false, rejected: status === 'rejected', error: 'T3 did not confirm the answer. Check the request in T3.' };
         }
+      }
+      if (rawResult && isRecord(envelope.result) && envelope.result.isError !== true) {
+        return { ok: true, data: envelope.result as T };
       }
       return extractToolPayload<T>(envelope.result);
     }
@@ -723,6 +745,8 @@ export class T3McpClient {
   }
 
   async close(): Promise<void> {
+    await this.inFlightAuth;
+    await this.endSession();
     const sessionId = this.cachedAuth?.sessionId ?? null;
     this.cachedAuth = null;
     this.cachedUrl = null;
