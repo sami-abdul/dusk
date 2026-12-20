@@ -18,6 +18,7 @@ Constraints that shape the design:
 - Give the server and the web app one definition of each shared type and rule.
 - Run cleanly on a host that has only T3.
 - Let Phases 2, 3 and 4 merge without touching the same files.
+- Show tracked work with its reviews, and let the operator set an area of work aside without stopping it.
 
 **Non-Goals:**
 
@@ -41,7 +42,7 @@ Constraints that shape the design:
 
 ### 3. Each later phase gets its own contract file
 
-`packages/shared/src/contracts/` has one file pair per phase: `environments`, `onboarding` and `connectors`. `types.ts` and `schemas.ts` re-export them. A phase edits only its own pair, so parallel branches do not meet in one file.
+`packages/shared/src/contracts/` has one file pair per phase: `environments`, `onboarding` and `connectors`. The two features have `workstreams` and `contexts`. `types.ts` and `schemas.ts` re-export them. A phase edits only its own pair, so parallel branches do not meet in one file.
 
 When the phases merged, each draft contract was replaced by the shapes its phase built, and the server and web modules that had their own copies now import them. `connectors` keeps types only: the browser never parses a connector record, and the server checks its own requests with schemas that stay in `server/src/connectors`. The same applies to request shapes that only one side reads.
 
@@ -99,15 +100,35 @@ Each settings file is looked up in `~/.config/command-inbox`, then in `~/.config
 - **A fresh host is quiet.** A missing `t3-history` command raises no Health row and no repair card, through a check in `server/src/adapters/t3-history.ts`. An installed reader that fails still raises one urgent alert. An unconfigured Linear or Plane adds no Health row. *Considered:* a new "not configured" health state. It would widen the shared health contract for a case that needs no row at all.
 - **One name rule for T3 servers.** Onboarding accepts the same MCP server names as the connectors platform, including `@` and `/`.
 
+### 12. Workstreams come from the trackers
+
+- **Its own reader.** The tab reads Plane, Linear and GitHub itself, every page, with read-only requests. The collector behind Needs you drops finished work, so it cannot serve a board. The rows travel on their own endpoint and not in the snapshot, which goes to every open browser on each change.
+- **One reading for everyone.** The server keeps a reading for two minutes, and requests that arrive together share it. When a source fails, its last rows stay and the tab names the source.
+- **Settings decide who owns what.** A workspace names its projects, modules, teams, initiatives and repositories. An issue that nobody names goes to the first workspace that uses its tracker and names none, so a host with one workspace needs no lists.
+- **Pull requests join by issue key.** The key can be in the title, the branch or the description. Only the resulting labels reach the browser, never descriptions, branches or raw reviews.
+- **No threads in the tab.** Needs you holds the threads that wait on the operator, the command palette finds the rest, and T3 shows them all. *Considered:* threads next to the issues. Nothing ties a thread to an issue, so the tab would hold two unrelated lists.
+
+### 13. Contexts
+
+- **A context is a name in the settings.** Workspaces with the same `context` form one, and a workspace without one is its own, so existing settings need no change. `venture` is read as the older name.
+- **Hiding happens in one place.** The server leaves hidden contexts out when it builds the snapshot and nowhere earlier. Collectors, sync and automation never ask what is hidden, which is what keeps them running. *Considered:* filtering in the browser. Every view and count would need its own filter, and hidden rows would use up the snapshot's row limits.
+- **Workstreams are filtered in the browser.** Their endpoint returns every context, so a hidden one keeps refreshing and comes back without a new reading.
+- **Host alerts are not a context's.** A broken connector or a machine to pair again is filed under a workspace only because every card needs one, so it moves to a visible workspace when its own is hidden.
+- **Hidden contexts send no push alerts.** Showing one again does not send those it missed. *Considered:* alerts for work the app does not show, and a burst of old ones when it returns.
+- **The context of a workstream is a saved choice.** It is stored under the row's ID, which names the workspace, the tracker and the project, and it is added to each response, so a new choice shows without a tracker reading. Picking the default removes it. If the picked context leaves the settings, the row goes back to its workspace's context and the choice waits for its return.
+- **A menu picks the context.** *Considered:* the browser's own select. On Linux and Windows, arrow keys change a closed select at once, so stepping past a hidden context would save it and the row would vanish.
+
 ## Risks / Trade-offs
 
 - **A stale `packages/shared/dist` hides a change.** The root scripts rebuild it first. Anyone running a single package's script after editing the shared package has to run `pnpm build:shared`.
 - **The service now depends on a workspace link.** A host that runs only `pnpm build` after pulling would fail to start. The migration steps say to run `pnpm install` first.
 - **Pure JavaScript hashing is slower than Node's.** Measured on the host: a decision takes 9.9 µs instead of 2.3 µs, and a draft of 5,340 characters takes 67 µs instead of 14 µs. By estimate, not by measurement, that adds about 30 ms to a full sync. The server uses the shared functions, and tests compare them with Node's.
 - **A snapshot still carries each workspace's routing patterns,** as it did before. Nothing in the browser reads them, and the schema drops them. Taking them out of the response is left to a later change.
-- **Linked accounts do not feed the inbox yet.** Connectors link, check and alert on accounts, and the inbox still reads trackers from their settings and messages from the local logs. Reading through linked accounts is an open task.
+- **Linked accounts do not feed the inbox yet.** Connectors link, check and alert on accounts. The inbox and the Workstreams tab still read trackers with the keys in the settings files, and messages come from the local logs. Reading through linked accounts is an open task.
 - **A confirmed send is checked but not delivered.** The send endpoint enforces the confirmation rules and then stops. Delivery through Missive or WhatsApp, and Gmail drafts, are open tasks, so no connector can reach another person today.
 - **T3 Connect and OAuth need client IDs.** Sign-in through T3 Connect needs `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID`, and each OAuth connector needs its own client ID in the environment. Without the first, the interface says sign-in is not available and offers direct pairing. Without the second, linking an account makes a local demo stand-in that reaches no provider. Connectors labels it "Local demo, not linked" for as long as it exists, so it cannot pass for a real account.
+- **Moving a workstream moves nothing else.** Its cards and conversations stay in their workspace's context, because nothing ties them to a tracker project.
+- **A context is known by its name.** After a rename in `workspaces.json`, the new name starts visible, and workstreams moved to the old one go back to their workspace's context.
 - **Two new key files hold secrets.** `<database>.t3-key` seals route credentials and `connectors/connectors.key` seals connector tokens. Losing either one means pairing machines or linking accounts again.
 
 ## Migration Plan
@@ -116,4 +137,4 @@ Each settings file is looked up in `~/.config/command-inbox`, then in `~/.config
 2. Restart `command-inbox.service`. The settings folder, database, cookies and browser storage keep their names, so no data moves.
 3. Check `GET /api/health`: the earlier fields are unchanged and `capabilities` lists what this host has.
 4. The existing local cards now belong to the local environment. Check that their count is unchanged, and that onboarding does not open by itself on this install.
-5. To roll back, check out the previous commit and repeat step 1. The new tables for environments, onboarding and connectors are left in place and ignored, and no existing table changes format.
+5. To roll back, check out the previous commit and repeat step 1. The new tables for environments, onboarding, connectors and contexts are left in place and ignored, and no existing table changes format.

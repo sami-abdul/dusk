@@ -4,7 +4,7 @@ Gives the server, the web app and the later phases one definition of the data th
 ## ADDED Requirements
 
 ### Requirement: One Definition per Shared Contract
-Types that cross the API SHALL be defined once in the shared package: inbox cards, workspaces, decisions, card actions, live events, T3 environments and routes, onboarding state, connectors and host capabilities. Modules that held these types before SHALL re-export them, so existing imports keep working. Each phase SHALL keep its contracts in its own file, and a draft contract SHALL be replaced by the one its phase built, leaving no unused type behind. Request shapes that only the server reads MAY stay in the server.
+Types that cross the API SHALL be defined once in the shared package: inbox cards, workspaces, decisions, card actions, live events, T3 environments and routes, onboarding state, connectors, tracker workstreams, contexts and host capabilities. Modules that held these types before SHALL re-export them, so existing imports keep working. Each phase SHALL keep its contracts in its own file, and a draft contract SHALL be replaced by the one its phase built, leaving no unused type behind. Request shapes that only the server reads MAY stay in the server.
 
 #### Scenario: Older import path
 - **WHEN** code imports a card type or a queue helper from the path it used before the shared package existed
@@ -15,11 +15,11 @@ Types that cross the API SHALL be defined once in the shared package: inbox card
 - **THEN** the shared package is built first and the command passes with no manual step
 
 #### Scenario: Server answers with a phase contract
-- **WHEN** the server answers an environments, onboarding or connectors request
+- **WHEN** the server answers an environments, onboarding, connectors, workstreams or contexts request
 - **THEN** the body has the shared type, and the onboarding state passes the shared schema unchanged
 
 ### Requirement: Validation at Trust Boundaries
-The shared package SHALL provide runtime schemas for the environment, onboarding and dashboard contracts. The schemas SHALL drop fields they do not know, and SHALL be loaded through their own entry point so that the browser does not download the validation library unless it uses it. A route address SHALL be a bare HTTP or HTTPS origin with no path, query, fragment or credentials.
+The shared package SHALL provide runtime schemas for the environment, onboarding, workstream, context and dashboard contracts. The schemas SHALL drop fields they do not know, and SHALL be loaded through their own entry point so that the browser does not download the validation library unless it uses it. A route address SHALL be a bare HTTP or HTTPS origin with no path, query, fragment or credentials.
 
 #### Scenario: Token attached by mistake
 - **WHEN** an environment or onboarding record that carries an extra token field is parsed

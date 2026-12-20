@@ -6,6 +6,8 @@ The approved concept turns it into Dusk, an inbox any T3 user can connect in a f
 
 The work has four phases. Phase 1 lays the shared base, so Phases 2, 3 and 4 can be built side by side without editing the same files.
 
+Two features ship with the phases. The Workstreams tab repeated the threads that T3 and Needs you already list, and said nothing about the issues and reviews behind the work. And the app always showed every area of work at once, with no way to set one aside.
+
 ## What Changes
 
 **Phase 1: foundation**
@@ -32,12 +34,22 @@ The work has four phases. Phase 1 lays the shared base, so Phases 2, 3 and 4 can
 - Three ways to connect: reuse an MCP server T3 already holds, link an account with OAuth, or add a remote MCP server.
 - A suggestion to connect a service that an open card mentions.
 
+**Tracker workstreams**
+
+- The Workstreams tab lists the work in Plane and Linear, each issue with its live status and where its GitHub pull requests stand, such as `Review by you` or `Code review blocked on <reviewer>`.
+- **BREAKING:** the tab no longer lists T3 threads, so its Settle, model and message controls are gone, and so is its counter. Threads that wait on the operator are in Needs you. The command palette finds every thread.
+
+**Contexts**
+
+- Work is grouped into contexts, and Settings has a switch for each one. A hidden context leaves the app, while sync, trackers and automation keep running for it.
+- A workstream can be moved to another context from its row. The choice is kept in the database, and hiding a context hides the workstreams that belong to it.
+
 **Joining the phases**
 
 - Setup reads live machines and T3 servers, applies its choices when it is committed, and marks the accounts it picked in Connectors.
 - A fresh host stays quiet: no alert for a missing `t3-history` command or an unconfigured tracker.
 
-Nothing here is a breaking change. Storage keys, the database, environment variables, the service unit and the existing settings folder keep their names.
+Nothing else here is a breaking change. Storage keys, the database, environment variables, the service unit and the existing settings folder keep their names.
 
 ## Capabilities
 
@@ -49,17 +61,21 @@ Nothing here is a breaking change. Storage keys, the database, environment varia
 - `t3-environments`: T3 environments, their routes, failover, sign-in and pairing.
 - `onboarding`: the five-screen first run and its saved progress.
 - `connectors`: consent, the ways to connect, access limits, confirmation of outbound messages, suggestions and disconnection for outside accounts.
+- `tracker-workstreams`: the Workstreams tab, with tracker issues and the review state of their pull requests.
+- `contexts`: grouping work into contexts, showing and hiding them, and the context each workstream belongs to.
 
 ### Modified Capabilities
 
-- `command-inbox`: health monitoring and dictation now depend on what the host provides, and stay quiet when a tool was never installed.
+- `command-inbox`: health monitoring and dictation now depend on what the host provides, and stay quiet when a tool was never installed. The thread rows of the Workstreams tab are gone, with their actions and counter.
 
 ## Impact
 
 - **New code:** `packages/shared/`, `server/src/adapters/`, `web/src/components/DuskLogo.tsx`, and a build step that fills in the brand.
 - **Changed code:** `server/src/config.ts`, the health collector, the sync engine, the app shell, and the type and helper modules that now re-export the shared package.
 - **Later phases:** `server/src/t3-host/` and `web/src/components/environments/` for Phase 2, `server/src/onboarding/` and `web/src/components/onboarding/` for Phase 3, `server/src/connectors/` and `web/src/components/connectors/` for Phase 4.
-- **API:** one added field on `GET /api/health`. `POST /api/voice/transcribe` answers 503 instead of 500 when dictation is not installed. New routes under `/api/environments`, `/api/onboarding` and `/api/connectors`.
-- **Storage:** new tables for environments, onboarding and connectors in the existing database, a key file next to the database for route credentials, and an encrypted vault under the data folder for connector tokens.
+- **Both features:** `server/src/workstreams/`, `server/src/contexts/` and `web/src/components/workstreams/`.
+- **API:** one added field on `GET /api/health`. `POST /api/voice/transcribe` answers 503 instead of 500 when dictation is not installed. New routes under `/api/environments`, `/api/onboarding`, `/api/connectors`, `/api/workstreams/tracker` and `/api/settings/contexts`. `GET /api/snapshot` gains `contextVisibility` and leaves out the rows of hidden contexts, unless `?includeHidden=1` asks for them.
+- **Settings:** a workspace in `workspaces.json` may name a `context`, and the tracker projects, teams and repositories that belong to it. Existing files keep working.
+- **Storage:** new tables for environments, onboarding and connectors in the existing database, a key file next to the database for route credentials, and an encrypted vault under the data folder for connector tokens. Contexts add two tables, one for what is hidden and one for the context picked for a workstream.
 - **Dependencies:** Phase 2 adds `ws` for T3's WebSocket stream. `@dusk/shared` reuses the `zod` version the server already has.
 - **Deployment:** after merging, run `pnpm install` and `pnpm build` before restarting the service, because the server now loads a workspace package and `ws`. T3 Connect sign-in and each OAuth connector need their client IDs in the service environment.

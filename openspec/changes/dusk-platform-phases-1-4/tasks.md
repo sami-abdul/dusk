@@ -82,3 +82,22 @@
 
 - [ ] 10.1 Merge to `main` and walk through the five screens on a host that has only T3
 - [ ] 10.2 Upgrade the existing host, and check that its settings, drafts, cards and alerts are intact
+
+## 11. Tracker workstreams
+
+- [x] 11.1 Read every page of Plane and Linear into `server/src/workstreams`, group issues by the projects each workspace names, and test both trackers
+- [x] 11.2 Read open pull requests through `gh`, join them to issues by key, and test each review state and a key shared by two workspaces
+- [x] 11.3 Keep each reading for two minutes and the last rows of a source that fails, and test both
+- [x] 11.4 Replace the thread rows of the Workstreams tab with expandable tracker rows, search and filters, and test that no thread data or link appears
+- [x] 11.5 Move the tracker types into the shared package with a schema, and point the launch advice and the empty states at what the tab shows now
+
+## 12. Contexts
+
+- [x] 12.1 Group workspaces by `context`, with `venture` as the older name, and test a workspace that names none
+- [x] 12.2 Leave hidden contexts out of the snapshot, its counts and push alerts, and test that sync and automation still run for them
+- [x] 12.3 Leave them out of paired machines' threads too, and keep alerts about the host in view
+- [x] 12.4 Add the Contexts section to Settings and the screen for when every context is hidden
+- [x] 12.5 Save the context picked for a workstream in `server/src/contexts`, and test a restart, the default, an unknown context and an unknown workstream
+- [x] 12.6 Add the context menu to each workstream row, and test a refused save and a reading that began before the move
+- [x] 12.7 Hide and show workstreams with the context they belong to, moved ones included, and test that tracker readings go on
+- [ ] 12.8 Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui` and `openspec validate --all --strict` with both features in, and check that `web/src/components/liquid-glass/` is unchanged and that no private name, path or secret is in the diff
