@@ -698,6 +698,9 @@ function writeSyntheticVault(meetingsDir, nowMs) {
 // ---------------------------------------------------------------------------
 
 // Only the external reads are simulated. The tracker routes, joins, cache and UI run as shipped.
+// Linear always answers a connection with its page info, and the reader refuses a page without it.
+const LAST_PAGE = { hasNextPage: false, endCursor: null };
+
 function trackerFixtures(now) {
   const ago = minutes => new Date(now - minutes * MINUTE).toISOString();
   const issues = [
@@ -708,7 +711,7 @@ function trackerFixtures(now) {
   ].map(([identifier, title, name, color, assignee, priority], i) => ({
     id: identifier, title, identifier, priority, url: 'https://linear.example.test/issue/' + identifier,
     project: { id: 'pay', name: 'Payments' }, team: { id: 'core', name: 'Studio Core' },
-    assignee: assignee && { name: assignee }, labels: { nodes: [] }, updatedAt: ago(12 + i * 29),
+    assignee: assignee && { name: assignee }, labels: { nodes: [], pageInfo: LAST_PAGE }, updatedAt: ago(12 + i * 29),
     state: { name, color, type: ['started', 'started', 'unstarted', 'completed'][i] },
   }));
   const prs = [
@@ -725,7 +728,7 @@ function trackerFixtures(now) {
     runGh: async () => JSON.stringify([{ data: { repository: { pullRequests: { nodes: prs } } } }]),
     request: async url => {
       const path = new URL(url).pathname;
-      if (path === '/graphql') return Response.json({ data: { issues: { nodes: issues } } });
+      if (path === '/graphql') return Response.json({ data: { issues: { nodes: issues, pageInfo: LAST_PAGE } } });
       if (path.endsWith('/projects/')) return Response.json({ results: [{ id: 'port', name: 'Portal', identifier: 'WEB' }] });
       if (path.endsWith('/work-items/')) return Response.json({ results: [{
         id: 'controls', sequence_id: 31, name: 'Make date controls keyboard accessible',
