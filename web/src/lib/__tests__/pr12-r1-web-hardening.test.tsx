@@ -7,9 +7,14 @@ import {
   classifyCommsRevisionError,
   clearAllCommsRequestIds,
   clearCommsRequestId,
+  clearUncertainCommsRevision,
   commsRevisionRequestStorageKey,
+  commsUncertainRevisionStorageKey,
+  CommsView,
   executeCommsRevisionRequest,
+  pruneStaleUncertainCommsRevisions,
   readOrCreateCommsRequestId,
+  readUncertainCommsRevision,
   type UncertainCommsRevision,
 } from '@/components/CommsView';
 import {
@@ -32,6 +37,17 @@ import {
   type CardReplyState,
 } from '@/components/composer/useCardReply';
 import type { MessageQueueState } from '@/components/composer/useMessageQueue';
+import {
+  buildRowModels,
+  buildSelections,
+  decisionContextCard,
+  draftStorageKey as decisionDraftStorageKey,
+  emptyDraft,
+  isRowDraftStale,
+  parseStoredDraft,
+  reconcileDecisionDraftAfterConflict,
+  selectSafeDefaults,
+} from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import {
   buildCardStatusGuard,
@@ -1648,5 +1664,843 @@ describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () 
     expect(enqueue).toHaveBeenLastCalledWith(
       expect.objectContaining({ text: 'Hold this one', markDone: false })
     );
+  });
+});
+
+describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
+  it('1. enforces deferral/answer parity including lead-in deferrals and read-only role choices', async () => {
+    const decisionCard = { kind: 'decision' as const, items: [] };
+
+    const mustKeepOpen = [
+      'No decision yet. What do you recommend?',
+      'More context please. What are the risks?',
+      'No decision yet.',
+      'More context please.',
+      'Not sure. What do you recommend?',
+      'Need more info. What are the risks?',
+      'Quick question. Which font comes next?',
+      'Before I decide. What are the options?',
+      'Wait. What are the risks?',
+      'Read-only question. What are the risks?',
+      'Read only. Explain both options.',
+      'Read only. Which option is faster?',
+    ];
+
+    for (const phrase of mustKeepOpen) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, phrase), phrase).toBe(true);
+    }
+
+    const mustMarkDone = [
+      'Use the read-only role.',
+      'Use the read-only role. Which permission tier next?',
+      'Read-only role.',
+      'Read-only role. Which permission tier next?',
+      'Go with read-only.',
+      'Blue. Which font comes next?',
+      'Blue please. Which font comes next?',
+      'Include more details in the summary.',
+    ];
+
+    for (const answer of mustMarkDone) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, answer), answer).toBe(false);
+    }
+
+    // Verify end-to-end markDone payload sent to queue.enqueue via useCardReply
+    installSessionStorage();
+    const card = makeCard({
+      id: 'card-r2-deferral-parity',
+      askMessageId: 'ask-r2-1',
+      items: [{ ask: 'Select role or banner color', defaultAction: 'Blue', reversible: true, deadlinePkt: null }],
+    });
+    const enqueue = vi.fn();
+
+    const submitReply = async (noteText: string) => {
+      writeCardDraft(
+        `ci.draft.${card.id}`,
+        JSON.stringify({ askMessageId: card.askMessageId, rows: {}, note: noteText, reopened: [] })
+      );
+      let reply!: CardReplyState;
+      function Harness() {
+        const decision = useDecisionDraft(card);
+        reply = useCardReply({
+          card,
+          decision,
+          onSnapshot: () => {},
+          queue: { enqueue } as unknown as MessageQueueState,
+        });
+        return null;
+      }
+      renderToStaticMarkup(<Harness />);
+      await reply.submit();
+    };
+
+    for (const [text, expectedMarkDone] of [
+      ['No decision yet. What do you recommend?', false],
+      ['More context please. What are the risks?', false],
+      ['Use the read-only role.', true],
+      ['Blue. Which font comes next?', true],
+    ] as const) {
+      await submitReply(text);
+      expect(enqueue).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text, markDone: expectedMarkDone })
+      );
+    }
+  });
+
+  it('2. persists Comms uncertain-revision warning banner across remounts/reloads and clears only on valid terminal events', async () => {
+    const { entries } = installSessionStorage();
+    vi.spyOn(toast, 'warning').mockReturnValue('warn-r2');
+    vi.spyOn(toast, 'error').mockReturnValue('err-r2');
+    vi.spyOn(toast, 'success').mockReturnValue('ok-r2');
+
+    const draftA = makeComms({
+      id: 'comm-draft-r2-a',
+      workspace: 'ws-alpha',
+      fullText: 'Hi Partner Alpha, synthetic draft version one.',
+    });
+    const draftB = makeComms({
+      id: 'comm-draft-r2-b',
+      workspace: 'ws-beta',
+      contact: 'Partner Beta',
+      fullText: 'Hi Partner Beta, independent draft.',
+    });
+    const hashA = sha256Hex(draftA.fullText);
+    const hashB = sha256Hex(draftB.fullText);
+
+    const confirmMock = vi.fn(
+      async (
+        _id: string,
+        _action: 'approved_sent' | 'archive' | 'request_revision',
+        _note?: string,
+        _opts?: { clientRequestId?: string }
+      ): Promise<{ ok: boolean; snapshot: DashboardSnapshot }> => {
+        throw new TypeError('Failed to fetch');
+      }
+    );
+
+    // 1. Uncertain failure persists state keyed by (workspace, commsId) in sessionStorage
+    const failed = await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Shorten paragraph two and keep Friday',
+      currentUncertain: null,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    expect(failed.outcome).toBe('uncertain');
+    const persistedKeyA = commsUncertainRevisionStorageKey(draftA.workspace, draftA.id);
+    expect(entries.has(persistedKeyA)).toBe(true);
+    const rawStored = JSON.parse(entries.get(persistedKeyA)!) as Record<string, unknown>;
+    expect(rawStored).toMatchObject({
+      clientRequestId: failed.clientRequestId,
+      detail: 'Failed to fetch',
+      duplicateConflict: false,
+      text: 'Shorten paragraph two and keep Friday',
+    });
+
+    // 2. Simulated view switch / page reload rehydrates both the warning banner and editable note
+    const snap = makeSnapshot({ comms: [draftA, draftB], cards: [] });
+    const renderCommsDrafts = (selectedId: string, snapshotOverride: DashboardSnapshot = snap) =>
+      renderToStaticMarkup(
+        <FluidProvider>
+          <CommsView
+            snapshot={snapshotOverride}
+            workspaceFilter="all"
+            initialTab="drafts"
+            selectedId={selectedId}
+            onSnapshot={() => {}}
+          />
+        </FluidProvider>
+      );
+
+    const remountedHtml = renderCommsDrafts(draftA.id);
+    expect(remountedHtml).toContain('data-uncertain-revision');
+    expect(remountedHtml).toContain('data-retry-revision');
+    expect(remountedHtml).toContain('Failed to fetch');
+    expect(remountedHtml).toContain('Shorten paragraph two and keep Friday');
+
+    // Switching to another item/workspace does NOT leak or erase draftA's persisted uncertain banner
+    const otherItemHtml = renderCommsDrafts(draftB.id);
+    expect(otherItemHtml).not.toContain('data-uncertain-revision');
+    expect(readUncertainCommsRevision(draftA.workspace, draftA.id, hashA, true)?.clientRequestId).toBe(
+      failed.clientRequestId
+    );
+    expect(readUncertainCommsRevision(draftB.workspace, draftB.id, hashB, true)).toBeNull();
+
+    // 3. Even after reload (in-memory currentUncertain === null), blind Enter stays blocked using persisted state
+    const blindAfterReload = await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Shorten paragraph two and keep Friday',
+      currentUncertain: null,
+      allowRetry: false,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    expect(blindAfterReload.outcome).toBe('blocked_uncertain');
+    expect(blindAfterReload.clientRequestId).toBe(failed.clientRequestId);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+
+    // 4. Explicit retry after reload reuses exact clientRequestId and clears persisted warning on 200
+    confirmMock.mockResolvedValueOnce({ ok: true, snapshot: snap });
+    const retried = await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Shorten paragraph two and keep Friday',
+      currentUncertain: null,
+      allowRetry: true,
+      overrideClientRequestId: failed.clientRequestId,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    expect(retried.outcome).toBe('sent');
+    expect(confirmMock.mock.calls[1]?.[3]?.clientRequestId).toBe(failed.clientRequestId);
+    expect(entries.has(persistedKeyA)).toBe(false);
+    expect(renderCommsDrafts(draftA.id)).not.toContain('data-uncertain-revision');
+
+    // 5. Definite dispatchFailedBeforeDelivery === true clears persisted state
+    confirmMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Check deadline line',
+      currentUncertain: null,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    expect(entries.has(persistedKeyA)).toBe(true);
+    confirmMock.mockRejectedValueOnce(
+      new ApiError('T3 unavailable before dispatch', 503, true, true)
+    );
+    const definite = await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Check deadline line',
+      currentUncertain: null,
+      allowRetry: true,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    expect(definite.outcome).toBe('failed');
+    expect(entries.has(persistedKeyA)).toBe(false);
+
+    // 6. Updating underlying draft body OR closing item (state !== pending_review) prunes persisted state
+    confirmMock.mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false));
+    await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Tighten opening sentence',
+      currentUncertain: null,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    expect(entries.has(persistedKeyA)).toBe(true);
+    const updatedDraftA = { ...draftA, fullText: 'Hi Partner Alpha, synthetic draft version two.' };
+    pruneStaleUncertainCommsRevisions([updatedDraftA]);
+    expect(entries.has(persistedKeyA)).toBe(false);
+
+    confirmMock.mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false));
+    await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Keep closing line shorter',
+      currentUncertain: null,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    expect(entries.has(persistedKeyA)).toBe(true);
+    pruneStaleUncertainCommsRevisions([{ ...draftA, state: 'approved' }]);
+    expect(entries.has(persistedKeyA)).toBe(false);
+
+    // Explicit clear helper removes entry without affecting other workspaces
+    confirmMock.mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false));
+    await executeCommsRevisionRequest({
+      item: draftA,
+      note: 'Explicit dismiss check',
+      currentUncertain: null,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    confirmMock.mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false));
+    await executeCommsRevisionRequest({
+      item: draftB,
+      note: 'Keep Beta warning',
+      currentUncertain: null,
+      confirmComms: confirmMock as unknown as typeof api.confirmComms,
+    });
+    clearUncertainCommsRevision(draftA.workspace, draftA.id);
+    expect(entries.has(persistedKeyA)).toBe(false);
+    expect(entries.has(commsUncertainRevisionStorageKey(draftB.workspace, draftB.id))).toBe(true);
+  });
+
+  it('3. wraps narrow decision header cleanly and isolates decision scrolling from the pinned reply composer', () => {
+    const snap = makeSnapshot();
+    const fourDecisionCard = makeCard({
+      id: 'card-r2-dock-layout',
+      items: [
+        {
+          ask: 'First irreversible choice with no safe default',
+          defaultAction: 'Run production migration',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: '18:00 PKT',
+        },
+        {
+          ask: 'Second reversible choice with safe default',
+          defaultAction: 'Use Staging A',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: '19:00 PKT',
+        },
+        {
+          ask: 'Third reversible choice with safe default',
+          defaultAction: 'Enable metrics flag',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: '20:00 PKT',
+        },
+        {
+          ask: 'Fourth choice requiring custom note',
+          defaultAction: '',
+          hasDefault: false,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+    });
+
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={fourDecisionCard}
+          snapshot={snap}
+          nowMs={Date.parse(snap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+
+    // 3a. Decision header wraps cleanly; "Use 2 safe defaults" allows wrapping at narrow widths and hides ⇧D below sm
+    expect(html).toContain('Use 2 safe defaults');
+    expect(html).toMatch(
+      /data-decision-panel[^>]*>[\s\S]*?<header[^>]*flex-wrap[^>]*items-center[^>]*gap-x-2[^>]*gap-y-1\.5/
+    );
+    expect(html).toMatch(
+      /data-safe-defaults[^>]*max-w-full[^>]*whitespace-normal[^>]*sm:whitespace-nowrap|max-w-full[^>]*whitespace-normal[^>]*sm:whitespace-nowrap[^>]*data-safe-defaults/
+    );
+    expect(html).toMatch(/hidden sm:inline-flex[^>]*>[^<]*⇧D|hidden sm:inline-flex[^>]*><kbd/);
+
+    // 3b. [data-detail-dock] is a flex column (not dock-wide overflow-y-auto); only [data-decision-rows] scrolls while composer is pinned shrink-0
+    expect(html).toMatch(
+      /data-detail-dock[^>]*class="[^"]*flex\s+max-h-\[45dvh\]\s+shrink-0\s+flex-col[^"]*"/
+    );
+    expect(html).not.toMatch(/data-detail-dock[^>]*class="[^"]*overflow-y-auto[^"]*"/);
+    expect(html).toMatch(
+      /data-decision-rows[^>]*overflow-y-auto[^>]*max-h-\[min\(26dvh,320px\)\]\s+sm:max-h-\[min\(30dvh,340px\)\]/
+    );
+    expect(html).toMatch(/data-composer-dock[^>]*class="[^"]*shrink-0[^"]*"/);
+    expect(html).toMatch(/data-decision-panel[\s\S]*data-decision-rows[\s\S]*data-composer-dock[\s\S]*data-prompt-composer/);
+  });
+
+  it('4. attaches expectedPriorAnsweredAt on every decision selection and recovers 409 conflicts by refreshing and keeping unanswered item drafts', async () => {
+    const { entries } = installSessionStorage();
+    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-409');
+
+    const answeredAtT1 = '2026-12-20T03:00:00.000Z';
+    const answeredAtT2 = '2026-12-20T04:00:00.000Z';
+
+    const cardBefore = makeCard({
+      id: 'card-r2-stale-guard',
+      askMessageId: 'ask-stale-1',
+      items: [
+        {
+          ask: 'Approve staging deploy window',
+          defaultAction: 'Deploy at 18:00 PKT',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Select region for worker pool',
+          defaultAction: 'eu-central',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Confirm existing cache policy',
+          defaultAction: 'Keep 24h TTL',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-stale-1',
+          items: {
+            '2': { choice: 'default', text: 'Keep 24h TTL', answeredAt: answeredAtT1 },
+          },
+        },
+      },
+    });
+
+    // 1. buildSelections emits expectedPriorAnsweredAt: null for unanswered items and T1 for reopened items
+    const rowsBefore = buildRowModels(cardBefore);
+    const built = buildSelections(rowsBefore, {
+      askMessageId: 'ask-stale-1',
+      rows: {
+        '0': { choice: 'default', text: '' },
+        '1': { choice: 'override', text: 'Keep beta region' },
+        '2': { choice: 'hold', text: '' },
+      },
+      reopened: [2],
+      note: 'Carry note forward',
+    });
+    expect(built.problems).toEqual([]);
+    expect(built.selections).toEqual([
+      {
+        index: 0,
+        choice: 'default',
+        expectedDefaultAction: 'Deploy at 18:00 PKT',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 1,
+        choice: 'override',
+        overrideText: 'Keep beta region',
+        expectedPriorAnsweredAt: null,
+      },
+      {
+        index: 2,
+        choice: 'hold',
+        expectedPriorAnsweredAt: answeredAtT1,
+      },
+    ]);
+
+    // selectSafeDefaults also stamps baseAnsweredAt
+    const safeDraft = selectSafeDefaults(rowsBefore, emptyDraft('ask-stale-1'));
+    expect(safeDraft.rows['0']).toMatchObject({ choice: 'default', baseAnsweredAt: null });
+
+    // 2. Pure conflict reconciliation: Tab B answered item 0 (T2) and updated item 2 (T2), while item 1 stays unanswered
+    const cardRefreshed = {
+      ...cardBefore,
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-stale-1',
+          items: {
+            '0': { choice: 'override', text: 'Cancel deploy', answeredAt: answeredAtT2 },
+            '2': { choice: 'override', text: 'Use 1h TTL', answeredAt: answeredAtT2 },
+          },
+        },
+      },
+    };
+    const reconciled = reconcileDecisionDraftAfterConflict({
+      currentDraft: emptyDraft('ask-stale-1'),
+      previousDraft: {
+        askMessageId: 'ask-stale-1',
+        rows: {
+          '0': { choice: 'default', text: '', baseAnsweredAt: null },
+          '1': { choice: 'override', text: 'Keep beta region', baseAnsweredAt: null },
+          '2': { choice: 'hold', text: '', baseAnsweredAt: answeredAtT1 },
+        },
+        reopened: [2],
+        note: 'Carry note forward',
+      },
+      submittedDecisions: built.selections,
+      submittedNote: 'Carry note forward',
+      refreshedCard: cardRefreshed,
+    });
+    // Item 0 and item 2 are dropped (NOT reopened!), item 1 and note are preserved
+    expect(reconciled.reopened).toEqual([]);
+    expect(reconciled.rows['0']).toBeUndefined();
+    expect(reconciled.rows['2']).toBeUndefined();
+    expect(reconciled.rows['1']).toEqual({
+      choice: 'override',
+      text: 'Keep beta region',
+      baseAnsweredAt: null,
+    });
+    expect(reconciled.note).toBe('Carry note forward');
+
+    // 3. End-to-end through useCardReply direct dispatch: 409 refreshes snapshot, warns, and keeps unanswered item 1
+    const refreshedSnap = makeSnapshot({ cards: [cardRefreshed] });
+    const onSnapshot = vi.fn();
+    const decideSpy = vi
+      .spyOn(api, 'decideCard')
+      .mockRejectedValueOnce(new ApiError('Item 1 was already answered in another tab.', 409, true, true));
+    const snapSpy = vi.spyOn(api, 'getSnapshot').mockResolvedValueOnce(refreshedSnap);
+
+    writeCardDraft(
+      decisionDraftStorageKey(cardBefore.id),
+      JSON.stringify({
+        askMessageId: 'ask-stale-1',
+        rows: {
+          '0': { choice: 'default', text: '', baseAnsweredAt: null },
+          '1': { choice: 'override', text: 'Keep beta region', baseAnsweredAt: null },
+        },
+        reopened: [],
+        note: 'Mixed case note',
+      })
+    );
+
+    let reply!: CardReplyState;
+    function Harness() {
+      const decision = useDecisionDraft(cardBefore);
+      reply = useCardReply({ card: cardBefore, decision, onSnapshot });
+      return null;
+    }
+    renderToStaticMarkup(<Harness />);
+    const ok = await reply.submit();
+    expect(ok).toBe(false);
+    // Wait for async getSnapshot promise inside 409 catch
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(decideSpy).toHaveBeenCalledWith(
+      cardBefore.id,
+      expect.objectContaining({
+        decisions: [
+          expect.objectContaining({ index: 0, choice: 'default', expectedPriorAnsweredAt: null }),
+          expect.objectContaining({
+            index: 1,
+            choice: 'override',
+            overrideText: 'Keep beta region',
+            expectedPriorAnsweredAt: null,
+          }),
+        ],
+      })
+    );
+    expect(snapSpy).toHaveBeenCalledTimes(1);
+    expect(onSnapshot).toHaveBeenCalledWith(refreshedSnap);
+    expect(warningSpy).toHaveBeenCalledWith(
+      expect.stringMatching(/conflict.*nothing was sent/i),
+      expect.any(Object)
+    );
+    const savedAfter409 = parseStoredDraft(
+      entries.get(decisionDraftStorageKey(cardBefore.id)) ?? null,
+      'ask-stale-1'
+    );
+    expect(savedAfter409.reopened).toEqual([]);
+    expect(savedAfter409.rows['0']).toBeUndefined();
+    expect(savedAfter409.rows['1']).toEqual({
+      choice: 'override',
+      text: 'Keep beta region',
+      baseAnsweredAt: null,
+    });
+    expect(savedAfter409.note).toBe('Mixed case note');
+  });
+
+  it('5. preserves baseAnsweredAt across live SSE updates and reloads so stale reopened drafts warn, block blind send, and still send T1', async () => {
+    const { entries } = installSessionStorage();
+    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-staged');
+
+    const t1 = '2026-12-20T03:00:00.000Z';
+    const t2 = '2026-12-20T04:15:00.000Z';
+
+    const baseCard = makeCard({
+      id: 'card-r2-live-sse-staged',
+      askMessageId: 'ask-sse-1',
+      items: [
+        {
+          ask: 'Approve the rehearsal plan',
+          defaultAction: 'Run rehearsal tonight',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Select notification channel',
+          defaultAction: 'Use alerts channel',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-sse-1',
+          items: {
+            '0': { choice: 'override', text: 'Proceed after 18:00', answeredAt: t1 },
+          },
+        },
+      },
+    });
+
+    // Window A clicks "Change the answer" (seeing T1) and stages Approve without sending yet.
+    const stagedDraftRaw = JSON.stringify({
+      askMessageId: 'ask-sse-1',
+      rows: {
+        '0': { choice: 'approve', text: '', baseAnsweredAt: t1 },
+      },
+      reopened: [0],
+      note: '',
+    });
+    writeCardDraft(decisionDraftStorageKey(baseCard.id), stagedDraftRaw);
+
+    // Window B saves "Cancel the rehearsal. Do not proceed." (T2), and live SSE / reload delivers T2 to Window A.
+    const sseUpdatedCard = {
+      ...baseCard,
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-sse-1',
+          items: {
+            '0': {
+              choice: 'override',
+              text: 'Cancel the rehearsal. Do not proceed.',
+              answeredAt: t2,
+            },
+          },
+        },
+      },
+    };
+
+    // Reload hydration keeps baseAnsweredAt === T1!
+    const reloadedDraft = parseStoredDraft(
+      entries.get(decisionDraftStorageKey(baseCard.id)) ?? null,
+      'ask-sse-1'
+    );
+    expect(reloadedDraft.rows['0']).toEqual({
+      choice: 'approve',
+      text: '',
+      baseAnsweredAt: t1,
+    });
+
+    const rowsAfterSse = buildRowModels(sseUpdatedCard);
+    expect(isRowDraftStale(rowsAfterSse[0], reloadedDraft.rows['0'], true)).toBe(true);
+
+    // buildSelections MUST still emit expectedPriorAnsweredAt: T1 (NOT T2!)
+    const builtStale = buildSelections(rowsAfterSse, reloadedDraft);
+    expect(builtStale.selections).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: 'Run rehearsal tonight',
+        expectedPriorAnsweredAt: t1,
+      },
+    ]);
+
+    // Visual DecisionPanel / CardDetail renders inline conflict alert showing Window B's answer + "Review latest" and disables Send
+    const snapAfterSse = makeSnapshot({ cards: [sseUpdatedCard] });
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={sseUpdatedCard}
+          snapshot={snapAfterSse}
+          nowMs={Date.parse(snapAfterSse.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(html).toContain('data-decision-row-conflict');
+    expect(html).toContain('Cancel the rehearsal. Do not proceed.');
+    expect(html).toContain('data-review-latest-decision');
+    expect(html).toContain('Review latest');
+    expect(html).toMatch(/data-send-decisions[^>]*disabled|disabled[^>]*data-send-decisions/);
+
+    // Blind keyboard submit is also blocked with a warning toast
+    const enqueue = vi.fn();
+    let staleReply!: CardReplyState;
+    function StaleHarness() {
+      const decision = useDecisionDraft(sseUpdatedCard);
+      staleReply = useCardReply({
+        card: sseUpdatedCard,
+        decision,
+        onSnapshot: () => {},
+        queue: { enqueue } as unknown as MessageQueueState,
+      });
+      return null;
+    }
+    renderToStaticMarkup(<StaleHarness />);
+    expect(await staleReply.submit()).toBe(false);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(warningSpy).toHaveBeenCalledWith(
+      'An item changed in another tab',
+      expect.any(Object)
+    );
+
+    // Control (a): genuinely fresh reopen opened AFTER B saved T2 records baseAnsweredAt: T2 and is NOT stale
+    const freshReopenDraft = {
+      askMessageId: 'ask-sse-1',
+      rows: { '0': { choice: 'approve' as const, text: '', baseAnsweredAt: t2 } },
+      reopened: [0],
+      note: '',
+    };
+    expect(isRowDraftStale(rowsAfterSse[0], freshReopenDraft.rows['0'], true)).toBe(false);
+    expect(buildSelections(rowsAfterSse, freshReopenDraft).selections).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: 'Run rehearsal tonight',
+        expectedPriorAnsweredAt: t2,
+      },
+    ]);
+
+    // Control (b): never-before-answered item 1 records baseAnsweredAt: null and is NOT stale
+    const freshUnansweredDraft = {
+      askMessageId: 'ask-sse-1',
+      rows: { '1': { choice: 'default' as const, text: '', baseAnsweredAt: null } },
+      reopened: [],
+      note: '',
+    };
+    expect(isRowDraftStale(rowsAfterSse[1], freshUnansweredDraft.rows['1'], false)).toBe(false);
+    expect(buildSelections(rowsAfterSse, freshUnansweredDraft).selections).toEqual([
+      {
+        index: 1,
+        choice: 'default',
+        expectedDefaultAction: 'Use alerts channel',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+  });
+
+  it('6. derives [Re: ...] preview and queued context from the selected decision row ask rather than unselected card.summary', async () => {
+    installSessionStorage();
+    const multiAskCard = makeCard({
+      id: 'card-r2-question-context',
+      askMessageId: 'ask-ctx-1',
+      summary: 'Confirm rollback window before deploy',
+      items: [
+        {
+          ask: 'Pick deployment region for release',
+          defaultAction: 'us-east',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Confirm rollback window before deploy',
+          defaultAction: 'Keep 30 minute window',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Enable canary metrics export',
+          defaultAction: 'Enable metrics',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Who is on call during the window?',
+          defaultAction: '',
+          hasDefault: false,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-ctx-1',
+          items: {
+            '0': {
+              choice: 'override',
+              text: 'eu-west',
+              answeredAt: '2026-12-20T03:00:00.000Z',
+            },
+          },
+        },
+      },
+    });
+
+    const enqueue = vi.fn();
+    const runPreviewAndEnqueue = async (draftObj: {
+      rows: Record<string, { choice: 'default' | 'approve' | 'override' | 'hold' | 'done' | null; text: string; baseAnsweredAt?: string | null }>;
+      reopened: number[];
+    }) => {
+      writeCardDraft(
+        decisionDraftStorageKey(multiAskCard.id),
+        JSON.stringify({ askMessageId: multiAskCard.askMessageId, note: '', ...draftObj })
+      );
+      let reply!: CardReplyState;
+      function Harness() {
+        const decision = useDecisionDraft(multiAskCard);
+        reply = useCardReply({
+          card: multiAskCard,
+          decision,
+          includeAskContext: true,
+          onSnapshot: () => {},
+          queue: { enqueue } as unknown as MessageQueueState,
+        });
+        return null;
+      }
+      renderToStaticMarkup(<Harness />);
+      await reply.submit();
+      const lastQueued = enqueue.mock.calls.at(-1)?.[0] as { outgoingText?: string } | undefined;
+      return { previewText: reply.previewText, outgoingText: lastQueued?.outgoingText ?? '' };
+    };
+
+    // 1. Answering ONLY item 4 previews item 4's ask ("Who is on call during the window?"), NOT item 1 or card.summary!
+    const item4Only = await runPreviewAndEnqueue({
+      rows: { '3': { choice: 'override', text: 'On-call engineer A', baseAnsweredAt: null } },
+      reopened: [],
+    });
+    expect(item4Only.previewText).toBe(
+      '[Re: Who is on call during the window?]\n\n4. Override: On-call engineer A'
+    );
+    expect(item4Only.outgoingText).toBe(item4Only.previewText);
+
+    // 2. Intentionally changing item 1 after an override previews item 1's ask, NOT item 2's card.summary!
+    const reopenItem1 = await runPreviewAndEnqueue({
+      rows: {
+        '0': {
+          choice: 'override',
+          text: 'ap-south',
+          baseAnsweredAt: '2026-12-20T03:00:00.000Z',
+        },
+      },
+      reopened: [0],
+    });
+    expect(reopenItem1.previewText).toBe(
+      '[Re: Pick deployment region for release]\n\n1. Override: ap-south'
+    );
+    expect(reopenItem1.outgoingText).toBe(reopenItem1.previewText);
+
+    // 3. Selecting multiple items (items 4 and 2) uses the FIRST selected item in item order (item 2)
+    const items2And4 = await runPreviewAndEnqueue({
+      rows: {
+        '3': { choice: 'override', text: 'On-call engineer A', baseAnsweredAt: null },
+        '1': { choice: 'default', text: '', baseAnsweredAt: null },
+      },
+      reopened: [],
+    });
+    expect(items2And4.previewText).toBe(
+      '[Re: Confirm rollback window before deploy]\n\n2. Default: Keep 30 minute window\n4. Override: On-call engineer A'
+    );
+    expect(items2And4.outgoingText).toBe(items2And4.previewText);
+
+    // 4. Long selected ask is capped cleanly to 100 chars matching server withReplyContext
+    const longAsk = 'Select the exact deployment verification window ' + 'x'.repeat(80);
+    const longCard = makeCard({
+      id: 'card-r2-long-ask',
+      askMessageId: 'ask-long-1',
+      summary: 'Short unrelated summary',
+      items: [
+        { ask: 'Unselected item 1', defaultAction: 'A', hasDefault: true, reversible: true, deadlinePkt: null },
+        { ask: longAsk, defaultAction: 'B', hasDefault: true, reversible: true, deadlinePkt: null },
+      ],
+    });
+    const ctxCard = decisionContextCard(longCard, buildRowModels(longCard), [{ index: 1 }]);
+    expect(ctxCard.summary).toBe(longAsk);
+    writeCardDraft(
+      decisionDraftStorageKey(longCard.id),
+      JSON.stringify({
+        askMessageId: longCard.askMessageId,
+        rows: { '1': { choice: 'default', text: '', baseAnsweredAt: null } },
+        reopened: [],
+        note: '',
+      })
+    );
+    let longReply!: CardReplyState;
+    function LongHarness() {
+      const decision = useDecisionDraft(longCard);
+      longReply = useCardReply({
+        card: longCard,
+        decision,
+        includeAskContext: true,
+        onSnapshot: () => {},
+      });
+      return null;
+    }
+    renderToStaticMarkup(<LongHarness />);
+    expect(longReply.previewText).toBe(`[Re: ${longAsk.slice(0, 100)}]\n\n2. Default: B`);
   });
 });

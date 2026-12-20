@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { withReplyContext } from '../../../../server/src/services/reply-context';
 import { FILES_ONLY_MESSAGE, matchesDelivery, replyNeedle } from './reply-matching';
-import { previewReply, remainingAfter } from '@/components/decision/logic';
+import {
+  decisionContextCard,
+  draftStorageKey,
+  isDraftEmpty,
+  previewReply,
+  reconcileDecisionDraftAfterConflict,
+  remainingAfter,
+} from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
 import { api, ApiError, type DecisionSelection } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
@@ -12,6 +19,7 @@ import {
   setStagedCardAttachments,
   subscribeStagedCards,
   updateStagedUpload,
+  writeCardDraft,
   type UploadState,
 } from '@/lib/draft-store';
 import type { DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -47,26 +55,29 @@ const CONCRETE_DECISION_ACTION_RE =
   /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
 const DEFERRED_CLAUSE_RE =
-  /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:this|that|it|on(?:\s+(?:this|that|it))?)\b|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|sure|ready(?:\s+to)?)|wait\s+(?:until|till|for\b)|on\s+(?:my|our|the)\s+way\b|(?:(?:i|we)(?:['’]?ll|\s+will)|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond)\s+(?:it|this|that)\b|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+  /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:this|that|it|on(?:\s+(?:this|that|it))?)\b|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|no\s+(?:decision|choice|answer|verdict|preference)\s+yet\b|wait\s+(?:until|till|for\b)|on\s+(?:my|our|the)\s+way\b|(?:(?:i|we)(?:['’]?ll|\s+will)|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond)\s+(?:it|this|that)\b|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
 const DEFERRAL_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind)|make\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|hold\s+(?:off|this|that|it|on\s+(?:this|that|it))\b|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+(?:now|me|us|(?:my|our|your|their|the)\s+(?:decision|approval|confirmation|reply|response|review|input|recommendation|go[- ]ahead|sign[- ]off|answer|team)\b)|until\b|till\b))|on\s+(?:my|our|the)\s+way\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|am\s+going\s+to|are\s+going\s+to))|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond|decide\s+on)\s+(?:it|this|that)\s+(?:in\s+(?:a\s+|an\s+|\d+|one|two|three|four|five|ten|fifteen|twenty|thirty|a\s+few|a\s+couple(?:\s+of)?)\s*(?:min(?:ute)?s?|hrs?|hours?|secs?|seconds?|moment|bit)|shortly|soon|later|tomorrow|tonight|when\s+i\b|once\s+i\b)|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|consider(?:\s+(?:this|that|it|the\s+\w+))?\b|let\s+you\s+know\b|check\s+with\s+(?:my|our|the)\s+\w+|wait\s+for\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|approve)\b|(?:just\s+|please\s+)?(?:explain|show|list|compare)\b[^.!?;]{0,60}\b(?:first|tradeoffs?|risks?|options?|pros\s+and\s+cons)\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?=[.!,\s]*$|\s+(?:this|that|it|the\s+\w+|for\s+now|until\b|till\b)))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|verdict|preference)\s+yet|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind)|make\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|hold\s+(?:off|this|that|it|on\s+(?:this|that|it))\b|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+(?:now|me|us|(?:my|our|your|their|the)\s+(?:decision|approval|confirmation|reply|response|review|input|recommendation|go[- ]ahead|sign[- ]off|answer|team)\b)|until\b|till\b))|on\s+(?:my|our|the)\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|am\s+going\s+to|are\s+going\s+to))|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond|decide\s+on)\s+(?:it|this|that)\s+(?:in\s+(?:a\s+|an\s+|\d+|one|two|three|four|five|ten|fifteen|twenty|thirty|a\s+few|a\s+couple(?:\s+of)?)\s*(?:min(?:ute)?s?|hrs?|hours?|secs?|seconds?|moment|bit)|shortly|soon|later|tomorrow|tonight|when\s+i\b|once\s+i\b)|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|consider(?:\s+(?:this|that|it|the\s+\w+))?\b|let\s+you\s+know\b|check\s+with\s+(?:my|our|the)\s+\w+|wait\s+for\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|approve)\b|(?:just\s+|please\s+)?(?:explain|show|list|compare)\b[^.!?;]{0,60}\b(?:first|tradeoffs?|risks?|options?|pros\s+and\s+cons)\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+(?:more\s+)?(?:time(?:\s+to\s+decide)?|(?:info|information|context|details?|background|clarity|clarification)(?=[.!?,;\s]*$|\s+(?:first|before\b|to\s+decide|please|on\b|about\b)))|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?=[.!,\s]*$|\s+(?:this|that|it|the\s+\w+|for\s+now|until\b|till\b)))`;
 
 const DECISION_DEFERRAL_RE = new RegExp(
-  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on|this|that|it)(?:\s+one)?|(?:please\s+)?defer|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
+  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|no\s+(?:decision|choice|answer|verdict|preference)(?:\s+yet)?|hold\s+(?:off|on|this|that|it)(?:\s+one)?|(?:please\s+)?defer|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|(?:^|[.!?\n]\s*)(?:more\s+(?:info|information|context|details?|background)(?:[,\s]+please)?|(?:info|information|context|details?|background)[,\s]+please)(?=[.!?,;\s]*$|\s+(?:first|before\b|on\b|about\b))|\b${DEFERRAL_CORE_PATTERN}\b`,
   'i'
 );
 
 const DEFERRAL_PHRASE_CLAUSE_RE = new RegExp(
-  String.raw`\b${DEFERRAL_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
+  String.raw`(?:^|[.!?\n]\s*)(?:more\s+(?:info|information|context|details?|background)(?:[,\s]+please)?|(?:info|information|context|details?|background)[,\s]+please)(?=[.!?,;\s]*$|\s+(?:first|before\b|on\b|about\b))(?:(?!\b(?:but|then)\b)[^,.;!])*|\b${DEFERRAL_CORE_PATTERN}\b(?:(?!\b(?:but|then)\b)[^,.;!])*`,
   'gi'
 );
 
 const LEADING_QUESTION_RE =
   /^(?:how|when|where|which|what|why|who|is|are|does|did|(?:can|could|would|will|should)\s+(?:you|we|i|they|it)|do\s+(?:you|we|i|they))\b/i;
 
+const READ_ONLY_NON_ANSWER_RE =
+  /\bread[- ]?only\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up)\b|^\s*read[- ]?only(?=[.,!:;—–\s]*$|[.,!:;—–](?:\s|$)|\s+[-—–]\s|\s+(?:please|for\s+now)\b)/i;
+
 const NON_ANSWER_LEAD_IN_RE =
-  /^(?:hi|hey|hello|thanks|thank\s+you|sorry|excuse\s+me|fyi|note|update|updates|status|quick\s+question|one\s+question|question|clarification|read[- ]?only|just\s+checking|checking\s+in|one\s+thing|one\s+(?:sec(?:ond)?|moment|minute)|hang\s+on|hmm+|hm+|um+|uh+|well|actually|wait|hold|maybe|unsure|not\s+sure|no\s+idea|need\s+(?:more\s+)?(?:info|context|details|time)|let\s+me\s+\w+|before\s+(?:i|we)\b|still\s+\w+|thinking|considering|pending|on\s+hold|tbd|deferred|later|soon|please\b|just\b|(?:i|we)(?:['’]?(?:m|re|ve|ll|d)|\s+(?:am|are|have|had|need|want|don['’]?t|do\s+not|can['’]?t|cannot|will|would|was|were|just))\b|(?:it|this|that|there)(?:['’]?s|\s+(?:is|are|was|were|looks|seems))\b)/i;
+  /^(?:hi|hey|hello|thanks|thank\s+you|ty|thx|sorry|excuse\s+me|pardon|fyi|btw|by\s+the\s+way|note|update|updates|status|ok(?:ay)?|k|got\s+it|understood|noted|cool|sure|alright|roger|ack|makes\s+sense|fair\s+enough|good\s+point|good\s+question|interesting|sounds\s+good|never\s+mind|(?:quick|one|just\s+a|small|short|follow[- ]?up|clarifying|side|unrelated|another)\s+(?:question|thing|note|check|thought|clarification|detail|point)|question|clarification|context|background|details?|info(?:rmation)?|more\s+(?:info|information|context|details?|background|time|clarity|clarification)|read[- ]?only(?=[.,!:;—–\s]*$|[.,!:;—–](?:\s|$)|\s+[-—–]\s|\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up|please|for\s+now)\b)|just\s+checking|checking\s+in|one\s+thing|one\s+(?:sec(?:ond)?|moment|minute)|hang\s+on|hmm+|hm+|um+|uh+|well|so|actually|wait|hold|pause|maybe|perhaps|unsure|undecided|unclear|uncertain|not\s+(?:yet|now|sure|decided|chosen|ready|clear)|no\s+(?:decision|choice|answer|verdict|preference|call|idea|rush|worries|hurry|clue)|nothing\s+yet|none\s+yet|need\s+(?:more\s+)?(?:info|information|context|details?|background|time|clarity|clarification)|let\s+me\s+\w+|give\s+me\s+\w+|before\s+(?:i|we|deciding|choosing|picking|approving)\b|still\s+\w+|thinking|considering|pending|on\s+hold|tbd|deferred|later|soon|please\b|just\b|(?:i|we)(?:['’]?(?:m|re|ve|ll|d)|\s+(?:am|are|have|had|need|want|don['’]?t|do\s+not|can['’]?t|cannot|will|would|might|was|were|just|still))\b|(?:it|this|that|there)(?:['’]?s|\s+(?:is|are|was|were|looks|seems|says|failed|broke|keeps|won['’]?t|doesn['’]?t))\b)|.*\byet$/i;
 
 function isDecisionDeferral(text: string): boolean {
   const unquoted = stripReportedSpeech(text);
@@ -114,7 +125,7 @@ function isDecisionFollowUp(text: string): boolean {
   const compact = text.trim().replace(/\s+/g, ' ');
   if (/^(?:status|updates?)[.!]*$/i.test(compact)) return true;
   if (
-    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|any updates?|status update|read[- ]?only question)\b/i.test(
+    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|any updates?|status update|read[- ]?only\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up))\b/i.test(
       compact
     )
   ) {
@@ -125,7 +136,7 @@ function isDecisionFollowUp(text: string): boolean {
     /[?？]/.test(compact) ||
     LEADING_QUESTION_RE.test(compact) ||
     FOLLOWUP_QUESTION_RE.test(compact) ||
-    /^read[- ]?only(?=[.,!:\s]|$)/i.test(compact);
+    READ_ONLY_NON_ANSWER_RE.test(compact);
   if (hasQuestion) {
     return !hasDeclarativeConcreteDecision(compact);
   }
@@ -569,14 +580,20 @@ export function useCardReply({
   /** The message the agent receives if the operator sends now, for the live preview. */
   const previewText = useMemo(
     () =>
-      withReplyContext(card, previewReply(decision.rows, decision.selections, {
-        note,
-        lane,
-        attachments: files.map((file) => {
-          const state = uploads[fileKey(file)];
-          return state?.status === 'ready' ? state.path : file.name;
+      withReplyContext(
+        decision.selections.length > 0
+          ? decisionContextCard(card, decision.rows, decision.selections)
+          : card,
+        previewReply(decision.rows, decision.selections, {
+          note,
+          lane,
+          attachments: files.map((file) => {
+            const state = uploads[fileKey(file)];
+            return state?.status === 'ready' ? state.path : file.name;
+          }),
         }),
-      }), includeAskContext),
+        includeAskContext
+      ),
     [card, decision.rows, decision.selections, note, lane, files, uploads, includeAskContext]
   );
 
@@ -654,7 +671,10 @@ export function useCardReply({
         `req-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const markDoneOnReply =
         !keepOpen && !shouldKeepCardOpenOnReply(card, decision.pending.length, payload.note);
-      const outgoing = withReplyContext(card,
+      const outgoing = withReplyContext(
+        payload.selections.length > 0
+          ? decisionContextCard(card, decision.rows, payload.selections)
+          : card,
         payload.selections.length > 0
           ? previewReply(decision.rows, payload.selections, payload)
           : [
@@ -665,7 +685,9 @@ export function useCardReply({
                 : '',
             ]
               .filter(Boolean)
-              .join('\n\n'), includeAskContext);
+              .join('\n\n'),
+        includeAskContext
+      );
       try {
         if (payload.selections.length > 0) {
           const result = await api.decideCard(card.id, {
@@ -784,8 +806,41 @@ export function useCardReply({
           resolveUnconfirmedOutboxItems(card.id, clientRequestId);
           writeUnconfirmed(card.id, null);
           if (mounted.current) setUnconfirmedState(null);
-          cardToast.error('This card changed', { ...toastLink, description: message });
-          void refresh();
+          if (payload.selections.length > 0) {
+            cardToast.warning('Decision conflict — nothing was sent', {
+              ...toastLink,
+              description:
+                message && !/^HTTP 409$/i.test(message)
+                  ? `${message} Loaded the latest answers and kept your remaining draft.`
+                  : 'Another tab or sync already answered or updated one or more items. Nothing was sent.',
+            });
+            void api
+              .getSnapshot()
+              .then((fresh) => {
+                onSnapshot(fresh);
+                const freshCard = fresh.cards.find((c) => c.id === card.id);
+                if (!freshCard) return;
+                const reconciled = reconcileDecisionDraftAfterConflict({
+                  currentDraft: decision.draft,
+                  previousDraft: decision.draft,
+                  submittedDecisions: payload.selections,
+                  submittedNote: payload.note,
+                  refreshedCard: freshCard,
+                });
+                if (mounted.current && boundAskRef.current.cardId === card.id) {
+                  decision.replaceDraft(reconciled);
+                } else {
+                  writeCardDraft(
+                    draftStorageKey(card.id),
+                    isDraftEmpty(reconciled) ? null : JSON.stringify(reconciled)
+                  );
+                }
+              })
+              .catch(() => undefined);
+          } else {
+            cardToast.error('This card changed', { ...toastLink, description: message });
+            void refresh();
+          }
         } else {
           cardToast.error('Reply not sent', { ...toastLink, description: message });
         }
@@ -830,6 +885,13 @@ export function useCardReply({
         cardToast.warning('Previous reply was not confirmed in time', {
           ...toastLink,
           description: 'Click Verify, Retry, or Dismiss in the banner before sending again.',
+        });
+        return false;
+      }
+      if (!only && decision.staleRows.length > 0) {
+        cardToast.warning('An item changed in another tab', {
+          ...toastLink,
+          description: 'Review the latest answer on the highlighted item before sending.',
         });
         return false;
       }
@@ -882,7 +944,13 @@ export function useCardReply({
         queue.enqueue({
           kind: selections.length > 0 ? 'decide' : 'reply',
           text,
-          outgoingText: withReplyContext(card, outgoingText, includeAskContext),
+          outgoingText: withReplyContext(
+            selections.length > 0
+              ? decisionContextCard(card, decision.rows, selections)
+              : card,
+            outgoingText,
+            includeAskContext
+          ),
           expectedAskMessageId: card.askMessageId ?? null,
           markDone: selections.length > 0 ? !keepOpen : markDoneOnReply,
           lane,
@@ -910,6 +978,7 @@ export function useCardReply({
       open,
       unconfirmed,
       decision.problems,
+      decision.staleRows.length,
       decision.selections,
       decision.rows,
       decision.pending.length,
@@ -1034,6 +1103,7 @@ export function useCardReply({
     unconfirmed === null &&
     missing.length === 0 &&
     note.length <= MAX_REPLY_CHARS &&
+    decision.staleRows.length === 0 &&
     (hasNote || files.length > 0 || decision.selections.length > 0);
 
   return {

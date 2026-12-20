@@ -71,6 +71,8 @@ export interface DecisionRowProps {
   draft: RowDraft;
   /** False for an item that is answered and not opened again: it shows as one closed line. */
   pending: boolean;
+  /** True when another tab updated this row's answer after the operator started editing it. */
+  stale?: boolean;
   /** The card has several items, so each shows its number. */
   multi: boolean;
   /** The row the keyboard is on. */
@@ -91,7 +93,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onActivate, registerInput },
+  { row, draft, pending, stale = false, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onActivate, registerInput },
   ref
 ) {
   if (!pending && row.answered) {
@@ -212,7 +214,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 </Button>
               );
             })}
-            {row.answered && (
+            {row.answered && !stale && (
               <Button type="button" size="compact" variant="ghost" leadingIcon={RotateCcw} disabled={disabled} onClick={onKeepAnswer}>
                 Keep my answer
               </Button>
@@ -229,6 +231,27 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               label={multi ? `Your answer for item ${row.number}` : 'Your answer'}
               placeholder={row.requiresAnswer ? 'Enter your answer' : 'What should the agent do instead?'}
             />
+          )}
+          {stale && row.answered && (
+            <div
+              role="alert"
+              data-decision-row-conflict
+              className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-high-ink)]"
+            >
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.
+              </span>
+              <Button
+                type="button"
+                size="compact"
+                variant="secondary"
+                data-review-latest-decision
+                disabled={disabled}
+                onClick={onKeepAnswer}
+              >
+                Review latest
+              </Button>
+            </div>
           )}
           {row.sensitive && !row.requiresAnswer && (
             <p className="mt-1.5 text-[11.5px] leading-[16px] text-[var(--ink-tertiary)]">

@@ -9,6 +9,7 @@ import {
   EMPTY_ROW,
   emptyDraft,
   isDraftEmpty,
+  isRowDraftStale,
   parseStoredDraft,
   pendingRows,
   selectSafeDefaults,
@@ -52,22 +53,55 @@ export function useDecisionDraft(card: InboxCard | null) {
   }, [cardId, draft]);
 
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
+  const rowsRef = useRef<RowModel[]>(rows);
+  rowsRef.current = rows;
   const pending = useMemo(() => pendingRows(rows, draft), [rows, draft]);
   const built = useMemo(() => buildSelections(rows, draft), [rows, draft]);
+  const staleRows = useMemo(
+    () =>
+      rows.filter((row) =>
+        isRowDraftStale(row, draft.rows[String(row.index)], draft.reopened.includes(row.index))
+      ),
+    [rows, draft]
+  );
 
   const setChoice = useCallback((index: number, choice: DecisionChoice | null) => {
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    const prior = currentRow?.answered ? currentRow.answered.answeredAt : null;
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       // Picking the chosen option again clears it.
       const next = row.choice === choice ? null : choice;
-      return { ...current, rows: { ...current.rows, [String(index)]: { ...row, choice: next } } };
+      const isReopened = current.reopened.includes(index);
+      if (next === null && row.text.trim() === '' && !isReopened) {
+        const rest = { ...current.rows };
+        delete rest[String(index)];
+        return { ...current, rows: rest };
+      }
+      const baseAnsweredAt = row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : prior;
+      return {
+        ...current,
+        rows: {
+          ...current.rows,
+          [String(index)]: { ...row, choice: next, baseAnsweredAt },
+        },
+      };
     });
   }, []);
 
   const setText = useCallback((index: number, text: string) => {
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    const prior = currentRow?.answered ? currentRow.answered.answeredAt : null;
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
-      return { ...current, rows: { ...current.rows, [String(index)]: { ...row, text } } };
+      const baseAnsweredAt = row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : prior;
+      return {
+        ...current,
+        rows: {
+          ...current.rows,
+          [String(index)]: { ...row, text, baseAnsweredAt },
+        },
+      };
     });
   }, []);
 
@@ -76,9 +110,26 @@ export function useDecisionDraft(card: InboxCard | null) {
   }, []);
 
   const reopen = useCallback((index: number) => {
-    setDraft((current) =>
-      current.reopened.includes(index) ? current : { ...current, reopened: [...current.reopened, index] }
-    );
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    const prior = currentRow?.answered ? currentRow.answered.answeredAt : null;
+    setDraft((current) => {
+      const existing = current.rows[String(index)];
+      const nextRows =
+        existing?.baseAnsweredAt !== undefined
+          ? current.rows
+          : {
+              ...current.rows,
+              [String(index)]: {
+                choice: existing?.choice ?? null,
+                text: existing?.text ?? '',
+                baseAnsweredAt: prior,
+              },
+            };
+      const nextReopened = current.reopened.includes(index)
+        ? current.reopened
+        : [...current.reopened, index];
+      return { ...current, rows: nextRows, reopened: nextReopened };
+    });
   }, []);
 
   const closeReopened = useCallback((index: number) => {
@@ -93,6 +144,14 @@ export function useDecisionDraft(card: InboxCard | null) {
     setDraft((current) => selectSafeDefaults(rows, current));
   }, [rows]);
 
+  const replaceDraft = useCallback(
+    (nextDraft: DecisionDraft) => {
+      setDraft(nextDraft);
+      if (cardId) writeStored(cardId, nextDraft);
+    },
+    [cardId]
+  );
+
   const clear = useCallback(() => {
     const empty = emptyDraft(askMessageId);
     setDraft(empty);
@@ -103,6 +162,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     draft,
     rows,
     pending,
+    staleRows,
     selections: built.selections,
     problems: built.problems,
     setChoice,
@@ -111,6 +171,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     reopen,
     closeReopened,
     selectSafe,
+    replaceDraft,
     clear,
     dirty: !isDraftEmpty(draft),
   };

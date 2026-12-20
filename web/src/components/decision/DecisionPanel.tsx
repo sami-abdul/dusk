@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { ChatMessage } from '@/components/ui/chat-message';
 import type { DecisionSelection } from '@/lib/api';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { KeyCaps } from '@/lib/key-cap';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
@@ -15,6 +16,7 @@ import {
   canTakeAllDefaults,
   EMPTY_ROW,
   isPending,
+  isRowDraftStale,
   remainingAfter,
   safeDefaultRows,
   sendSummary,
@@ -59,7 +61,7 @@ export function DecisionPanel({
   onSendSelections,
   keysEnabled,
 }: DecisionPanelProps) {
-  const { rows, draft, pending, selections, problems, setChoice, setText, reopen, closeReopened, selectSafe } = state;
+  const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, reopen, closeReopened, selectSafe } = state;
   const multi = rows.length > 1;
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -201,18 +203,42 @@ export function DecisionPanel({
   const left = remainingAfter(rows, selections);
   const sendLabel = sendSummary(selections.length, hasNote, fileCount);
   const takeAllSelections = (): DecisionSelection[] =>
-    pending.map((row) => ({ index: row.index, choice: 'default', expectedDefaultAction: row.defaultAction }));
+    pending.map((row) => {
+      const entry = draft.rows[String(row.index)];
+      const expectedPriorAnsweredAt =
+        entry?.baseAnsweredAt !== undefined
+          ? entry.baseAnsweredAt
+          : row.answered
+            ? row.answered.answeredAt
+            : null;
+      return {
+        index: row.index,
+        choice: 'default',
+        expectedDefaultAction: row.defaultAction,
+        expectedPriorAnsweredAt,
+      };
+    });
 
   return (
-    <section data-decision-panel data-open-count={pending.length} aria-label="Decisions" className="flex min-h-0 flex-col">
-      <header className={cn('flex min-h-8 items-center gap-2 px-1', folded ? 'pb-0.5' : 'pb-2')}>
+    <section
+      data-decision-panel
+      data-open-count={pending.length}
+      aria-label="Decisions"
+      className="flex min-h-0 shrink flex-col"
+    >
+      <header
+        className={cn(
+          'flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-1',
+          folded ? 'pb-0.5' : 'pb-2'
+        )}
+      >
         <button
           type="button"
           data-decision-fold
           aria-expanded={!folded}
           aria-controls={listId}
           onClick={() => setFolded((value) => !value)}
-          className="-ml-1 flex min-h-8 items-center gap-2 rounded-lg px-1 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
+          className="-ml-1 flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 outline-none transition-colors hover:bg-[var(--surface-subtle)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand)]"
         >
           <ListChecks size={14} className="shrink-0 text-[var(--ink-tertiary)]" aria-hidden />
           <h3 className="text-[12.5px] leading-[18px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
@@ -230,19 +256,20 @@ export function DecisionPanel({
           />
           <span className="sr-only">{folded ? 'Show the list' : 'Hide the list'}</span>
         </button>
-        <span className="flex-1" />
         {takeAll ? (
-          <GlassActionButton
-            size="sm"
-            disabled={disabled || sending}
-            resetKey={draft.askMessageId ?? 'none'}
-            pendingLabel="Sending"
-            successLabel="Sent"
-            errorLabel="Not sent"
-            onAction={() => onSendSelections(takeAllSelections())}
-          >
-            {pending.length === 1 ? 'Take default' : 'Take all defaults'}
-          </GlassActionButton>
+          <div className="ml-auto max-w-full shrink-0">
+            <GlassActionButton
+              size="sm"
+              disabled={disabled || sending || staleRows.length > 0}
+              resetKey={draft.askMessageId ?? 'none'}
+              pendingLabel="Sending"
+              successLabel="Sent"
+              errorLabel="Not sent"
+              onAction={() => onSendSelections(takeAllSelections())}
+            >
+              {pending.length === 1 ? 'Take default' : 'Take all defaults'}
+            </GlassActionButton>
+          </div>
         ) : (
           safeUnset.length > 0 && (
             <Button
@@ -250,11 +277,15 @@ export function DecisionPanel({
               size="compact"
               variant="tertiary"
               disabled={disabled || sending}
-              shortcut={touch ? undefined : '⇧D'}
+              aria-keyshortcuts={touch ? undefined : 'Shift+D'}
               data-safe-defaults
+              className="ml-auto h-auto min-h-7 max-w-full shrink-0 py-1 whitespace-normal sm:h-7 sm:py-0 sm:whitespace-nowrap"
               onClick={selectSafe}
             >
-              {`Use ${safeUnset.length} safe ${safeUnset.length === 1 ? 'default' : 'defaults'}`}
+              <span className="inline-flex flex-wrap items-center justify-center gap-1">
+                <span>{`Use ${safeUnset.length} safe ${safeUnset.length === 1 ? 'default' : 'defaults'}`}</span>
+                {!touch && <KeyCaps aria-hidden keys="⇧D" className="hidden sm:inline-flex" />}
+              </span>
             </Button>
           )
         )}
@@ -265,7 +296,7 @@ export function DecisionPanel({
         data-decision-rows
         hidden={folded}
         className={cn(
-          '-mx-1 min-h-0 flex-col gap-1.5 overflow-y-auto overscroll-contain px-1 pb-1 max-h-[min(30dvh,340px)] sm:max-h-[min(38dvh,340px)]',
+          '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto overscroll-contain px-1 pb-1 max-h-[min(26dvh,320px)] sm:max-h-[min(30dvh,340px)]',
           folded ? 'hidden' : 'flex'
         )}
       >
@@ -279,6 +310,11 @@ export function DecisionPanel({
             row={row}
             draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
             pending={isPending(row, draft)}
+            stale={isRowDraftStale(
+              row,
+              draft.rows[String(row.index)],
+              draft.reopened.includes(row.index)
+            )}
             multi={multi}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
@@ -308,7 +344,7 @@ export function DecisionPanel({
             animate={{ opacity: 1, height: 'auto' }}
             exit={{ opacity: 0, height: 0 }}
             transition={spring.fast}
-            className="relative"
+            className="relative shrink-0"
           >
             <div data-decision-footer className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-1 pt-2">
               <button
@@ -323,11 +359,15 @@ export function DecisionPanel({
                 <span data-send-summary>{sendLabel.replace(/^Send/, 'Sends')}</span>
               </button>
               <span data-decision-outcome className="text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
-                {problems.length > 0
-                  ? problems[0].message
-                  : closes
-                    ? 'Closes the card'
-                    : `${left} ${left === 1 ? 'item stays' : 'items stay'} open`}
+                {staleRows.length > 0
+                  ? staleRows.length === 1
+                    ? `Item ${staleRows[0].number} changed in another tab — review latest`
+                    : `${staleRows.length} items changed in another tab — review latest`
+                  : problems.length > 0
+                    ? problems[0].message
+                    : closes
+                      ? 'Closes the card'
+                      : `${left} ${left === 1 ? 'item stays' : 'items stay'} open`}
               </span>
               <span className="flex-1" />
               <Button
@@ -335,7 +375,7 @@ export function DecisionPanel({
                 size="compact"
                 variant="primary"
                 data-send-decisions
-                disabled={disabled || selections.length === 0 || problems.length > 0}
+                disabled={disabled || selections.length === 0 || problems.length > 0 || staleRows.length > 0}
                 loading={sending}
                 shortcut={touch ? undefined : '⌘↵'}
                 onClick={onSend}

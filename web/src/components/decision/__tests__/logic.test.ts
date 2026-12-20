@@ -111,7 +111,9 @@ describe('row models', () => {
     const staged = buildSelections([grant], {
       ...emptyDraft('msg_1'), rows: { '0': { choice: 'approve', text: '' } },
     }).selections;
-    expect(staged).toEqual([{ index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '' }]);
+    expect(staged).toEqual([
+      { index: 0, choice: 'approve', awaitOperator: true, expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+    ]);
     expect(previewReply([grant], staged)).toBe('I approve the plan. Wait for me to complete this step.');
     expect(willResolve([grant], staged)).toBe(false);
     expect(remainingAfter([grant], staged)).toBe(1);
@@ -166,7 +168,7 @@ describe('safe defaults', () => {
     const rows = buildRowModels(card([item('A'), item('B'), item('C', { reversible: false })]));
     const draft: DecisionDraft = { ...emptyDraft('msg_1'), rows: { '1': { choice: 'hold', text: '' } } };
     const next = selectSafeDefaults(rows, draft);
-    expect(next.rows['0']).toEqual({ choice: 'default', text: '' });
+    expect(next.rows['0']).toEqual({ choice: 'default', text: '', baseAnsweredAt: null });
     expect(next.rows['1']).toEqual({ choice: 'hold', text: '' });
     expect(next.rows['2']).toBeUndefined();
   });
@@ -187,9 +189,9 @@ describe('selections sent to the server', () => {
     const built = buildSelections(rows, draft);
     expect(built.problems).toEqual([]);
     expect(built.selections).toEqual([
-      { index: 0, choice: 'default', expectedDefaultAction: 'Use three retries' },
-      { index: 1, choice: 'approve', expectedDefaultAction: 'Drop it tonight' },
-      { index: 2, choice: 'override', overrideText: 'eu-west' },
+      { index: 0, choice: 'default', expectedDefaultAction: 'Use three retries', expectedPriorAnsweredAt: null },
+      { index: 1, choice: 'approve', expectedDefaultAction: 'Drop it tonight', expectedPriorAnsweredAt: null },
+      { index: 2, choice: 'override', overrideText: 'eu-west', expectedPriorAnsweredAt: null },
     ]);
     expect(willResolve(rows, built.selections)).toBe(true);
     expect(remainingAfter(rows, built.selections)).toBe(0);
@@ -216,7 +218,9 @@ describe('selections sent to the server', () => {
     expect(buildSelections(only, selectSafeDefaults(only, draft)).selections).toEqual([]);
     draft.rows['0'] = { choice: 'approve', text: '' };
     const { selections } = buildSelections(only, draft);
-    expect(selections).toEqual([{ index: 0, choice: 'approve', expectedDefaultAction: '' }]);
+    expect(selections).toEqual([
+      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+    ]);
     expect(previewReply(only, selections)).toBe('Approved. Please proceed.');
     expect(willResolve(only, selections)).toBe(true);
   });

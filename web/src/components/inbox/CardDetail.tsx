@@ -14,6 +14,13 @@ import { PromptComposer, type PromptComposerHandle } from '@/components/composer
 import { useCardReply } from '@/components/composer/useCardReply';
 import { useMessageQueue, type QueueDispatchPayload } from '@/components/composer/useMessageQueue';
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
+import {
+  draftStorageKey as decisionDraftStorageKey,
+  isDraftEmpty,
+  readAnswered,
+  reconcileDecisionDraftAfterConflict,
+  type DecisionDraft,
+} from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
@@ -35,6 +42,7 @@ import {
   readScopedDraft,
   scopedDraftKey,
   simpleTextHash,
+  writeCardDraft,
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
@@ -242,8 +250,28 @@ export function CardDetail({
     awaitingReply: awaitingReplySince !== null,
   });
   const decision = useDecisionDraft(card);
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  const decisionRef = useRef(decision);
+  decisionRef.current = decision;
   const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
   const composerRef = useRef<PromptComposerHandle | null>(null);
+  const mountedDetailRef = useRef(true);
+  useEffect(() => {
+    mountedDetailRef.current = true;
+    return () => {
+      mountedDetailRef.current = false;
+    };
+  }, []);
+
+  const lastClearedDecisionDraftRef = useRef<{ cardId: string; draft: DecisionDraft } | null>(null);
+  const handledDecisionConflictIdsRef = useRef<Set<string>>(new Set());
+  const [decisionConflict, setDecisionConflict] = useState<{
+    cardId: string;
+    askMessageId: string | null;
+    message: string;
+    keptUnansweredCount: number;
+  } | null>(null);
 
   const clearAfterEnqueueRef = useRef<() => void>(() => undefined);
   const restoreFilesRef = useRef<(files: File[]) => void>(() => undefined);
@@ -258,6 +286,7 @@ export function CardDetail({
     disableInternalPolling: true,
     online,
     onClearComposer: () => {
+      lastClearedDecisionDraftRef.current = { cardId: card.id, draft: decisionRef.current.draft };
       decision.clear();
       clearAfterEnqueueRef.current();
     },
@@ -267,7 +296,9 @@ export function CardDetail({
       const merged = existing && existing !== text.trim() ? `${text}\n\n${existing}` : text;
       decision.setNote(merged);
       if (Array.isArray(decisions) && decisions.length > 0) {
+        const latestAnswered = readAnswered(card);
         for (const sel of decisions) {
+          if (latestAnswered[sel.index]) continue;
           if (
             sel.choice === 'default' ||
             sel.choice === 'approve' ||
@@ -296,11 +327,110 @@ export function CardDetail({
       unconfirmedFromQueueRef.current(payload, startedAt);
     },
     onDelivered: (payload) => {
+      setDecisionConflict(null);
       deliveredFromQueueRef.current(payload);
     },
     onSnapshot,
     onRefreshTimeline: timeline.refresh,
   });
+
+  // Two-tab stale decision conflict recovery: when POST /api/cards/:id/decide rejects with 409,
+  // refresh /api/snapshot immediately, surface a clear conflict alert/toast ("nothing was sent"),
+  // render Tab B's confirmed answers without keeping them reopened, and preserve Tab A's staged
+  // choices for items that are STILL unanswered after the refresh.
+  useEffect(() => {
+    const failedConflict = messageQueue.items.find(
+      (item) =>
+        item.delivery === 'failed' &&
+        item.errorStatus === 409 &&
+        !item.timedOut &&
+        item.payload.kind === 'decide' &&
+        !handledDecisionConflictIdsRef.current.has(item.id)
+    );
+    if (!failedConflict) return;
+    handledDecisionConflictIdsRef.current.add(failedConflict.id);
+    const conflictCardId = card.id;
+    const conflictAskId = card.askMessageId ?? null;
+    const previousDraft =
+      lastClearedDecisionDraftRef.current?.cardId === conflictCardId
+        ? lastClearedDecisionDraftRef.current.draft
+        : null;
+    const submittedDecisions = failedConflict.payload.decisions ?? [];
+    const submittedNote = failedConflict.text;
+    const submittedFiles = failedConflict.payload.files ?? [];
+    const detailMessage =
+      failedConflict.errorMessage && !/^HTTP 409$/i.test(failedConflict.errorMessage)
+        ? failedConflict.errorMessage
+        : 'Another tab or sync already answered or updated one or more items on this card.';
+
+    messageQueue.cancelQueued(failedConflict.id);
+    setDecisionConflict({
+      cardId: conflictCardId,
+      askMessageId: conflictAskId,
+      message: detailMessage,
+      keptUnansweredCount: 0,
+    });
+    cardToast.warning('Decision conflict — nothing was sent', {
+      ...toastLink,
+      description: `${detailMessage} Refreshed the latest answers.`,
+    });
+
+    void api
+      .getSnapshot()
+      .then((fresh) => {
+        onSnapshot(fresh);
+        const freshCard = fresh.cards.find((c) => c.id === conflictCardId) ?? card;
+        const reconciled = reconcileDecisionDraftAfterConflict({
+          currentDraft: decisionRef.current.draft,
+          previousDraft,
+          submittedDecisions,
+          submittedNote,
+          refreshedCard: freshCard,
+        });
+        const keptUnansweredCount = Object.values(reconciled.rows).filter(
+          (row) => row.choice !== null || row.text.trim().length > 0
+        ).length;
+        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
+          decisionRef.current.replaceDraft(reconciled);
+          if (submittedFiles.length > 0 && freshCard.status === 'open') {
+            restoreFilesRef.current(submittedFiles);
+          }
+          setDecisionConflict((prev) =>
+            prev && prev.cardId === conflictCardId
+              ? { ...prev, askMessageId: freshCard.askMessageId ?? null, keptUnansweredCount }
+              : prev
+          );
+        } else {
+          writeCardDraft(
+            decisionDraftStorageKey(conflictCardId),
+            isDraftEmpty(reconciled) ? null : JSON.stringify(reconciled)
+          );
+        }
+      })
+      .catch(() => {
+        const fallback = reconcileDecisionDraftAfterConflict({
+          currentDraft: decisionRef.current.draft,
+          previousDraft,
+          submittedDecisions,
+          submittedNote,
+          refreshedCard: cardRef.current,
+        });
+        if (mountedDetailRef.current && cardRef.current.id === conflictCardId) {
+          decisionRef.current.replaceDraft(fallback);
+        } else {
+          writeCardDraft(
+            decisionDraftStorageKey(conflictCardId),
+            isDraftEmpty(fallback) ? null : JSON.stringify(fallback)
+          );
+        }
+      });
+  }, [messageQueue.items, messageQueue.cancelQueued, card, onSnapshot, toastLink]);
+
+  useEffect(() => {
+    setDecisionConflict((prev) =>
+      prev && (prev.cardId !== card.id || prev.askMessageId !== (card.askMessageId ?? null)) ? null : prev
+    );
+  }, [card.id, card.askMessageId]);
 
   useEffect(() => {
     setAwaitingReplySince(messageQueue.agentWorking ? messageQueue.agentWorkingSince : null);
@@ -1235,13 +1365,13 @@ export function CardDetail({
       {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible */}
       <div
         data-detail-dock
-        className="max-h-[45dvh] shrink-0 overflow-y-auto overscroll-contain border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2"
+        className="flex max-h-[45dvh] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2"
       >
-        <div className="mx-auto flex w-full max-w-[820px] flex-col gap-2.5">
+        <div className="mx-auto flex min-h-0 w-full max-w-[820px] flex-col gap-2.5">
           {!open && (
             <div
               data-reopen-bar
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]"
             >
               <span>
                 Status: {STATUS_LABELS[card.status]}
@@ -1265,7 +1395,7 @@ export function CardDetail({
             <div
               role="alert"
               data-uncertain-confirm
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>
                 A previous T3 confirmation for this draft had an uncertain outcome. Check the thread first, then retry to notify the agent without sending a client message.
@@ -1302,19 +1432,21 @@ export function CardDetail({
             </div>
           )}
           {open && isDraftCard && (
-            <DraftConfirmBar
-              channel={draftChannel}
-              contact={draftContact}
-              draftText={draftText}
-              onConfirm={() => confirmDraftSent(false)}
-              disabled={reply.sending || retryingUncertainConfirm}
-            />
+            <div className="shrink-0">
+              <DraftConfirmBar
+                channel={draftChannel}
+                contact={draftContact}
+                draftText={draftText}
+                onConfirm={() => confirmDraftSent(false)}
+                disabled={reply.sending || retryingUncertainConfirm}
+              />
+            </div>
           )}
           {askItem?.truncated && askFull?.id !== askItem.id && askFullFailedId === askItem.id && (
             <div
               role="alert"
               data-ask-full-error
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
             >
               <span>The middle of this long ask was shortened and could not be loaded.</span>
               <Button
@@ -1331,6 +1463,36 @@ export function CardDetail({
               </Button>
             </div>
           )}
+          {decisionConflict &&
+            decisionConflict.cardId === card.id &&
+            decisionConflict.askMessageId === (card.askMessageId ?? null) && (
+              <div
+                role="alert"
+                data-decision-conflict
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-[12px] text-[var(--u-high-ink)]"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="font-medium">
+                    Another tab or sync already answered or updated one or more items — nothing was sent.
+                  </p>
+                  <p className="opacity-85">
+                    {decisionConflict.message}
+                    {decisionConflict.keptUnansweredCount > 0
+                      ? ` Your draft for ${decisionConflict.keptUnansweredCount} unanswered ${decisionConflict.keptUnansweredCount === 1 ? 'item was' : 'items were'} kept.`
+                      : ''}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="ghost"
+                  data-dismiss-decision-conflict
+                  onClick={() => setDecisionConflict(null)}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            )}
           {showDecisions && (
             <DecisionPanel
               state={decision}
@@ -1347,28 +1509,30 @@ export function CardDetail({
               keysEnabled={keysEnabled}
             />
           )}
-          <PromptComposer
-            ref={composerRef}
-            card={card}
-            reply={reply}
-            snapshot={snapshot}
-            onSnapshot={onSnapshot}
-            keysEnabled={keysEnabled}
-            sseDisconnected={sseDisconnected}
-            providerCatalog={providerCatalog}
-            onRefreshCatalog={onRefreshCatalog}
-            onOpenHealth={onOpenHealth}
-            onRetryConnection={onRetryConnection}
-            placeholder={
-              !open
-                ? undefined
-                : isDraftCard
-                  ? 'Ask the agent to revise the draft'
-                  : showDecisions
-                    ? 'Add a note, or answer in your own words'
-                    : undefined
-            }
-          />
+          <div data-composer-dock className="shrink-0">
+            <PromptComposer
+              ref={composerRef}
+              card={card}
+              reply={reply}
+              snapshot={snapshot}
+              onSnapshot={onSnapshot}
+              keysEnabled={keysEnabled}
+              sseDisconnected={sseDisconnected}
+              providerCatalog={providerCatalog}
+              onRefreshCatalog={onRefreshCatalog}
+              onOpenHealth={onOpenHealth}
+              onRetryConnection={onRetryConnection}
+              placeholder={
+                !open
+                  ? undefined
+                  : isDraftCard
+                    ? 'Ask the agent to revise the draft'
+                    : showDecisions
+                      ? 'Add a note, or answer in your own words'
+                      : undefined
+              }
+            />
+          </div>
         </div>
       </div>
       </div>
