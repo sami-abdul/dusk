@@ -1,0 +1,709 @@
+import crypto from 'node:crypto';
+import { getConnectorCatalogEntry } from './catalog.js';
+import type { ConnectorStore } from './store.js';
+import type { EncryptedTokenStore } from './token-store.js';
+import type { StoredOAuthToken, TokenMetadataSummary } from './types.js';
+
+const DEFAULT_STATE_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_STATES = 256;
+const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
+
+export class OAuthPkceError extends Error {
+  constructor(
+    readonly statusCode: number,
+    readonly code: string,
+    message: string
+  ) {
+    super(message);
+    this.name = 'OAuthPkceError';
+  }
+}
+
+export interface OAuthHttpResponse {
+  status: number;
+  body: string;
+  headers?: Record<string, string | undefined>;
+}
+
+export interface OAuthHttpTransport {
+  postForm(
+    url: string,
+    form: Record<string, string>,
+    headers?: Record<string, string>
+  ): Promise<OAuthHttpResponse>;
+}
+
+export function createDefaultOAuthHttpTransport(): OAuthHttpTransport {
+  return {
+    async postForm(url, form, headers = {}) {
+      const body = new URLSearchParams(form).toString();
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+          ...headers,
+        },
+        body,
+        signal: AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS),
+      });
+      const text = await response.text();
+      const outHeaders: Record<string, string | undefined> = {};
+      response.headers.forEach((v, k) => {
+        outHeaders[k.toLowerCase()] = v;
+      });
+      return {
+        status: response.status,
+        body: text,
+        headers: outHeaders,
+      };
+    },
+  };
+}
+
+/**
+ * RFC 7636 PKCE code verifier: 48 random bytes -> 64 base64url chars (within 43..128 unreserved chars).
+ */
+export function generateCodeVerifier(): string {
+  return crypto.randomBytes(48).toString('base64url');
+}
+
+/**
+ * RFC 7636 S256 code challenge: BASE64URL-ENCODE(SHA256(ASCII(code_verifier))).
+ */
+export function deriveCodeChallenge(codeVerifier: string): string {
+  return crypto.createHash('sha256').update(codeVerifier, 'ascii').digest('base64url');
+}
+
+export function generateOAuthState(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
+}
+
+/**
+ * Strict redirect URI validation blocking open redirects, non-HTTP(S) schemes,
+ * embedded credentials, URL fragments, path traversal, and mismatched callback paths.
+ */
+export function validateRedirectUri(
+  rawRedirectUri: string,
+  allowedOrigins: ReadonlySet<string>,
+  expectedConnectorId?: string
+): string {
+  const trimmed = rawRedirectUri.trim();
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    throw new OAuthPkceError(400, 'INVALID_REDIRECT_URI', 'Redirect URI is malformed');
+  }
+  if (/(^|\/)\.\.(\/|$)|%2e%2e/i.test(trimmed)) {
+    throw new OAuthPkceError(400, 'INVALID_REDIRECT_URI', 'Redirect URI contains path traversal');
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new OAuthPkceError(400, 'INVALID_REDIRECT_URI', 'Redirect URI is not a valid URL');
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new OAuthPkceError(400, 'INVALID_REDIRECT_URI', 'Redirect URI must use http or https');
+  }
+  if (parsed.username || parsed.password) {
+    throw new OAuthPkceError(
+      400,
+      'INVALID_REDIRECT_URI',
+      'Redirect URI must not embed credentials'
+    );
+  }
+  if (parsed.hash) {
+    throw new OAuthPkceError(400, 'INVALID_REDIRECT_URI', 'Redirect URI must not include a fragment');
+  }
+  if (parsed.search) {
+    throw new OAuthPkceError(
+      400,
+      'INVALID_REDIRECT_URI',
+      'Redirect URI must not include query parameters'
+    );
+  }
+
+  const loopback = isLoopbackHost(parsed.hostname);
+  if (parsed.protocol === 'http:' && !loopback) {
+    throw new OAuthPkceError(
+      400,
+      'INVALID_REDIRECT_URI',
+      'Non-loopback redirect URIs must use HTTPS'
+    );
+  }
+
+  const originAllowed = allowedOrigins.has(parsed.origin);
+  if (!originAllowed) {
+    throw new OAuthPkceError(
+      400,
+      'INVALID_REDIRECT_URI',
+      'Redirect URI origin is not in the allowed origins list'
+    );
+  }
+
+  if (expectedConnectorId) {
+    const expectedPath = `/api/connectors/${expectedConnectorId}/oauth/callback`;
+    if (parsed.pathname !== expectedPath) {
+      throw new OAuthPkceError(
+        400,
+        'INVALID_REDIRECT_URI',
+        `Redirect URI path must match ${expectedPath}`
+      );
+    }
+  }
+
+  return parsed.toString();
+}
+
+interface PendingPkceTransaction {
+  state: string;
+  connectorId: string;
+  codeVerifier: string;
+  codeChallenge: string;
+  redirectUri: string;
+  scopes: string[];
+  createdAtMs: number;
+  expiresAtMs: number;
+  demoMode: boolean;
+}
+
+export interface StartOAuthResult {
+  connectorId: string;
+  authorizationUrl: string;
+  state: string;
+  codeChallengeMethod: 'S256';
+  redirectUri: string;
+  scopes: string[];
+  expiresAt: string;
+  oauthConfigured: boolean;
+  demoMode: boolean;
+  warning: string | null;
+}
+
+export interface CompleteOAuthResult {
+  connectorId: string;
+  status: 'connected';
+  authMode: 'oauth_pkce' | 'local_demo';
+  tokenMetadata: TokenMetadataSummary;
+}
+
+export interface OAuthPkceManagerOptions {
+  tokenStore: EncryptedTokenStore;
+  connectorStore: ConnectorStore;
+  allowedOrigins: ReadonlySet<string>;
+  transport?: OAuthHttpTransport;
+  env?: NodeJS.ProcessEnv;
+  stateTtlMs?: number;
+  now?: () => number;
+  allowDemoFallback?: boolean;
+  onReauthenticated?: (connectorId: string) => void;
+}
+
+function parseTokenPayload(rawBody: string): Record<string, unknown> {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // GitHub and older OAuth servers may return form-urlencoded bodies.
+    const params = new URLSearchParams(trimmed);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of params.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+  return {};
+}
+
+export class OAuthPkceManager {
+  private readonly pending = new Map<string, PendingPkceTransaction>();
+  private readonly tokenStore: EncryptedTokenStore;
+  private readonly connectorStore: ConnectorStore;
+  private readonly allowedOrigins: ReadonlySet<string>;
+  private readonly transport: OAuthHttpTransport;
+  private readonly env: NodeJS.ProcessEnv;
+  private readonly stateTtlMs: number;
+  private readonly now: () => number;
+  private readonly allowDemoFallback: boolean;
+  private readonly onReauthenticated?: (connectorId: string) => void;
+
+  constructor(opts: OAuthPkceManagerOptions) {
+    this.tokenStore = opts.tokenStore;
+    this.connectorStore = opts.connectorStore;
+    this.allowedOrigins = opts.allowedOrigins;
+    this.transport = opts.transport ?? createDefaultOAuthHttpTransport();
+    this.env = opts.env ?? process.env;
+    this.stateTtlMs = opts.stateTtlMs ?? DEFAULT_STATE_TTL_MS;
+    this.now = opts.now ?? (() => Date.now());
+    this.allowDemoFallback = opts.allowDemoFallback ?? true;
+    this.onReauthenticated = opts.onReauthenticated;
+  }
+
+  private pruneExpired(): void {
+    const current = this.now();
+    for (const [key, tx] of this.pending.entries()) {
+      if (tx.expiresAtMs <= current) {
+        this.pending.delete(key);
+      }
+    }
+  }
+
+  isOAuthConfigured(connectorId: string): boolean {
+    const entry = getConnectorCatalogEntry(connectorId);
+    if (!entry) return false;
+    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+    return Boolean(clientId);
+  }
+
+  startAuthorization(input: {
+    connectorId: string;
+    redirectUri: string;
+    scopes?: string[];
+  }): StartOAuthResult {
+    const entry = getConnectorCatalogEntry(input.connectorId);
+    if (!entry) {
+      throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${input.connectorId}`);
+    }
+
+    const validatedRedirectUri = validateRedirectUri(
+      input.redirectUri,
+      this.allowedOrigins,
+      entry.id
+    );
+
+    // Enforce minimal scopes: requested scopes may never escalate beyond catalog scopes.
+    const allowedScopes = new Set(entry.scopes);
+    const requestedScopes =
+      input.scopes && input.scopes.length > 0 ? input.scopes : entry.oauth.defaultScopes;
+    for (const scope of requestedScopes) {
+      if (!allowedScopes.has(scope)) {
+        throw new OAuthPkceError(
+          400,
+          'DISALLOWED_SCOPE',
+          `Scope "${scope}" is not permitted for ${entry.name}. Dusk only allows minimal read-only or draft-only scopes.`
+        );
+      }
+    }
+
+    this.pruneExpired();
+    if (this.pending.size >= MAX_PENDING_STATES) {
+      const oldestKey = this.pending.keys().next().value;
+      if (oldestKey) this.pending.delete(oldestKey);
+    }
+
+    const codeVerifier = generateCodeVerifier();
+    const codeChallenge = deriveCodeChallenge(codeVerifier);
+    const state = generateOAuthState();
+    const nowMs = this.now();
+    const expiresAtMs = nowMs + this.stateTtlMs;
+
+    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim() ?? '';
+    const oauthConfigured = Boolean(clientId);
+    if (!oauthConfigured && !this.allowDemoFallback) {
+      throw new OAuthPkceError(
+        503,
+        'OAUTH_NOT_CONFIGURED',
+        `OAuth client ID (${entry.oauth.clientIdEnvVar}) is not configured on this host.`
+      );
+    }
+
+    const demoMode = !oauthConfigured;
+
+    this.pending.set(state, {
+      state,
+      connectorId: entry.id,
+      codeVerifier,
+      codeChallenge,
+      redirectUri: validatedRedirectUri,
+      scopes: [...requestedScopes],
+      createdAtMs: nowMs,
+      expiresAtMs,
+      demoMode,
+    });
+
+    let authorizationUrl: string;
+    let warning: string | null = null;
+    if (demoMode) {
+      const localUrl = new URL(validatedRedirectUri);
+      localUrl.searchParams.set('code', `dusk_demo_${crypto.randomBytes(8).toString('hex')}`);
+      localUrl.searchParams.set('state', state);
+      localUrl.searchParams.set('mode', 'demo');
+      authorizationUrl = localUrl.toString();
+      warning = `${entry.oauth.clientIdEnvVar} is not configured on this host. Using safe local demo OAuth completion (no external credentials sent). Set ${entry.oauth.clientIdEnvVar} for live ${entry.name} OAuth.`;
+    } else {
+      const authUrl = new URL(entry.oauth.authorizationUrl);
+      authUrl.searchParams.set('response_type', 'code');
+      authUrl.searchParams.set('client_id', clientId);
+      authUrl.searchParams.set('redirect_uri', validatedRedirectUri);
+      authUrl.searchParams.set('scope', requestedScopes.join(' '));
+      authUrl.searchParams.set('state', state);
+      authUrl.searchParams.set('code_challenge', codeChallenge);
+      authUrl.searchParams.set('code_challenge_method', 'S256');
+      for (const [k, v] of Object.entries(entry.oauth.extraAuthParams ?? {})) {
+        authUrl.searchParams.set(k, v);
+      }
+      authorizationUrl = authUrl.toString();
+    }
+
+    return {
+      connectorId: entry.id,
+      authorizationUrl,
+      state,
+      codeChallengeMethod: 'S256',
+      redirectUri: validatedRedirectUri,
+      scopes: [...requestedScopes],
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      oauthConfigured,
+      demoMode,
+      warning,
+    };
+  }
+
+  async handleCallback(input: {
+    connectorId: string;
+    code?: string;
+    state?: string;
+    error?: string;
+    errorDescription?: string;
+  }): Promise<CompleteOAuthResult> {
+    const entry = getConnectorCatalogEntry(input.connectorId);
+    if (!entry) {
+      throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${input.connectorId}`);
+    }
+
+    const state = input.state?.trim() ?? '';
+    if (!state) {
+      throw new OAuthPkceError(400, 'MISSING_STATE', 'Missing OAuth state parameter');
+    }
+
+    // Atomic one-time consumption BEFORE any async work prevents replay & race attacks.
+    const tx = this.pending.get(state);
+    this.pending.delete(state);
+
+    if (!tx) {
+      throw new OAuthPkceError(
+        400,
+        'INVALID_OR_REPLAYED_STATE',
+        'OAuth state is invalid, expired, or has already been used'
+      );
+    }
+
+    const nowMs = this.now();
+    if (nowMs > tx.expiresAtMs) {
+      throw new OAuthPkceError(400, 'EXPIRED_STATE', 'OAuth authorization session expired');
+    }
+
+    if (tx.connectorId !== entry.id) {
+      throw new OAuthPkceError(
+        400,
+        'CONNECTOR_MISMATCH',
+        'OAuth state does not belong to this connector'
+      );
+    }
+
+    if (input.error) {
+      const desc = input.errorDescription ? `: ${input.errorDescription}` : '';
+      throw new OAuthPkceError(400, 'PROVIDER_AUTH_ERROR', `${input.error}${desc}`);
+    }
+
+    const code = input.code?.trim() ?? '';
+    if (!code) {
+      throw new OAuthPkceError(400, 'MISSING_CODE', 'Missing OAuth authorization code');
+    }
+
+    // Verify PKCE integrity
+    if (deriveCodeChallenge(tx.codeVerifier) !== tx.codeChallenge) {
+      throw new OAuthPkceError(500, 'PKCE_INTEGRITY_ERROR', 'PKCE verifier mismatch');
+    }
+
+    const obtainedAt = new Date(nowMs).toISOString();
+    let tokenRecord: StoredOAuthToken;
+
+    if (tx.demoMode) {
+      const expiresAt = new Date(nowMs + 3600 * 1000).toISOString();
+      tokenRecord = {
+        connectorId: entry.id,
+        accessToken: `dusk_demo_tok_${crypto.randomBytes(24).toString('base64url')}`,
+        refreshToken: `dusk_demo_ref_${crypto.randomBytes(24).toString('base64url')}`,
+        tokenType: 'Bearer',
+        scope: tx.scopes.join(' '),
+        scopes: [...tx.scopes],
+        expiresAt,
+        obtainedAt,
+        accountLabel: `${entry.name} (Local Demo)`,
+        authMode: 'local_demo',
+      };
+    } else {
+      const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+      if (!clientId) {
+        throw new OAuthPkceError(
+          503,
+          'OAUTH_NOT_CONFIGURED',
+          `OAuth client ID (${entry.oauth.clientIdEnvVar}) is no longer configured`
+        );
+      }
+      const form: Record<string, string> = {
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: tx.redirectUri,
+        client_id: clientId,
+        code_verifier: tx.codeVerifier,
+      };
+      const clientSecret = entry.oauth.clientSecretEnvVar
+        ? this.env[entry.oauth.clientSecretEnvVar]?.trim()
+        : undefined;
+      if (clientSecret) {
+        form.client_secret = clientSecret;
+      }
+
+      const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
+      const payload = parseTokenPayload(response.body);
+      if (response.status < 200 || response.status >= 300 || payload.error) {
+        const errCode = typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`;
+        throw new OAuthPkceError(
+          502,
+          'TOKEN_EXCHANGE_FAILED',
+          `OAuth token exchange failed for ${entry.name} (${errCode})`
+        );
+      }
+
+      const accessToken =
+        typeof payload.access_token === 'string' ? payload.access_token.trim() : '';
+      if (!accessToken) {
+        throw new OAuthPkceError(
+          502,
+          'TOKEN_EXCHANGE_FAILED',
+          `OAuth provider did not return an access token for ${entry.name}`
+        );
+      }
+
+      const refreshToken =
+        typeof payload.refresh_token === 'string' && payload.refresh_token.trim()
+          ? payload.refresh_token.trim()
+          : null;
+      const tokenType =
+        typeof payload.token_type === 'string' && payload.token_type.trim()
+          ? payload.token_type.trim()
+          : 'Bearer';
+      const rawScope =
+        typeof payload.scope === 'string' && payload.scope.trim()
+          ? payload.scope.trim()
+          : tx.scopes.join(' ');
+      const grantedScopes = rawScope
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const expiresInSec = Number(payload.expires_in);
+      const expiresAt =
+        Number.isFinite(expiresInSec) && expiresInSec > 0
+          ? new Date(nowMs + expiresInSec * 1000).toISOString()
+          : null;
+      const accountLabel =
+        typeof payload.account_email === 'string'
+          ? payload.account_email
+          : typeof payload.email === 'string'
+            ? payload.email
+            : `${entry.name} OAuth`;
+
+      tokenRecord = {
+        connectorId: entry.id,
+        accessToken,
+        refreshToken,
+        tokenType,
+        scope: rawScope,
+        scopes: grantedScopes.length > 0 ? grantedScopes : [...tx.scopes],
+        expiresAt,
+        obtainedAt,
+        accountLabel,
+        authMode: 'oauth_pkce',
+      };
+    }
+
+    this.tokenStore.setToken(tokenRecord);
+    this.connectorStore.upsertConnector({
+      id: entry.id,
+      tier: 'tier_b',
+      status: 'connected',
+      accountLabel: tokenRecord.accountLabel,
+      grantedScopes: tokenRecord.scopes,
+      tokenExpiresAt: tokenRecord.expiresAt,
+      connectedAt: obtainedAt,
+      lastProbeError: null,
+      authMode: tokenRecord.authMode,
+      updatedAt: obtainedAt,
+    });
+
+    this.onReauthenticated?.(entry.id);
+
+    return {
+      connectorId: entry.id,
+      status: 'connected',
+      authMode: tokenRecord.authMode,
+      tokenMetadata: this.tokenStore.getTokenMetadata(entry.id, nowMs),
+    };
+  }
+
+  async refreshToken(connectorId: string): Promise<TokenMetadataSummary> {
+    const entry = getConnectorCatalogEntry(connectorId);
+    if (!entry) {
+      throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${connectorId}`);
+    }
+    const existing = this.tokenStore.getToken(connectorId);
+    if (!existing || !existing.refreshToken) {
+      throw new OAuthPkceError(400, 'NO_REFRESH_TOKEN', `No refresh token stored for ${entry.name}`);
+    }
+
+    const nowMs = this.now();
+    const obtainedAt = new Date(nowMs).toISOString();
+
+    if (existing.authMode === 'local_demo') {
+      const updated: StoredOAuthToken = {
+        ...existing,
+        accessToken: `dusk_demo_tok_${crypto.randomBytes(24).toString('base64url')}`,
+        expiresAt: new Date(nowMs + 3600 * 1000).toISOString(),
+        obtainedAt,
+      };
+      this.tokenStore.setToken(updated);
+      this.connectorStore.upsertConnector({
+        id: entry.id,
+        tier: 'tier_b',
+        status: 'connected',
+        tokenExpiresAt: updated.expiresAt,
+        lastProbeError: null,
+        updatedAt: obtainedAt,
+      });
+      this.onReauthenticated?.(entry.id);
+      return this.tokenStore.getTokenMetadata(entry.id, nowMs);
+    }
+
+    const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+    if (!clientId) {
+      throw new OAuthPkceError(
+        503,
+        'OAUTH_NOT_CONFIGURED',
+        `OAuth client ID (${entry.oauth.clientIdEnvVar}) is not configured`
+      );
+    }
+
+    const form: Record<string, string> = {
+      grant_type: 'refresh_token',
+      refresh_token: existing.refreshToken,
+      client_id: clientId,
+    };
+    const clientSecret = entry.oauth.clientSecretEnvVar
+      ? this.env[entry.oauth.clientSecretEnvVar]?.trim()
+      : undefined;
+    if (clientSecret) {
+      form.client_secret = clientSecret;
+    }
+
+    const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
+    const payload = parseTokenPayload(response.body);
+    if (response.status < 200 || response.status >= 300 || payload.error) {
+      throw new OAuthPkceError(
+        502,
+        'TOKEN_REFRESH_FAILED',
+        `Failed to refresh ${entry.name} token (HTTP ${response.status})`
+      );
+    }
+
+    const accessToken =
+      typeof payload.access_token === 'string' ? payload.access_token.trim() : '';
+    if (!accessToken) {
+      throw new OAuthPkceError(502, 'TOKEN_REFRESH_FAILED', 'Provider omitted refreshed access token');
+    }
+
+    const expiresInSec = Number(payload.expires_in);
+    const expiresAt =
+      Number.isFinite(expiresInSec) && expiresInSec > 0
+        ? new Date(nowMs + expiresInSec * 1000).toISOString()
+        : existing.expiresAt;
+
+    const updated: StoredOAuthToken = {
+      ...existing,
+      accessToken,
+      refreshToken:
+        typeof payload.refresh_token === 'string' && payload.refresh_token.trim()
+          ? payload.refresh_token.trim()
+          : existing.refreshToken,
+      expiresAt,
+      obtainedAt,
+    };
+    this.tokenStore.setToken(updated);
+    this.connectorStore.upsertConnector({
+      id: entry.id,
+      tier: 'tier_b',
+      status: 'connected',
+      tokenExpiresAt: updated.expiresAt,
+      lastProbeError: null,
+      updatedAt: obtainedAt,
+    });
+    this.onReauthenticated?.(entry.id);
+    return this.tokenStore.getTokenMetadata(entry.id, nowMs);
+  }
+
+  async revoke(connectorId: string): Promise<{ connectorId: string; revoked: boolean; remoteRevoked: boolean }> {
+    const entry = getConnectorCatalogEntry(connectorId);
+    if (!entry) {
+      throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${connectorId}`);
+    }
+
+    const existing = this.tokenStore.getToken(connectorId);
+    let remoteRevoked = false;
+
+    if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {
+      try {
+        const form: Record<string, string> = { token: existing.accessToken };
+        const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+        if (clientId) form.client_id = clientId;
+        const res = await this.transport.postForm(entry.oauth.revokeUrl, form);
+        remoteRevoked = res.status >= 200 && res.status < 300;
+      } catch {
+        // Always wipe local encrypted vault even if remote revoke endpoint is unreachable.
+        remoteRevoked = false;
+      }
+    }
+
+    const wiped = this.tokenStore.deleteToken(connectorId);
+    const nowIso = new Date(this.now()).toISOString();
+    this.connectorStore.upsertConnector({
+      id: entry.id,
+      tier: 'tier_b',
+      status: 'disconnected',
+      accountLabel: null,
+      grantedScopes: [],
+      tokenExpiresAt: null,
+      connectedAt: null,
+      lastProbeAt: null,
+      lastProbeOk: null,
+      lastProbeLatencyMs: null,
+      lastProbeError: null,
+      authMode: null,
+      updatedAt: nowIso,
+    });
+    this.connectorStore.recordHealthEvent({
+      connectorId: entry.id,
+      eventType: 'token_revoked',
+      status: 'ok',
+      summary: `${entry.name} disconnected and local encrypted token wiped.`,
+      createdAt: nowIso,
+    });
+
+    return { connectorId: entry.id, revoked: wiped || Boolean(existing), remoteRevoked };
+  }
+
+  pendingCount(): number {
+    this.pruneExpired();
+    return this.pending.size;
+  }
+}
