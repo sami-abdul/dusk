@@ -1524,11 +1524,10 @@ export async function createApp(opts?: {
         return reply.code(composed.status).send({ error: composed.error });
       }
 
-      const prior = extractValidAnsweredDecisions(card);
       const progressFor = (latest: InboxCard) => {
         const current = extractValidAnsweredDecisions(latest);
-        for (const { index } of body.decisions) {
-          if ((current[index]?.answeredAt ?? null) !== (prior[index]?.answeredAt ?? null)) {
+        for (const { index, expectedPriorAnsweredAt } of body.decisions) {
+          if ((current[index]?.answeredAt ?? null) !== (expectedPriorAnsweredAt ?? null)) {
             return staleDecisionError(latest.items[index].itemNumber ?? index + 1);
           }
         }

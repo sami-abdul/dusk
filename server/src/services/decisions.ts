@@ -14,7 +14,7 @@ export interface DecisionSelectionInput {
   awaitOperator?: boolean;
   expectedDefaultAction?: string;
   expectedItemHash?: string;
-  /** null means the operator saw this item unanswered. Omitted by older clients. */
+  /** An omitted or null timestamp can only answer a previously unanswered item. */
   expectedPriorAnsweredAt?: string | null;
 }
 
@@ -58,7 +58,7 @@ export function staleDecisionError(itemNumber: number): DecisionCompositionError
   return {
     ok: false,
     status: 409,
-    error: `Item ${itemNumber} was already answered or changed in another tab or sync. Refresh to review the latest decision before sending.`,
+    error: `Item ${itemNumber} was already answered or updated. Refresh to review the latest decision before sending.`,
   };
 }
 
@@ -224,8 +224,7 @@ export function validateAndComposeDecisions(
     const item = card.items[d.index];
     const itemNum = item.itemNumber ?? d.index + 1;
     const prev = prevAnswered[String(d.index)] ?? null;
-    if (d.expectedPriorAnsweredAt !== undefined &&
-        (prev?.answeredAt ?? null) !== (d.expectedPriorAnsweredAt ?? null)) {
+    if ((prev?.answeredAt ?? null) !== (d.expectedPriorAnsweredAt ?? null)) {
       return staleDecisionError(itemNum);
     }
     // An intentional change needs a fresh version even in the same clock tick.

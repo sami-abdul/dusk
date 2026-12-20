@@ -854,7 +854,8 @@ describe('individual decisions from two tabs', () => {
     expectedItemHash: hashDecisionItem({ ask: asks[index], defaultAction: '' }),
   });
   const override = { ...approve(0), choice: 'override' as const, overrideText: 'Do not run the cutover.' };
-  const conflict = 'Item 1 was already answered or changed in another tab or sync. Refresh to review the latest decision before sending.';
+  const legacyApproval = { index: 0, choice: 'approve', expectedDefaultAction: '' };
+  const conflict = 'Item 1 was already answered or updated. Refresh to review the latest decision before sending.';
 
   async function decisionsFixture() {
     const { app, store } = await open();
@@ -904,7 +905,25 @@ describe('individual decisions from two tabs', () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it('distinguishes a missing prior timestamp from null and versions a same-tick change', async () => {
+  it('allows a legacy first answer but blocks an older tab from overwriting a newer answer', async () => {
+    const { post, current, answers, send, store } = await decisionsFixture();
+    expect((await post([override])).statusCode).toBe(200);
+    const saved = current();
+    const prior = answers()[0].answeredAt;
+    const reserve = vi.spyOn(store, 'reserveClientRequest');
+    send.mockClear();
+    const response = await post([legacyApproval]);
+    expect(response.statusCode).toBe(409);
+    expect(response.json().error).toBe(conflict);
+    expect(current()).toEqual(saved);
+    expect(reserve).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect((await post([{ ...legacyApproval, index: 1 }])).statusCode).toBe(200);
+    expect((await post([approve(0, prior)])).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats omitted and null prior timestamps alike and versions a same-tick edit', async () => {
     const { post, answers, current } = await decisionsFixture();
     expect((await post([override])).statusCode).toBe(200);
     const card = current();
@@ -914,7 +933,7 @@ describe('individual decisions from two tabs', () => {
       decisions: [{ ...approve(0), expectedPriorAnsweredAt }], expectedAskMessageId: card.askMessageId,
     }, dir);
     expect(compose(null)).toEqual({ ok: false, status: 409, error: conflict });
-    expect(compose().ok).toBe(true);
+    expect(compose()).toEqual({ ok: false, status: 409, error: conflict });
     const changed = compose(prior);
     if (!changed.ok) throw new Error(changed.error);
     expect(changed.nextAnsweredDecisions.items[0].answeredAt).not.toBe(prior);
@@ -953,7 +972,7 @@ describe('individual decisions from two tabs', () => {
     expect(send.mock.calls[0][2]).toBe('[Re: ' + asks[1] + ']\n\n2. Approved. Please proceed.\n3. Approved. Please proceed.');
   });
 
-  it.each(['target', 'different'])('rechecks the %s item after asynchronous policy lookup', async (mode) => {
+  it.each(['target', 'legacy', 'different'])('rechecks the %s item after asynchronous policy lookup', async (mode) => {
     const { card, current, answers, post, send, policy, store } = await decisionsFixture();
     const concurrent = validateAndComposeDecisions(card, { decisions: [override] }, dir);
     if (!concurrent.ok) throw new Error(concurrent.error);
@@ -963,9 +982,10 @@ describe('individual decisions from two tabs', () => {
     });
     const reserve = vi.spyOn(store, 'reserveClientRequest');
     const client = randomUUID();
-    const response = await post([approve(mode === 'target' ? 0 : 1)], client);
+    const selection = mode === 'legacy' ? legacyApproval : approve(mode === 'target' ? 0 : 1);
+    const response = await post([selection], client);
     expect(answers()[0]?.text).toBe(override.overrideText);
-    if (mode === 'target') {
+    if (mode !== 'different') {
       expect(response.statusCode).toBe(409);
       expect(response.json().error).toBe(conflict);
       expect(reserve).not.toHaveBeenCalled();
