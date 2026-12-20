@@ -1,5 +1,5 @@
-import { useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { ArrowLeft, Check, CircleAlert, Link2, Plus, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { ArrowLeft, Check, CircleAlert, ExternalLink, Link2, Plus, Sparkles } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import {
@@ -21,10 +21,26 @@ import { StepLayout } from './StepLayout';
 
 const ROUTE_PILLS: Record<RouteId, string> = { local: 'Local', lan: 'LAN', tailscale: 'Tailscale', t3_connect: 'Connect' };
 
-export interface DirectPairRequest {
-  kind: 'link' | 'code';
-  value: string;
+/** A pairing link holds the address; a pairing code needs the machine's address beside it. */
+export type DirectPairRequest = { kind: 'link'; value: string } | { kind: 'code'; value: string; url: string };
+
+/** What T3 Connect asks the operator to do in another tab. */
+export interface ConnectPrompt {
+  userCode: string;
+  verificationUrl: string;
 }
+
+export interface ConnectSignInSession {
+  /** Shows the sign-in code and link while the sign-in waits. */
+  onPrompt: (prompt: ConnectPrompt) => void;
+  /** Aborted when the operator cancels or leaves the screen. */
+  signal: AbortSignal;
+}
+
+/** The handler resolves with what happened, such as the machine it paired. */
+export type ConnectSignInHandler = (session: ConnectSignInSession) => Promise<string | void> | string | void;
+
+const PREVIEW_TEXT = 'This is a preview, so nothing is paired here. Add machines in Settings, Connections.';
 
 type Status = { tone: 'ok' | 'warn'; text: string } | null;
 
@@ -32,10 +48,19 @@ function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+/** Only an https link is offered as a link; anything else shows as text. */
+function safeLink(url: string): string | null {
+  try {
+    return new URL(url).protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Screen 2: where T3 runs. This device is found on its own; T3 Connect sign-in, direct pairing
- * and other machines come from the environments work through the optional props, and say so
- * plainly when this build does not have them yet.
+ * Screen 2: where T3 runs. This device is found on its own; other machines, T3 Connect sign-in
+ * and direct pairing come from Connections through the optional props. A preview pairs nothing,
+ * and says so.
  */
 export function ConnectT3Step({
   mode,
@@ -51,8 +76,8 @@ export function ConnectT3Step({
   mode: OnboardingMode;
   environment: { localT3Detected: boolean; hostLabel: string };
   environments?: readonly OnboardingEnvironment[];
-  onSignInT3Connect?: () => Promise<void> | void;
-  onDirectPair?: (request: DirectPairRequest) => Promise<void> | void;
+  onSignInT3Connect?: ConnectSignInHandler;
+  onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
   onEnvironmentsChange?: (selection: MapSelection) => void;
   touch: boolean;
   onContinue: () => void;
@@ -62,8 +87,14 @@ export function ConnectT3Step({
   const [pairOpen, setPairOpen] = useState(false);
   const [pairKind, setPairKind] = useState<DirectPairRequest['kind']>('link');
   const [pairValue, setPairValue] = useState('');
+  const [pairUrl, setPairUrl] = useState('');
   const [status, setStatus] = useState<Status>(null);
   const [busy, setBusy] = useState(false);
+  const [prompt, setPrompt] = useState<ConnectPrompt | null>(null);
+  const signInRef = useRef<AbortController | null>(null);
+
+  // Leaving the screen stops a sign-in that is still waiting.
+  useEffect(() => () => signInRef.current?.abort(), []);
 
   const envs = mapEnvironments(localEnvironment(environment), environments, mode);
   const lines = mapLines(envs.length);
@@ -76,25 +107,60 @@ export function ConnectT3Step({
   };
 
   const signIn = async () => {
+    if (mode === 'preview') {
+      setStatus({ tone: 'warn', text: PREVIEW_TEXT });
+      return;
+    }
     if (!onSignInT3Connect) {
       setStatus({ tone: 'warn', text: 'T3 Connect sign-in is not in this build yet. Your local T3 works now.' });
       return;
     }
+    signInRef.current?.abort();
+    const controller = new AbortController();
+    signInRef.current = controller;
     setBusy(true);
+    setStatus(null);
+    setPrompt(null);
     try {
-      await onSignInT3Connect();
-      setStatus({ tone: 'ok', text: 'Signed in to T3 Connect.' });
+      const done = await onSignInT3Connect({
+        onPrompt: (next) => {
+          if (!controller.signal.aborted) setPrompt(next);
+        },
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setStatus({ tone: 'ok', text: done || 'Signed in to T3 Connect.' });
     } catch (err) {
-      setStatus({ tone: 'warn', text: errorText(err, 'Sign-in did not finish. Try again.') });
+      if (!controller.signal.aborted) setStatus({ tone: 'warn', text: errorText(err, 'Sign-in did not finish. Try again.') });
     } finally {
-      setBusy(false);
+      if (signInRef.current === controller) signInRef.current = null;
+      if (!controller.signal.aborted) {
+        setBusy(false);
+        setPrompt(null);
+      }
     }
+  };
+
+  const cancelSignIn = () => {
+    signInRef.current?.abort();
+    signInRef.current = null;
+    setBusy(false);
+    setPrompt(null);
+    setStatus({ tone: 'warn', text: 'Sign-in cancelled.' });
   };
 
   const pair = async () => {
     const value = pairValue.trim();
+    const url = pairUrl.trim();
     if (!value) {
       setStatus({ tone: 'warn', text: pairKind === 'link' ? 'Paste a pairing link first.' : 'Enter a pairing code first.' });
+      return;
+    }
+    if (pairKind === 'code' && !url) {
+      setStatus({ tone: 'warn', text: "Enter the machine's address first." });
+      return;
+    }
+    if (mode === 'preview') {
+      setStatus({ tone: 'warn', text: PREVIEW_TEXT });
       return;
     }
     if (!onDirectPair) {
@@ -103,9 +169,9 @@ export function ConnectT3Step({
     }
     setBusy(true);
     try {
-      await onDirectPair({ kind: pairKind, value });
+      const done = await onDirectPair(pairKind === 'link' ? { kind: 'link', value } : { kind: 'code', value, url });
       setPairValue('');
-      setStatus({ tone: 'ok', text: 'Machine paired.' });
+      setStatus({ tone: 'ok', text: done || 'Machine paired.' });
     } catch (err) {
       setStatus({ tone: 'warn', text: errorText(err, 'Pairing did not finish. Check the code and try again.') });
     } finally {
@@ -161,6 +227,21 @@ export function ConnectT3Step({
                   </button>
                 ))}
               </div>
+              {pairKind === 'code' && (
+                <input
+                  className="onb-input"
+                  data-onb-pair-url
+                  aria-label="Machine address"
+                  placeholder="Machine address, such as http://192.168.1.20:3773"
+                  value={pairUrl}
+                  maxLength={2048}
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => setPairUrl(e.target.value)}
+                  onKeyDown={onPairKey}
+                />
+              )}
               <div className="onb-pair-row">
                 <input
                   className="onb-input"
@@ -179,6 +260,25 @@ export function ConnectT3Step({
                 </button>
               </div>
             </div>
+          )}
+          {prompt && (
+            <p className="onb-status" data-tone="ok" role="status" data-onb-connect-prompt>
+              <Sparkles aria-hidden="true" />
+              <span>
+                Enter <strong className="font-mono" data-onb-connect-code>{prompt.userCode}</strong> at{' '}
+                {safeLink(prompt.verificationUrl) ? (
+                  <a href={prompt.verificationUrl} target="_blank" rel="noreferrer" className="underline">
+                    T3 Connect <ExternalLink className="inline size-3" aria-hidden="true" />
+                  </a>
+                ) : (
+                  <span>{prompt.verificationUrl}</span>
+                )}
+                .{' '}
+                <button type="button" className="onb-link" data-onb-signin-cancel onClick={cancelSignIn}>
+                  Cancel
+                </button>
+              </span>
+            </p>
           )}
           {status && (
             <p className="onb-status" data-tone={status.tone} role="status" data-onb-connect-status>

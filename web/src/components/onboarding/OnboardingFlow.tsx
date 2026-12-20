@@ -7,7 +7,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { spring } from '@/lib/springs';
 import { ConnectorsStep } from './ConnectorsStep';
-import { ConnectT3Step, type DirectPairRequest } from './ConnectT3Step';
+import { ConnectT3Step, type ConnectSignInHandler, type DirectPairRequest } from './ConnectT3Step';
 import type { MapSelection } from './environments';
 import {
   clampStep,
@@ -57,8 +57,8 @@ export interface OnboardingFlowProps {
   /** Other machines for the map, from the environments work. */
   environments?: readonly OnboardingEnvironment[];
   onEnvironmentsChange?: (selection: MapSelection) => void;
-  onSignInT3Connect?: () => Promise<void> | void;
-  onDirectPair?: (request: DirectPairRequest) => Promise<void> | void;
+  onSignInT3Connect?: ConnectSignInHandler;
+  onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
   /** MCP servers already paired in T3, from the connectors work. */
   t3Mcps?: readonly T3McpSummary[];
 }

@@ -749,6 +749,7 @@
   background: var(--surface-subtle);
 }
 .onb-pair-row { display: flex; align-items: center; gap: 6px; width: 100%; }
+.onb-pair-panel > .onb-input { width: 100%; }
 
 /* Screen 3: workspaces and the maintenance model */
 .onb-section-label { font-size: 11.5px; font-weight: 600; color: var(--ink-secondary); margin: 2px 0 6px; }

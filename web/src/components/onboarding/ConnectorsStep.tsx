@@ -20,9 +20,10 @@ import { StepLayout } from './StepLayout';
 const NEUTRAL_BADGE = 'linear-gradient(135deg,#334155,#475569)';
 
 /**
- * Screen 4: tools. MCP servers already paired in T3 are one tap to reuse; GitHub, Linear, Gmail
- * and Slack are marked for OAuth with their scope shown; an MCP file comes in only on request.
- * Every choice here is an intent: consent and connection happen after setup.
+ * Screen 4: tools. MCP servers already paired in T3 are one tap to reuse, and the ones picked are
+ * turned on when a first run is committed, the same as one tap in Settings. GitHub, Linear, Gmail
+ * and Slack are marked for OAuth with their scope shown, and an MCP file comes in only on request:
+ * both stay intents until their own consent step in Settings, Connectors.
  */
 export function ConnectorsStep({
   mode,

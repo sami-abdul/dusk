@@ -35,6 +35,8 @@ import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/Loadin
 import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
 import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
 import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
+import { useOnboardingSources } from '@/components/onboarding/live-sources';
+import type { OnboardingFinish } from '@/components/onboarding/onboarding-types';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
@@ -323,9 +325,23 @@ export function App() {
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
-  // Dusk setup: opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
+  // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
   const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
   const onboardingOpen = onboarding.mode !== null;
+  // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
+  const onboardingSources = useOnboardingSources(onboarding.mode);
+  const finishOnboarding = onboarding.finish;
+  const applyOnboardingChoices = onboardingSources.applyChoices;
+  const handleOnboardingDone = useCallback(
+    (result: OnboardingFinish) => {
+      finishOnboarding(result);
+      if (result.outcome !== 'completed') return;
+      void applyOnboardingChoices().then((problem) => {
+        if (problem) toast.error('Some machine choices were not applied', { description: problem });
+      });
+    },
+    [finishOnboarding, applyOnboardingChoices]
+  );
 
   const anyOverlayOpen = Boolean(
     snapshot &&
@@ -1457,7 +1473,12 @@ export function App() {
                     state={onboarding.state}
                     dark={dark}
                     onToggleTheme={toggleTheme}
-                    onDone={onboarding.finish}
+                    onDone={handleOnboardingDone}
+                    environments={onboardingSources.environments}
+                    onEnvironmentsChange={onboardingSources.onEnvironmentsChange}
+                    onSignInT3Connect={onboardingSources.onSignInT3Connect}
+                    onDirectPair={onboardingSources.onDirectPair}
+                    t3Mcps={onboardingSources.t3Mcps}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

@@ -385,22 +385,96 @@ describe('screen 2: connect T3', () => {
     expect(http).not.toHaveBeenCalled();
   });
 
-  it('hands sign-in and a pairing code to the environments work when it is there', async () => {
+  it('hands sign-in and a pairing code to Connections when it is there', async () => {
     const onSignInT3Connect = vi.fn(async () => undefined);
-    const onDirectPair = vi.fn(async () => undefined);
+    const onDirectPair = vi.fn(async () => 'Paired Build server.');
     const screen = await mountConnect({ onSignInT3Connect, onDirectPair });
     await click(byAttr(screen.view(), 'data-onb-signin', true));
-    expect(onSignInT3Connect).toHaveBeenCalled();
+    expect(onSignInT3Connect).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(screen.markup()).toContain('Signed in to T3 Connect.');
     await click(byAttr(screen.view(), 'data-onb-pair-toggle', true));
     await click(byAttr(screen.view(), 'data-onb-pair-kind', 'code'));
     await type(byAttr(screen.view(), 'data-onb-pair-input', true), ' K7Q2-9XPA ');
+    // A code needs the machine's address beside it.
     expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Enter')).toMatchObject({ prevented: true });
-    expect(onDirectPair).toHaveBeenCalledWith({ kind: 'code', value: 'K7Q2-9XPA' });
-    expect(screen.markup()).toContain('Machine paired.');
+    expect(onDirectPair).not.toHaveBeenCalled();
+    expect(screen.markup()).toContain('Enter the machine&#x27;s address first.');
+    await type(byAttr(screen.view(), 'data-onb-pair-url', true), ' http://192.168.1.20:3773 ');
+    expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Enter')).toMatchObject({ prevented: true });
+    expect(onDirectPair).toHaveBeenCalledWith({ kind: 'code', value: 'K7Q2-9XPA', url: 'http://192.168.1.20:3773' });
+    expect(screen.markup()).toContain('Paired Build server.');
     // Escape closes the pairing panel, not setup.
     expect(await key(byAttr(screen.view(), 'data-onb-pair-input', true), 'Escape')).toEqual({ prevented: true, stopped: true });
     expect(hasAttr(screen.view(), 'data-onb-pair-input')).toBe(false);
+  });
+});
+
+describe('screen 2: T3 Connect sign-in', () => {
+  function mountConnect(extra: Partial<Parameters<typeof ConnectT3Step>[0]> = {}) {
+    return mount(() =>
+      ConnectT3Step({
+        mode: 'first-run',
+        environment: { localT3Detected: true, hostLabel: 'build-host' },
+        touch: false,
+        onContinue: vi.fn(),
+        onBack: vi.fn(),
+        ...extra,
+      })
+    );
+  }
+
+  it('shows the sign-in code and link while it waits, then what it paired', async () => {
+    let finish: (message: string) => void = () => undefined;
+    const onSignInT3Connect = vi.fn(
+      (session: { onPrompt: (p: { userCode: string; verificationUrl: string }) => void }) =>
+        new Promise<string>((resolve) => {
+          session.onPrompt({ userCode: 'WDJB-MJHT', verificationUrl: 'https://connect.example/device' });
+          finish = resolve;
+        })
+    );
+    const screen = await mountConnect({ onSignInT3Connect });
+    await click(byAttr(screen.view(), 'data-onb-signin', true));
+    expect(screen.markup()).toContain('WDJB-MJHT');
+    expect(screen.markup()).toContain('href="https://connect.example/device"');
+    expect(byAttr(screen.view(), 'data-onb-signin', true).disabled).toBe(true);
+    await call(() => finish('Paired Build server.'));
+    await settle();
+    expect(screen.markup()).not.toContain('WDJB-MJHT');
+    expect(screen.markup()).toContain('Paired Build server.');
+  });
+
+  it('stops a waiting sign-in on cancel and when the screen closes', async () => {
+    const signals: AbortSignal[] = [];
+    const onSignInT3Connect = vi.fn(
+      (session: { onPrompt: (p: { userCode: string; verificationUrl: string }) => void; signal: AbortSignal }) => {
+        signals.push(session.signal);
+        session.onPrompt({ userCode: 'WDJB-MJHT', verificationUrl: 'javascript:alert(1)' });
+        return new Promise<string>(() => undefined);
+      }
+    );
+    const screen = await mountConnect({ onSignInT3Connect });
+    await click(byAttr(screen.view(), 'data-onb-signin', true));
+    // Only an https link is offered as a link.
+    expect(screen.markup()).not.toContain('href="javascript');
+    await click(byAttr(screen.view(), 'data-onb-signin-cancel', true));
+    expect(signals[0].aborted).toBe(true);
+    expect(screen.markup()).toContain('Sign-in cancelled.');
+    await click(byAttr(screen.view(), 'data-onb-signin', true));
+    await screen.unmount();
+    expect(signals[1].aborted).toBe(true);
+  });
+
+  it('pairs nothing in a preview, and says so', async () => {
+    const onSignInT3Connect = vi.fn();
+    const onDirectPair = vi.fn();
+    const screen = await mountConnect({ mode: 'preview', onSignInT3Connect, onDirectPair });
+    await click(byAttr(screen.view(), 'data-onb-signin', true));
+    expect(screen.markup()).toContain('This is a preview, so nothing is paired here.');
+    await click(byAttr(screen.view(), 'data-onb-pair-toggle', true));
+    await type(byAttr(screen.view(), 'data-onb-pair-input', true), 'https://t3.example/pair#token=abcdef123');
+    await click(byAttr(screen.view(), 'data-onb-pair-submit', true));
+    expect(onSignInT3Connect).not.toHaveBeenCalled();
+    expect(onDirectPair).not.toHaveBeenCalled();
   });
 });
 
