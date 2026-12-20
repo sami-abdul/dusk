@@ -63,9 +63,313 @@ const RUN_STATUS_META: Record<AutomationRunStatus, { label: string; tone: Tone }
   idle: { label: 'Never run', tone: 'neutral' },
 };
 
+export const SETTINGS_SLOW_READ_MS = 15_000;
+
 type PendingSave = { patch: AutomationSettingsPatch; retry: () => void };
 type SettingsNotice = { message: string; retry?: () => void };
 type SettingsMutation = AutomationSettingsPatch | 'run';
+
+interface ActiveWrite {
+  seq: number;
+  key: string;
+  mutation: SettingsMutation;
+}
+
+interface SupersededWrite {
+  seq: number;
+  mutation: SettingsMutation;
+  outcome: 'succeeded' | 'uncertain';
+  pendingSave?: PendingSave;
+}
+
+interface SettingsViewSubscriber {
+  applySettings: (next: AutomationSettingsState) => void;
+  setNotice: (notice: SettingsNotice | null) => void;
+  setConfirmation: (key: string, label: string, tone?: 'ok' | 'high') => void;
+  clearConfirmation: (key: string) => void;
+  setBusyKeys: (keys: Set<string>) => void;
+  onSnapshot: (snap: DashboardSnapshot) => void;
+  getSettings: () => AutomationSettingsState | null;
+}
+
+// Module-level mutation coordinator shared across unmount/remount cycles of AutomationSettingsView
+// so an in-flight PATCH or run started before navigating away still updates a remounted view and
+// concurrent uncertain saves / late writes never lose server truth.
+let nextSettingsSeq = 0;
+let latestWriteSeq = 0;
+let latestReadSeq = 0;
+let lastWriteAppliedSeq = 0;
+let activePendingVerify: PendingSave | null = null;
+const activeWrites = new Map<number, ActiveWrite>();
+const activeReads = new Set<number>();
+const supersededWrites: SupersededWrite[] = [];
+let activeView: SettingsViewSubscriber | null = null;
+
+function snapshotBusyKeys(): Set<string> {
+  const keys = new Set<string>();
+  for (const write of activeWrites.values()) {
+    keys.add(write.key);
+  }
+  return keys;
+}
+
+function syncBusyKeys(): void {
+  activeView?.setBusyKeys(snapshotBusyKeys());
+}
+
+function hasActiveWriteForKey(key: string): boolean {
+  for (const write of activeWrites.values()) {
+    if (write.key === key) return true;
+  }
+  return false;
+}
+
+/** Resets the module-level settings coordinator state (for deterministic unit tests). */
+export function resetAutomationSettingsCoordinatorForTest(): void {
+  nextSettingsSeq = 0;
+  latestWriteSeq = 0;
+  latestReadSeq = 0;
+  lastWriteAppliedSeq = 0;
+  activePendingVerify = null;
+  activeWrites.clear();
+  activeReads.clear();
+  supersededWrites.length = 0;
+  activeView = null;
+}
+
+function beginWrite(key: string, mutation: SettingsMutation): number {
+  const seq = ++nextSettingsSeq;
+  latestWriteSeq = seq;
+  activePendingVerify = null;
+  activeView?.clearConfirmation('interval');
+  activeView?.clearConfirmation('model-effort');
+  activeView?.setNotice(null);
+  activeWrites.set(seq, { seq, key, mutation });
+  syncBusyKeys();
+  return seq;
+}
+
+function reconcileSupersededIfSettled(): void {
+  if (activeWrites.size > 0 || activeReads.size > 0) return;
+  if (supersededWrites.length === 0) return;
+  const view = activeView;
+  const current = view?.getSettings() ?? null;
+  if (!view || !current) return;
+  const changes = supersededWrites.splice(0);
+  const needsRefresh = changes.some((entry) =>
+    entry.mutation === 'run'
+      ? current.tasks.some((task) => task.lastStatus === 'running')
+      : !matchesPatch(current, entry.mutation)
+  );
+  if (!needsRefresh) return;
+  const unmatchedUncertain = changes.find(
+    (entry) =>
+      entry.outcome === 'uncertain' &&
+      entry.pendingSave &&
+      entry.mutation !== 'run' &&
+      !matchesPatch(current, entry.mutation)
+  );
+  const carryPending = unmatchedUncertain?.pendingSave ?? activePendingVerify ?? undefined;
+  void loadAutomationSettings(carryPending, {
+    keepExistingNotice: Boolean(!unmatchedUncertain && !activePendingVerify),
+  });
+}
+
+async function loadAutomationSettings(
+  pending?: PendingSave,
+  opts?: { keepExistingNotice?: boolean }
+): Promise<void> {
+  const readSeq = ++nextSettingsSeq;
+  latestReadSeq = readSeq;
+  activeReads.add(readSeq);
+  if (!opts?.keepExistingNotice) {
+    activeView?.clearConfirmation('interval');
+    activeView?.clearConfirmation('model-effort');
+    activeView?.setNotice(
+      pending ? { message: 'Could not confirm the save. Checking the server…' } : null
+    );
+  }
+  try {
+    const data = await pr11Api.getAutomationSettings();
+    activeReads.delete(readSeq);
+    if (
+      readSeq < latestReadSeq ||
+      readSeq < latestWriteSeq ||
+      readSeq < lastWriteAppliedSeq
+    ) {
+      reconcileSupersededIfSettled();
+      return;
+    }
+    const view = activeView;
+    if (!view) return;
+    view.applySettings(data);
+    if (pending) {
+      if (matchesPatch(data, pending.patch)) {
+        activePendingVerify = null;
+        view.setNotice({
+          message: 'The save response was missing or invalid. The server now shows your change.',
+        });
+      } else {
+        activePendingVerify = pending;
+        view.setNotice({
+          message: 'The server does not show your change. Retry to save it again.',
+          retry: pending.retry,
+        });
+      }
+    } else if (!opts?.keepExistingNotice) {
+      activePendingVerify = null;
+      view.setNotice(null);
+    }
+    reconcileSupersededIfSettled();
+  } catch (err) {
+    activeReads.delete(readSeq);
+    if (
+      readSeq < latestReadSeq ||
+      readSeq < latestWriteSeq ||
+      readSeq < lastWriteAppliedSeq
+    ) {
+      reconcileSupersededIfSettled();
+      return;
+    }
+    const view = activeView;
+    if (!view) return;
+    const detail = err instanceof Error ? err.message : 'Server unavailable';
+    if (pending) activePendingVerify = pending;
+    view.setNotice({
+      message: pending
+        ? `Could not confirm the save. Showing the last known settings. Retry to check the server. ${detail}`
+        : `Could not load automation settings. ${detail}`,
+      retry: () => void loadAutomationSettings(pending),
+    });
+    reconcileSupersededIfSettled();
+  }
+}
+
+async function saveAutomationPatch(
+  key: string,
+  patch: AutomationSettingsPatch,
+  confirmLabel = 'Saved'
+): Promise<void> {
+  if (hasActiveWriteForKey(key)) return;
+  const writeSeq = beginWrite(key, patch);
+  const retry = () => void saveAutomationPatch(key, patch, confirmLabel);
+  let matchedResult: AutomationSettingsState | null = null;
+  let definite4xxError: ApiError | null = null;
+  let uncertain = false;
+
+  try {
+    const updated = await pr11Api.updateAutomationSettings(patch);
+    if (matchesPatch(updated, patch)) {
+      matchedResult = updated;
+    } else {
+      uncertain = true;
+    }
+  } catch (err) {
+    if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+      definite4xxError = err;
+    } else {
+      uncertain = true;
+    }
+  } finally {
+    activeWrites.delete(writeSeq);
+    syncBusyKeys();
+  }
+
+  const superseded = writeSeq !== latestWriteSeq;
+  if (superseded) {
+    if (matchedResult) {
+      supersededWrites.push({ seq: writeSeq, mutation: patch, outcome: 'succeeded' });
+    } else if (uncertain) {
+      supersededWrites.push({
+        seq: writeSeq,
+        mutation: patch,
+        outcome: 'uncertain',
+        pendingSave: { patch, retry },
+      });
+    }
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  if (matchedResult) {
+    lastWriteAppliedSeq = ++nextSettingsSeq;
+    activePendingVerify = null;
+    activeView?.setNotice(null);
+    activeView?.applySettings(matchedResult);
+    activeView?.setConfirmation(key, confirmLabel);
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  if (definite4xxError) {
+    toast.error('Settings update failed', { description: definite4xxError.message });
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  // A lost or invalid acknowledgement can follow a committed write. Read before retrying.
+  await loadAutomationSettings({ patch, retry });
+}
+
+async function runAutomationAction(task?: AutomationTaskConfig): Promise<void> {
+  const key = task ? `run-task:${task.id}` : 'run-all';
+  if (hasActiveWriteForKey(key)) return;
+  activeView?.clearConfirmation(key);
+  const writeSeq = beginWrite(key, 'run');
+  let runResult: Awaited<ReturnType<typeof pr11Api.runAllAutomation>> | null = null;
+  let runError: unknown = null;
+
+  try {
+    runResult = await (task ? pr11Api.runAutomationTask(task.id) : pr11Api.runAllAutomation());
+  } catch (err) {
+    runError = err;
+  } finally {
+    activeWrites.delete(writeSeq);
+    syncBusyKeys();
+  }
+
+  const superseded = writeSeq !== latestWriteSeq;
+  if (superseded) {
+    supersededWrites.push({
+      seq: writeSeq,
+      mutation: 'run',
+      outcome: runResult ? 'succeeded' : 'uncertain',
+    });
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  if (runResult) {
+    lastWriteAppliedSeq = ++nextSettingsSeq;
+    activePendingVerify = null;
+    activeView?.setNotice(null);
+    activeView?.applySettings(runResult.settings);
+    activeView?.onSnapshot(runResult.snapshot);
+    if (runResult.runs.length && runResult.runs.every((run) => run.status === 'skipped')) {
+      activeView?.setConfirmation(key, 'Skipped', 'high');
+      toast.warning(task ? `${task.label} skipped` : 'Maintenance tasks skipped', {
+        description: runResult.summary || 'No tasks needed work.',
+      });
+    } else {
+      activeView?.setConfirmation(key, task ? 'Ran now' : 'Completed');
+      toast.success(task ? `${task.label} finished` : 'Maintenance run finished', {
+        description: runResult.summary || 'All enabled tasks completed.',
+      });
+    }
+    reconcileSupersededIfSettled();
+    return;
+  }
+
+  toast.error(task ? `${task.label} failed` : 'Maintenance run failed', {
+    description: runError instanceof Error ? runError.message : 'Run failed',
+  });
+  // A rejected run can still have changed task history. Never apply its response.
+  if (runError instanceof ApiError && runError.status === 200) {
+    await loadAutomationSettings();
+  } else {
+    reconcileSupersededIfSettled();
+  }
+}
 
 function matchesPatch(settings: AutomationSettingsState, patch: AutomationSettingsPatch) {
   const { tasks, ...fields } = patch;
@@ -143,78 +447,63 @@ export function AutomationSettingsView({
 }: AutomationSettingsViewProps) {
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
+  const [slowLoad, setSlowLoad] = useState(false);
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => snapshotBusyKeys());
   const loading = !settings && !notice;
-  const sequence = useRef(0);
-  const superseded = useRef<SettingsMutation[]>([]);
+  const settingsRef = useRef<AutomationSettingsState | null>(settings);
+  settingsRef.current = settings;
+  const onSnapshotRef = useRef(onSnapshot);
+  onSnapshotRef.current = onSnapshot;
   const [fetchedCatalog, setFetchedCatalog] = useState<ProviderCatalogEntry[]>([]);
   const [runsOpen, setRunsOpen] = useState(false);
   const [pushAction, setPushAction] = useState<'enable' | 'test' | null>(null);
 
   const actions = useActionFeedback();
-  const { clearConfirmation, setConfirmation, runAction } = actions;
+  const { clearConfirmation, setConfirmation } = actions;
   const push = usePushNotifications(snapshot.pushStatus.vapidPublicKey);
 
-  // All requests return a whole settings snapshot, even when only one control changed.
-  const beginRequest = useCallback(() => {
-    clearConfirmation('interval');
-    clearConfirmation('model-effort');
-    setNotice(null);
-    return ++sequence.current;
-  }, [clearConfirmation]);
-
-  const isSuperseded = useCallback((request: number, mutation: SettingsMutation) => {
-    if (request === sequence.current) return false;
-    superseded.current.push(mutation);
-    return true;
-  }, []);
-
-  const loadSettings = useCallback(async (pending?: PendingSave) => {
-    const request = beginRequest();
-    if (pending) setNotice({ message: 'Could not confirm the save. Checking the server…' });
-    try {
-      const data = await pr11Api.getAutomationSettings();
-      if (request !== sequence.current) return;
-      setSettings(data);
-      if (pending) {
-        setNotice(
-          matchesPatch(data, pending.patch)
-            ? { message: 'The save response was missing or invalid. The server now shows your change.' }
-            : {
-                message: 'The server does not show your change. Retry to save it again.',
-                retry: pending.retry,
-              }
-        );
+  useEffect(() => {
+    const subscriber: SettingsViewSubscriber = {
+      applySettings: (next) => {
+        settingsRef.current = next;
+        setSettings(next);
+        setSlowLoad(false);
+      },
+      setNotice: (next) => {
+        setNotice(next);
+        if (next) setSlowLoad(false);
+      },
+      setConfirmation: (key, label, tone) => setConfirmation(key, label, tone),
+      clearConfirmation: (key) => clearConfirmation(key),
+      setBusyKeys: (keys) => setBusyKeys(keys),
+      onSnapshot: (snap) => onSnapshotRef.current(snap),
+      getSettings: () => settingsRef.current,
+    };
+    activeView = subscriber;
+    setBusyKeys(snapshotBusyKeys());
+    void loadAutomationSettings();
+    return () => {
+      if (activeView === subscriber) {
+        activeView = null;
       }
-    } catch (err) {
-      if (request !== sequence.current) return;
-      const detail = err instanceof Error ? err.message : 'Server unavailable';
-      setNotice({
-        message: pending
-          ? `Could not confirm the save. Showing the last known settings. Retry to check the server. ${detail}`
-          : `Could not load automation settings. ${detail}`,
-        retry: () => void loadSettings(pending),
-      });
+      if (activeWrites.size === 0) {
+        supersededWrites.length = 0;
+        activePendingVerify = null;
+      }
+    };
+  }, [clearConfirmation, setConfirmation]);
+
+  // Non-blocking slow-read affordance for initial read-only GET only (never blind-retrying writes).
+  useEffect(() => {
+    if (!loading) {
+      setSlowLoad(false);
+      return;
     }
-  }, [beginRequest]);
-
-  useEffect(() => {
-    void loadSettings();
-    return () => { ++sequence.current; };
-  }, [loadSettings]);
-
-  // A newer response may still show a running task or miss a concurrent change.
-  // Wait for all controls to settle so a refresh cannot invalidate an in-flight save.
-  useEffect(() => {
-    if (actions.isAnyBusy || !superseded.current.length) return;
-    const changes = superseded.current.splice(0);
-    if (!settings || notice) return;
-    const needsRefresh = changes.some((change) =>
-      change === 'run'
-        ? settings.tasks.some((task) => task.lastStatus === 'running')
-        : !matchesPatch(settings, change)
-    );
-    if (needsRefresh) void loadSettings();
-  }, [actions.isAnyBusy, loadSettings, notice, settings]);
+    const timer = setTimeout(() => {
+      setSlowLoad(true);
+    }, SETTINGS_SLOW_READ_MS);
+    return () => clearTimeout(timer);
+  }, [loading, slowLoad]);
 
   // Load and refresh dynamic provider catalog if parent did not supply one.
   useEffect(() => {
@@ -254,28 +543,9 @@ export function AutomationSettingsView({
 
   const savePatch = useCallback(
     async (key: string, patch: AutomationSettingsPatch, confirmLabel = 'Saved') => {
-      await runAction(key, 'Saving', async () => {
-        const request = beginRequest();
-        try {
-          const updated = await pr11Api.updateAutomationSettings(patch);
-          if (isSuperseded(request, patch)) return;
-          if (matchesPatch(updated, patch)) {
-            setSettings(updated);
-            setConfirmation(key, confirmLabel);
-            return;
-          }
-        } catch (err) {
-          if (isSuperseded(request, patch)) return;
-          if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
-            toast.error('Settings update failed', { description: err.message });
-            return;
-          }
-        }
-        // A lost or invalid acknowledgement can follow a committed write. Read before retrying.
-        await loadSettings({ patch, retry: () => void savePatch(key, patch, confirmLabel) });
-      });
+      await saveAutomationPatch(key, patch, confirmLabel);
     },
-    [beginRequest, isSuperseded, loadSettings, runAction, setConfirmation]
+    []
   );
 
   const handleModelEffortSelect = useCallback(
@@ -293,48 +563,16 @@ export function AutomationSettingsView({
     [savePatch]
   );
 
-  const handleRun = useCallback(
-    async (task?: AutomationTaskConfig) => {
-      const key = task ? `run-task:${task.id}` : 'run-all';
-      const label = task ? 'Running' : 'Running all tasks';
-      await runAction(key, label, async () => {
-        const request = beginRequest();
-        clearConfirmation(key);
-        try {
-          const result = await (task ? pr11Api.runAutomationTask(task.id) : pr11Api.runAllAutomation());
-          if (isSuperseded(request, 'run')) return;
-          setSettings(result.settings);
-          onSnapshot(result.snapshot);
-          if (result.runs.length && result.runs.every((run) => run.status === 'skipped')) {
-            setConfirmation(key, 'Skipped', 'high');
-            toast.warning(task ? `${task.label} skipped` : 'Maintenance tasks skipped', {
-              description: result.summary || 'No tasks needed work.',
-            });
-            return;
-          }
-          setConfirmation(key, task ? 'Ran now' : 'Completed');
-          toast.success(task ? `${task.label} finished` : 'Maintenance run finished', {
-            description: result.summary || 'All enabled tasks completed.',
-          });
-        } catch (err) {
-          if (isSuperseded(request, 'run')) return;
-          toast.error(task ? `${task.label} failed` : 'Maintenance run failed', {
-            description: err instanceof Error ? err.message : 'Run failed',
-          });
-          // A rejected run can still have changed task history. Never apply its response.
-          if (err instanceof ApiError && err.status === 200) await loadSettings();
-        }
-      });
-    },
-    [beginRequest, clearConfirmation, isSuperseded, loadSettings, onSnapshot, runAction, setConfirmation]
-  );
+  const handleRun = useCallback(async (task?: AutomationTaskConfig) => {
+    await runAutomationAction(task);
+  }, []);
 
   const enabledTaskCount = useMemo(
     () => (settings ? settings.tasks.filter((t) => t.enabled).length : 0),
     [settings]
   );
 
-  const runAllBusy = actions.isBusy('run-all');
+  const runAllBusy = busyKeys.has('run-all');
   const modelConfirm = actions.getConfirmation('model-effort');
   const intervalConfirm = actions.getConfirmation('interval');
 
@@ -408,7 +646,38 @@ export function AutomationSettingsView({
           </div>
         )}
         {loading ? (
-          <SettingsSkeleton />
+          <div className="space-y-4">
+            {slowLoad && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-settings-slow-load
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-4 py-3 text-[12.5px] text-[var(--ink-secondary)]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Loader2
+                    className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
+                    aria-hidden
+                  />
+                  <span>Still loading automation settings…</span>
+                </div>
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  leadingIcon={RefreshCw}
+                  data-retry-settings-load
+                  onClick={() => {
+                    setSlowLoad(false);
+                    void loadAutomationSettings();
+                  }}
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+            <SettingsSkeleton />
+          </div>
         ) : settings ? (
           <>
             {/* Master Controls Card */}
@@ -433,7 +702,7 @@ export function AutomationSettingsView({
                 </div>
                 <ToggleSwitch
                   checked={settings.enabled}
-                  disabled={actions.isBusy('master-toggle')}
+                  disabled={busyKeys.has('master-toggle')}
                   label="Automated maintenance"
                   dataAttr="master-automation"
                   onChange={(next) =>
@@ -476,7 +745,7 @@ export function AutomationSettingsView({
                   side="bottom"
                   align="start"
                   onRefreshCatalog={() => onRefreshCatalog?.(false)}
-                  saving={actions.isBusy('model-effort')}
+                  saving={busyKeys.has('model-effort')}
                   onSelect={handleModelEffortSelect}
                 />
                 {savedModelRetired && (
@@ -524,7 +793,7 @@ export function AutomationSettingsView({
                         role="radio"
                         aria-checked={active}
                         data-interval-pill={opt.value}
-                        disabled={actions.isBusy('interval')}
+                        disabled={busyKeys.has('interval')}
                         onClick={() =>
                           void savePatch('interval', { intervalMinutes: opt.value }, 'Saved')
                         }
@@ -557,8 +826,8 @@ export function AutomationSettingsView({
                 <div className="space-y-2.5" data-automation-task-list>
                   {settings.tasks.map((task) => {
                     const statusMeta = RUN_STATUS_META[task.lastStatus] ?? RUN_STATUS_META.idle;
-                    const taskRunBusy = actions.isBusy(`run-task:${task.id}`) || task.lastStatus === 'running';
-                    const taskToggleBusy = actions.isBusy(`toggle-task:${task.id}`);
+                    const taskRunBusy = busyKeys.has(`run-task:${task.id}`) || task.lastStatus === 'running';
+                    const taskToggleBusy = busyKeys.has(`toggle-task:${task.id}`);
                     const taskConfirm = actions.getConfirmation(`run-task:${task.id}`);
 
                     return (

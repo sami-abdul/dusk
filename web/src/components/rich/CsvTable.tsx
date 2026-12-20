@@ -158,7 +158,7 @@ export default function CsvTable({
   return (
     <figure data-csv-table="ready" data-csv-rows={table.rows.length} className={TABLE_FRAME}>
       <div className={TABLE_TOOLBAR}>
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5">
           <span className="min-w-0 truncate font-mono text-[11px] text-[var(--ink-secondary)]" title={path ?? label}>
             {label}
           </span>
@@ -175,7 +175,7 @@ export default function CsvTable({
               : ''}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">
           {mode === 0 && (
             <label className="flex h-7 items-center gap-1.5 rounded-md border border-[var(--hairline-strong)] bg-[var(--surface)] px-2 focus-within:border-[var(--brand)]">
               <Search className="size-3.5 shrink-0 text-[var(--ink-tertiary)]" strokeWidth={1.5} aria-hidden />

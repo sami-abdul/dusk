@@ -50,6 +50,10 @@ import { FluidProvider } from '@/lib/fluid-provider';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
 import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+} from '@/lib/shortcut-guard';
+import {
   type BadgeTone,
   computeRailBadges,
   getActionableHealthSummary,
@@ -310,6 +314,48 @@ export function App() {
   const [activityEverOpened, setActivityEverOpened] = useState(false);
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
+
+  const anyOverlayOpen = Boolean(
+    snapshot && !authRequired && (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen)
+  );
+  const appLayoutRef = useRef<HTMLDivElement>(null);
+  const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
+  const wasOverlayOpenRef = useRef(false);
+
+  // Capture focus synchronously before React commits `inert` onto the underlying app layout,
+  // so cancelling a loading or loaded overlay always returns focus to the active draft/control.
+  if (anyOverlayOpen && !wasOverlayOpenRef.current && !overlayReturnFocusRef.current) {
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body &&
+      document.activeElement !== document.documentElement
+    ) {
+      overlayReturnFocusRef.current = document.activeElement;
+    }
+  }
+
+  useLayoutEffect(() => {
+    const layoutEl = appLayoutRef.current;
+    if (layoutEl) {
+      if (anyOverlayOpen) {
+        layoutEl.setAttribute('inert', '');
+        layoutEl.inert = true;
+      } else {
+        layoutEl.removeAttribute('inert');
+        layoutEl.inert = false;
+      }
+    }
+    const wasOpen = wasOverlayOpenRef.current;
+    wasOverlayOpenRef.current = anyOverlayOpen;
+    if (wasOpen && !anyOverlayOpen) {
+      const target = overlayReturnFocusRef.current;
+      overlayReturnFocusRef.current = null;
+      if (target && document.contains(target)) {
+        target.focus();
+      }
+    }
+  }, [anyOverlayOpen]);
 
   useEffect(() => {
     if (paletteOpen && !paletteEverOpened) setPaletteEverOpened(true);
@@ -627,6 +673,7 @@ export function App() {
 
   // Global shortcuts: Cmd+K palette, ? shortcuts guide, and 1-5 view switching outside inputs
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
       if (authRequired || !snapshot) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -637,6 +684,7 @@ export function App() {
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const target = e.target as HTMLElement | null;
       const inEditable = Boolean(
         target?.closest('input, textarea, select, [contenteditable="true"]')
@@ -893,6 +941,12 @@ export function App() {
           />
         )}
 
+        <div
+          ref={appLayoutRef}
+          data-app-layout
+          inert={anyOverlayOpen || undefined}
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:flex-row"
+        >
         {isDesktop ? (
           /* Fog sidebar: brand, search, the four destinations, the workspace, utilities */
           <aside aria-label="Sidebar" data-sidebar className="flex w-[236px] shrink-0 flex-col px-2.5 pt-3 pb-2.5">
@@ -1204,6 +1258,7 @@ export function App() {
             </div>
           </nav>
         )}
+        </div>
 
         {snapshot && !authRequired && (
           <>
@@ -1217,7 +1272,20 @@ export function App() {
                   setPaletteEverOpened(false);
                 }}
               >
-                <Suspense fallback={paletteOpen ? <ViewSkeleton view="overlay" /> : null}>
+                <Suspense
+                  fallback={
+                    paletteOpen ? (
+                      <ViewSkeleton
+                        view="overlay"
+                        label="Command Palette"
+                        onCancel={() => {
+                          setPaletteOpen(false);
+                          setPaletteEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <CommandPalette
                     open={paletteOpen}
                     onClose={() => setPaletteOpen(false)}
@@ -1244,7 +1312,20 @@ export function App() {
                   setActivityEverOpened(false);
                 }}
               >
-                <Suspense fallback={activityOpen ? <ViewSkeleton view="drawer" /> : null}>
+                <Suspense
+                  fallback={
+                    activityOpen ? (
+                      <ViewSkeleton
+                        view="drawer"
+                        label="Activity Drawer"
+                        onCancel={() => {
+                          setActivityOpen(false);
+                          setActivityEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <ActivityDrawer
                     open={activityOpen}
                     onClose={() => setActivityOpen(false)}
@@ -1263,7 +1344,20 @@ export function App() {
                   setNewWorkstreamEverOpened(false);
                 }}
               >
-                <Suspense fallback={newWorkstreamOpen ? <ViewSkeleton view="modal" /> : null}>
+                <Suspense
+                  fallback={
+                    newWorkstreamOpen ? (
+                      <ViewSkeleton
+                        view="modal"
+                        label="New Workstream"
+                        onCancel={() => {
+                          setNewWorkstreamOpen(false);
+                          setNewWorkstreamEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <NewWorkstreamModal
                     open={newWorkstreamOpen}
                     onClose={() => setNewWorkstreamOpen(false)}
@@ -1287,7 +1381,20 @@ export function App() {
                   setShortcutsEverOpened(false);
                 }}
               >
-                <Suspense fallback={shortcutsOpen ? <ViewSkeleton view="modal" /> : null}>
+                <Suspense
+                  fallback={
+                    shortcutsOpen ? (
+                      <ViewSkeleton
+                        view="modal"
+                        label="Keyboard shortcuts"
+                        onCancel={() => {
+                          setShortcutsOpen(false);
+                          setShortcutsEverOpened(false);
+                        }}
+                      />
+                    ) : null
+                  }
+                >
                   <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
                 </Suspense>
               </ChunkErrorBoundary>

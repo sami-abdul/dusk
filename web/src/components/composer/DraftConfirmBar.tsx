@@ -10,6 +10,10 @@ export interface DraftConfirmBarProps {
   contact: string | null;
   /** The draft as it stands now, with the operator's edits. */
   draftText: string;
+  /** Identity + server version key used to reset an in-flight slide if the underlying draft swaps or changes. */
+  confirmKey?: string;
+  /** Called on pointerdown/touchstart/focus so implicit list selections pin before a drag completes. */
+  onInteractionStart?: () => void;
   /** Runs after the operator slid to confirm they sent the message themselves. */
   onConfirm: () => Promise<void> | void;
   disabled?: boolean;
@@ -20,7 +24,16 @@ export interface DraftConfirmBarProps {
  * The only way a message to a person leaves this app: the operator copies it, sends it in the
  * channel's own app, then slides to say it is sent. Nothing here sends anything to anyone.
  */
-export function DraftConfirmBar({ channel, contact, draftText, onConfirm, disabled = false, className }: DraftConfirmBarProps) {
+export function DraftConfirmBar({
+  channel,
+  contact,
+  draftText,
+  confirmKey,
+  onInteractionStart,
+  onConfirm,
+  disabled = false,
+  className,
+}: DraftConfirmBarProps) {
   const where = channel?.trim() || 'the channel';
   const copy = async () => {
     try {
@@ -34,6 +47,10 @@ export function DraftConfirmBar({ channel, contact, draftText, onConfirm, disabl
   return (
     <div
       data-draft-confirm
+      data-confirm-key={confirmKey}
+      onPointerDown={onInteractionStart}
+      onTouchStart={onInteractionStart}
+      onFocus={onInteractionStart}
       className={cn(
         'flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-dashed border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3 py-2.5',
         className
@@ -62,8 +79,9 @@ export function DraftConfirmBar({ channel, contact, draftText, onConfirm, disabl
         </Button>
         {/* The slider fills its parent and its label is laid over the track, so it has no width
             of its own: without this box it shrinks to the copy button and cuts its label short */}
-        <div className="w-[200px] max-w-full shrink-0" data-confirm-slider>
+        <div key={confirmKey} className="w-[200px] max-w-full shrink-0" data-confirm-slider>
           <GlassSlideToConfirm
+            key={confirmKey}
             size="sm"
             disabled={disabled}
             pendingLabel="Confirming"

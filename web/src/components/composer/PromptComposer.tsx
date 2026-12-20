@@ -15,8 +15,15 @@ import { MenuItem } from '@/components/ui/menu-item';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
 import { useVoiceRecorder } from '@/hooks/useVoiceRecorder';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
-import { appendVoiceTranscriptToStoredCardDraft } from '@/lib/draft-store';
+import {
+  appendVoiceTranscriptToStoredCardDraft,
+  getNativeUserInputQuestionsHash,
+} from '@/lib/draft-store';
 import { isControlTarget, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+} from '@/lib/shortcut-guard';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ModelEffortSelection, ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
@@ -180,12 +187,14 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
   const voiceCardSnapshotRef = useRef({
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
+    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   });
   voiceCardSnapshotRef.current = {
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
+    questionsHash: getNativeUserInputQuestionsHash(card),
     title: card.title,
     summary: card.summary,
   };
@@ -205,7 +214,12 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         });
         return;
       }
-      appendVoiceTranscriptToStoredCardDraft(capturedCardId, capturedAsk, text);
+      appendVoiceTranscriptToStoredCardDraft(
+        capturedCardId,
+        capturedAsk,
+        text,
+        capturedCardId === snap.cardId ? snap.questionsHash : undefined
+      );
       cardToast.success('Voice note saved to draft', {
         cardId: capturedCardId,
         cardTitle: snap.title || snap.summary,
@@ -231,6 +245,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
 
   // R or / puts the caret in the reply. Cmd+Enter sends from anywhere on the card.
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     if (!keysEnabled) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -243,6 +258,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
         return;
       }
       if (!isPlainKey(event) || event.shiftKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
       if (event.key === 'r' || event.key === 'R' || event.key === '/') {
         event.preventDefault();
@@ -262,6 +278,7 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
     let holding = false;
     const onDown = (event: KeyboardEvent) => {
       if (event.code !== 'Space' || !isPlainKey(event) || event.shiftKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target) || isControlTarget(event.target)) return;
       event.preventDefault();
       if (event.repeat || timer !== null || holding) return;
@@ -451,6 +468,29 @@ export const PromptComposer = forwardRef<PromptComposerHandle, PromptComposerPro
           <BannerDescription>
             Follow-ups cannot be dispatched to an agent from here. Complete the sign-in directly, then confirm completion or click Done.
           </BannerDescription>
+        </Banner>
+      )}
+      {reply.nativeQuestionChanged && reply.open && (
+        <Banner
+          role="alert"
+          status="warning"
+          size="compact"
+          className="mb-2"
+          data-native-question-changed
+        >
+          <BannerTitle>The pending T3 question changed. Review before sending.</BannerTitle>
+          <BannerDescription>
+            Edit your draft below or confirm you still want to send it against the updated question.
+          </BannerDescription>
+          <BannerActions>
+            <BannerAction
+              variant="primary"
+              data-review-keep-draft
+              onClick={reply.acknowledgeNativeQuestionChange}
+            >
+              Review &amp; keep draft
+            </BannerAction>
+          </BannerActions>
         </Banner>
       )}
       <AnimatePresence initial={false}>

@@ -1,6 +1,179 @@
-import type { CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
+
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const PENDING_FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function getPendingFocusables(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(PENDING_FOCUSABLE_SELECTOR)).filter(
+    (el) => {
+      if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false;
+      if (el.closest('[hidden], [inert]')) return false;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+      }
+      return true;
+    }
+  );
+}
+
+export interface PendingModalOverlayProps {
+  view: 'overlay' | 'modal' | 'drawer';
+  label?: string;
+  onCancel: () => void;
+  className?: string;
+  dialogClassName?: string;
+  children: ReactNode | ((ctx: { cancel: () => void }) => ReactNode);
+}
+
+/**
+ * Interactive focus-trapping loading modal for lazy overlay/drawer/modal `<Suspense>` fallbacks.
+ * Captures DOM focus synchronously in `useLayoutEffect` so typing or pressing `Enter` while a
+ * chunk downloads can never leak into a background composer, and intercepts `Escape` (capture
+ * phase), Cancel clicks, and backdrop clicks to abort opening and restore focus cleanly.
+ */
+export function PendingModalOverlay({
+  view,
+  label,
+  onCancel,
+  className,
+  dialogClassName,
+  children,
+}: PendingModalOverlayProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const cancelledRef = useRef(false);
+  const dialogLabel = `Loading ${label ?? VIEW_LABELS[view]}`;
+
+  const triggerCancel = useCallback(() => {
+    if (cancelledRef.current) return;
+    cancelledRef.current = true;
+    const target = previouslyFocusedRef.current;
+    onCancelRef.current();
+    if (
+      target &&
+      typeof document !== 'undefined' &&
+      document.contains(target) &&
+      !target.closest('[inert]')
+    ) {
+      target.focus();
+    }
+  }, []);
+
+  useIsoLayoutEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    const dialog = dialogRef.current;
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (
+      active &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      (!dialog || !dialog.contains(active))
+    ) {
+      previouslyFocusedRef.current = active;
+    }
+    cancelledRef.current = false;
+    dialog?.focus({ preventScroll: true });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      const container = dialogRef.current;
+      if (!container) return;
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (typeof event.stopImmediatePropagation === 'function') {
+          event.stopImmediatePropagation();
+        }
+        triggerCancel();
+        return;
+      }
+
+      if (event.key === 'Tab') {
+        const focusables = getPendingFocusables(container);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          container.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (event.shiftKey) {
+          if (!current || !container.contains(current) || current === first || current === container) {
+            event.preventDefault();
+            last.focus();
+          }
+        } else if (!current || !container.contains(current) || current === last) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+
+      const targetNode = event.target instanceof Node ? event.target : null;
+      const insideDialog = Boolean(targetNode && container.contains(targetNode));
+      if (!insideDialog) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (typeof event.stopImmediatePropagation === 'function') {
+          event.stopImmediatePropagation();
+        }
+        container.focus({ preventScroll: true });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      if (cancelledRef.current) {
+        const target = previouslyFocusedRef.current;
+        if (target && document.contains(target) && !target.closest('[inert]')) {
+          target.focus();
+        }
+      }
+    };
+  }, [triggerCancel]);
+
+  return (
+    <div
+      data-loading-skeleton={`view-${view}`}
+      data-pending-dialog={view}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) triggerCancel();
+      }}
+      className={className}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-busy="true"
+        aria-label={dialogLabel}
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+        className={cn('outline-none', dialogClassName)}
+      >
+        <span role="status" aria-live="polite" className="sr-only">
+          {dialogLabel}
+        </span>
+        {typeof children === 'function' ? children({ cancel: triggerCancel }) : children}
+      </div>
+    </div>
+  );
+}
 
 export function SkeletonBone({
   className,
@@ -471,12 +644,16 @@ const VIEW_LABELS: Record<SkeletonView, string> = {
  */
 export function ViewSkeleton({
   view,
+  label,
+  onCancel,
   className,
 }: {
   view: SkeletonView;
+  label?: string;
+  onCancel?: () => void;
   className?: string;
 }) {
-  const srText = `Loading ${VIEW_LABELS[view]}`;
+  const srText = `Loading ${label ?? VIEW_LABELS[view]}`;
 
   if (view === 'inbox') {
     return <AppBootSkeleton className={className} />;
@@ -658,6 +835,63 @@ export function ViewSkeleton({
   }
 
   if (view === 'drawer') {
+    const renderDrawerContent = (cancel?: () => void) => (
+      <>
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-5 py-4">
+          <div className="flex items-center gap-2">
+            <Loader2
+              aria-hidden="true"
+              className="size-4 text-[var(--brand-ink)] motion-safe:animate-spin"
+            />
+            <SkeletonBone className="h-5 w-32" />
+          </div>
+          {cancel ? (
+            <button
+              type="button"
+              data-pending-dialog-cancel
+              onClick={cancel}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+            >
+              Cancel
+            </button>
+          ) : (
+            <SkeletonBone className="size-7 rounded-lg" />
+          )}
+        </div>
+        <div className="space-y-3 p-4">
+          {[0, 1, 2, 3, 4].map((i) => (
+            <div
+              key={i}
+              className="flex items-start gap-3 rounded-xl border border-[var(--hairline)] px-4 py-3"
+            >
+              <SkeletonBone className="mt-0.5 size-7 shrink-0 rounded-lg" />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <SkeletonBone className="h-3.5 w-[78%]" />
+                <SkeletonBone className="h-3 w-[56%]" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </>
+    );
+
+    if (onCancel) {
+      return (
+        <PendingModalOverlay
+          view="drawer"
+          label={label}
+          onCancel={onCancel}
+          className={cn(
+            'fixed inset-0 z-50 flex justify-end bg-black/20 backdrop-blur-[1.5px]',
+            className
+          )}
+          dialogClassName="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+        >
+          {({ cancel }) => renderDrawerContent(cancel)}
+        </PendingModalOverlay>
+      );
+    }
+
     return (
       <div
         role="status"
@@ -671,36 +905,66 @@ export function ViewSkeleton({
       >
         <span className="sr-only">{srText}</span>
         <div className="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl">
-          <div className="flex items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
-            <div className="flex items-center gap-2">
-              <Loader2
-                aria-hidden="true"
-                className="size-4 text-[var(--brand-ink)] motion-safe:animate-spin"
-              />
-              <SkeletonBone className="h-5 w-32" />
-            </div>
-            <SkeletonBone className="size-7 rounded-lg" />
-          </div>
-          <div className="space-y-3 p-4">
-            {[0, 1, 2, 3, 4].map((i) => (
-              <div
-                key={i}
-                className="flex items-start gap-3 rounded-xl border border-[var(--hairline)] px-4 py-3"
-              >
-                <SkeletonBone className="mt-0.5 size-7 shrink-0 rounded-lg" />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <SkeletonBone className="h-3.5 w-[78%]" />
-                  <SkeletonBone className="h-3 w-[56%]" />
-                </div>
-              </div>
-            ))}
-          </div>
+          {renderDrawerContent()}
         </div>
       </div>
     );
   }
 
   // 'overlay' | 'modal'
+  const renderModalContent = (cancel?: () => void) => (
+    <>
+      <div className="flex items-center justify-between gap-2.5 border-b border-[var(--hairline)] px-4 py-3.5">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <Loader2
+            aria-hidden="true"
+            className="size-4 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
+          />
+          <SkeletonBone className="h-4 w-52 max-w-[70%]" />
+        </div>
+        {cancel && (
+          <button
+            type="button"
+            data-pending-dialog-cancel
+            onClick={cancel}
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--brand)]"
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+      <div className="space-y-2.5 p-4">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="flex items-center gap-3 rounded-lg px-2 py-2">
+            <SkeletonBone className="size-4 shrink-0 rounded" />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <SkeletonBone className="h-3.5 w-[64%]" />
+              <SkeletonBone className="h-2.5 w-[44%]" />
+            </div>
+            <SkeletonBone className="h-3 w-12 shrink-0" />
+          </div>
+        ))}
+      </div>
+    </>
+  );
+
+  if (onCancel) {
+    return (
+      <PendingModalOverlay
+        view={view}
+        label={label}
+        onCancel={onCancel}
+        className={cn(
+          'fixed inset-0 z-50 flex items-start justify-center bg-black/25 px-4 pt-[14vh] backdrop-blur-[2px]',
+          className
+        )}
+        dialogClassName="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl"
+      >
+        {({ cancel }) => renderModalContent(cancel)}
+      </PendingModalOverlay>
+    );
+  }
+
   return (
     <div
       role="status"
@@ -714,25 +978,7 @@ export function ViewSkeleton({
     >
       <span className="sr-only">{srText}</span>
       <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)] shadow-2xl">
-        <div className="flex items-center gap-2.5 border-b border-[var(--hairline)] px-4 py-3.5">
-          <Loader2
-            aria-hidden="true"
-            className="size-4 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
-          />
-          <SkeletonBone className="h-4 w-52 max-w-[70%]" />
-        </div>
-        <div className="space-y-2.5 p-4">
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="flex items-center gap-3 rounded-lg px-2 py-2">
-              <SkeletonBone className="size-4 shrink-0 rounded" />
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <SkeletonBone className="h-3.5 w-[64%]" />
-                <SkeletonBone className="h-2.5 w-[44%]" />
-              </div>
-              <SkeletonBone className="h-3 w-12 shrink-0" />
-            </div>
-          ))}
-        </div>
+        {renderModalContent()}
       </div>
     </div>
   );

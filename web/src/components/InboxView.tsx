@@ -12,6 +12,10 @@ import {
   setActiveChunkRecoveryCardId,
 } from '@/lib/chunk-recovery';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+} from '@/lib/shortcut-guard';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
 import { groupOpenCards, sortOpenCards } from '@/lib/urgency';
@@ -635,6 +639,7 @@ export function InboxView({
   // J and K walk the queue from anywhere outside a text field. The arrows do too, unless
   // focus is in the conversation, where they scroll, or in a toolbar or tab strip.
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     if (paletteOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -650,6 +655,7 @@ export function InboxView({
         }
         return;
       }
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       const result = handleInboxQueueNavigationKey({
         event,
         cards: filteredCards,

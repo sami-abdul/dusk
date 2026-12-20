@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -43,8 +43,13 @@ import {
   readScopedDraft,
   scopedDraftKey,
   sha256Hex,
+  simpleTextHash,
   writeScopedDraft,
 } from '@/lib/draft-store';
+import {
+  ensureShortcutGuardInstalled,
+  notifyEditableContainerUnmounting,
+} from '@/lib/shortcut-guard';
 import type { CommsItem, DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -533,10 +538,13 @@ export function CommsView({
   const [query, setQuery] = useState('');
   const [localSelectedId, setLocalSelectedId] = useState<string | null>(null);
   const selectedId = controlledSelectedId ?? localSelectedId;
-  const setSelectedId = (id: string | null) => {
-    setLocalSelectedId(id);
-    onSelectId?.(id);
-  };
+  const setSelectedId = useCallback(
+    (id: string | null) => {
+      setLocalSelectedId(id);
+      onSelectId?.(id);
+    },
+    [onSelectId]
+  );
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [missingJumpId, setMissingJumpId] = useState<string | null>(null);
   const [revising, setRevising] = useState(false);
@@ -661,9 +669,44 @@ export function CommsView({
 
   const active = missingJumpId ? null : (items.find((i) => i.id === selectedId) ?? items[0] ?? null);
   const activeId = active?.id ?? null;
+  const pinActiveSelection = useCallback(() => {
+    if (activeId && selectedId !== activeId) {
+      setSelectedId(activeId);
+    }
+  }, [activeId, selectedId, setSelectedId]);
+  const commsDetailRef = useRef<HTMLDivElement | null>(null);
+  const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+  useEffect(() => {
+    ensureShortcutGuardInstalled();
+  }, []);
+  useIsoLayoutEffect(() => {
+    const node = commsDetailRef.current;
+    return () => {
+      notifyEditableContainerUnmounting(node);
+    };
+  }, [activeId]);
   const activeWorkspace = active?.workspace ?? '';
   const activeFullText = active?.fullText ?? '';
   const activeBodyHash = useMemo(() => sha256Hex(activeFullText), [activeFullText]);
+  const activeDraftConfirmKey = active
+    ? `${active.id}:${active.contact}:${active.channel}:${active.sourceMessageId ?? ''}:${simpleTextHash(active.fullText ?? active.preview ?? '')}`
+    : '';
+  const activeDraftIdentityRef = useRef({
+    id: activeId,
+    contact: active?.contact ?? '',
+    channel: active?.channel ?? '',
+    sourceMessageId: active?.sourceMessageId ?? null,
+    bodyHash: activeBodyHash,
+    confirmKey: activeDraftConfirmKey,
+  });
+  activeDraftIdentityRef.current = {
+    id: activeId,
+    contact: active?.contact ?? '',
+    channel: active?.channel ?? '',
+    sourceMessageId: active?.sourceMessageId ?? null,
+    bodyHash: activeBodyHash,
+    confirmKey: activeDraftConfirmKey,
+  };
   const activePendingDraft = active ? isPendingDraft(active) : false;
 
   const draftStorageKey = activeId ? scopedDraftKey(activeWorkspace, 'comms-draft', activeId) : null;
@@ -735,16 +778,18 @@ export function CommsView({
 
   const setEditableDraft = useCallback(
     (next: string) => {
+      pinActiveSelection();
       setDraftState({ text: next, sourceChanged: false });
       if (draftStorageKey) {
         writeScopedDraft(draftStorageKey, next, activeBodyHash, activeFullText);
       }
     },
-    [draftStorageKey, activeBodyHash, activeFullText]
+    [pinActiveSelection, draftStorageKey, activeBodyHash, activeFullText]
   );
 
   const setRevisionNote = useCallback(
     (next: string) => {
+      pinActiveSelection();
       setRevisionNoteState(next);
       setUncertainRevision((prev) => {
         const current =
@@ -761,7 +806,7 @@ export function CommsView({
         writeScopedDraft(revisionStorageKey, next, activeBodyHash, '');
       }
     },
-    [revisionStorageKey, activeBodyHash, activeWorkspace, activeId, activePendingDraft]
+    [pinActiveSelection, revisionStorageKey, activeBodyHash, activeWorkspace, activeId, activePendingDraft]
   );
 
   const hasUnsavedEdits =
@@ -1020,7 +1065,16 @@ export function CommsView({
             <p className="mt-1 max-w-sm text-[13px] leading-[19px] text-[var(--ink-secondary)]">{empty.line}</p>
           </div>
         ) : (
-          <div data-comms-detail data-comms-id={active.id} className="flex min-h-0 flex-1 flex-col">
+          <div
+            key={active.id}
+            ref={commsDetailRef}
+            data-comms-detail
+            data-comms-id={active.id}
+            onPointerDownCapture={pinActiveSelection}
+            onTouchStartCapture={pinActiveSelection}
+            onFocusCapture={pinActiveSelection}
+            className="flex min-h-0 flex-1 flex-col"
+          >
             <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-[var(--hairline)] px-3 sm:px-4">
               <Button
                 type="button"
@@ -1091,6 +1145,7 @@ export function CommsView({
                           </div>
                         )}
                         <DraftEditor
+                          key={active.id}
                           value={editableDraft}
                           original={active.fullText}
                           onChange={setEditableDraft}
@@ -1139,6 +1194,9 @@ export function CommsView({
                               try {
                                 const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
                                   expectedBodyHash: activeBodyHash,
+                                  expectedEventId: active.sourceMessageId ?? null,
+                                  expectedContact: active.contact,
+                                  expectedChannel: active.channel,
                                   clientRequestId,
                                   confirmNotDelivered: true,
                                 });
@@ -1163,31 +1221,57 @@ export function CommsView({
                       </div>
                     )}
                     <DraftConfirmBar
+                      key={activeDraftConfirmKey}
+                      confirmKey={activeDraftConfirmKey}
+                      onInteractionStart={pinActiveSelection}
                       channel={active.channel}
                       contact={active.contact}
                       draftText={editableDraft}
                       disabled={confirmingId === active.id}
                       onConfirm={async () => {
-                        if (confirmingId === active.id) return;
-                        setConfirmingId(active.id);
-                        const storageKey = `ci.commsConfirm.${active.id}.${activeBodyHash}`;
+                        const targetId = active.id;
+                        const targetContact = active.contact;
+                        const targetChannel = active.channel;
+                        const targetWorkspace = active.workspace;
+                        const targetBodyHash = activeBodyHash;
+                        const targetEventId = active.sourceMessageId ?? null;
+                        const targetConfirmKey = activeDraftConfirmKey;
+                        const liveIdentity = activeDraftIdentityRef.current;
+                        if (
+                          liveIdentity.id !== targetId ||
+                          liveIdentity.contact !== targetContact ||
+                          liveIdentity.channel !== targetChannel ||
+                          liveIdentity.bodyHash !== targetBodyHash ||
+                          liveIdentity.sourceMessageId !== targetEventId ||
+                          liveIdentity.confirmKey !== targetConfirmKey
+                        ) {
+                          throw new Error(
+                            'This draft changed before confirmation. Review the latest draft and slide again.'
+                          );
+                        }
+                        if (confirmingId === targetId) return;
+                        setConfirmingId(targetId);
+                        const storageKey = `ci.commsConfirm.${targetId}.${targetBodyHash}`;
                         const clientRequestId = readOrCreateCommsRequestId(storageKey, 'comms-confirm');
                         try {
-                          const res = await api.confirmComms(active.id, 'approved_sent', undefined, {
-                            expectedBodyHash: activeBodyHash,
+                          const res = await api.confirmComms(targetId, 'approved_sent', undefined, {
+                            expectedBodyHash: targetBodyHash,
+                            expectedEventId: targetEventId,
+                            expectedContact: targetContact,
+                            expectedChannel: targetChannel,
                             clientRequestId,
                           });
                           clearCommsRequestId(storageKey);
-                          clearUncertainCommsRevision(active.workspace, active.id);
-                          setUncertainRevision((prev) => (prev?.commsId === active.id ? null : prev));
+                          clearUncertainCommsRevision(targetWorkspace, targetId);
+                          setUncertainRevision((prev) => (prev?.commsId === targetId ? null : prev));
                           setUncertainConfirmId(null);
                           if (draftStorageKey) clearScopedDraft(draftStorageKey);
                           if (revisionStorageKey) clearScopedDraft(revisionStorageKey);
                           onSnapshot(res.snapshot);
-                          toast.success(`Marked sent for ${active.contact}`);
+                          toast.success(`Marked sent for ${targetContact}`);
                         } catch (err) {
                           if (err instanceof ApiError && err.uncertainConfirmation) {
-                            setUncertainConfirmId(active.id);
+                            setUncertainConfirmId(targetId);
                           }
                           if (
                             err instanceof ApiError &&
@@ -1198,7 +1282,7 @@ export function CommsView({
                           }
                           throw err;
                         } finally {
-                          setConfirmingId((cur) => (cur === active.id ? null : cur));
+                          setConfirmingId((cur) => (cur === targetId ? null : cur));
                         }
                       }}
                     />
@@ -1256,6 +1340,7 @@ export function CommsView({
                     )}
                     {active.threadId && (
                       <InputMessage
+                        key={`${active.id}:${active.sourceMessageId ?? ''}`}
                         data-revision-composer
                         value={revisionNote}
                         onValueChange={setRevisionNote}
@@ -1265,7 +1350,10 @@ export function CommsView({
                         maxRows={6}
                         sendLabel="Ask for a revision"
                         placeholder="Ask the agent to shorten it, change the tone or add a detail"
-                        textareaProps={{ 'aria-label': 'Revision request' }}
+                        textareaProps={{
+                          'aria-label': 'Revision request',
+                          onFocus: pinActiveSelection,
+                        }}
                       />
                     )}
                   </>

@@ -9,12 +9,15 @@ import {
   previewReply,
   reconcileDecisionDraftAfterConflict,
   remainingAfter,
+  rowDefaultAction,
+  rowDraftStaleReason,
 } from '@/components/decision/logic';
 import type { DecisionDraftState } from '@/components/decision/useDecisionDraft';
-import { api, ApiError, type DecisionSelection } from '@/lib/api';
+import { api, ApiError, type DecisionSelection, type ExpectedReplyItem } from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import {
   fileKey,
+  getNativeUserInputQuestionsHash,
   getStagedCardAttachments,
   remainingReminders,
   setStagedCardAttachments,
@@ -53,13 +56,16 @@ function stripReportedSpeech(text: string): string {
 }
 
 const CONCRETE_DECISION_ACTION_RE =
-  /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|(?:^|[.!?\n]\s*(?:(?:yes|ok(?:ay)?|sure|alright|please|just)\s*,?\s*)*)(?:send\s+(?:it|this|that|them|now|the\s+(?!options?\b|alternatives?\b|risks?\b|trade-?offs?\b|details?\b|context\b|info(?:rmation)?\b)\w+)|go\s+ahead|proceed|publish\s+(?:it|this|that|them)|run\s+(?:it|this|that)|do\s+(?:it|this|that)|execute\s+(?:it|this|that)|launch\s+(?:it|this|that)|release\s+(?:it|this|that)|apply\s+(?:it|this|that)|enable\s+(?:it|this|that)|disable\s+(?:it|this|that)|submit\s+(?:it|this|that)|push\s+(?:it|this|that)|post\s+(?:it|this|that)|cancel\s+(?:it|this|that)|skip\s+(?:it|this|that))\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
+  /\b(?:(?:go|went)\s+with|use\s+(?!this\s+to\s+explain\b)\w+|(?:pick|picked)\s+\w+|(?:choose|chose)\s+\w+|(?:select|selected)\s+\w+|decided\s+on\s+\w+|(?:merge|deploy|approv(?:e|ed)|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|(?:^|[.!?\n]\s*(?:(?:yes|ok(?:ay)?|sure|alright|please|just)\s*,?\s*)*)(?:send\s+(?:it|this|that|them|now|the\s+(?!options?\b|alternatives?\b|risks?\b|trade-?offs?\b|details?\b|context\b|info(?:rmation)?\b|status\b|updates?\b|progress\b|eta\b|summary\b)\w+)|go\s+ahead|proceed|publish\s+(?:it|this|that|them)|run\s+(?:it|this|that)|do\s+(?:it|this|that)|execute\s+(?:it|this|that)|launch\s+(?:it|this|that)|release\s+(?:it|this|that)|apply\s+(?:it|this|that)|enable\s+(?:it|this|that)|disable\s+(?:it|this|that)|submit\s+(?:it|this|that)|push\s+(?:it|this|that)|post\s+(?:it|this|that)|cancel\s+(?:it|this|that)|skip\s+(?:it|this|that))\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
+
+const STATUS_OR_PROGRESS_REQUEST_RE =
+  /\b(?:any\s+updates?|status\s+(?:update|check|report)|progress\s+(?:update|check|report)|(?:give|send|share|provide|drop)\s+(?:me|us)\s+(?:a\s+|an\s+|the\s+|your\s+)?(?:quick\s+|brief\s+|short\s+|current\s+|latest\s+)?(?:status(?:\s+update)?|progress(?:\s+update|\s+report|\s+summary)?|updates?|eta|timeline|summary|rundown|recap)|(?:update|brief)\s+(?:me|us)|(?:tell|let)\s+(?:me|us)\s+(?:know\s+)?(?:how\s+(?:long|much\s+longer|far|close|much|things|it)|where\s+(?:things|we|you|this|it)\s+(?:stand|are|is)|when\s+(?:this|it|you)\s+(?:will|might|should)|what(?:['’]?s|\s+is|\s+you(?:['’]?ve|\s+have)?)\s+(?:left|remaining|done|happening|going\s+on|the\s+(?:status|eta|progress))|(?:the\s+)?(?:current\s+|latest\s+)?(?:status|progress|eta))|(?:want|need|would\s+like)\s+to\s+know\s+(?:if|whether|how\s+(?:long|much\s+longer|far)|when|where\s+(?:things|we)\s+stand)\b|(?:are\s+we|if\s+we(?:['’]re|\s+are)|whether\s+we(?:['’]re|\s+are))\s+(?:still\s+)?on\s+track\b|(?:please\s+|just\s+)?(?:summarize|summarise|recap|outline|report)\s+(?:what\s+(?:you(?:['’]?ve|\s+have)?|has\s+been)\s+(?:done|completed|built|changed|finished)|(?:your|the|current)?\s*(?:progress|status|work)(?:\s+so\s+far)?)|how\s+(?:long|much\s+longer)\s+(?:this|it)\s+will\s+take|what\s+you(?:['’]?ve|\s+have)\s+done\s+so\s+far)\b/i;
 
 const DEFERRED_CLAUSE_RE =
   /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:this|that|it|on(?:\s+(?:this|that|it))?)\b|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|no\s+(?:decision|choice|answer|verdict|preference)\s+yet\b|wait\s+(?:until|till|for\b)|on\s+(?:my|our|the)\s+way\b|(?:(?:i|we)(?:['’]?ll|\s+will)|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond)\s+(?:it|this|that)\b|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
 const DEFERRAL_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|verdict|preference)\s+yet|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind)|make\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|hold\s+(?:off|this|that|it|on\s+(?:this|that|it))\b|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+(?:now|me|us|(?:my|our|your|their|the)\s+(?:decision|approval|confirmation|reply|response|review|input|recommendation|go[- ]ahead|sign[- ]off|answer|team)\b)|until\b|till\b))|on\s+(?:my|our|the)\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|am\s+going\s+to|are\s+going\s+to))|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond|decide\s+on)\s+(?:it|this|that)\s+(?:in\s+(?:a\s+|an\s+|\d+|one|two|three|four|five|ten|fifteen|twenty|thirty|a\s+few|a\s+couple(?:\s+of)?)\s*(?:min(?:ute)?s?|hrs?|hours?|secs?|seconds?|moment|bit)|shortly|soon|later|tomorrow|tonight|when\s+i\b|once\s+i\b)|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|consider(?:\s+(?:this|that|it|the\s+\w+))?\b|let\s+you\s+know\b|check\s+with\s+(?:my|our|the)\s+\w+|wait\s+for\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|approve)\b|(?:just\s+|please\s+)?(?:explain|show|list|compare)\b[^.!?;]{0,60}\b(?:first|tradeoffs?|risks?|options?|pros\s+and\s+cons)\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+(?:more\s+)?(?:time(?:\s+to\s+decide)?|(?:info|information|context|details?|background|clarity|clarification)(?=[.!?,;\s]*$|\s+(?:first|before\b|to\s+decide|please|on\b|about\b)))|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?=[.!,\s]*$|\s+(?:this|that|it|the\s+\w+|for\s+now|until\b|till\b)))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|no\s+(?:decision|choice|answer|verdict|preference)\s+yet|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind)|make\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|hold\s+(?:off|this|that|it|on\s+(?:this|that|it))\b|(?:^|(?<=[.!?;,]\s+)|(?<=\b(?:and|but|actually|please|just|let['’]?s|let\s+us|we\s+should|i['’]?ll|we['’]?ll|will)\s+))hold(?:ing)?(?=[.!,\s]*$|\s+\S)|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+(?:now|me|us|(?:my|our|your|their|the)\s+(?:decision|approval|confirmation|reply|response|review|input|recommendation|go[- ]ahead|sign[- ]off|answer|team)\b)|until\b|till\b))|on\s+(?:my|our|the)\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|am\s+going\s+to|are\s+going\s+to))|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond|decide\s+on)\s+(?:it|this|that)\s+(?:in\s+(?:a\s+|an\s+|\d+|one|two|three|four|five|ten|fifteen|twenty|thirty|a\s+few|a\s+couple(?:\s+of)?)\s*(?:min(?:ute)?s?|hrs?|hours?|secs?|seconds?|moment|bit)|shortly|soon|later|tomorrow|tonight|when\s+i\b|once\s+i\b)|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|consider(?:\s+(?:this|that|it|the\s+\w+))?\b|let\s+you\s+know\b|check\s+with\s+(?:my|our|the)\s+\w+|wait\s+for\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|approve)\b|(?:just\s+|please\s+)?(?:explain|show|list|compare)\b[^.!?;]{0,60}\b(?:first|tradeoffs?|risks?|options?|pros\s+and\s+cons)\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+(?:more\s+)?(?:time(?:\s+to\s+decide)?|(?:info|information|context|details?|background|clarity|clarification)(?=[.!?,;\s]*$|\s+(?:first|before\b|to\s+decide|please|on\b|about\b)))|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?=[.!,\s]*$|\s+(?:this|that|it|the\s+\w+|for\s+now|until\b|till\b)))`;
 
 const DECISION_DEFERRAL_RE = new RegExp(
   String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|no\s+(?:decision|choice|answer|verdict|preference)(?:\s+yet)?|hold\s+(?:off|on|this|that|it)(?:\s+one)?|(?:please\s+)?defer|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|(?:^|[.!?\n]\s*)(?:more\s+(?:info|information|context|details?|background)(?:[,\s]+please)?|(?:info|information|context|details?|background)[,\s]+please)(?=[.!?,;\s]*$|\s+(?:first|before\b|on\b|about\b))|\b${DEFERRAL_CORE_PATTERN}\b`,
@@ -78,7 +84,7 @@ const READ_ONLY_NON_ANSWER_RE =
   /\bread[- ]?only\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up)\b|^\s*read[- ]?only(?=[.,!:;—–\s]*$|[.,!:;—–](?:\s|$)|\s+[-—–]\s|\s+(?:please|for\s+now)\b)/i;
 
 const NON_ANSWER_LEAD_IN_RE =
-  /^(?:hi|hey|hello|thanks|thank\s+you|ty|thx|sorry|excuse\s+me|pardon|fyi|btw|by\s+the\s+way|note|update|updates|status|ok(?:ay)?|k|got\s+it|understood|noted|cool|sure|alright|roger|ack|makes\s+sense|fair\s+enough|good\s+point|good\s+question|interesting|sounds\s+good|never\s+mind|(?:quick|one|just\s+a|small|short|follow[- ]?up|clarifying|side|unrelated|another)\s+(?:question|thing|note|check|thought|clarification|detail|point)|question|clarification|context|background|details?|info(?:rmation)?|more\s+(?:info|information|context|details?|background|time|clarity|clarification)|read[- ]?only(?=[.,!:;—–\s]*$|[.,!:;—–](?:\s|$)|\s+[-—–]\s|\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up|please|for\s+now)\b)|just\s+checking|checking\s+in|one\s+thing|one\s+(?:sec(?:ond)?|moment|minute)|hang\s+on|hmm+|hm+|um+|uh+|well|so|actually|wait|hold|pause|maybe|perhaps|unsure|undecided|unclear|uncertain|not\s+(?:yet|now|sure|decided|chosen|ready|clear)|no\s+(?:decision|choice|answer|verdict|preference|call|idea|rush|worries|hurry|clue)|nothing\s+yet|none\s+yet|need\s+(?:more\s+)?(?:info|information|context|details?|background|time|clarity|clarification)|let\s+me\s+\w+|give\s+me\s+\w+|before\s+(?:i|we|deciding|choosing|picking|approving)\b|still\s+\w+|thinking|considering|pending|on\s+hold|tbd|deferred|later|soon|please\b|just\b|(?:i|we)(?:['’]?(?:m|re|ve|ll|d)|\s+(?:am|are|have|had|need|want|don['’]?t|do\s+not|can['’]?t|cannot|will|would|might|was|were|just|still))\b|(?:it|this|that|there)(?:['’]?s|\s+(?:is|are|was|were|looks|seems|says|failed|broke|keeps|won['’]?t|doesn['’]?t))\b)|.*\byet$/i;
+  /^(?:hi|hey|hello|thanks|thank\s+you|ty|thx|sorry|excuse\s+me|pardon|fyi|btw|by\s+the\s+way|note|update|updates|status|progress|eta|ok(?:ay)?|k|got\s+it|understood|noted|cool|sure|alright|roger|ack|makes\s+sense|fair\s+enough|good\s+point|good\s+question|interesting|sounds\s+good|never\s+mind|(?:quick|one|just\s+a|small|short|follow[- ]?up|clarifying|side|unrelated|another)\s+(?:question|thing|note|check|thought|clarification|detail|point)|question|clarification|context|background|details?|info(?:rmation)?|more\s+(?:info|information|context|details?|background|time|clarity|clarification)|read[- ]?only(?=[.,!:;—–\s]*$|[.,!:;—–](?:\s|$)|\s+[-—–]\s|\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up|please|for\s+now)\b)|just\s+checking|checking\s+in|one\s+thing|one\s+(?:sec(?:ond)?|moment|minute)|hang\s+on|hmm+|hm+|um+|uh+|well|so|actually|wait|hold|pause|maybe|perhaps|unsure|undecided|unclear|uncertain|not\s+(?:yet|now|sure|decided|chosen|ready|clear)|no\s+(?:decision|choice|answer|verdict|preference|call|idea|rush|worries|hurry|clue)|nothing\s+yet|none\s+yet|need\s+(?:more\s+)?(?:info|information|context|details?|background|time|clarity|clarification)|let\s+me\s+\w+|give\s+me\s+\w+|before\s+(?:i|we|deciding|choosing|picking|approving)\b|still\s+\w+|thinking|considering|pending|on\s+hold|tbd|deferred|later|soon|please\b|just\b|(?:i|we)(?:['’]?(?:m|re|ve|ll|d)|\s+(?:am|are|have|had|need|want|don['’]?t|do\s+not|can['’]?t|cannot|will|would|might|was|were|just|still))\b|(?:it|this|that|there)(?:['’]?s|\s+(?:is|are|was|were|looks|seems|says|failed|broke|keeps|won['’]?t|doesn['’]?t))\b)|.*\byet$/i;
 
 /** Vague objections or evaluative reactions before a question (e.g. "Too expensive. What else is there?"). */
 const VAGUE_OBJECTION_LEAD_IN_RE =
@@ -88,13 +94,83 @@ const VAGUE_OBJECTION_LEAD_IN_RE =
 const ALTERNATIVES_FOLLOWUP_QUESTION_RE =
   /\b(?:what\s+else\s+(?:is\s+there|do\s+we\s+have|can\s+we\s+(?:do|use|try))|(?:any|what)\s+(?:are\s+(?:the\s+)?)?(?:other|alternative)\s+(?:options?|choices?|approaches?|paths?|ways?|ideas?)|alternatives?\b|anything\s+else\s+(?:we\s+can\s+(?:do|use|try)|cheaper|faster|simpler|safer|better)|instead\s*[?？])/i;
 
+const TRAILING_HARD_BLOCK_OR_REVERSAL_RE =
+  /\b(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that|hold\b|on\s+hold\b|wait(?:ing)?\b|paus(?:e|ing)\b|defer(?:ring)?\b|park(?:ing)?\b|not\s+(?:yet|now|sure|ready|decided|chosen)\b|haven['’]?t\s+(?:decided|chosen|picked)\b|have\s+not\s+(?:decided|chosen|picked)\b|no\s+(?:decision|choice|answer)\b|(?:do\s+not|don['’]?t)\s+(?:act|proceed|send|merge|deploy|ship|do|start|run)\b|(?:keep|leave)\b[^.!?;]{0,30}\b(?:open|pending|on\s+hold|paused)\b|let\s+me\s+(?:check|review|think|see|verify|confirm|decide)\b|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|going\s+to))\s+(?:decide|choose|pick|select|approve)\b)/i;
+
+const EXPLICIT_YES_NO_OR_ACTION_OPENER_RE =
+  /^(?:(?:please\s+)?(?:yes|yep|yeah|no(?=$|[.,!]\s*(?:$|(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b))|approved?|go\s+ahead(?!\s+and\s+(?:wait|hold|pause|defer|skip|stop)\b)|proceed|done|confirmed?|agreed|lgtm|do\s+(?:it|this|that)|ship\s+(?:it|this|that)|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|cancel\s+(?:it|this|that)|skip\s+(?:it|this|that))(?:[,.\s!]+(?:please\s+)?(?:do\s+(?:it|this|that)|go\s+ahead|proceed|send\s+(?:it|this|that)|merge\s+(?:it|this|that)|deploy\s+(?:it|this|that)|ship\s+(?:it|this|that)|cancel\s+(?:it|this|that)|thanks|thank\s+you))*|(?:yes|yep|yeah),\s+(?:please\s+)?(?:do|go|use|pick|choose|select|merge|deploy|send|approve|proceed|ship|publish|release|run|enable|disable|keep|cancel|skip|drop|delete)\b|(?:no|nope),\s+(?:please\s+)?(?:don['’]?t|do\s+not|skip|cancel|drop|reject|keep|leave|stop)\b)$/i;
+
+const EXPLICIT_CONCRETE_OPTION_PICK_RE =
+  /^(?:the\s+)?(?:(?:option|choice|plan|variant|path|route|branch|item|tier|approach)\s+[a-z0-9#_-]+|(?:first|second|third|fourth|1st|2nd|3rd|left|right|top|bottom|last|default)(?:\s+(?:one|option|choice|plan|branch))?|[a-d]|[1-9]|#[1-9]\d*|blue|red|green|amber|yellow|orange|purple|black|white|gr[ae]y|dark|light|staging|prod|production|dev|local|main|master|postgres(?:ql)?|mysql|sqlite|redis|slack|email|whatsapp|copper|paper|pearl|(?:[$€£¥]\s*)?\d[\d,]*(?:\.\d+)?(?:\s*(?:k|m|b|%|usd|eur|gbp|pkr|ms|s|secs?|mins?|hrs?|h|d|days?|weeks?|months?|gb|mb|kb|tb|px|rem|em|x|\/[a-z]+))?|(?=[a-z0-9_./#$%-]*[\d/_#$%-])[a-z0-9][a-z0-9_./#$%-]{1,40})$/i;
+
+function isExplicitConcreteDecisionClause(clause: string): boolean {
+  if (/[?？]/.test(clause)) return false;
+  if (LEADING_QUESTION_RE.test(clause)) return false;
+  if (READ_ONLY_NON_ANSWER_RE.test(clause)) return false;
+  if (DECISION_DEFERRAL_RE.test(clause)) return false;
+  const effective = clause
+    .replace(DEFERRED_CLAUSE_RE, ' ')
+    .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
+  if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+  const cleaned = effective
+    .replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '')
+    .trim();
+  if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
+  if (
+    NON_ANSWER_LEAD_IN_RE.test(cleaned) ||
+    VAGUE_OBJECTION_LEAD_IN_RE.test(cleaned) ||
+    FOLLOWUP_QUESTION_RE.test(cleaned) ||
+    STATUS_OR_PROGRESS_REQUEST_RE.test(cleaned) ||
+    /^read[- ]?only$/i.test(cleaned)
+  ) {
+    return false;
+  }
+  const cleanedChoice = cleaned.replace(/\s+(?:for\s+now|to\s+start|for\s+today)$/i, '').trim();
+  return (
+    EXPLICIT_YES_NO_OR_ACTION_OPENER_RE.test(cleaned) ||
+    EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleaned) ||
+    (cleanedChoice.length > 0 && EXPLICIT_CONCRETE_OPTION_PICK_RE.test(cleanedChoice))
+  );
+}
+
 function isDecisionDeferral(text: string): boolean {
   const unquoted = stripReportedSpeech(text);
-  return (
-    DECISION_DEFERRAL_RE.test(unquoted) &&
-    !CONCRETE_DECISION_ACTION_RE.test(
-      unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
-    )
+  if (!DECISION_DEFERRAL_RE.test(unquoted)) return false;
+  const sentences = unquoted
+    .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length >= 2) {
+    const [firstSentence, ...restSentences] = sentences;
+    const restJoined = restSentences.join(' ');
+    if (
+      isExplicitConcreteDecisionClause(firstSentence) &&
+      !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restJoined)
+    ) {
+      return false;
+    }
+    if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restJoined)) {
+      return true;
+    }
+  }
+  const clauseMatch = unquoted.match(/^([^,;—–]+?)\s*(?:[,;—–]|\s+-\s+)\s*(.+)$/);
+  if (clauseMatch) {
+    const firstClause = clauseMatch[1].trim();
+    const restClause = clauseMatch[2].trim();
+    if (
+      firstClause &&
+      restClause &&
+      isExplicitConcreteDecisionClause(firstClause) &&
+      !TRAILING_HARD_BLOCK_OR_REVERSAL_RE.test(restClause)
+    ) {
+      return false;
+    }
+    if (/^(?:actually|never\s*mind|on\s+second\s+thought|scratch\s+that)\b/i.test(restClause)) {
+      return true;
+    }
+  }
+  return !CONCRETE_DECISION_ACTION_RE.test(
+    unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
   );
 }
 
@@ -124,7 +200,8 @@ function hasDeclarativeConcreteDecision(text: string): boolean {
         !cleaned ||
         NON_ANSWER_LEAD_IN_RE.test(cleaned) ||
         VAGUE_OBJECTION_LEAD_IN_RE.test(cleaned) ||
-        FOLLOWUP_QUESTION_RE.test(cleaned)
+        FOLLOWUP_QUESTION_RE.test(cleaned) ||
+        STATUS_OR_PROGRESS_REQUEST_RE.test(cleaned)
       ) {
         return false;
       }
@@ -141,21 +218,22 @@ function hasDeclarativeConcreteDecision(text: string): boolean {
 
 function isDecisionFollowUp(text: string): boolean {
   const compact = text.trim().replace(/\s+/g, ' ');
-  if (/^(?:status|updates?)[.!]*$/i.test(compact)) return true;
+  if (/^(?:status|updates?|progress|eta)[.!]*$/i.test(compact)) return true;
   if (
-    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|any updates?|status update|read[- ]?only\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up))\b/i.test(
+    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|read[- ]?only\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up))\b/i.test(
       compact
     )
   ) {
     return true;
   }
   if (isDecisionDeferral(compact)) return true;
-  const hasQuestion =
+  const hasQuestionOrStatusRequest =
     /[?？]/.test(compact) ||
     LEADING_QUESTION_RE.test(compact) ||
     FOLLOWUP_QUESTION_RE.test(compact) ||
-    READ_ONLY_NON_ANSWER_RE.test(compact);
-  if (hasQuestion) {
+    READ_ONLY_NON_ANSWER_RE.test(compact) ||
+    STATUS_OR_PROGRESS_REQUEST_RE.test(compact);
+  if (hasQuestionOrStatusRequest) {
     return !hasDeclarativeConcreteDecision(compact);
   }
   return false;
@@ -205,6 +283,20 @@ export function isAcceptedFile(file: File): boolean {
   return ACCEPTED_EXTENSIONS.test(file.name);
 }
 
+export function buildExpectedReplyItems(
+  card: Pick<InboxCard, 'items'>
+): ExpectedReplyItem[] | undefined {
+  if (!Array.isArray(card.items) || card.items.length === 0) return undefined;
+  const items = card.items
+    .filter((it): it is NonNullable<typeof it> => Boolean(it && typeof it.ask === 'string'))
+    .map((it) => ({
+      ask: it.ask,
+      defaultAction: it.defaultAction ?? '',
+      deadlinePkt: it.deadlinePkt ?? null,
+    }));
+  return items.length > 0 ? items : undefined;
+}
+
 interface PendingSend {
   selections: DecisionSelection[];
   note: string;
@@ -212,6 +304,10 @@ interface PendingSend {
   attachments: string[];
   /** Ask version bound when the operator originally submitted this payload. */
   expectedAskMessageId: string | null;
+  /** Native T3 `user_input_request` `questionsHash` captured when submitting a plain `/reply`. */
+  expectedQuestionsHash?: string | null;
+  /** Decision item asks & proposed defaults captured when submitting a plain `/reply`. */
+  expectedItems?: ExpectedReplyItem[];
   /** Stable idempotency token reused across retries of the same send. */
   clientRequestId?: string;
 }
@@ -361,6 +457,9 @@ export function useCardReply({
   keepOpen = false,
 }: UseCardReplyArgs) {
   const askId = card.askMessageId ?? null;
+  const currentQuestionsHash = getNativeUserInputQuestionsHash(card);
+  const nativeQuestionChanged = decision.nativeQuestionStale;
+  const acknowledgeNativeQuestionChange = decision.acknowledgeNativeQuestion;
   const readStaged = useCallback(() => getStagedCardAttachments(card.id, askId), [card.id, askId]);
   // Uploads can finish while another card is open or after this one has remounted.
   const staged = useSyncExternalStore(subscribeStagedCards, readStaged, readStaged);
@@ -534,17 +633,26 @@ export function useCardReply({
   // Bind pending timeouts, staged attachments, and lane switches strictly to the ask they were
   // created against. When a newer ask arrives on the same card, clear stale state so a retry can
   // never answer ask B with ask A's reply. Switching to another card restores that card's staged files.
-  const boundAskRef = useRef<{ cardId: string; askMessageId: string | null }>({
+  const boundAskRef = useRef<{
+    cardId: string;
+    askMessageId: string | null;
+    questionsHash: string | null;
+  }>({
     cardId: card.id,
     askMessageId: card.askMessageId ?? null,
+    questionsHash: currentQuestionsHash,
   });
   useEffect(() => {
     const nextAsk = card.askMessageId ?? null;
-    // Always prune stale ask-A timed-out/failed bubbles on mount, card switch, or ask change so
-    // ask B is never blocked by an un-verifiable persisted bubble from an earlier ask.
-    clearStaleOutboxForAsk(card.id, nextAsk);
+    // Always prune stale ask-A timed-out/failed bubbles on mount, card switch, or ask/question change
+    // so ask B is never blocked by an un-verifiable persisted bubble from an earlier ask or question.
+    clearStaleOutboxForAsk(card.id, nextAsk, currentQuestionsHash);
     if (boundAskRef.current.cardId === card.id && boundAskRef.current.askMessageId !== nextAsk) {
-      boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
+      boundAskRef.current = {
+        cardId: card.id,
+        askMessageId: nextAsk,
+        questionsHash: currentQuestionsHash,
+      };
       clearDraftAfterEnqueue();
       setUnconfirmed((prev) => {
         if (prev) {
@@ -555,12 +663,46 @@ export function useCardReply({
         }
         return null;
       });
+    } else if (
+      boundAskRef.current.cardId === card.id &&
+      boundAskRef.current.questionsHash &&
+      currentQuestionsHash &&
+      boundAskRef.current.questionsHash !== currentQuestionsHash
+    ) {
+      boundAskRef.current = {
+        cardId: card.id,
+        askMessageId: nextAsk,
+        questionsHash: currentQuestionsHash,
+      };
+      setUnconfirmed((prev) => {
+        if (prev) {
+          cardToast.warning('The pending T3 question changed', {
+            ...toastLink,
+            description: 'Cleared the previous unconfirmed reply. Review the updated question before responding.',
+          });
+        }
+        return null;
+      });
     } else if (boundAskRef.current.cardId !== card.id) {
-      boundAskRef.current = { cardId: card.id, askMessageId: nextAsk };
+      boundAskRef.current = {
+        cardId: card.id,
+        askMessageId: nextAsk,
+        questionsHash: currentQuestionsHash,
+      };
       setUnconfirmedState(readUnconfirmed(card.id, nextAsk));
       setHistory(getScopedSentHistory(historyScopeKey));
+    } else {
+      boundAskRef.current.questionsHash = currentQuestionsHash;
     }
-  }, [card.id, card.askMessageId, clearDraftAfterEnqueue, setUnconfirmed, historyScopeKey, toastLink]);
+  }, [
+    card.id,
+    card.askMessageId,
+    currentQuestionsHash,
+    clearDraftAfterEnqueue,
+    setUnconfirmed,
+    historyScopeKey,
+    toastLink,
+  ]);
 
   const addFiles = useCallback(
     (incoming: File[]) => {
@@ -652,6 +794,8 @@ export function useCardReply({
         lane: payload.lane,
         attachments: payload.attachments.map((a) => a.path),
         expectedAskMessageId: payload.expectedAskMessageId,
+        expectedQuestionsHash: payload.expectedQuestionsHash,
+        expectedItems: payload.expectedItems,
         clientRequestId: payload.clientRequestId,
         messageId: payload.messageId,
         startedAt,
@@ -743,6 +887,8 @@ export function useCardReply({
         } else {
           const result = await api.replyCard(card.id, payload.note || FILES_ONLY_MESSAGE, {
             expectedAskMessageId,
+            expectedQuestionsHash: payload.expectedQuestionsHash,
+            expectedItems: payload.expectedItems,
             markDone: markDoneOnReply,
             lane: payload.lane,
             attachments,
@@ -922,11 +1068,31 @@ export function useCardReply({
         });
         return false;
       }
-      if (decision.staleRows.length > 0) {
-        cardToast.warning('An item changed in another tab', {
+      if (nativeQuestionChanged) {
+        cardToast.warning('The pending T3 question changed', {
           ...toastLink,
-          description: 'Review the latest answer on the highlighted item before sending.',
+          description: 'Review your draft before sending.',
         });
+        return false;
+      }
+      if (decision.staleRows.length > 0) {
+        const allDefaultChanged = decision.staleRows.every(
+          (row) =>
+            rowDraftStaleReason(
+              row,
+              decision.draft.rows[String(row.index)],
+              decision.draft.reopened.includes(row.index)
+            ) === 'default_changed'
+        );
+        cardToast.warning(
+          allDefaultChanged ? 'Proposed default changed' : 'An item changed in another tab',
+          {
+            ...toastLink,
+            description: allDefaultChanged
+              ? 'Review the latest proposal on the highlighted item before sending.'
+              : 'Review the latest answer on the highlighted item before sending.',
+          }
+        );
         return false;
       }
       if (!only && decision.problems.length > 0) {
@@ -956,6 +1122,29 @@ export function useCardReply({
         return false;
       }
       if (selections.length === 0 && !text && readyPaths.length === 0) return false;
+
+      const expectedQuestionsHash = currentQuestionsHash;
+      const expectedItems = selections.length === 0 ? buildExpectedReplyItems(card) : undefined;
+      const decisionBaseDefaults =
+        selections.length > 0
+          ? Object.fromEntries(
+              selections
+                .filter((sel) => sel.choice === 'approve' || sel.choice === 'default')
+                .map((sel) => {
+                  const row = decision.rows.find((r) => r.index === sel.index);
+                  const entry = decision.draft.rows[String(sel.index)];
+                  const baseDefault =
+                    entry?.baseDefaultAction !== undefined
+                      ? entry.baseDefaultAction
+                      : !sel.awaitOperator && sel.expectedDefaultAction !== undefined
+                        ? sel.expectedDefaultAction
+                        : row
+                          ? rowDefaultAction(row)
+                          : '';
+                  return [String(sel.index), baseDefault] as const;
+                })
+            )
+          : undefined;
 
       if (queue) {
         const attachments = readyPaths.map((path) => ({ path }));
@@ -989,6 +1178,11 @@ export function useCardReply({
             effectiveIncludeAskContext
           ),
           expectedAskMessageId: card.askMessageId ?? null,
+          ...(expectedQuestionsHash ? { expectedQuestionsHash } : {}),
+          ...(expectedItems ? { expectedItems } : {}),
+          ...(decisionBaseDefaults && Object.keys(decisionBaseDefaults).length > 0
+            ? { decisionBaseDefaults }
+            : {}),
           markDone: selections.length > 0 ? !keepOpen : markDoneOnReply,
           lane,
           attachments,
@@ -1008,14 +1202,20 @@ export function useCardReply({
         lane,
         attachments: readyPaths,
         expectedAskMessageId: card.askMessageId ?? null,
+        ...(expectedQuestionsHash ? { expectedQuestionsHash } : {}),
+        ...(expectedItems ? { expectedItems } : {}),
       });
     },
     [
       card,
       open,
       unconfirmed,
+      currentQuestionsHash,
+      nativeQuestionChanged,
       decision.problems,
-      decision.staleRows.length,
+      decision.staleRows,
+      decision.draft.rows,
+      decision.draft.reopened,
       decision.selections,
       decision.rows,
       decision.pending.length,
@@ -1129,12 +1329,19 @@ export function useCardReply({
   const retryUnconfirmed = useCallback(async () => {
     const pending = unconfirmed;
     if (!pending) return;
-    if ((card.askMessageId ?? null) !== pending.expectedAskMessageId) {
+    const questionsChanged = Boolean(
+      pending.expectedQuestionsHash &&
+        currentQuestionsHash &&
+        pending.expectedQuestionsHash !== currentQuestionsHash
+    );
+    if ((card.askMessageId ?? null) !== pending.expectedAskMessageId || questionsChanged) {
       resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
       setUnconfirmed(null);
       cardToast.error('This card changed', {
         ...toastLink,
-        description: 'A newer ask arrived before retrying. Review the card before sending.',
+        description: questionsChanged
+          ? 'The pending T3 question changed before retrying. Review the card before sending.'
+          : 'A newer ask arrived before retrying. Review the card before sending.',
       });
       void refresh();
       return;
@@ -1146,7 +1353,17 @@ export function useCardReply({
     if (!current || current.clientRequestId !== pending.clientRequestId) return;
     const ok = await dispatch(pending, { confirmNotDelivered: true });
     if (ok) resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
-  }, [unconfirmed, card.id, card.askMessageId, checkUnconfirmed, dispatch, refresh, setUnconfirmed, toastLink]);
+  }, [
+    unconfirmed,
+    card.id,
+    card.askMessageId,
+    currentQuestionsHash,
+    checkUnconfirmed,
+    dispatch,
+    refresh,
+    setUnconfirmed,
+    toastLink,
+  ]);
 
   const dismissUnconfirmed = useCallback(() => {
     resolveUnconfirmedOutboxItems(card.id, unconfirmed?.clientRequestId);
@@ -1161,12 +1378,15 @@ export function useCardReply({
     missing.length === 0 &&
     note.length <= MAX_REPLY_CHARS &&
     decision.staleRows.length === 0 &&
+    !nativeQuestionChanged &&
     (hasNote || files.length > 0 || decision.selections.length > 0);
 
   return {
     note,
     setNote: decision.setNote,
     hasNote,
+    nativeQuestionChanged,
+    acknowledgeNativeQuestionChange,
     files,
     setFiles,
     addFiles,

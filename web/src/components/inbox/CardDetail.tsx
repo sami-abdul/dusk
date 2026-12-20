@@ -18,7 +18,6 @@ import {
   draftStorageKey as decisionDraftStorageKey,
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
-  readAnswered,
   reconcileDecisionDraftAfterConflict,
   type DecisionDraft,
 } from '@/components/decision/logic';
@@ -42,11 +41,17 @@ import {
   clearScopedDraft,
   readScopedDraft,
   scopedDraftKey,
+  sha256Hex,
   simpleTextHash,
   writeCardDraft,
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+  notifyEditableContainerUnmounting,
+} from '@/lib/shortcut-guard';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
@@ -256,12 +261,19 @@ export function CardDetail({
   const decisionRef = useRef(decision);
   decisionRef.current = decision;
   const knownMessageIds = useMemo(() => timeline.messages.map((m) => m.id), [timeline.messages]);
+  const detailRef = useRef<HTMLDivElement | null>(null);
   const composerRef = useRef<PromptComposerHandle | null>(null);
   const mountedDetailRef = useRef(true);
   useEffect(() => {
     mountedDetailRef.current = true;
     return () => {
       mountedDetailRef.current = false;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const node = detailRef.current;
+    return () => {
+      notifyEditableContainerUnmounting(node);
     };
   }, []);
 
@@ -294,35 +306,29 @@ export function CardDetail({
     onRestoreDraft: (text, files, decisions, attachments, opts) => {
       // Preserve any separate unsent text already typed in the composer rather than overwriting it,
       // unless switching directly from editing another queued bubble.
-      const existing = decision.draft.note.trim();
+      const liveCard = cardRef.current;
+      const liveDecision = decisionRef.current;
+      const existing = liveDecision.draft.note.trim();
       const merged =
         !opts?.replaceExisting && existing && existing !== text.trim()
           ? `${text}\n\n${existing}`
           : text;
-      decision.setNote(merged);
+      if (opts?.expectedQuestionsHash !== undefined) {
+        liveDecision.setNote(merged, { baseQuestionsHash: opts.expectedQuestionsHash });
+      } else {
+        liveDecision.setNote(merged);
+      }
       if (Array.isArray(decisions) && decisions.length > 0) {
-        const latestAnswered = readAnswered(card);
-        for (const sel of decisions) {
-          if (latestAnswered[sel.index]) continue;
-          if (
-            sel.choice === 'default' ||
-            sel.choice === 'approve' ||
-            sel.choice === 'override' ||
-            sel.choice === 'hold' ||
-            sel.choice === 'done'
-          ) {
-            decision.setChoice(sel.index, sel.choice);
-            if (sel.choice === 'override' && typeof sel.overrideText === 'string') {
-              decision.setText(sel.index, sel.overrideText);
-            }
-          }
-        }
+        liveDecision.restoreSelections(decisions, {
+          replaceExisting: opts?.replaceExisting,
+          baseDefaults: opts?.decisionBaseDefaults,
+        });
       }
       if (files.length > 0) {
         restoreFilesRef.current(files);
       } else if (Array.isArray(attachments) && attachments.length > 0) {
         cardToast.warning('Re-attach files before resending', {
-          ...cardToastRef(card),
+          ...cardToastRef(liveCard),
           description: `${attachments.length} previously attached ${attachments.length === 1 ? 'file was' : 'files were'} not preserved across page reload.`,
         });
       }
@@ -463,13 +469,49 @@ export function CardDetail({
 
   // ── Outbound draft: edited here, persisted across card/tab/workspace switches, never sent by the app ──
   const originalDraft = typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
+  const serverDraftBody =
+    originalDraft ||
+    (typeof card.metadata.draftText === 'string' ? card.metadata.draftText.trim() : '') ||
+    (card.body ?? '');
   const originalDraftHash = useMemo(() => simpleTextHash(originalDraft), [originalDraft]);
   const draftStorageKey = useMemo(
     () => scopedDraftKey(card.workspace, 'card-draft', card.id),
     [card.workspace, card.id]
   );
-  const draftContact = typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact : card.sender;
+  const draftId =
+    typeof card.metadata.draftId === 'string' && card.metadata.draftId.trim()
+      ? card.metadata.draftId.trim()
+      : typeof card.metadata.commsId === 'string' && card.metadata.commsId.trim()
+        ? card.metadata.commsId.trim()
+        : null;
+  const draftContact =
+    typeof card.metadata.draftContact === 'string'
+      ? card.metadata.draftContact
+      : typeof card.metadata.recipient === 'string'
+        ? card.metadata.recipient
+        : typeof card.metadata.contact === 'string'
+          ? card.metadata.contact
+          : card.sender;
   const draftChannel = typeof card.metadata.draftChannel === 'string' ? card.metadata.draftChannel : card.channel;
+  const cardDraftConfirmKey = `${card.id}:${draftId ?? ''}:${draftContact ?? ''}:${draftChannel ?? ''}:${card.askMessageId ?? ''}:${simpleTextHash(serverDraftBody)}`;
+  const cardDraftIdentityRef = useRef({
+    cardId: card.id,
+    draftId,
+    draftContact: draftContact ?? null,
+    draftChannel: draftChannel ?? null,
+    askMessageId: card.askMessageId ?? null,
+    draftBody: serverDraftBody,
+    confirmKey: cardDraftConfirmKey,
+  });
+  cardDraftIdentityRef.current = {
+    cardId: card.id,
+    draftId,
+    draftContact: draftContact ?? null,
+    draftChannel: draftChannel ?? null,
+    askMessageId: card.askMessageId ?? null,
+    draftBody: serverDraftBody,
+    confirmKey: cardDraftConfirmKey,
+  };
   const isDraftCard = card.kind === 'outbound_draft';
   const [draftState, setDraftState] = useState<{ text: string; sourceChanged: boolean }>(() => {
     const saved = readScopedDraft(draftStorageKey, originalDraftHash);
@@ -796,8 +838,27 @@ export function CardDetail({
   const [uncertainConfirmKey, setUncertainConfirmKey] = useState<string | null>(null);
   const [retryingUncertainConfirm, setRetryingUncertainConfirm] = useState(false);
 
-  const confirmDraftSent = async (confirmNotDelivered = false) => {
-    const storageKey = `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}`;
+  const confirmDraftSent = async (
+    confirmNotDelivered = false,
+    expectedConfirmKey = cardDraftConfirmKey,
+    expectedDraftBody = serverDraftBody,
+    expectedDraftId: string | null = draftId,
+    expectedDraftContact: string | null = draftContact ?? null,
+    expectedDraftChannel: string | null = draftChannel ?? null
+  ) => {
+    const liveIdentity = cardDraftIdentityRef.current;
+    if (
+      liveIdentity.cardId !== card.id ||
+      liveIdentity.draftId !== expectedDraftId ||
+      liveIdentity.draftContact !== expectedDraftContact ||
+      liveIdentity.draftChannel !== expectedDraftChannel ||
+      liveIdentity.askMessageId !== (card.askMessageId ?? null) ||
+      liveIdentity.confirmKey !== expectedConfirmKey ||
+      liveIdentity.draftBody !== expectedDraftBody
+    ) {
+      throw new Error('This draft changed before confirmation. Review the latest draft and slide again.');
+    }
+    const storageKey = `ci.cardConfirm.${card.id}.${simpleTextHash(expectedConfirmKey)}`;
     let clientRequestId: string;
     try {
       const existing = window.sessionStorage.getItem(storageKey);
@@ -813,6 +874,11 @@ export function CardDetail({
     try {
       const res = await api.replyCard(card.id, 'Confirmed sent.', {
         expectedAskMessageId: card.askMessageId ?? null,
+        expectedDraftId,
+        expectedDraftContact,
+        expectedDraftChannel,
+        expectedDraftBody,
+        expectedBodyHash: sha256Hex(expectedDraftBody),
         markDone: true,
         confirmSent: true,
         confirmNotDelivered,
@@ -885,6 +951,7 @@ export function CardDetail({
 
   // E done, P priority, X hide. Replying, dictating and the decision keys live in their own parts.
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     if (!keysEnabled) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -894,6 +961,7 @@ export function CardDetail({
         return;
       }
       if (!isPlainKey(event) || event.shiftKey) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
       const key = event.key.toLowerCase();
       if (key === 'e' && open) {
@@ -965,7 +1033,7 @@ export function CardDetail({
   const anyHeaderBusy = headerDoneBusy || headerSnoozeBusy || headerPriorityBusy || headerHideBusy;
 
   return (
-    <div data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
+    <div ref={detailRef} data-card-detail data-card-id={card.id} data-card-kind={card.kind} className="relative flex min-h-0 flex-1 flex-col">
       {/* Row 1: responsive header — wraps toolbar onto a compact second row before title/meta can collapse */}
       <div className="relative shrink-0">
         <header
@@ -1346,6 +1414,31 @@ export function CardDetail({
           />
           {timeline.state === 'loading' && (
             <div data-thread-state="loading" className="pt-3">
+              {timeline.slowLoading && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  data-thread-slow-load
+                  className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] px-3 py-2 text-[12px] text-[var(--ink-secondary)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2
+                      className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
+                      aria-hidden
+                    />
+                    <span>Still loading…</span>
+                  </span>
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    data-retry-thread-load
+                    onClick={() => void timeline.retry()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              )}
               <TimelineSkeleton count={3} label="Loading the rest of the thread" />
             </div>
           )}
@@ -1398,7 +1491,7 @@ export function CardDetail({
               </Button>
             </div>
           )}
-          {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${card.askMessageId ?? 'none'}` && (
+          {open && isDraftCard && uncertainConfirmKey === `ci.cardConfirm.${card.id}.${simpleTextHash(cardDraftConfirmKey)}` && (
             <div
               role="alert"
               data-uncertain-confirm
@@ -1441,10 +1534,21 @@ export function CardDetail({
           {open && isDraftCard && (
             <div className="shrink-0">
               <DraftConfirmBar
+                key={cardDraftConfirmKey}
+                confirmKey={cardDraftConfirmKey}
                 channel={draftChannel}
                 contact={draftContact}
                 draftText={draftText}
-                onConfirm={() => confirmDraftSent(false)}
+                onConfirm={() =>
+                  confirmDraftSent(
+                    false,
+                    cardDraftConfirmKey,
+                    serverDraftBody,
+                    draftId,
+                    draftContact ?? null,
+                    draftChannel ?? null
+                  )
+                }
                 disabled={reply.sending || retryingUncertainConfirm}
               />
             </div>

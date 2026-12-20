@@ -125,6 +125,80 @@ export function simpleTextHash(input: string): string {
   return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
+function clipRuntimeText(value: unknown, limit = 4000): string {
+  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+}
+
+/**
+ * Computes the deterministic SHA-256 hash of normalized pending T3 user-input questions,
+ * matching `server/src/collectors/t3-runtime-requests.ts#computeQuestionsHash` byte-for-byte
+ * (including option labels and descriptions).
+ */
+export function computeNativeQuestionsHash(rawQuestions: unknown): string | null {
+  let value: unknown = rawQuestions;
+  if (typeof rawQuestions === 'string') {
+    try {
+      value = JSON.parse(rawQuestions);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(value)) return null;
+  const canonical = value.flatMap((entry, index) => {
+    const item = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
+    const question = clipRuntimeText(item.question ?? item.prompt ?? item.title ?? entry, 4000);
+    if (!question) return [];
+    const options = (Array.isArray(item.options) ? item.options : []).flatMap((rawOpt) => {
+      const opt = rawOpt && typeof rawOpt === 'object' ? (rawOpt as Record<string, unknown>) : {};
+      const label = clipRuntimeText(opt.label ?? opt.value ?? rawOpt, 500);
+      return label ? [{ label, description: clipRuntimeText(opt.description, 1000) }] : [];
+    });
+    return [
+      {
+        id: clipRuntimeText(item.id, 500) || String(index + 1),
+        header: clipRuntimeText(item.header, 200),
+        question,
+        multiSelect: item.multiSelect === true || item.is_multi_select === true,
+        options,
+      },
+    ];
+  });
+  if (canonical.length === 0) return null;
+  return sha256Hex(JSON.stringify(canonical));
+}
+
+/**
+ * Extracts or computes the canonical `questionsHash` for a native T3 `user_input_request` card,
+ * or returns `null` for non-native / non-user-input cards.
+ */
+export function getNativeUserInputQuestionsHash(
+  card: { metadata?: Record<string, unknown> | null } | null | undefined
+): string | null {
+  const raw = card?.metadata?.t3RuntimeRequest;
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawKind = (
+    typeof obj.kind === 'string'
+      ? obj.kind
+      : typeof obj.type === 'string'
+        ? obj.type
+        : ''
+  )
+    .trim()
+    .toLowerCase();
+  if (rawKind !== 'user_input_request' && rawKind !== 'user_input') return null;
+  if (typeof obj.questionsHash === 'string' && obj.questionsHash.trim()) {
+    return obj.questionsHash.trim();
+  }
+  if (obj.questions !== undefined) {
+    return computeNativeQuestionsHash(obj.questions);
+  }
+  if (typeof obj.question === 'string' || typeof obj.prompt === 'string') {
+    return computeNativeQuestionsHash([obj]);
+  }
+  return null;
+}
+
 export function scopedDraftKey(workspace: string, kind: string, recordId: string): string {
   return `${DRAFT_PREFIX}${workspace}::${kind}::${recordId}`;
 }
@@ -422,7 +496,8 @@ export function hasUnsentComposerInput(): boolean {
 export function appendVoiceTranscriptToStoredCardDraft(
   cardId: string,
   askMessageId: string | null,
-  transcript: string
+  transcript: string,
+  questionsHash?: string | null
 ): void {
   const key = `ci.draft.${cardId}`;
   const clean = transcript.trim();
@@ -434,6 +509,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
       rows?: Record<string, unknown>;
       note?: string;
       reopened?: number[];
+      baseQuestionsHash?: string | null;
     } = {
       askMessageId: askMessageId ?? null,
       rows: {},
@@ -452,6 +528,12 @@ export function appendVoiceTranscriptToStoredCardDraft(
     const nextNote = currentNote
       ? `${currentNote}${/\s$/.test(currentNote) ? '' : ' '}${clean}`
       : clean;
+    const preservedHash =
+      parsed.baseQuestionsHash !== undefined
+        ? parsed.baseQuestionsHash
+        : questionsHash !== undefined && questionsHash !== null
+          ? questionsHash
+          : undefined;
     writeCardDraft(
       key,
       JSON.stringify({
@@ -459,6 +541,7 @@ export function appendVoiceTranscriptToStoredCardDraft(
         rows: parsed.rows ?? {},
         note: nextNote,
         reopened: Array.isArray(parsed.reopened) ? parsed.reopened : [],
+        ...(preservedHash !== undefined ? { baseQuestionsHash: preservedHash } : {}),
       })
     );
   } catch {

@@ -64,6 +64,8 @@ export interface DecisionDraft {
   reopened: number[];
   /** The composer's text: a free reply, or a note that rides along with the answers. */
   note: string;
+  /** Native T3 `user_input_request` `questionsHash` observed when `note` was drafted. */
+  baseQuestionsHash?: string | null;
 }
 
 export const EMPTY_ROW: RowDraft = { choice: null, text: '' };
@@ -717,7 +719,19 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
     const reopened = Array.isArray(parsed.reopened)
       ? parsed.reopened.filter((n): n is number => Number.isInteger(n) && n >= 0)
       : [];
-    return { askMessageId, rows, reopened, note: typeof parsed.note === 'string' ? parsed.note : '' };
+    const baseQuestionsHash =
+      typeof parsed.baseQuestionsHash === 'string' && parsed.baseQuestionsHash.trim()
+        ? parsed.baseQuestionsHash.trim()
+        : parsed.baseQuestionsHash === null
+          ? null
+          : undefined;
+    return {
+      askMessageId,
+      rows,
+      reopened,
+      note: typeof parsed.note === 'string' ? parsed.note : '',
+      ...(baseQuestionsHash !== undefined ? { baseQuestionsHash } : {}),
+    };
   } catch {
     return emptyDraft(askMessageId);
   }

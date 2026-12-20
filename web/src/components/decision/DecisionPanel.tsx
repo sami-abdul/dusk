@@ -9,6 +9,10 @@ import type { DecisionSelection } from '@/lib/api';
 import { useTouchPrimary } from '@/hooks/use-touch-primary';
 import { KeyCaps } from '@/lib/key-cap';
 import { claimDecisionDigits, isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
+import {
+  ensureShortcutGuardInstalled,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+} from '@/lib/shortcut-guard';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
 import { DecisionRow } from './DecisionRow';
@@ -122,9 +126,11 @@ export function DecisionPanel({
   );
 
   useEffect(() => {
+    ensureShortcutGuardInstalled();
     if (!keysEnabled || disabled || sending) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !isPlainKey(event)) return;
+      if (isShortcutSuppressedAfterInvoluntaryBlur()) return;
       if (isTypingTarget(event.target) || isOverlayTarget(event.target)) return;
       const key = event.key;
 

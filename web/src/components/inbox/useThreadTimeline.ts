@@ -10,6 +10,7 @@ import type {
 
 export const TIMELINE_PAGE_SIZE = 16;
 export const LIVE_TIMELINE_POLL_MS = 2_500;
+export const TIMELINE_SLOW_READ_MS = 15_000;
 
 interface CachedTimeline {
   messages: ThreadMessageItem[];
@@ -130,6 +131,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   let disposed = false;
   let pendingEarlier = false;
   let inFlight = false;
+  let readGeneration = 0;
   let pendingRefresh = false;
   let lastSnapshotSig: string | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -178,7 +180,8 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
 
   // Serialize reads so a late older page cannot resurrect a deletion or be
   // overwritten by a refresh that started with a shorter window.
-  const finishRead = () => {
+  const finishRead = (gen: number) => {
+    if (gen !== readGeneration) return;
     inFlight = false;
     if (disposed) return;
     if (pendingEarlier) {
@@ -194,12 +197,20 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     }
   };
 
-  const refresh = async (): Promise<void> => {
+  const refresh = async (opts?: { force?: boolean }): Promise<void> => {
     if (disposed || !threadId) return;
     if (inFlight) {
-      pendingRefresh = true;
-      return;
+      if (opts?.force) {
+        // Explicit user Retry on a hung read-only GET: supersede the stalled attempt cleanly.
+        readGeneration += 1;
+        inFlight = false;
+        pendingRefresh = false;
+      } else {
+        pendingRefresh = true;
+        return;
+      }
     }
+    const gen = ++readGeneration;
     inFlight = true;
     try {
       // The endpoint caps reads at 40. Read back to the old cursor, even if a
@@ -207,13 +218,13 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       const oldest = messages[0];
       const limit = Math.min(40, Math.max(pageSize, messages.length));
       const res = await fetchPage(threadId, limit);
-      if (disposed) return;
+      if (disposed || gen !== readGeneration) return;
       const pages = [res.messages];
       let page = res.messages;
       while (page.length === limit && oldest && isEarlier(oldest, page[0])) {
         const cursor = page[0];
         page = (await fetchPage(threadId, limit, cursor.createdAt, cursor.id)).messages;
-        if (disposed) return;
+        if (disposed || gen !== readGeneration) return;
         if (page.length && !isEarlier(page[page.length - 1], cursor)) {
           throw new Error('Thread history cursor did not advance');
         }
@@ -237,12 +248,12 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       syncPolling();
       emit();
     } catch {
-      if (disposed) return;
+      if (disposed || gen !== readGeneration) return;
       error = loaded ? 'refresh' : 'initial';
       if (!loaded) state = 'error';
       emit();
     } finally {
-      finishRead();
+      finishRead(gen);
     }
   };
 
@@ -252,6 +263,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
       pendingEarlier = true;
       return;
     }
+    const gen = ++readGeneration;
     inFlight = true;
     earlier = 'loading';
     if (error === 'earlier') error = null;
@@ -259,19 +271,19 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
     try {
       const cursor = messages[0];
       const res = await fetchPage(threadId, pageSize, cursor.createdAt, cursor.id);
-      if (disposed) return;
+      if (disposed || gen !== readGeneration) return;
       messages = reconcileTimelinePage(res.messages, messages, messages.length);
       earlier = res.messages.length < pageSize ? 'none' : 'more';
       cache.set(threadId, { messages, activeRun: rawActiveRun, exhausted: earlier === 'none' });
       if (res.messages.length) epoch += 1;
       emit();
     } catch {
-      if (disposed) return;
+      if (disposed || gen !== readGeneration) return;
       earlier = 'more';
       error = 'earlier';
       emit();
     } finally {
-      finishRead();
+      finishRead(gen);
     }
   };
 
@@ -341,6 +353,7 @@ export function createThreadTimelineController(opts: ThreadTimelineControllerOpt
   return {
     start,
     refresh,
+    retry: () => refresh({ force: true }),
     loadEarlier,
     setOptions,
     getState,
@@ -385,8 +398,22 @@ export function useThreadTimeline(
     };
   });
 
+  const [slowLoading, setSlowLoading] = useState(false);
+  const [slowRetryNonce, setSlowRetryNonce] = useState(0);
   const controllerRef = useRef<ReturnType<typeof createThreadTimelineController> | null>(null);
   const lastAskIdRef = useRef<string | null>(askMessageId);
+
+  useEffect(() => {
+    if (snapshot.state !== 'loading') {
+      setSlowLoading(false);
+      return;
+    }
+    setSlowLoading(false);
+    const timer = setTimeout(() => {
+      setSlowLoading(true);
+    }, TIMELINE_SLOW_READ_MS);
+    return () => clearTimeout(timer);
+  }, [snapshot.state, threadId, slowRetryNonce]);
 
   useEffect(() => {
     const ctrl = createThreadTimelineController({
@@ -424,6 +451,12 @@ export function useThreadTimeline(
     await controllerRef.current?.refresh();
   }, []);
 
+  const retry = useCallback(async () => {
+    setSlowLoading(false);
+    setSlowRetryNonce((n) => n + 1);
+    await controllerRef.current?.retry();
+  }, []);
+
   const loadEarlier = useCallback(async () => {
     await controllerRef.current?.loadEarlier();
   }, []);
@@ -443,10 +476,12 @@ export function useThreadTimeline(
     activeRun: snapshot.activeRun,
     hasQueuedMessages: snapshot.hasQueuedMessages,
     state: snapshot.state,
+    slowLoading,
     error: snapshot.error,
     earlier: snapshot.earlier,
     epoch: snapshot.epoch,
     refresh,
+    retry,
     loadEarlier,
     loadFull,
   };

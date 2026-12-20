@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, GitBranch, Loader2, Mic, MicOff, Plus, RefreshCw, Send, X } from 'lucide-react';
 import {
@@ -18,12 +18,24 @@ import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 
 export const NEW_WORKSTREAM_DRAFT_KEY = scopedDraftKey('global', 'new-workstream', 'modal');
+export const NEW_WORKSTREAM_PENDING_LAUNCH_KEY = scopedDraftKey(
+  'global',
+  'new-workstream',
+  'pending-launch'
+);
 const NEW_WORKSTREAM_DRAFT_VERSION = 'v1';
+const NEW_WORKSTREAM_PENDING_LAUNCH_VERSION = 'v1';
+const RELOAD_UNCERTAIN_DETAIL =
+  'A previous launch was interrupted before confirmation (for example, by a page reload). Check Workstreams before retrying to avoid starting a duplicate.';
 
 interface PersistedNewWorkstreamDraft {
   projectId: string;
   title: string;
   message: string;
+  selectedSub?: string;
+  model?: string;
+  effort?: string | null;
+  effortOptionId?: string | null;
   useWorktree: boolean;
   worktreeRef: string;
   branchName: string;
@@ -32,6 +44,132 @@ interface PersistedNewWorkstreamDraft {
     detail: string;
     duplicateConflict: boolean;
   } | null;
+}
+
+export interface PendingWorkstreamLaunchPayload {
+  projectId: string;
+  title: string;
+  prompt: string;
+  provider: string;
+  model: string;
+  effort: string | null;
+  effortOptionId: string | null;
+  useWorktree: boolean;
+  worktree: string;
+  branch: string;
+}
+
+export interface PersistedPendingWorkstreamLaunch {
+  clientRequestId: string;
+  payload: PendingWorkstreamLaunchPayload;
+  status: 'pending' | 'uncertain';
+  startedAt: string;
+  detail?: string;
+  duplicateConflict?: boolean;
+}
+
+type WorkstreamLaunchEvent =
+  | {
+      type: 'settled_success';
+      clientRequestId: string;
+      snapshot: DashboardSnapshot | null;
+      title: string;
+      prompt: string;
+    }
+  | {
+      type: 'settled_pre_delivery_failure';
+      clientRequestId: string;
+      message: string;
+    }
+  | {
+      type: 'settled_uncertain';
+      clientRequestId: string;
+      record: PersistedPendingWorkstreamLaunch;
+    };
+
+type WorkstreamLaunchSubscriber = (event: WorkstreamLaunchEvent) => void;
+
+const inFlightLaunchesByRequestId = new Map<string, Promise<void>>();
+const launchSubscribers = new Set<WorkstreamLaunchSubscriber>();
+let latestLaunchSnapshotHandler: ((snap: DashboardSnapshot) => void) | null = null;
+
+function notifyLaunchSubscribers(event: WorkstreamLaunchEvent): void {
+  for (const subscriber of launchSubscribers) {
+    try {
+      subscriber(event);
+    } catch {
+      // Ignore individual subscriber errors so other mounted listeners still settle cleanly.
+    }
+  }
+}
+
+export function isWorkstreamLaunchInFlight(clientRequestId?: string): boolean {
+  if (clientRequestId) return inFlightLaunchesByRequestId.has(clientRequestId);
+  return inFlightLaunchesByRequestId.size > 0;
+}
+
+export function readPendingWorkstreamLaunch(): PersistedPendingWorkstreamLaunch | null {
+  const saved = readScopedDraft(
+    NEW_WORKSTREAM_PENDING_LAUNCH_KEY,
+    NEW_WORKSTREAM_PENDING_LAUNCH_VERSION
+  );
+  if (!saved) return null;
+  try {
+    const parsed = JSON.parse(saved.value) as Partial<PersistedPendingWorkstreamLaunch>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (typeof parsed.clientRequestId !== 'string' || !parsed.clientRequestId.trim()) return null;
+    if (parsed.status !== 'pending' && parsed.status !== 'uncertain') return null;
+    const rawPayload = parsed.payload as Partial<PendingWorkstreamLaunchPayload> | undefined;
+    if (!rawPayload || typeof rawPayload !== 'object') return null;
+    const prompt = typeof rawPayload.prompt === 'string' ? rawPayload.prompt : '';
+    const projectId = typeof rawPayload.projectId === 'string' ? rawPayload.projectId : '';
+    if (!prompt.trim() && !projectId.trim()) return null;
+    return {
+      clientRequestId: parsed.clientRequestId,
+      status: parsed.status,
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : new Date().toISOString(),
+      ...(typeof parsed.detail === 'string' ? { detail: parsed.detail } : {}),
+      ...(parsed.duplicateConflict !== undefined
+        ? { duplicateConflict: Boolean(parsed.duplicateConflict) }
+        : {}),
+      payload: {
+        projectId,
+        title: typeof rawPayload.title === 'string' ? rawPayload.title : '',
+        prompt,
+        provider:
+          typeof rawPayload.provider === 'string' && rawPayload.provider ? rawPayload.provider : 'default',
+        model: typeof rawPayload.model === 'string' ? rawPayload.model : '',
+        effort: typeof rawPayload.effort === 'string' ? rawPayload.effort : null,
+        effortOptionId:
+          typeof rawPayload.effortOptionId === 'string' ? rawPayload.effortOptionId : null,
+        useWorktree: Boolean(rawPayload.useWorktree),
+        worktree:
+          typeof rawPayload.worktree === 'string' && rawPayload.worktree ? rawPayload.worktree : 'main',
+        branch: typeof rawPayload.branch === 'string' ? rawPayload.branch : '',
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writePendingWorkstreamLaunch(record: PersistedPendingWorkstreamLaunch): void {
+  writeScopedDraft(
+    NEW_WORKSTREAM_PENDING_LAUNCH_KEY,
+    JSON.stringify(record),
+    NEW_WORKSTREAM_PENDING_LAUNCH_VERSION,
+    ''
+  );
+}
+
+export function clearPendingWorkstreamLaunch(): void {
+  clearScopedDraft(NEW_WORKSTREAM_PENDING_LAUNCH_KEY);
+}
+
+export function resetNewWorkstreamLaunchTrackerForTest(): void {
+  inFlightLaunchesByRequestId.clear();
+  launchSubscribers.clear();
+  latestLaunchSnapshotHandler = null;
 }
 
 export function readNewWorkstreamDraft(): PersistedNewWorkstreamDraft | null {
@@ -59,6 +197,12 @@ export function readNewWorkstreamDraft(): PersistedNewWorkstreamDraft | null {
       projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
       title,
       message,
+      ...(typeof parsed.selectedSub === 'string' ? { selectedSub: parsed.selectedSub } : {}),
+      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
+      ...(parsed.effort !== undefined ? { effort: typeof parsed.effort === 'string' ? parsed.effort : null } : {}),
+      ...(parsed.effortOptionId !== undefined
+        ? { effortOptionId: typeof parsed.effortOptionId === 'string' ? parsed.effortOptionId : null }
+        : {}),
       useWorktree: Boolean(parsed.useWorktree),
       worktreeRef: typeof parsed.worktreeRef === 'string' && parsed.worktreeRef ? parsed.worktreeRef : 'main',
       branchName: typeof parsed.branchName === 'string' ? parsed.branchName : '',
@@ -167,6 +311,247 @@ export function shouldApplyWorkstreamModalOutcome(args: {
   };
 }
 
+function startTrackedWorkstreamLaunch(
+  record: PersistedPendingWorkstreamLaunch,
+  opts?: { confirmNotDelivered?: boolean }
+): Promise<void> {
+  const existing = inFlightLaunchesByRequestId.get(record.clientRequestId);
+  if (existing) return existing;
+
+  const pendingRecord: PersistedPendingWorkstreamLaunch = {
+    clientRequestId: record.clientRequestId,
+    payload: { ...record.payload },
+    status: 'pending',
+    startedAt: record.startedAt,
+  };
+
+  // Persist BEFORE dispatching POST /api/threads/start so a page reload or Escape+reopen
+  // before the response returns never loses the in-flight request identity or payload.
+  writePendingWorkstreamLaunch(pendingRecord);
+  writeNewWorkstreamDraft({
+    projectId: pendingRecord.payload.projectId,
+    title: pendingRecord.payload.title,
+    message: pendingRecord.payload.prompt,
+    selectedSub: pendingRecord.payload.provider,
+    model: pendingRecord.payload.model,
+    effort: pendingRecord.payload.effort,
+    effortOptionId: pendingRecord.payload.effortOptionId,
+    useWorktree: pendingRecord.payload.useWorktree,
+    worktreeRef: pendingRecord.payload.worktree,
+    branchName: pendingRecord.payload.branch,
+    uncertainLaunch: null,
+  });
+
+  const requestPayload = buildWorkstreamLaunchPayload({
+    projectId: pendingRecord.payload.projectId,
+    message: pendingRecord.payload.prompt,
+    title: pendingRecord.payload.title,
+    selectedSub: pendingRecord.payload.provider,
+    model: pendingRecord.payload.model,
+    effort: pendingRecord.payload.effort,
+    effortOptionId: pendingRecord.payload.effortOptionId,
+    useWorktree: pendingRecord.payload.useWorktree,
+    worktreeRef: pendingRecord.payload.worktree,
+    branchName: pendingRecord.payload.branch,
+    clientRequestId: pendingRecord.clientRequestId,
+    confirmNotDelivered: Boolean(opts?.confirmNotDelivered),
+  });
+
+  const promise = pr11Api
+    .startThreadWithEffort(requestPayload)
+    .then((res) => {
+      inFlightLaunchesByRequestId.delete(pendingRecord.clientRequestId);
+      clearPendingWorkstreamLaunch();
+      clearNewWorkstreamDraft();
+      const validSnap = isValidDashboardSnapshot(res.snapshot) ? res.snapshot : null;
+      if (validSnap) {
+        latestLaunchSnapshotHandler?.(validSnap);
+      } else {
+        void api
+          .getSnapshot()
+          .then((snap) => latestLaunchSnapshotHandler?.(snap))
+          .catch(() => undefined);
+      }
+      toast.success('Workstream launched in T3', {
+        description: pendingRecord.payload.title || pendingRecord.payload.prompt.slice(0, 80),
+      });
+      notifyLaunchSubscribers({
+        type: 'settled_success',
+        clientRequestId: pendingRecord.clientRequestId,
+        snapshot: validSnap,
+        title: pendingRecord.payload.title,
+        prompt: pendingRecord.payload.prompt,
+      });
+    })
+    .catch((err) => {
+      inFlightLaunchesByRequestId.delete(pendingRecord.clientRequestId);
+      const classified = classifyWorkstreamLaunchError(err);
+      if (classified.uncertain) {
+        const uncertainRecord: PersistedPendingWorkstreamLaunch = {
+          ...pendingRecord,
+          status: 'uncertain',
+          detail: classified.message,
+          duplicateConflict: classified.duplicateConflict,
+        };
+        writePendingWorkstreamLaunch(uncertainRecord);
+        writeNewWorkstreamDraft({
+          projectId: pendingRecord.payload.projectId,
+          title: pendingRecord.payload.title,
+          message: pendingRecord.payload.prompt,
+          selectedSub: pendingRecord.payload.provider,
+          model: pendingRecord.payload.model,
+          effort: pendingRecord.payload.effort,
+          effortOptionId: pendingRecord.payload.effortOptionId,
+          useWorktree: pendingRecord.payload.useWorktree,
+          worktreeRef: pendingRecord.payload.worktree,
+          branchName: pendingRecord.payload.branch,
+          uncertainLaunch: {
+            clientRequestId: pendingRecord.clientRequestId,
+            detail: classified.message,
+            duplicateConflict: classified.duplicateConflict,
+          },
+        });
+        toast.warning('Workstream launch could not be confirmed', {
+          description: classified.duplicateConflict
+            ? classified.message
+            : 'Your prompt was kept. Recheck Workstreams before retrying to avoid starting a duplicate.',
+        });
+        notifyLaunchSubscribers({
+          type: 'settled_uncertain',
+          clientRequestId: pendingRecord.clientRequestId,
+          record: uncertainRecord,
+        });
+      } else {
+        // Definite pre-delivery rejection (4xx or dispatchFailedBeforeDelivery): clear pending launch,
+        // keep the draft intact so the operator can edit and retry cleanly.
+        clearPendingWorkstreamLaunch();
+        writeNewWorkstreamDraft({
+          projectId: pendingRecord.payload.projectId,
+          title: pendingRecord.payload.title,
+          message: pendingRecord.payload.prompt,
+          selectedSub: pendingRecord.payload.provider,
+          model: pendingRecord.payload.model,
+          effort: pendingRecord.payload.effort,
+          effortOptionId: pendingRecord.payload.effortOptionId,
+          useWorktree: pendingRecord.payload.useWorktree,
+          worktreeRef: pendingRecord.payload.worktree,
+          branchName: pendingRecord.payload.branch,
+          uncertainLaunch: null,
+        });
+        toast.error('Could not start workstream', {
+          description: classified.message,
+        });
+        notifyLaunchSubscribers({
+          type: 'settled_pre_delivery_failure',
+          clientRequestId: pendingRecord.clientRequestId,
+          message: classified.message,
+        });
+      }
+    });
+
+  inFlightLaunchesByRequestId.set(pendingRecord.clientRequestId, promise);
+  return promise;
+}
+
+interface HydratedModalState {
+  projectId: string | undefined;
+  title: string;
+  selectedSub: string;
+  model: string;
+  effort: string | null;
+  effortOptionId: string | null;
+  useWorktree: boolean;
+  worktreeRef: string;
+  branchName: string;
+  message: string;
+  submitting: boolean;
+  activePendingRequestId: string | null;
+  uncertainLaunch: {
+    clientRequestId: string;
+    detail: string;
+    duplicateConflict: boolean;
+  } | null;
+  orphanedPendingToPromote: PersistedPendingWorkstreamLaunch | null;
+}
+
+function readHydratedModalState(): HydratedModalState {
+  const pending = readPendingWorkstreamLaunch();
+  if (pending) {
+    const isLiveInFlight =
+      pending.status === 'pending' && inFlightLaunchesByRequestId.has(pending.clientRequestId);
+    if (isLiveInFlight) {
+      return {
+        projectId: pending.payload.projectId,
+        title: pending.payload.title,
+        selectedSub: pending.payload.provider,
+        model: pending.payload.model,
+        effort: pending.payload.effort,
+        effortOptionId: pending.payload.effortOptionId,
+        useWorktree: pending.payload.useWorktree,
+        worktreeRef: pending.payload.worktree,
+        branchName: pending.payload.branch,
+        message: pending.payload.prompt,
+        submitting: true,
+        activePendingRequestId: pending.clientRequestId,
+        uncertainLaunch: null,
+        orphanedPendingToPromote: null,
+      };
+    }
+    const detail = pending.detail || RELOAD_UNCERTAIN_DETAIL;
+    const duplicateConflict = Boolean(pending.duplicateConflict);
+    return {
+      projectId: pending.payload.projectId,
+      title: pending.payload.title,
+      selectedSub: pending.payload.provider,
+      model: pending.payload.model,
+      effort: pending.payload.effort,
+      effortOptionId: pending.payload.effortOptionId,
+      useWorktree: pending.payload.useWorktree,
+      worktreeRef: pending.payload.worktree,
+      branchName: pending.payload.branch,
+      message: pending.payload.prompt,
+      submitting: false,
+      activePendingRequestId: null,
+      uncertainLaunch: {
+        clientRequestId: pending.clientRequestId,
+        detail,
+        duplicateConflict,
+      },
+      orphanedPendingToPromote:
+        pending.status === 'pending'
+          ? {
+              ...pending,
+              status: 'uncertain',
+              detail,
+              duplicateConflict,
+            }
+          : null,
+    };
+  }
+
+  const saved = readNewWorkstreamDraft();
+  return {
+    projectId: saved?.projectId,
+    title: saved?.title ?? '',
+    selectedSub: saved?.selectedSub ?? 'default',
+    model: saved?.model ?? '',
+    effort: saved?.effort ?? null,
+    effortOptionId: saved?.effortOptionId ?? null,
+    useWorktree: saved?.useWorktree ?? false,
+    worktreeRef: saved?.worktreeRef ?? 'main',
+    branchName: saved?.branchName ?? '',
+    message: saved?.message ?? '',
+    submitting: false,
+    activePendingRequestId: null,
+    uncertainLaunch: saved?.uncertainLaunch ?? null,
+    orphanedPendingToPromote: null,
+  };
+}
+
+function hasTrackedPendingOrInFlightLaunch(): boolean {
+  return inFlightLaunchesByRequestId.size > 0 || readPendingWorkstreamLaunch() !== null;
+}
+
 export function NewWorkstreamModal({
   open,
   onClose,
@@ -214,45 +599,84 @@ export function NewWorkstreamModal({
     return nonEmpty?.id ?? projects[0].id;
   }, [projects, workspaceFilter]);
 
-  const initialDraft = useMemo(() => (open ? readNewWorkstreamDraft() : null), []);
+  const initialHydration = useMemo(() => (open ? readHydratedModalState() : null), []);
   const resolveRestoredProjectId = useCallback(
-    (savedProjectId: string | undefined) => {
-      if (savedProjectId && projects.some((p) => p.id === savedProjectId)) return savedProjectId;
+    (savedProjectId: string | undefined, hasResumableDraft = false) => {
+      if (
+        hasResumableDraft &&
+        savedProjectId &&
+        (projects.length === 0 || projects.some((p) => p.id === savedProjectId))
+      ) {
+        return savedProjectId;
+      }
       return defaultProjectId;
     },
     [projects, defaultProjectId]
   );
 
-  const [projectId, setProjectId] = useState(() => resolveRestoredProjectId(initialDraft?.projectId));
-  const [title, setTitle] = useState(() => initialDraft?.title ?? '');
-  const [selectedSub, setSelectedSub] = useState<string>('default');
-  const [model, setModel] = useState('');
-  const [effort, setEffort] = useState<string | null>(null);
-  const [effortOptionId, setEffortOptionId] = useState<string | null>(null);
-  const [useWorktree, setUseWorktree] = useState(() => initialDraft?.useWorktree ?? false);
-  const [worktreeRef, setWorktreeRef] = useState(() => initialDraft?.worktreeRef ?? 'main');
-  const [branchName, setBranchName] = useState(() => initialDraft?.branchName ?? '');
-  const [message, setMessage] = useState(() => initialDraft?.message ?? '');
-  const [submitting, setSubmitting] = useState(false);
+  const initialHasResumableDraft = Boolean(
+    initialHydration &&
+      (initialHydration.submitting ||
+        initialHydration.uncertainLaunch !== null ||
+        initialHydration.title.trim().length > 0 ||
+        initialHydration.message.trim().length > 0)
+  );
+  const [projectId, setProjectId] = useState(() =>
+    resolveRestoredProjectId(initialHydration?.projectId, initialHasResumableDraft)
+  );
+  const [title, setTitle] = useState(() => initialHydration?.title ?? '');
+  const [selectedSub, setSelectedSub] = useState<string>(
+    () => initialHydration?.selectedSub ?? 'default'
+  );
+  const [model, setModel] = useState(() => initialHydration?.model ?? '');
+  const [effort, setEffort] = useState<string | null>(() => initialHydration?.effort ?? null);
+  const [effortOptionId, setEffortOptionId] = useState<string | null>(
+    () => initialHydration?.effortOptionId ?? null
+  );
+  const [useWorktree, setUseWorktree] = useState(() => initialHydration?.useWorktree ?? false);
+  const [worktreeRef, setWorktreeRef] = useState(() => initialHydration?.worktreeRef ?? 'main');
+  const [branchName, setBranchName] = useState(() => initialHydration?.branchName ?? '');
+  const [message, setMessage] = useState(() => initialHydration?.message ?? '');
+  const [submitting, setSubmitting] = useState(() => initialHydration?.submitting ?? false);
   const [rechecking, setRechecking] = useState(false);
   const [chunkReloadBlocked, setChunkReloadBlocked] = useState(false);
   const [uncertainLaunch, setUncertainLaunch] = useState<{
     clientRequestId: string;
     detail: string;
     duplicateConflict: boolean;
-  } | null>(() => initialDraft?.uncertainLaunch ?? null);
+  } | null>(() => initialHydration?.uncertainLaunch ?? null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
 
   const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
   const openSessionRef = useRef(0);
+  const hydratedForOpenRef = useRef(open);
+  const activePendingRequestIdRef = useRef<string | null>(
+    initialHydration?.activePendingRequestId ?? null
+  );
   const attemptClientRequestIdRef = useRef<string | null>(
-    initialDraft?.uncertainLaunch?.clientRequestId ?? null
+    initialHydration?.activePendingRequestId ??
+      initialHydration?.uncertainLaunch?.clientRequestId ??
+      null
   );
   const messageRef = useRef(message);
   messageRef.current = message;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onStartedRef = useRef(onStarted);
+  onStartedRef.current = onStarted;
   const hasUnsentWorkRef = useRef(false);
   hasUnsentWorkRef.current =
-    open && (message.trim().length > 0 || title.trim().length > 0 || uncertainLaunch !== null);
+    open &&
+    (submitting ||
+      message.trim().length > 0 ||
+      title.trim().length > 0 ||
+      uncertainLaunch !== null);
+
+  // Keep the module-level snapshot sink up to date so even launches completing after unmount
+  // deliver their fresh snapshot back to the application.
+  latestLaunchSnapshotHandler = onSnapshot;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -260,6 +684,12 @@ export function NewWorkstreamModal({
       mountedRef.current = false;
     };
   }, []);
+
+  // Promote any orphaned pre-reload 'pending' launch record to persisted 'uncertain' on initial mount.
+  useEffect(() => {
+    if (!open || !initialHydration?.orphanedPendingToPromote) return;
+    writePendingWorkstreamLaunch(initialHydration.orphanedPendingToPromote);
+  }, [open, initialHydration]);
 
   // Register live unsent-work guard so `vite:preloadError` never auto-reloads and wipes a typed prompt.
   useEffect(() => {
@@ -276,81 +706,224 @@ export function NewWorkstreamModal({
     };
   }, [open]);
 
-  // Persist unsent modal prompt so even a manual/unexpected reload preserves it; clear when empty.
-  useEffect(() => {
-    if (!open) return;
-    writeNewWorkstreamDraft({
-      projectId,
-      title,
-      message,
-      useWorktree,
-      worktreeRef,
-      branchName,
-      uncertainLaunch,
-    });
-  }, [open, projectId, title, message, useWorktree, worktreeRef, branchName, uncertainLaunch]);
-
   const handleClose = useCallback(() => {
-    hasUnsentWorkRef.current = false;
-    clearNewWorkstreamDraft();
+    if (!hasTrackedPendingOrInFlightLaunch()) {
+      hasUnsentWorkRef.current = false;
+      clearNewWorkstreamDraft();
+    }
     setChunkReloadBlocked(false);
     onClose();
   }, [onClose]);
 
   const clearUncertainAttempt = () => {
-    if (uncertainLaunch) setUncertainLaunch(null);
+    if (uncertainLaunch) {
+      setUncertainLaunch(null);
+      clearPendingWorkstreamLaunch();
+    }
     attemptClientRequestIdRef.current = null;
   };
 
+  const handleDiscardUncertainLaunch = () => {
+    clearPendingWorkstreamLaunch();
+    clearNewWorkstreamDraft();
+    activePendingRequestIdRef.current = null;
+    attemptClientRequestIdRef.current = null;
+    hasUnsentWorkRef.current = false;
+    setUncertainLaunch(null);
+    setSubmitting(false);
+    setProjectId(defaultProjectId);
+    setTitle('');
+    setSelectedSub('default');
+    setModel('');
+    setEffort(null);
+    setEffortOptionId(null);
+    setUseWorktree(false);
+    setWorktreeRef('main');
+    setBranchName('');
+    setMessage('');
+    messageRef.current = '';
+  };
+
   const voice = useVoiceRecorder((transcript) => {
-    clearUncertainAttempt();
+    if (submitting || uncertainLaunch) return;
     hasUnsentWorkRef.current = true;
     setMessage((prev) => (prev ? `${prev} ${transcript}` : transcript));
     toast.success('Voice transcribed locally', { description: transcript.slice(0, 90) });
     setTimeout(() => promptRef.current?.focus(), 30);
   });
 
-  const wasOpenRef = useRef(false);
+  const wasOpenRef = useRef(open);
   const voiceStopRef = useRef(voice.stop);
   voiceStopRef.current = voice.stop;
 
-  // Reset form ONLY when modal transitions closed -> open so SSE refreshes never wipe a draft prompt.
-  // Restore any persisted prompt left behind by an unexpected page reload while the modal was open.
-  // Increment openSessionRef on every open/close transition so late responses from an earlier modal
-  // session can never close a reopened modal or wipe a newly typed prompt.
+  // Subscribe to module-level launch settlements so Escape+reopen (or unmount/remount) reflects
+  // live in-flight completions, uncertain outcomes, and definite pre-delivery rejections cleanly.
+  useEffect(() => {
+    const subscriber: WorkstreamLaunchSubscriber = (event) => {
+      if (!mountedRef.current) return;
+      if (event.type === 'settled_success') {
+        const matchesActive =
+          activePendingRequestIdRef.current === event.clientRequestId ||
+          attemptClientRequestIdRef.current === event.clientRequestId;
+        if (!matchesActive) return;
+        activePendingRequestIdRef.current = null;
+        attemptClientRequestIdRef.current = null;
+        hasUnsentWorkRef.current = false;
+        setSubmitting(false);
+        setUncertainLaunch(null);
+        setProjectId('');
+        setTitle('');
+        setSelectedSub('default');
+        setModel('');
+        setEffort(null);
+        setEffortOptionId(null);
+        setUseWorktree(false);
+        setWorktreeRef('main');
+        setBranchName('');
+        setMessage('');
+        messageRef.current = '';
+        if (openRef.current) {
+          onCloseRef.current();
+          onStartedRef.current?.();
+        }
+        return;
+      }
+      if (event.type === 'settled_pre_delivery_failure') {
+        if (activePendingRequestIdRef.current !== event.clientRequestId) return;
+        activePendingRequestIdRef.current = null;
+        attemptClientRequestIdRef.current = null;
+        setSubmitting(false);
+        setUncertainLaunch(null);
+        return;
+      }
+      if (event.type === 'settled_uncertain') {
+        if (activePendingRequestIdRef.current !== event.clientRequestId) return;
+        activePendingRequestIdRef.current = null;
+        attemptClientRequestIdRef.current = event.clientRequestId;
+        setSubmitting(false);
+        setUncertainLaunch({
+          clientRequestId: event.clientRequestId,
+          detail: event.record.detail ?? 'Request failed',
+          duplicateConflict: Boolean(event.record.duplicateConflict),
+        });
+      }
+    };
+    launchSubscribers.add(subscriber);
+    return () => {
+      launchSubscribers.delete(subscriber);
+    };
+  }, []);
+
+  // Reset/hydrate form ONLY when modal transitions closed -> open so SSE refreshes never wipe a draft.
+  // Restore any live in-flight launch, orphaned pre-reload pending launch (promoted to uncertain),
+  // or persisted unsent draft. Never clear a pending/in-flight/uncertain launch on Escape/close!
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       openSessionRef.current += 1;
-      const saved = readNewWorkstreamDraft();
-      attemptClientRequestIdRef.current = saved?.uncertainLaunch?.clientRequestId ?? null;
-      setProjectId(resolveRestoredProjectId(saved?.projectId));
-      setTitle(saved?.title ?? '');
-      setSelectedSub('default');
-      setModel('');
-      setEffort(null);
-      setEffortOptionId(null);
-      setUseWorktree(saved?.useWorktree ?? false);
-      setWorktreeRef(saved?.worktreeRef ?? 'main');
-      setBranchName(saved?.branchName ?? '');
-      setMessage(saved?.message ?? '');
-      setSubmitting(false);
+      hydratedForOpenRef.current = false;
+      const hydrated = readHydratedModalState();
+      if (hydrated.orphanedPendingToPromote) {
+        writePendingWorkstreamLaunch(hydrated.orphanedPendingToPromote);
+      }
+      activePendingRequestIdRef.current = hydrated.activePendingRequestId;
+      attemptClientRequestIdRef.current =
+        hydrated.activePendingRequestId ?? hydrated.uncertainLaunch?.clientRequestId ?? null;
+      const hasResumableDraft = Boolean(
+        hydrated.submitting ||
+          hydrated.uncertainLaunch !== null ||
+          hydrated.title.trim().length > 0 ||
+          hydrated.message.trim().length > 0
+      );
+      setProjectId(resolveRestoredProjectId(hydrated.projectId, hasResumableDraft));
+      setTitle(hydrated.title);
+      setSelectedSub(hydrated.selectedSub);
+      setModel(hydrated.model);
+      setEffort(hydrated.effort);
+      setEffortOptionId(hydrated.effortOptionId);
+      setUseWorktree(hydrated.useWorktree);
+      setWorktreeRef(hydrated.worktreeRef);
+      setBranchName(hydrated.branchName);
+      setMessage(hydrated.message);
+      messageRef.current = hydrated.message;
+      setSubmitting(hydrated.submitting);
       setRechecking(false);
       setChunkReloadBlocked(false);
-      setUncertainLaunch(saved?.uncertainLaunch ?? null);
-      setTimeout(() => promptRef.current?.focus(), 40);
+      setUncertainLaunch(hydrated.uncertainLaunch);
     } else if (!open && wasOpenRef.current) {
       openSessionRef.current += 1;
-      attemptClientRequestIdRef.current = null;
-      hasUnsentWorkRef.current = false;
-      clearNewWorkstreamDraft();
-      setSubmitting(false);
+      hydratedForOpenRef.current = false;
+      if (!hasTrackedPendingOrInFlightLaunch()) {
+        activePendingRequestIdRef.current = null;
+        attemptClientRequestIdRef.current = null;
+        hasUnsentWorkRef.current = false;
+        clearNewWorkstreamDraft();
+        setProjectId('');
+        setTitle('');
+        setSelectedSub('default');
+        setModel('');
+        setEffort(null);
+        setEffortOptionId(null);
+        setUseWorktree(false);
+        setWorktreeRef('main');
+        setBranchName('');
+        setMessage('');
+        messageRef.current = '';
+        setSubmitting(false);
+        setUncertainLaunch(null);
+      }
       setRechecking(false);
       setChunkReloadBlocked(false);
-      setUncertainLaunch(null);
       voiceStopRef.current();
     }
     wasOpenRef.current = open;
   }, [open, resolveRestoredProjectId]);
+
+  // Persist unsent modal prompt so even a manual/unexpected reload preserves it; clear when empty.
+  // Skips the stale transition commit right as the modal reopens so already-launched state cannot
+  // be written back over cleared sessionStorage before the freshly hydrated state renders.
+  useEffect(() => {
+    if (!open) return;
+    if (!hydratedForOpenRef.current) {
+      hydratedForOpenRef.current = true;
+      return;
+    }
+    if (submitting || uncertainLaunch) return;
+    writeNewWorkstreamDraft({
+      projectId,
+      title,
+      message,
+      selectedSub,
+      model,
+      effort,
+      effortOptionId,
+      useWorktree,
+      worktreeRef,
+      branchName,
+      uncertainLaunch: null,
+    });
+  }, [
+    open,
+    submitting,
+    uncertainLaunch,
+    projectId,
+    title,
+    message,
+    selectedSub,
+    model,
+    effort,
+    effortOptionId,
+    useWorktree,
+    worktreeRef,
+    branchName,
+  ]);
+
+  // Focus the prompt synchronously on open so no keystroke gap exists after lazy chunk mount.
+  const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+  useIsoLayoutEffect(() => {
+    if (open && !submitting && !uncertainLaunch) {
+      promptRef.current?.focus();
+    }
+  }, [open, submitting, uncertainLaunch]);
 
   // If projects finish syncing while modal is open and no project was selected yet, pre-fill default
   useEffect(() => {
@@ -361,6 +934,7 @@ export function NewWorkstreamModal({
 
   // Immediately clear or replace retired models/providers from in-memory launcher state on catalog update.
   useEffect(() => {
+    if (submitting || uncertainLaunch) return;
     if (providerCatalog.length === 0 || selectedSub === 'default') return;
     const reconciled = reconcileSelectionWithCatalog(providerCatalog, {
       providerId: selectedSub,
@@ -380,7 +954,7 @@ export function NewWorkstreamModal({
     setModel(reconciled.model);
     setEffort(reconciled.effort);
     setEffortOptionId(reconciled.effortOptionId);
-  }, [providerCatalog, selectedSub, model, effort, effortOptionId]);
+  }, [providerCatalog, selectedSub, model, effort, effortOptionId, submitting, uncertainLaunch]);
 
   useEffect(() => {
     if (!open) return;
@@ -406,8 +980,7 @@ export function NewWorkstreamModal({
     reuseClientRequestId?: string,
     opts?: { confirmNotDelivered?: boolean }
   ) => {
-    if (submitting || !hasValidFields) return;
-    const launchSession = openSessionRef.current;
+    if (submitting || inFlightLaunchesByRequestId.size > 0 || !hasValidFields) return;
     const trimmedMessage = message.trim();
     const trimmedTitle = title.trim();
     const clientRequestId =
@@ -415,76 +988,31 @@ export function NewWorkstreamModal({
       attemptClientRequestIdRef.current ??
       createWorkstreamClientRequestId();
     attemptClientRequestIdRef.current = clientRequestId;
+    activePendingRequestIdRef.current = clientRequestId;
     const isExplicitPostCheckRetry = Boolean(reuseClientRequestId && opts?.confirmNotDelivered);
     setSubmitting(true);
-    try {
-      const res = await pr11Api.startThreadWithEffort(
-        buildWorkstreamLaunchPayload({
+    setUncertainLaunch(null);
+
+    await startTrackedWorkstreamLaunch(
+      {
+        clientRequestId,
+        status: 'pending',
+        startedAt: new Date().toISOString(),
+        payload: {
           projectId,
-          message: trimmedMessage,
           title: trimmedTitle,
-          selectedSub,
-          model,
+          prompt: trimmedMessage,
+          provider: selectedSub,
+          model: model.trim(),
           effort,
           effortOptionId,
           useWorktree,
-          worktreeRef,
-          branchName,
-          clientRequestId,
-          confirmNotDelivered: isExplicitPostCheckRetry,
-        })
-      );
-      if (isValidDashboardSnapshot(res.snapshot)) {
-        onSnapshot(res.snapshot);
-      } else {
-        void api.getSnapshot().then(onSnapshot).catch(() => undefined);
-      }
-      toast.success('Workstream launched in T3', {
-        description: trimmedTitle || trimmedMessage.slice(0, 80),
-      });
-      const outcome = shouldApplyWorkstreamModalOutcome({
-        mounted: mountedRef.current,
-        currentSession: openSessionRef.current,
-        launchSession,
-        currentPrompt: messageRef.current,
-        launchedPrompt: trimmedMessage,
-      });
-      if (outcome.updateModalState) {
-        attemptClientRequestIdRef.current = null;
-        setUncertainLaunch(null);
-        setSubmitting(false);
-        if (outcome.closeModal) {
-          handleClose();
-          onStarted?.();
-        }
-      }
-    } catch (err) {
-      const classified = classifyWorkstreamLaunchError(err);
-      if (classified.uncertain) {
-        toast.warning('Workstream launch could not be confirmed', {
-          description: classified.duplicateConflict
-            ? classified.message
-            : 'Your prompt was kept. Recheck Workstreams before retrying to avoid starting a duplicate.',
-        });
-      } else {
-        toast.error('Could not start workstream', {
-          description: classified.message,
-        });
-      }
-      if (mountedRef.current && openSessionRef.current === launchSession) {
-        setSubmitting(false);
-        if (classified.uncertain) {
-          setUncertainLaunch({
-            clientRequestId,
-            detail: classified.message,
-            duplicateConflict: classified.duplicateConflict,
-          });
-        } else {
-          attemptClientRequestIdRef.current = null;
-          setUncertainLaunch(null);
-        }
-      }
-    }
+          worktree: worktreeRef.trim() || 'main',
+          branch: branchName.trim(),
+        },
+      },
+      { confirmNotDelivered: isExplicitPostCheckRetry }
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -573,7 +1101,7 @@ export function NewWorkstreamModal({
                       <select
                         id="nw-project"
                         value={projectId}
-                        disabled={submitting}
+                        disabled={submitting || Boolean(uncertainLaunch)}
                         onChange={(e) => {
                           clearUncertainAttempt();
                           setProjectId(e.target.value);
@@ -608,7 +1136,7 @@ export function NewWorkstreamModal({
                         triggerVariant="field"
                         side="bottom"
                         align="end"
-                        disabled={submitting}
+                        disabled={submitting || Boolean(uncertainLaunch)}
                         onRefreshCatalog={() => onRefreshCatalog?.(false)}
                         allowProjectDefault
                         projectDefaultSelected={selectedSub === 'default'}
@@ -644,8 +1172,9 @@ export function NewWorkstreamModal({
                         maxLength={160}
                         value={title}
                         disabled={submitting}
+                        readOnly={Boolean(uncertainLaunch)}
                         onChange={(e) => {
-                          clearUncertainAttempt();
+                          if (uncertainLaunch) return;
                           const nextTitle = e.target.value;
                           hasUnsentWorkRef.current =
                             nextTitle.trim().length > 0 || messageRef.current.trim().length > 0;
@@ -661,7 +1190,7 @@ export function NewWorkstreamModal({
                         <input
                           type="checkbox"
                           checked={useWorktree}
-                          disabled={submitting}
+                          disabled={submitting || Boolean(uncertainLaunch)}
                           onChange={(e) => {
                             clearUncertainAttempt();
                             setUseWorktree(e.target.checked);
@@ -688,8 +1217,9 @@ export function NewWorkstreamModal({
                           type="text"
                           value={worktreeRef}
                           disabled={submitting}
+                          readOnly={Boolean(uncertainLaunch)}
                           onChange={(e) => {
-                            clearUncertainAttempt();
+                            if (uncertainLaunch) return;
                             setWorktreeRef(e.target.value);
                           }}
                           placeholder="main"
@@ -708,8 +1238,9 @@ export function NewWorkstreamModal({
                           type="text"
                           value={branchName}
                           disabled={submitting}
+                          readOnly={Boolean(uncertainLaunch)}
                           onChange={(e) => {
-                            clearUncertainAttempt();
+                            if (uncertainLaunch) return;
                             setBranchName(e.target.value);
                           }}
                           placeholder="feat/my-task"
@@ -731,7 +1262,7 @@ export function NewWorkstreamModal({
                         <button
                           type="button"
                           onClick={() => (voice.recording ? voice.stop() : void voice.start())}
-                          disabled={voice.transcribing || submitting}
+                          disabled={voice.transcribing || submitting || Boolean(uncertainLaunch)}
                           className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                             voice.recording
                               ? 'bg-[var(--u-urgent-strong)] text-[var(--on-urgent)]'
@@ -759,8 +1290,9 @@ export function NewWorkstreamModal({
                       rows={5}
                       value={message}
                       disabled={submitting}
+                      readOnly={Boolean(uncertainLaunch)}
                       onChange={(e) => {
-                        clearUncertainAttempt();
+                        if (uncertainLaunch) return;
                         const nextMessage = e.target.value;
                         messageRef.current = nextMessage;
                         hasUnsentWorkRef.current =
@@ -803,6 +1335,21 @@ export function NewWorkstreamModal({
                           Dismiss
                         </button>
                       </div>
+                    </div>
+                  )}
+
+                  {submitting && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-pending-launch
+                      className="flex items-center gap-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]"
+                    >
+                      <Loader2 className="size-3.5 shrink-0 motion-safe:animate-spin" aria-hidden />
+                      <span>
+                        Launching workstream in T3… Waiting for confirmation before allowing another
+                        launch.
+                      </span>
                     </div>
                   )}
 
@@ -850,6 +1397,15 @@ export function NewWorkstreamModal({
                             Retry launch
                           </button>
                         )}
+                        <button
+                          type="button"
+                          data-discard-uncertain-launch
+                          disabled={submitting}
+                          onClick={handleDiscardUncertainLaunch}
+                          className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium opacity-80 hover:opacity-100 disabled:opacity-50"
+                        >
+                          Discard &amp; start fresh
+                        </button>
                       </div>
                     </div>
                   )}

@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
-import type { DecisionChoice } from '@/lib/api';
+import { getNativeUserInputQuestionsHash, readCardDraft, writeCardDraft } from '@/lib/draft-store';
+import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
   applyReviewLatestToDraft,
@@ -59,6 +59,14 @@ export function useDecisionDraft(card: InboxCard | null) {
   const rows: RowModel[] = useMemo(() => (card ? buildRowModels(card) : []), [card]);
   const rowsRef = useRef<RowModel[]>(rows);
   rowsRef.current = rows;
+  const currentQuestionsHash = useMemo(() => getNativeUserInputQuestionsHash(card), [card]);
+  const currentQuestionsHashRef = useRef<string | null>(currentQuestionsHash);
+  currentQuestionsHashRef.current = currentQuestionsHash;
+  const nativeQuestionStale = Boolean(
+    currentQuestionsHash &&
+      draft.note.trim().length > 0 &&
+      draft.baseQuestionsHash !== currentQuestionsHash
+  );
   const pending = useMemo(() => pendingRows(rows, draft), [rows, draft]);
   const built = useMemo(() => buildSelections(rows, draft), [rows, draft]);
   const staleRows = useMemo(
@@ -133,9 +141,93 @@ export function useDecisionDraft(card: InboxCard | null) {
     });
   }, []);
 
-  const setNote = useCallback((note: string) => {
-    setDraft((current) => (current.note === note ? current : { ...current, note }));
+  const setNote = useCallback((note: string, opts?: { baseQuestionsHash?: string | null }) => {
+    const liveQuestionsHash = currentQuestionsHashRef.current;
+    setDraft((current) => {
+      const nextHash =
+        note.trim() === ''
+          ? undefined
+          : opts && opts.baseQuestionsHash !== undefined
+            ? opts.baseQuestionsHash
+            : (liveQuestionsHash ?? undefined);
+      if (current.note === note && current.baseQuestionsHash === nextHash) return current;
+      const next: DecisionDraft = { ...current, note };
+      if (nextHash !== undefined) next.baseQuestionsHash = nextHash;
+      else delete next.baseQuestionsHash;
+      return next;
+    });
   }, []);
+
+  const acknowledgeNativeQuestion = useCallback(() => {
+    const liveQuestionsHash = currentQuestionsHashRef.current;
+    if (!liveQuestionsHash) return;
+    setDraft((current) => {
+      if (current.baseQuestionsHash === liveQuestionsHash) return current;
+      return { ...current, baseQuestionsHash: liveQuestionsHash };
+    });
+  }, []);
+
+  /**
+   * Restores queued or failed decision selections back into the draft for editing WITHOUT
+   * silently overwriting each item's original `baseDefaultAction` with a newer proposal.
+   */
+  const restoreSelections = useCallback(
+    (
+      selectionsToRestore: DecisionSelection[],
+      opts?: { replaceExisting?: boolean; baseDefaults?: Record<string, string> }
+    ) => {
+      const currentRows = rowsRef.current;
+      setDraft((current) => {
+        const nextRows: Record<string, RowDraft> = opts?.replaceExisting ? {} : { ...current.rows };
+        const nextReopened = opts?.replaceExisting ? [] : current.reopened.slice();
+        for (const sel of selectionsToRestore) {
+          const rowModel = currentRows.find((r) => r.index === sel.index);
+          if (rowModel?.answered) continue;
+          if (
+            sel.choice !== 'default' &&
+            sel.choice !== 'approve' &&
+            sel.choice !== 'override' &&
+            sel.choice !== 'hold' &&
+            sel.choice !== 'done'
+          ) {
+            continue;
+          }
+          const priorRevision = rowModel ? rowRevision(rowModel) : null;
+          const baseAnsweredAt =
+            sel.expectedPriorAnsweredAt !== undefined
+              ? sel.expectedPriorAnsweredAt
+              : priorRevision;
+          const restored: RowDraft = {
+            choice: sel.choice,
+            text:
+              sel.choice === 'override' && typeof sel.overrideText === 'string'
+                ? sel.overrideText
+                : '',
+            baseAnsweredAt,
+          };
+          if (sel.choice === 'approve' || sel.choice === 'default') {
+            const explicitBase = opts?.baseDefaults?.[String(sel.index)];
+            const baseDefault =
+              explicitBase !== undefined
+                ? explicitBase
+                : sel.awaitOperator
+                  ? (rowModel ? rowDefaultAction(rowModel) : undefined)
+                  : sel.expectedDefaultAction;
+            if (baseDefault !== undefined) {
+              restored.baseDefaultAction = baseDefault;
+            }
+          }
+          nextRows[String(sel.index)] = restored;
+        }
+        return {
+          ...current,
+          rows: nextRows,
+          reopened: nextReopened,
+        };
+      });
+    },
+    []
+  );
 
   const reopen = useCallback((index: number) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
@@ -223,11 +315,15 @@ export function useDecisionDraft(card: InboxCard | null) {
     rows,
     pending,
     staleRows,
+    currentQuestionsHash,
+    nativeQuestionStale,
     selections: built.selections,
     problems: built.problems,
     setChoice,
     setText,
     setNote,
+    acknowledgeNativeQuestion,
+    restoreSelections,
     reopen,
     closeReopened,
     reviewLatest,

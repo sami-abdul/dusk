@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createElement } from 'react';
+import { act, Children, createElement, isValidElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
@@ -29,8 +31,13 @@ import {
 import {
   buildWorkstreamLaunchPayload,
   clearNewWorkstreamDraft,
+  clearPendingWorkstreamLaunch,
+  isWorkstreamLaunchInFlight,
+  NEW_WORKSTREAM_PENDING_LAUNCH_KEY,
   NewWorkstreamModal,
   readNewWorkstreamDraft,
+  readPendingWorkstreamLaunch,
+  resetNewWorkstreamLaunchTrackerForTest,
   writeNewWorkstreamDraft,
 } from '@/components/NewWorkstreamModal';
 import {
@@ -40,6 +47,7 @@ import {
   WorkstreamsView,
 } from '@/components/WorkstreamsView';
 import {
+  buildExpectedReplyItems,
   clearAllSentHistory,
   shouldKeepCardOpenOnReply,
   useCardReply,
@@ -78,6 +86,7 @@ import {
   rowDraftStaleReason,
   selectSafeDefaults,
 } from '@/components/decision/logic';
+import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
 import {
   buildCardStatusGuard,
@@ -85,7 +94,13 @@ import {
   CardDetail,
 } from '@/components/inbox/CardDetail';
 import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import {
+  clearThreadTimelineCache,
+  createThreadTimelineController,
+} from '@/components/inbox/useThreadTimeline';
+import { PendingModalOverlay, ViewSkeleton } from '@/components/LoadingSkeleton';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { CopyAction } from '@/components/rich/CopyAction';
 import { ImageGallery } from '@/components/rich/ImageCard';
 import { RichContent } from '@/components/rich/RichContent';
 import {
@@ -115,15 +130,24 @@ import {
 } from '@/lib/chunk-recovery';
 import {
   clearAllScopedDrafts,
+  computeNativeQuestionsHash,
+  getNativeUserInputQuestionsHash,
   hasUnsentComposerInput,
   preserveRetiredWorkspaceDrafts,
   readScopedDraft,
   scopedDraftKey,
   sha256Hex,
+  simpleTextHash,
   subscribeDraftMigrations,
   writeCardDraft,
   writeScopedDraft,
 } from '@/lib/draft-store';
+import {
+  installShortcutGuard,
+  isShortcutSuppressedAfterInvoluntaryBlur,
+  notifyEditableContainerUnmounting,
+  resetShortcutGuardForTest,
+} from '@/lib/shortcut-guard';
 import { FluidProvider } from '@/lib/fluid-provider';
 import {
   type EventSourceLike,
@@ -162,7 +186,9 @@ function installSessionStorage() {
     },
   };
   vi.stubGlobal('window', {
+    HTMLIFrameElement: class {},
     sessionStorage,
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
     addEventListener: () => {},
     removeEventListener: () => {},
   });
@@ -240,6 +266,7 @@ function makeComms(overrides: Partial<CommsItem> = {}): CommsItem {
     subject: overrides.subject ?? 'Quarterly schedule confirmation',
     preview: overrides.preview ?? 'Confirming the synthetic schedule for next week.',
     fullText: overrides.fullText ?? 'Hi Partner Alpha, confirming the synthetic schedule for next week.',
+    ...(overrides.sourceMessageId !== undefined ? { sourceMessageId: overrides.sourceMessageId } : {}),
     sourceFile: overrides.sourceFile ?? null,
     threadId: overrides.threadId ?? 'th-comms-1',
     threadLink: overrides.threadLink ?? 't3-thread://v2/local/th-comms-1',
@@ -304,6 +331,9 @@ afterEach(() => {
   clearAllCardOutboxes();
   clearAllSentHistory();
   clearSettleT3Notices();
+  clearThreadTimelineCache();
+  resetNewWorkstreamLaunchTrackerForTest();
+  resetShortcutGuardForTest();
   setActiveChunkRecoveryCardId(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -4713,5 +4743,1386 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     expect(src).toContain("active.closest<HTMLElement>('[data-palette-result]')");
     expect(src).toContain('onFocus={() => onActivate(index)}');
     expect(src).toContain("scrollIntoView({ block: 'nearest' })");
+  });
+});
+
+describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
+  type ElementProps = Record<string, unknown> & { children?: ReactNode };
+  function findElementByProp(
+    node: ReactNode,
+    predicate: (props: ElementProps, type: unknown) => boolean
+  ): ElementProps | undefined {
+    for (const child of Children.toArray(node)) {
+      if (!isValidElement<ElementProps>(child)) continue;
+      if (predicate(child.props, child.type)) return child.props;
+      if (child.props.children) {
+        const found = findElementByProp(child.props.children, predicate);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  }
+
+  it('1. pending-dialog: ViewSkeleton/PendingModalOverlay renders interactive loading dialog, traps/blocks background keys, cancels on Escape & restores focus, and App sets inert', async () => {
+    // 1a. Verify SSR dialog attributes across all 3 lazy overlay variants
+    for (const [view, label] of [
+      ['overlay', 'Command Palette'],
+      ['drawer', 'Activity Drawer'],
+      ['modal', 'New Workstream'],
+    ] as const) {
+      const html = renderToStaticMarkup(
+        <ViewSkeleton view={view} label={label} onCancel={() => {}} />
+      );
+      expect(html).toContain(`data-loading-skeleton="view-${view}"`);
+      expect(html).toContain('role="dialog"');
+      expect(html).toContain('aria-modal="true"');
+      expect(html).toContain('aria-busy="true"');
+      expect(html).toContain(`aria-label="Loading ${label}"`);
+      expect(html).toContain('tabindex="-1"');
+      expect(html).toContain('data-pending-dialog-cancel');
+      expect(html).toContain('>Cancel<');
+    }
+
+    // 1b. Verify synchronous useLayoutEffect focus capture, keystroke blocking, and Escape cancel + focus restore
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    class FakeNode {
+      children: FakeNode[] = [];
+      parentNode: FakeNode | null = null;
+      isConnected = true;
+      contains(other: unknown): boolean {
+        if (other === this) return true;
+        return this.children.some((c) => c.contains(other));
+      }
+    }
+    class FakeElement extends FakeNode {
+      attrs = new Map<string, string>();
+      constructor(public tagName: string) {
+        super();
+      }
+      focus = vi.fn(() => {
+        activeEl = this;
+      });
+      hasAttribute(name: string) {
+        return this.attrs.has(name);
+      }
+      getAttribute(name: string) {
+        return this.attrs.get(name) ?? null;
+      }
+      closest(_sel: string) {
+        return null;
+      }
+      querySelectorAll(_sel: string) {
+        return [];
+      }
+    }
+    const composerTextarea = new FakeElement('TEXTAREA');
+    const dialogHost = new FakeElement('DIV');
+    let activeEl: FakeElement | null = composerTextarea;
+
+    const listeners = new Map<string, Set<EventListener>>();
+    const winStub = {
+      HTMLIFrameElement: class {},
+      addEventListener: (type: string, fn: EventListener) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    const docStub = {
+      body: new FakeElement('BODY'),
+      documentElement: new FakeElement('HTML'),
+      get activeElement() {
+        return activeEl;
+      },
+      contains: (node: unknown) => node === composerTextarea || node === dialogHost,
+    };
+    vi.stubGlobal('Node', FakeNode);
+    vi.stubGlobal('HTMLElement', FakeElement);
+    vi.stubGlobal('window', winStub);
+    vi.stubGlobal('document', docStub);
+
+    const onCancel = vi.fn();
+    let capturedTree: ReactNode;
+    function PendingHarness() {
+      capturedTree = PendingModalOverlay({
+        view: 'overlay',
+        label: 'Command Palette',
+        onCancel,
+        children: createElement('div', null, 'Loading body'),
+      });
+      return null;
+    }
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+
+    // Manually attach the captured ref during mount by exercising PendingModalOverlay with a real ref hook
+    // (React's hostless root runs useLayoutEffect synchronously!)
+    await act(async () => {
+      root.render(<PendingHarness />);
+    });
+    const dialogProps = findElementByProp(capturedTree, (p) => p.role === 'dialog');
+    expect(dialogProps).toBeDefined();
+    expect(dialogProps?.['aria-modal']).toBe('true');
+    expect(dialogProps?.['aria-busy']).toBe('true');
+    expect(dialogProps?.['aria-label']).toBe('Loading Command Palette');
+    expect(dialogProps?.tabIndex).toBe(-1);
+
+    // Attach dialogHost to the dialogRef and re-run mount cleanly so useLayoutEffect sees dialogRef.current
+    const refObj = dialogProps?.ref as { current: unknown } | undefined;
+    expect(refObj).toBeDefined();
+    if (refObj) refObj.current = dialogHost;
+
+    // Trigger effect with dialogHost present by mounting a second harness that sets ref synchronously
+    await act(async () => {
+      root.unmount();
+    });
+    const keydownListeners = new Set<EventListener>();
+    winStub.addEventListener = (type: string, fn: EventListener) => {
+      if (type === 'keydown') keydownListeners.add(fn);
+    };
+    winStub.removeEventListener = (type: string, fn: EventListener) => {
+      if (type === 'keydown') keydownListeners.delete(fn);
+    };
+    activeEl = composerTextarea;
+
+    const root2 = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    function PendingHarnessWithRef() {
+      const tree = PendingModalOverlay({
+        view: 'overlay',
+        label: 'Command Palette',
+        onCancel,
+        children: createElement('div', null, 'Loading body'),
+      });
+      const dlg = findElementByProp(tree, (p) => p.role === 'dialog');
+      const r = dlg?.ref as { current: unknown } | undefined;
+      if (r && !r.current) r.current = dialogHost;
+      return null;
+    }
+    await act(async () => {
+      root2.render(<PendingHarnessWithRef />);
+    });
+
+    // Dialog container was focused synchronously in useLayoutEffect (NOT setTimeout!)
+    expect(dialogHost.focus).toHaveBeenCalledTimes(1);
+    expect(activeEl).toBe(dialogHost);
+    expect(keydownListeners.size).toBe(1);
+
+    // Stray keystrokes targeting the background composer textarea are blocked (preventDefault + stopPropagation)
+    const leakEvent = {
+      key: 'Enter',
+      target: composerTextarea,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      stopImmediatePropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    for (const fn of keydownListeners) fn(leakEvent);
+    expect(leakEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(leakEvent.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+
+    // Pressing Escape cancels opening and restores focus back to composerTextarea
+    const escEvent = {
+      key: 'Escape',
+      target: dialogHost,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      stopImmediatePropagation: vi.fn(),
+    } as unknown as KeyboardEvent;
+    for (const fn of keydownListeners) fn(escEvent);
+    expect(escEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(escEvent.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(composerTextarea.focus).toHaveBeenCalledTimes(1);
+    expect(activeEl).toBe(composerTextarea);
+
+    await act(async () => {
+      root2.unmount();
+    });
+
+    // 1c. Verify App.tsx wires onCancel on all 4 lazy overlays, sets inert on layout container,
+    // and CommandPalette focuses synchronously in useLayoutEffect (no setTimeout gap)
+    const appSrc = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
+    expect(appSrc).toContain('data-app-layout');
+    expect(appSrc).toContain('inert={anyOverlayOpen || undefined}');
+    expect(appSrc).toContain('label="Command Palette"');
+    expect(appSrc).toContain('label="Activity Drawer"');
+    expect(appSrc).toContain('label="New Workstream"');
+    expect(appSrc).toContain('label="Keyboard shortcuts"');
+    const paletteSrc = readFileSync(new URL('../../components/CommandPalette.tsx', import.meta.url), 'utf8');
+    expect(paletteSrc).toContain('useLayoutEffect');
+    expect(paletteSrc).toContain('inputRef.current?.focus()');
+    expect(paletteSrc).not.toContain('setTimeout(() => inputRef.current?.focus()');
+  });
+
+  it('2. edit-proposal (Codex R5 #5): Edit of failed queued decision approval preserves original baseDefaultAction across reload and blocks Send with Review latest when proposal changed', async () => {
+    installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(toast, 'warning').mockReturnValue('warn-edit-prop');
+    vi.spyOn(toast, 'error').mockReturnValue('err-edit-prop');
+
+    const cardOriginal = makeCard({
+      id: 'card-edit-prop',
+      askMessageId: 'ask-edit-prop-1',
+      items: [
+        {
+          itemNumber: 1,
+          ask: 'Approve production cutover window',
+          defaultAction: 'Cutover at 22:00 PKT',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: null,
+          deadlineAt: null,
+        },
+      ],
+    });
+    const cardChanged = makeCard({
+      ...cardOriginal,
+      items: [
+        {
+          ...cardOriginal.items[0],
+          defaultAction: 'Run immediately',
+        },
+      ],
+    });
+
+    // 1. Failed queued decision approval saved in outbox with original expectedDefaultAction
+    const queuedDecision = createQueuedMessageItem(
+      cardOriginal.id,
+      {
+        kind: 'decide',
+        text: '',
+        outgoingText: 'Approved: Cutover at 22:00 PKT',
+        expectedAskMessageId: cardOriginal.askMessageId ?? null,
+        markDone: true,
+        lane: null,
+        attachments: [],
+        decisions: [
+          {
+            index: 0,
+            choice: 'approve',
+            expectedDefaultAction: 'Cutover at 22:00 PKT',
+            expectedPriorAnsweredAt: null,
+          },
+        ],
+      },
+      '2026-12-20T05:00:00.000Z',
+      'opt-dec-1'
+    );
+    setCardOutboxItems(cardOriginal.id, () =>
+      markQueueItemFailed([queuedDecision], 'opt-dec-1', {
+        message: 'Pre-delivery storage offline',
+        status: 503,
+        timedOut: false,
+      })
+    );
+
+    // 2. Simulate full page reload after the card's default changed to "Run immediately"
+    resetOutboxMemoryForTest();
+    const hydrated = getCardOutboxItems(cardOriginal.id);
+    expect(hydrated[0]?.payload.decisions?.[0]?.expectedDefaultAction).toBe('Cutover at 22:00 PKT');
+    expect(hydrated[0]?.payload.decisionBaseDefaults).toEqual({ '0': 'Cutover at 22:00 PKT' });
+
+    // 3. Mount decision + reply + queue hooks against the CHANGED card and click Edit on failed item
+    let activeCard = cardChanged;
+    let decisionState!: ReturnType<typeof useDecisionDraft>;
+    let replyState!: CardReplyState;
+    let queueState!: MessageQueueState;
+    let panelTree: ReactNode;
+
+    function EditDecisionHarness() {
+      decisionState = useDecisionDraft(activeCard);
+      queueState = useMessageQueue({
+        card: activeCard,
+        timelineMessages: [],
+        onSnapshot: () => {},
+        onRestoreDraft: (text, _files, decisions, _attachments, opts) => {
+          decisionState.setNote(text);
+          if (decisions?.length) {
+            decisionState.restoreSelections(decisions, {
+              replaceExisting: opts?.replaceExisting,
+              baseDefaults: opts?.decisionBaseDefaults,
+            });
+          }
+        },
+        disableInternalPolling: true,
+      });
+      replyState = useCardReply({
+        card: activeCard,
+        decision: decisionState,
+        onSnapshot: () => {},
+        queue: queueState,
+      });
+      panelTree = DecisionPanel({
+        state: decisionState,
+        disabled: false,
+        sending: false,
+        hasNote: replyState.hasNote,
+        fileCount: 0,
+        previewText: replyState.previewText,
+        onSend: () => void replyState.submit(),
+        onSendSelections: async () => {},
+        keysEnabled: false,
+      });
+      return null;
+    }
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root.render(<EditDecisionHarness />));
+
+    // Click Edit on failed queued approval -> MUST restore baseDefaultAction = 'Cutover at 22:00 PKT'
+    await act(async () => {
+      queueState.editItem('opt-dec-1');
+    });
+
+    expect(decisionState.draft.rows['0']?.choice).toBe('approve');
+    expect(decisionState.draft.rows['0']?.baseDefaultAction).toBe('Cutover at 22:00 PKT');
+    expect(decisionState.staleRows).toHaveLength(1);
+    expect(rowDraftStaleReason(decisionState.rows[0], decisionState.draft.rows['0'], false)).toBe(
+      'default_changed'
+    );
+    const panelHtml = renderToStaticMarkup(<FluidProvider>{panelTree}</FluidProvider>);
+    expect(panelHtml).toContain('Review latest');
+    expect(panelHtml).toContain('data-conflict-reason="default_changed"');
+    expect(replyState.canSendText).toBe(false);
+
+    // Blind submit MUST be blocked (cannot silently approve "Run immediately")
+    const blocked = await replyState.submit();
+    expect(blocked).toBe(false);
+
+    // Clicking "Review latest" clears the stale choice so the operator consciously picks fresh
+    await act(async () => {
+      decisionState.reviewLatest(0);
+    });
+    expect(decisionState.staleRows).toHaveLength(0);
+    expect(decisionState.draft.rows['0']).toBeUndefined();
+
+    // Explicit Override works cleanly
+    await act(async () => {
+      decisionState.setChoice(0, 'override');
+      decisionState.setText(0, 'Wait until 23:00 PKT');
+    });
+    expect(decisionState.staleRows).toHaveLength(0);
+    expect(decisionState.selections[0]).toMatchObject({
+      index: 0,
+      choice: 'override',
+      overrideText: 'Wait until 23:00 PKT',
+    });
+
+    // Unchanged default proposal stays sendable without "Review latest"
+    activeCard = cardOriginal;
+    await act(async () => root.render(<EditDecisionHarness />));
+    await act(async () => {
+      decisionState.restoreSelections(hydrated[0].payload.decisions!, {
+        replaceExisting: true,
+        baseDefaults: hydrated[0].payload.decisionBaseDefaults,
+      });
+    });
+    expect(decisionState.staleRows).toHaveLength(0);
+    expect(decisionState.draft.rows['0']?.baseDefaultAction).toBe('Cutover at 22:00 PKT');
+    expect(replyState.canSendText).toBe(true);
+
+    await act(async () => root.unmount());
+  });
+
+  it('3. question-hold & reply-revision (Codex R5 #1): sends expectedQuestionsHash & expectedItems on /reply and guards unsent draft when native question or option description changes', async () => {
+    installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.spyOn(toast, 'warning').mockReturnValue('warn-qhold');
+
+    const questionsV1 = [
+      {
+        id: 'q1',
+        header: 'Deploy window',
+        question: 'Which rollout plan should we use?',
+        multiSelect: false,
+        options: [
+          { label: 'Canary', description: '5% traffic for 30 minutes' },
+          { label: 'Immediate', description: '100% traffic immediately' },
+        ],
+      },
+    ];
+    // ONLY an option description changes!
+    const questionsV2 = [
+      {
+        ...questionsV1[0],
+        options: [
+          { label: 'Canary', description: '50% traffic with destructive schema migration' },
+          { label: 'Immediate', description: '100% traffic immediately' },
+        ],
+      },
+    ];
+    const hashV1 = computeNativeQuestionsHash(questionsV1);
+    const hashV2 = computeNativeQuestionsHash(questionsV2);
+    expect(hashV1).toBeTruthy();
+    expect(hashV2).toBeTruthy();
+    expect(hashV1).not.toBe(hashV2);
+
+    // Parity with Node crypto.createHash('sha256') matching server/src/collectors/t3-runtime-requests.ts
+    const expectedServerHash = createHash('sha256')
+      .update(
+        JSON.stringify([
+          {
+            id: 'q1',
+            header: 'Deploy window',
+            question: 'Which rollout plan should we use?',
+            multiSelect: false,
+            options: [
+              { label: 'Canary', description: '5% traffic for 30 minutes' },
+              { label: 'Immediate', description: '100% traffic immediately' },
+            ],
+          },
+        ])
+      )
+      .digest('hex');
+    expect(hashV1).toBe(expectedServerHash);
+
+    const nativeCardV1 = makeCard({
+      id: 'card-native-hold',
+      askMessageId: null,
+      threadId: 'th-native-hold',
+      items: [
+        {
+          itemNumber: 1,
+          ask: 'Which rollout plan should we use?',
+          defaultAction: '',
+          hasDefault: false,
+          reversible: false,
+          deadlinePkt: null,
+          deadlineAt: null,
+        },
+      ],
+      metadata: {
+        t3RuntimeRequest: {
+          type: 'user_input_request',
+          turnItemId: 'turn-1',
+          requestId: 'req-1',
+          questions: questionsV1,
+          questionsHash: hashV1,
+        },
+      },
+    });
+    const nativeCardV2 = makeCard({
+      ...nativeCardV1,
+      metadata: {
+        t3RuntimeRequest: {
+          type: 'user_input_request',
+          turnItemId: 'turn-1',
+          requestId: 'req-1',
+          questions: questionsV2,
+          questionsHash: hashV2,
+        },
+      },
+    });
+    expect(getNativeUserInputQuestionsHash(nativeCardV1)).toBe(hashV1);
+    expect(getNativeUserInputQuestionsHash(nativeCardV2)).toBe(hashV2);
+
+    const snap = makeSnapshot({ cards: [nativeCardV1] });
+    const replySpy = vi.spyOn(api, 'replyCard').mockResolvedValue({
+      ok: true,
+      askSuperseded: false,
+      dispatchedMessage: 'Go with Canary',
+      snapshot: snap,
+    });
+
+    let activeCard = nativeCardV1;
+    let decisionState!: ReturnType<typeof useDecisionDraft>;
+    let replyState!: CardReplyState;
+    let composerTree: ReactNode;
+
+    function NativeReplyHarness() {
+      decisionState = useDecisionDraft(activeCard);
+      replyState = useCardReply({ card: activeCard, decision: decisionState, onSnapshot: () => {} });
+      composerTree = (
+        PromptComposer as unknown as { render: (props: Record<string, unknown>, ref: unknown) => ReactNode }
+      ).render(
+        {
+          card: activeCard,
+          reply: replyState,
+          snapshot: snap,
+          onSnapshot: () => {},
+          keysEnabled: false,
+        },
+        null
+      );
+      return null;
+    }
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root.render(<NativeReplyHarness />));
+
+    // Type draft against V1 -> persists baseQuestionsHash = hashV1
+    await act(async () => {
+      decisionState.setNote('Go with Canary');
+    });
+    expect(decisionState.draft.baseQuestionsHash).toBe(hashV1);
+    expect(replyState.nativeQuestionChanged).toBe(false);
+
+    // Live refresh changes ONLY option description (hashV1 -> hashV2)
+    activeCard = nativeCardV2;
+    await act(async () => root.render(<NativeReplyHarness />));
+    expect(replyState.nativeQuestionChanged).toBe(true);
+    expect(replyState.canSendText).toBe(false);
+    const bannerHtml = renderToStaticMarkup(<FluidProvider>{composerTree}</FluidProvider>);
+    expect(bannerHtml).toContain('data-native-question-changed');
+    expect(bannerHtml).toContain('The pending T3 question changed. Review before sending.');
+    expect(bannerHtml).toContain('Review &amp; keep draft');
+
+    // Blind Enter / submit MUST NOT dispatch!
+    const blocked = await replyState.submit();
+    expect(blocked).toBe(false);
+    expect(replySpy).not.toHaveBeenCalled();
+
+    // Reloading against V2 STILL preserves the draft + stale warning banner
+    await act(async () => root.unmount());
+    const rootReload = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => rootReload.render(<NativeReplyHarness />));
+    expect(decisionState.draft.note).toBe('Go with Canary');
+    expect(replyState.nativeQuestionChanged).toBe(true);
+    expect(await replyState.submit()).toBe(false);
+
+    // Clicking "Review & keep draft" clears warning and sends expectedQuestionsHash: hashV2
+    await act(async () => {
+      replyState.acknowledgeNativeQuestionChange();
+    });
+    expect(replyState.nativeQuestionChanged).toBe(false);
+    expect(replyState.canSendText).toBe(true);
+    await act(async () => {
+      await replyState.submit();
+    });
+    expect(replySpy).toHaveBeenCalledWith(
+      nativeCardV2.id,
+      'Go with Canary',
+      expect.objectContaining({
+        expectedQuestionsHash: hashV2,
+      })
+    );
+
+    // Verify expectedItems is captured & sent on plain /reply for decision cards (reply-revision.mjs)
+    replySpy.mockClear();
+    const decisionCard = makeCard({
+      id: 'card-plain-reply-items',
+      askMessageId: 'ask-rev-1',
+      items: [
+        {
+          itemNumber: 1,
+          ask: 'Cutover schedule',
+          defaultAction: '22:00 PKT',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: '22:00 PKT',
+          deadlineAt: '2026-12-20T17:00:00.000Z',
+        },
+      ],
+    });
+    expect(buildExpectedReplyItems(decisionCard)).toEqual([
+      { ask: 'Cutover schedule', defaultAction: '22:00 PKT', deadlinePkt: '22:00 PKT' },
+    ]);
+    activeCard = decisionCard;
+    await act(async () => rootReload.render(<NativeReplyHarness />));
+    await act(async () => {
+      decisionState.setNote('Go with your default.');
+    });
+    await act(async () => {
+      await replyState.submit();
+    });
+    expect(replySpy).toHaveBeenCalledWith(
+      decisionCard.id,
+      'Go with your default.',
+      expect.objectContaining({
+        expectedAskMessageId: 'ask-rev-1',
+        expectedItems: [
+          { ask: 'Cutover schedule', defaultAction: '22:00 PKT', deadlinePkt: '22:00 PKT' },
+        ],
+      })
+    );
+
+    await act(async () => rootReload.unmount());
+  });
+
+  it('4. ThreadTimeline slow-read retry supersedes a hung initial GET without blind write retries', async () => {
+    let resolveHung!: (v: { messages: []; activeRun: null }) => void;
+    const fetchPage = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((resolve) => { resolveHung = resolve; }))
+      .mockResolvedValueOnce({
+        messages: [
+          {
+            id: 'msg-fresh',
+            role: 'assistant' as const,
+            text: 'Fresh reply',
+            createdAt: '2026-12-20T05:00:00.000Z',
+            truncated: false,
+          },
+        ],
+        activeRun: null,
+      });
+
+    const states: string[] = [];
+    const ctrl = createThreadTimelineController({
+      threadId: 'th-slow-read',
+      fetchPage,
+      onChange: (next) => states.push(next.state),
+    });
+    ctrl.start();
+    expect(ctrl.getState().state).toBe('loading');
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+
+    // User clicks Retry on slow-read banner -> supersedes hung GET immediately
+    await ctrl.retry();
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(ctrl.getState().state).toBe('ready');
+    expect(ctrl.getState().messages.map((m) => m.id)).toEqual(['msg-fresh']);
+
+    // Late resolution of the first hung GET MUST NOT overwrite fresh messages
+    resolveHung({ messages: [], activeRun: null });
+    await Promise.resolve();
+    expect(ctrl.getState().messages.map((m) => m.id)).toEqual(['msg-fresh']);
+    ctrl.dispose();
+  });
+
+  it('5. palette-stream: CommandPalette tracks active selection by stable selectedId across live SSE reorders and keeps valid listbox for aria-controls when empty', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const keyListeners = new Set<EventListener>();
+    vi.stubGlobal('window', {
+      HTMLIFrameElement: class {},
+      addEventListener: (type: string, fn: EventListener) => {
+        if (type === 'keydown') keyListeners.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        if (type === 'keydown') keyListeners.delete(fn);
+      },
+    });
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', { activeElement: null });
+
+    const cardA = makeCard({ id: 'card-a', summary: 'Alpha item' });
+    const cardTarget = makeCard({ id: 'card-target', summary: 'Target item' });
+    const cardInserted = makeCard({ id: 'card-inserted', summary: 'Urgent newly arrived item' });
+
+    let liveSnap = makeSnapshot({ cards: [cardA, cardTarget], workstreams: [], comms: [], health: [] });
+    const onSelectCard = vi.fn();
+    let paletteTree: ReactNode;
+
+    function PaletteHarness() {
+      paletteTree = CommandPalette({
+        open: true,
+        onClose: () => {},
+        snapshot: liveSnap,
+        onNavigate: () => {},
+        onSelectCard,
+        onSelectComms: () => {},
+        onSyncNow: () => {},
+      });
+      return null;
+    }
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root.render(<PaletteHarness />));
+
+    // Move selection down to card-target (index 0: act_sync, 1: act_settings, 2: card-a, 3: card-target)
+    const sendKey = async (key: string) => {
+      await act(async () => {
+        const ev = { key, preventDefault: vi.fn() } as unknown as KeyboardEvent;
+        for (const fn of keyListeners) fn(ev);
+      });
+    };
+    await sendKey('ArrowDown'); // act_settings
+    await sendKey('ArrowDown'); // card-a
+    await sendKey('ArrowDown'); // card-target
+
+    let html = renderToStaticMarkup(<FluidProvider>{paletteTree}</FluidProvider>);
+    expect(html).toContain('aria-selected="true" type="button" data-palette-result="card-target"');
+    expect(html).toContain('aria-activedescendant="palette-option-3"');
+
+    // Live SSE snapshot inserts card-inserted ABOVE card-a and card-target!
+    liveSnap = makeSnapshot({
+      cards: [cardInserted, cardA, cardTarget],
+      workstreams: [],
+      comms: [],
+      health: [],
+    });
+    await act(async () => root.render(<PaletteHarness />));
+
+    // Selection MUST stay pinned to card-target (now index 4), NOT jump to card-a at index 3!
+    html = renderToStaticMarkup(<FluidProvider>{paletteTree}</FluidProvider>);
+    expect(html).toContain('aria-selected="true" type="button" data-palette-result="card-target"');
+    expect(html).toContain('aria-activedescendant="palette-option-4"');
+
+    // Pressing Enter activates card-target
+    await sendKey('Enter');
+    expect(onSelectCard).toHaveBeenCalledWith('card-target');
+
+    // Type a query with zero matches -> aria-controls target #command-palette-listbox STILL exists!
+    const inputProps = findElementByProp(paletteTree, (p) => p.role === 'combobox');
+    expect(inputProps).toBeDefined();
+    await act(async () => {
+      (inputProps!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'zzzz-no-match-9999' },
+      });
+    });
+    const emptyHtml = renderToStaticMarkup(<FluidProvider>{paletteTree}</FluidProvider>);
+    expect(emptyHtml).toContain('aria-controls="command-palette-listbox"');
+    expect(emptyHtml).toContain('id="command-palette-listbox" role="listbox"');
+    expect(emptyHtml).toContain('No matches found.');
+    expect(emptyHtml).not.toContain('aria-activedescendant=');
+
+    await act(async () => root.unmount());
+  });
+
+  it('6. progress-inbox-status & deferral parity: status imperatives stay open, mixed concrete answers and concrete-value-for-now clauses close', () => {
+    const decisionCard = { kind: 'decision' as const, items: [] };
+
+    // Pure status / progress imperatives keep card open (markDone: false => shouldKeepCardOpenOnReply: true)
+    for (const keepOpen of [
+      'Give me a progress update.',
+      'Please give me an update.',
+      'Give me an ETA.',
+      'Please tell me how long this will take.',
+      'Tell me how much longer this will take.',
+      'I want to know if we are still on track.',
+      'Please summarize what you have done so far.',
+      'Status update please.',
+      'Progress update.',
+      'Any updates?',
+      'Tell me where things stand.',
+      'Summarize your progress so far.',
+      'Update me on this.',
+      'Blue for now, actually hold.',
+      'Blue for now, let me think.',
+      'Not yet, we can revisit next week.',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, keepOpen), keepOpen).toBe(true);
+    }
+
+    // Mixed concrete answers (including past-tense choice verbs) & concrete-value-for-now close (markDone: true => false)
+    for (const closeCard of [
+      'Use PostgreSQL. Any update on the rest?',
+      'Use PostgreSQL. Tell me how much longer this will take.',
+      'Use PostgreSQL. I want to know if we are still on track.',
+      'I chose Postgres. Any updates on the migration?',
+      'We went with Option B. Give me a progress update.',
+      'Picked staging. Give me an ETA.',
+      'Selected Redis. Please summarize what you have done so far.',
+      'Decided on Blue. Please give me an update.',
+      '$500 for now, we can revisit next week.',
+      'Blue for now, we can review later.',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, closeCard), closeCard).toBe(false);
+    }
+  });
+
+  it('7. table-controls: MdTable toolbar and CopyAction manual-copy fallback wrap cleanly at narrow 320px/390px viewports', async () => {
+    const md = '| Metric | Value |\n| --- | --- |\n| Latency | 12ms |\n';
+    const tableHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <RichContent content={md} />
+      </FluidProvider>
+    );
+    expect(tableHtml).toContain('data-md-table');
+    expect(tableHtml).toContain('Copy as CSV');
+    expect(tableHtml).toContain('Copy as Markdown');
+    expect(tableHtml).toContain('flex max-w-full min-w-0 flex-wrap items-center gap-1');
+
+    // Verify CopyAction renders wrapping manual-copy fallback with min-w-0/max-w-full when clipboard is denied
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('window', {
+      HTMLIFrameElement: class {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.spyOn(toast, 'error').mockReturnValue('err-copy');
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('Denied')) },
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        value: '',
+        style: {},
+        setAttribute() {},
+        select() {},
+        remove() {},
+      }),
+      body: { appendChild() {} },
+      execCommand: () => false,
+    });
+
+    let copyTree: ReactNode;
+    function CopyHarness() {
+      copyTree = CopyAction({ label: 'Copy as Markdown', getText: () => md });
+      return null;
+    }
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root.render(<CopyHarness />));
+
+    const btnProps = findElementByProp(copyTree, (p) => typeof p.onClick === 'function');
+    expect(btnProps).toBeDefined();
+    await act(async () => {
+      await (btnProps!.onClick as () => Promise<void>)();
+    });
+
+    const fallbackHtml = renderToStaticMarkup(<FluidProvider>{copyTree}</FluidProvider>);
+    expect(fallbackHtml).toContain('data-copy-fallback');
+    expect(fallbackHtml).toContain('max-w-full min-w-0 flex-wrap');
+    expect(fallbackHtml).toContain('aria-label="Manual copy text"');
+    expect(fallbackHtml).toContain('>Close<');
+
+    await act(async () => root.unmount());
+  });
+
+  it('8. continue-typing (P1): shortcut-guard suppresses global shortcuts after focused editable unmounts until intentional pointerdown/focus/Escape', () => {
+    const docListeners = new Map<string, Set<EventListener>>();
+    const mockDoc = {
+      activeElement: null as unknown,
+      addEventListener: (type: string, fn: EventListener) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Document;
+
+    const emit = (type: string, event: Record<string, unknown>) => {
+      for (const fn of docListeners.get(type) ?? []) {
+        fn(event as unknown as Event);
+      }
+    };
+
+    const cleanup = installShortcutGuard(mockDoc);
+    try {
+      const cardATextarea = {
+        tagName: 'TEXTAREA',
+        isConnected: true,
+        disabled: false,
+        closest: (sel: string) => (sel.includes('textarea') ? cardATextarea : null),
+        hasAttribute: () => false,
+      };
+      const queueRowButton = {
+        tagName: 'BUTTON',
+        isConnected: true,
+        closest: () => null,
+      };
+
+      // Focusing Card A's textarea tracks it without suppressing
+      emit('focusin', { target: cardATextarea });
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(false);
+
+      // Card A unmounts externally (textarea disconnects without firing blur)
+      cardATextarea.isConnected = false;
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
+      // Stays latched on subsequent keystrokes (e, p, x, 1-5, ?, d, r)
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
+
+      // Intentional click (pointerdown) clears lock so shortcuts work again
+      emit('pointerdown', { target: queueRowButton });
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(false);
+
+      // Also verify CardDetail container unmount hook latches lock synchronously before detach
+      const cardBTextarea = {
+        tagName: 'TEXTAREA',
+        isConnected: true,
+        disabled: false,
+        closest: (sel: string) => (sel.includes('textarea') ? cardBTextarea : null),
+        hasAttribute: () => false,
+      };
+      emit('focusin', { target: cardBTextarea });
+      const cardBContainer = {
+        contains: (node: unknown) => node === cardBTextarea,
+      } as unknown as ParentNode;
+      notifyEditableContainerUnmounting(cardBContainer);
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
+
+      // Intentional focusin on a queue row button restores shortcuts (e.g. `e` marks done normally)
+      emit('focusin', { target: queueRowButton });
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(false);
+
+      // Verify Escape also clears lock
+      emit('focusin', { target: cardBTextarea });
+      notifyEditableContainerUnmounting(cardBContainer);
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(true);
+      emit('keydown', { key: 'Escape' });
+      expect(isShortcutSuppressedAfterInvoluntaryBlur()).toBe(false);
+    } finally {
+      cleanup();
+    }
+
+    // Verify all non-modifier shortcut hosts wire the guard (while App keeps Cmd+K working)
+    for (const rel of [
+      '../../App.tsx',
+      '../../components/InboxView.tsx',
+      '../../components/inbox/CardDetail.tsx',
+      '../../components/decision/DecisionPanel.tsx',
+      '../../components/composer/PromptComposer.tsx',
+    ]) {
+      const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+      expect(src, rel).toContain('isShortcutSuppressedAfterInvoluntaryBlur()');
+    }
+  });
+
+  it('9. comms-transition & slide-transfer (P1): CommsView pins implicit selection on interaction and keys detail, revision editor, and GlassSlideToConfirm by draft identity + server body hash', async () => {
+    installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+
+    const draftAmber = makeComms({
+      id: 'comm-amber',
+      contact: 'Amber Client',
+      sourceMessageId: 'msg-amber-1',
+      fullText: 'Hi Amber, confirming the Monday schedule.',
+      preview: 'Hi Amber, confirming the Monday schedule.',
+    });
+    const draftCopper = makeComms({
+      id: 'comm-copper',
+      contact: 'Copper Client',
+      sourceMessageId: 'msg-copper-1',
+      fullText: 'Hi Copper, following up on Friday.',
+      preview: 'Hi Copper, following up on Friday.',
+    });
+
+    const onSelectId = vi.fn();
+    let controlledId: string | null = null;
+    let liveSnap = makeSnapshot({ comms: [draftAmber] });
+    let commsTree: ReactNode;
+
+    function CommsHarness() {
+      commsTree = CommsView({
+        snapshot: liveSnap,
+        workspaceFilter: 'all',
+        selectedId: controlledId,
+        initialTab: 'all',
+        onSelectId: (id) => {
+          controlledId = id;
+          onSelectId(id);
+        },
+        onSnapshot: () => {},
+      });
+      return null;
+    }
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root.render(<CommsHarness />));
+
+    // Before interaction, selectedId is still null (implicit items[0] = comm-amber)
+    expect(controlledId).toBeNull();
+    const detailProps = findElementByProp(commsTree, (p) => p['data-comms-id'] === 'comm-amber');
+    expect(detailProps).toBeDefined();
+
+    // Pointerdown/focus in detail pane immediately pins selectedId = 'comm-amber'
+    await act(async () => {
+      (detailProps!.onPointerDownCapture as () => void)();
+    });
+    expect(onSelectId).toHaveBeenCalledWith('comm-amber');
+    expect(controlledId).toBe('comm-amber');
+
+    // Now a newer draft (Copper) arrives at items[0] -> active MUST stay pinned to Amber!
+    liveSnap = makeSnapshot({ comms: [draftCopper, draftAmber] });
+    await act(async () => root.render(<CommsHarness />));
+    const afterArrivalHtml = renderToStaticMarkup(<FluidProvider>{commsTree}</FluidProvider>);
+    expect(afterArrivalHtml).toContain('data-comms-id="comm-amber"');
+    const expectedConfirmKey = `comm-amber:${draftAmber.contact}:${draftAmber.channel}:msg-amber-1:${simpleTextHash(draftAmber.fullText)}`;
+    expect(afterArrivalHtml).toContain(`data-confirm-key="${expectedConfirmKey}"`);
+
+    // Verify source guards for both CommsView & CardDetail: slider + revision editor keyed by identity + recipient/channel + server body hash
+    const commsSrc = readFileSync(new URL('../../components/CommsView.tsx', import.meta.url), 'utf8');
+    expect(commsSrc).toContain('key={`${active.id}:${active.sourceMessageId ?? \'\'}`}');
+    expect(commsSrc).toContain('confirmKey={activeDraftConfirmKey}');
+    expect(commsSrc).toContain('expectedEventId: targetEventId');
+    expect(commsSrc).toContain('expectedContact: targetContact');
+    expect(commsSrc).toContain('expectedChannel: targetChannel');
+
+    const detailSrc = readFileSync(new URL('../../components/inbox/CardDetail.tsx', import.meta.url), 'utf8');
+    expect(detailSrc).toContain('confirmKey={cardDraftConfirmKey}');
+    expect(detailSrc).toContain('expectedDraftId');
+    expect(detailSrc).toContain('expectedDraftContact');
+    expect(detailSrc).toContain('expectedDraftChannel');
+    expect(detailSrc).toContain('expectedDraftBody');
+
+    const confirmBarSrc = readFileSync(
+      new URL('../../components/composer/DraftConfirmBar.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(confirmBarSrc).toContain('<GlassSlideToConfirm');
+    expect(confirmBarSrc).toContain('key={confirmKey}');
+
+    await act(async () => root.unmount());
+  });
+
+  it('10. launch-pending: persists pending launch BEFORE POST, keeps Escape+reopen locked while in flight, clears on background 200, and promotes reload-during-flight to uncertain recovery', async () => {
+    const { entries } = installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', { activeElement: null });
+    vi.spyOn(toast, 'success').mockReturnValue('ok');
+    vi.spyOn(toast, 'warning').mockReturnValue('warn');
+    vi.spyOn(toast, 'error').mockReturnValue('err');
+
+    const snapshot = makeSnapshot({
+      workspaces: [{ id: 'ws-alpha', label: 'Alpha' }],
+      projects: [
+        {
+          id: 'proj-alpha',
+          title: 'Alpha App',
+          workspace: 'ws-alpha',
+          defaultProvider: null,
+          defaultModel: null,
+        },
+      ],
+    });
+    const nextSnapshot = makeSnapshot({
+      ...snapshot,
+      syncedAt: '2026-12-20T06:00:00.000Z',
+    });
+
+    let resolveStart!: (value: {
+      ok: true;
+      threadId: string;
+      threadLink: string | null;
+      snapshot: DashboardSnapshot;
+    }) => void;
+    const startSpy = vi.spyOn(pr11Api, 'startThreadWithEffort').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        })
+    );
+
+    const onSnapshot = vi.fn();
+    let isOpen = true;
+    const onClose = vi.fn(() => {
+      isOpen = false;
+    });
+    const onStarted = vi.fn();
+    let modalTree: ReactNode;
+
+    function ModalHarness() {
+      modalTree = NewWorkstreamModal({
+        open: isOpen,
+        onClose,
+        snapshot,
+        workspaceFilter: 'ws-alpha',
+        onSnapshot,
+        onStarted,
+      });
+      return null;
+    }
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root.render(<ModalHarness />));
+
+    // Fill title + prompt and submit -> POST is held in flight
+    const titleInput = findElementByProp(modalTree, (p) => p.id === 'nw-title');
+    const messageInput = findElementByProp(modalTree, (p) => p.id === 'nw-message');
+    await act(async () => {
+      (titleInput!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'Ship launch guard' },
+      });
+      (messageInput!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'Run staging smoke checks before rollout.' },
+      });
+    });
+
+    const formProps = findElementByProp(modalTree, (p) => typeof p.onSubmit === 'function');
+    expect(formProps).toBeDefined();
+    await act(async () => {
+      (formProps!.onSubmit as (e: { preventDefault: () => void }) => void)({
+        preventDefault() {},
+      });
+    });
+
+    // 1. Pending launch record persisted to sessionStorage BEFORE POST resolves!
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    const firstClientRequestId = startSpy.mock.calls[0][0].clientRequestId!;
+    expect(firstClientRequestId).toBeTruthy();
+    expect(entries.has(NEW_WORKSTREAM_PENDING_LAUNCH_KEY)).toBe(true);
+    const persisted = readPendingWorkstreamLaunch();
+    expect(persisted?.status).toBe('pending');
+    expect(persisted?.clientRequestId).toBe(firstClientRequestId);
+    expect(persisted?.payload.projectId).toBe('proj-alpha');
+    expect(persisted?.payload.title).toBe('Ship launch guard');
+    expect(persisted?.payload.prompt).toBe('Run staging smoke checks before rollout.');
+    expect(isWorkstreamLaunchInFlight(firstClientRequestId)).toBe(true);
+
+    // 2. Escape closes modal while POST is still in flight -> pending launch is NOT cleared!
+    const closeBtn = findElementByProp(modalTree, (p) => p['aria-label'] === 'Close modal');
+    await act(async () => {
+      (closeBtn!.onClick as () => void)();
+    });
+    expect(isOpen).toBe(false);
+    await act(async () => root.render(<ModalHarness />));
+    expect(readPendingWorkstreamLaunch()?.clientRequestId).toBe(firstClientRequestId);
+
+    // 3. Reopen while STILL in flight -> Launch button stays disabled ("Launching...") and cannot dispatch a second job
+    isOpen = true;
+    await act(async () => root.render(<ModalHarness />));
+    const submitBtnWhileInFlight = findElementByProp(modalTree, (p) => p.type === 'submit');
+    expect(submitBtnWhileInFlight?.disabled).toBe(true);
+    const pendingNotice = findElementByProp(modalTree, (p) => p['data-pending-launch'] === true);
+    expect(pendingNotice).toBeDefined();
+
+    // 4. Close again via Escape, then let POST resolve 200 WHILE CLOSED -> clears storage, updates snapshot, reopen is cleanly blank!
+    isOpen = false;
+    await act(async () => root.render(<ModalHarness />));
+    await act(async () => {
+      resolveStart({ ok: true, threadId: 'th-new-1', threadLink: null, snapshot: nextSnapshot });
+      await Promise.resolve();
+    });
+    expect(isWorkstreamLaunchInFlight(firstClientRequestId)).toBe(false);
+    expect(readPendingWorkstreamLaunch()).toBeNull();
+    expect(readNewWorkstreamDraft()).toBeNull();
+    expect(onSnapshot).toHaveBeenCalledWith(nextSnapshot);
+
+    isOpen = true;
+    await act(async () => root.render(<ModalHarness />));
+    const reopenedMessage = findElementByProp(modalTree, (p) => p.id === 'nw-message');
+    const reopenedTitle = findElementByProp(modalTree, (p) => p.id === 'nw-title');
+    expect(reopenedMessage?.value).toBe('');
+    expect(reopenedTitle?.value).toBe('');
+    await act(async () => root.unmount());
+
+    // 5. Simulate page reload while POST /api/threads/start is in flight:
+    // Start a fresh launch, then unmount & clear inFlight map (preserving sessionStorage across reload!)
+    startSpy.mockClear();
+    let resolveSecond!: (value: {
+      ok: true;
+      threadId: string;
+      threadLink: string | null;
+      snapshot: DashboardSnapshot;
+    }) => void;
+    startSpy.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        })
+    );
+
+    isOpen = true;
+    const root2 = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root2.render(<ModalHarness />));
+    await act(async () => {
+      const msg = findElementByProp(modalTree, (p) => p.id === 'nw-message');
+      const ttl = findElementByProp(modalTree, (p) => p.id === 'nw-title');
+      (ttl!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'Reloaded launch' },
+      });
+      (msg!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'Do not duplicate after reload.' },
+      });
+    });
+    await act(async () => {
+      const form = findElementByProp(modalTree, (p) => typeof p.onSubmit === 'function');
+      (form!.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault() {} });
+    });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    const reloadedClientRequestId = startSpy.mock.calls[0][0].clientRequestId!;
+    await act(async () => root2.unmount());
+
+    // Simulate reload: JS memory cleared (inFlightLaunchesByRequestId empty), sessionStorage preserved!
+    resetNewWorkstreamLaunchTrackerForTest();
+    expect(readPendingWorkstreamLaunch()?.status).toBe('pending');
+    expect(readPendingWorkstreamLaunch()?.clientRequestId).toBe(reloadedClientRequestId);
+
+    const root3 = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    isOpen = true;
+    await act(async () => root3.render(<ModalHarness />));
+
+    // Reopening after reload MUST immediately enter uncertain recovery, block blind Launch, and preserve exact clientRequestId
+    const uncertainBanner = findElementByProp(modalTree, (p) => p['data-uncertain-launch'] === true);
+    expect(uncertainBanner).toBeDefined();
+    const blindSubmitBtn = findElementByProp(modalTree, (p) => p.type === 'submit');
+    expect(blindSubmitBtn?.disabled).toBe(true);
+    expect(readPendingWorkstreamLaunch()?.status).toBe('uncertain');
+
+    // Explicit Retry reuses the EXACT clientRequestId + confirmNotDelivered: true
+    const retryBtn = findElementByProp(modalTree, (p) => p['data-retry-launch'] === true);
+    expect(retryBtn).toBeDefined();
+    await act(async () => {
+      (retryBtn!.onClick as () => void)();
+    });
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(startSpy.mock.calls[1][0].clientRequestId).toBe(reloadedClientRequestId);
+    expect(startSpy.mock.calls[1][0].confirmNotDelivered).toBe(true);
+    expect(startSpy.mock.calls[1][0].message).toBe('Do not duplicate after reload.');
+
+    await act(async () => {
+      resolveSecond({ ok: true, threadId: 'th-retried', threadLink: null, snapshot: nextSnapshot });
+      await Promise.resolve();
+    });
+    clearPendingWorkstreamLaunch();
+    await act(async () => root3.unmount());
+  });
+
+  it('11. launch-scope: after launching in Beta and switching workspaceFilter to Alpha, reopening NewWorkstreamModal starts blank with Alpha project selected', async () => {
+    installSessionStorage();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('HTMLElement', class {});
+    vi.stubGlobal('document', { activeElement: null });
+    vi.spyOn(toast, 'success').mockReturnValue('ok');
+
+    const snapshot = makeSnapshot({
+      workspaces: [
+        { id: 'ws-alpha', label: 'Alpha' },
+        { id: 'ws-beta', label: 'Beta' },
+      ],
+      projects: [
+        {
+          id: 'proj-alpha',
+          title: 'Alpha Repo',
+          workspace: 'ws-alpha',
+          defaultProvider: null,
+          defaultModel: null,
+        },
+        {
+          id: 'proj-beta',
+          title: 'Beta Repo',
+          workspace: 'ws-beta',
+          defaultProvider: null,
+          defaultModel: null,
+        },
+      ],
+    });
+    const startSpy = vi.spyOn(pr11Api, 'startThreadWithEffort').mockResolvedValue({
+      ok: true,
+      threadId: 'th-beta-1',
+      threadLink: null,
+      snapshot,
+    });
+
+    let isOpen = true;
+    let currentWorkspace = 'ws-beta';
+    let modalTree: ReactNode;
+
+    function ScopedHarness() {
+      modalTree = NewWorkstreamModal({
+        open: isOpen,
+        onClose: () => {
+          isOpen = false;
+        },
+        snapshot,
+        workspaceFilter: currentWorkspace,
+        onSnapshot: () => {},
+      });
+      return null;
+    }
+
+    const root = createRoot({
+      nodeType: 1,
+      tagName: 'DIV',
+      ownerDocument: new EventTarget(),
+      addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root.render(<ScopedHarness />));
+
+    // Opened under Beta -> Beta project selected
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-project')?.value).toBe('proj-beta');
+
+    // Fill Beta brief and launch cleanly (200)
+    await act(async () => {
+      const ttl = findElementByProp(modalTree, (p) => p.id === 'nw-title');
+      const msg = findElementByProp(modalTree, (p) => p.id === 'nw-message');
+      (ttl!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'Beta rollout' },
+      });
+      (msg!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'Run Beta checklist.' },
+      });
+    });
+    await act(async () => {
+      const form = findElementByProp(modalTree, (p) => typeof p.onSubmit === 'function');
+      (form!.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault() {} });
+      await Promise.resolve();
+    });
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(startSpy.mock.calls[0][0].projectId).toBe('proj-beta');
+    expect(isOpen).toBe(false);
+    expect(readNewWorkstreamDraft()).toBeNull();
+    expect(readPendingWorkstreamLaunch()).toBeNull();
+
+    // Commit closed state (mimicking App.tsx keeping NewWorkstreamModal mounted with open={false})
+    await act(async () => root.render(<ScopedHarness />));
+
+    // Switch sidebar workspaceFilter to Alpha, then reopen NewWorkstreamModal
+    currentWorkspace = 'ws-alpha';
+    await act(async () => root.render(<ScopedHarness />));
+    isOpen = true;
+    await act(async () => root.render(<ScopedHarness />));
+
+    // MUST have Alpha project selected and completely empty title + brief!
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-project')?.value).toBe('proj-alpha');
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-title')?.value).toBe('');
+    expect(findElementByProp(modalTree, (p) => p.id === 'nw-message')?.value).toBe('');
+
+    // Verify typing a new Alpha brief submits under proj-alpha (NOT proj-beta!)
+    await act(async () => {
+      const msg = findElementByProp(modalTree, (p) => p.id === 'nw-message');
+      (msg!.onChange as (e: { target: { value: string } }) => void)({
+        target: { value: 'Run Alpha task.' },
+      });
+    });
+    await act(async () => {
+      const form = findElementByProp(modalTree, (p) => typeof p.onSubmit === 'function');
+      (form!.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault() {} });
+      await Promise.resolve();
+    });
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    expect(startSpy.mock.calls[1][0].projectId).toBe('proj-alpha');
+    expect(startSpy.mock.calls[1][0].message).toBe('Run Alpha task.');
+
+    await act(async () => root.unmount());
   });
 });

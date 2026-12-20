@@ -266,6 +266,12 @@ export interface ReplyAttachment {
   path: string;
 }
 
+export interface ExpectedReplyItem {
+  ask: string;
+  defaultAction: string;
+  deadlinePkt: string | null;
+}
+
 export interface CardReplyResult {
   ok: boolean;
   askSuperseded: boolean;
@@ -346,6 +352,13 @@ export const api = {
     message: string,
     opts: {
       expectedAskMessageId: string | null;
+      expectedQuestionsHash?: string | null;
+      expectedItems?: ExpectedReplyItem[];
+      expectedDraftId?: string | null;
+      expectedDraftContact?: string | null;
+      expectedDraftChannel?: string | null;
+      expectedDraftBody?: string;
+      expectedBodyHash?: string;
       markDone?: boolean;
       confirmSent?: boolean;
       confirmNotDelivered?: boolean;
@@ -363,6 +376,21 @@ export const api = {
         ...(opts.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         lane: opts.lane ?? null,
         expectedAskMessageId: opts.expectedAskMessageId,
+        ...(opts.expectedQuestionsHash ? { expectedQuestionsHash: opts.expectedQuestionsHash } : {}),
+        ...(opts.expectedItems && opts.expectedItems.length > 0
+          ? { expectedItems: opts.expectedItems }
+          : {}),
+        ...(opts.expectedDraftId !== undefined ? { expectedDraftId: opts.expectedDraftId } : {}),
+        ...(opts.expectedDraftContact !== undefined
+          ? { expectedDraftContact: opts.expectedDraftContact }
+          : {}),
+        ...(opts.expectedDraftChannel !== undefined
+          ? { expectedDraftChannel: opts.expectedDraftChannel }
+          : {}),
+        ...(opts.expectedDraftBody !== undefined
+          ? { expectedDraftBody: opts.expectedDraftBody }
+          : {}),
+        ...(opts.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         attachments: opts.attachments ?? [],
         ...(opts.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
       }),
@@ -571,6 +599,8 @@ export const api = {
     opts?: {
       expectedBodyHash?: string;
       expectedEventId?: string | null;
+      expectedContact?: string | null;
+      expectedChannel?: string | null;
       expectedLastInboundAt?: string | null;
       clientRequestId?: string;
       confirmNotDelivered?: boolean;
@@ -583,6 +613,8 @@ export const api = {
         revisionNote,
         ...(opts?.expectedBodyHash ? { expectedBodyHash: opts.expectedBodyHash } : {}),
         ...(opts?.expectedEventId !== undefined ? { expectedEventId: opts.expectedEventId } : {}),
+        ...(opts?.expectedContact !== undefined ? { expectedContact: opts.expectedContact } : {}),
+        ...(opts?.expectedChannel !== undefined ? { expectedChannel: opts.expectedChannel } : {}),
         ...(opts?.expectedLastInboundAt !== undefined
           ? { expectedLastInboundAt: opts.expectedLastInboundAt }
           : {}),

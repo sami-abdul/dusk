@@ -2,7 +2,11 @@ import { act, Children, isValidElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AutomationSettingsView } from '@/components/AutomationSettingsView';
+import {
+  AutomationSettingsView,
+  resetAutomationSettingsCoordinatorForTest,
+  SETTINGS_SLOW_READ_MS,
+} from '@/components/AutomationSettingsView';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { pr11Api } from '@/lib/pr11-api';
@@ -60,8 +64,10 @@ beforeEach(() => {
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   root = undefined;
+  resetAutomationSettingsCoordinatorForTest();
   http.mockReset();
   onSnapshot.mockReset();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -356,5 +362,150 @@ describe('automation response validation', () => {
     await retry();
     expectSettings(false, 30);
     expect(methods()).toEqual(['GET', 'POST', 'GET', 'GET']);
+  });
+});
+
+describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, and slow-read recovery', () => {
+  it('reconciles a late Pause even after a concurrent uncertain interval save set a confirmation notice (Codex R5 #10)', async () => {
+    await mount();
+    // 1. Pause PATCH is held in flight
+    const releasePause = holdResponse();
+    await toggle();
+    // 2. Interval 60m PATCH loses its response -> triggers reconcile GET seeing { enabled: true, 60m } + info notice
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const committedInterval = { ...initial, intervalMinutes: 60 };
+    http.mockResolvedValueOnce(Response.json({ settings: committedInterval }));
+    await interval();
+    expectSettings(true, 60);
+    expect(markup()).toContain('The server now shows your change');
+
+    // 3. Now Pause commits on server -> coordinator MUST NOT discard the pending reconcile due to notice!
+    const finalState = { ...paused, intervalMinutes: 60 };
+    http.mockResolvedValueOnce(Response.json({ settings: finalState }));
+    await releasePause(saved(finalState));
+    expectSettings(false, 60);
+    expect(methods()).toEqual(['GET', 'PATCH', 'PATCH', 'GET', 'GET']);
+  });
+
+  it('reconciles a late Pause that finishes while the interval reconcile GET is still in flight and returns stale enabled state', async () => {
+    await mount();
+    const releasePause = holdResponse();
+    await toggle();
+    http.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const releaseReconcileGet = holdResponse();
+    await interval();
+    expect(markup()).toContain('Could not confirm the save');
+
+    // Pause finishes BEFORE reconcile GET returns
+    const finalState = { ...paused, intervalMinutes: 60 };
+    await releasePause(saved(finalState));
+    // Reconcile GET returns stale enabled: true -> triggers clean follow-up GET with finalState
+    http.mockResolvedValueOnce(Response.json({ settings: finalState }));
+    await releaseReconcileGet({ settings: { ...initial, intervalMinutes: 60 } });
+    expectSettings(false, 60);
+    expect(methods()).toEqual(['GET', 'PATCH', 'PATCH', 'GET', 'GET']);
+  });
+
+  it.each(['pause-reopen', 'change-reopen'] as const)(
+    'delivers an in-flight %s PATCH completion to a remounted AutomationSettingsView after unmount/remount',
+    async (mode) => {
+      await mount();
+      const releasePatch = holdResponse();
+      if (mode === 'pause-reopen') await toggle();
+      else await interval();
+
+      // Unmount (switch to Health) while PATCH is still held
+      await act(async () => root?.unmount());
+      root = undefined;
+
+      // Remount (switch back to Settings): initial GET finishes BEFORE PATCH commits, returning pre-PATCH state
+      await mount(Response.json({ settings: initial }));
+      expectSettings(true, 30);
+
+      // Now release held PATCH -> remounted view MUST update immediately!
+      const expected = mode === 'pause-reopen' ? paused : { ...initial, intervalMinutes: 60 };
+      await releasePatch(saved(expected));
+      expectSettings(expected.enabled, expected.intervalMinutes);
+      expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
+    }
+  );
+
+  it('ignores a stale remount GET that resolves AFTER the held pre-unmount Pause PATCH already committed', async () => {
+    await mount();
+    const releasePause = holdResponse();
+    await toggle();
+
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    // Remount with initial GET also held
+    const releaseRemountGet = holdResponse();
+    function Capture() {
+      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot });
+      return null;
+    }
+    root = createRoot({
+      nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root!.render(<Capture />));
+
+    // Held Pause PATCH finishes first -> remounted view shows Paused immediately
+    await releasePause(saved(paused));
+    expectSettings(false, 30);
+
+    // Stale remount GET returns pre-PATCH enabled state -> MUST NOT overwrite Paused!
+    await releaseRemountGet({ settings: initial });
+    expectSettings(false, 30);
+  });
+
+  it('reconciles via GET on remounted view when a held pre-unmount Pause PATCH fails uncertainly (504)', async () => {
+    await mount();
+    let rejectPause!: (res: Response) => void;
+    http.mockReturnValueOnce(new Promise<Response>((resolve) => { rejectPause = resolve; }));
+    await toggle();
+
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    await mount(Response.json({ settings: initial }));
+    expectSettings(true, 30);
+
+    // Held Pause returns 504 -> triggers reconcile GET seeing paused on server
+    http.mockResolvedValueOnce(Response.json({ settings: paused }));
+    await act(async () => rejectPause(new Response(null, { status: 504 })));
+    expectSettings(false, 30);
+    expect(markup()).toContain('The server now shows your change');
+    expect(methods()).toEqual(['GET', 'PATCH', 'GET', 'GET']);
+  });
+
+  it('shows non-blocking slow-read Still loading banner + Retry after 15s for initial read-only GET only', async () => {
+    vi.useFakeTimers();
+    const releaseSlowGet = holdResponse();
+    function Capture() {
+      view = AutomationSettingsView({ snapshot, providerCatalog, onSnapshot });
+      return null;
+    }
+    root = createRoot({
+      nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
+    } as unknown as HTMLElement);
+    await act(async () => root!.render(<Capture />));
+
+    expect(markup()).not.toContain('data-settings-slow-load');
+    await act(async () => {
+      vi.advanceTimersByTime(SETTINGS_SLOW_READ_MS);
+    });
+    expect(markup()).toContain('data-settings-slow-load');
+    expect(markup()).toContain('Still loading automation settings');
+    expect(markup()).toContain('data-retry-settings-load');
+
+    // Click Retry -> fires fresh read-only GET, loads cleanly, and ignores the stalled first GET
+    http.mockResolvedValueOnce(Response.json({ settings: { ...initial, intervalMinutes: 60 } }));
+    await press('data-retry-settings-load', true);
+    expectSettings(true, 60);
+    expect(markup()).not.toContain('data-settings-slow-load');
+    expect(methods()).toEqual(['GET', 'GET']);
+
+    await releaseSlowGet({ settings: initial });
+    expectSettings(true, 60);
   });
 });

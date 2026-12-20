@@ -1,4 +1,6 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, type RefObject } from 'react';
+
+const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -31,11 +33,34 @@ export function useFocusTrap(
 ): void {
   const { autoFocus = true } = opts;
 
-  useEffect(() => {
-    if (!open) return;
+  useIsoLayoutEffect(() => {
+    if (!open || typeof document === 'undefined' || typeof window === 'undefined') return;
     const trapId = nextTrapId++;
     activeTrapStack.push(trapId);
-    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const activeAtOpen =
+      typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const previouslyFocused =
+      activeAtOpen &&
+      activeAtOpen !== document.body &&
+      activeAtOpen !== document.documentElement &&
+      !activeAtOpen.closest('[data-pending-dialog]')
+        ? activeAtOpen
+        : null;
+
+    const focusContainer = () => {
+      if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
+      const container = containerRef.current;
+      if (!container) return;
+      if (container.contains(document.activeElement)) return;
+      const focusables = getFocusableElements(container);
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        container.focus();
+      }
+    };
 
     const handleTab = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
@@ -61,20 +86,13 @@ export function useFocusTrap(
       }
     };
 
-    const timer = autoFocus
-      ? window.setTimeout(() => {
-          if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
-          const container = containerRef.current;
-          if (!container) return;
-          if (container.contains(document.activeElement)) return;
-          const focusables = getFocusableElements(container);
-          if (focusables.length > 0) {
-            focusables[0].focus();
-          } else {
-            container.focus();
-          }
-        }, 25)
-      : null;
+    let timer: number | null = null;
+    if (autoFocus) {
+      focusContainer();
+      if (!containerRef.current || !containerRef.current.contains(document.activeElement)) {
+        timer = window.setTimeout(focusContainer, 25);
+      }
+    }
 
     window.addEventListener('keydown', handleTab, true);
     return () => {
@@ -82,7 +100,19 @@ export function useFocusTrap(
       window.removeEventListener('keydown', handleTab, true);
       const idx = activeTrapStack.lastIndexOf(trapId);
       if (idx !== -1) activeTrapStack.splice(idx, 1);
-      if (previouslyFocused && document.contains(previouslyFocused)) {
+      const container = containerRef.current;
+      const current = document.activeElement;
+      const focusNeedsRestore =
+        !current ||
+        current === document.body ||
+        current === document.documentElement ||
+        (container !== null && container.contains(current));
+      if (
+        focusNeedsRestore &&
+        previouslyFocused &&
+        document.contains(previouslyFocused) &&
+        !previouslyFocused.closest('[inert]')
+      ) {
         previouslyFocused.focus();
       }
     };

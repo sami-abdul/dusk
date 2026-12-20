@@ -82,7 +82,7 @@ export function MdTable({ node, children }: ComponentProps<'table'> & ExtraProps
           {model.rows.length} {model.rows.length === 1 ? 'row' : 'rows'} · {columns}{' '}
           {columns === 1 ? 'column' : 'columns'}
         </span>
-        <div className="flex items-center">
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-1">
           <CopyAction label="Copy as CSV" getText={() => toDelimited(model.header, model.rows)} />
           <CopyAction
             label="Copy as Markdown"

@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, type DecisionSelection, type ReplyAttachment } from '@/lib/api';
+import {
+  api,
+  ApiError,
+  type DecisionSelection,
+  type ExpectedReplyItem,
+  type ReplyAttachment,
+} from '@/lib/api';
 import { cardToast, cardToastRef } from '@/lib/cardToast';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, ThreadMessageItem } from '@/lib/types';
 import {
@@ -17,6 +23,12 @@ export interface QueueDispatchPayload {
   /** Exact outgoing message expected in T3 (used to reconcile against timeline). */
   outgoingText: string;
   expectedAskMessageId: string | null;
+  /** Native T3 `user_input_request` `questionsHash` captured when queuing a plain `/reply`. */
+  expectedQuestionsHash?: string | null;
+  /** Decision item asks & proposed defaults captured when queuing a plain `/reply`. */
+  expectedItems?: ExpectedReplyItem[];
+  /** Original proposed default string per decision row index (preserved across Edit & reload). */
+  decisionBaseDefaults?: Record<string, string>;
   /** `false` keeps the card open for chat follow-ups; `true` marks the card done on reply. */
   markDone: boolean;
   lane: 'min' | 'max' | null;
@@ -143,6 +155,17 @@ export function createQueuedMessageItem(
   nowIso = new Date().toISOString(),
   id = nextOptimisticId()
 ): QueuedMessageItem {
+  const decisions = payload.decisions?.map((sel) => ({ ...sel }));
+  const decisionBaseDefaults = payload.decisionBaseDefaults
+    ? { ...payload.decisionBaseDefaults }
+    : decisions && decisions.some((sel) => sel.expectedDefaultAction !== undefined && !sel.awaitOperator)
+      ? Object.fromEntries(
+          decisions
+            .filter((sel) => sel.expectedDefaultAction !== undefined && !sel.awaitOperator)
+            .map((sel) => [String(sel.index), sel.expectedDefaultAction!])
+        )
+      : undefined;
+  const expectedItems = payload.expectedItems?.map((it) => ({ ...it }));
   return {
     id,
     cardId,
@@ -155,7 +178,13 @@ export function createQueuedMessageItem(
     errorMessage: null,
     errorStatus: null,
     timedOut: false,
-    payload: { ...payload, clientRequestId: payload.clientRequestId ?? id },
+    payload: {
+      ...payload,
+      ...(decisions ? { decisions } : {}),
+      ...(decisionBaseDefaults ? { decisionBaseDefaults } : {}),
+      ...(expectedItems ? { expectedItems } : {}),
+      clientRequestId: payload.clientRequestId ?? id,
+    },
   };
 }
 
@@ -196,6 +225,17 @@ export function updateQueueItemInPlace(
       (payload.clientRequestId && payload.clientRequestId !== item.payload.clientRequestId
         ? payload.clientRequestId
         : nextOptimisticId());
+    const decisions = payload.decisions?.map((sel) => ({ ...sel }));
+    const decisionBaseDefaults = payload.decisionBaseDefaults
+      ? { ...payload.decisionBaseDefaults }
+      : decisions && decisions.some((sel) => sel.expectedDefaultAction !== undefined && !sel.awaitOperator)
+        ? Object.fromEntries(
+            decisions
+              .filter((sel) => sel.expectedDefaultAction !== undefined && !sel.awaitOperator)
+              .map((sel) => [String(sel.index), sel.expectedDefaultAction!])
+          )
+        : undefined;
+    const expectedItems = payload.expectedItems?.map((it) => ({ ...it }));
     return {
       ...item,
       text: payload.text,
@@ -208,6 +248,9 @@ export function updateQueueItemInPlace(
       timedOut: false,
       payload: {
         ...payload,
+        ...(decisions ? { decisions } : {}),
+        ...(decisionBaseDefaults ? { decisionBaseDefaults } : {}),
+        ...(expectedItems ? { expectedItems } : {}),
         clientRequestId: nextRequestId,
         messageId: undefined,
         startedAt: undefined,
@@ -574,14 +617,23 @@ export function resolveUnconfirmedOutboxItems(cardId: string, requestId?: string
  * or answered by an old queued message. Non-timed-out failed bubbles (e.g. HTTP 409) remain
  * visible with Edit and Dismiss controls so the operator's text is never lost.
  */
-export function clearStaleOutboxForAsk(cardId: string, nextAskMessageId: string | null): void {
+export function clearStaleOutboxForAsk(
+  cardId: string,
+  nextAskMessageId: string | null,
+  nextQuestionsHash?: string | null
+): void {
   ensureOutboxHydrated();
   const next = setCardOutboxItems(cardId, (prev) =>
     prev.filter((item) => {
       const staleAsk = (item.payload.expectedAskMessageId ?? null) !== (nextAskMessageId ?? null);
-      if (!staleAsk) return true;
+      const staleQuestions = Boolean(
+        nextQuestionsHash !== undefined &&
+          item.payload.expectedQuestionsHash &&
+          item.payload.expectedQuestionsHash !== nextQuestionsHash
+      );
+      if (!staleAsk && !staleQuestions) return true;
       if (item.delivery === 'failed' && item.timedOut) return false;
-      if (item.delivery === 'queued') return false;
+      if (staleAsk && item.delivery === 'queued') return false;
       return true;
     })
   );
@@ -639,7 +691,11 @@ export interface UseMessageQueueArgs {
     files: File[],
     decisions?: DecisionSelection[],
     attachments?: ReplyAttachment[],
-    opts?: { replaceExisting?: boolean }
+    opts?: {
+      replaceExisting?: boolean;
+      decisionBaseDefaults?: Record<string, string>;
+      expectedQuestionsHash?: string | null;
+    }
   ) => void;
   /** Updates the app's live DashboardSnapshot after each reply/decide response. */
   onSnapshot: (snapshot: DashboardSnapshot) => void;
@@ -933,6 +989,8 @@ export function useMessageQueue({
           payload.text || FILES_ONLY_MESSAGE,
           {
             expectedAskMessageId: payload.expectedAskMessageId,
+            expectedQuestionsHash: payload.expectedQuestionsHash,
+            expectedItems: payload.expectedItems,
             markDone: payload.markDone,
             lane: payload.lane,
             attachments: payload.attachments,
@@ -1148,7 +1206,11 @@ export function useMessageQueue({
           found.payload.files ?? [],
           found.payload.decisions,
           found.payload.attachments,
-          { replaceExisting: prevEditingId !== null }
+          {
+            replaceExisting: prevEditingId !== null,
+            decisionBaseDefaults: found.payload.decisionBaseDefaults,
+            expectedQuestionsHash: found.payload.expectedQuestionsHash,
+          }
         );
       }
     },
