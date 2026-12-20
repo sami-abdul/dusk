@@ -132,6 +132,10 @@ for (const base of PILL_BASES) {
   add(`row text on hover over ${base}`, '--ink-secondary', [base, '--hover']);
   add(`small text on hover over ${base}`, '--ink-tertiary', [base, '--hover']);
 }
+add('Urgent pill on active surface row', '--u-urgent-ink', ['--surface', '--active', '--u-urgent-soft']);
+add('High pill on active surface row', '--u-high-ink', ['--surface', '--active', '--u-high-soft']);
+add('Normal pill on active surface row', '--u-normal-ink', ['--surface', '--active', '--u-normal-soft']);
+add('Low pill on active surface row', '--u-low-ink', ['--surface', '--active', '--u-low-soft']);
 
 // Buttons
 add('primary button label', '--primary-foreground', ['--primary']);

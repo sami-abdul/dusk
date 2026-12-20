@@ -658,4 +658,69 @@ describe('Connector status parsing & per-source freshness (connector-freshness.m
       expect(exit1JsonRes.rows).toEqual([]);
     });
   });
+
+  describe('5. Preserves prior valid failure timestamp across undated or invalid subsequent failures (connector-restart.mjs)', () => {
+    it.each([
+      { label: 'missing last_attempt_at', secondAttemptAt: undefined },
+      { label: 'invalid last_attempt_at', secondAttemptAt: 'Invalid time' },
+    ])('keeps outage and login card open after stale OK when second failure has $label (including across restart)', async ({ secondAttemptAt }) => {
+      const fx = createFixture();
+      let reopened: Store | null = null;
+      try {
+        fx.writeSyncState({
+          'missive:acct-a': {
+            status: 'unauthorized',
+            last_attempt_at: '2026-12-20T04:03:51.000Z',
+          },
+        });
+        await fx.engine.syncNow(false);
+
+        const secondReading: Record<string, unknown> = { status: 'token_expired' };
+        if (secondAttemptAt !== undefined) secondReading.last_attempt_at = secondAttemptAt;
+        fx.writeSyncState({ 'missive:acct-a': secondReading });
+        await fx.engine.syncNow(false);
+
+        // Restart store against the same SQLite DB before the stale OK arrives
+        fx.store.close();
+        reopened = new Store(fx.dbPath);
+        const engine2 = fx.makeEngine(reopened);
+
+        fx.writeSyncState({
+          'missive:acct-a': {
+            status: 'ok',
+            last_attempt_at: '2026-12-20T04:03:11.000Z',
+          },
+        });
+        const snap = await engine2.syncNow(false);
+
+        const missiveCheck = snap.health.find((h) => h.id === 'vault-connector:missive');
+        expect(missiveCheck?.state).toBe('broken');
+        expect(snap.counts.brokenHealth).toBeGreaterThanOrEqual(1);
+        const loginCards = snap.cards.filter(
+          (c) => c.status === 'open' && c.sourceRef === 'health:vault-connector:missive'
+        );
+        expect(loginCards).toHaveLength(1);
+
+        // Fresh recovery strictly after 04:03:51 clears cleanly
+        fx.writeSyncState({
+          'missive:acct-a': {
+            status: 'ok',
+            last_attempt_at: '2026-12-20T04:05:00.000Z',
+          },
+        });
+        const recovered = await engine2.syncNow(false);
+        expect(recovered.health.find((h) => h.id === 'vault-connector:missive')?.state).toBe('ok');
+        expect(
+          recovered.cards.filter((c) => c.status === 'open' && c.sourceRef === 'health:vault-connector:missive')
+        ).toHaveLength(0);
+      } finally {
+        reopened?.close();
+        try {
+          fx.store.close();
+        } catch {
+          // already closed before restart
+        }
+      }
+    });
+  });
 });

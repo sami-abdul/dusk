@@ -2844,8 +2844,9 @@ export interface T3CollectionResult {
 }
 
 export interface LocallyClosedCardMeta {
-  status: 'done' | 'hidden';
+  status: 'done' | 'hidden' | 'snoozed';
   askCreatedAt: string;
+  askMessageId?: string | null;
   resolvedAt: string | null;
   resolutionNote: string | null;
 }
@@ -4992,22 +4993,27 @@ export async function collectFromT3(
       openCandidates.push(card);
     }
 
-    // Exclude asks already closed locally (done/hidden in Command Inbox, unless a fresher
-    // re-asked episode should reopen them) BEFORE applying the per-thread 10-card cap so
-    // completed/hidden cards never consume active slots.
+    // Exclude asks already closed locally (done/hidden or actively snoozed in Command Inbox,
+    // unless a fresher re-asked episode should reopen a done card) BEFORE applying the
+    // per-thread 10-card cap so completed/hidden/snoozed cards never consume active open slots.
     const isLocallyClosedCandidate = (card: (typeof openCandidates)[number]): boolean => {
       const meta = options?.locallyClosedCardsByFingerprint?.get(card.fingerprint);
       if (meta) {
-        if (meta.status === 'hidden') return true;
+        if (meta.status === 'hidden' || meta.status === 'snoozed') return true;
         if (meta.resolutionNote === 'settled_in_t3') return false;
         const inputAskMs = Date.parse(card.askCreatedAt);
         const existingAskMs = Date.parse(meta.askCreatedAt);
         const resolvedMs = meta.resolvedAt ? Date.parse(meta.resolvedAt) : NaN;
         const isFreshEpisode =
           Number.isFinite(inputAskMs) &&
-          Number.isFinite(resolvedMs) &&
-          inputAskMs > resolvedMs &&
-          (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs);
+          (meta.resolutionNote === 'pr_closed'
+            ? Boolean(card.askMessageId) &&
+              card.askMessageId !== (meta.askMessageId ?? null) &&
+              Number.isFinite(existingAskMs) &&
+              inputAskMs > existingAskMs
+            : Number.isFinite(resolvedMs) &&
+              inputAskMs > resolvedMs &&
+              (!Number.isFinite(existingAskMs) || inputAskMs > existingAskMs));
         return !isFreshEpisode;
       }
       return Boolean(options?.locallyClosedAskKeys?.has(card.fingerprint));

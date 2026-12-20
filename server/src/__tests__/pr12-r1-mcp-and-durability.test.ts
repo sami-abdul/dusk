@@ -2414,3 +2414,311 @@ describe('retired models', () => {
     await client.close();
   });
 });
+
+describe('native prompt two-path and multi-question overlap (native-overlap & native-two-tabs)', () => {
+  const multiQuestions = [
+    { id: 'colour', question: 'Which colour?', options: [{ label: 'Green' }, { label: 'Blue' }] },
+    { id: 'day', question: 'Which day?', options: [{ label: 'Monday' }, { label: 'Tuesday' }] },
+  ];
+
+  function asyncTransport(
+    tool: (action: string, args: Record<string, unknown>) => Promise<unknown> | unknown
+  ): T3McpTransport {
+    return {
+      resolveMcpUrl: async () => endpoint,
+      async postJson(_url, _headers, body) {
+        const { method, params, id } = JSON.parse(body);
+        if (method === 'notifications/initialized') return { status: 202, headers: {}, body: '' };
+        const result =
+          method === 'initialize'
+            ? { protocolVersion: '2025-06-18' }
+            : await tool(params.arguments.action ?? params.name, params.arguments);
+        return { status: 200, headers: {}, body: JSON.stringify({ jsonrpc: '2.0', id, result }) };
+      },
+    };
+  }
+
+  function seedNativePrompt(
+    promptQuestions: Array<{ id: string; question: string; options?: Array<{ label: string }> }>
+  ) {
+    const db = fixtureProjection();
+    const qHash = hash(promptQuestions);
+    db.prepare(
+      "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)"
+    ).run(turnItemId, threadId, now, JSON.stringify({ requestId, questions: promptQuestions }));
+    return { db, qHash };
+  }
+
+  function seedNativeCard(
+    store: Awaited<ReturnType<typeof createApp>>['store'],
+    promptQuestions: Array<{ id: string; question: string; options?: Array<{ label: string }> }>,
+    qHash: string
+  ) {
+    store.upsertCard({
+      ...cardInput(),
+      id: 'native',
+      fingerprint: 'native',
+      metadata: {
+        t3RuntimeRequest: {
+          threadId,
+          requestId,
+          turnItemId,
+          type: 'user_input_request',
+          questions: promptQuestions,
+          questionsHash: qHash,
+        },
+      },
+    });
+  }
+
+  it('blocks plain /reply on multi-question native prompts before, during held /respond, and after 403 full-access refusal', async () => {
+    const { qHash } = seedNativePrompt(multiQuestions);
+    let respondEntered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { respondEntered = resolve; });
+    let releaseRespond!: (val: unknown) => void;
+    const heldRespond = new Promise<unknown>((resolve) => { releaseRespond = resolve; });
+    let respondAttempt = 0;
+
+    const mcp = asyncTransport(async (action) => {
+      if (action === 'read') {
+        return textResult({
+          result: { payload: { request: { threadId, requestId, type: 'user_input_request', questions: multiQuestions } } },
+        });
+      }
+      if (action === 'respond') {
+        respondAttempt++;
+        if (respondAttempt === 1) {
+          respondEntered();
+          return heldRespond;
+        }
+        return modeDenied;
+      }
+      return textResult({ requests: [] });
+    });
+
+    const app = await open(mcp);
+    seedNativeCard(app.store, multiQuestions, qHash);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+      ok: true, stdout: '{"messageId":"msg-unexpected"}', stderr: '', timedOut: false,
+    });
+
+    // 1. Plain /reply on multi-question card is blocked BEFORE any /respond
+    const plainBefore = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'When are we starting?' },
+    });
+    expect(plainBefore.statusCode).toBe(409);
+    expect(plainBefore.json()).toMatchObject({ requiresT3Action: true, dispatchFailedBeforeDelivery: true });
+    expect(send).not.toHaveBeenCalled();
+
+    // 2. While /respond is held in flight, plain /reply is ALSO blocked with 409
+    const respond1Promise = app.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { colour: 'Green', day: 'Monday' }, expectedQuestionsHash: qHash, clientRequestId: 'r-1' },
+    });
+    await enteredPromise;
+    const plainDuring = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'When are we starting?' },
+    });
+    expect(plainDuring.statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    releaseRespond(modeDenied);
+    const respond1 = await respond1Promise;
+    expect(respond1.statusCode).toBe(403);
+    expect(respond1.json()).toMatchObject({ requiresT3Action: true });
+
+    // 3. After definitive full-access 403 refusal, plain /reply is STILL blocked (zero CLI dispatch)
+    const plainAfter403 = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'When are we starting?' },
+    });
+    expect(plainAfter403.statusCode).toBe(409);
+    expect(plainAfter403.json()).toMatchObject({ requiresT3Action: true, dispatchFailedBeforeDelivery: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('blocks single-question plain /reply while /respond is in flight or after uncertain /respond across restart', async () => {
+    const dbPath = file('native-overlap-single.sqlite');
+    const { qHash } = seedNativePrompt(questions);
+    let respondEntered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { respondEntered = resolve; });
+    let releaseRespond!: () => void;
+    const heldRespond = new Promise<void>((resolve) => { releaseRespond = resolve; });
+
+    const mcp = asyncTransport(async (action) => {
+      if (action === 'read') return textResult({ result: { payload: { request: read } } });
+      if (action === 'respond') {
+        respondEntered();
+        await heldRespond;
+        throw new Error('socket hang up');
+      }
+      return textResult({ requests: [] });
+    });
+
+    const app = await open(mcp, dbPath);
+    seedNativeCard(app.store, questions, qHash);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+      ok: true, stdout: '{"messageId":"msg-unexpected"}', stderr: '', timedOut: false,
+    });
+
+    const respondPromise = app.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'r-held' },
+    });
+    await enteredPromise;
+
+    // While /respond is in flight, plain /reply returns 409
+    const duringReply = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Blue' },
+    });
+    expect(duringReply.statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+
+    // Release /respond with an uncertain transport drop (503) -> plain /reply stays blocked even after restart
+    releaseRespond();
+    expect((await respondPromise).statusCode).toBe(503);
+    const afterUncertain = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Blue' },
+    });
+    expect(afterUncertain.statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+
+    // Restart server against the same durable SQLite DB -> still blocked!
+    const restarted = await open(mcp, dbPath);
+    const afterRestart = await restarted.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Blue' },
+    });
+    expect(afterRestart.statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('blocks /respond in a second tab while plain /reply is in flight, after success, or after uncertain CLI exit across restart', async () => {
+    const dbPath = file('native-two-tabs.sqlite');
+    const { qHash } = seedNativePrompt(questions);
+    const mcpCalls: string[] = [];
+    const mcp = asyncTransport((action) => {
+      mcpCalls.push(action);
+      if (action === 'read') return textResult({ result: { payload: { request: read } } });
+      if (action === 'respond') return sequenceResult;
+      return textResult({ requests: [] });
+    });
+
+    const app = await open(mcp, dbPath);
+    seedNativeCard(app.store, questions, qHash);
+
+    let cliEntered!: () => void;
+    const cliEnteredPromise = new Promise<void>((resolve) => { cliEntered = resolve; });
+    let releaseCli!: (res: Awaited<ReturnType<typeof dispatch.dispatchToT3Thread>>) => void;
+    const heldCli = new Promise<Awaited<ReturnType<typeof dispatch.dispatchToT3Thread>>>((resolve) => {
+      releaseCli = resolve;
+    });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementationOnce(async () => {
+      cliEntered();
+      return heldCli;
+    });
+
+    // Tab A sends "Blue" via plain /reply and holds CLI response
+    const tabA = app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Blue', clientRequestId: 'tab-a-blue' },
+    });
+    await cliEnteredPromise;
+
+    // Tab B submits "Green" via /respond while Tab A's CLI call is in flight -> 409, zero MCP calls!
+    const tabBDuring = await app.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'tab-b-green' },
+    });
+    expect(tabBDuring.statusCode).toBe(409);
+    expect(mcpCalls).toEqual([]);
+
+    // Release Tab A with an uncertain CLI exit (nonzero, !preDelivery)
+    releaseCli({ ok: false, stdout: '', stderr: 'socket hang up', timedOut: false, failedBeforeDelivery: false });
+    expect((await tabA).statusCode).toBe(502);
+
+    // Tab B STILL gets 409 after Tab A's uncertain CLI exit, including after server restart!
+    const tabBAfterUncertain = await app.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'tab-b-green-2' },
+    });
+    expect(tabBAfterUncertain.statusCode).toBe(409);
+    expect(mcpCalls).toEqual([]);
+
+    const restarted = await open(mcp, dbPath);
+    const tabBAfterRestart = await restarted.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'tab-b-green-3' },
+    });
+    expect(tabBAfterRestart.statusCode).toBe(409);
+    expect(mcpCalls).toEqual([]);
+
+    // Tab A's explicit verified retry (same clientRequestId + confirmNotDelivered) succeeds when absent in T3 history
+    send.mockResolvedValueOnce({ ok: true, stdout: '{"messageId":"msg-blue-1"}', stderr: '', timedOut: false });
+    const tabARetry = await restarted.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Blue', clientRequestId: 'tab-a-blue', confirmNotDelivered: true },
+    });
+    expect(tabARetry.statusCode).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+
+    // Even after Tab A's 200 success (before SQLite marks completed), Tab B's /respond is STILL blocked with 409!
+    const tabBAfterSuccess = await restarted.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'tab-b-green-4' },
+    });
+    expect(tabBAfterSuccess.statusCode).toBe(409);
+    expect(mcpCalls).toEqual([]);
+  });
+
+  it('preserves single-question freeform /reply and releases reservation on definite pre-delivery refusal', async () => {
+    const { qHash } = seedNativePrompt(questions);
+    const mcp = asyncTransport((action) => {
+      if (action === 'read') return textResult({ result: { payload: { request: read } } });
+      if (action === 'respond') return sequenceResult;
+      return textResult({ requests: [] });
+    });
+    const app = await open(mcp);
+    seedNativeCard(app.store, questions, qHash);
+
+    const send = vi
+      .spyOn(dispatch, 'dispatchToT3Thread')
+      .mockResolvedValueOnce({
+        ok: false, stdout: '', stderr: 'connect ECONNREFUSED', timedOut: false, failedBeforeDelivery: true,
+      });
+
+    // Definite pre-delivery failure releases the shared reservation so /respond can cleanly proceed
+    const failed = await app.app.inject({
+      method: 'POST',
+      url: '/api/cards/native/reply',
+      payload: { message: 'Blue', clientRequestId: 'pre-del-1' },
+    });
+    expect(failed.statusCode).toBe(502);
+    expect(failed.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+    expect(send).toHaveBeenCalledOnce();
+
+    const respondOk = await app.app.inject({
+      method: 'POST',
+      url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+      payload: { answers: { target: 'Green' }, expectedQuestionsHash: qHash, clientRequestId: 'after-pre-del' },
+    });
+    expect(respondOk.statusCode).toBe(200);
+  });
+});

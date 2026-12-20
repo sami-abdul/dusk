@@ -4550,7 +4550,8 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
       const row = rowFor(`card-pal-${priority}`);
       expect(row, priority).toBeTruthy();
       expect(row).toContain(`data-urgency="${priority}"`);
-      expect(row).toContain(`aria-label="Palette ${priority} task, ${label} priority, Needs you"`);
+      expect(row).toContain(`aria-label="Palette ${priority} task, Alpha, ${label} priority, Needs you"`);
+      expect(row).toContain(`role="option"`);
       expect(row).toContain(`data-signal-level="${priority}"`);
       expect(row).toContain(`data-signal-bars="${bars}"`);
       expect(row).toContain(`background-color:${fill}`);
@@ -4665,5 +4666,52 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
 
     expect(replySpy).toHaveBeenCalledTimes(3);
     expect(threadSpy).toHaveBeenCalledTimes(6);
+  });
+
+  it('9. renders CommandPalette combobox/listbox ARIA wiring and exposes Tab-focus Enter & scroll-into-view guarantees', () => {
+    const cards = Array.from({ length: 14 }, (_, idx) =>
+      makeCard({
+        id: `card-nav-${idx + 1}`,
+        priority: 'normal',
+        basePriority: 'normal',
+        dueAt: null,
+        items: [],
+        sender: `Source ${idx + 1}`,
+        summary: `Task ${idx + 1}`,
+      })
+    );
+    const snap = makeSnapshot({ cards, workstreams: [], comms: [], health: [] });
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <CommandPalette
+          open={true}
+          onClose={() => {}}
+          snapshot={snap}
+          onNavigate={() => {}}
+          onSelectCard={() => {}}
+          onSelectComms={() => {}}
+          onSyncNow={() => {}}
+          onOpenActivity={() => {}}
+        />
+      </FluidProvider>
+    );
+
+    // Combobox input links to listbox + active option 0
+    expect(html).toContain('role="combobox"');
+    expect(html).toContain('aria-controls="command-palette-listbox"');
+    expect(html).toContain('aria-activedescendant="palette-option-0"');
+    expect(html).toContain('id="command-palette-listbox" role="listbox"');
+    expect(html).toContain('id="palette-option-0" role="option" aria-selected="true"');
+    expect(html).toContain('id="palette-option-2" role="option" aria-selected="false"');
+    // Non-card action & card rows both include visible sublabel in aria-label
+    expect(html).toContain('aria-label="Automation &amp; cleanup settings, Configure subscription');
+    expect(html).toContain('aria-label="Task 1, Source 1, Normal priority, Needs you"');
+
+    // Verify source guards: Tab-focused Enter honors focused button, onFocus syncs cursor,
+    // and ArrowDown/ArrowUp scroll active option into view with block: 'nearest'.
+    const src = readFileSync(new URL('../../components/CommandPalette.tsx', import.meta.url), 'utf8');
+    expect(src).toContain("active.closest<HTMLElement>('[data-palette-result]')");
+    expect(src).toContain('onFocus={() => onActivate(index)}');
+    expect(src).toContain("scrollIntoView({ block: 'nearest' })");
   });
 });

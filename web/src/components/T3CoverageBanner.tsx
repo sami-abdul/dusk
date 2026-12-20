@@ -18,12 +18,12 @@ export function T3CoverageBanner({
     parts.push(`${coverage.messageWindowsTruncated} thread${coverage.messageWindowsTruncated === 1 ? '' : 's'} with older messages truncated`);
   }
   if (coverage.asksOmitted > 0) {
-    parts.push(`${coverage.asksOmitted} older ask${coverage.asksOmitted === 1 ? '' : 's'} omitted`);
+    parts.push(`${coverage.asksOmitted} additional ask${coverage.asksOmitted === 1 ? '' : 's'} omitted`);
   }
   const detail =
     parts.length > 0
-      ? `Scanned ${coverage.threadsScanned} threads (${parts.join(', ')}). Check T3 directly for very old asks.`
-      : `Scanned ${coverage.threadsScanned} threads; older T3 activity may be omitted.`;
+      ? `Scanned ${coverage.threadsScanned} threads (${parts.join(', ')}). Check T3 directly for omitted asks.`
+      : `Scanned ${coverage.threadsScanned} threads; additional T3 activity may be omitted.`;
 
   return (
     <Banner

@@ -336,7 +336,17 @@ export function reconcileVaultConnectorSources(
         }
       } else if (Number.isFinite(prevMs) && !Number.isFinite(incMs)) {
         // An un-timestamped non-broken reading cannot prove it is newer than a timestamped failure.
-        resolved = prev.state === 'broken' && inc.state !== 'broken' ? prev : inc;
+        // For an un-timestamped or invalid-timestamp subsequent failure, preserve the prior valid
+        // attempt timestamp so a later stale OK cannot falsely clear the outage.
+        resolved =
+          prev.state === 'broken' && inc.state !== 'broken'
+            ? prev
+            : {
+                ...inc,
+                lastAttemptAt: prev.lastAttemptAt,
+                hasExplicitAttemptAt: prev.hasExplicitAttemptAt,
+                lastSuccessAt: pickNewerIso(prev.lastSuccessAt, inc.lastSuccessAt),
+              };
       } else {
         resolved = {
           ...inc,

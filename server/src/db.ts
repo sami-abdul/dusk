@@ -551,7 +551,10 @@ export class Store {
       .all() as Record<string, unknown>[];
     const resolvedRows = this.db
       .prepare(
-        `SELECT * FROM cards WHERE status IN ('done', 'hidden') ORDER BY updated_at DESC LIMIT ?`
+        `SELECT * FROM cards
+         WHERE status IN ('done', 'hidden')
+           AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit'
+         ORDER BY updated_at DESC LIMIT ?`
       )
       .all(resolvedLimit) as Record<string, unknown>[];
     return [

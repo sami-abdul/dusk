@@ -341,7 +341,7 @@
 
   --u-urgent: #FF6B4A;
   --u-urgent-strong: #FF6E7F;
-  --u-urgent-ink: #FF8E9B;
+  --u-urgent-ink: #FFA2AD;
   --u-urgent-soft: rgb(255 107 74 / 0.14);
   --u-urgent-wash: rgb(255 107 74 / 0.07);
   --u-urgent-edge: rgb(255 110 127 / 0.34);
@@ -349,19 +349,19 @@
   --on-urgent: #1A1C1F;
 
   --u-high: #F0A84B;
-  --u-high-ink: #F0A84B;
+  --u-high-ink: #F6B966;
   --u-high-soft: rgb(240 168 75 / 0.14);
   --u-high-edge: rgb(240 168 75 / 0.34);
   --u-high-glow: rgb(240 168 75 / 0.34);
   --on-high: #1F1300;
 
   --u-normal: #7FA6E0;
-  --u-normal-ink: #93B4E5;
+  --u-normal-ink: #ACC8F2;
   --u-normal-soft: rgb(127 166 224 / 0.14);
   --u-normal-edge: rgb(127 166 224 / 0.32);
 
   --u-low: #7B8190;
-  --u-low-ink: #A8ACB6;
+  --u-low-ink: #B8BCC6;
   --u-low-soft: rgb(123 129 144 / 0.16);
   --u-low-edge: rgb(123 129 144 / 0.34);
 

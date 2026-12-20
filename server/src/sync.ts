@@ -191,16 +191,33 @@ export class SyncEngine {
     locallyClosedAskKeys: Set<string>;
     locallyClosedCardsByFingerprint: Map<
       string,
-      { status: 'done' | 'hidden'; askCreatedAt: string; resolvedAt: string | null; resolutionNote: string | null }
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+      }
     >;
   } {
     const locallyClosedAskKeys = new Set<string>();
     const locallyClosedCardsByFingerprint = new Map<
       string,
-      { status: 'done' | 'hidden'; askCreatedAt: string; resolvedAt: string | null; resolutionNote: string | null }
+      {
+        status: 'done' | 'hidden' | 'snoozed';
+        askCreatedAt: string;
+        askMessageId: string | null;
+        resolvedAt: string | null;
+        resolutionNote: string | null;
+      }
     >();
-    for (const c of [...this.store.listCards('done'), ...this.store.listCards('hidden')]) {
+    const nowMs = Date.now();
+    for (const c of [...this.store.listCards('done'), ...this.store.listCards('hidden'), ...this.store.listCards('snoozed')]) {
       if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
+      if (c.status === 'snoozed') {
+        const snoozeMs = c.snoozedUntil ? Date.parse(c.snoozedUntil) : NaN;
+        if (!Number.isFinite(snoozeMs) || snoozeMs <= nowMs) continue;
+      }
       if (
         c.status === 'done' &&
         (c.resolutionNote === 'settled_in_t3' || c.resolutionNote === 'capped_by_per_thread_limit')
@@ -209,8 +226,9 @@ export class SyncEngine {
       }
       locallyClosedAskKeys.add(c.fingerprint);
       locallyClosedCardsByFingerprint.set(c.fingerprint, {
-        status: c.status as 'done' | 'hidden',
+        status: c.status as 'done' | 'hidden' | 'snoozed',
         askCreatedAt: c.askCreatedAt,
+        askMessageId: c.askMessageId ?? null,
         resolvedAt: c.resolvedAt,
         resolutionNote: c.resolutionNote,
       });

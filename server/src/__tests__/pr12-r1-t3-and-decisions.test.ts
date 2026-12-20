@@ -2931,6 +2931,13 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
         .map((c) => c.askMessageId)
         .sort();
       expect(cappedInter).toEqual(['iq-10', 'iq-9']);
+      // Internal capped rows must NEVER appear in projected snapshots (Closed tab, counts, or search)
+      expect(
+        interSnap2.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')
+      ).toEqual([]);
+      expect(
+        interSnap2.cards.filter((c) => c.threadId === 'th-inter' && c.status === 'done')
+      ).toEqual([]);
 
       // Marking the active 10 done immediately reopens the 2 capped cards with 0 omitted!
       const interOpenIds = interSnap2.cards
@@ -3002,6 +3009,10 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
       expect(
         upg.store.listCards('done').filter((c) => c.threadId === 'th-upg-45' && c.resolutionNote === 'capped_by_per_thread_limit')
       ).toHaveLength(35);
+      // Capped rows stay hidden from projected snapshots while parked
+      expect(
+        upgSnap1.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')
+      ).toEqual([]);
 
       // Mark the top 10 done -> next 10 (upg-11..upg-20) immediately reopen!
       upg.store.batchUpdateCardStatus(
@@ -3018,6 +3029,89 @@ describe('PR #12 Round 4 Lane 2 fixes', () => {
         'upg-11', 'upg-12', 'upg-13', 'upg-14', 'upg-15', 'upg-16', 'upg-17', 'upg-18', 'upg-19', 'upg-20',
       ]);
       expect(upgSnap2.t3Coverage?.asksOmitted).toBe(25);
+      expect(
+        upgSnap2.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')
+      ).toEqual([]);
+    }, 30_000);
+
+    it('excludes active snoozed asks from the 10-card open cap, preserves external closure, wakes on expiry, and keeps capped rows out of Closed', async () => {
+      const baseMs = Date.now() - 2 * 3600_000;
+      const at = (minuteOffset: number) => new Date(baseMs + minuteOffset * 60_000).toISOString();
+      const fourHoursFromNow = new Date(Date.now() + 4 * 3600_000).toISOString();
+      const oneMinuteAgo = new Date(Date.now() - 60_000).toISOString();
+
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      h.seedThread('th-snooze-12', 5, 'Alpha Snooze 12');
+      for (let i = 1; i <= 12; i++) {
+        h.seedMessage(
+          `sn-${i}`,
+          'th-snooze-12',
+          'assistant',
+          `NEEDS YOU\nNeeds operator: Approve release step QA-${i}.\nDefault: Wait.`,
+          at(i)
+        );
+      }
+
+      // 1. Cold sync: first 10 oldest open, 2 omitted
+      const snap1 = await h.syncEngine.syncNow(false);
+      const open1 = snap1.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
+      expect(open1.map((c) => c.askMessageId)).toEqual([
+        'sn-1', 'sn-2', 'sn-3', 'sn-4', 'sn-5', 'sn-6', 'sn-7', 'sn-8', 'sn-9', 'sn-10',
+      ]);
+      expect(snap1.t3Coverage?.asksOmitted).toBe(2);
+
+      // 2. Snooze ONE card (sn-1) for 4h -> sn-11 immediately fills the freed open slot (10 open, 1 snoozed, 1 omitted)
+      const sn1Card = open1.find((c) => c.askMessageId === 'sn-1')!;
+      h.store.updateCardStatus(sn1Card.id, 'snoozed', { snoozedUntil: fourHoursFromNow });
+      const snap2 = await h.syncEngine.syncNow(false);
+      const open2 = snap2.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
+      const snoozed2 = snap2.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'snoozed');
+      expect(open2.map((c) => c.askMessageId)).toEqual([
+        'sn-2', 'sn-3', 'sn-4', 'sn-5', 'sn-6', 'sn-7', 'sn-8', 'sn-9', 'sn-10', 'sn-11',
+      ]);
+      expect(snoozed2.map((c) => c.askMessageId)).toEqual(['sn-1']);
+      expect(snap2.t3Coverage?.asksOmitted).toBe(1);
+
+      // 3. Snooze remaining 9 of the original 10 (sn-2..sn-10) for 4h -> both sn-11 and sn-12 open, 10 snoozed, 0 omitted
+      const sn2to10Ids = open2
+        .filter((c) => c.askMessageId !== 'sn-11')
+        .map((c) => c.id);
+      h.store.batchUpdateCardStatus(sn2to10Ids, 'snoozed', { snoozedUntil: fourHoursFromNow });
+      const snap3 = await h.syncEngine.syncNow(false);
+      const open3 = snap3.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
+      const snoozed3 = snap3.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'snoozed');
+      expect(open3.map((c) => c.askMessageId)).toEqual(['sn-11', 'sn-12']);
+      expect(snoozed3).toHaveLength(10);
+      expect(snap3.t3Coverage?.asksOmitted).toBe(0);
+      expect(snap3.t3Coverage?.incomplete).toBe(false);
+
+      // 4. External human reply in T3 answers snoozed sn-1 -> resolves to done cleanly (never stuck in Later)
+      h.seedMessage('u-ans-1', 'th-snooze-12', 'user', 'Approved release step QA-1.', at(20));
+      const snap4 = await h.syncEngine.syncNow(false);
+      const sn1After = h.store.getCardById(sn1Card.id);
+      expect(sn1After?.status).toBe('done');
+      expect(sn1After?.resolutionNote).toBe('answered_in_t3');
+      expect(snap4.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'snoozed')).toHaveLength(9);
+
+      // 5. Remaining 9 snoozes expire -> wake back to open -> 11 open candidates trim cleanly to top 10
+      // (sn-2..sn-11 open, sn-12 parked internally as capped_by_per_thread_limit and HIDDEN from snapshot!)
+      for (const s of h.store.listCards('snoozed').filter((c) => c.threadId === 'th-snooze-12')) {
+        h.store.updateCardStatus(s.id, 'snoozed', { snoozedUntil: oneMinuteAgo });
+      }
+      const snap5 = await h.syncEngine.syncNow(false);
+      const open5 = snap5.cards.filter((c) => c.threadId === 'th-snooze-12' && c.status === 'open');
+      expect(open5.map((c) => c.askMessageId)).toEqual([
+        'sn-2', 'sn-3', 'sn-4', 'sn-5', 'sn-6', 'sn-7', 'sn-8', 'sn-9', 'sn-10', 'sn-11',
+      ]);
+      expect(snap5.t3Coverage?.asksOmitted).toBe(1);
+      expect(snap5.cards.filter((c) => c.resolutionNote === 'capped_by_per_thread_limit')).toEqual([]);
+      expect(
+        h.store
+          .listCards('done')
+          .filter((c) => c.threadId === 'th-snooze-12' && c.resolutionNote === 'capped_by_per_thread_limit')
+          .map((c) => c.askMessageId)
+      ).toEqual(['sn-12']);
     }, 30_000);
   });
 

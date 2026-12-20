@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -37,24 +37,45 @@ function ResultRow({
   item,
   index,
   selected,
+  onActivate,
   registerItem,
+  registerOption,
 }: {
   item: PaletteResult;
   index: number;
   selected: boolean;
+  onActivate: (index: number) => void;
   registerItem: (index: number, el: HTMLElement | null) => void;
+  registerOption: (index: number, el: HTMLButtonElement | null) => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
+  useEffect(() => {
+    registerOption(index, ref.current);
+    return () => registerOption(index, null);
+  }, [index, registerOption]);
   const Icon = item.icon;
   const urgencyStyle = item.urgency ? getUrgencyStyle(item.urgency) : null;
+  const ariaLabel = [
+    item.label,
+    item.sublabel,
+    urgencyStyle ? `${urgencyStyle.label} priority` : null,
+    item.group,
+  ]
+    .filter(Boolean)
+    .join(', ');
   return (
     <button
       ref={ref}
+      id={`palette-option-${index}`}
+      role="option"
+      aria-selected={selected}
       type="button"
       data-palette-result={item.id}
+      data-palette-index={index}
       data-urgency={item.urgency ?? undefined}
-      aria-label={urgencyStyle ? `${item.label}, ${urgencyStyle.label} priority, ${item.group}` : undefined}
+      aria-label={ariaLabel}
+      onFocus={() => onActivate(index)}
       onClick={item.onSelect}
       className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-sm ${
         selected ? 'bg-[var(--bg-active)]' : ''
@@ -118,6 +139,10 @@ export function CommandPalette({
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const registerOption = useCallback((index: number, el: HTMLButtonElement | null) => {
+    optionRefs.current[index] = el;
+  }, []);
   const hover = useFluidHover(listRef, { axis: 'y' });
   useFocusTrap(open, dialogRef, { autoFocus: false });
 
@@ -315,26 +340,66 @@ export function CommandPalette({
     return out.slice(0, 14);
   }, [query, snapshot, workspaceFilter, onNavigate, onSelectCard, onSelectWorkstream, onSelectComms, onSyncNow, onOpenActivity, onNewWorkstream, onClose]);
 
+  const safeCursor = results.length ? Math.min(cursor, results.length - 1) : 0;
+
+  useEffect(() => {
+    if (!open || !results.length) return;
+    if (cursor !== safeCursor) {
+      setCursor(safeCursor);
+      return;
+    }
+    const activeEl = optionRefs.current[safeCursor];
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [open, cursor, safeCursor, results.length]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      const active = document.activeElement as HTMLElement | null;
+      const focusedResult =
+        active && dialogRef.current?.contains(active)
+          ? active.closest<HTMLElement>('[data-palette-result]')
+          : null;
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
-      } else if (e.key === 'ArrowDown') {
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        setCursor((c) => (results.length ? (c + 1) % results.length : 0));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setCursor((c) => (results.length ? (c - 1 + results.length) % results.length : 0));
-      } else if (e.key === 'Enter' && results[cursor]) {
-        e.preventDefault();
-        results[cursor].onSelect();
+        if (!results.length) return;
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const baseIdx = focusedResult
+          ? Math.max(0, results.findIndex((r) => r.id === focusedResult.getAttribute('data-palette-result')))
+          : safeCursor;
+        const nextIdx = (baseIdx + delta + results.length) % results.length;
+        setCursor(nextIdx);
+        const nextEl = optionRefs.current[nextIdx];
+        if (focusedResult && nextEl) {
+          nextEl.focus({ preventScroll: true });
+        }
+        if (nextEl && typeof nextEl.scrollIntoView === 'function') {
+          nextEl.scrollIntoView({ block: 'nearest' });
+        }
+      } else if (e.key === 'Enter') {
+        if (focusedResult) {
+          const focusedId = focusedResult.getAttribute('data-palette-result');
+          const matched = results.find((r) => r.id === focusedId);
+          if (matched) {
+            e.preventDefault();
+            matched.onSelect();
+          }
+          return;
+        }
+        if (results[safeCursor]) {
+          e.preventDefault();
+          results[safeCursor].onSelect();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, results, cursor, onClose]);
+  }, [open, results, safeCursor, onClose]);
 
   return (
     <AnimatePresence>
@@ -365,6 +430,11 @@ export function CommandPalette({
               <input
                 ref={inputRef}
                 type="text"
+                role="combobox"
+                aria-expanded={open}
+                aria-autocomplete="list"
+                aria-controls="command-palette-listbox"
+                aria-activedescendant={results[safeCursor] ? `palette-option-${safeCursor}` : undefined}
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
@@ -381,15 +451,24 @@ export function CommandPalette({
                   No matches found.
                 </div>
               ) : (
-                <div ref={listRef} {...hover.handlers} className="relative flex flex-col">
+                <div
+                  id="command-palette-listbox"
+                  role="listbox"
+                  aria-label="Search results"
+                  ref={listRef}
+                  {...hover.handlers}
+                  className="relative flex flex-col"
+                >
                   <FluidHoverHighlight hover={hover} className="rounded-lg" />
                   {results.map((r, i) => (
                     <ResultRow
                       key={r.id}
                       item={r}
                       index={i}
-                      selected={i === cursor}
+                      selected={i === safeCursor}
+                      onActivate={setCursor}
                       registerItem={hover.registerItem}
+                      registerOption={registerOption}
                     />
                   ))}
                 </div>
