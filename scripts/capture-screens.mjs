@@ -88,7 +88,9 @@ async function main() {
     await shot('comms-light');
 
     await cdp.click('[data-nav="workstreams"]', 'Workstreams nav');
-    await cdp.waitFor(`document.body.innerText.includes('Release Thread')`, 'workstreams');
+    await cdp.waitFor(`document.querySelector('[data-workstream-title]')`, 'workstreams');
+    await cdp.clickText('Payments');
+    await cdp.waitFor(`document.body.innerText.includes('PAY-42')`, 'tracker issues');
     await shot('workstreams-light');
 
     await cdp.click('[data-nav="health"]', 'Health nav');

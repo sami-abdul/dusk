@@ -35,7 +35,7 @@ const QUEUE_ON_SCREEN = `Array.from(document.querySelectorAll('[data-queue-row]'
 
 /** True when no workstream title wraps: a squeezed card header breaks its title over two lines. */
 const ONE_LINE_STREAM_TITLES = `(() => {
-  const titles = Array.from(document.querySelectorAll('[data-workspace-surface] h3')).filter((h) => h.getClientRects().length > 0);
+  const titles = Array.from(document.querySelectorAll('[data-workstream-title]')).filter((h) => h.getClientRects().length > 0);
   return titles.length > 0 && titles.every((h) => h.getBoundingClientRect().height < 30);
 })()`;
 
@@ -696,14 +696,63 @@ async function main() {
     // ── 11. Workstreams and Health ──
     await section('workstreams and health', async () => {
       await goTo('workstreams');
-      await waitText('Release Thread', 'workstreams');
+      await waitText('Payments', 'tracker workstreams');
       check(await js(ONE_LINE_STREAM_TITLES), 'each workstream title sits on one line');
       const streams = await text('[data-workspace-surface]');
-      for (const label of ['Blocked on you', 'Running', 'Waiting', 'CI failing', 'Changes requested', '+12', 'org/portal-web#7', '2 workers running']) {
-        check(streams.includes(label), `Workstreams shows "${label}"`);
+      for (const label of ['Linear', 'Plane', '3 issues', 'Accessibility', 'Review by you', 'Blocked on Morgan']) {
+        check(streams.includes(label), 'Workstreams shows ' + label);
       }
-      equal(await navBadge('workstreams'), 1, 'one workstream is blocked on the operator');
-      await cdp.clickText('New workstream');
+      check(!/Release Thread|workers running|New workstream|Settle|Open in T3|PAY-42/.test(streams), 'only tracker summaries show before expansion');
+      equal(await navBadge('workstreams'), 0, 'no thread count on Workstreams');
+      await cdp.clickText('Payments');
+      await waitText('PAY-42');
+      for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
+        check(await bodyHas(label), 'expanded workstream shows ' + label);
+      }
+      equal(await count('[data-workstream-id] a[href^="t3-thread:"]'), 0, 'no thread links');
+      equal(await count('[data-workstream-id] a[href$="PAY-42"][rel="noopener noreferrer"]'), 1, 'issue has a safe tracker link');
+      equal(await count('[data-workstream-id] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'review links to the PR');
+      check(!(await bodyHas('PAY-45')), 'completed issues start hidden');
+      const choose = async (label, value) => js(`(() => {
+        const field = document.querySelector('select[aria-label="' + ${q(label)} + '"]');
+        field.value = ${q(value)};
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+      await choose('Focus', 'all');
+      await waitText('PAY-45');
+      await choose('Focus', 'mine');
+      await until(`document.querySelectorAll('[data-workstream-id]').length === 1 && !document.body.innerText.includes('PAY-43')`, 'review by you filter');
+      await choose('Focus', 'blocked');
+      await waitText('PAY-43');
+      check(!(await bodyHas('PAY-42')), 'blocked on review isolates other reviewers');
+      await choose('Focus', 'active');
+      await choose('Tracker', 'plane');
+      await waitText('Accessibility');
+      check(!(await bodyHas('Payments')), 'tracker filter hides Linear');
+      await choose('Tracker', 'all');
+      check(await focusOn('[aria-label="Search workstreams"]'), 'search input takes focus');
+      await cdp.type('PAY-44');
+      await until(`document.querySelector('[aria-label="Search workstreams"]').value === 'PAY-44'`, 'search field updated');
+      await waitText('PAY-44');
+      check(!(await bodyHas('PAY-43')), 'search filters issues by key');
+      await cdp.click('[aria-label="Clear search"]');
+      await cdp.clickText('Expand all');
+      await waitText('WEB-31');
+      await cdp.clickText('Collapse all');
+      await until(`!document.body.innerText.includes('PAY-42') && !document.body.innerText.includes('WEB-31')`, 'collapsed all');
+      await cdp.clickText('Refresh', '[data-workspace-surface]');
+      await waitRequest('/api/workstreams/tracker/refresh');
+      await cdp.click('[data-workspace="ws-beta"]');
+      await until(`!document.body.innerText.includes('Payments')`, 'workspace filter excludes hidden tracker');
+      check(await bodyHas('Accessibility'), 'visible tracker remains');
+      await cdp.click('[data-workspace="all"]');
+
+      // The global palette still launches a thread, independently of the tracker.
+      await blurActive();
+      await cdp.press('k', { meta: true });
+      await waitText('Start a new thread');
+      await cdp.clickText('Start a new thread');
       await cdp.waitFor(`Boolean(document.querySelector('#nw-project'))`, 'new workstream form');
       await cdp.press('Escape');
       await cdp.waitFor(`!document.querySelector('#nw-project')`, 'form closed');
@@ -729,7 +778,13 @@ async function main() {
         await sleep(350);
         await noOverflow(`phone ${view}`);
         if (view === 'workstreams') {
-          check(await js(ONE_LINE_STREAM_TITLES), 'on a phone the workstream actions drop under the title instead of squeezing it');
+          await waitText('Payments');
+          check(await js(ONE_LINE_STREAM_TITLES), 'workstream titles fit on a phone');
+          await cdp.clickText('Expand all');
+          await waitText('WEB-31');
+          await sleep(350);
+          await noOverflow('expanded tracker workstreams');
+          check(await js(`[...document.querySelectorAll('[data-workstream-id]')].every(n => n.scrollWidth <= n.clientWidth)`), 'no sideways scroll inside expanded workstreams');
         }
       }
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount - 3}`, 'phone queue');

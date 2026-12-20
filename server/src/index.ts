@@ -65,7 +65,9 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { isExcludedThreadTitle, loadConfig } from './config.js';
+import { classifyWorkspace, isExcludedThreadTitle, loadConfig } from './config.js';
+import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
+import type { TrackerDependencies } from './workstreams/service.js';
 import { normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask } from './services/automation.js';
 import {
@@ -547,6 +549,7 @@ export async function createApp(opts?: {
   fastWatchIntervalMs?: number;
   voiceOptions?: VoiceServiceOptions;
   configOverride?: Partial<RuntimeConfig>;
+  trackerDeps?: Omit<TrackerDependencies, 'config'>;
   mcpTransport?: T3McpTransport;
   catalogTtlMs?: number;
   /** Open onboarding on load for a brand-new install. Fixtures that seed data after startup pass false. */
@@ -1515,6 +1518,10 @@ export async function createApp(opts?: {
       `command_inbox_session=${cookieVal}; HttpOnly; SameSite=Strict; Path=/api${secureFlag}`
     );
     return { ok: true, authRequired: true };
+  });
+
+  registerTrackerWorkstreamsRoutes(app, {
+    config, workspaceForRepo: repo => classifyWorkspace(config, repo), ...opts?.trackerDeps,
   });
 
   // Full live snapshot
