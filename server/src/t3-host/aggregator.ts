@@ -1,6 +1,7 @@
 import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
+import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert } from '../visibility/service.js';
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource } from '@dusk/shared/types';
 import type { Provider, ShellThread, StreamEvent } from './types.js';
@@ -160,7 +161,12 @@ export class EnvironmentAggregator {
       environments: enabled.map(({ adapter }) => ({ ...tags(adapter), status: adapter.status })) };
   }
 
-  merge(base: DashboardSnapshot): DashboardSnapshot {
+  /**
+   * Adds what every machine reports to a snapshot of the local store. `base` already leaves hidden
+   * workspaces out, so the live rows leave them out too. Otherwise a hidden thread would pass for one
+   * the store has not read yet, and come straight back.
+   */
+  merge(base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>): DashboardSnapshot {
     if (!this.hosts.size) return base;
     const localId = this.config.t3EnvironmentId;
     const local = this.hosts.get(localId)?.adapter;
@@ -172,8 +178,11 @@ export class EnvironmentAggregator {
     const cards = base.cards.flatMap((c) => c.threadId && c.source !== 'health'
       ? active ? [{ ...c, ...localMeta(c.threadId) }] : [] : [c]);
     const feed = this.feed();
-    const byId = new Map(feed.workstreams.map((w) => [w.threadId, w]));
-    const activeRunsByThread: Record<string, ActiveRunInfo> = { ...feed.activeRunsByThread };
+    const liveCards = filterCardsForView(feed.cards, hiddenWorkspaceIds, base.workspaces[0]?.id);
+    const liveStreams = filterItemsByVisibleWorkspaces(feed.workstreams, hiddenWorkspaceIds);
+    const byId = new Map(liveStreams.map((w) => [w.threadId, w]));
+    const activeRunsByThread: Record<string, ActiveRunInfo> = Object.fromEntries(
+      liveStreams.flatMap((w) => w.activeRun ? [[w.threadId, w.activeRun]] : []));
     if (active) {
       for (const [id, run] of Object.entries(base.activeRunsByThread ?? {})) {
         activeRunsByThread[id] = { ...run, ...localMeta(id) };
@@ -198,13 +207,21 @@ export class EnvironmentAggregator {
     const localStreams = new Set(workstreams.map((w) => w.threadId));
     const duplicate = (key: string, seen: Set<string | null>) => key.startsWith('@' + localId + '/') &&
       seen.has(key.slice(localId.length + 2));
-    const added = feed.cards.filter((c) => !c.threadId || !duplicate(c.threadId, localCards));
-    const streams = feed.workstreams.filter((w) => !duplicate(w.threadId, localStreams));
+    const added = liveCards.filter((c) => !c.threadId || !duplicate(c.threadId, localCards));
+    const streams = liveStreams.filter((w) => !duplicate(w.threadId, localStreams));
     const open = [...cards, ...added].filter((c) => c.status === 'open');
     const counts = { ...base.counts, needsYou: open.length, urgent: open.filter((c) => c.priority === 'urgent').length,
       buried: open.filter((c) => c.buriedTurns > 0).length };
+    // The store counted this machine's asks, hidden ones too. Only the feed has the other machines'.
+    const asks = feed.cards.filter((c) => c.threadId && !c.threadId.startsWith('@' + localId + '/') && !isHostAlert(c));
+    const ventureVisibility = base.ventureVisibility && {
+      ...base.ventureVisibility,
+      ventures: base.ventureVisibility.ventures.map((v) => ({
+        ...v, activeItemCount: v.activeItemCount + asks.filter((c) => v.workspaceIds.includes(c.workspace)).length,
+      })),
+    };
     const result = {
-      ...base, counts, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
+      ...base, counts, ventureVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
       activeRunsByThread,
       environments: feed.environments, environmentProviders: feed.providers, environmentSubscriptions: feed.subscriptions,
     };

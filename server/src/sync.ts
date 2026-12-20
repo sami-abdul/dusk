@@ -94,7 +94,8 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 }
 
 export class SyncEngine {
-  environmentFeed?: (base: DashboardSnapshot) => DashboardSnapshot;
+  /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
+  environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -2096,6 +2097,6 @@ export class SyncEngine {
       },
       voiceStatus: this.adapters.voice.getStatus(),
     };
-    return this.environmentFeed?.(snapshot) ?? snapshot;
+    return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
   }
 }

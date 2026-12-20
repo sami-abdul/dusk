@@ -1534,7 +1534,7 @@ export async function createApp(opts?: {
     return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
   });
 
-  registerVentureVisibilityRoutes(app, { visibility, emitSnapshot: () => sync.emitSnapshot() });
+  registerVentureVisibilityRoutes(app, { visibility, sync });
 
   const automation = new AutomationService(store, config, () => sync.emitSnapshot());
   let automationInterval: NodeJS.Timeout | undefined;

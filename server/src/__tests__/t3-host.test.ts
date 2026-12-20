@@ -14,6 +14,7 @@ import { RouteManager, selectRoute } from '../t3-host/route-manager.js';
 import { reconnectDelay, RpcClient } from '../t3-host/rpc-client.js';
 import * as transport from '../t3-host/transport.js';
 import { AuthError, routeOrder, type Environment, type Route, type ShellThread } from '../t3-host/types.js';
+import type { DashboardSnapshot, InboxCard } from '../types.js';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -489,4 +490,91 @@ it('upgrades local cards in place, routes identical thread IDs separately and to
   expect(second.state.sent).toHaveLength(1);
   expect(store.getCardById(legacy.card.id)?.status).toBe('open');
 });
+
+it('hides a venture on every paired machine while their feeds keep running, and restores it at once', async () => {
+  const local = await mockServer('dev-laptop');
+  const other = await mockServer('workstation-alpha');
+  const dir = temporary();
+  const dbPath = path.join(dir, 'inbox.sqlite');
+  const db = new DatabaseSync(dbPath);
+  const saved = new EnvironmentStore(db, dbPath);
+  for (const host of [local, other]) {
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    saved.pair(env, 'local', host.auth);
+  }
+  db.close();
+  const workspace = (id: string, title: string) => ({
+    id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [],
+  });
+  const { app, sync, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
+    t3EnvironmentId: local.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+    workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+  } });
+  cleanup.push(async () => { await app.close(); });
+  const feed = async () => (await app.inject('/api/environments/feed')).json();
+  const setHidden = async (hidden: boolean) => {
+    const res = await app.inject({ method: 'PATCH', url: '/api/settings/ventures', payload: { ventureId: 'beta', hidden } });
+    expect(res.statusCode).toBe(200);
+    // Other clients read the same state from the settings route and from the next snapshot.
+    expect((await app.inject('/api/settings/ventures')).json().ventures).toEqual(res.json().ventures);
+    return res.json().snapshot as DashboardSnapshot;
+  };
+  const shown = (snapshot: DashboardSnapshot) => ({
+    cards: snapshot.cards.map((c) => c.threadId).sort(),
+    threads: snapshot.workstreams.map((w) => w.threadId).sort(),
+    needsYou: snapshot.counts.needsYou,
+    waiting: snapshot.ventureVisibility?.ventures.map((v) => v.activeItemCount),
+  });
+
+  // Every machine has a thread of each venture that waits on an answer.
+  const rollout = { ...row, id: 'rollout', title: 'Plan the rollout' };
+  await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(2), { timeout: 2500 });
+  for (const host of [local, other]) host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: rollout });
+  await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(4));
+  // The store has read this device's threads too.
+  const cards: InboxCard[] = (await feed()).cards;
+  for (const id of [row.id, rollout.id]) {
+    const live = cards.find((c) => c.threadId === `@${local.id}/${id}`)!;
+    store.upsertCard({ ...live, id, fingerprint: id, threadId: id, metadata: {} });
+  }
+  const everything = {
+    cards: ['@workstation-alpha/rollout', '@workstation-alpha/same-thread', 'rollout', 'same-thread'],
+    threads: ['@dev-laptop/rollout', '@dev-laptop/same-thread', '@workstation-alpha/rollout', '@workstation-alpha/same-thread'],
+    needsYou: 4,
+    waiting: [2, 2],
+  };
+  expect(shown(sync.buildSnapshot())).toEqual(everything);
+
+  expect(shown(await setHidden(true))).toEqual({
+    cards: ['@workstation-alpha/same-thread', 'same-thread'],
+    threads: ['@dev-laptop/same-thread', '@workstation-alpha/same-thread'],
+    needsYou: 2,
+    // Settings still says how much it holds.
+    waiting: [2, 2],
+  });
+
+  // Work that arrives in the meantime is collected, and stays out of view.
+  other.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: {
+    ...rollout, id: 'rollout-2', status: 'running', activeRunId: 'run-1',
+  } });
+  await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(5));
+  const hidden = sync.buildSnapshot();
+  expect(shown(hidden)).toMatchObject({ needsYou: 2, waiting: [2, 3] });
+  expect(JSON.stringify([hidden.cards, hidden.workstreams, hidden.activeRunsByThread])).not.toContain('rollout');
+  expect(shown(sync.buildSnapshot({ includeHidden: true })).needsYou).toBe(5);
+
+  // A machine to pair again holds up every venture, so its card shows wherever it was filed.
+  other.state.reject = true;
+  await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'beta' });
+  expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'auth_grant')).toMatchObject([
+    { title: 'Pair workstation-alpha again', workspace: 'alpha' },
+  ]);
+
+  const restored = await setHidden(false);
+  expect(shown(restored)).toMatchObject({ needsYou: 6, waiting: [2, 3] });
+  expect(restored.activeRunsByThread).toHaveProperty(['@workstation-alpha/rollout-2']);
+});
+
 type EnvironmentCard = { environmentId: string };

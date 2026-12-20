@@ -1,3 +1,4 @@
+import type { EnvironmentSource } from '@dusk/shared/types';
 import { workspaceVentureName } from '../config.js';
 import type { Store } from '../db.js';
 import type {
@@ -40,10 +41,15 @@ export function filterItemsByVisibleWorkspaces<T extends { workspace: string }>(
   return items.filter((item) => !isWorkspaceHidden(item.workspace, hiddenWorkspaceIds));
 }
 
+/** A card about the host and not about a venture's work: a broken connector, an expired sign-in or a machine to pair again. */
+export function isHostAlert(card: InboxCard): boolean {
+  return card.source === 'health' || (card.metadata.environment as EnvironmentSource | undefined)?.signIn === true;
+}
+
 /**
- * Drops hidden ventures' cards, except host alerts: a broken connector or an expired sign-in. Those
- * are filed under a workspace only because every card needs one, and the background work of every
- * venture depends on them, so they move to a visible workspace. If none is left, Health lists them.
+ * Drops hidden ventures' cards, except host alerts. Those are filed under a workspace only because
+ * every card needs one, and the background work of every venture depends on them, so they move to a
+ * visible workspace. If none is left, Health and Connections list them.
  */
 export function filterCardsForView(
   cards: InboxCard[],
@@ -52,7 +58,7 @@ export function filterCardsForView(
 ): InboxCard[] {
   return cards.flatMap((card) => {
     if (!isWorkspaceHidden(card.workspace, hiddenWorkspaceIds)) return [card];
-    return card.source === 'health' && visibleWorkspaceId ? [{ ...card, workspace: visibleWorkspaceId }] : [];
+    return isHostAlert(card) && visibleWorkspaceId ? [{ ...card, workspace: visibleWorkspaceId }] : [];
   });
 }
 
@@ -116,7 +122,7 @@ export class VentureVisibilityService {
     );
     return (card) => {
       const venture = byWorkspace.get(card.workspace);
-      if (!venture?.updatedAt || card.source === 'health') return true;
+      if (!venture?.updatedAt || isHostAlert(card)) return true;
       return !venture.hidden && !(Date.parse(card.askCreatedAt) < Date.parse(venture.updatedAt));
     };
   }

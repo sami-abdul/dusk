@@ -32,7 +32,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const sending = new Set<string>();
   const closing = new AbortController();
   const signal = (ms = 8000) => AbortSignal.any([closing.signal, AbortSignal.timeout(ms)]);
-  sync.environmentFeed = (base) => aggregate.merge(base);
+  sync.environmentFeed = (base, hiddenWorkspaceIds) => aggregate.merge(base, hiddenWorkspaceIds);
 
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
