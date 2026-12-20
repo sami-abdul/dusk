@@ -55,6 +55,7 @@ import type {
   RuntimeConfig,
   SubscriptionStatus,
   TimelineUpdatedEvent,
+  TrackerItem,
 } from './types.js';
 import {
   filterCardsForView,
@@ -1276,6 +1277,91 @@ export class SyncEngine {
     return startPass(notifyPush);
   }
 
+  /**
+   * Files what each tracker read and brings every triage card in line with it in one transaction, so
+   * no read in between sees an item under its new workspace while a card, in any state, still shows
+   * it under the old one. The pass calls this before it waits on T3. A tracker that could not be read
+   * keeps the items stored from its last read, and the cards holding them wait for it.
+   */
+  private publishTrackers(
+    reads: readonly (readonly ['linear' | 'plane', Awaited<ReturnType<typeof collectLinearTrackers>>])[],
+    nowIso: string,
+    todayPkt: string
+  ): void {
+    this.store.transaction(() => {
+      for (const [source, res] of reads) {
+        if (!res.error) this.store.replaceTrackerItems(source, res.items);
+      }
+
+      // One card a workspace for the overdue and due-today items assigned to the operator.
+      const byWorkspace = new Map<string, TrackerItem[]>();
+      for (const t of this.store.listTrackerItems()) {
+        if (t.ownerBucket !== 'me' || !(t.isOverdue || t.isDueToday)) continue;
+        const list = byWorkspace.get(t.workspace) ?? [];
+        list.push(t);
+        byWorkspace.set(t.workspace, list);
+      }
+      const trackerCards = [...byWorkspace].map(([ws, list]) => {
+        const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
+        return {
+          ...content,
+          fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
+          kind: 'tracker_triage' as const,
+          workspace: ws,
+          basePriority: content.priority,
+          status: 'open' as const,
+          recommendedDefault: null,
+          askMessageId: null,
+          reversibleDefault: false,
+          threadId: null,
+          threadTitle: null,
+          threadLink: null,
+          sourceRef: `tracker:${ws}`,
+          buriedTurns: 0,
+          askCreatedAt: nowIso,
+          snoozedUntil: null,
+          resolvedAt: null,
+          resolutionNote: null,
+          appliedRuleIds: [],
+          metadata: { trackerItemIds },
+        };
+      });
+
+      // A tracker that could not be read keeps its own cards as they are, workspace by workspace. A
+      // Plane outage says nothing about Linear's items, so a card holding only those still closes.
+      const failedTrackerSources = new Map<string, Set<'linear' | 'plane'>>();
+      const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
+      for (const [source, res] of reads) {
+        if (!isRealTrackerError(res.error)) continue;
+        const owners = this.config.workspaces
+          .filter((w) => w.trackerSources.includes(source))
+          .map((w) => w.id);
+        for (const ws of owners.length > 0 ? owners : [classifyWorkspace(this.config, source, 'tracker')]) {
+          failedTrackerSources.set(ws, (failedTrackerSources.get(ws) ?? new Set<'linear' | 'plane'>()).add(source));
+        }
+      }
+      this.store.resolveStaleTrackerCards(
+        new Set(trackerCards.map((c) => c.fingerprint)),
+        failedTrackerSources,
+        new Map(trackerCards.map((c) => [c.workspace, new Set(c.metadata.trackerItemIds)]))
+      );
+
+      // Today's cards keep the state the operator gave them and take their content from the store.
+      const rules = this.store.listRules();
+      for (const rawCard of trackerCards) {
+        const evaluated = evaluateCardWithRules(rawCard, rules);
+        this.store.upsertCard({
+          ...rawCard,
+          priority: evaluated.priority,
+          score: evaluated.score,
+          status: evaluated.status,
+          resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
+          appliedRuleIds: evaluated.appliedRuleIds,
+        });
+      }
+    });
+  }
+
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
     if (this.fastInFlight) {
       try {
@@ -1494,9 +1580,7 @@ export class SyncEngine {
       }
     };
 
-    if (!linearRes.error) {
-      this.store.replaceTrackerItems('linear', linearRes.items);
-    }
+    this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
     evaluateTrackerHealth(
       'connector:linear',
       'Linear Tracker',
@@ -1505,9 +1589,6 @@ export class SyncEngine {
       'Verify Linear API key configuration in local runtime settings.'
     );
 
-    if (!planeRes.error) {
-      this.store.replaceTrackerItems('plane', planeRes.items);
-    }
     evaluateTrackerHealth(
       'connector:plane',
       'Plane Tracker',
@@ -1761,47 +1842,8 @@ export class SyncEngine {
       );
     }
 
-    // Create consolidated Tracker Triage card if overdue / due-today items assigned to operator exist
-    const allTrackers = this.store.listTrackerItems();
-    const dueMine = allTrackers.filter(
-      (t) => t.ownerBucket === 'me' && (t.isOverdue || t.isDueToday)
-    );
-    const trackerCards = [];
-    if (dueMine.length > 0) {
-      const byWorkspace = new Map<string, typeof dueMine>();
-      for (const t of dueMine) {
-        const arr = byWorkspace.get(t.workspace) ?? [];
-        arr.push(t);
-        byWorkspace.set(t.workspace, arr);
-      }
-      for (const [ws, list] of byWorkspace.entries()) {
-        const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
-        trackerCards.push({
-          ...content,
-          fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
-          kind: 'tracker_triage' as const,
-          workspace: ws,
-          basePriority: content.priority,
-          status: 'open' as const,
-          recommendedDefault: null,
-          askMessageId: null,
-          reversibleDefault: false,
-          threadId: null,
-          threadTitle: null,
-          threadLink: null,
-          sourceRef: `tracker:${ws}`,
-          buriedTurns: 0,
-          askCreatedAt: nowIso,
-          snoozedUntil: null,
-          resolvedAt: null,
-          resolutionNote: null,
-          appliedRuleIds: [],
-          metadata: { trackerItemIds },
-        });
-      }
-    }
-
-    // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
+    // Resolve stale connector alerts, skipping sources that failed to read. The trackers' triage
+    // cards were brought in line with their items when those were filed, before the wait on T3.
     const autoHealthTriageEnabled = isAutomationTaskEnabled(this.store, 'triage_degraded_health');
     if (autoHealthTriageEnabled) {
       resolveRecoveredHealth(this.store);
@@ -1844,23 +1886,6 @@ export class SyncEngine {
       );
     }
 
-    // A tracker that could not be read keeps its own cards as they are, workspace by workspace. A
-    // Plane outage says nothing about Linear's items, so a card holding only those still closes.
-    const failedTrackerSources = new Map<string, Set<'linear' | 'plane'>>();
-    const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
-    for (const [source, res] of [['linear', linearRes], ['plane', planeRes]] as const) {
-      if (!isRealTrackerError(res.error)) continue;
-      const owners = this.config.workspaces
-        .filter((w) => w.trackerSources.includes(source))
-        .map((w) => w.id);
-      for (const ws of owners.length > 0 ? owners : [classifyWorkspace(this.config, source, 'tracker')]) {
-        failedTrackerSources.set(ws, (failedTrackerSources.get(ws) ?? new Set<'linear' | 'plane'>()).add(source));
-      }
-    }
-    const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
-    const currentTrackerItems = new Map(trackerCards.map((c) => [c.workspace, new Set(c.metadata.trackerItemIds)]));
-    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, failedTrackerSources, currentTrackerItems);
-
     // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
     const nowMs = Date.now();
     for (const snoozed of this.store.listCards('snoozed')) {
@@ -1882,14 +1907,13 @@ export class SyncEngine {
       .map((card) => [card.fingerprint, card]));
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
-      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards, ...trackerCards,
+      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards,
     ];
-    const newOpenCards = [];
 
     for (const rawCard of candidateCards) {
       this.reopenIfCappedByPerThreadLimit(rawCard);
       const evaluated = evaluateCardWithRules(rawCard, rules);
-      const { card, isNew } = this.store.upsertCard({
+      this.store.upsertCard({
         ...rawCard,
         priority: evaluated.priority,
         score: evaluated.score,
@@ -1897,9 +1921,6 @@ export class SyncEngine {
         resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
         appliedRuleIds: evaluated.appliedRuleIds,
       });
-      if (isNew && card.status === 'open') {
-        newOpenCards.push(card);
-      }
     }
 
     if (!t3Res.t3Error) {

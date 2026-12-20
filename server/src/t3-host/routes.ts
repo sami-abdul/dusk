@@ -8,7 +8,7 @@ import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
 import { T3HostAdapter, discoverLocal, localCredential } from './adapter.js';
 import { EnvironmentAggregator, scoped } from './aggregator.js';
-import { EnvironmentAskStore, failedRunOf } from './asks.js';
+import { EnvironmentAskStore } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
 import { describe, directTarget, exchange, verifySession } from './transport.js';
@@ -249,9 +249,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       }
       sending.add(key);
       try {
-        const result = await adapter.dispatch(data, {
-          ...ask, content: { runId: failedRunOf(ask), runStartedAt: ask.content.runStartedAt ?? null },
-        });
+        // The stored ask names its run in its content alone, never through its own ID.
+        const result = await adapter.dispatch(data, ask);
         deps.store.finishClientRequest(reservation, 'confirmed');
         aggregate.answered(ask.id);
         publish(adapter.host.id);

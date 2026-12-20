@@ -7,7 +7,7 @@ import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { checkThreadExclusionStatus, getT3DbChangeSignature, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
-import { runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
+import { failedRunOf, runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
 import { RouteManager } from './route-manager.js';
 import { RpcClient } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
@@ -216,8 +216,9 @@ export class T3HostAdapter {
     if (live.thread && (live.thread.id !== data.threadId || isExcludedThreadTitle(this.config, live.thread.title)
         || live.thread.archivedAt || live.thread.settledAt || live.thread.deletedAt)) throw new HostError('Thread unavailable.', 403);
     if (live.thread && !replyEligible(this.config, live.thread)) throw changed();
-    if (ask && !stillOpenIn(ask, live.messages)) throw changed();
-    if (ask?.kind === 'failed' && runMovedOn(live.runs, ask.content?.runId ?? null)) throw changed();
+    // The read's own run list says which run a failed-run ask means, when the ask knows only half of it.
+    if (ask && !stillOpenIn(ask, live.messages, live.runs)) throw changed();
+    if (ask?.kind === 'failed' && runMovedOn(live.runs, failedRunOf(ask))) throw changed();
     if (live.runtimeRequests.some((r) => r.status === 'pending')) {
       throw new HostError('Answer the pending request in T3 first.', 409);
     }

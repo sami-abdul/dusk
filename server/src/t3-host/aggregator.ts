@@ -4,9 +4,9 @@ import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWork
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource } from '@dusk/shared/types';
 import {
-  closedBy, emptyEvidence, failedRunOf, latestClosing, newestOf, noteHuman, noteMessage, noteWindow, openClosingAsk,
-  sameMomentBefore, time, type AskContent, type AskInput, type EnvironmentAskStore, type MessageMark, type StoredAsk,
-  type ThreadEvidence,
+  anchorOf, closureOf, emptyEvidence, failedRunOf, isPlaceholder, latestClosing, markOf, newestOf, noteHuman, noteMessage,
+  noteWindow, onRun, openClosingAsk, resolveRun, sameFailure, sameMomentBefore, time, type AskContent, type AskInput,
+  type Closure, type EnvironmentAskStore, type MessageMark, type RunRef, type RunStart, type StoredAsk, type ThreadEvidence,
 } from './asks.js';
 import type { Provider, ShellThread, StreamEvent } from './types.js';
 
@@ -21,7 +21,29 @@ type Thread = {
   finished: Set<string>;
   queue: Set<string>;
   evidence: ThreadEvidence;
+  /** When each run T3 has listed started, by run ID, newest last. */
+  runStarts: Map<string, string>;
 };
+/** How many runs' start times a thread keeps. */
+const RUN_LIMIT = 100;
+
+function noteRun(state: Pick<Thread, 'runStarts'>, run: { id?: string | null; startedAt?: string | null }) {
+  if (!run.id || !run.startedAt) return;
+  state.runStarts.delete(run.id);
+  state.runStarts.set(run.id, run.startedAt);
+  while (state.runStarts.size > RUN_LIMIT) state.runStarts.delete(state.runStarts.keys().next().value!);
+}
+
+const runList = (state: Thread): RunStart[] => [...state.runStarts].map(([id, startedAt]) => ({ id, startedAt }));
+
+/**
+ * The thread's latest run as the thread list names it, by its ID, its start or both, with the half
+ * it leaves out taken from T3's run lists. A report written before that run started is never its own.
+ */
+function latestRun(state: Thread): RunRef {
+  const { row } = state;
+  return resolveRun({ id: row.latestRunId || null, startedAt: row.latestRunStartedAt || null }, runList(state));
+}
 type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
 /** One machine's threads, as setup's import preview reads them. */
 export interface MachineThreadList {
@@ -44,17 +66,20 @@ function thread(row: ShellThread, existing?: Thread): Thread {
   if (row.latestVisibleMessage) noteMessage(evidence, row.latestVisibleMessage);
   noteHuman(evidence, row.latestUserAuthoredMessageAt);
   const latestVisibleMessage = row.latestVisibleMessage ?? existing?.row.latestVisibleMessage;
-  return {
+  const state: Thread = {
     row: { ...row, latestVisibleMessage }, requests, requestsKnown, finished: existing?.finished ?? new Set(),
-    queue: existing?.queue ?? new Set<string>(), evidence,
+    queue: existing?.queue ?? new Set<string>(), evidence, runStarts: existing?.runStarts ?? new Map(),
   };
+  noteRun(state, { id: row.latestRunId, startedAt: row.latestRunStartedAt });
+  return state;
 }
 
 /**
- * Applies one event. Returns the threads whose asks need another look, and whether the event was a
- * full read from T3 at least as new as everything already known about the thread.
+ * Applies one event. Returns the threads whose asks need another look, whether the event was a full
+ * read from T3 at least as new as everything already known about the thread, and for a read, its
+ * messages in T3's own order, before any were dropped to the size limit.
  */
-function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean } {
+function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean; window?: MessageMark[] } {
   const touched = (ids: string[]) => ({ ids, fresh: false });
   if (event.type === 'catalog') { host.providers = event.providers; return touched([]); }
   if (event.type === 'snapshot') {
@@ -90,10 +115,12 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
         state.requests.set(request.id, request);
       }
     }
+    // When a run started does not change, so even a late read says it.
+    for (const run of projection.runs) noteRun(state, run);
     noteWindow(state.evidence, projection.messages);
     const latest = projection.messages.at(-1);
     if (latest && latest.updatedAt >= (row.latestVisibleMessage?.updatedAt ?? '')) row.latestVisibleMessage = latest;
-    return { ids: [event.threadId], fresh: !late && projection.messages.length > 0 };
+    return { ids: [event.threadId], fresh: !late && projection.messages.length > 0, window: projection.messages.map(markOf) };
   } else if (event.type === 'runtime-request.updated') {
     if (event.request.status === 'pending') state.requests.set(event.request.id, event.request);
     else {
@@ -106,8 +133,11 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
       row.latestVisibleMessage = event.message;
       row.updatedAt = event.message.updatedAt;
     }
-  } else if (event.type === 'queue.updated') queue.add(event.run.id);
-  else {
+  } else if (event.type === 'queue.updated') {
+    queue.add(event.run.id);
+    noteRun(state, event.run);
+  } else {
+    noteRun(state, event.run);
     queue.delete(event.run.id);
     if (active.has(event.run.status)) {
       row.activeRunId = event.run.id;
@@ -119,12 +149,6 @@ function reduce(host: Host, event: StreamEvent): { ids: string[]; fresh: boolean
     }
   }
   return touched([event.threadId]);
-}
-
-/** Whether the agent's closing block was written for the thread's latest run. */
-function reportsOn(mark: MessageMark, row: ShellThread): boolean {
-  if (mark.runId && row.latestRunId) return mark.runId === row.latestRunId;
-  return time(mark.updatedAt) >= time(row.latestRunStartedAt);
 }
 
 /** The card's `metadata.environment`, as the shared `EnvironmentSource` describes it. */
@@ -160,12 +184,16 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     const summary = last?.closing?.items[0]?.ask ?? 'Run failed';
     // The agent's own FAILED report on this run is the card this device's reader files, under the
     // message's ID. Using that ID here lets this device's store recognise the same ask in any state.
-    const report = last?.closing?.state === 'FAILED' && reportsOn(last, row) ? last : null;
-    const runId = row.latestRunId ?? null;
-    asks.push(make('failed', report ? report.id : 'failed:' + (runId ?? row.latestRunStartedAt ?? 'run'),
+    // A report is on the run when both name it, or else when it was written since the run started,
+    // which T3's run list says when the thread list gives only the run's ID.
+    const run = latestRun(state);
+    const report = last?.closing?.state === 'FAILED' && onRun(last, run) ? last : null;
+    // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
+    // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
+    asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
       report ? report.updatedAt : row.updatedAt, {
         cardKind: 'failed_run', summary, body: report?.text ?? row.latestVisibleMessage?.text ?? summary, items: [],
-        priority: 'urgent', runId, runStartedAt: row.latestRunStartedAt ?? null,
+        priority: 'urgent', runId: run.id, runStartedAt: run.startedAt,
       }));
   }
   return asks;
@@ -238,8 +266,8 @@ export class EnvironmentAggregator {
       const listed = new Set(event.threads.map((t) => t.id));
       for (const [threadId, state] of host.threads) if (!listed.has(threadId)) this.rememberRemoved(id, state);
     }
-    const { ids, fresh } = reduce(host, event);
-    this.settle(host, ids, event.type === 'snapshot', fresh);
+    const { ids, fresh, window } = reduce(host, event);
+    this.settle(host, ids, event.type === 'snapshot', fresh, fresh ? window ?? null : null);
   }
 
   private rememberRemoved(environmentId: string, state?: Thread) {
@@ -256,9 +284,10 @@ export class EnvironmentAggregator {
    * Records the asks each changed thread waits on, and closes stored ones that T3 shows were dealt
    * with. `listed` marks a full thread list: a stored ask whose thread is missing from it left T3.
    * `fresh` marks a full read from T3 that is newer than everything known about the thread; only
-   * such a read may open again an ask that an older inference closed.
+   * such a read may open again an ask that an older inference closed. `window` is that read's
+   * messages in T3's own order, every one it sent.
    */
-  private settle(host: Host, ids: readonly string[], listed: boolean, fresh = false) {
+  private settle(host: Host, ids: readonly string[], listed: boolean, fresh = false, window: readonly MessageMark[] | null = null) {
     const environmentId = host.adapter.host.id;
     for (const threadId of new Set(ids)) {
       const state = host.threads.get(threadId);
@@ -267,17 +296,32 @@ export class EnvironmentAggregator {
         for (const ask of stored) this.asks.resolve(ask.id, 'archived_or_deleted');
         continue;
       }
-      // A thread list that names no run cannot say which report is on the latest run, so any report
-      // counts as on it. The newest report filed for the thread then marks the latest failure seen.
-      const named = Boolean(state.row.latestRunId || state.row.latestRunStartedAt);
-      const newest = named ? null : this.asks.newestReport(environmentId, threadId);
+      const runs = runList(state);
+      const stillFailed = state.row.status === 'failed';
+      // T3's order in a full read decides between messages of one moment: the people's messages it
+      // lists before a message of the same moment answered something earlier. Nothing else decides.
+      const first = (askId: string | null) => (fresh && window && askId ? sameMomentBefore(window, askId) : new Set<string>());
+
+      // A person who wrote after a closed ask makes its closure final. A later read that lists first a
+      // message of the ask's own moment, or no longer holds what superseded it, never opens it again.
+      for (const ask of this.asks.undoable(environmentId, threadId)) {
+        if (ask.kind === 'request') continue;
+        const now = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs);
+        if (now?.answered && !now.tie) this.asks.confirmAnswered(ask.id, { ...now, report: now.report ?? ask.closure?.report ?? null });
+      }
+
+      // The newest report filed for the thread marks the latest failure seen. Of two reports, the one
+      // filed later is the newer one when both were written the same moment.
+      const newest = this.asks.newestReport(environmentId, threadId);
+      const latest = latestRun(state);
       const found = liveAsks(host.adapter, state).flatMap((ask): AskInput[] => {
         if (ask.kind !== 'failed') return [ask];
-        if (!ask.askId.startsWith('failed:')) {
-          // A read that no longer holds that newest report, and still holds an older one, never puts
-          // the older one in its place: the newer stays while open, and once closed the older is no
-          // news either.
-          const older = newest && time(newest.askAt) > time(ask.askAt) && !state.evidence.marks.some((m) => m.id === newest.askId);
+        if (!isPlaceholder(ask)) {
+          // A read that no longer holds that newest report, and still holds an older one or one of
+          // the same moment, never puts it in the newest one's place: the newest stays while open,
+          // and once closed the other is no news either.
+          const older = newest && newest.id !== ask.id && time(newest.askAt) >= time(ask.askAt) &&
+            !state.evidence.marks.some((m) => m.id === newest.askId);
           if (!older) return [ask];
           return newest.status === 'open' ? [newest] : [];
         }
@@ -285,44 +329,61 @@ export class EnvironmentAggregator {
         // report on that run, already stored and open, stays the run's card, so the bodyless list
         // after a restart neither closes it nor files the run a second time. When the list or the
         // report names no run, the report is on the latest run if written since that run started,
-        // as `reportsOn` decides; without a start time nothing shows a newer failure.
-        const runId = ask.content.runId;
+        // as `onRun` decides; without a start time nothing shows a newer failure.
         return [stored.findLast((s) => {
-          if (s.kind !== 'failed' || s.askId.startsWith('failed:')) return false;
+          if (s.kind !== 'failed' || isPlaceholder(s)) return false;
           const reported = failedRunOf(s);
-          return runId && reported ? reported === runId : time(s.askAt) >= time(state.row.latestRunStartedAt);
+          return latest.id && reported.id ? reported.id === latest.id : time(s.askAt) >= time(latest.startedAt);
         }) ?? ask];
       });
-      // A person who wrote after the failure answered it, as a reply check would find: the thread
-      // no longer waits on that run, whatever a full read shows of its report.
-      const answered = found.filter((ask) => ask.kind === 'failed' && closedBy({ ...ask, kind: 'failed' }, state.evidence));
-      const live = found.filter((ask) => !answered.includes(ask));
+
+      // A person who wrote after the failure answered it, as a reply check would find: the thread no
+      // longer waits on that run, whatever a full read shows of its report. So did a person who
+      // answered the same failure before under its other name, its report or its run's placeholder,
+      // unless all that answer was is a message of the report's own moment that this read lists first.
+      const settled = this.asks.answeredFailures(environmentId, threadId)
+        .filter((s) => !(s.closure?.tie && s.closure.by && first(anchorOf(s)).has(s.closure.by)));
+      const answers = new Map<AskInput, Closure>();
+      for (const ask of found) {
+        if (ask.kind !== 'failed') continue;
+        const closed = closureOf({ ...ask, kind: 'failed' }, state.evidence, true, runs);
+        const before = closed ? null : settled.find((s) => s.id !== ask.id && sameFailure(s, ask, runs));
+        if (closed) answers.set(ask, closed);
+        else if (before) answers.set(ask, { ...before.closure, answered: true, report: before.closure?.report ?? anchorOf(before) });
+      }
+      const live = found.filter((ask) => !answers.has(ask));
       for (const ask of live) {
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's
-        // placeholder, once its report replaced it, never opens again. T3's order decides between
-        // messages of one moment, so an answer drawn from a person's message that arrived late opens
-        // again once the read lists that message before the ask.
-        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !ask.askId.startsWith('failed:')));
-        if (this.asks.record(ask, reopen, reopen && sameMomentBefore(state.evidence, ask.askId)) !== 'created' ||
-          !this.onOpened) continue;
+        // placeholder, once its report replaced it, never opens again. An ask a person answered opens
+        // again only when all the answer was is a message of the ask's own moment that reached this
+        // inbox after the ask, and the read lists that very message before it.
+        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
+        if (this.asks.record(ask, reopen, first(ask.askId)) !== 'created' || !this.onOpened) continue;
         const saved = this.asks.get(ask.id);
         if (saved && !snoozed(state) && !this.heldLocally(saved)) this.onOpened(askCard(this.config, host.adapter, saved, state));
       }
       const current = new Set(live.map((ask) => ask.id));
       const failing = live.filter((ask) => ask.kind === 'failed');
+      const answer = [...answers.values()][0] ?? null;
       for (const ask of stored) {
         if (current.has(ask.id)) continue;
-        const note = ask.kind === 'request'
-          ? (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId)) ? 't3_request_completed' : null)
-          // Another failed-run ask on the thread is newer news: a later failure, or the agent's own
-          // report on this one, which this device's reader files under the report's message.
-          : ask.kind === 'failed' && failing.length ? 'superseded_in_t3'
-            // A person answered the thread's latest failure, so the run's placeholder, or an older
-            // report, waits on nobody either, whatever time the thread list gave it.
-            : ask.kind === 'failed' && answered.length ? 'answered_in_t3'
-              : closedBy({ ...ask, kind: ask.kind }, state.evidence, state.row.status === 'failed');
-        if (note) this.asks.resolve(ask.id, note);
+        if (ask.kind === 'request') {
+          if (state.finished.has(ask.askId) || (state.requestsKnown && !state.requests.has(ask.askId))) {
+            this.asks.resolve(ask.id, 't3_request_completed');
+          }
+          continue;
+        }
+        // Another failed-run ask on the thread is newer news: a later failure, or the agent's own
+        // report on this one, which this device's reader files under the report's message.
+        if (ask.kind === 'failed' && failing.length) this.asks.resolve(ask.id, 'superseded_in_t3');
+        // A person answered the thread's latest failure, so the run's placeholder, or an older
+        // report, waits on nobody either, whatever time the thread list gave it.
+        else if (ask.kind === 'failed' && answer) this.asks.resolve(ask.id, 'answered_in_t3', answer);
+        else {
+          const closed = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs);
+          if (closed) this.asks.resolve(ask.id, closed.note, closed);
+        }
       }
     }
     if (listed) {
@@ -353,7 +414,7 @@ export class EnvironmentAggregator {
 
   /** A reply went out through this ask. */
   answered(id: string) {
-    this.asks.resolve(id, 'answered_in_dusk');
+    this.asks.resolve(id, 'answered_in_dusk', { answered: true });
   }
 
   /** Open asks of enabled machines that may alert the operator: not snoozed in T3 and not held locally. */
