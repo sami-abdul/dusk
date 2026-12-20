@@ -169,6 +169,10 @@ export interface CommsMessage {
   external?: boolean;
   /** True when the untruncated source body carried bulk-mail/automated markers. */
   automatedEvidence?: boolean;
+  /** True when the stored message text was truncated at the collector cap. */
+  truncated?: boolean;
+  /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
+  syntheticId?: boolean;
 }
 
 /**

@@ -125,6 +125,7 @@ describe('row models', () => {
         awaitOperator: true,
         expectedDefaultAction: '',
         expectedAsk: 'Sign in to the registrar',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -198,6 +199,7 @@ describe('answered items', () => {
         choice: 'default',
         expectedDefaultAction: 'Use three retries',
         expectedAsk: 'Pick the retry count',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -238,6 +240,7 @@ describe('safe defaults', () => {
       baseAnsweredAt: null,
       baseDefaultAction: 'Use three retries',
       baseAsk: 'A',
+      baseContext: '',
     });
     expect(next.rows['1']).toEqual({ choice: 'hold', text: '' });
     expect(next.rows['2']).toBeUndefined();
@@ -264,6 +267,7 @@ describe('selections sent to the server', () => {
         choice: 'default',
         expectedDefaultAction: 'Use three retries',
         expectedAsk: 'Pick the retry count',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
       {
@@ -271,6 +275,7 @@ describe('selections sent to the server', () => {
         choice: 'approve',
         expectedDefaultAction: 'Drop it tonight',
         expectedAsk: 'Drop the old table',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
       {
@@ -278,6 +283,7 @@ describe('selections sent to the server', () => {
         choice: 'override',
         overrideText: 'eu-west',
         expectedAsk: 'Which region should it run in',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -312,6 +318,7 @@ describe('selections sent to the server', () => {
         choice: 'approve',
         expectedDefaultAction: '',
         expectedAsk: 'Proceed?',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -454,6 +461,7 @@ describe('stored drafts', () => {
         choice: 'approve',
         expectedDefaultAction: '',
         expectedAsk: 'Approve prod cutover',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
       {
@@ -461,6 +469,7 @@ describe('stored drafts', () => {
         choice: 'default',
         expectedDefaultAction: 'Use three retries',
         expectedAsk: 'Pick retry count',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -483,6 +492,7 @@ describe('stored drafts', () => {
         choice: 'approve',
         expectedDefaultAction: '',
         expectedAsk: 'Approve prod cutover',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
       {
@@ -490,6 +500,7 @@ describe('stored drafts', () => {
         choice: 'default',
         expectedDefaultAction: 'Use three retries',
         expectedAsk: 'Pick retry count',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -531,6 +542,7 @@ describe('stored drafts', () => {
       baseAnsweredAt: null,
       baseDefaultAction: 'Use three retries',
       baseAsk: 'Pick retry count',
+      baseContext: '',
     });
   });
 });

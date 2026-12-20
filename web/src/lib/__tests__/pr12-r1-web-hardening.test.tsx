@@ -2139,6 +2139,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         choice: 'default',
         expectedDefaultAction: 'Deploy at 18:00 PKT',
         expectedAsk: 'Approve staging deploy window',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
       {
@@ -2146,12 +2147,14 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         choice: 'override',
         overrideText: 'Keep beta region',
         expectedAsk: 'Select region for worker pool',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
       {
         index: 2,
         choice: 'hold',
         expectedAsk: 'Confirm existing cache policy',
+        expectedContext: '',
         expectedPriorAnsweredAt: answeredAtT1,
       },
     ]);
@@ -2198,6 +2201,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       text: 'Keep beta region',
       baseAnsweredAt: null,
       baseAsk: 'Select region for worker pool',
+      baseContext: '',
     });
     expect(reconciled.note).toBe('Carry note forward');
 
@@ -2276,6 +2280,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       text: 'Keep beta region',
       baseAnsweredAt: null,
       baseAsk: 'Select region for worker pool',
+      baseContext: '',
     });
     expect(savedAfter409.note).toBe('Mixed case note');
   });
@@ -2366,6 +2371,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         choice: 'approve',
         expectedDefaultAction: 'Run rehearsal tonight',
         expectedAsk: 'Approve the rehearsal plan',
+        expectedContext: '',
         expectedPriorAnsweredAt: t1,
       },
     ]);
@@ -2439,6 +2445,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         choice: 'approve',
         expectedDefaultAction: 'Run rehearsal tonight',
         expectedAsk: 'Approve the rehearsal plan',
+        expectedContext: '',
         expectedPriorAnsweredAt: t2,
       },
     ]);
@@ -2465,6 +2472,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
         choice: 'default',
         expectedDefaultAction: 'Use alerts channel',
         expectedAsk: 'Select notification channel',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -2713,6 +2721,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         choice: 'approve',
         expectedDefaultAction: 'Run rehearsal tonight',
         expectedAsk: 'Approve the rehearsal plan',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -2888,6 +2897,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
           text: 'Run at 22:00 PKT',
           baseAnsweredAt: t2,
           baseAsk: 'Approve staging cutover window',
+          baseContext: '',
         },
       },
       reopened: [],
@@ -2901,6 +2911,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         choice: 'override',
         overrideText: 'Run at 22:00 PKT',
         expectedAsk: 'Approve staging cutover window',
+        expectedContext: '',
         expectedPriorAnsweredAt: t2,
       },
     ]);
@@ -2987,6 +2998,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       baseAnsweredAt: null,
       baseDefaultAction: 'Use default bucket',
       baseAsk: 'Pick telemetry bucket',
+      baseContext: '',
     });
   });
 
@@ -3770,6 +3782,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
         choice: 'approve',
         expectedDefaultAction: '',
         expectedAsk: 'Approve prod-db-cutover',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -3836,6 +3849,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
         choice: 'approve',
         expectedDefaultAction: '',
         expectedAsk: 'Approve prod-db-cutover',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -3911,6 +3925,7 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
         choice: 'approve',
         expectedDefaultAction: 'Deploy v2 to production',
         expectedAsk: 'Approve prod-db-cutover',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -5471,7 +5486,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       ],
     });
     expect(buildExpectedReplyItems(decisionCard)).toEqual([
-      { ask: 'Cutover schedule', defaultAction: '22:00 PKT', deadlinePkt: '22:00 PKT' },
+      { ask: 'Cutover schedule', defaultAction: '22:00 PKT', deadlinePkt: '22:00 PKT', context: null },
     ]);
     activeCard = decisionCard;
     await act(async () => rootReload.render(<NativeReplyHarness />));
@@ -5487,7 +5502,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       expect.objectContaining({
         expectedAskMessageId: 'ask-rev-1',
         expectedItems: [
-          { ask: 'Cutover schedule', defaultAction: '22:00 PKT', deadlinePkt: '22:00 PKT' },
+          { ask: 'Cutover schedule', defaultAction: '22:00 PKT', deadlinePkt: '22:00 PKT', context: null },
         ],
       })
     );
@@ -6828,6 +6843,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
         choice: 'override',
         overrideText: 'Use TSV for the export.',
         expectedAsk: 'Which format should the export use?',
+        expectedContext: '',
         expectedPriorAnsweredAt: null,
       },
     ]);
@@ -6838,6 +6854,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       text: 'Use TSV for the export.',
       baseAnsweredAt: null,
       baseAsk: 'Which file type should we require for partner uploads?',
+      baseContext: '',
     });
 
     // 2. notify-drafts: background workspaceFilter switch while modal is open MUST NOT overwrite or erase 'all' Beta draft
@@ -7204,5 +7221,46 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     );
     expect(spruceHtml).toContain('Release coordination');
     expect(spruceHtml).toContain('Multi item stream');
+
+    // 6. Codex R8 H3 & M1: context changes flag row stale, buildSelections sends expectedContext, buildExpectedReplyItems includes context
+    const ctxCard = makeCard({
+      id: 'card-r8-ctx',
+      askMessageId: 'ask-r8-ctx',
+      items: [
+        {
+          ask: 'Deploy pipeline?',
+          context: 'Target: Production',
+          defaultAction: 'Use blue',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+    });
+    const ctxRows = buildRowModels(ctxCard);
+    expect(
+      isRowDraftStale(
+        ctxRows[0],
+        { choice: 'default', text: '', baseDefaultAction: 'Use blue', baseAsk: 'Deploy pipeline?', baseContext: 'Target: Staging' },
+        false
+      )
+    ).toBe(true);
+    expect(
+      isRowDraftStale(
+        ctxRows[0],
+        { choice: 'default', text: '', baseDefaultAction: 'Use blue', baseAsk: 'Deploy pipeline?', baseContext: 'Target: Production' },
+        false
+      )
+    ).toBe(false);
+    const builtCtx = buildSelections(ctxRows, {
+      askMessageId: 'ask-r8-ctx',
+      rows: {
+        '0': { choice: 'default', text: '', baseAnsweredAt: null, baseDefaultAction: 'Use blue', baseAsk: 'Deploy pipeline?', baseContext: 'Target: Production' },
+      },
+      reopened: [],
+      note: '',
+    });
+    expect(builtCtx.selections[0]?.expectedContext).toBe('Target: Production');
+    expect(buildExpectedReplyItems(ctxCard)?.[0]?.context).toBe('Target: Production');
   });
 });

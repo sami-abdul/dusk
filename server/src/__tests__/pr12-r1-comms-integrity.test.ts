@@ -1619,5 +1619,68 @@ describe('Sender-targeted identical asks & follow-up teammate messages (personal
     expect(store.getCommsById('ci-edit')?.state).toBe('archived');
     store.upsertCommsItem({ ...baseInbound, fullText: 'Could you please approve the new budget before Friday?', messages: [{ ...baseInbound.messages![0], text: 'Could you please approve the new budget before Friday?' }] });
     expect(store.getCommsById('ci-edit')?.state).toBe('needs_reply');
+
+    // 7. Codex R8 H11, M4, L1: 2,116-char Missive message preserved without clipping; >4,000-char marks truncated -> incomplete;
+    //    explicit hex wa_0123456789ab dedups cleanly; editing an earlier inbound message before an operator reply reopens archived row!
+    const text2116 = 'When is the next demo? ' + 'I shared the release notes in the workspace. '.repeat(45) + 'Operator, will you approve the budget?';
+    expect(text2116.length).toBeGreaterThan(2050);
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-missive-2116-0100.md`),
+      `---\nsource: missive\ntitle: "Long 2116 on Missive"\n---\n# Long\n\n~~~json\n${JSON.stringify({
+        external_messages: [
+          { id: 'l-1', body: text2116, delivered_at: ts, from_field: { name: 'Client North', address: 'client@example.test' } },
+          { id: 'l-2', body: 'The next demo starts at 3pm.', delivered_at: ts + 60, from_field: { name: 'Operator', address: 'operator@team.example' } },
+        ],
+        internal_comments: [],
+      })}\n~~~\n`
+    );
+    const text4500 = 'When is the next demo? ' + 'I shared the release notes in the workspace. '.repeat(100) + 'Operator, will you approve the budget?';
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-missive-4500-0100.md`),
+      `---\nsource: missive\ntitle: "Long 4500 on Missive"\n---\n# Ultra\n\n~~~json\n${JSON.stringify({
+        external_messages: [
+          { id: 'u-1', body: text4500, delivered_at: ts, from_field: { name: 'Client North', address: 'client@example.test' } },
+          { id: 'u-2', body: 'The next demo starts at 3pm.', delivered_at: ts + 60, from_field: { name: 'Operator', address: 'operator@team.example' } },
+        ],
+        internal_comments: [],
+      })}\n~~~\n`
+    );
+    fs.writeFileSync(
+      path.join(meetingsDir, `${today}-r7-wa-hex-replay-whatsapp.md`),
+      `---\ntitle: "Client Hex on WhatsApp, ${today}"\n---\n# Chat\n\n~~~text\n[${today} 01:45:00 +05:00] [id wa_0123456789ab] Client Hex: Can you approve the budget?\n[${today} 01:45:00 +05:00] [id wa_0123456789ab] Client Hex: Can you approve the budget?\n~~~\n`
+    );
+    const res2 = collectVaultComms(cfg);
+    const item2116 = res2.items.find((c) => c.sourceFile?.includes('missive-2116'))!;
+    expect(buildReconcileCommsEvidence(item2116).complete).toBe(true);
+    expect(JSON.stringify(buildReconcileCommsEvidence(item2116).messages)).toContain('approve the budget');
+    const item4500 = res2.items.find((c) => c.sourceFile?.includes('missive-4500'))!;
+    expect(item4500.messages?.[0]?.truncated).toBe(true);
+    expect(buildReconcileCommsEvidence(item4500).complete).toBe(false);
+    const hexWa = res2.items.find((c) => c.sourceFile?.includes('wa-hex-replay'))!;
+    expect(hexWa.messages?.length).toBe(1);
+    expect(hexWa.messages?.[0]?.id).toBe('wa_0123456789ab');
+
+    // M4: editing an earlier inbound message when an operator replied to a later message still reopens archived row
+    const multiInbound: CommsItem = {
+      ...baseInbound,
+      id: 'ci-m4',
+      sourceFile: `${today}-changes-m4-whatsapp.md`,
+      messages: [
+        { id: 'm4-1', sender: 'Client East', isOperator: false, sentAt: '2026-12-20T01:40:00+05:00', text: 'Can you check the logo?' },
+        { id: 'm4-2', sender: 'Client East', isOperator: false, sentAt: '2026-12-20T01:42:00+05:00', text: 'When is the demo?' },
+        { id: 'm4-3', sender: 'Operator', isOperator: true, sentAt: '2026-12-20T01:45:00+05:00', text: 'The demo is at 3pm.' },
+      ],
+    };
+    store.upsertCommsItem(multiInbound);
+    store.updateCommsState('ci-m4', 'archived');
+    store.upsertCommsItem({
+      ...multiInbound,
+      messages: [
+        { ...multiInbound.messages![0], text: 'Could you please approve the urgent payment request?' },
+        multiInbound.messages![1],
+        multiInbound.messages![2],
+      ],
+    });
+    expect(store.getCommsById('ci-m4')?.state).toBe('needs_reply');
   });
 });

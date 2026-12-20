@@ -55,7 +55,7 @@ function legacyCommsEventKey(item: CommsItem): string {
 }
 
 // File timestamps change when a snapshot is copied. Use the source event, including repeated text
-// and material edits to inbound text at a stable event ID and timestamp.
+// and material edits to any inbound message at a stable event ID and timestamp.
 export function commsEventKey(item: CommsItem): string {
   const msgs = item.messages ?? [];
   const message = msgs.findLast((m) => !m.isOperator);
@@ -65,13 +65,9 @@ export function commsEventKey(item: CommsItem): string {
   const at = item.lastInboundAt ?? item.lastActivityAt ?? (item.sourceMessageId ? null : message?.sentAt);
   let inboundTexts: string[] | null = null;
   if (msgs.length > 0) {
-    let runStart = msgs.length;
-    while (runStart > 0 && !msgs[runStart - 1].isOperator) runStart--;
-    const latestInboundRun = msgs.slice(runStart).filter((m) => !m.isOperator);
-    if (latestInboundRun.length > 0) {
-      inboundTexts = latestInboundRun.map((m) => normalizeCommsEventText(m.text));
-    } else if (message) {
-      inboundTexts = [normalizeCommsEventText(message.text)];
+    const allInbound = msgs.filter((m) => !m.isOperator);
+    if (allInbound.length > 0) {
+      inboundTexts = allInbound.map((m) => normalizeCommsEventText(m.text));
     }
   }
   const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];

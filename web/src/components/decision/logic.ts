@@ -1,6 +1,6 @@
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
-import { proposedDefaultAction, requiresExplicitAnswer } from '../../../../server/src/services/decision-policy';
+import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from '../../../../server/src/services/decision-policy';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {
@@ -58,6 +58,8 @@ export interface RowDraft {
    * a choice written for a different question.
    */
   baseAsk?: string;
+  /** Context text observed when this item draft was staged or reopened (`''` if none). */
+  baseContext?: string;
 }
 
 export type RowStaleReason = 'revision' | 'default_changed' | 'ask_changed' | null;
@@ -150,6 +152,11 @@ export function rowAskText(row: Partial<Pick<RowModel, 'ask'>>): string {
   return (row.ask ?? '').trim();
 }
 
+/** Normalized context text for a row, used to pin staged drafts to the exact context viewed. */
+export function rowContextText(row: Partial<Pick<RowModel, 'context'>>): string {
+  return (row.context ?? '').trim();
+}
+
 function describeItem(
   card: Pick<InboxCard, 'kind' | 'items' | 'metadata'>,
   item: NeedsOperatorItem,
@@ -160,7 +167,7 @@ function describeItem(
   const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
   const hasDefault = Boolean(defaultAction);
   const reversible = hasDefault && item.reversible;
-  const requiresAnswer = !hasDefault && requiresExplicitAnswer(item.ask);
+  const requiresAnswer = (!hasDefault && requiresExplicitAnswer(item.ask)) || isImplicitReferenceApproval(item.ask);
   const humanAction = card.kind === 'auth_grant' || card.kind === 'outbound_draft';
   const sensitive = Boolean(item.sensitive) || (humanAction && !card.items.some((row) => row.sensitive));
   const safe = reversible && !humanAction && !card.metadata?.t3RuntimeRequest;
@@ -243,7 +250,7 @@ export function isRowDefaultStale(
  * never silently receive an answer written for another question.
  */
 export function isRowAskStale(
-  row: Partial<Pick<RowModel, 'ask'>>,
+  row: Partial<Pick<RowModel, 'ask' | 'context'>>,
   entry: RowDraft | undefined,
   isReopened = false
 ): boolean {
@@ -253,7 +260,12 @@ export function isRowAskStale(
   const currentAsk = rowAskText(row);
   if (!currentAsk) return false;
   if (entry?.baseAsk === undefined) return true;
-  return entry.baseAsk.trim() !== currentAsk;
+  if (entry.baseAsk.trim() !== currentAsk) return true;
+  const currentContext = rowContextText(row);
+  if (entry.baseContext !== undefined) {
+    return entry.baseContext.trim() !== currentContext;
+  }
+  return false;
 }
 
 /**
@@ -264,7 +276,7 @@ export function isRowAskStale(
  */
 export function rowDraftStaleReason(
   row: Pick<RowModel, 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask'>> & { revision?: string | null },
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask' | 'context'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): RowStaleReason {
@@ -288,7 +300,7 @@ export function rowDraftStaleReason(
  */
 export function isRowDraftStale(
   row: Pick<RowModel, 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask'>> & { revision?: string | null },
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask' | 'context'>> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): boolean {
@@ -332,7 +344,7 @@ export function canTakeAllDefaults(rows: RowModel[], draft: DecisionDraft): bool
  */
 export function applyReviewLatestToDraft(
   row: Pick<RowModel, 'index' | 'answered'> &
-    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask'>> & { revision?: string | null },
+    Partial<Pick<RowModel, 'hasDefault' | 'defaultAction' | 'ask' | 'context'>> & { revision?: string | null },
   draft: DecisionDraft
 ): DecisionDraft {
   const index = row.index;
@@ -353,6 +365,7 @@ export function applyReviewLatestToDraft(
     return { ...draft, rows: rest, reopened: nextReopened };
   }
   if (defaultStale || askStale) {
+    const currentContext = rowContextText(row);
     return {
       ...draft,
       rows: {
@@ -362,11 +375,13 @@ export function applyReviewLatestToDraft(
           text: existing.text,
           baseAnsweredAt: rowRevision(row),
           ...(currentAsk ? { baseAsk: currentAsk } : {}),
+          baseContext: currentContext,
         },
       },
       reopened: nextReopened,
     };
   }
+  const currentContext = rowContextText(row);
   return {
     ...draft,
     rows: {
@@ -375,6 +390,7 @@ export function applyReviewLatestToDraft(
         ...existing,
         baseAnsweredAt: rowRevision(row),
         ...(currentAsk ? { baseAsk: currentAsk } : {}),
+        baseContext: currentContext,
       },
     },
     reopened: nextReopened,
@@ -398,12 +414,15 @@ export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): Deci
           : rowRevision(row);
     const baseAsk =
       current?.baseAsk !== undefined ? current.baseAsk : hasLegacyDraft ? undefined : rowAskText(row);
+    const baseContext =
+      current?.baseContext !== undefined ? current.baseContext : hasLegacyDraft ? undefined : rowContextText(row);
     next[String(row.index)] = {
       choice: 'default',
       text: current?.text ?? '',
       baseAnsweredAt,
       baseDefaultAction: rowDefaultAction(row),
       ...(baseAsk !== undefined ? { baseAsk } : {}),
+      ...(baseContext !== undefined ? { baseContext } : {}),
     };
   }
   return { ...draft, rows: next };
@@ -431,6 +450,8 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
     const expectedPriorAnsweredAt =
       entry.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
     const expectedAsk = entry.baseAsk !== undefined ? entry.baseAsk : rowAskText(row);
+    const expectedContext =
+      entry.baseContext !== undefined ? entry.baseContext : rowContextText(row);
     if (entry.choice === 'override') {
       const text = entry.text.trim();
       if (!text) {
@@ -442,6 +463,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
         choice: 'override',
         overrideText: text,
         expectedAsk,
+        expectedContext,
         expectedPriorAnsweredAt,
       });
     } else if (entry.choice === 'approve' && row.sensitive) {
@@ -451,6 +473,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
         awaitOperator: true,
         expectedDefaultAction: '',
         expectedAsk,
+        expectedContext,
         expectedPriorAnsweredAt,
       });
     } else if (entry.choice === 'default' || entry.choice === 'approve') {
@@ -462,10 +485,11 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
             ? entry.baseDefaultAction
             : rowDefaultAction(row),
         expectedAsk,
+        expectedContext,
         expectedPriorAnsweredAt,
       });
     } else {
-      selections.push({ index: row.index, choice: entry.choice, expectedAsk, expectedPriorAnsweredAt });
+      selections.push({ index: row.index, choice: entry.choice, expectedAsk, expectedContext, expectedPriorAnsweredAt });
     }
   }
   return { selections, problems };
@@ -530,6 +554,7 @@ export function reconcileDecisionDraftAfterConflict(args: {
     return fromSubmitted;
   };
   const latestAskFor = (idx: number): string => (refreshedCard.items[idx]?.ask ?? '').trim();
+  const latestContextFor = (idx: number): string => (refreshedCard.items[idx]?.context ?? '').trim();
   const priorAskFor = (idx: number): string | undefined => {
     const fromPrev =
       previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
@@ -539,12 +564,24 @@ export function reconcileDecisionDraftAfterConflict(args: {
     const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedAsk;
     return fromSubmitted;
   };
+  const priorContextFor = (idx: number): string | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseContext
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedContext;
+    return typeof fromSubmitted === 'string' ? fromSubmitted : undefined;
+  };
   const askChanged = (idx: number): boolean => {
     const prior = priorAskFor(idx);
     const latest = latestAskFor(idx);
     if (!latest) return false;
     if (prior === undefined) return true;
-    return prior.trim().toLowerCase() !== latest.toLowerCase();
+    if (prior.trim() !== latest) return true;
+    const priorCtx = priorContextFor(idx);
+    if (priorCtx !== undefined && priorCtx.trim() !== latestContextFor(idx)) return true;
+    return false;
   };
   const defaultChanged = (idx: number, choice: DecisionChoice | null): boolean => {
     if (choice !== 'approve' && choice !== 'default') return false;
@@ -567,6 +604,7 @@ export function reconcileDecisionDraftAfterConflict(args: {
         text: row.text,
         baseAnsweredAt: latestRevisions[idx] ?? null,
         baseAsk: latestAskFor(idx),
+        baseContext: latestContextFor(idx),
       };
       if (row.choice === 'approve' || row.choice === 'default') {
         entry.baseDefaultAction = priorDefaultFor(idx) ?? latestDefaultFor(idx);
@@ -586,6 +624,7 @@ export function reconcileDecisionDraftAfterConflict(args: {
       text: sel.choice === 'override' ? (sel.overrideText ?? '') : (nextRows[key]?.text ?? ''),
       baseAnsweredAt: latestRevisions[sel.index] ?? null,
       baseAsk: latestAskFor(sel.index),
+      baseContext: latestContextFor(sel.index),
     };
     if (sel.choice === 'approve' || sel.choice === 'default') {
       entry.baseDefaultAction =
@@ -614,6 +653,13 @@ export function reconcileDecisionDraftAfterConflict(args: {
       }
       if (row.baseAsk !== undefined) {
         entry.baseAsk = row.baseAsk;
+      } else if (nextRows[key]?.baseAsk !== undefined) {
+        entry.baseAsk = nextRows[key].baseAsk;
+      }
+      if (row.baseContext !== undefined) {
+        entry.baseContext = row.baseContext;
+      } else if (nextRows[key]?.baseContext !== undefined) {
+        entry.baseContext = nextRows[key].baseContext;
       }
       nextRows[key] = entry;
     }
@@ -785,10 +831,12 @@ export function parseStoredDraft(raw: string | null, askMessageId: string | null
       const baseDefaultAction =
         typeof value.baseDefaultAction === 'string' ? value.baseDefaultAction : undefined;
       const baseAsk = typeof value.baseAsk === 'string' ? value.baseAsk : undefined;
+      const baseContext = typeof value.baseContext === 'string' ? value.baseContext : undefined;
       const rowDraft: RowDraft = { choice, text: typeof value.text === 'string' ? value.text : '' };
       if (baseAnsweredAt !== undefined) rowDraft.baseAnsweredAt = baseAnsweredAt;
       if (baseDefaultAction !== undefined) rowDraft.baseDefaultAction = baseDefaultAction;
       if (baseAsk !== undefined) rowDraft.baseAsk = baseAsk;
+      if (baseContext !== undefined) rowDraft.baseContext = baseContext;
       rows[key] = rowDraft;
     }
     const reopened = Array.isArray(parsed.reopened)

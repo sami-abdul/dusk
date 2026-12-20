@@ -1559,7 +1559,7 @@ function parseWaTimestampToIso(rawTs: string): string | null {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 }
 
-const MAX_COMMS_MSG_CHARS = 2000;
+const MAX_COMMS_MSG_CHARS = 4000;
 
 function makeStableCommsMsgId(prefix: string, sender: string, sentAt: string | null, text: string): string {
   return `${prefix}_${crypto
@@ -1804,7 +1804,8 @@ function parseMissiveBody(
         const fullBlock = proseIntro ? `${proseIntro}\n\n${formatted}` : formatted;
         const structuredMessages: CommsMessage[] = entries.map((e) => {
           const sentAt = e.ts > 0 ? new Date(e.ts * 1000).toISOString() : null;
-          const boundedText = e.text.slice(0, MAX_COMMS_MSG_CHARS);
+          const truncated = e.text.length > MAX_COMMS_MSG_CHARS;
+          const boundedText = truncated ? e.text.slice(0, MAX_COMMS_MSG_CHARS) : e.text;
           return {
             id: e.sourceId || makeStableCommsMsgId('missive', e.sender, sentAt, boundedText),
             sender: e.sender,
@@ -1813,6 +1814,8 @@ function parseMissiveBody(
             text: boundedText,
             external: e.external,
             automatedEvidence: e.automatedEvidence || undefined,
+            ...(truncated ? { truncated: true } : {}),
+            ...(!e.sourceId ? { syntheticId: true } : {}),
           };
         });
         return {
@@ -2006,6 +2009,8 @@ function parseEmailBody(
         isOperator: isOp,
         sentAt: parsedReceived,
         text: combined.slice(0, MAX_COMMS_MSG_CHARS),
+        ...(combined.length > MAX_COMMS_MSG_CHARS ? { truncated: true } : {}),
+        ...(!sourceId ? { syntheticId: true } : {}),
       },
     ],
   };
@@ -2149,13 +2154,16 @@ export function extractLastMessages(
     .slice(0, 2400);
 
   const structured: CommsMessage[] = messages.map((m) => {
-    const boundedText = m.text.slice(0, MAX_COMMS_MSG_CHARS);
+    const truncated = m.text.length > MAX_COMMS_MSG_CHARS;
+    const boundedText = truncated ? m.text.slice(0, MAX_COMMS_MSG_CHARS) : m.text;
     return {
       id: m.hasExplicitId ? m.id : makeStableCommsMsgId('wa', m.sender, m.sentAt, boundedText),
       sender: m.sender,
       isOperator: isOperatorSender(m.sender, operatorNames, operatorEmail),
       sentAt: m.sentAt,
       text: boundedText,
+      ...(truncated ? { truncated: true } : {}),
+      ...(m.hasExplicitId ? { syntheticId: false } : { syntheticId: true }),
     };
   });
 
@@ -2423,12 +2431,14 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
       // and unanswered-question burst stay intact across snapshots and days. Preserve distinct
       // event/message IDs and distinct timestamps (never collapsing two separate "Yes." replies),
       // while deduplicating replayed identical IDs across snapshots.
-      const isSyntheticCommsId = (msgId: string) =>
-        /^(?:wa|email|missive|call)_[a-f0-9]{12}$/i.test(msgId) || /^missive_\d+$/i.test(msgId);
+      const isSyntheticCommsId = (msg: Pick<CommsMessage, 'id' | 'syntheticId'>) =>
+        msg.syntheticId !== undefined
+          ? msg.syntheticId
+          : /^(?:wa|email|missive|call)_[a-f0-9]{12}$/i.test(msg.id) || /^missive_\d+$/i.test(msg.id);
       const initialSeen = new Set<string>();
       let messages = parsed.messages
         .filter((m) => {
-          if (!isSyntheticCommsId(m.id)) {
+          if (!isSyntheticCommsId(m)) {
             if (initialSeen.has(m.id)) return false;
             initialSeen.add(m.id);
           }
@@ -2450,18 +2460,18 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
           const seen = new Set(messages.map((m) => m.id));
           const seenSyntheticTimed = new Set(
             messages
-              .filter((m) => isSyntheticCommsId(m.id) && m._hasExplicitSentAt && m.sentAt)
+              .filter((m) => isSyntheticCommsId(m) && m._hasExplicitSentAt && m.sentAt)
               .map((m) => `${m.sender.toLowerCase()}|${m.sentAt}|${m.text.replace(/\s+/g, ' ').trim()}`)
           );
           const seenUndatedBodies = new Set(
             messages
-              .filter((m) => isSyntheticCommsId(m.id) && !m._hasExplicitSentAt)
+              .filter((m) => isSyntheticCommsId(m) && !m._hasExplicitSentAt)
               .map((m) => `${m.sender.toLowerCase()}|${m.text.replace(/\s+/g, ' ').trim()}`)
           );
           const prevMessages = prevLoaded.parsed.messages
             .filter((m) => {
               if (seen.has(m.id)) return false;
-              if (!isSyntheticCommsId(m.id)) {
+              if (!isSyntheticCommsId(m)) {
                 seen.add(m.id);
                 return true;
               }

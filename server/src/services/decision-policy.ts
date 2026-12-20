@@ -67,10 +67,15 @@ const NEED_VALUE_RE =
 const UNSPECIFIED_ONE_OF_RE =
   /\b(?:approve|pick|choose|select|decide(?:\s+on)?|use|go\s+with|deploy|merge|ship|enable|run|send|apply|keep|adopt|take)\s+(?:one|either)\s+of\b/i;
 
-// Never allow blind bare "Approve" ("Approved. Please proceed.") when the ask only refers back
-// to unshown defaults, options, or proposed steps from an earlier message/discussion or "above".
+// Never allow blind bare "Approve" ("Approved. Please proceed.") or blind "Take default" when the
+// ask only refers back to unshown defaults, options, or proposed steps from an earlier message/discussion or "above".
 const IMPLICIT_REFERENCE_APPROVAL_RE =
-  /\b(?:approve|confirm|accept|take|use|follow|apply|go\s+with|proceed\s+with|sign\s+off\s+on)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|other)\s+){0,2}(?:defaults?|options?|choices?|items?|steps?|proposals?|recommendations?|changes?|actions?|plans?)\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)\s+above|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4})\b|\b(?:approve|confirm|accept|go\s+with|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining)\s+)*(?:defaults?|proposed\s+steps?|proposed\s+options?|recommended\s+options?)\s*[?.!]*$/i;
+  /\b(?:approve|confirm|accept|take|use|follow|apply|go\s+with|proceed\s+with|sign\s+off\s+on)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining|other)\s+){0,2}(?:defaults?|options?|choices?|items?|steps?|proposals?|recommendations?|changes?|actions?|plans?)\s+(?:above|below|(?:from|in)\s+(?:(?:my|the|our)\s+(?:last|earlier|previous|prior)|(?:that|this))\s+(?:message|note|reply|update|thread|summary|comment|post)|(?:from|in)\s+the\s+(?:message|note|reply|update|comment|post|summary)(?:\s+above)?|(?:that\s+)?(?:i|we)\s+(?:discussed|proposed|outlined|listed|shared|sent|described|mentioned|suggested|recommended|wrote|posted|noted|stated)(?:\s+\w+){0,4})\b|\b(?:approve|confirm|accept|go\s+with|proceed\s+with)\s+(?:the\s+|all\s+(?:the\s+)?|both\s+(?:the\s+)?)?(?:(?:all|both|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:(?:stated|listed|recommended|proposed|earlier|previous|prior|remaining)\s+)*(?:defaults?|proposed\s+steps?|proposed\s+options?|recommended\s+options?)\s*[?.!]*$/i;
+
+export function isImplicitReferenceApproval(ask: string): boolean {
+  const normalized = ask.trim().replace(/^[\s>*#_`-]+/, '').replace(/\s+/g, ' ');
+  return Boolean(normalized && IMPLICIT_REFERENCE_APPROVAL_RE.test(normalized));
+}
 
 // Concrete option selectors like "Choose the blue branch" or "Choose the first option" name a specific
 // proposal that bare Approve can confirm, unlike open value slots ("Pick the font.", "Choose the currency.",

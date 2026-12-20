@@ -390,6 +390,7 @@ export function WorkstreamsView({
                   items: [matchedItem],
                   dueAt: matchedItem.deadlineAt ?? null,
                   defaultDeadlinePkt: matchedItem.deadlinePkt ?? null,
+                  metadata: { ...c.metadata, answeredDecisions: undefined },
                 }
               : c;
           map.set(threadId, { card: c, effectiveCard, matchedItemAsk: matchedItem.ask });

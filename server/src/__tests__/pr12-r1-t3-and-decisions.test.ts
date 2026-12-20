@@ -28,7 +28,7 @@ import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { cardResolutions } from '../services/card-dedup.js';
 import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
-import { extractDecisionProgress, hashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
+import { extractDecisionProgress, hashDecisionItem, legacyHashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { formatReplyContextSummary, withReplyContext } from '../services/reply-context.js';
 import type { PushService } from '../services/push.js';
 import type { VoiceService } from '../services/voice.js';
@@ -5817,5 +5817,141 @@ console.log(JSON.stringify(rows));
       expect(perfRes.unresolvedAsks.length).toBe(2);
       expect(maxGap).toBeLessThan(120);
     }, 20_000);
+
+    it('Codex R8 High #2-#10, Medium #2/#3/#6 & Low #2 regressions', async () => {
+      // 1. R8 H4: legacyHashDecisionItem preserves pre-upgrade receipts without dropping them
+      const legacyItem: NeedsOperatorItem = {
+        ask: 'Choose color for Reports.csv?',
+        context: 'Environment: Staging',
+        defaultAction: 'Use blue',
+        hasDefault: true,
+        reversible: true,
+        deadlinePkt: null,
+      };
+      const legacyCard: InboxCard = {
+        id: 'card-r8-h4', fingerprint: 'fp-r8-h4', source: 't3', sourceRef: 't3:th-r8-h4', workspace: 'ws',
+        kind: 'decision', priority: 'normal', basePriority: 'normal', score: 50, title: 'T',
+        summary: legacyItem.ask, body: legacyItem.ask, status: 'open', askCreatedAt: '2026-12-20T05:00:00Z',
+        updatedAt: '2026-12-20T05:00:00Z', askMessageId: 'ask-r8-h4', threadId: 'th-r8-h4', threadLink: null,
+        threadTitle: 'T', sender: 'Agent', channel: 'T3', buriedTurns: 0, recommendedDefault: 'Use blue',
+        defaultDeadlinePkt: null, reversibleDefault: true, items: [legacyItem], appliedRuleIds: [],
+        snoozedUntil: null, resolvedAt: null, resolutionNote: null,
+        metadata: {
+          answeredDecisions: {
+            askMessageId: 'ask-r8-h4',
+            items: {
+              '0': {
+                choice: 'override',
+                text: 'Use green',
+                answeredAt: '2026-12-20T05:02:00Z',
+                itemHash: legacyHashDecisionItem(legacyItem),
+                itemNumber: 1,
+              },
+            },
+            revisions: { '0': '2026-12-20T05:02:00Z' },
+          },
+        },
+      };
+      const prog = extractDecisionProgress(legacyCard);
+      expect(prog.items['0']?.text).toBe('Use green');
+      expect(prog.items['0']?.itemHash).toBe(hashDecisionItem(legacyItem));
+
+      // 2. R8 H8: "Approve the defaults from the message above." keeps "above" and rejects both approve & default
+      const blindParsed = parseClosingBlock(
+        'NEEDS YOU\nNeeds operator: Approve the defaults from the message above.\nDefault: Approve the plan I outlined above.',
+        '2026-12-20T05:00:00Z'
+      );
+      expect(blindParsed?.items[0]?.ask).toContain('above');
+      const blindCard: InboxCard = {
+        ...legacyCard,
+        metadata: {},
+        items: [{ ask: 'Approve the plan I outlined above.', defaultAction: 'Proceed', hasDefault: true, reversible: true, deadlinePkt: null }],
+      };
+      expect(validateAndComposeDecisions(blindCard, { decisions: [{ index: 0, choice: 'default', expectedAsk: 'Approve the plan I outlined above.', expectedDefaultAction: 'Proceed' }] }, os.tmpdir()).ok).toBe(false);
+
+      // 3. R8 H9: cancellation prose AFTER Amber and BEFORE Birch marks Amber obsolete and selects active Birch; ordinal rejects obsolete
+      const blockA = '```\nAccount: Amber\nPermission set: ReleaseMaintenance\nLength: 2 hours\n```';
+      const blockB = '```\nAccount: Birch\nPermission set: ReviewMaintenance\nLength: 45 minutes\n```';
+      const afterCancel = parseClosingBlock(
+        `${blockA}\n\nThat Amber grant was cancelled and is obsolete.\n\n${blockB}\n\nNEEDS YOU\nNeeds operator: File the grant above.\nDefault: Wait.`,
+        '2026-12-20T05:00:00Z'
+      );
+      expect(afterCancel?.items[0]?.ask).toContain('ReviewMaintenance');
+      expect(afterCancel?.items[0]?.ask).toContain('Birch');
+      expect(afterCancel?.items[0]?.ask).not.toContain('ReleaseMaintenance');
+      const ordCancelled = parseClosingBlock(
+        `The Amber grant below was cancelled:\n${blockA}\n\n${blockB}\n\nNEEDS YOU\nNeeds operator: File the first grant above.\nDefault: Wait.`,
+        '2026-12-20T05:00:00Z'
+      );
+      expect(ordCancelled?.items[0]?.ask).not.toContain('ReleaseMaintenance');
+
+      // 4. R8 H6: explicit cancellation/replacement prose retires prior ask on a different topic
+      const cancelPrev = evaluateT3ThreadAsks({
+        threadId: 'th-r8-h6',
+        messages: [
+          { message_id: 'q1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: Which theme should Copper use?\nDefault: Use blue.' },
+          { message_id: 'q2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:05:00Z', text: 'The previous question is cancelled. Ignore my previous question.\nNEEDS YOU\nNeeds operator: Which font should Copper use?\nDefault: Use Geist.' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(cancelPrev.unresolvedAsks.map((a) => a.messageId)).toEqual(['q2']);
+
+      // 5. R8 H10: additive "Also file" at 15:00 keeps 09:00 open; confirming 09:00 or 16 Dec closes ONLY matching window/date
+      const twoWindows = evaluateT3ThreadAsks({
+        threadId: 'th-r8-h10-win',
+        messages: [
+          { message_id: 'w1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T03:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 09:00 PKT today.\nDefault: Wait.' },
+          { message_id: 'w2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-16T03:10:00Z', text: 'NEEDS YOU\nNeeds operator: Also file the 2-hour Amber ReleaseMaintenance grant for 15:00 PKT today.\nDefault: Wait.' },
+          { message_id: 'u1', role: 'user', created_by: 'user', created_at: '2026-12-16T03:20:00Z', text: 'I filed the 09:00 PKT Amber ReleaseMaintenance grant.' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(twoWindows.unresolvedAsks.map((a) => a.messageId)).toEqual(['w2']);
+
+      const fourDates = evaluateT3ThreadAsks({
+        threadId: 'th-r8-h10-dates',
+        messages: [
+          { message_id: 'd16', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 16 Dec.\nDefault: Wait.' },
+          { message_id: 'd17', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:05:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 17 Dec.\nDefault: Wait.' },
+          { message_id: 'd18', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:10:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 18 Dec.\nDefault: Wait.' },
+          { message_id: 'd19', role: 'assistant', created_by: 'assistant', created_at: '2026-12-15T01:15:00Z', text: 'NEEDS YOU\nNeeds operator: File the 2-hour Amber ReleaseMaintenance grant for 19 Dec.\nDefault: Wait.' },
+          { message_id: 'u16', role: 'user', created_by: 'user', created_at: '2026-12-15T02:00:00Z', text: 'I filed the 16 Dec Amber ReleaseMaintenance grant.' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(fourDates.unresolvedAsks.map((a) => a.messageId)).toEqual(['d17', 'd18', 'd19']);
+
+      // 6. R8 M2: case-sensitive sibling filenames stay distinct and [Re: Approve Reports.csv?] closes only Reports.csv
+      expect(fingerprintAsk('th-r8-m2', 'decision', 'Approve Reports.csv?')).not.toBe(
+        fingerprintAsk('th-r8-m2', 'decision', 'Approve reports.csv?')
+      );
+      const caseSiblings = evaluateT3ThreadAsks({
+        threadId: 'th-r8-m2',
+        messages: [
+          { message_id: 'c1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: Approve Reports.csv?\nDefault: Wait.' },
+          { message_id: 'c2', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:01:00Z', text: 'NEEDS YOU\nNeeds operator: Approve reports.csv?\nDefault: Wait.' },
+          { message_id: 'u1', role: 'user', created_by: 'user', created_at: '2026-12-20T01:02:00Z', text: '[Re: Approve Reports.csv?]\n\nApproved.' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(caseSiblings.unresolvedAsks.map((a) => a.messageId)).toEqual(['c2']);
+
+      // 7. R8 M3: "I have only checked Birch so far" preserves outstanding Amber
+      const soFarInv = evaluateT3ThreadAsks({
+        threadId: 'th-r8-m3',
+        messages: [
+          { message_id: 'a1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:00:00Z', text: 'NEEDS YOU\nNeeds operator: Choose Amber storage engine.\nDefault: Wait.' },
+          { message_id: 'q1', role: 'user', created_by: 'user', created_at: '2026-12-20T01:05:00Z', text: 'Anything else you need from me?' },
+          { message_id: 'b1', role: 'assistant', created_by: 'assistant', created_at: '2026-12-20T01:06:00Z', text: 'I have only checked Birch so far.\nNEEDS YOU\nNeeds operator: Choose Birch cache size.\nDefault: Wait.' },
+        ],
+        dispatches: new Map(),
+      });
+      expect(soFarInv.unresolvedAsks.map((a) => a.messageId)).toEqual(['a1', 'b1']);
+
+      // 8. R8 M6: cancelled deadline followed by valid comma-separated deadline keeps valid deadline; "deadline of 12:00 PKT was cancelled" drops noon
+      const refIso = '2026-12-20T03:00:00.000Z';
+      expect(itemDeadline('The 12:00 PKT deadline was cancelled, please reply by 16:00 PKT today.', null, refIso).deadlineAt).toBe('2026-12-20T11:00:00.000Z');
+      expect(itemDeadline('The deadline of 12:00 PKT was cancelled. Please reply when ready.', null, refIso).deadlineAt).toBeNull();
+    });
   });
 });

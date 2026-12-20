@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { classifyDefaultAction, inferCardKindAndPriority } from '../collectors/t3.js';
 import type { InboxCard, NeedsOperatorItem, Priority } from '../types.js';
-import { proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
+import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from './decision-policy.js';
 import { resolveUploadedAttachmentPath } from './media.js';
 
 export type DecisionChoice = 'default' | 'approve' | 'override' | 'hold' | 'done';
@@ -80,6 +80,17 @@ export function hashDecisionItem(
     .slice(0, 16);
 }
 
+/** Legacy pre-context case-insensitive item hash, accepted only when migrating stored receipts. */
+export function legacyHashDecisionItem(
+  item: Pick<NeedsOperatorItem, 'ask' | 'defaultAction'>
+): string {
+  return crypto
+    .createHash('sha1')
+    .update(`${item.ask.trim().toLowerCase()}|${(item.defaultAction ?? '').trim().toLowerCase()}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
 export function extractDecisionProgress(
   card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>,
   previousItems = card.items
@@ -121,7 +132,10 @@ export function extractDecisionProgress(
     const stored = entries[srcIdx];
     const revision = state?.revisions?.[srcIdx] ?? stored?.answeredAt;
     if (!stored && !revision) continue;
-    if (stored?.itemHash && stored.itemHash !== expectedHash) continue;
+    const legacyHash = legacyHashDecisionItem(card.items[i]);
+    if (stored?.itemHash && stored.itemHash !== expectedHash && stored.itemHash !== legacyHash) {
+      continue;
+    }
     if (typeof revision === 'string' && revision) progress.revisions[i] = revision;
     if (!stored || typeof stored !== 'object') {
       if (Array.isArray(state?.legacyPending) && state.legacyPending.includes(srcIdx)) {
@@ -292,7 +306,10 @@ export function validateAndComposeDecisions(
     }
     const defaultInfo = classifyDefaultAction(item.defaultAction, item.ask + ' ' + (item.context ?? ''));
     const hasRealDefault = Boolean(item.hasDefault && defaultInfo.hasDefault);
-    if (d.choice === 'approve' && !hasRealDefault && requiresExplicitAnswer(item.ask)) {
+    if (
+      (d.choice === 'approve' && !hasRealDefault && requiresExplicitAnswer(item.ask)) ||
+      ((d.choice === 'approve' || d.choice === 'default') && isImplicitReferenceApproval(item.ask))
+    ) {
       return {
         ok: false,
         status: 400,
@@ -385,8 +402,8 @@ export function validateAndComposeDecisions(
       : [];
     if (
       changedItemIndices.includes(d.index) &&
-      d.expectedAsk === undefined &&
-      d.expectedItemHash === undefined
+      d.expectedItemHash === undefined &&
+      (d.expectedAsk === undefined || (Boolean((item.context ?? '').trim()) && d.expectedContext === undefined))
     ) {
       return {
         ok: false,

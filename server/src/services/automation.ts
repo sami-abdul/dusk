@@ -354,7 +354,7 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
   let truncatedText = false;
   const formatted = selected.map((m) => {
     const sanitized = sanitizeReconcileText(m.text ?? '');
-    if (sanitized.length > RECONCILE_COMMS_MAX_MESSAGE_CHARS) {
+    if (m.truncated || sanitized.length > RECONCILE_COMMS_MAX_MESSAGE_CHARS) {
       if (!m.isOperator || DIRECT_UNANSWERED_ASK_RE.test(sanitized)) {
         truncatedText = true;
       }

@@ -291,6 +291,7 @@ export function buildExpectedReplyItems(
     .filter((it): it is NonNullable<typeof it> => Boolean(it && typeof it.ask === 'string'))
     .map((it) => ({
       ask: it.ask,
+      context: it.context ?? null,
       defaultAction: it.defaultAction ?? '',
       deadlinePkt: it.deadlinePkt ?? null,
     }));

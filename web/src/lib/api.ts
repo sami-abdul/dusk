@@ -266,6 +266,8 @@ export interface DecisionSelection {
   expectedDefaultAction?: string;
   /** Exact question text observed when this decision was staged, so edited/shifted items return 409. */
   expectedAsk?: string;
+  /** Exact context text observed when this decision was staged, so context changes return 409. */
+  expectedContext?: string | null;
   /** Optimistic two-tab guard: prior `answeredAt` observed on this item (`null` when unanswered). */
   expectedPriorAnsweredAt?: string | null;
 }
@@ -276,6 +278,7 @@ export interface ReplyAttachment {
 
 export interface ExpectedReplyItem {
   ask: string;
+  context?: string | null;
   defaultAction: string;
   deadlinePkt: string | null;
 }

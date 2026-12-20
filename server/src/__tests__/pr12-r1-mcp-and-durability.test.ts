@@ -3346,6 +3346,7 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     ['non-array options', [{ id: 'target', question: 'Pick a color', options: 'Green' }]],
     ['multiSelect:"true"', [{ id: 'target', question: 'Pick a color', multiSelect: 'true', options: [{ label: 'Green' }] }]],
     ['non-string option label', [{ id: 'target', question: 'Pick a color', options: [{ label: 123 }] }]],
+    ['null label with string value (R8 H1)', [{ id: 'target', question: 'Pick a color', options: [{ label: null, value: 'Green' }] }]],
   ])('Codex R7 High #1: post-submit malformed %s keeps native reservation closed across restart (200 then 409)', async (_label, malformedQuestions) => {
     const { qHash } = seedNativePrompt(questions);
     const dbPath = path.join(dir, `r7-h1-${Math.random().toString(36).slice(2)}.sqlite`);

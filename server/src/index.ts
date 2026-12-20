@@ -161,6 +161,12 @@ function isStrictValidQuestions(questions: unknown): questions is unknown[] {
           if (!opt.trim()) return false;
         } else if (opt && typeof opt === 'object' && !Array.isArray(opt)) {
           const o = opt as Record<string, unknown>;
+          if ('label' in o && o.label !== undefined && (typeof o.label !== 'string' || !o.label.trim())) {
+            return false;
+          }
+          if ('value' in o && o.value !== undefined && (typeof o.value !== 'string' || !o.value.trim())) {
+            return false;
+          }
           const lbl = o.label ?? o.value;
           if (typeof lbl !== 'string' || !lbl.trim()) return false;
           if ('description' in o && o.description !== undefined && typeof o.description !== 'string') {
@@ -775,14 +781,12 @@ export async function createApp(opts?: {
       return true;
     }
     if (opts.confirmSent || card.kind === 'outbound_draft') {
-      const expectedDraftBody =
-        typeof card.metadata.draftBody === 'string' ? card.metadata.draftBody.trim() : '';
-      const expectedDraftContact =
-        typeof card.metadata.draftContact === 'string' ? card.metadata.draftContact.trim().toLowerCase() : '';
-      const expectedDraftChannel =
-        typeof card.metadata.draftChannel === 'string'
-          ? normalizeCommsChannel(card.metadata.draftChannel).toLowerCase()
-          : '';
+      const draft = cardDraft(card);
+      const expectedDraftBody = (draft.body ?? '').trim();
+      const expectedDraftContact = (draft.contact ?? '').trim().toLowerCase();
+      const expectedDraftChannel = draft.channel
+        ? normalizeCommsChannel(draft.channel).toLowerCase()
+        : '';
       if (expectedDraftBody) {
         const liveDrafts = extractDraftBlocks(live.ask.bodyText);
         const matchingDraft = liveDrafts.find(
@@ -1626,7 +1630,10 @@ export async function createApp(opts?: {
         expectedDraftContact: z.string().max(256).nullable().optional(),
         expectedDraftChannel: z.string().max(128).nullable().optional(),
         expectedItems: z.array(z.object({
-          ask: z.string(), defaultAction: z.string().optional().default(''), deadlinePkt: z.string().nullable().optional(),
+          ask: z.string(),
+          context: z.string().nullable().optional(),
+          defaultAction: z.string().optional().default(''),
+          deadlinePkt: z.string().nullable().optional(),
         })).max(64).optional(),
         expectedItemHashes: z.array(z.string()).max(64).optional(),
         attachments: z
@@ -2429,7 +2436,14 @@ export async function createApp(opts?: {
           const item = card.items[idx];
           const itemNum = item.itemNumber ?? idx + 1;
           const exp = expectedByIdx.get(idx);
-          if (changedItemIndices.includes(idx) && !exp) {
+          const hasCompleteExpectedSnapshot = Boolean(
+            exp &&
+              (exp.expectedItemHash !== undefined ||
+                (exp.expectedAsk !== undefined &&
+                  exp.expectedDefaultAction !== undefined &&
+                  (!(item.context ?? '').trim() || exp.expectedContext !== undefined)))
+          );
+          if (changedItemIndices.includes(idx) && !hasCompleteExpectedSnapshot) {
             return reply.code(409).send({
               error: `Item ${itemNum} changed since this card was loaded; refresh and review before taking defaults.`,
             });
