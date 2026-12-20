@@ -168,8 +168,39 @@ export interface CardDetailProps {
   onRetryConnection?: () => void;
 }
 
+export function buildCardStatusGuard(
+  card: Pick<InboxCard, 'status' | 'updatedAt' | 'askMessageId'>
+): {
+  expectedStatus: InboxCard['status'];
+  expectedUpdatedAt: string;
+  expectedAskMessageId: string | null;
+} {
+  return {
+    expectedStatus: card.status,
+    expectedUpdatedAt: card.updatedAt,
+    expectedAskMessageId: card.askMessageId ?? null,
+  };
+}
+
+export function buildUndoCardStatusGuard(
+  card: Pick<InboxCard, 'id' | 'askMessageId'>,
+  expectedStatusFallback: InboxCard['status'],
+  snapshot: DashboardSnapshot
+): {
+  expectedStatus: InboxCard['status'];
+  expectedUpdatedAt: string | null;
+  expectedAskMessageId: string | null;
+} {
+  const updated = snapshot.cards.find((c) => c.id === card.id);
+  return {
+    expectedStatus: updated?.status ?? expectedStatusFallback,
+    expectedUpdatedAt: updated?.updatedAt ?? null,
+    expectedAskMessageId: updated ? (updated.askMessageId ?? null) : (card.askMessageId ?? null),
+  };
+}
+
 /**
- * One card, as three stacked rows that never overlap: a 48px header with the card's actions,
+ * One card, as three stacked rows that never overlap: a responsive header with the card's actions,
  * the conversation with the ask opened in full, and a dock with the decisions and the reply
  * field. Mount it with `key={card.id}` so each card starts from its own state.
  */
@@ -459,6 +490,33 @@ export function CardDetail({
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const hideInputRef = useRef<HTMLInputElement | null>(null);
 
+  const refreshLatestSnapshot = useCallback(async () => {
+    try {
+      onSnapshot(await api.getSnapshot());
+    } catch {
+      // Regular poll or SSE will catch up.
+    }
+  }, [onSnapshot]);
+
+  const handleCardMutationError = useCallback(
+    (fallbackTitle: string, err: unknown) => {
+      if (err instanceof ApiError && err.status === 409) {
+        cardToast.warning('Card changed in another tab or sync', {
+          ...toastLink,
+          description:
+            err.message || 'This card was updated elsewhere. Loaded the latest state.',
+        });
+        void refreshLatestSnapshot();
+        return;
+      }
+      cardToast.error(fallbackTitle, {
+        ...toastLink,
+        description: err instanceof Error ? err.message : 'Request failed',
+      });
+    },
+    [toastLink, refreshLatestSnapshot]
+  );
+
   const markDone = useCallback(async () => {
     await actions.runAction(
       'header:done',
@@ -466,8 +524,9 @@ export function CardDetail({
       async () => {
         const res = await api.setCardStatus(card.id, 'done', {
           note: 'marked_done_in_inbox',
-          expectedAskMessageId: card.askMessageId ?? null,
+          ...buildCardStatusGuard(card),
         });
+        const undoGuard = buildUndoCardStatusGuard(card, 'done', res.snapshot);
         onSnapshot(res.snapshot);
         cardToast('Marked done', {
           ...toastLink,
@@ -476,29 +535,27 @@ export function CardDetail({
             label: 'Undo',
             onAction: async () => {
               try {
-                const back = await api.setCardStatus(card.id, 'open');
+                const back = await api.setCardStatus(card.id, 'open', undoGuard);
                 onSnapshot(back.snapshot);
               } catch (err) {
-                cardToast.error('Undo failed', { ...toastLink, description: (err as Error).message });
+                handleCardMutationError('Undo failed', err);
               }
             },
           },
         });
       },
       {
-        onError: (err) => {
-          cardToast.error('Could not mark done', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Could not mark done', err),
       }
     );
-  }, [actions, card.id, card.askMessageId, card.summary, onSnapshot, toastLink]);
+  }, [actions, card, onSnapshot, toastLink, handleCardMutationError]);
 
   const setPriority = async (priority: Priority) => {
     await actions.runAction(
       'header:priority',
       priority,
       async () => {
-        const res = await api.setCardPriority(card.id, priority, true);
+        const res = await api.setCardPriority(card.id, priority, true, buildCardStatusGuard(card));
         onSnapshot(res.snapshot);
         cardToast.success(`Priority set to ${PRIORITY_LABELS[priority].toLowerCase()}`, {
           ...toastLink,
@@ -506,9 +563,7 @@ export function CardDetail({
         });
       },
       {
-        onError: (err) => {
-          cardToast.error('Priority update failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Priority update failed', err),
       }
     );
   };
@@ -520,15 +575,13 @@ export function CardDetail({
       async () => {
         const res = await api.setCardStatus(card.id, 'snoozed', {
           snoozedUntil: until,
-          expectedAskMessageId: card.askMessageId ?? null,
+          ...buildCardStatusGuard(card),
         });
         onSnapshot(res.snapshot);
         cardToast('Card snoozed', { ...toastLink, description: `Returns ${formatPktTime(until)}` });
       },
       {
-        onError: (err) => {
-          cardToast.error('Snooze failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Snooze failed', err),
       }
     );
   };
@@ -550,7 +603,7 @@ export function CardDetail({
       async () => {
         const res = await api.setCardStatus(card.id, 'hidden', {
           note: hideReason || 'hidden_by_operator',
-          expectedAskMessageId: card.askMessageId ?? null,
+          ...buildCardStatusGuard(card),
           rememberRule:
             remember && keyword
               ? {
@@ -561,6 +614,7 @@ export function CardDetail({
                 }
               : undefined,
         });
+        const undoGuard = buildUndoCardStatusGuard(card, 'hidden', res.snapshot);
         setHideOpen(false);
         onSnapshot(res.snapshot);
         const createdRuleId = res.createdRuleId;
@@ -570,20 +624,21 @@ export function CardDetail({
             label: 'Undo',
             onAction: async () => {
               try {
-                if (createdRuleId) await api.deleteRule(createdRuleId);
-                const back = await api.setCardStatus(card.id, 'open');
+                const back = await api.setCardStatus(card.id, 'open', undoGuard);
                 onSnapshot(back.snapshot);
+                if (createdRuleId) {
+                  const delRes = await api.deleteRule(createdRuleId);
+                  onSnapshot(delRes.snapshot);
+                }
               } catch (err) {
-                cardToast.error('Undo failed', { ...toastLink, description: (err as Error).message });
+                handleCardMutationError('Undo failed', err);
               }
             },
           },
         });
       },
       {
-        onError: (err) => {
-          cardToast.error('Hide failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Hide failed', err),
       }
     );
   };
@@ -593,14 +648,12 @@ export function CardDetail({
       'header:reopen',
       'reopen',
       async () => {
-        const res = await api.setCardStatus(card.id, 'open');
+        const res = await api.setCardStatus(card.id, 'open', buildCardStatusGuard(card));
         onSnapshot(res.snapshot);
         cardToast.success('Card reopened', toastLink);
       },
       {
-        onError: (err) => {
-          cardToast.error('Reopen failed', { ...toastLink, description: (err as Error).message });
-        },
+        onError: (err) => handleCardMutationError('Reopen failed', err),
       }
     );
   };

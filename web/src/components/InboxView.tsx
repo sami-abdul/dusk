@@ -5,7 +5,7 @@ import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
-import { api, type CardStateSnapshot, formatPktTime } from '@/lib/api';
+import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatPktTime } from '@/lib/api';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -35,6 +35,155 @@ const EMPTY_COPY: Record<QueueStatusTab, { title: string; line: string }> = {
   later: { title: 'Nothing snoozed', line: 'Snoozed items return here until their reminder arrives.' },
   closed: { title: 'Nothing closed', line: 'Completed and hidden cards appear here.' },
 };
+
+export interface BatchRestoreRunResult {
+  restoredTotal: number;
+  skippedTotal: number;
+  remainingEntries: CardStateSnapshot[];
+  lastSnapshot: DashboardSnapshot | null;
+  error: Error | null;
+}
+
+export function buildExpectedCardStates(
+  ids: readonly string[],
+  cards: readonly Pick<InboxCard, 'id' | 'status' | 'updatedAt' | 'askMessageId'>[]
+): Record<string, ExpectedCardState> {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const expected: Record<string, ExpectedCardState> = {};
+  for (const id of ids) {
+    const card = byId.get(id);
+    if (!card) continue;
+    expected[id] = {
+      status: card.status,
+      updatedAt: card.updatedAt,
+      askMessageId: card.askMessageId ?? null,
+    };
+  }
+  return expected;
+}
+
+/**
+ * Restores cards in <= `chunkSize` slices, immediately applying every successful chunk's
+ * snapshot to UI state (even when SSE is down) and returning only the unfinished remaining
+ * entries if a later chunk fails.
+ */
+export async function runChunkedBatchRestore(args: {
+  entries: CardStateSnapshot[];
+  chunkSize?: number;
+  onSnapshot: (snap: DashboardSnapshot) => void;
+  restoreChunk?: (chunk: CardStateSnapshot[]) => Promise<{
+    ok: boolean;
+    restoredCount: number;
+    skippedCount: number;
+    snapshot: DashboardSnapshot;
+  }>;
+}): Promise<BatchRestoreRunResult> {
+  const chunkSize = args.chunkSize ?? BATCH_CHUNK;
+  const restore = args.restoreChunk ?? api.batchRestoreCardStates;
+  let restoredTotal = 0;
+  let skippedTotal = 0;
+  let lastSnapshot: DashboardSnapshot | null = null;
+  let remainingEntries: CardStateSnapshot[] = [];
+  let failure: Error | null = null;
+
+  for (let i = 0; i < args.entries.length; i += chunkSize) {
+    const chunk = args.entries.slice(i, i + chunkSize);
+    try {
+      const restored = await restore(chunk);
+      restoredTotal += restored.restoredCount;
+      skippedTotal += restored.skippedCount;
+      lastSnapshot = restored.snapshot;
+      args.onSnapshot(restored.snapshot);
+    } catch (err) {
+      failure = err instanceof Error ? err : new Error(String(err));
+      remainingEntries = args.entries.slice(i);
+      break;
+    }
+  }
+
+  return {
+    restoredTotal,
+    skippedTotal,
+    remainingEntries,
+    lastSnapshot,
+    error: failure,
+  };
+}
+
+/**
+ * Runs a chunked batch-undo with immediate per-chunk snapshot updates and a partial-failure
+ * toast reporting restored, skipped, and remaining counts plus a Retry action for ONLY the
+ * unfinished remaining entries.
+ */
+export async function executeBatchUndoWithToast(args: {
+  entries: CardStateSnapshot[];
+  chunkSize?: number;
+  onSnapshot: (snap: DashboardSnapshot) => void;
+  restoreChunk?: (chunk: CardStateSnapshot[]) => Promise<{
+    ok: boolean;
+    restoredCount: number;
+    skippedCount: number;
+    snapshot: DashboardSnapshot;
+  }>;
+  priorRestored?: number;
+  priorSkipped?: number;
+}): Promise<BatchRestoreRunResult> {
+  const result = await runChunkedBatchRestore({
+    entries: args.entries,
+    chunkSize: args.chunkSize,
+    onSnapshot: args.onSnapshot,
+    restoreChunk: args.restoreChunk,
+  });
+  const restoredTotal = (args.priorRestored ?? 0) + result.restoredTotal;
+  const skippedTotal = (args.priorSkipped ?? 0) + result.skippedTotal;
+  const remainingCount = result.remainingEntries.length;
+
+  if (result.error) {
+    const retryAction =
+      remainingCount > 0
+        ? {
+            label: 'Retry',
+            onAction: async () => {
+              await executeBatchUndoWithToast({
+                entries: result.remainingEntries,
+                chunkSize: args.chunkSize,
+                onSnapshot: args.onSnapshot,
+                restoreChunk: args.restoreChunk,
+                priorRestored: restoredTotal,
+                priorSkipped: skippedTotal,
+              });
+            },
+          }
+        : undefined;
+    const summary = `${restoredTotal} restored, ${skippedTotal} skipped, ${remainingCount} remaining`;
+    if (restoredTotal > 0 || skippedTotal > 0) {
+      toast.warning(`Batch undo partially completed (${summary})`, {
+        description: result.error.message,
+        action: retryAction,
+      });
+    } else {
+      toast.error(`Batch undo failed (${summary})`, {
+        description: result.error.message,
+        action: retryAction,
+      });
+    }
+    return result;
+  }
+
+  if (restoredTotal > 0) {
+    toast.success(`Restored ${restoredTotal} card${restoredTotal === 1 ? '' : 's'}`, {
+      description:
+        skippedTotal > 0
+          ? `${skippedTotal} skipped because they changed after the batch`
+          : undefined,
+    });
+  } else {
+    toast('Nothing to undo', {
+      description: 'Selected cards already changed after the batch action.',
+    });
+  }
+  return result;
+}
 
 /**
  * Scrolls the newly selected `[data-queue-row]` into view with `block: 'nearest'` and,
@@ -268,8 +417,7 @@ export function InboxView({
       setBatchBusy(true);
       const allPreviousStates: CardStateSnapshot[] = [];
       let totalUpdated = 0;
-      let latestSnap: DashboardSnapshot | null = null;
-      let chunkError: Error | null = null;
+      let chunkError: unknown = null;
 
       try {
         for (let i = 0; i < selectedVisibleIds.length; i += BATCH_CHUNK) {
@@ -278,50 +426,39 @@ export function InboxView({
             const res = await api.batchSetCardStatus(chunk, targetStatus, {
               snoozedUntil: opts?.snoozedUntil ?? null,
               note: `batch_${targetStatus}_in_inbox`,
+              expectedCardStates: buildExpectedCardStates(chunk, filteredCards),
             });
             totalUpdated += res.updatedCount;
             allPreviousStates.push(...res.previousStates);
-            latestSnap = res.snapshot;
+            onSnapshot(res.snapshot);
           } catch (err) {
-            chunkError = err as Error;
+            chunkError = err;
             break;
           }
         }
 
-        if (latestSnap) onSnapshot(latestSnap);
+        const isConflict = chunkError instanceof ApiError && chunkError.status === 409;
+        if (isConflict) {
+          void api.getSnapshot().then(onSnapshot).catch(() => undefined);
+        }
 
         const undoAction =
           allPreviousStates.length > 0
             ? {
                 label: 'Undo',
                 onAction: async () => {
-                  try {
-                    let restoredTotal = 0;
-                    let skippedTotal = 0;
-                    let undoSnap: DashboardSnapshot | null = null;
-                    for (let i = 0; i < allPreviousStates.length; i += BATCH_CHUNK) {
-                      const restored = await api.batchRestoreCardStates(allPreviousStates.slice(i, i + BATCH_CHUNK));
-                      restoredTotal += restored.restoredCount;
-                      skippedTotal += restored.skippedCount;
-                      undoSnap = restored.snapshot;
-                    }
-                    if (undoSnap) onSnapshot(undoSnap);
-                    if (restoredTotal > 0) {
-                      toast.success(`Restored ${restoredTotal} card${restoredTotal === 1 ? '' : 's'}`, {
-                        description:
-                          skippedTotal > 0 ? `${skippedTotal} skipped because they changed after the batch` : undefined,
-                      });
-                    } else {
-                      toast('Nothing to undo', {
-                        description: 'Selected cards already changed after the batch action.',
-                      });
-                    }
-                  } catch (err) {
-                    toast.error('Batch undo failed', { description: (err as Error).message });
-                  }
+                  await executeBatchUndoWithToast({
+                    entries: allPreviousStates,
+                    onSnapshot,
+                  });
                 },
               }
             : undefined;
+
+        const errorMessage =
+          chunkError instanceof Error && chunkError.message
+            ? chunkError.message
+            : 'Request failed';
 
         if (totalUpdated > 0) {
           setSelectMode(false);
@@ -336,10 +473,15 @@ export function InboxView({
                   ? 'Hidden'
                   : 'Reopened');
           if (chunkError) {
-            toast.warning(`${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards`, {
-              description: chunkError.message,
-              action: undoAction,
-            });
+            toast.warning(
+              isConflict
+                ? `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards — remaining changed in another tab or sync`
+                : `${actionLabel} ${totalUpdated} of ${selectedVisibleIds.length} cards`,
+              {
+                description: errorMessage,
+                action: undoAction,
+              }
+            );
           } else {
             toast.success(`${actionLabel} ${totalUpdated} card${totalUpdated === 1 ? '' : 's'}`, {
               description:
@@ -348,13 +490,19 @@ export function InboxView({
             });
           }
         } else if (chunkError) {
-          toast.error('Batch action failed', { description: chunkError.message });
+          if (isConflict) {
+            toast.warning('Cards changed in another tab or sync', {
+              description: errorMessage || 'Refreshed the latest queue state.',
+            });
+          } else {
+            toast.error('Batch action failed', { description: errorMessage });
+          }
         }
       } finally {
         setBatchBusy(false);
       }
     },
-    [batchBusy, selectedVisibleIds, onSnapshot]
+    [batchBusy, selectedVisibleIds, filteredCards, onSnapshot]
   );
 
   // The status tab follows the card only on an explicit jump from outside the queue:

@@ -40,7 +40,12 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
-import { notifyLiveSnapshot, notifyTimelineUpdated } from '@/lib/live-events';
+import {
+  notifyLiveSnapshot,
+  notifyTimelineUpdated,
+  SSE_HEARTBEAT_WATCHDOG_MS,
+  startManagedSseStream,
+} from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
@@ -445,7 +450,7 @@ export function App() {
     }
   }, [authRequired, view, newWorkstreamOpen, refreshProviderCatalog]);
 
-  // Initial load + live SSE subscription with automatic reconnect even after HTTP 503 closures.
+  // Initial load + live SSE subscription with heartbeat watchdog & automatic reconnect even after HTTP 503 closures.
   // Never keep an existing SSE stream open while locked on 401.
   useEffect(() => {
     if (authRequired) {
@@ -455,10 +460,7 @@ export function App() {
     let active = true;
     let receivedValidSnapshot = hasSnapshotRef.current;
     let receivedSse = false;
-    let es: EventSource | null = null;
-    let reconnectTimer: number | null = null;
     let bootStallTimer: number | null = null;
-    let retryDelayMs = 2_000;
     const snapshotController = new AbortController();
 
     setBootStalled(false);
@@ -486,18 +488,19 @@ export function App() {
           if (active) {
             markSnapshotDelivered();
             setSnapshot(snap);
+            notifyLiveSnapshot(snap);
             setAuthRequired(false);
             setError(null);
           }
         })
         .catch((err) => {
-          if (!active || receivedSse) return;
+          if (!active) return;
           if (err instanceof DOMException && err.name === 'AbortError') return;
           if (err instanceof ApiError && err.status === 401) {
             markSnapshotDelivered();
             setAuthRequired(true);
             setError(null);
-          } else {
+          } else if (!receivedSse && !hasSnapshotRef.current) {
             if (bootStallTimer !== null) {
               window.clearTimeout(bootStallTimer);
               bootStallTimer = null;
@@ -509,15 +512,20 @@ export function App() {
 
     void loadSnapshot(snapshotController.signal);
 
-    const connectSse = () => {
-      if (!active) return;
-      es?.close();
-      const source = new EventSource('/api/events');
-      es = source;
-      source.addEventListener('snapshot', (ev) => {
+    const stopSse = startManagedSseStream({
+      url: '/api/events',
+      watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
+      onFetchSnapshot: () => loadSnapshot(),
+      onDisconnectedChange: (disconnected) => {
+        if (active) setSseDisconnected(disconnected);
+      },
+      onActivity: () => {
+        receivedSse = true;
+      },
+      onSnapshotData: (rawData) => {
         try {
-          const parsed = JSON.parse((ev as MessageEvent).data) as unknown;
-          if (!active) return;
+          const parsed = JSON.parse(rawData) as unknown;
+          if (!active) return false;
           if (!isValidDashboardSnapshot(parsed)) {
             setSseDisconnected(true);
             if (hasSnapshotRef.current) {
@@ -529,18 +537,16 @@ export function App() {
                 });
               }
             }
-            return;
+            return false;
           }
           const next = parsed;
           const firstSse = !receivedSse;
           receivedSse = true;
-          retryDelayMs = 2_000;
           markSnapshotDelivered();
           setSnapshot(next);
           notifyLiveSnapshot(next);
           setAuthRequired(false);
           setError(null);
-          setSseDisconnected(false);
           const syncedAtChanged =
             typeof next.syncedAt === 'string' &&
             next.syncedAt !== lastCatalogSyncedAtRef.current;
@@ -550,18 +556,17 @@ export function App() {
           if (!firstSse) {
             refreshProviderCatalog(syncedAtChanged);
           }
+          return true;
         } catch {
           // ignore parse glitch without dropping existing snapshot
           if (active) setSseDisconnected(true);
+          return false;
         }
-      });
-      source.addEventListener('timeline_updated', (ev) => {
+      },
+      onTimelineUpdatedData: (rawData) => {
         try {
-          const next = JSON.parse((ev as MessageEvent).data) as Partial<TimelineUpdatedEvent>;
+          const next = JSON.parse(rawData) as Partial<TimelineUpdatedEvent>;
           if (active && next && typeof next === 'object') {
-            receivedSse = true;
-            retryDelayMs = 2_000;
-            setSseDisconnected(false);
             notifyTimelineUpdated({
               threadIds: Array.isArray(next.threadIds)
                 ? next.threadIds.filter((id): id is string => typeof id === 'string')
@@ -573,10 +578,10 @@ export function App() {
         } catch {
           // ignore parse glitch
         }
-      });
-      source.addEventListener('catalog', (ev) => {
+      },
+      onCatalogData: (rawData) => {
         try {
-          const parsed = JSON.parse((ev as MessageEvent).data) as unknown;
+          const parsed = JSON.parse(rawData) as unknown;
           if (active) {
             catalogReqSeqRef.current += 1;
             lastCatalogFetchMsRef.current = Date.now();
@@ -585,33 +590,14 @@ export function App() {
         } catch {
           // ignore malformed SSE catalog event
         }
-      });
-      source.onerror = () => {
-        if (!active) return;
-        setSseDisconnected(true);
-        // Browsers permanently close EventSource on non-200 responses (e.g. HTTP 503); explicitly reconnect with backoff.
-        if (source.readyState === EventSource.CLOSED) {
-          source.close();
-          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-          const delay = retryDelayMs;
-          retryDelayMs = Math.min(15_000, Math.round(retryDelayMs * 1.6));
-          reconnectTimer = window.setTimeout(() => {
-            reconnectTimer = null;
-            void loadSnapshot();
-            connectSse();
-          }, delay);
-        }
-      };
-    };
-
-    connectSse();
+      },
+    });
 
     return () => {
       active = false;
       snapshotController.abort();
       if (bootStallTimer !== null) window.clearTimeout(bootStallTimer);
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      es?.close();
+      stopSse();
     };
   }, [authNonce, authRequired, setSnapshot, refreshProviderCatalog]);
 

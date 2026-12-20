@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,7 +13,10 @@ import {
   type UncertainCommsRevision,
 } from '@/components/CommsView';
 import {
+  buildExpectedCardStates,
+  executeBatchUndoWithToast,
   handleInboxQueueNavigationKey,
+  runChunkedBatchRestore,
   syncQueueRowAfterKeyboardStep,
 } from '@/components/InboxView';
 import {
@@ -29,13 +33,21 @@ import {
 } from '@/components/composer/useCardReply';
 import type { MessageQueueState } from '@/components/composer/useMessageQueue';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
-import { CardDetail } from '@/components/inbox/CardDetail';
+import {
+  buildCardStatusGuard,
+  buildUndoCardStatusGuard,
+  CardDetail,
+} from '@/components/inbox/CardDetail';
 import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import { toast } from '@/components/liquid-glass/glass-toast';
+import { ImageGallery } from '@/components/rich/ImageCard';
+import { RichContent } from '@/components/rich/RichContent';
 import {
   ApiError,
+  api,
   assertMutationResult,
   assertSnapshotResult,
+  type CardStateSnapshot,
   isValidDashboardSnapshot,
 } from '@/lib/api';
 import {
@@ -48,6 +60,7 @@ import {
 } from '@/lib/chunk-recovery';
 import {
   clearAllScopedDrafts,
+  hasUnsentComposerInput,
   preserveRetiredWorkspaceDrafts,
   readScopedDraft,
   scopedDraftKey,
@@ -57,7 +70,18 @@ import {
   writeScopedDraft,
 } from '@/lib/draft-store';
 import { FluidProvider } from '@/lib/fluid-provider';
-import type { CommsItem, DashboardSnapshot, InboxCard, Workstream } from '@/lib/types';
+import {
+  type EventSourceLike,
+  SSE_HEARTBEAT_WATCHDOG_MS,
+  startManagedSseStream,
+} from '@/lib/live-events';
+import type {
+  CommsItem,
+  DashboardSnapshot,
+  InboxCard,
+  SubscriptionStatus,
+  Workstream,
+} from '@/lib/types';
 import {
   formatDueChip,
   getNearestDueMs,
@@ -106,7 +130,7 @@ function makeCard(overrides: Partial<InboxCard> = {}): InboxCard {
     recommendedDefault: overrides.recommendedDefault ?? null,
     defaultDeadlinePkt: overrides.defaultDeadlinePkt ?? null,
     dueAt: overrides.dueAt ?? null,
-    askMessageId: overrides.askMessageId ?? 'ask-1',
+    askMessageId: overrides.askMessageId !== undefined ? overrides.askMessageId : 'ask-1',
     reversibleDefault: overrides.reversibleDefault ?? false,
     items: overrides.items ?? [],
     threadId: overrides.threadId !== undefined ? overrides.threadId : 'th-1',
@@ -221,6 +245,7 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
 afterEach(() => {
   clearAllScopedDrafts();
   clearAllCommsRequestIds();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -1103,6 +1128,525 @@ describe('PR #12 Round 1 — Fix 8: Expanded single-ask deferral guards in useCa
         text: 'Use Red.',
         markDone: true,
       })
+    );
+  });
+});
+
+describe('PR #12 Round 1 Pass 2 — Opus & Peer QA hardening (items 1–6)', () => {
+  it('1. wraps lazy rich renderers (CsvTable, HtmlPreview, Lightbox) in inline ChunkErrorBoundary with Reload recovery', () => {
+    installSessionStorage();
+    // Verify RichContent and ImageCard sources wrap every lazy renderer in inline ChunkErrorBoundary
+    const richSrc = readFileSync(
+      new URL('../../components/rich/RichContent.tsx', import.meta.url),
+      'utf8'
+    );
+    const imageSrc = readFileSync(
+      new URL('../../components/rich/ImageCard.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(richSrc).toMatch(/<ChunkErrorBoundary[^>]*inline[^>]*>[\s\S]*?<CsvTable\s+text=/);
+    expect(richSrc).toMatch(/<ChunkErrorBoundary[^>]*inline[^>]*>[\s\S]*?<HtmlPreview\s+code=/);
+    expect(richSrc).toMatch(/<ChunkErrorBoundary[^>]*inline[^>]*>[\s\S]*?<CsvTable\s+path=/);
+    expect(richSrc).toMatch(/<ChunkErrorBoundary[^>]*inline[^>]*>[\s\S]*?<HtmlPreview\s+path=/);
+    expect(imageSrc).toMatch(/<ChunkErrorBoundary[^>]*inline[^>]*>[\s\S]*?<Lightbox\b/);
+
+    // Happy-path render still works cleanly
+    const richHtml = renderToStaticMarkup(<RichContent content="Plain **bold** text" />);
+    expect(richHtml).toContain('<strong>bold</strong>');
+    const galleryHtml = renderToStaticMarkup(
+      <ImageGallery images={[{ source: '/srv/shots/demo.png', alt: 'Demo' }]} />
+    );
+    expect(galleryHtml).toContain('data-image-gallery="1"');
+
+    // When a lazy renderer chunk fails while a half-typed reply exists, inline ChunkErrorBoundary
+    // never auto-reloads and renders a visible Reload button rather than blanking the app.
+    writeCardDraft('ci.draft.card-1', JSON.stringify({ askMessageId: 'ask-1', note: 'Half-typed reply', rows: {}, reopened: [] }));
+    expect(hasUnsentComposerInput()).toBe(true);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const autoReloadSpy = vi.fn(() => true);
+    const manualReloadSpy = vi.fn();
+    const boundary = new ChunkErrorBoundary({
+      inline: true,
+      label: 'table preview',
+      onGuardedReload: autoReloadSpy,
+      onManualReload: manualReloadSpy,
+      children: null,
+    });
+    const chunkErr = new Error('Failed to fetch dynamically imported module /assets/CsvTable-abc.js');
+    boundary.state = {
+      ...boundary.state,
+      ...ChunkErrorBoundary.getDerivedStateFromError(chunkErr),
+    };
+    boundary.setState = vi.fn((patch) => {
+      boundary.state = {
+        ...boundary.state,
+        ...(typeof patch === 'function' ? patch(boundary.state, boundary.props) : patch),
+      };
+    });
+    boundary.componentDidCatch(chunkErr, { componentStack: '' });
+
+    expect(autoReloadSpy).not.toHaveBeenCalled();
+    const fallbackHtml = renderToStaticMarkup(boundary.render() as React.ReactElement);
+    expect(fallbackHtml).toContain('data-chunk-error-inline');
+    expect(fallbackHtml).toContain('Could not open table preview');
+    expect(fallbackHtml).toContain('data-chunk-reload');
+    expect(fallbackHtml).toContain('Reload');
+    expect(fallbackHtml).not.toContain('CsvTable-abc.js');
+  });
+
+  it('2. validates subscriptions[].providerId and id strictly in isValidDashboardSnapshot', () => {
+    const validSub: SubscriptionStatus = {
+      id: 'sub-alpha-1',
+      name: 'Slot Alpha',
+      provider: 'codex',
+      providerId: 'codex-slot-alpha',
+      state: 'can_serve',
+      canServe: true,
+      fiveHourPct: 12,
+      sevenDayPct: 24,
+      fiveHourResetsAt: null,
+      sevenDayResetsAt: null,
+      runs24h: 4,
+      failedRuns24h: 0,
+      routingOrder: 1,
+      isLastResort: false,
+      updatedAt: '2026-12-20T04:00:00.000Z',
+    };
+    const valid = makeSnapshot({ subscriptions: [validSub] });
+    expect(isValidDashboardSnapshot(valid)).toBe(true);
+
+    const missingProviderId = { ...validSub } as Record<string, unknown>;
+    delete missingProviderId.providerId;
+    const invalidSubSnapshots: unknown[] = [
+      { ...valid, subscriptions: [null] },
+      { ...valid, subscriptions: [missingProviderId] },
+      { ...valid, subscriptions: [{ ...validSub, providerId: '' }] },
+      { ...valid, subscriptions: [{ ...validSub, providerId: '   ' }] },
+      { ...valid, subscriptions: [{ ...validSub, providerId: 123 }] },
+      { ...valid, subscriptions: [{ ...validSub, id: '' }] },
+      { ...valid, subscriptions: [{ ...validSub, id: '   ' }] },
+    ];
+    for (const malformed of invalidSubSnapshots) {
+      expect(isValidDashboardSnapshot(malformed)).toBe(false);
+      expect(() => assertSnapshotResult(malformed)).toThrow(/Incomplete or malformed snapshot/i);
+    }
+  });
+
+  it('3. runs a ~35s SSE heartbeat watchdog that detects silent stalls, reopens EventSource, fetches /api/snapshot, and keeps drafts', async () => {
+    vi.useFakeTimers();
+    installSessionStorage();
+    // Stage an unsent draft to verify stall recovery never wipes it
+    const draftKey = scopedDraftKey('ws-alpha', 'card-draft', 'card-1');
+    writeScopedDraft(draftKey, 'Unsent draft kept across SSE stall', 'hash-v1');
+
+    class FakeEventSource implements EventSourceLike {
+      readyState = 1;
+      onopen: ((ev: Event) => unknown) | null = null;
+      onmessage: ((ev: MessageEvent) => unknown) | null = null;
+      onerror: ((ev: Event) => unknown) | null = null;
+      closed = false;
+      private listeners = new Map<string, Set<EventListener>>();
+      constructor(readonly url: string) {}
+      addEventListener(type: string, listener: EventListener): void {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(listener);
+      }
+      emit(type: string, data = '{}'): void {
+        const ev = { data } as MessageEvent;
+        if (type === 'message') {
+          this.onmessage?.(ev);
+          return;
+        }
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn(ev as unknown as Event);
+        }
+      }
+      close(): void {
+        this.closed = true;
+        this.readyState = 2;
+      }
+    }
+
+    const openedSources: FakeEventSource[] = [];
+    const disconnectedEvents: boolean[] = [];
+    const fetchSnapshotSpy = vi.fn();
+    const appliedSnapshots: string[] = [];
+
+    expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeGreaterThanOrEqual(30_000);
+    expect(SSE_HEARTBEAT_WATCHDOG_MS).toBeLessThanOrEqual(40_000);
+
+    const stop = startManagedSseStream({
+      url: '/api/events',
+      watchdogMs: SSE_HEARTBEAT_WATCHDOG_MS,
+      closedReadyState: 2,
+      createEventSource: (url) => {
+        const src = new FakeEventSource(url);
+        openedSources.push(src);
+        return src;
+      },
+      onSnapshotData: (raw) => {
+        appliedSnapshots.push(raw);
+        return true;
+      },
+      onFetchSnapshot: fetchSnapshotSpy,
+      onDisconnectedChange: (disconnected) => disconnectedEvents.push(disconnected),
+    });
+
+    try {
+      expect(openedSources).toHaveLength(1);
+      // Healthy 15s heartbeats keep the watchdog reset well past 35s
+      vi.advanceTimersByTime(15_000);
+      openedSources[0].emit('heartbeat', '{"ts":1}');
+      vi.advanceTimersByTime(15_000);
+      openedSources[0].emit('heartbeat', '{"ts":2}');
+      vi.advanceTimersByTime(15_000);
+      openedSources[0].emit('message', 'ping');
+      expect(openedSources).toHaveLength(1);
+      expect(openedSources[0].closed).toBe(false);
+      expect(fetchSnapshotSpy).not.toHaveBeenCalled();
+      expect(disconnectedEvents.every((d) => d === false)).toBe(true);
+
+      // Stream goes silently dark for 35s -> watchdog fires, surfaces Reconnecting,
+      // closes stalled EventSource, opens a fresh one, and fetches /api/snapshot
+      vi.advanceTimersByTime(SSE_HEARTBEAT_WATCHDOG_MS);
+      expect(disconnectedEvents.at(-1)).toBe(true);
+      expect(openedSources[0].closed).toBe(true);
+      expect(openedSources).toHaveLength(2);
+      expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
+      // Unsent draft survives stall recovery untouched
+      expect(readScopedDraft(draftKey, 'hash-v1')?.value).toBe('Unsent draft kept across SSE stall');
+
+      // Heartbeat on the reopened stream clears the reconnecting indicator
+      openedSources[1].emit('heartbeat', '{"ts":3}');
+      expect(disconnectedEvents.at(-1)).toBe(false);
+    } finally {
+      stop();
+    }
+    expect(openedSources[1].closed).toBe(true);
+  });
+
+  it('4. sends two-tab expected version guards on status, Undo, batch-status, and priority mutations and surfaces 409 conflicts', async () => {
+    const snap = makeSnapshot({
+      cards: [
+        makeCard({
+          id: 'c-guard-1',
+          status: 'open',
+          updatedAt: '2026-12-20T04:10:00.000Z',
+          askMessageId: 'ask-guard-1',
+        }),
+        makeCard({
+          id: 'c-guard-2',
+          status: 'open',
+          updatedAt: '2026-12-20T04:11:00.000Z',
+          askMessageId: null,
+        }),
+      ],
+    });
+    const afterDoneSnap = makeSnapshot({
+      cards: [
+        makeCard({
+          id: 'c-guard-1',
+          status: 'done',
+          updatedAt: '2026-12-20T04:12:00.000Z',
+          askMessageId: 'ask-guard-1',
+        }),
+        snap.cards[1],
+      ],
+    });
+
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          updatedCount: 2,
+          updatedIds: ['c-guard-1', 'c-guard-2'],
+          previousStates: [],
+          snapshot: afterDoneSnap,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const requestAt = (index: number) => ({
+      url: String(fetchMock.mock.calls[index]?.[0] ?? ''),
+      body: JSON.parse(String(fetchMock.mock.calls[index]?.[1]?.body ?? '{}')) as Record<
+        string,
+        unknown
+      >,
+    });
+
+    // 1. Single-card status guard + Undo guard derived from post-action snapshot
+    const card1 = snap.cards[0];
+    const doneGuard = buildCardStatusGuard(card1);
+    expect(doneGuard).toEqual({
+      expectedStatus: 'open',
+      expectedUpdatedAt: '2026-12-20T04:10:00.000Z',
+      expectedAskMessageId: 'ask-guard-1',
+    });
+    const doneRes = await api.setCardStatus(card1.id, 'done', {
+      note: 'marked_done_in_inbox',
+      ...doneGuard,
+    });
+    expect(requestAt(0)).toEqual({
+      url: '/api/cards/c-guard-1/status',
+      body: {
+        status: 'done',
+        note: 'marked_done_in_inbox',
+        expectedStatus: 'open',
+        expectedUpdatedAt: '2026-12-20T04:10:00.000Z',
+        expectedAskMessageId: 'ask-guard-1',
+      },
+    });
+
+    const undoGuard = buildUndoCardStatusGuard(card1, 'done', doneRes.snapshot);
+    expect(undoGuard).toEqual({
+      expectedStatus: 'done',
+      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
+      expectedAskMessageId: 'ask-guard-1',
+    });
+
+    // Simulate another tab snoozing card1 before Undo -> server responds 409 Conflict
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Card was modified in another tab.' }), {
+        status: 409,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await expect(api.setCardStatus(card1.id, 'open', undoGuard)).rejects.toMatchObject({
+      status: 409,
+      message: 'Card was modified in another tab.',
+    });
+    expect(requestAt(1).body).toMatchObject({
+      status: 'open',
+      expectedStatus: 'done',
+      expectedUpdatedAt: '2026-12-20T04:12:00.000Z',
+      expectedAskMessageId: 'ask-guard-1',
+    });
+
+    // 2. Batch status passes expectedCardStates map matching Lane 1 contract
+    const expectedCardStates = buildExpectedCardStates(['c-guard-1', 'c-guard-2'], snap.cards);
+    expect(expectedCardStates).toEqual({
+      'c-guard-1': {
+        status: 'open',
+        updatedAt: '2026-12-20T04:10:00.000Z',
+        askMessageId: 'ask-guard-1',
+      },
+      'c-guard-2': {
+        status: 'open',
+        updatedAt: '2026-12-20T04:11:00.000Z',
+        askMessageId: null,
+      },
+    });
+    await api.batchSetCardStatus(['c-guard-1', 'c-guard-2'], 'done', {
+      note: 'batch_done_in_inbox',
+      expectedCardStates,
+    });
+    expect(requestAt(2)).toEqual({
+      url: '/api/cards/batch-status',
+      body: {
+        ids: ['c-guard-1', 'c-guard-2'],
+        status: 'done',
+        note: 'batch_done_in_inbox',
+        expectedCardStates,
+      },
+    });
+
+    // 3. Priority update passes expectedStatus, expectedUpdatedAt, expectedAskMessageId
+    await api.setCardPriority(card1.id, 'urgent', true, doneGuard);
+    expect(requestAt(3)).toEqual({
+      url: '/api/cards/c-guard-1/priority',
+      body: {
+        priority: 'urgent',
+        remember: true,
+        expectedStatus: 'open',
+        expectedUpdatedAt: '2026-12-20T04:10:00.000Z',
+        expectedAskMessageId: 'ask-guard-1',
+      },
+    });
+  });
+
+  it('5. applies chunk 1 snapshot immediately on partial batch-undo 503 failure and retries ONLY the remaining chunk', async () => {
+    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-undo');
+    const successSpy = vi.spyOn(toast, 'success').mockReturnValue('ok-undo');
+
+    const entries: CardStateSnapshot[] = Array.from({ length: 220 }, (_, i) => ({
+      id: `card-${i}`,
+      status: 'open',
+      snoozedUntil: null,
+      resolvedAt: null,
+      resolutionNote: null,
+      expectedStatus: 'done',
+    }));
+
+    const snapAfterChunk1 = makeSnapshot({ syncedAt: '2026-12-20T05:01:00.000Z' });
+    const snapAfterChunk2 = makeSnapshot({ syncedAt: '2026-12-20T05:02:00.000Z' });
+    const appliedSnapshots: DashboardSnapshot[] = [];
+    const sentChunks: CardStateSnapshot[][] = [];
+
+    const restoreChunk = vi.fn(async (chunk: CardStateSnapshot[]) => {
+      sentChunks.push(chunk);
+      if (sentChunks.length === 1) {
+        return {
+          ok: true,
+          restoredCount: 200,
+          skippedCount: 0,
+          snapshot: snapAfterChunk1,
+        };
+      }
+      if (sentChunks.length === 2) {
+        throw new ApiError('Service temporarily unavailable', 503, true, true);
+      }
+      return {
+        ok: true,
+        restoredCount: 19,
+        skippedCount: 1,
+        snapshot: snapAfterChunk2,
+      };
+    });
+
+    // First attempt: chunk 1 (200) succeeds, chunk 2 (20) fails with 503
+    const firstRun = await executeBatchUndoWithToast({
+      entries,
+      chunkSize: 200,
+      onSnapshot: (s) => appliedSnapshots.push(s),
+      restoreChunk,
+    });
+
+    // Chunk 1's snapshot was IMMEDIATELY applied to UI state even though chunk 2 failed
+    expect(appliedSnapshots).toEqual([snapAfterChunk1]);
+    expect(firstRun.restoredTotal).toBe(200);
+    expect(firstRun.skippedTotal).toBe(0);
+    expect(firstRun.remainingEntries).toHaveLength(20);
+    expect(firstRun.remainingEntries[0].id).toBe('card-200');
+    expect(firstRun.remainingEntries[19].id).toBe('card-219');
+
+    // Warning toast reports restored, skipped, remaining AND provides Retry action
+    expect(warningSpy).toHaveBeenCalledTimes(1);
+    const [warnTitle, warnOpts] = warningSpy.mock.calls[0];
+    expect(warnTitle).toContain('200 restored');
+    expect(warnTitle).toContain('0 skipped');
+    expect(warnTitle).toContain('20 remaining');
+    expect(warnOpts?.action?.label).toBe('Retry');
+
+    // Clicking Retry sends ONLY the 20 remaining cards (never re-sending the first 200!)
+    expect(warnOpts?.action?.onAction).toBeTypeOf('function');
+    await warnOpts?.action?.onAction?.(undefined, {} as never);
+    expect(sentChunks).toHaveLength(3);
+    expect(sentChunks[2]).toHaveLength(20);
+    expect(sentChunks[2][0].id).toBe('card-200');
+    expect(sentChunks[2][19].id).toBe('card-219');
+    expect(appliedSnapshots).toEqual([snapAfterChunk1, snapAfterChunk2]);
+    expect(successSpy).toHaveBeenCalledWith('Restored 219 cards', {
+      description: '1 skipped because they changed after the batch',
+    });
+
+    // Sanity check runChunkedBatchRestore directly when all chunks succeed
+    const directSnaps: DashboardSnapshot[] = [];
+    const direct = await runChunkedBatchRestore({
+      entries: entries.slice(0, 5),
+      chunkSize: 3,
+      onSnapshot: (s) => directSnaps.push(s),
+      restoreChunk: async (c) => ({
+        ok: true,
+        restoredCount: c.length,
+        skippedCount: 0,
+        snapshot: snapAfterChunk2,
+      }),
+    });
+    expect(direct.restoredTotal).toBe(5);
+    expect(direct.remainingEntries).toEqual([]);
+    expect(directSnaps).toHaveLength(2);
+  });
+
+  it('6. marks concrete-answer lead-ins done ("Blue. Which font comes next?") and keeps deferred actions open', async () => {
+    const decisionCard = { kind: 'decision' as const, items: [] };
+    const authCard = { kind: 'auth_grant' as const, items: [] };
+
+    // Concrete answer followed by a follow-up question -> markDone: true (shouldKeepCardOpenOnReply === false)
+    for (const concreteWithFollowUp of [
+      'Blue. Which font comes next?',
+      'Red. What else do you need?',
+      'Dark blue. Which spacing scale should we pair with it?',
+      'Postgres. When can we start the migration?',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, concreteWithFollowUp), concreteWithFollowUp).toBe(
+        false
+      );
+    }
+
+    // Deferred actions & non-answer lead-ins -> markDone: false (shouldKeepCardOpenOnReply === true)
+    for (const keepOpen of [
+      'On my way to the laptop, will do it in ten minutes',
+      "I'll let you know",
+      'Hold this one',
+      'Hold on this one',
+      'Quick question. Which font comes next?',
+      'Hi. Can you explain both options?',
+      'Read only. Which option is faster?',
+      'Thanks. What is the status?',
+      'Sorry. What were the options again?',
+      'Not sure. Which font comes next?',
+    ]) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, keepOpen), keepOpen).toBe(true);
+    }
+
+    expect(
+      shouldKeepCardOpenOnReply(authCard, 0, 'On my way to the laptop, will do it in ten minutes')
+    ).toBe(true);
+
+    // End-to-end verification through useCardReply queue.enqueue markDone flag
+    installSessionStorage();
+    const card = makeCard({
+      id: 'card-opus-reply-test',
+      askMessageId: 'ask-opus-1',
+      items: [{ ask: 'Pick banner color', defaultAction: 'Blue', reversible: true, deadlinePkt: null }],
+    });
+    const enqueue = vi.fn();
+    const submitNote = async (noteText: string) => {
+      writeCardDraft(
+        `ci.draft.${card.id}`,
+        JSON.stringify({ askMessageId: card.askMessageId, rows: {}, note: noteText, reopened: [] })
+      );
+      let reply!: CardReplyState;
+      function Harness() {
+        const decision = useDecisionDraft(card);
+        reply = useCardReply({
+          card,
+          decision,
+          onSnapshot: () => {},
+          queue: { enqueue } as unknown as MessageQueueState,
+        });
+        return null;
+      }
+      renderToStaticMarkup(<Harness />);
+      await reply.submit();
+    };
+
+    await submitNote('Blue. Which font comes next?');
+    expect(enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ text: 'Blue. Which font comes next?', markDone: true })
+    );
+
+    await submitNote('On my way to the laptop, will do it in ten minutes');
+    expect(enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: 'On my way to the laptop, will do it in ten minutes',
+        markDone: false,
+      })
+    );
+
+    await submitNote("I'll let you know");
+    expect(enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ text: "I'll let you know", markDone: false })
+    );
+
+    await submitNote('Hold this one');
+    expect(enqueue).toHaveBeenLastCalledWith(
+      expect.objectContaining({ text: 'Hold this one', markDone: false })
     );
   });
 });

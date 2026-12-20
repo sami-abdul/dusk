@@ -47,13 +47,13 @@ const CONCRETE_DECISION_ACTION_RE =
   /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
 const DEFERRED_CLAUSE_RE =
-  /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:this|that|it|on(?:\s+(?:this|that|it))?)\b|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|sure|ready(?:\s+to)?)|wait\s+(?:until|till|for\b)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+  /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:this|that|it|on(?:\s+(?:this|that|it))?)\b|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|sure|ready(?:\s+to)?)|wait\s+(?:until|till|for\b)|on\s+(?:my|our|the)\s+way\b|(?:(?:i|we)(?:['’]?ll|\s+will)|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond)\s+(?:it|this|that)\b|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
 const DEFERRAL_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind)|make\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|hold\s+(?:off|this|that|it)\b|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+(?:now|me|us|(?:my|our|your|their|the)\s+(?:decision|approval|confirmation|reply|response|review|input|recommendation|go[- ]ahead|sign[- ]off|answer|team)\b)|until\b|till\b))|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|consider(?:\s+(?:this|that|it|the\s+\w+))?\b|let\s+you\s+know\b|check\s+with\s+(?:my|our|the)\s+\w+|wait\s+for\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|approve)\b|(?:just\s+|please\s+)?(?:explain|show|list|compare)\b[^.!?;]{0,60}\b(?:first|tradeoffs?|risks?|options?|pros\s+and\s+cons)\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?=[.!,\s]*$|\s+(?:this|that|it|the\s+\w+|for\s+now|until\b|till\b)))`;
+  String.raw`(?:not\s+(?:yet|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind)|make\s+(?:a\s+(?:choice|decision)|up\s+(?:my|our)\s+mind))\b|hold\s+(?:off|this|that|it|on\s+(?:this|that|it))\b|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+(?:now|me|us|(?:my|our|your|their|the)\s+(?:decision|approval|confirmation|reply|response|review|input|recommendation|go[- ]ahead|sign[- ]off|answer|team)\b)|until\b|till\b))|on\s+(?:my|our|the)\s+way\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|am\s+going\s+to|are\s+going\s+to))|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond|decide\s+on)\s+(?:it|this|that)\s+(?:in\s+(?:a\s+|an\s+|\d+|one|two|three|four|five|ten|fifteen|twenty|thirty|a\s+few|a\s+couple(?:\s+of)?)\s*(?:min(?:ute)?s?|hrs?|hours?|secs?|seconds?|moment|bit)|shortly|soon|later|tomorrow|tonight|when\s+i\b|once\s+i\b)|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|consider(?:\s+(?:this|that|it|the\s+\w+))?\b|let\s+you\s+know\b|check\s+with\s+(?:my|our|the)\s+\w+|wait\s+for\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|approve)\b|(?:just\s+|please\s+)?(?:explain|show|list|compare)\b[^.!?;]{0,60}\b(?:first|tradeoffs?|risks?|options?|pros\s+and\s+cons)\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?=[.!,\s]*$|\s+(?:this|that|it|the\s+\w+|for\s+now|until\b|till\b)))`;
 
 const DECISION_DEFERRAL_RE = new RegExp(
-  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on|this|that|it)|(?:please\s+)?defer|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
+  String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on|this|that|it)(?:\s+one)?|(?:please\s+)?defer|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
   'i'
 );
 
@@ -64,6 +64,9 @@ const DEFERRAL_PHRASE_CLAUSE_RE = new RegExp(
 
 const LEADING_QUESTION_RE =
   /^(?:how|when|where|which|what|why|who|is|are|does|did|(?:can|could|would|will|should)\s+(?:you|we|i|they|it)|do\s+(?:you|we|i|they))\b/i;
+
+const NON_ANSWER_LEAD_IN_RE =
+  /^(?:hi|hey|hello|thanks|thank\s+you|sorry|excuse\s+me|fyi|note|update|updates|status|quick\s+question|one\s+question|question|clarification|read[- ]?only|just\s+checking|checking\s+in|one\s+thing|one\s+(?:sec(?:ond)?|moment|minute)|hang\s+on|hmm+|hm+|um+|uh+|well|actually|wait|hold|maybe|unsure|not\s+sure|no\s+idea|need\s+(?:more\s+)?(?:info|context|details|time)|let\s+me\s+\w+|before\s+(?:i|we)\b|still\s+\w+|thinking|considering|pending|on\s+hold|tbd|deferred|later|soon|please\b|just\b|(?:i|we)(?:['’]?(?:m|re|ve|ll|d)|\s+(?:am|are|have|had|need|want|don['’]?t|do\s+not|can['’]?t|cannot|will|would|was|were|just))\b|(?:it|this|that|there)(?:['’]?s|\s+(?:is|are|was|were|looks|seems))\b)/i;
 
 function isDecisionDeferral(text: string): boolean {
   const unquoted = stripReportedSpeech(text);
@@ -81,14 +84,29 @@ function hasDeclarativeConcreteDecision(text: string): boolean {
     .split(/(?<=[.!?;]["'”’)\]]*)\s+|\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  return sentences.some((sentence) => {
+  return sentences.some((sentence, index) => {
     if (/[?？]/.test(sentence)) return false;
     if (LEADING_QUESTION_RE.test(sentence)) return false;
     if (isDecisionDeferral(sentence)) return false;
     const effective = sentence
       .replace(DEFERRED_CLAUSE_RE, ' ')
       .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
-    return CONCRETE_DECISION_ACTION_RE.test(effective);
+    if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+    // Allow a concise concrete answer leading into a follow-up question (e.g. "Blue. Which font comes next?").
+    if (index === 0 && sentences.length > 1) {
+      const normalizedSentence = sentence.replace(/\s+/g, ' ').trim();
+      const normalizedEffective = effective.replace(/\s+/g, ' ').trim();
+      if (normalizedEffective !== normalizedSentence) return false;
+      const cleaned = normalizedEffective
+        .replace(/^[*_`'"“‘([\s]+|[*_`'"”’)\].!,\s]+$/g, '')
+        .trim();
+      if (!cleaned || NON_ANSWER_LEAD_IN_RE.test(cleaned) || FOLLOWUP_QUESTION_RE.test(cleaned)) {
+        return false;
+      }
+      const words = cleaned.split(/\s+/);
+      return words.length >= 1 && words.length <= 4 && /^[a-z0-9]/i.test(cleaned);
+    }
+    return false;
   });
 }
 

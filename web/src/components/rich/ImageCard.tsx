@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { Globe, ImageOff, RotateCw } from 'lucide-react';
+import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton, LoadingSpinner } from '@/components/LoadingSkeleton';
 import { Button } from '@/components/ui/button';
 import { mediaUrl } from '@/lib/api';
@@ -240,20 +241,27 @@ export function ImageGallery({ images, className }: { images: RichImage[]; class
       ))}
       <AnimatePresence>
         {openPosition !== -1 && (
-          <Suspense
-            fallback={
-              <div className="dark fixed inset-0 z-[75] flex items-center justify-center bg-[rgb(13_14_16/0.94)] backdrop-blur-sm">
-                <InlineMediaSkeleton variant="lightbox" label={viewable[openPosition]?.image.name} />
-              </div>
-            }
+          <ChunkErrorBoundary
+            inline
+            label="image viewer"
+            resetKey={`lightbox:${openPosition}`}
+            onDismiss={() => setOpenAt(null)}
           >
-            <Lightbox
-              images={viewable.map(({ image }) => ({ src: image.src as string, name: image.name, alt: image.alt }))}
-              index={openPosition}
-              onIndexChange={(position) => setOpenAt(viewable[position]?.index ?? null)}
-              onClose={() => setOpenAt(null)}
-            />
-          </Suspense>
+            <Suspense
+              fallback={
+                <div className="dark fixed inset-0 z-[75] flex items-center justify-center bg-[rgb(13_14_16/0.94)] backdrop-blur-sm">
+                  <InlineMediaSkeleton variant="lightbox" label={viewable[openPosition]?.image.name} />
+                </div>
+              }
+            >
+              <Lightbox
+                images={viewable.map(({ image }) => ({ src: image.src as string, name: image.name, alt: image.alt }))}
+                index={openPosition}
+                onIndexChange={(position) => setOpenAt(viewable[position]?.index ?? null)}
+                onClose={() => setOpenAt(null)}
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
         )}
       </AnimatePresence>
     </div>

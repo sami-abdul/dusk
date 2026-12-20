@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
@@ -41,16 +42,20 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
 
   if (lang === 'csv' || lang === 'tsv') {
     return (
-      <Suspense fallback={<CodeFrame code={code} lang={lang} />}>
-        <CsvTable text={code} lang={lang} />
-      </Suspense>
+      <ChunkErrorBoundary inline label="table preview" resetKey={`csv:${lang}:${code.length}`}>
+        <Suspense fallback={<CodeFrame code={code} lang={lang} />}>
+          <CsvTable text={code} lang={lang} />
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   if (lang === 'html' || lang === 'htm' || lang === 'xhtml' || (!lang && looksLikeHtmlDocument(code))) {
     return (
-      <Suspense fallback={<CodeFrame code={code} lang="html" />}>
-        <HtmlPreview code={code} />
-      </Suspense>
+      <ChunkErrorBoundary inline label="HTML preview" resetKey={`html:${code.length}`}>
+        <Suspense fallback={<CodeFrame code={code} lang="html" />}>
+          <HtmlPreview code={code} />
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   return <CodeFrame code={code} lang={lang} />;
@@ -61,28 +66,32 @@ function LocalFileCard({ path, kind }: { path: string; kind: string }) {
   const label = fileNameOf(path);
   if (kind === 'table') {
     return (
-      <Suspense
-        fallback={
-          <figure className={TABLE_FRAME} aria-busy="true">
-            <InlineMediaSkeleton variant="table" label={label} />
-          </figure>
-        }
-      >
-        <CsvTable path={path} />
-      </Suspense>
+      <ChunkErrorBoundary inline label={label || 'table preview'} resetKey={`csv-file:${path}`}>
+        <Suspense
+          fallback={
+            <figure className={TABLE_FRAME} aria-busy="true">
+              <InlineMediaSkeleton variant="table" label={label} />
+            </figure>
+          }
+        >
+          <CsvTable path={path} />
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   if (kind === 'html') {
     return (
-      <Suspense
-        fallback={
-          <figure className={TABLE_FRAME} aria-busy="true">
-            <InlineMediaSkeleton variant="html" label={label} />
-          </figure>
-        }
-      >
-        <HtmlPreview path={path} />
-      </Suspense>
+      <ChunkErrorBoundary inline label={label || 'HTML preview'} resetKey={`html-file:${path}`}>
+        <Suspense
+          fallback={
+            <figure className={TABLE_FRAME} aria-busy="true">
+              <InlineMediaSkeleton variant="html" label={label} />
+            </figure>
+          }
+        >
+          <HtmlPreview path={path} />
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   return (

@@ -114,8 +114,11 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
       value.subscriptions,
       (s) =>
         typeof s.id === 'string' &&
+        s.id.trim().length > 0 &&
         typeof s.name === 'string' &&
         typeof s.provider === 'string' &&
+        typeof s.providerId === 'string' &&
+        s.providerId.trim().length > 0 &&
         typeof s.state === 'string'
     )
   ) {
@@ -308,6 +311,13 @@ export interface CardStateSnapshot {
   expectedStatus?: CardStatus;
   expectedSnoozedUntil?: string | null;
   expectedResolutionNote?: string | null;
+  expectedUpdatedAt?: string | null;
+}
+
+export interface ExpectedCardState {
+  status: CardStatus;
+  updatedAt: string;
+  askMessageId: string | null;
 }
 
 export const api = {
@@ -403,6 +413,8 @@ export const api = {
     opts?: {
       snoozedUntil?: string | null;
       note?: string | null;
+      expectedStatus?: CardStatus;
+      expectedUpdatedAt?: string | null;
       expectedAskMessageId?: string | null;
       rememberRule?: {
         matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
@@ -420,16 +432,37 @@ export const api = {
       }
     ).then(assertMutationResult),
 
-  setCardPriority: (id: string, priority: Priority, remember = true) =>
+  setCardPriority: (
+    id: string,
+    priority: Priority,
+    remember = true,
+    opts?: {
+      expectedStatus?: CardStatus;
+      expectedUpdatedAt?: string | null;
+      expectedAskMessageId?: string | null;
+    }
+  ) =>
     apiFetch<{ ok: boolean; snapshot: DashboardSnapshot }>(`/api/cards/${id}/priority`, {
       method: 'POST',
-      body: JSON.stringify({ priority, remember }),
+      body: JSON.stringify({
+        priority,
+        remember,
+        ...(opts?.expectedStatus !== undefined ? { expectedStatus: opts.expectedStatus } : {}),
+        ...(opts?.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: opts.expectedUpdatedAt } : {}),
+        ...(opts?.expectedAskMessageId !== undefined
+          ? { expectedAskMessageId: opts.expectedAskMessageId }
+          : {}),
+      }),
     }).then(assertMutationResult),
 
   batchSetCardStatus: (
     ids: string[],
     status: CardStatus,
-    opts?: { snoozedUntil?: string | null; note?: string | null }
+    opts?: {
+      snoozedUntil?: string | null;
+      note?: string | null;
+      expectedCardStates?: Record<string, ExpectedCardState>;
+    }
   ) =>
     apiFetch<{
       ok: boolean;
