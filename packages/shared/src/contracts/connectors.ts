@@ -209,7 +209,8 @@ export type OAuthStartResponse = { ok: true } & OAuthStartResult;
 
 /**
  * The OAuth callback page announces a finished sign-in on this same-origin `BroadcastChannel`, and
- * also to `window.opener` when the popup kept one. The Connectors view listens on both.
+ * also posts it to the page that opened the popup, when the popup kept that link. The Connectors
+ * view listens on both, and takes a posted message only from its own origin.
  */
 export const OAUTH_COMPLETE_CHANNEL = 'command-inbox:oauth-complete';
 export const OAUTH_COMPLETE_MESSAGE_TYPE = 'command-inbox:oauth-complete';
