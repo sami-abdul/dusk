@@ -30,6 +30,9 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
+import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
+import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
+import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
@@ -88,6 +91,9 @@ const NewWorkstreamModal = lazy(() =>
 );
 const ShortcutsModal = lazy(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const OnboardingFlow = lazy(() =>
+  import('@/components/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
 );
 
 type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings';
@@ -315,8 +321,14 @@ export function App() {
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
+  // Dusk setup: opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
+  const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
+  const onboardingOpen = onboarding.mode !== null;
+
   const anyOverlayOpen = Boolean(
-    snapshot && !authRequired && (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen)
+    snapshot &&
+      !authRequired &&
+      (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || onboardingOpen)
   );
   const appLayoutRef = useRef<HTMLDivElement>(null);
   const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -675,7 +687,8 @@ export function App() {
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
-      if (authRequired || !snapshot) return;
+      // Setup owns the keyboard while it is open.
+      if (authRequired || !snapshot || onboardingOpen) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         // Never stack CommandPalette on top of another open modal dialog.
         if (!paletteOpen && (activityOpen || newWorkstreamOpen || shortcutsOpen)) return;
@@ -731,6 +744,7 @@ export function App() {
     activityOpen,
     newWorkstreamOpen,
     shortcutsOpen,
+    onboardingOpen,
   ]);
 
   const handleSync = useCallback(async () => {
@@ -1026,7 +1040,14 @@ export function App() {
               </>
             )}
 
-            <div className="mt-auto flex items-center justify-between gap-1 px-0.5 pt-3">{utilities}</div>
+            <div className="mt-auto pt-3">
+              {!authRequired && onboarding.showPill && (
+                <div className="px-0.5 pb-2.5">
+                  <MobilePairPill onDismiss={onboarding.dismissPill} />
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
+            </div>
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
@@ -1254,6 +1275,12 @@ export function App() {
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
                     onOpenHealth={() => setView('health')}
+                    intro={
+                      <OnboardingSettingsEntry
+                        onReplay={onboarding.openPreview}
+                        onRestart={() => void onboarding.restart()}
+                      />
+                    }
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1412,6 +1439,23 @@ export function App() {
                   }
                 >
                   <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+            {onboarding.mode && (
+              <ChunkErrorBoundary
+                label="Dusk setup"
+                inline
+                onDismiss={() => onboarding.finish({ outcome: 'closed', state: null })}
+              >
+                <Suspense fallback={<div className="onb onb-overlay" aria-hidden="true" />}>
+                  <OnboardingFlow
+                    mode={onboarding.mode}
+                    state={onboarding.state}
+                    dark={dark}
+                    onToggleTheme={toggleTheme}
+                    onDone={onboarding.finish}
+                  />
                 </Suspense>
               </ChunkErrorBoundary>
             )}

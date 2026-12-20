@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { onboardingApi } from './onboarding-api';
+import type { OnboardingFinish, OnboardingMode, OnboardingStateDto } from './onboarding-types';
+
+/** `?onboarding=1` opens a replay that saves nothing. */
+export const ONBOARDING_QUERY = 'onboarding';
+
+export function previewRequested(search: string): boolean {
+  const value = new URLSearchParams(search).get(ONBOARDING_QUERY);
+  return value === '1' || value === 'true' || value === 'preview';
+}
+
+/** The address without the preview flag, or null when it carries none. */
+export function withoutPreviewParam(href: string): string | null {
+  const url = new URL(href);
+  if (!url.searchParams.has(ONBOARDING_QUERY)) return null;
+  url.searchParams.delete(ONBOARDING_QUERY);
+  return url.pathname + url.search + url.hash;
+}
+
+/**
+ * What opens on load: a requested preview, else setup for a brand-new install that has not
+ * finished or skipped it. An install that already had live data is never sent into setup.
+ */
+export function initialMode(state: OnboardingStateDto | null, preview: boolean): OnboardingMode | null {
+  if (preview) return 'preview';
+  return state?.shouldAutoStart ? 'first-run' : null;
+}
+
+export interface OnboardingController {
+  state: OnboardingStateDto | null;
+  mode: OnboardingMode | null;
+  /** The sidebar's Dusk Mobile reminder. */
+  showPill: boolean;
+  openPreview: () => void;
+  restart: () => Promise<void>;
+  finish: (result: OnboardingFinish) => void;
+  dismissPill: () => void;
+}
+
+/** Owns when onboarding shows, and the app shell's view of its state. */
+export function useOnboardingController({ enabled }: { enabled: boolean }): OnboardingController {
+  const [state, setState] = useState<OnboardingStateDto | null>(null);
+  const [mode, setMode] = useState<OnboardingMode | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    const preview = typeof window !== 'undefined' && previewRequested(window.location.search);
+    onboardingApi.getState().then(
+      (next) => {
+        if (cancelled) return;
+        setState(next);
+        setMode((current) => current ?? initialMode(next, preview));
+      },
+      () => {
+        // Without its state, onboarding stays closed unless a replay was asked for.
+        if (!cancelled && preview) setMode((current) => current ?? 'preview');
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled]);
+
+  const close = useCallback(() => {
+    setMode(null);
+    if (typeof window === 'undefined') return;
+    const href = withoutPreviewParam(window.location.href);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  }, []);
+
+  const finish = useCallback(
+    (result: OnboardingFinish) => {
+      close();
+      if (result.state) setState(result.state);
+      if (result.outcome === 'skipped') {
+        onboardingApi.complete({ skipped: true }).then(
+          (res) => setState(res.state),
+          () => undefined
+        );
+      } else if (result.outcome === 'completed') {
+        if (result.applied === false && result.applyError) {
+          toast.error('Setup saved, not applied yet', { description: result.applyError });
+        } else {
+          toast.success('Setup saved');
+        }
+      }
+    },
+    [close]
+  );
+
+  const openPreview = useCallback(() => setMode('preview'), []);
+
+  const restart = useCallback(async () => {
+    try {
+      const next = await onboardingApi.reset();
+      setState(next);
+      setMode('first-run');
+    } catch (err) {
+      toast.error('Could not start setup', { description: (err as Error).message });
+    }
+  }, []);
+
+  const dismissPill = useCallback(() => {
+    const before = stateRef.current?.mobile ?? null;
+    setState((s) => (s ? { ...s, mobile: { ...s.mobile, nudgeDismissed: true, showPill: false } } : s));
+    onboardingApi.patchState({ mobileNudgeDismissed: true }).then(setState, () => {
+      setState((s) => (s && before && s.mobile.nudgeDismissed ? { ...s, mobile: before } : s));
+      toast.error('Could not hide the reminder');
+    });
+  }, []);
+
+  return {
+    state,
+    mode,
+    showPill: Boolean(state?.mobile.showPill) && mode === null,
+    openPreview,
+    restart,
+    finish,
+    dismissPill,
+  };
+}

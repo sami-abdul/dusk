@@ -75,7 +75,15 @@ import {
   ProviderCatalogService,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { isValidPushEndpoint, PushService } from './services/push.js';
+import { isValidPushEndpoint } from './services/push.js';
+import {
+  applyQuietHours,
+  maintenanceToAutomationPatch,
+  OnboardingAwarePushService,
+  OnboardingScanner,
+  OnboardingStore,
+  registerOnboardingRoutes,
+} from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import { SyncEngine } from './sync.js';
@@ -542,13 +550,18 @@ export async function createApp(opts?: {
   configOverride?: Partial<RuntimeConfig>;
   mcpTransport?: T3McpTransport;
   catalogTtlMs?: number;
+  /** Open onboarding on load for a brand-new install. Fixtures that seed data after startup pass false. */
+  onboardingAutoStart?: boolean;
 }) {
   const config: RuntimeConfig = { ...loadConfig(), ...(opts?.configOverride ?? {}) };
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
   const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
   const store = new Store(dbPath);
-  const push = new PushService(store, config, dbPath === ':memory:' ? null : dataDir);
+  // Before any sync writes, so a database that already held live usage is recognised as existing.
+  const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
+  applyQuietHours(config, onboarding.committedPreferences());
+  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, onboarding);
   const voice = new VoiceService(REPO_ROOT);
   const sync = new SyncEngine(store, config, push, voice);
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
@@ -1528,6 +1541,33 @@ export async function createApp(opts?: {
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
     return automation.run(taskId);
+  });
+
+  registerOnboardingRoutes(app, {
+    store: onboarding,
+    scanner: new OnboardingScanner({
+      config,
+      store,
+      getCatalog: async () => {
+        const { providers, changed } = await catalogService.getCatalog(store);
+        if (changed) broadcastCatalog(providers);
+        return providers;
+      },
+      currentMaintenance: () => {
+        const { provider, model, effort } = automation.settings;
+        return { provider, model, effort };
+      },
+    }),
+    config,
+    onCommit: (preferences) => {
+      applyQuietHours(config, preferences);
+      const maintenance = maintenanceToAutomationPatch(preferences.maintenanceModel);
+      if (maintenance) {
+        automation.update(automationSettingsPatch.parse(maintenance));
+        configureAutomationTimer();
+      }
+      sync.emitSnapshot();
+    },
   });
 
   // Manual sync trigger

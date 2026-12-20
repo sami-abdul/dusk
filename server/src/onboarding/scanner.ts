@@ -1,0 +1,513 @@
+import crypto from 'node:crypto';
+import { runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
+import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
+import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
+import { resolveProviderHomePath } from '../services/provider-catalog.js';
+import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
+import type {
+  MaintenanceModelCandidate,
+  MaintenanceModelConfig,
+  ScanPreviewResult,
+  WorkspaceCluster,
+  WorkspaceClusterOverride,
+} from './types.js';
+
+type SqlRunner = <T>(query: string, maxRows?: number) => Promise<{ rows: T[]; error: string | null }>;
+
+/** Drivers the maintenance runner can call (see services/automation-llm.ts). */
+const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex']);
+const HEALTHY_HEADROOM_PCT = 25;
+const MAX_ROWS = 1000;
+const BURIED_WINDOW_DAYS = 30;
+
+const WRITE_KEYWORDS =
+  /\b(INSERT|UPDATE|DELETE|DROP|ALTER|ATTACH|DETACH|PRAGMA|CREATE|VACUUM|REINDEX|ANALYZE|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b|\bREPLACE\s+INTO\b/i;
+
+/**
+ * Refuses any statement that could write. The scan only reads T3, and this guard holds that
+ * line even if a later edit builds a query from new parts.
+ */
+export function assertReadOnlySql(query: string): void {
+  const withoutLiterals = query.replace(/'(?:[^']|'')*'/g, "''");
+  if (!/^\s*(SELECT|WITH)\b/i.test(withoutLiterals) || WRITE_KEYWORDS.test(withoutLiterals) || withoutLiterals.includes(';')) {
+    throw new Error('Onboarding scans run read-only SELECT statements only.');
+  }
+}
+
+/** A stable cluster id from a project name, so saved renames and merges survive a rescan. */
+export function clusterIdFor(name: string): string {
+  const normalized = name.normalize('NFKC').trim().toLowerCase();
+  const slug = normalized
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+    .replace(/-+$/g, '');
+  if (slug) return `ws:${slug}`;
+  return `ws:h-${crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 12)}`;
+}
+
+const UNSORTED_LABEL = 'Unsorted';
+
+/**
+ * Renames clusters, then folds merged clusters into their targets. A merge whose target no longer
+ * exists is ignored rather than hiding threads.
+ */
+export function applyClusterOverrides(
+  clusters: readonly WorkspaceCluster[],
+  overrides: readonly WorkspaceClusterOverride[]
+): WorkspaceCluster[] {
+  const byId = new Map(clusters.map((c) => [c.id, { ...c, mergedFrom: [...c.mergedFrom] }]));
+  const mergeInto = new Map<string, string>();
+  for (const o of overrides) {
+    const cluster = byId.get(o.clusterId);
+    if (!cluster) continue;
+    if (o.label) cluster.label = o.label;
+    if (o.mergeInto) mergeInto.set(o.clusterId, o.mergeInto);
+  }
+  const finalTarget = (id: string): string | null => {
+    const seen = new Set<string>([id]);
+    let cursor = mergeInto.get(id);
+    let last: string | null = null;
+    while (cursor !== undefined && byId.has(cursor) && !seen.has(cursor)) {
+      seen.add(cursor);
+      last = cursor;
+      cursor = mergeInto.get(cursor);
+    }
+    return last;
+  };
+  const removed = new Set<string>();
+  for (const id of mergeInto.keys()) {
+    const target = finalTarget(id);
+    if (!target) continue;
+    const source = byId.get(id)!;
+    const into = byId.get(target)!;
+    into.threadCount += source.threadCount;
+    into.buriedAskCount += source.buriedAskCount;
+    into.projectCount += source.projectCount;
+    into.mergedFrom.push(source.id);
+    removed.add(id);
+  }
+  for (const cluster of byId.values()) {
+    // Report every cluster folded in, including those folded into a cluster that merged later.
+    cluster.mergedFrom = cluster.mergedFrom.filter((id) => removed.has(id));
+  }
+  return sortClusters([...byId.values()].filter((c) => !removed.has(c.id)));
+}
+
+function sortClusters(clusters: WorkspaceCluster[]): WorkspaceCluster[] {
+  return clusters.sort((a, b) => b.threadCount - a.threadCount || a.label.localeCompare(b.label));
+}
+
+function pickModel(models: ProviderCatalogEntry['models']): ProviderCatalogEntry['models'][number] | undefined {
+  const text = (m: { id: string; label: string }) => `${m.id} ${m.label}`;
+  return (
+    models.find((m) => /haiku|mini|flash|lite|small|nano|fast/i.test(text(m))) ??
+    models.find((m) => /sonnet|medium/i.test(text(m))) ??
+    models[0]
+  );
+}
+
+/** Maintenance is a small, frequent job: the lightest model at low effort is the sensible default. */
+export function buildMaintenanceCandidates(
+  providers: readonly ProviderCatalogEntry[],
+  subscriptions: readonly SubscriptionStatus[],
+  canRun: (providerInstanceId: string, driver: string) => boolean
+): MaintenanceModelCandidate[] {
+  const subs = new Map(subscriptions.map((s) => [s.providerId, s]));
+  const out: MaintenanceModelCandidate[] = [];
+  for (const entry of providers) {
+    if (!entry.enabled || entry.status === 'signed_out' || !entry.models.length) continue;
+    if (!MAINTENANCE_DRIVERS.has(entry.driver) || !canRun(entry.providerInstanceId, entry.driver)) continue;
+    const sub = subs.get(entry.providerInstanceId);
+    const used = [sub?.fiveHourPct, sub?.sevenDayPct].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    const headroomPct = used.length ? Math.max(0, Math.min(100, Math.round(100 - Math.max(...used)))) : null;
+    const exhausted = sub?.quotaExhausted === true || headroomPct === 0;
+    const healthy =
+      entry.status === 'ok' &&
+      (sub ? sub.canServe : true) &&
+      !exhausted &&
+      (headroomPct === null || headroomPct >= HEALTHY_HEADROOM_PCT);
+    const model = pickModel(entry.models)!;
+    const effortOption =
+      model.options.find((o) => /effort|reasoning|thinking|thought/i.test(`${o.id} ${o.label}`)) ?? null;
+    const values = effortOption?.values ?? [];
+    const recommendedEffort =
+      values.find((v) => v.value === 'low')?.value ??
+      values.find((v) => v.value === 'medium')?.value ??
+      effortOption?.defaultValue ??
+      null;
+    out.push({
+      providerInstanceId: entry.providerInstanceId,
+      displayName: entry.displayName,
+      shortBadge: entry.shortBadge,
+      accentColor: entry.accentColor,
+      driver: entry.driver,
+      status: entry.status,
+      quota: {
+        headroomPct,
+        fiveHourUsedPct: sub?.fiveHourPct ?? null,
+        sevenDayUsedPct: sub?.sevenDayPct ?? null,
+        exhausted,
+        healthy,
+      },
+      models: entry.models.map((m) => ({ id: m.id, label: m.label })),
+      recommendedModel: model.id,
+      effortOptionId: effortOption?.id ?? null,
+      effortChoices: values.map((v) => ({ value: v.value, label: v.label })),
+      recommendedEffort,
+    });
+  }
+  return out;
+}
+
+export function chooseSmartDefault(
+  candidates: readonly MaintenanceModelCandidate[],
+  current?: { provider: string; model: string; effort: string | null } | null
+): { smartDefault: MaintenanceModelConfig; reason: string } {
+  if (current?.provider && current.model) {
+    const existing = candidates.find((c) => c.providerInstanceId === current.provider);
+    if (existing && existing.models.some((m) => m.id === current.model)) {
+      return {
+        smartDefault: {
+          rulesOnly: false,
+          providerInstanceId: current.provider,
+          model: current.model,
+          effort: current.effort,
+        },
+        reason: 'Keeps the maintenance model you already use.',
+      };
+    }
+  }
+  const healthy = candidates
+    .map((candidate, index) => ({ candidate, index }))
+    .filter(({ candidate }) => candidate.quota.healthy)
+    .sort(
+      (a, b) =>
+        (b.candidate.quota.headroomPct ?? -1) - (a.candidate.quota.headroomPct ?? -1) || a.index - b.index
+    );
+  const best = healthy[0]?.candidate;
+  if (!best) {
+    return {
+      smartDefault: { rulesOnly: true },
+      reason: candidates.length
+        ? 'No subscription has healthy quota right now, so maintenance runs on rules and spends no tokens.'
+        : 'No subscription on this host can run maintenance, so it runs on rules and spends no tokens.',
+    };
+  }
+  return {
+    smartDefault: {
+      rulesOnly: false,
+      providerInstanceId: best.providerInstanceId,
+      model: best.recommendedModel,
+      effort: best.recommendedEffort,
+    },
+    reason:
+      best.quota.headroomPct === null
+        ? `${best.displayName} is signed in and serving.`
+        : `${best.displayName} has the most quota left (${best.quota.headroomPct}%).`,
+  };
+}
+
+/** A sample for a host without T3, built from generic engineering examples. */
+export function syntheticClusters(): WorkspaceCluster[] {
+  const make = (label: string, threadCount: number, buriedAskCount: number): WorkspaceCluster => ({
+    id: clusterIdFor(label),
+    label,
+    suggestedLabel: label,
+    threadCount,
+    buriedAskCount,
+    projectCount: 1,
+    mergedFrom: [],
+  });
+  return [make('Payments API', 6, 2), make('Mobile Checkout', 5, 1), make('Design System', 4, 1)];
+}
+
+interface BucketRow {
+  bucket: string;
+  n: number;
+}
+
+interface ThreadRow {
+  thread_id: string;
+  project_id: string | null;
+  title: string | null;
+  project_title: string | null;
+  last_ask_at?: string | null;
+  last_assistant_at?: string | null;
+  last_user_at?: string | null;
+}
+
+interface BaseScan {
+  source: 'live' | 'synthetic';
+  scannedAt: string;
+  t3Connected: boolean;
+  totals: ScanPreviewResult['totals'];
+  clusters: WorkspaceCluster[];
+  maintenance: ScanPreviewResult['maintenance'];
+  notes: string[];
+}
+
+export interface OnboardingScannerDeps {
+  config: RuntimeConfig;
+  store: {
+    listCards(status?: 'open'): InboxCard[];
+    listSubscriptions(): SubscriptionStatus[];
+    getMeta(key: string): string | null;
+  };
+  /** The provider catalog the composer uses. */
+  getCatalog: () => Promise<ProviderCatalogEntry[]>;
+  /** The automation settings in force, so an existing choice is kept as the default. */
+  currentMaintenance?: () => { provider: string; model: string; effort: string | null } | null;
+  runSql?: SqlRunner;
+  canRunMaintenance?: (providerInstanceId: string, driver: string) => boolean;
+  now?: () => Date;
+  cacheTtlMs?: number;
+}
+
+/**
+ * Previews what Dusk would import from T3 without importing anything. Every T3 query is a SELECT
+ * through `t3-history sql`, and the inbox store is only read.
+ */
+export class OnboardingScanner {
+  private cache: { at: number; scan: BaseScan } | null = null;
+  private inFlight: Promise<BaseScan> | null = null;
+  private readonly runSql: SqlRunner;
+  private readonly now: () => Date;
+  private readonly ttl: number;
+
+  constructor(private readonly deps: OnboardingScannerDeps) {
+    const sql: SqlRunner = deps.runSql ?? ((query, maxRows) => runT3Sql(deps.config, query, maxRows));
+    this.runSql = async <T>(query: string, maxRows?: number) => {
+      assertReadOnlySql(query);
+      return sql<T>(query, maxRows);
+    };
+    this.now = deps.now ?? (() => new Date());
+    this.ttl = deps.cacheTtlMs ?? 20_000;
+  }
+
+  async preview(options: { overrides?: readonly WorkspaceClusterOverride[]; refresh?: boolean } = {}): Promise<ScanPreviewResult> {
+    const nowMs = this.now().getTime();
+    let scan: BaseScan;
+    let cached = false;
+    if (!options.refresh && this.cache && nowMs - this.cache.at < this.ttl) {
+      scan = this.cache.scan;
+      cached = true;
+    } else {
+      if (!this.inFlight) {
+        this.inFlight = this.scan().finally(() => {
+          this.inFlight = null;
+        });
+      }
+      scan = await this.inFlight;
+      this.cache = { at: this.now().getTime(), scan };
+    }
+    return {
+      source: scan.source === 'synthetic' ? 'synthetic' : cached ? 'cached' : 'live',
+      readOnly: true,
+      scannedAt: scan.scannedAt,
+      t3Connected: scan.t3Connected,
+      totals: structuredClone(scan.totals),
+      clusters: applyClusterOverrides(scan.clusters, options.overrides ?? []),
+      maintenance: structuredClone(scan.maintenance),
+      notes: [...scan.notes],
+    };
+  }
+
+  private async scan(): Promise<BaseScan> {
+    const scannedAt = this.now().toISOString();
+    const [threads, { notes: maintenanceNotes, ...maintenance }] = await Promise.all([
+      this.scanThreads(),
+      this.scanMaintenance(),
+    ]);
+    return { scannedAt, ...threads, maintenance, notes: [...threads.notes, ...maintenanceNotes] };
+  }
+
+  private async scanThreads(): Promise<Omit<BaseScan, 'scannedAt' | 'maintenance'>> {
+    const buckets = await this.runSql<BucketRow>(
+      `SELECT bucket, COUNT(*) AS n FROM (
+        SELECT CASE
+          WHEN t.archived_at IS NOT NULL THEN 'archived'
+          WHEN t.thread_id LIKE 'thread:subagent:%'
+            OR t.thread_id LIKE 'thread:delegated-task:%'
+            OR t.thread_id LIKE 'thread:project:%'
+            OR json_extract(t.payload_json, '$.parentThreadId') IS NOT NULL
+            OR json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
+            OR COALESCE(json_extract(t.payload_json, '$.createdBy'), '') != 'user' THEN 'agent'
+          WHEN ${SETTLED_THREAD_SQL} THEN 'settled'
+          ELSE 'active'
+        END AS bucket
+        FROM orchestration_v2_projection_threads t
+        WHERE t.deleted_at IS NULL
+      ) GROUP BY bucket`,
+      10
+    );
+    if (buckets.error) return this.syntheticThreads();
+
+    const count = (bucket: string) => Number(buckets.rows.find((r) => r.bucket === bucket)?.n ?? 0);
+    const notes: string[] = [];
+    const since = new Date(this.now().getTime() - BURIED_WINDOW_DAYS * 86_400_000).toISOString();
+    const eligible = `t.deleted_at IS NULL
+        AND t.archived_at IS NULL
+        AND json_extract(t.payload_json, '$.createdBy') = 'user'
+        AND json_extract(t.payload_json, '$.parentThreadId') IS NULL
+        AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NULL
+        AND t.thread_id NOT LIKE 'thread:project:%'
+        AND t.thread_id NOT LIKE 'thread:delegated-task:%'
+        AND t.thread_id NOT LIKE 'thread:subagent:%'
+        AND NOT ${SETTLED_THREAD_SQL}`;
+    const lastMessage = (role: string, extra = '') =>
+      `(SELECT MAX(m.created_at) FROM orchestration_v2_projection_messages m
+          WHERE m.thread_id = t.thread_id AND m.role = '${role}' AND m.created_at >= '${since}'${extra})`;
+    let rows = await this.runSql<ThreadRow>(
+      `SELECT t.thread_id, t.project_id, t.title, p.title AS project_title,
+        ${lastMessage('assistant', " AND (m.payload_json LIKE '%NEEDS YOU%' OR m.payload_json LIKE '%FAILED%')")} AS last_ask_at,
+        ${lastMessage('assistant')} AS last_assistant_at,
+        ${lastMessage('user')} AS last_user_at
+      FROM orchestration_v2_projection_threads t
+      LEFT JOIN projection_projects p ON p.project_id = t.project_id
+      WHERE ${eligible}
+      ORDER BY t.updated_at DESC
+      LIMIT ${MAX_ROWS}`,
+      MAX_ROWS
+    );
+    let estimatedBuried = true;
+    if (rows.error) {
+      // Older T3 builds lack a column the estimate reads. Group threads without it.
+      estimatedBuried = false;
+      rows = await this.runSql<ThreadRow>(
+        `SELECT t.thread_id, t.project_id, t.title, p.title AS project_title
+        FROM orchestration_v2_projection_threads t
+        LEFT JOIN projection_projects p ON p.project_id = t.project_id
+        WHERE ${eligible}
+        ORDER BY t.updated_at DESC
+        LIMIT ${MAX_ROWS}`,
+        MAX_ROWS
+      );
+      if (rows.error) return this.syntheticThreads();
+    }
+
+    let filtered = 0;
+    const kept: ThreadRow[] = [];
+    for (const row of rows.rows) {
+      const title = row.title ?? '';
+      if (isExcludedThreadTitle(this.deps.config, title) || isMetaThreadTitle(this.deps.config, title)) filtered++;
+      else kept.push(row);
+    }
+    const active = count('active');
+    if (rows.rows.length >= MAX_ROWS && active > MAX_ROWS) {
+      notes.push(`Grouped the ${MAX_ROWS.toLocaleString('en-US')} most recent threads.`);
+    }
+
+    // After the first sync the inbox already knows which asks sit buried under later turns.
+    const buriedByThread = new Map<string, number>();
+    if (this.deps.store.getMeta('last_synced_at')) {
+      for (const card of this.deps.store.listCards('open')) {
+        if (card.threadId && card.buriedTurns > 0) {
+          buriedByThread.set(card.threadId, (buriedByThread.get(card.threadId) ?? 0) + 1);
+        }
+      }
+    } else if (estimatedBuried) {
+      for (const row of kept) {
+        const ask = row.last_ask_at;
+        if (ask && row.last_assistant_at && row.last_assistant_at > ask && (!row.last_user_at || row.last_user_at < ask)) {
+          buriedByThread.set(row.thread_id, 1);
+        }
+      }
+    } else {
+      notes.push('This T3 build does not expose message history, so buried asks are not counted.');
+    }
+
+    const clusters = new Map<string, WorkspaceCluster & { projects: Set<string> }>();
+    for (const row of kept) {
+      const name = row.project_title?.trim() || UNSORTED_LABEL;
+      const id = clusterIdFor(name);
+      let cluster = clusters.get(id);
+      if (!cluster) {
+        cluster = {
+          id,
+          label: name,
+          suggestedLabel: name,
+          threadCount: 0,
+          buriedAskCount: 0,
+          projectCount: 0,
+          mergedFrom: [],
+          projects: new Set<string>(),
+        };
+        clusters.set(id, cluster);
+      }
+      cluster.threadCount++;
+      cluster.buriedAskCount += buriedByThread.get(row.thread_id) ?? 0;
+      // A thread whose project no longer exists counts toward no project.
+      if (row.project_id && row.project_title) cluster.projects.add(row.project_id);
+    }
+    const list = sortClusters(
+      [...clusters.values()].map(({ projects, ...cluster }) => ({ ...cluster, projectCount: projects.size }))
+    );
+
+    const subagents = count('agent');
+    const settled = count('settled');
+    const archived = count('archived');
+    const userThreads = Math.max(kept.length, active - filtered);
+    return {
+      source: 'live',
+      t3Connected: true,
+      totals: {
+        userThreads,
+        buriedAsks: list.reduce((sum, c) => sum + c.buriedAskCount, 0),
+        excluded: { subagents, settled, archived, filtered, total: subagents + settled + archived + filtered },
+      },
+      clusters: list,
+      notes,
+    };
+  }
+
+  private syntheticThreads(): Omit<BaseScan, 'scannedAt' | 'maintenance'> {
+    const clusters = syntheticClusters();
+    const excluded = { subagents: 31, settled: 5, archived: 2, filtered: 0 };
+    return {
+      source: 'synthetic',
+      t3Connected: false,
+      totals: {
+        userThreads: clusters.reduce((sum, c) => sum + c.threadCount, 0),
+        buriedAsks: clusters.reduce((sum, c) => sum + c.buriedAskCount, 0),
+        excluded: { ...excluded, total: excluded.subagents + excluded.settled + excluded.archived },
+      },
+      clusters,
+      notes: ['T3 is not connected on this host, so this preview shows a sample.'],
+    };
+  }
+
+  private async scanMaintenance(): Promise<ScanPreviewResult['maintenance'] & { notes: string[] }> {
+    const notes: string[] = [];
+    let providers: ProviderCatalogEntry[] = [];
+    try {
+      providers = await this.deps.getCatalog();
+    } catch {
+      notes.push('Could not read the T3 model list, so only rules-only maintenance is offered.');
+    }
+    let subscriptions: SubscriptionStatus[] = [];
+    try {
+      subscriptions = this.deps.store.listSubscriptions();
+    } catch {
+      // Quota is a hint. Without it, candidates show no headroom.
+    }
+    const canRun =
+      this.deps.canRunMaintenance ??
+      ((id: string) => {
+        try {
+          return Boolean(resolveProviderHomePath(this.deps.config, id)?.binaryPath);
+        } catch {
+          return false;
+        }
+      });
+    const candidates = buildMaintenanceCandidates(providers, subscriptions, canRun);
+    let current: { provider: string; model: string; effort: string | null } | null = null;
+    try {
+      current = this.deps.currentMaintenance?.() ?? null;
+    } catch {
+      current = null;
+    }
+    const { smartDefault, reason } = chooseSmartDefault(candidates, current);
+    return { candidates, smartDefault, reason, notes };
+  }
+}
