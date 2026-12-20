@@ -606,6 +606,19 @@ const CLOSURE_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|never\
 const ACTIVE_ASK_RE =
   /[?？؟]|\b(?:please\s+(?!disregard\b|ignore\b)|need|can you|could you|would you|will you|let me know|waiting|update me)\b|(?:^|[,.!:]\s*)(?:confirm|send|share|approve|review|check)\b/i;
 
+const SENTENCE_BREAK_RE = /(?<=[.!?？؟;])\s+/;
+type PendingAsk = Pick<CommsMessage, 'sender' | 'text'>;
+
+function asksInMessage(message: CommsMessage): PendingAsk[] {
+  const { sender, text } = message;
+  if (!ACTIVE_ASK_RE.test(text) || isAutomatedSender(sender)) return [];
+
+  // Keep the surrounding context for a single question. Multiple requests
+  // share a sender, but each needs its own answer or withdrawal.
+  const asks = text.split(SENTENCE_BREAK_RE).filter((part) => ACTIVE_ASK_RE.test(part));
+  return asks.length > 1 ? asks.map((text) => ({ sender, text })) : [message];
+}
+
 function isWithdrawal(text: string): boolean {
   return Boolean(text.match(CLOSURE_RE)) && !ACTIVE_ASK_RE.test(text);
 }
@@ -614,9 +627,9 @@ function isWithdrawal(text: string): boolean {
  * A client can withdraw only their own ask. Plain thanks changes neither side.
  */
 function conversationReplies(messages: CommsMessage[], team: string[], operatorNames: string[]) {
-  const pending: CommsMessage[] = [];
+  const pending: PendingAsk[] = [];
   const speakers = new Set<string>();
-  let lastExternal: CommsMessage | undefined;
+  let lastExternal: PendingAsk | undefined;
   let handledByTeam = false;
   for (const message of messages) {
     const { text, sender, isOperator } = message;
@@ -626,21 +639,21 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       if (isClosingAcknowledgment(text, operatorNames)) continue;
     }
     handledByTeam = false;
-    // Allow a short answer like "Resent just now" only on the first direct
-    // reply. Later updates may still be about a topic already answered.
-    if (isOperator && speakers.size <= 1 && pending.length <= 1 && lastExternal) {
-      pending.pop();
-      lastExternal = undefined;
-      continue;
-    }
     const teammate = !isOperator && team.length > 0 && isOperatorSender(sender, team);
     const external = !isOperator && !teammate;
     const withdrawal = isWithdrawal(text);
     if (external && !withdrawal) {
-      lastExternal = message;
-      if (ACTIVE_ASK_RE.test(text) && !isAutomatedSender(sender)) pending.push(message);
+      const asks = asksInMessage(message);
+      pending.push(...asks);
+      lastExternal = asks.at(-1) ?? message;
       continue;
     }
+
+    // A first direct reply like "Resent just now" can omit the topic when
+    // the latest request is the only one open. Resolve it through the same loop.
+    const singleDirectReply = isOperator && speakers.size <= 1 &&
+      pending.length === 1 && pending[0] === lastExternal;
+    if (isOperator) lastExternal = undefined;
 
     // A handoff or follow-up question applies to the whole team message.
     if (teammate && !withdrawal && teamDefers(text, operatorNames)) continue;
@@ -650,7 +663,7 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     // Match each sentence independently. Count approval requests up front
     // so a repeated "Approved." cannot drift to a different topic.
     const approvals = candidates.filter((ask) => APPROVAL_ASK_RE.test(ask.text));
-    const answers = !withdrawal && candidates.length > 1 ? text.split(/(?<=[.!?;])\s+/) : [text];
+    const answers = !withdrawal && candidates.length > 1 ? text.split(SENTENCE_BREAK_RE) : [text];
     const fallback = answers.length === 1 ? candidates.at(-1) ?? (teammate ? lastExternal : undefined) : undefined;
     for (const answer of answers) {
       const topic = withdrawal ? answer.replace(CLOSURE_RE, '') : answer;
@@ -662,13 +675,13 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       if (teammate && !withdrawal) {
         if (!teamAnswered(ask.text, answer)) continue;
         handledByTeam = true;
-      } else if (topicMatch(ask.text, topic) === false) {
+      } else if (!singleDirectReply && topicMatch(ask.text, topic) === false) {
         continue;
       }
 
       const index = pending.indexOf(ask);
       if (index !== -1) pending.splice(index, 1);
-      if (isOperator || ask === lastExternal) lastExternal = undefined;
+      if (ask === lastExternal) lastExternal = undefined;
     }
   }
   return { unanswered: pending.length > 0, handledByTeam };

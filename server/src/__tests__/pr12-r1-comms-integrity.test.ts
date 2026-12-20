@@ -126,3 +126,55 @@ describe('Replies across topics', () => {
     expect(classify(budget, otherDemo, teammate(schedule), teammate(approval), thanks)).toEqual(handledByTeam);
   });
 });
+
+const approvalQuestion = 'Operator, will you approve the budget today?';
+const demoQuestion = 'When is the next demo?';
+type Turn = [sender: string, text: string];
+
+function classifyTurns(channel: 'WhatsApp' | 'Missive', ...turns: Turn[]) {
+  const transcript = channel === 'WhatsApp'
+    ? turns.map(([sender, text]) => `**${sender}**: ${text}`).join('\n')
+    : `~~~json\n${JSON.stringify({
+        external_messages: turns.map(([name, body], index) => ({
+          from_field: { name }, body, delivered_at: index + 1,
+        })),
+      })}\n~~~`;
+  const operatorNames = ['Operator'];
+  const parsed = extractLastMessages(transcript, channel, operatorNames)!;
+  const result = classifyCommsAttention({ channel, parsed, operatorNames, teamMemberNames: ['Teammate'] });
+  expect(parsed.messages.map(({ sender, text }) => [sender, text])).toEqual(turns);
+  return result;
+}
+
+describe.each(['WhatsApp', 'Missive'] as const)('%s questions from one sender', (channel) => {
+  describe.each([
+    { layout: 'one message, budget first', questions: [`${approvalQuestion} ${demoQuestion}`] },
+    { layout: 'one message, demo first', questions: [`${demoQuestion} ${approvalQuestion}`] },
+    { layout: 'two messages, budget first', questions: [approvalQuestion, demoQuestion] },
+    { layout: 'two messages, demo first', questions: [demoQuestion, approvalQuestion] },
+  ])('$layout', ({ questions }) => {
+    const asks = questions.map((text): Turn => ['Client A', text]);
+    const classifyAnswers = (...replies: Turn[]) => classifyTurns(channel, ...asks, ...replies);
+    const acknowledgment: Turn = ['Client A', 'Thanks!'];
+
+    it.each([
+      ['Teammate', approval, schedule],
+      ['Teammate', schedule, approval],
+      ['Operator', approval, schedule],
+      ['Operator', schedule, approval],
+    ])('tracks both questions when %s answers "%s" first', (sender, first, second) => {
+      const partial: Turn = [sender, first];
+      const remaining: Turn = [sender, second];
+      const complete = sender === 'Operator' ? operatorReplied : handledByTeam;
+      expect(classifyAnswers(partial)).toEqual(needsReply);
+      expect(classifyAnswers(partial, acknowledgment)).toEqual(needsReply);
+      expect(classifyAnswers(partial, partial)).toEqual(needsReply);
+      expect(classifyAnswers(partial, remaining)).toEqual(complete);
+      expect(classifyAnswers(partial, acknowledgment, remaining)).toEqual(complete);
+      expect(classifyAnswers([sender, `${first} ${second}`])).toEqual(complete);
+      if (sender === 'Teammate') {
+        expect(classifyAnswers(partial, remaining, acknowledgment)).toEqual(handledByTeam);
+      }
+    });
+  });
+});
