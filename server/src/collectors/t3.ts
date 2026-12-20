@@ -1906,8 +1906,9 @@ async function runT3SqlDetailed<T>(
     const e = err as { code?: number; stderr?: string; stdout?: string; message?: string };
     const stderr = (e.stderr ?? '').trim();
     const stdout = (e.stdout ?? '').trim();
-    // t3-history sql exits with code 1 and empty stderr when a valid SELECT returns 0 rows
-    if (e.code === 1 && !stderr && (!stdout || stdout === '[]')) {
+    // t3-history sql --json exits with code 1, empty stderr, and explicit '[]' JSON stdout when a valid SELECT returns 0 rows.
+    // A silent exit 1 with empty stdout ("") is an execution error, never zero rows.
+    if (e.code === 1 && !stderr && stdout === '[]') {
       return { rows: [], error: null, stderr: '' };
     }
     // Errors can include a CLI command or a fragment of the response.

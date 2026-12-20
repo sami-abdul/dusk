@@ -2,9 +2,13 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { classifyStoredCommsItem, collectVaultComms } from './collectors/comms.js';
 import {
+  buildVaultConnectorHealthAndAlerts,
   collectHealthAndUsage,
   isActionableHealthIssue,
+  isExcludedVaultCheckId,
   isTrackerAuthError,
+  parseStoredVaultConnectorSources,
+  reconcileVaultConnectorSources,
 } from './collectors/health.js';
 import {
   collectFromT3,
@@ -1186,9 +1190,62 @@ export class SyncEngine {
     }
     this.store.setMeta('synthetic_sub_ids', JSON.stringify(Array.from(nextSyntheticSubIds)));
 
+    // Reconcile per-underlying-source vault connector watermarks (keyed by underlying source key,
+    // e.g. `missive:acct-a`, `missive:acct-b`) so older readings never overwrite newer ones and
+    // partial snapshots never clear unresolved non-excluded outages or split Health from Needs You.
+    const storedHealth = this.store.listHealthChecks();
+    let reconciledVaultHealth: HealthCheck[] | null = null;
+    let reconciledVaultAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] | null = null;
+    let clearedExcludedVaultCheckIds = new Set<string>();
+    if (healthRes.vaultConnectorSnapshotRead === true) {
+      const rawStoredVaultSources = this.store.getMeta('vault_connector_sources_v1');
+      const prevVaultSources = parseStoredVaultConnectorSources(rawStoredVaultSources);
+      const reconciled = reconcileVaultConnectorSources(
+        prevVaultSources,
+        healthRes.vaultConnectorSources ?? [],
+        healthRes.excludedVaultSourceKeys ?? [],
+        healthRes.excludedVaultConnectorCheckIds ?? []
+      );
+      this.store.setMeta('vault_connector_sources_v1', JSON.stringify(reconciled.nextWatermarks));
+      const builtVault = buildVaultConnectorHealthAndAlerts(
+        this.config,
+        reconciled.displaySources,
+        os.hostname(),
+        nowIso
+      );
+      reconciledVaultHealth = builtVault.health;
+      reconciledVaultAlertCards = builtVault.alertCards;
+      clearedExcludedVaultCheckIds = reconciled.clearedExcludedCheckIds;
+
+      // Upgrade safety: if kv_meta was never initialized yet and a legacy stored broken
+      // vault-connector check was omitted from a partial snapshot (and not explicitly excluded),
+      // keep it visible in Health so Health and Needs You never diverge on first sync.
+      if (rawStoredVaultSources === null) {
+        const builtIds = new Set(builtVault.health.map((h) => h.id));
+        for (const prevCheck of storedHealth) {
+          if (
+            prevCheck.id.startsWith('vault-connector:') &&
+            prevCheck.state === 'broken' &&
+            !builtIds.has(prevCheck.id) &&
+            !clearedExcludedVaultCheckIds.has(prevCheck.id) &&
+            !isExcludedVaultCheckId(prevCheck.id)
+          ) {
+            reconciledVaultHealth.push(prevCheck);
+          }
+        }
+      }
+    }
+
     // Preserve existing stored health checks for any status source whose file was unreadable/corrupt
     // AND for any signed-out subscription that has not yet shown newer positive recovery evidence.
-    const freshHealth = [...healthRes.health, ...extraHealth].filter(
+    const baseHealth =
+      reconciledVaultHealth !== null
+        ? [
+            ...healthRes.health.filter((h) => !h.id.startsWith('vault-connector:')),
+            ...reconciledVaultHealth,
+          ]
+        : healthRes.health;
+    const freshHealth = [...baseHealth, ...extraHealth].filter(
       (h) =>
         !(
           h.id.startsWith('sub-auth:') &&
@@ -1197,7 +1254,6 @@ export class SyncEngine {
     );
     const freshHealthIds = new Set(freshHealth.map((h) => h.id));
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
-    const storedHealth = this.store.listHealthChecks();
     const preservedHealth = storedHealth.filter((h) => {
       if (freshHealthIds.has(h.id)) return false;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
@@ -1314,8 +1370,25 @@ export class SyncEngine {
     const autoHealthTriageEnabled = isAutomationTaskEnabled(this.store, 'triage_degraded_health');
     if (autoHealthTriageEnabled) {
       resolveRecoveredHealth(this.store);
+      for (const excludedCheckId of clearedExcludedVaultCheckIds) {
+        const excludedCard = this.store.getCardById(`auto-health:${excludedCheckId}`);
+        if (excludedCard && excludedCard.status === 'open') {
+          this.store.updateCardStatus(excludedCard.id, 'done', {
+            resolutionNote: 'recovered_automatically',
+          });
+        }
+      }
     }
-    const freshAlertCards = healthRes.alertCards.filter(
+    const baseAlertCards =
+      reconciledVaultAlertCards !== null
+        ? [
+            ...healthRes.alertCards.filter(
+              (c) => !String(c.metadata?.checkId ?? '').startsWith('vault-connector:')
+            ),
+            ...reconciledVaultAlertCards,
+          ]
+        : healthRes.alertCards;
+    const freshAlertCards = baseAlertCards.filter(
       (c) =>
         !(
           c.sourceRef?.startsWith('health:sub-auth:') &&
