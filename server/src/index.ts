@@ -377,10 +377,30 @@ export async function createApp(opts?: {
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
+  // A history reader may serve a projection outside t3DataDir. Once a source
+  // has been seen, losing access to it must never disable the prompt check.
+  function hasHistorySource(): boolean {
+    if (getT3DbChangeSignature(config) !== null || store.getMeta('t3_coverage')) return true;
+    const reader = config.t3HistoryBin;
+    if (!reader) return false;
+    if (!reader.includes(path.sep)) return true; // execFile resolves bare commands on PATH.
+    try {
+      fs.accessSync(reader, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  let historySeen = hasHistorySource();
+
   // T3 treats a thread message as the answer to a waiting question. Local
   // Done and a missed sync are both possible while T3 is still waiting.
   async function livePromptState(threadId: string, target?: Record<string, unknown>) {
-    if (getT3DbChangeSignature(config) === null) return 'none';
+    historySeen ||= hasHistorySource();
+    if (!historySeen && !target && !store.db.prepare(
+      `SELECT 1 FROM cards WHERE thread_id = ? AND status = 'done'
+         AND json_type(metadata_json, '$.t3RuntimeRequest') = 'object' LIMIT 1`
+    ).get(threadId)) return 'none';
     const columns = target
       ? ", json_extract(payload_json, '$.requestId') AS request_id, json_extract(payload_json, '$.questions') AS questions_json"
       : '';

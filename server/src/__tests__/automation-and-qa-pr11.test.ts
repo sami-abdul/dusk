@@ -565,6 +565,7 @@ describe('T3 parsing and coverage', () => {
     db.exec('CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, ' +
       'provider_instance_id TEXT, default_provider TEXT, updated_at TEXT, payload_json TEXT, deleted_at TEXT, archived_at TEXT);' +
       'CREATE TABLE orchestration_v2_projection_messages(message_id TEXT, thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);' +
+      'CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT, thread_id TEXT, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT);' +
       'CREATE TABLE projection_projects(project_id TEXT,title TEXT, default_model_selection_json TEXT,deleted_at TEXT,archived_at TEXT);' +
       'CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT,payload_json TEXT,subagent_id TEXT,status TEXT,updated_at TEXT);' +
       'CREATE TABLE orchestration_v2_projection_runs(provider_instance_id TEXT,provider TEXT,status TEXT,requested_at TEXT, thread_id TEXT, completed_at TEXT);');
@@ -1894,7 +1895,7 @@ else console.log('[]');
       fs.writeFileSync(
         earlierEchoReader,
         `#!/usr/bin/env node
-console.log(JSON.stringify([
+console.log(JSON.stringify(process.argv.at(-1).includes("type = 'user_input_request'") ? [] : [
   { message_id: 'old-echo', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: ${JSON.stringify(new Date(earlierEchoMs).toISOString())}, text: 'Sent message to Partner.' },
   { message_id: 'bad-ts', thread_id: 'th-mro', role: 'user', created_by: 'user', created_at: 'not-a-date', text: 'Confirmed sent.' }
 ]));
@@ -2087,7 +2088,7 @@ else console.log('[]');
     fs.writeFileSync(
       siblingReader,
       `#!/usr/bin/env node
-console.log(JSON.stringify([
+console.log(JSON.stringify(process.argv.at(-1).includes("type = 'user_input_request'") ? [] : [
   { message_id: 'sib-echo-1', thread_id: 'th-r7-sib', role: 'user', created_by: 'user', created_at: ${JSON.stringify(echoNow)}, text: 'Sent message to Partner.' },
   { message_id: 'sib-echo-2', thread_id: 'th-r7-sib', role: 'user', created_by: 'user', created_at: ${JSON.stringify(echoNow)}, text: 'Confirmed sent.' }
 ]));
@@ -2402,7 +2403,9 @@ else console.log('[]');
       `#!/usr/bin/env node
 const fs = require('node:fs');
 const sql = process.argv[process.argv.length - 1] || '';
-if (sql.includes('FROM projection_projects')) {
+if (sql.includes("type = 'user_input_request'")) {
+  console.log('[]');
+} else if (sql.includes('FROM projection_projects')) {
   console.log(JSON.stringify([{ project_id: 'proj-r8', title: 'Test', default_model_selection_json: null }]));
 } else if (sql.includes('FROM orchestration_v2_projection_threads')) {
   if (sql.includes('th-r8-excl')) {
@@ -2778,7 +2781,9 @@ if (fs.existsSync(${JSON.stringify(errFlag)})) {
   process.stderr.write('t3-history offline');
   process.exit(1);
 }
-if (sql.includes('FROM orchestration_v2_projection_threads')) {
+if (sql.includes("type = 'user_input_request'")) {
+  console.log('[]');
+} else if (sql.includes('FROM orchestration_v2_projection_threads')) {
   console.log(JSON.stringify([{ title: 'Normal Thread' }]));
 } else {
   const data = JSON.parse(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
@@ -3025,7 +3030,9 @@ if (fs.existsSync(${JSON.stringify(errFlag)})) {
   process.stderr.write('t3-history offline');
   process.exit(1);
 }
-if (sql.includes('FROM orchestration_v2_projection_threads')) {
+if (sql.includes("type = 'user_input_request'")) {
+  console.log('[]');
+} else if (sql.includes('FROM orchestration_v2_projection_threads')) {
   console.log(JSON.stringify([{ title: 'Normal Thread' }]));
 } else {
   const data = JSON.parse(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
@@ -3301,17 +3308,17 @@ else console.log('[]');
     const t1 = '2026-12-19T09:00:00.000Z';
 
     const tlFile = file('r11-timeline.json');
-    const r11Reader = file('reader-r11.cjs');
+    // This test makes dozens of history calls. Keep the real subprocess
+    // boundary without starting a JS runtime for each prompt check.
+    const r11Reader = file('reader-r11.sh');
     fs.writeFileSync(
       r11Reader,
-      `#!/usr/bin/env node
-const fs = require('node:fs');
-const sql = process.argv[process.argv.length - 1] || '';
-if (sql.includes('FROM orchestration_v2_projection_threads')) {
-  console.log(JSON.stringify([{ title: 'Normal Thread' }]));
-} else {
-  console.log(fs.readFileSync(${JSON.stringify(tlFile)}, 'utf8'));
-}
+      `#!/bin/sh
+case "$*" in
+  *"type = 'user_input_request'"*) echo '[]' ;;
+  *"FROM orchestration_v2_projection_threads"*) echo '[{"title":"Normal Thread"}]' ;;
+  *) exec cat "$(dirname "$0")/r11-timeline.json" ;;
+esac
 `,
       { mode: 0o755 }
     );

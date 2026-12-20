@@ -605,6 +605,7 @@ describe('free-text replies while T3 is waiting for input', () => {
     expect(reserve).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     store.updateCardStatus('native', 'done');
+    fixtureProjection();
     expect((await approve()).statusCode).toBe(200);
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0][2]).toContain('Approved. Please proceed.');
@@ -631,9 +632,13 @@ describe('free-text replies while T3 is waiting for input', () => {
       error: expect.stringMatching(/native T3 prompt/i), dispatchFailedBeforeDelivery: true,
     });
     expect(send).not.toHaveBeenCalled();
+    const db = fixtureProjection();
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)")
+      .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions }));
     expect((await reply('native')).json()).toMatchObject({ keptOpen: true, dispatchedMessage: 'Blue' });
     expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Blue']);
     store.updateCardStatus('native', 'done');
+    db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
     expect((await reply('card-one')).statusCode).toBe(200);
     expect(send).toHaveBeenCalledTimes(2);
   });
@@ -866,15 +871,15 @@ if (args[0] === 'mcp' && args.includes('--json')) {
 });
 
 // Stock T3 history is read-only. Run the real collector SQL against a private projection.
-function fixtureProjection() {
+function fixtureProjection(database = 'statev2.sqlite') {
   fs.writeFileSync(file('history.cjs'), `#!/usr/bin/env node
 const { DatabaseSync } = require('node:sqlite');
-const db = new DatabaseSync(require('node:path').join(__dirname, 'statev2.sqlite'), { readOnly: true });
+const db = new DatabaseSync(require('node:path').join(__dirname, ${JSON.stringify(database)}), { readOnly: true });
 const rows = db.prepare(process.argv.at(-1)).all().slice(0, 400);
 db.close();
 process.stdout.write(JSON.stringify(rows));
 `, { mode: 0o700 });
-  projection = new DatabaseSync(file('statev2.sqlite'));
+  projection = new DatabaseSync(file(database));
   projection.exec(`
     CREATE TABLE orchestration_v2_projection_threads (
       thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, provider_instance_id TEXT, default_provider TEXT,
@@ -1642,8 +1647,8 @@ describe('durable client request IDs', () => {
         ...cardInput(), id: 'native', fingerprint: 'native', metadata: { t3RuntimeRequest: { ...read, turnItemId } },
       });
       store.updateCardStatus('native', status === 'locked' ? 'done' : status);
+      const db = fixtureProjection();
       if (status === 'done' || status === 'locked') {
-        const db = fixtureProjection();
         db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)')
           .run(turnItemId, threadId, 'user_input_request', 'waiting', now, JSON.stringify({ requestId, questions }));
         if (status === 'locked') db.exec('BEGIN EXCLUSIVE');
@@ -1673,12 +1678,12 @@ describe('durable client request IDs', () => {
       expect(send).not.toHaveBeenCalled();
       expect(store.getCommsById('draft-one')?.state).toBe('pending_review');
       if (status === 'locked') {
-        projection!.exec('ROLLBACK');
+        db.exec('ROLLBACK');
         expect((await submit(mutations[1])).statusCode).toBe(409);
       }
       if (status === 'done' || status === 'locked') {
         expect(store.getCardById('native')?.status).toBe('done');
-        projection!.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
+        db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
       } else store.updateCardStatus('native', 'done');
       for (const action of actions) expect((await submit(action)).statusCode, action.url).toBe(200);
       expect(send).toHaveBeenCalledTimes(actions.length);
@@ -1714,6 +1719,68 @@ describe('durable client request IDs', () => {
     expect((await submit(action)).statusCode).toBe(200);
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Green']);
+  });
+
+  it('question-interrupted checks the live reader without a local DB signature before sending', async () => {
+    const { submit, send, keys } = await fixture();
+    const db = fixtureProjection('reader-only.sqlite');
+    expect(t3.getT3DbChangeSignature(server!.config)).toBeNull();
+    const setPrompt = (status: string, current = questions) => db.prepare(
+      "INSERT OR REPLACE INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', ?, ?, ?)"
+    ).run(turnItemId, threadId, status, now, JSON.stringify({ requestId, questions: current }));
+    setPrompt('waiting', [{ id: 'target', question: 'Which day?' }]);
+    expect((await submit(mutations[1])).statusCode).toBe(409);
+    server!.store.upsertCard({
+      ...cardInput(), id: 'native', fingerprint: 'native',
+      metadata: { t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash } },
+    });
+    const answer = { url: '/api/cards/native/reply', body: { message: 'Green' } };
+    const changed = await submit(answer);
+    expect(changed.statusCode).toBe(409);
+    expect(changed.json().error).toBe('The pending T3 prompt changed or completed. Refresh before replying.');
+    setPrompt('completed');
+    expect((await submit(answer)).statusCode).toBe(409);
+    db.exec('BEGIN EXCLUSIVE');
+    const locked = await submit(answer);
+    expect(locked.statusCode).toBe(503);
+    expect(locked.json().dispatchFailedBeforeDelivery).toBe(true);
+    db.exec('ROLLBACK');
+    expect(keys()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    setPrompt('waiting');
+    expect((await submit(answer)).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Green']);
+  });
+
+  it.each([false, true])('question-interrupted fails closed after losing a working reader, restart: %s', async (reload) => {
+    const { submit, send, keys, restart } = await fixture();
+    fixtureProjection('reader-only.sqlite');
+    expect((await submit(mutations[1], 'initial')).statusCode).toBe(200);
+    if (reload) await server!.sync.syncT3Fast({ force: true });
+    fs.chmodSync(file('history.cjs'), 0o600);
+    if (reload) await restart();
+    const interrupted = await submit(mutations[1]);
+    expect(interrupted.statusCode).toBe(503);
+    expect(interrupted.json().dispatchFailedBeforeDelivery).toBe(true);
+    expect(keys()).toEqual(['reply:card-one:initial']);
+    expect(send).toHaveBeenCalledOnce();
+    fs.chmodSync(file('history.cjs'), 0o700);
+    expect((await submit(mutations[1])).statusCode).toBe(200);
+  });
+
+  it('question-interrupted verifies cached questions even after local completion and restart', async () => {
+    const { submit, send, keys, restart } = await fixture();
+    server!.store.upsertCard({
+      ...cardInput(), id: 'native', fingerprint: 'native',
+      metadata: { t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash } },
+    });
+    expect((await submit({ url: '/api/cards/native/reply', body: { message: 'Green' } })).statusCode).toBe(503);
+    server!.store.updateCardStatus('native', 'done');
+    await restart();
+    expect((await submit(mutations[1])).statusCode).toBe(503);
+    expect(keys()).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('releases the cached guard after a hidden prompt completes in T3', async () => {
