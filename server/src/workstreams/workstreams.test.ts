@@ -1029,3 +1029,48 @@ describe('Workstreams after Codex R4', () => {
     }
   });
 });
+
+describe('Workstreams after Codex R5', () => {
+  const placed = <T extends { id: string; workspaceId: string; workspaceLabel: string }>(rows: readonly T[]) =>
+    rows.map(row => ({ ...row, contextId: row.workspaceId, contextLabel: row.workspaceLabel }));
+
+  it('waits out a second cold 429\'s Retry-After, never retrying when the first one\'s wait ends', async () => {
+    vi.useFakeTimers();
+    const start = Date.parse(timestamp);
+    let now = start;
+    // The seconds at which Plane was asked.
+    const asked: number[] = [];
+    const request = vi.fn<typeof fetch>(async () => {
+      asked.push((now - start) / 1000);
+      return new Response(null, { status: 429, headers: { 'Retry-After': '45' } });
+    });
+    const app = Fastify();
+    registerTrackerWorkstreamsRoutes(app, {
+      config: planeOnly, request, runGh: async () => noPrs(), broadcast: vi.fn(), listening: () => true, refreshMs: 5_000,
+      now: () => now, plane: { ...quick, sleep: async () => undefined }, warn: () => undefined,
+      readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: placed },
+    });
+    const tick = async (ms: number) => { now += ms; await vi.advanceTimersByTimeAsync(ms); };
+    const refresh = async () => (await app.inject({ method: 'POST', url: '/api/workstreams/tracker/refresh' })).statusCode;
+    try {
+      // Second 0: a person's refresh meets a 429 that asks for 45 seconds, with nothing cached.
+      expect(await refresh()).toBe(200);
+      // Second 30: another refresh meets a 429 that asks for 45 seconds again, so the wait now ends at 75.
+      await tick(30_000);
+      expect(await refresh()).toBe(200);
+      expect(asked).toEqual([0, 30]);
+      // Second 45, when the first wait would have ended, and every scheduled read up to 75 ask nothing.
+      await tick(15_000);
+      expect(asked).toEqual([0, 30]);
+      await tick(29_999);
+      expect(asked).toEqual([0, 30]);
+      // Second 75: the renewed wait is over, and Plane is asked once.
+      await tick(1);
+      expect(asked).toEqual([0, 30, 75]);
+    } finally {
+      await app.close();
+      vi.useRealTimers();
+    }
+  });
+});

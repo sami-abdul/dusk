@@ -973,6 +973,63 @@ describe('Paired-machine asks are stored and reconciled', () => {
     await second.sync.syncNow(true);
     expect(notified.mock.calls.map(([card]) => card.id)).not.toContain('@workstation-alpha/same-thread/ask-id');
   }, 30_000);
+
+  describe('a failed run\'s placeholder after a person answered its report, Codex R5', () => {
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    const placeholder = askCardId('failed:' + at(2));
+    /** The thread list names the failed run without bodies. Its last change, and the person's last message, are at `minute`. */
+    const failedList = (minute: number) => shell({
+      status: 'failed', updatedAt: at(minute), latestRunStartedAt: at(2), latestUserAuthoredMessageAt: at(minute),
+    });
+    /** The bodyless list files the run's placeholder, and the read after it still holds only the older ask. */
+    async function placeholderOpen(minute: number) {
+      const paired = await selfPaired();
+      const reads = paired.host.state.reads;
+      paired.host.update('orchestration.subscribeShell', failedList(minute));
+      await vi.waitFor(() => expect(paired.host.state.reads).toBeGreaterThan(reads));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await paired.call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([placeholder]);
+      return paired;
+    }
+
+    // The answer is written after the report, or at the same moment and listed after it.
+    for (const [timing, minute] of [['later than', 4], ['the same moment as', 3]] as const) {
+      const answered = () => [ask, report, said('answer', 'user', 'Retry with the cache cleared.', minute)];
+
+      it(`closes once a read shows an answer written ${timing} the report, and takes no reply`, async () => {
+        const { host, call, reply } = await placeholderOpen(minute);
+        host.state.messages = answered();
+        const reads = host.state.reads;
+        host.update('orchestration.subscribeShell', failedList(minute));
+        await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads));
+        await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toEqual([]));
+        expect((await reply(placeholder)).status).toBe(409);
+        expect(host.state.sent).toEqual([]);
+      });
+
+      it(`takes no reply once the read just before sending shows an answer written ${timing} the report`, async () => {
+        const { host, reply } = await placeholderOpen(minute);
+        host.state.messages = answered();
+        expect((await reply(placeholder)).status).toBe(409);
+        expect(host.state.sent).toEqual([]);
+      });
+    }
+
+    it('still takes a reply for a newer run when a person answered only an older run\'s report', async () => {
+      const { host, call, reply } = await selfPaired();
+      // Run 1 failed and a person asked for a retry. Run 2 started then, and failed without a report.
+      host.state.messages = [ask, report, said('retry', 'user', 'Retry.', 4)];
+      const reads = host.state.reads;
+      host.update('orchestration.subscribeShell', shell({
+        status: 'failed', updatedAt: at(5), latestRunId: 'run-2', latestRunStartedAt: at(4), latestUserAuthoredMessageAt: at(4),
+      }));
+      await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('failed:run-2')]);
+      expect((await reply(askCardId('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+  });
 });
 
 describe('Network routes need https', () => {

@@ -25,8 +25,11 @@ export function registerTrackerWorkstreamsRoutes(
   const tracker = createTrackerWorkstreamsService({
     ...deps,
     // A source that failed with nothing cached is read again soon, not at the next scheduled read.
+    // Each such failure sets the wait anew, as its tracker asked, so the retry moves with it: a retry
+    // set for an earlier failure would cut a later Retry-After short.
     retrySoon: (delayMs) => {
-      if (!scheduled || retry) return;
+      if (!scheduled) return;
+      clearTimeout(retry);
       retry = setTimeout(() => { retry = undefined; scheduled?.(true); }, delayMs);
       retry.unref?.();
     },

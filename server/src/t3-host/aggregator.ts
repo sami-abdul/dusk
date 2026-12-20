@@ -5,7 +5,8 @@ import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource } from '@dusk/shared/types';
 import {
   closedBy, emptyEvidence, failedRunOf, latestClosing, newestOf, noteHuman, noteMessage, noteWindow, openClosingAsk,
-  time, type AskContent, type AskInput, type EnvironmentAskStore, type MessageMark, type StoredAsk, type ThreadEvidence,
+  sameMomentBefore, time, type AskContent, type AskInput, type EnvironmentAskStore, type MessageMark, type StoredAsk,
+  type ThreadEvidence,
 } from './asks.js';
 import type { Provider, ShellThread, StreamEvent } from './types.js';
 
@@ -164,7 +165,7 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     asks.push(make('failed', report ? report.id : 'failed:' + (runId ?? row.latestRunStartedAt ?? 'run'),
       report ? report.updatedAt : row.updatedAt, {
         cardKind: 'failed_run', summary, body: report?.text ?? row.latestVisibleMessage?.text ?? summary, items: [],
-        priority: 'urgent', runId,
+        priority: 'urgent', runId, runStartedAt: row.latestRunStartedAt ?? null,
       }));
   }
   return asks;
@@ -266,29 +267,45 @@ export class EnvironmentAggregator {
         for (const ask of stored) this.asks.resolve(ask.id, 'archived_or_deleted');
         continue;
       }
-      const live = liveAsks(host.adapter, state).map((ask) => {
+      // A thread list that names no run cannot say which report is on the latest run, so any report
+      // counts as on it. The newest report filed for the thread then marks the latest failure seen.
+      const named = Boolean(state.row.latestRunId || state.row.latestRunStartedAt);
+      const newest = named ? null : this.asks.newestReport(environmentId, threadId);
+      const found = liveAsks(host.adapter, state).flatMap((ask): AskInput[] => {
+        if (ask.kind !== 'failed') return [ask];
+        if (!ask.askId.startsWith('failed:')) {
+          // A read that no longer holds that newest report, and still holds an older one, never puts
+          // the older one in its place: the newer stays while open, and once closed the older is no
+          // news either.
+          const older = newest && time(newest.askAt) > time(ask.askAt) && !state.evidence.marks.some((m) => m.id === newest.askId);
+          if (!older) return [ask];
+          return newest.status === 'open' ? [newest] : [];
+        }
         // A thread list without message bodies names a failed run by the run alone. The agent's own
         // report on that run, already stored and open, stays the run's card, so the bodyless list
         // after a restart neither closes it nor files the run a second time. When the list or the
         // report names no run, the report is on the latest run if written since that run started,
         // as `reportsOn` decides; without a start time nothing shows a newer failure.
-        if (ask.kind !== 'failed' || !ask.askId.startsWith('failed:')) return ask;
         const runId = ask.content.runId;
-        return stored.findLast((s) => {
+        return [stored.findLast((s) => {
           if (s.kind !== 'failed' || s.askId.startsWith('failed:')) return false;
           const reported = failedRunOf(s);
           return runId && reported ? reported === runId : time(s.askAt) >= time(state.row.latestRunStartedAt);
-        }) ?? ask;
-      })
-        // A person who wrote after the failure answered it, as a reply check would find: the thread
-        // no longer waits on that run, whatever a full read shows of its report.
-        .filter((ask) => ask.kind !== 'failed' || !closedBy({ ...ask, kind: 'failed' }, state.evidence));
+        }) ?? ask];
+      });
+      // A person who wrote after the failure answered it, as a reply check would find: the thread
+      // no longer waits on that run, whatever a full read shows of its report.
+      const answered = found.filter((ask) => ask.kind === 'failed' && closedBy({ ...ask, kind: 'failed' }, state.evidence));
+      const live = found.filter((ask) => !answered.includes(ask));
       for (const ask of live) {
         // A full read may open again an ask that an inference closed: a closing block, or the
         // agent's own report on a failed run that is still the thread's latest word. A run's
-        // placeholder, once its report replaced it, never opens again.
+        // placeholder, once its report replaced it, never opens again. T3's order decides between
+        // messages of one moment, so an answer drawn from a person's message that arrived late opens
+        // again once the read lists that message before the ask.
         const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !ask.askId.startsWith('failed:')));
-        if (this.asks.record(ask, reopen) !== 'created' || !this.onOpened) continue;
+        if (this.asks.record(ask, reopen, reopen && sameMomentBefore(state.evidence, ask.askId)) !== 'created' ||
+          !this.onOpened) continue;
         const saved = this.asks.get(ask.id);
         if (saved && !snoozed(state) && !this.heldLocally(saved)) this.onOpened(askCard(this.config, host.adapter, saved, state));
       }
@@ -301,7 +318,10 @@ export class EnvironmentAggregator {
           // Another failed-run ask on the thread is newer news: a later failure, or the agent's own
           // report on this one, which this device's reader files under the report's message.
           : ask.kind === 'failed' && failing.length ? 'superseded_in_t3'
-            : closedBy({ ...ask, kind: ask.kind }, state.evidence, state.row.status === 'failed');
+            // A person answered the thread's latest failure, so the run's placeholder, or an older
+            // report, waits on nobody either, whatever time the thread list gave it.
+            : ask.kind === 'failed' && answered.length ? 'answered_in_t3'
+              : closedBy({ ...ask, kind: ask.kind }, state.evidence, state.row.status === 'failed');
         if (note) this.asks.resolve(ask.id, note);
       }
     }

@@ -23,6 +23,8 @@ export interface AskContent {
   priority: 'urgent' | 'high';
   /** The run a failed-run ask is about, so a reply can check that the run has not recovered since. */
   runId?: string | null;
+  /** When that run started, as T3's thread list said, so a report written before it is never taken for its own. */
+  runStartedAt?: string | null;
 }
 
 export interface StoredAsk {
@@ -104,8 +106,10 @@ export class EnvironmentAskStore {
    * Records an ask the first time it is seen, and keeps an open one's text current. A resolved ask
    * stays resolved: a new message or request is a new ask with its own ID. With `reopen`, given only
    * for a full read from T3 that shows the ask still open, an ask closed by inference opens again.
+   * With `sameMoment` too, that read lists before the ask a person's message from the same moment, so
+   * an answer drawn from that message, when it arrived on its own after the ask, opens again as well.
    */
-  record(ask: AskInput, reopen = false): 'created' | 'updated' | 'unchanged' | 'resolved' | 'reopened' {
+  record(ask: AskInput, reopen = false, sameMoment = false): 'created' | 'updated' | 'unchanged' | 'resolved' | 'reopened' {
     const existing = this.get(ask.id);
     const now = new Date().toISOString();
     const content = JSON.stringify(ask.content);
@@ -117,7 +121,8 @@ export class EnvironmentAskStore {
       return 'created';
     }
     if (existing.status === 'done') {
-      if (!reopen || !REOPENABLE.has(existing.resolutionNote ?? '')) return 'resolved';
+      const note = existing.resolutionNote ?? '';
+      if (!reopen || !(REOPENABLE.has(note) || (sameMoment && note === 'answered_in_t3'))) return 'resolved';
       this.db.prepare(
         `UPDATE environment_asks SET status = 'open', resolved_at = NULL, resolution_note = NULL, content_json = ?,
            updated_at = ? WHERE id = ? AND status = 'done'`
@@ -135,6 +140,16 @@ export class EnvironmentAskStore {
     return Number(this.db.prepare(
       "UPDATE environment_asks SET status = 'done', resolved_at = ?, resolution_note = ?, updated_at = ? WHERE id = ? AND status = 'open'"
     ).run(now, note, now, id).changes) > 0;
+  }
+
+  /** The newest ask filed for an agent's own FAILED report on a thread, open or closed. */
+  newestReport(environmentId: string, nativeThreadId: string): StoredAsk | null {
+    const rows = this.db.prepare(
+      `SELECT * FROM environment_asks WHERE environment_id = ? AND native_thread_id = ? AND kind = 'failed'
+         AND ask_id NOT LIKE 'failed:%'`
+    ).all(environmentId, nativeThreadId) as Row[];
+    return rows.map(rowToAsk).reduce<StoredAsk | null>((newest, ask) => (
+      !newest || time(ask.askAt) > time(newest.askAt) ? ask : newest), null);
   }
 
   /** A disconnected machine takes its asks with it. */
@@ -324,10 +339,38 @@ export function latestClosing(evidence: ThreadEvidence): MessageMark | null {
 }
 
 /**
+ * Whether T3's order lists, before the ask, a person's message from the same moment. That message
+ * answered an earlier ask, never this one, even when it reached this inbox after the ask did.
+ */
+export function sameMomentBefore(evidence: ThreadEvidence, askId: string): boolean {
+  const index = evidence.marks.findIndex((m) => m.id === askId);
+  return index > 0 && evidence.marks.slice(0, index).some((m) => m.human && m.at === evidence.marks[index].at);
+}
+
+/** What a failed-run ask says of its run. */
+type RunOf = Pick<AskContent, 'runId' | 'runStartedAt'>;
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T/;
+
+/**
+ * Where the agent's latest FAILED report on the run a placeholder stands for sits among the marks,
+ * or -1. A report is on that run when both name it, or else when it was written since the run
+ * started. With neither known, any report is, as `reportsOn` decides for a list that names no run.
+ */
+function reportOnRun(evidence: ThreadEvidence, ask: Pick<StoredAsk, 'askId'> & { content?: RunOf }): number {
+  // A placeholder's ID names its run, or when the run started when T3 gave no ID, or neither.
+  const named = ask.askId.slice('failed:'.length);
+  const id = ask.content?.runId;
+  const runId = id && id !== 'run' && !ISO_TIME.test(id) ? id : null;
+  const startedAt = time(ask.content?.runStartedAt ?? (ISO_TIME.test(named) ? named : null));
+  return evidence.marks.findLastIndex((m) => !m.streaming && m.closing?.state === 'FAILED' &&
+    (m.runId && runId ? m.runId === runId : m.at >= startedAt));
+}
+
+/**
  * Why a stored closing-block or failed-run ask is closed, or null while nothing shows that it was
  * dealt with. `stillFailed` is what T3 last reported for a failed run.
  */
-export function closedBy(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed' },
+export function closedBy(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed'; content?: RunOf },
   evidence: ThreadEvidence, stillFailed = true): string | null {
   const askAt = time(ask.askAt);
   const index = evidence.marks.findIndex((m) => m.id === ask.askId);
@@ -337,7 +380,15 @@ export function closedBy(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { ki
     mark.human && (mark.at > askAt || (mark.at === askAt && index >= 0 && at > index));
   if (ask.kind === 'failed') {
     if (!stillFailed) return 'run_recovered';
-    return evidence.humanAt > askAt || evidence.marks.some(answers) ? 'answered_in_t3' : null;
+    if (evidence.humanAt > askAt || evidence.marks.some(answers)) return 'answered_in_t3';
+    if (!ask.askId.startsWith('failed:')) return null;
+    // A placeholder stands for a failure seen only in the thread list, timed by the list's last change,
+    // which can be the answer itself. The agent's own report on the run marks the failure instead: a
+    // person's message written after it, or at the same moment and listed after it, answers the run.
+    const report = reportOnRun(evidence, ask);
+    if (report < 0) return null;
+    return evidence.humanAt > evidence.marks[report].at || evidence.marks.slice(report + 1).some((m) => m.human)
+      ? 'answered_in_t3' : null;
   }
   if (index >= 0) {
     const own = evidence.marks[index];
@@ -386,7 +437,8 @@ export function failedRunOf(ask: Pick<StoredAsk, 'askId' | 'content'>): string |
  * Checks, against messages read from T3 just now, that an ask is still the one the thread waits on.
  * A reply goes out only when this holds. Every message T3 sent counts, however many followed the ask.
  */
-export function stillOpenIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'>, messages: readonly Message[]): boolean {
+export function stillOpenIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: RunOf },
+  messages: readonly Message[]): boolean {
   // A runtime request is answered in T3, never through a reply.
   if (ask.kind === 'request') return false;
   const evidence = emptyEvidence();

@@ -2130,10 +2130,11 @@ export class Store {
    * card holds. A card holding an item from a tracker that could not be read first drops its other
    * items: they came from trackers read just now, so they cleared, moved to another workspace, hidden
    * or not, or sit on the current card, and the card must not show them, open or closed. It then
-   * stays until that tracker answers again, unless the workspace's current card holds every item it
-   * kept: that card replaces it, and keeping both would show the items twice. A card whose items all
-   * come from trackers that answered closes as usual, whatever happened to another tracker in the
-   * same workspace.
+   * stays until that tracker answers again with only the items the workspace's current card does not
+   * hold, so no item shows on two open cards. When the current card holds every one, that card
+   * replaces it and it closes. A card whose items all come from trackers that answered closes as
+   * usual, whatever happened to another tracker in the same workspace. Last, no card in any state
+   * keeps an item that moved to another workspace.
    */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
@@ -2141,6 +2142,9 @@ export class Store {
     current: ReadonlyMap<string, ReadonlySet<string>> = new Map()
   ): void {
     const now = new Date().toISOString();
+    const close = this.db.prepare(
+      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
+    );
     // A snoozed card closes too. Its items may have moved to another workspace, hidden or not, and
     // waking it later would show them again under the workspace that no longer owns them.
     const rows = this.db
@@ -2153,18 +2157,52 @@ export class Store {
         const items = this.trackerItemsOfCard(row.metadata_json);
         // A card that does not say where its items came from waits for every tracker.
         if (!items) continue;
-        const waiting = items.filter((item) => failed.has(item.source)).map((item) => item.id);
-        if (waiting.length > 0) {
-          if (waiting.length < items.length) this.keepTrackerItems(row.id, waiting);
+        const unread = items.filter((item) => failed.has(item.source)).map((item) => item.id);
+        if (unread.length > 0) {
           const onCurrent = current.get(row.workspace);
-          if (!waiting.every((id) => onCurrent?.has(id))) continue;
+          const waiting = unread.filter((id) => !onCurrent?.has(id));
+          // Open, it shows only what no other card does. Closed, it keeps what it showed of the
+          // tracker that could not be read.
+          const keep = waiting.length > 0 ? waiting : unread;
+          if (keep.length < items.length) this.keepTrackerItems(row.id, keep);
+          if (waiting.length > 0) continue;
         }
       }
-      this.db
-        .prepare(
-          `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
-        )
-        .run(now, now, row.id);
+      close.run(now, now, row.id);
+    }
+    this.dropMovedTrackerItems(activeFingerprints, now);
+  }
+
+  /**
+   * Takes off every triage card, open, snoozed, done or hidden, the items the store now files under
+   * another workspace, so no card shows an item under a workspace that no longer owns it, hidden or
+   * not. The Done list shows closed cards too. An open or snoozed card left with none closes. Today's
+   * cards are written from the store anyway, and an item the store no longer holds stays as it was.
+   */
+  private dropMovedTrackerItems(activeFingerprints: ReadonlySet<string>, now: string): void {
+    const owners = new Map(this.listTrackerItems().map((item) => [item.id, item.workspace]));
+    const rows = this.db
+      .prepare(`SELECT id, fingerprint, workspace, status, metadata_json FROM cards WHERE kind = 'tracker_triage'`)
+      .all() as { id: string; fingerprint: string; workspace: string; status: string; metadata_json: string }[];
+    for (const row of rows) {
+      if (activeFingerprints.has(row.fingerprint)) continue;
+      let ids: unknown;
+      try {
+        ids = (JSON.parse(row.metadata_json) as { trackerItemIds?: unknown } | null)?.trackerItemIds;
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(ids) || ids.length === 0) continue;
+      const keep = ids.map(String).filter((id) => (owners.get(id) ?? row.workspace) === row.workspace);
+      if (keep.length === ids.length) continue;
+      this.keepTrackerItems(row.id, keep);
+      if (keep.length === 0 && (row.status === 'open' || row.status === 'snoozed')) {
+        this.db
+          .prepare(
+            `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
+          )
+          .run(now, nextCardVersion(this.getCardById(row.id)!.updatedAt), row.id);
+      }
     }
   }
 
@@ -2190,8 +2228,10 @@ export class Store {
 
   /**
    * Writes a triage card again with only the items `keep` names, from what the store holds of them,
-   * so nothing it showed of its other items stays on it. An item the store no longer holds cannot be
-   * described; a card none of whose items can be shows only their count.
+   * so nothing it showed of its other items stays on it, its priority included: that comes from the
+   * items it keeps and the operator's rules, as a new card's would, unless the operator set it. An
+   * item the store no longer holds cannot be described; a card none of whose items can be shows only
+   * their count.
    */
   private keepTrackerItems(id: string, keep: readonly string[]): void {
     const card = this.getCardById(id);
@@ -2199,15 +2239,28 @@ export class Store {
     const rows = keep.map((itemId) => this.getTrackerItemById(itemId)).filter((t): t is TrackerItem => Boolean(t));
     const count = `${keep.length} tracker item${keep.length === 1 ? '' : 's'} due`;
     const content = rows.length > 0 ? trackerTriageContent(rows, new Date().toISOString()) : null;
-    this.updateCardColumns(id, {
+    const shown = {
       title: content?.title ?? count,
       summary: content?.summary ?? count,
+      ...(content ? { sender: content.sender, channel: content.channel } : {}),
+    };
+    const basePriority: Priority = content?.priority ?? 'normal';
+    const evaluated = evaluateCardWithRules({ ...card, ...shown, basePriority, priority: basePriority }, this.listRules());
+    // Positions in the old item list mean nothing in the new one.
+    const { changedItemIndices: _positions, ...metadata } = card.metadata;
+    this.updateCardColumns(id, {
+      ...shown,
       body: content?.body ?? '',
       items_json: JSON.stringify(content?.items ?? []),
       default_deadline_pkt: content?.defaultDeadlinePkt ?? null,
       due_at: content?.dueAt ?? null,
-      ...(content ? { sender: content.sender, channel: content.channel } : {}),
-      metadata_json: JSON.stringify({ ...card.metadata, trackerItemIds: [...keep] }),
+      base_priority: basePriority,
+      ...(card.manualPriorityOverride ? {} : {
+        priority: evaluated.priority,
+        score: evaluated.score,
+        applied_rule_ids_json: JSON.stringify(evaluated.appliedRuleIds),
+      }),
+      metadata_json: JSON.stringify({ ...metadata, trackerItemIds: [...keep] }),
       updated_at: nextCardVersion(card.updatedAt),
     });
   }

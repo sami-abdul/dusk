@@ -249,7 +249,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       }
       sending.add(key);
       try {
-        const result = await adapter.dispatch(data, { ...ask, content: { runId: failedRunOf(ask) } });
+        const result = await adapter.dispatch(data, {
+          ...ask, content: { runId: failedRunOf(ask), runStartedAt: ask.content.runStartedAt ?? null },
+        });
         deps.store.finishClientRequest(reservation, 'confirmed');
         aggregate.answered(ask.id);
         publish(adapter.host.id);

@@ -55,7 +55,7 @@ export function replyEligible(config: RuntimeConfig, thread: ThreadOrigin): bool
 }
 
 /** The ask a confirmed reply answers, as the reply checks it against a fresh read. */
-export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId'> };
+export type ReplyAsk = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { content?: Pick<AskContent, 'runId' | 'runStartedAt'> };
 
 export class T3HostAdapter {
   readonly manager: RouteManager;
