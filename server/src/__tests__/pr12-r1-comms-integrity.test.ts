@@ -191,6 +191,141 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s questions from one sender', 
   });
 });
 
+describe.each(['WhatsApp', 'Missive'] as const)('%s one-to-one replies', (channel) => {
+  const spend = 'Can we spend on ads?';
+  const launch = 'Can we launch on Thursday?';
+  const send = 'Can you resend the invoice?';
+  const recording = 'Where is the rehearsal recording?';
+  const check = (question: string, answer: string, expected: CommsAttention) => {
+    const turns: Turn[] = [['Client A', question], ['Operator', answer]];
+    expect(classifyTurns(channel, ...turns)).toEqual(expected);
+    expect(classifyTurns(channel, ...turns, ['Client A', 'Thanks!']))
+      .toEqual(expected === operatorReplied ? acknowledged : expected);
+  };
+
+  it.each([
+    [spend, 'Sure thing'],
+    [spend, 'Yes but cap it at $300'],
+    [spend, 'Go ahead, just keep it under $300'],
+    [spend, 'Sounds good, go for it'],
+    [spend, 'Fine by me'],
+    [spend, 'All good from my side.'],
+    [spend, 'Yes, up to $300.'],
+    [spend, 'Yes, but only $300.'],
+    [spend, 'Yes 👍'],
+    [spend, 'Sure, sounds good.'],
+    [spend, 'Yes, that works.'],
+    [spend, "I'm happy with that."],
+    [spend, 'Go ahead with the ads.'],
+    [spend, 'Yep, do it.'],
+    [spend, 'No problem.'],
+    [spend, 'Absolutely.'],
+    [spend, 'Go right ahead.'],
+    [spend, 'No, hold off.'],
+    [spend, "No, that's too much."],
+    [launch, "Looks good to me, let's do Thursday"],
+    [launch, 'Thursday works for me.'],
+    [launch, 'Yes, tomorrow works better.'],
+    [launch, "Let's do it."],
+    [launch, 'That sounds good to me.'],
+    [launch, 'You have the green light.'],
+    [launch, 'Yes, please go ahead.'],
+    ['Can I take this one?', 'All yours'],
+    [send, 'On it, sending now'],
+    [send, 'Sending now.'],
+    [send, 'Will do.'],
+    [send, "I'll send it now."],
+    [send, 'See attached.'],
+    [send, 'Sent via email just now.'],
+    [send, 'Just emailed it to you.'],
+    [send, 'Sent it again just now.'],
+    [send, "It's in your inbox."],
+    [send, 'Here you go.'],
+    [recording, 'In the shared folder.'],
+    [recording, 'I put it in the drive.'],
+    [demoQuestion, "Let's do Thursday afternoon."],
+    [demoQuestion, 'Tomorrow at noon.'],
+    [demoQuestion, 'Tomorrow.'],
+    [demoQuestion, 'Tomorrow at three.'],
+    [demoQuestion, 'Early next week.'],
+    [demoQuestion, "Let's plan for 10."],
+    [demoQuestion, 'Half past ten.'],
+  ])('accepts the direct answer to "%s" in "%s"', (question, answer) => {
+    check(question, answer, operatorReplied);
+  });
+
+  it.each([
+    [spend, "I'll check tomorrow."],
+    [spend, 'Not yet.'],
+    [spend, 'Sure, if finance signs off.'],
+    [spend, 'Go ahead once finance signs off.'],
+    [spend, 'Yes, but only after review.'],
+    [spend, 'Yes, the invoice is approved.'],
+    [spend, 'Yes, please approve it.'],
+    [spend, 'Yes, but I will approve it later.'],
+    [launch, 'Yes, but I will check tomorrow.'],
+    [spend, 'Can you send the quote?'],
+    [spend, 'Thanks!'],
+    [send, "I'll check tomorrow."],
+    [send, 'Not yet.'],
+    [recording, 'Let me check.'],
+    [recording, "I'll find out."],
+    [recording, 'The invoice was paid.'],
+    [demoQuestion, 'Thanks.'],
+    [demoQuestion, 'The invoice is paid.'],
+    [demoQuestion, 'The office picnic is next Friday.'],
+  ])('keeps "%s" open after "%s"', (question, answer) => {
+    check(question, answer, needsReply);
+  });
+
+  it('keeps a detail question open when the other answer is repeated', () => {
+    const answer: Turn = ['Operator', 'The recording is in the folder.'];
+    const turns: Turn[] = [['Client A', 'Who is on call?'], ['Client A', recording], answer, answer];
+    expect(classifyTurns(channel, ...turns)).toEqual(needsReply);
+  });
+});
+
+describe.each(['WhatsApp', 'Missive'] as const)('%s withdrawals', (channel) => {
+  describe.each(['Client A', 'Teammate'])('%s as requester', (sender) => {
+    const ask: Turn = [sender, approvalQuestion];
+    const recording: Turn = [sender, 'Where is the rehearsal recording?'];
+    const check = (...turns: Turn[]) => classifyTurns(channel, ...turns);
+
+    it.each([
+      'I found it, thanks!', 'Sorted it, thanks!', 'I figured it out.', 'I worked it out.', 'Got it, thanks!',
+      'Never mind about the recording, I found it.',
+    ])('withdraws the recording question alone for "%s"', (text) => {
+      const withdrawal: Turn = [sender, text];
+      expect(check(recording, withdrawal)).toEqual(acknowledged);
+      expect(check(ask, recording, withdrawal)).toEqual(needsReply);
+      expect(check(ask, recording, withdrawal, ['Operator', approval])).toEqual(operatorReplied);
+      expect(check(recording, ask, withdrawal, ['Operator', approval])).toEqual(operatorReplied);
+      expect(check(ask, recording, withdrawal, ['Operator', 'The recording is in the folder.'])).toEqual(needsReply);
+    });
+
+    it('resolves just the most recent of two detail questions', () => {
+      const turns: Turn[] = [[sender, demoQuestion], recording, [sender, 'I found it.']];
+      expect(check(...turns)).toEqual(needsReply);
+      expect(check(...turns, ['Operator', schedule])).toEqual(operatorReplied);
+    });
+
+    it('does not interpret a missing item as a withdrawal', () => {
+      expect(check(recording, [sender, 'I have not got it.'])).toEqual(needsReply);
+      expect(check(recording, [sender, 'I have not found it.'])).toEqual(needsReply);
+    });
+
+    it.each([
+      'Never mind, sorted it. No reply needed.', 'Never mind, I found it.',
+      'Never mind, sorted both. No reply needed.', 'No action required, this is resolved.',
+      'No response needed.', 'No need to reply, I worked it out.', 'Please disregard.',
+      'Sorted both.', 'Sorted all.', 'All sorted.',
+    ])('withdraws both questions for "%s"', (text) => {
+      expect(check(ask, recording, [sender, text])).toEqual(acknowledged);
+      expect(check(ask, recording, ['Client B', text])).toEqual(needsReply);
+    });
+  });
+});
+
 describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) => {
   const spending: Turn = ['Client A', 'Can we spend $500 on ads?'];
   const discussion: Turn = ['Client B', 'The quotes are in.'];
@@ -250,6 +385,11 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
 
     it.each([
       'If finance signs off, the budget is approved.',
+      'When finance signs off, the budget is approved.',
+      'Whenever finance signs off, the budget is approved.',
+      'After review, the budget is approved.',
+      'Until finance signs off, the budget is approved.',
+      'Before we proceed, the budget is approved.',
       'The budget is approved, but only if the client agrees.',
     ])('keeps an approval conditional across a comma in "%s"', (text) => {
       expectWithThanks(needsReply, budgetRequest, reply(text));
@@ -259,6 +399,8 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
       const purchaseOrder: Turn = ['Client D', 'Can you approve the PO?'];
       expectWithThanks(needsReply, purchaseOrder, reply('We would have sent it had the PO been approved.'));
       expectWithThanks(resolved, budgetRequest, reply('The budget was already approved.'));
+      expectWithThanks(resolved, budgetRequest, reply('The budget was approved after review.'));
+      expectWithThanks(resolved, budgetRequest, reply('The budget is approved. If the client agrees, we will send the PO.'));
       expectWithThanks(resolved, budgetRequest, reply('Approved.'));
       for (const text of [
         'I had already approved the PO.', 'The PO had already been approved.',
@@ -300,6 +442,21 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
     });
 
     it.each([
+      'Both approved, except the invoice.', 'Both approved but not the invoice.',
+      'All approved apart from the invoice.', 'Yes to both, other than the invoice.',
+      'Both approved, not the invoice.', 'The budget is approved, not the invoice.',
+    ])('leaves the excluded invoice pending after "%s"', (text) => {
+      const invoice: Turn = ['Client B', 'Can you approve the invoice?'];
+      expectWithThanks(needsReply, budgetRequest, invoice, reply(text));
+      expectWithThanks(needsReply, budgetRequest, invoice, reply(text), reply(approval));
+      expectWithThanks(needsReply, invoice, budgetRequest, reply(text), reply(approval));
+      expectWithThanks(resolved, budgetRequest, invoice, reply(text), reply('The invoice is approved.'));
+    });
+
+    it.each([
+      'Sure thing', 'Yes but cap it at $300', 'Go ahead, keep it under $300',
+      'Yes, but not more than $300.', 'Sure, as long as it is under $300.',
+      'Go ahead, just keep it under $300', 'Fine by me', 'Sounds good, go for it',
       'Go ahead and spend it.',
       'Yes, approved.',
       'Sure, go ahead.',
@@ -339,6 +496,8 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s group decisions', (channel) 
       'The budget is approved pending confirmation.',
       'I will check with the client.',
       'Yes, please proceed if the client agrees.',
+      'Yes, but only when finance signs off.',
+      'Sure, as long as finance signs off.',
       'Maybe.',
       'No decision yet.',
       'I will approve the budget after review.',

@@ -534,6 +534,7 @@ const DELIVERY_WORDS = new Set([
 const SCHEDULE_CONTEXT_WORDS = new Set([
   'pkt', 'utc', 'est', 'edt', 'pst', 'pdt', 'cst', 'cdt', 'gmt', 'bst', 'ist', 'cet',
   'cest', 'room', 'office', 'main', 'zoom', 'meet', 'teams', 'calendar', 'call',
+  'early', 'late', 'tomorrow', 'next', 'week', 'later', 'better',
 ]);
 // Keep the adjacent modifier so "travel budget" cannot answer "hardware budget".
 // A plain "budget" still matches either when no modifier is supplied.
@@ -568,6 +569,7 @@ function topicMatch(ask: string, reply: string, schedule = false): boolean | nul
 const APPROVAL_ASK_RE = /\b(?:approve|approval|sign[ -]?off|decide|decision|authorize)\b/i;
 const DETAIL_QUESTION_RE = /\b(?:when|where|what|which|who|why|how)\b/i;
 const APPROVAL_REPLY_RE = /\b(?:approved|signed\s+off)\b/i;
+const EXCLUDED_TOPIC_RE = /\b(?:except(?:\s+for)?|but\s+not(?!\s+more\s+than)|apart\s+from|other\s+than|not\s+the)\s+(.+)/i;
 
 function asksForDecision(ask: string): boolean {
   const approval = ask.search(APPROVAL_ASK_RE);
@@ -577,20 +579,31 @@ function asksForDecision(ask: string): boolean {
   return approval >= 0 || /\b(?:can|could|may|should|shall)\s+(?:we|i)\b(?!\s+(?:get|receive|see)\b)/i.test(ask);
 }
 
-// Only a complete, unqualified reply can stand in for the topic. In particular,
-// "please proceed" is an answer here, while "please approve it" is a handoff.
+const ASSENT_RE =
+  /^(?:yes|yep|yeah|yup|sure(?: thing)?|ok(?:ay)?|absolutely|of course|no problem|agreed|fine (?:by|with) me|all (?:yours|good)|(?:that )?(?:sounds|looks) (?:good|great|fine|perfect)(?: to me)?|(?:that )?works for me|that works|(?:i['’]m|i am) (?:happy|good|fine) with (?:it|that|this)|(?:that['’]s|this is) fine)\b/i;
+const PERMISSION_RE =
+  /^(?:approved|signed off|you have (?:my approval|the green light|my go-ahead)|go (?:right )?ahead(?: and [a-z]+ it| with it)?|go for it|let['’]s do it|do(?: it|$)|proceed(?: with it)?)\b/i;
+// A spending limit qualifies an answer without introducing another subject.
+const LIMIT_RE =
+  /^(?:(?:but|and|please|just|only) )*(?:(?:cap|limit|keep|make|stay)(?: it)? |as long as it(?: is|['’]s) )?(?:(?:at|under|below|within|to|up to|not? more than|max) )?[$£€]?\d+(?: \d+)*(?: max| total| instead)?$/;
+
+// A short reply can stand in for a topic only when the entire reply is
+// accounted for. "Please proceed" is an answer, "please approve it" a handoff.
 function affirmativeScope(text: string): 'one' | 'both' | 'all' | null {
-  const words = text.toLowerCase().replace(/[,.!;\s]+/g, ' ').trim();
-  const action = words
-    .replace(/^(?:yes|yep|yeah|sure|ok(?:ay)?|absolutely|of course|no problem) (?!to )/, '')
-    .replace(/^(?:please|you can|we can) /, '');
+  const words = text.toLowerCase().replace(EMOJI_JOINERS_RE, '').replace(ACK_EMOJI_RE, ' ')
+    .replace(/[,.!;\s]+/g, ' ').trim().replace(/ (?:please|thanks|thank you|from my side|on my end)$/, '');
+  const assent = ASSENT_RE.exec(words);
+  const action = words.slice(assent?.[0].length ?? 0).trimStart().replace(/^(?:please|you can|we can) /, '');
   const plural = words.match(/^(?:yes|yep|yeah|sure|ok(?:ay)?)(?: to)? (both|all)(?: of them)?$/)
     ?? action.match(/^(?:go ahead with|proceed with|approved) (both|all)(?: of them)?$/)
     ?? action.match(/^(both|all) (?:are )?approved$/);
   if (plural) return plural[1] === 'both' ? 'both' : 'all';
-  const assent = /^(?:yes|yep|yeah|sure|ok(?:ay)?|absolutely|of course|agreed|done|sounds (?:good|great|fine)|looks good|that works(?: for me)?|works for me)$/;
-  const permission = /^(?:approved|signed off|you have my approval|go ahead(?: and [a-z]+ it| with it)?|go for it|do(?: it)?|proceed(?: with it)?)$/;
-  return assent.test(action) || permission.test(action) ? 'one' : null;
+  const refusal = /^no (?:(?:please )?(?:hold off|don['’]t)(?: for now)?|(?:that['’]s )?too (?:much|high|expensive))$/;
+  if (action === 'done' || refusal.test(action)) return 'one';
+  const followUp = PERMISSION_RE.exec(action) ?? ASSENT_RE.exec(action);
+  if (!assent && !followUp) return null;
+  const rest = action.slice(followUp?.[0].length ?? 0).trimStart();
+  return !rest || LIMIT_RE.test(rest) ? 'one' : null;
 }
 
 function approvalIsConditional(reply: string): boolean {
@@ -600,9 +613,9 @@ function approvalIsConditional(reply: string): boolean {
     /\bhad\s+(?:it|this|that|these|those|they|we|you|he|she|the|a|an|my|our|your|their|his|her|its|both|all|any|either|each|every|some)\b[^,.;:!?\n]{0,40}?\bbeen\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
   // A leading condition can span a comma, but never a separate sentence.
   const condition =
-    /\b(?:if|once|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|in\s+case)\b[^.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
+    /\b(?:if|once|when(?:ever)?|after|until|before|unless|provided|assuming|as\s+(?:soon|long)\s+as|subject\s+to|in\s+case)\b[^.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
   const before =
-    /\b(?:when(?:ever)?|after|until|before|the\s+moment|upon|should|would|could|might|will|['’]ll|going\s+to|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
+    /\b(?:the\s+moment|upon|should|would|could|might|will|['’]ll|going\s+to|isn['’]?t|wasn['’]?t|aren['’]?t|weren['’]?t|not|never|nobody|no\s+one|yet\s+to|waiting\s+to)\b[^,.;:!?\n]{0,160}?\b(?:approved|signed\s+off)\b/i;
   const after =
     /\b(?:approved|signed\s+off)\b[^,.;:!?\n]{0,80}?(?:,\s*(?:but\s+)?(?:only\s+)?)?\b(?:if|once|when|unless|provided|assuming|as\s+long\s+as|subject\s+to|contingent\s+on|on\s+condition)\b/i;
   return inverted.test(reply) || condition.test(reply) || before.test(reply) || after.test(reply) ||
@@ -619,9 +632,20 @@ function teamDefers(newest: string, operatorNames: string[]): boolean {
     /[?？؟]|\b(?:can you|could you|please|need you to)\b/i.test(newest);
 }
 
-function answersAsk(ask: string, newest: string, teammate: boolean): boolean {
+// The answer to a direct question may be a value ("in the shared folder")
+// or a delivery update ("sending now"). A statement naming a different
+// subject still needs to pass the normal topic check.
+function implicitDirectAnswer(ask: string, answer: string): boolean {
+  if (/\b(?:it|them|here|there|your inbox)\b/i.test(answer)) return true;
+  if (DETAIL_QUESTION_RE.test(ask)) {
+    return !/\b(?:i|we|is|are|was|were|has|have|will|starts?|paid|sent)\b/i.test(answer);
+  }
+  return /^(?:(?:just|already|i|we) )*(?:sent|resent|sending|emailed|forwarded|shared|attached|see attached|on its way)\b(?! (?:the|a|an|your) )/i.test(answer);
+}
+
+function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | 'teammate'): boolean {
   const negatedOrPending =
-    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:i(?:'ll|\s+will)|we(?:'ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approv|confirm|handle|fix|do|sort|check|follow\s+up|reply|update)|tomorrow\b|later\s+today\b|next\s+week\b|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
+    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:(?:i|we)(?:['’]ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approve|confirm|handle|fix|do|sort|check|follow\s+up|reply|update|see|find\s+out)|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
   // Future delivery can follow a completed approval in active or passive voice.
   const futureDelivery =
     /\b(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+sent\b/i.test(newest) ||
@@ -631,18 +655,28 @@ function answersAsk(ask: string, newest: string, teammate: boolean): boolean {
     /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time|which\s+day|what\s+date)\b/i.test(ask);
   const explicitApproval = APPROVAL_REPLY_RE.test(newest);
   if (explicitApproval && approvalIsConditional(newest)) return false;
-  if (decision && !explicitApproval && /\b(?:if|unless|once|provided|assuming|pending|waiting)\b/i.test(newest)) return false;
-  if (topicMatch(ask, newest, asksWhen) === false) return false;
-  if (!teammate && !decision && !explicitApproval) return true;
-  if (negatedOrPending || (futureDelivery && !(decision && explicitApproval))) return false;
+  if (decision && !explicitApproval && /\b(?:if|unless|once|when(?:ever)?|after|until|before|provided|assuming|pending|waiting|as (?:soon|long) as|subject to)\b/i.test(newest)) return false;
+  if (/[?？؟]|\b(?:maybe|(?:let me|need to|have to) check|checking|not sure|no idea|don['’]t know|please approve)\b/i.test(newest)) return false;
+  const futureTime = /\b(?:tomorrow|later today|next week)\b/i.test(newest);
+  const proposesTime = /\b(?:works(?: for me)?|let['’]s do)\b/i.test(newest);
+  if (!asksWhen && futureTime && !(decision && proposesTime)) return false;
+  const sendingNow = role === 'direct' && !decision && /\b(?:now|right away)\b/i.test(newest);
+  if (negatedOrPending || (futureDelivery && !sendingNow && !(decision && explicitApproval))) return false;
 
+  const match = topicMatch(ask, newest, asksWhen || (futureTime && proposesTime));
   const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
-  const mentionsSchedule =
-    /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|at\s+\d{1,2}\b|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i.test(newest);
+  const mentionsSchedule = futureTime ||
+    /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i.test(newest);
+  if (role !== 'teammate' && !decision && !explicitApproval) {
+    return match !== false || (role === 'direct' && (!asksWhen || mentionsSchedule) && implicitDirectAnswer(ask, newest));
+  }
+  if (match === false) return false;
   // For a decision, even the operator must give an answer. Merely promising
   // a review or repeating the subject does not settle the request.
   if (decision) {
-    const verdict = /^(?:(?:yes|no)(?=[,.!]|$)|(?:i|we) (?:approve|decline|reject)\b)|\b(?:denied|declined|rejected)\b/i.test(newest);
+    const verdict = ASSENT_RE.test(newest) || PERMISSION_RE.test(newest) ||
+      /^(?:no(?=[,.!]|$)|(?:i|we) (?:approve|decline|reject)\b)|\b(?:denied|declined|rejected)\b/i.test(newest) ||
+      (mentionsSchedule && proposesTime);
     return explicitApproval || verdict ||
       (closure && (!mentionsSchedule || topicMatch(ask, newest, true) === true));
   }
@@ -650,7 +684,8 @@ function answersAsk(ask: string, newest: string, teammate: boolean): boolean {
   return TEAM_DIRECT_ANSWER_RE.test(newest) || sharesTopicWithAsk(ask, newest);
 }
 
-const CLOSURE_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|no need to (?:reply|respond|act)|never\s?mind|found (?:them|it)|all sorted|sorted (?:it|them|both|all|out)|figured (?:it|them|this|that) out|worked (?:it|them|this|that) out|(?:this|it|that) is (?:already )?(?:resolved|sorted|handled|fixed|done|settled)|(?:please\s+)?disregard)\b/gi;
+const WITHDRAWAL_RE = /\b(?:no (?:reply|response|action) (?:needed|required)|no need to (?:reply|respond|act)|never\s?mind|found them|all sorted|sorted (?:them|both|all)|(?:figured|worked) them out|(?:please\s+)?disregard)\b/gi;
+const SELF_RESOLUTION_RE = /\b(?:(?:found|got) it|sorted (?:it|out)|(?:figured|worked) (?:it|this|that) out|(?:this|it|that) is (?:already )?(?:resolved|sorted|handled|fixed|done|settled))\b/gi;
 const ACTIVE_ASK_RE =
   /[?？؟]|\b(?:please\s+(?!disregard\b|ignore\b)|need|can you|could you|would you|will you|let me know|waiting|update me)\b|(?:^|[,.!:]\s*)(?:confirm|send|share|approve|review|check)\b/i;
 
@@ -690,15 +725,20 @@ function singleDecision(asks: PendingAsk[]): PendingAsk | undefined {
   return first && choices.every((ask) => ask.text === first.text) ? first : undefined;
 }
 
-function isWithdrawal(text: string): boolean {
-  if (!text.match(CLOSURE_RE)) return false;
-  return !ACTIVE_ASK_RE.test(text.replace(CLOSURE_RE, ''));
+function withdrawalScope(text: string) {
+  const withoutWithdrawal = text.replace(WITHDRAWAL_RE, '');
+  const remainder = withoutWithdrawal.replace(SELF_RESOLUTION_RE, '');
+  if (remainder === text || ACTIVE_ASK_RE.test(remainder)) return null;
+  if (withoutWithdrawal === text && /\b(?:not|never)\b|n['’]t\b/i.test(text)) return null;
+  const topic = remainder.replace(/\b(?:please|thanks|thank you|both|all|of|them|it|this|that|i|we|my|our|on|for|about|the|a|an|is|was|are|were|has|have|had|already|just|now|ok|okay|sure|actually)\b/gi, '');
+  return { singular: withoutWithdrawal === text, topic: contentTopics(topic, false).size ? topic : null };
 }
 
 /** Resolve each named answer against its own pending ask.
  * A client can withdraw only their own ask. Plain thanks changes neither side.
  */
 function conversationReplies(messages: CommsMessage[], team: string[], operatorNames: string[]) {
+  const participants = new Set<string>();
   let pending: PendingAsk[] = [];
   let lastExternal: CommsMessage | undefined;
   let resolution: 'handled_by_team' | 'acknowledged' | null = null;
@@ -707,21 +747,32 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     if (isBridgeStubText(text)) continue;
     const teammate = !isOperator && team.length > 0 && isOperatorSender(sender, team);
     const external = !isOperator && !teammate;
+    if (!isOperator) participants.add(senderIdentity(sender));
 
-    // Check trusted answers before discarding acknowledgments such as "Sounds good".
-    const scope = !external && pending.length ? affirmativeScope(text) : null;
-    if (!isOperator && !scope && isClosingAcknowledgment(text, operatorNames)) continue;
+    // Only the positive clause can name an answer. In "both approved except the
+    // invoice", the invoice restricts the scope even though it is the only noun.
+    const exception = !external && pending.length ? EXCLUDED_TOPIC_RE.exec(text) : null;
+    const answerText = exception ? text.slice(0, exception.index).trim() : text;
+    const scope = !external && pending.length ? affirmativeScope(answerText) : null;
+    const withdrawal = !isOperator && !scope ? withdrawalScope(text) : null;
+    const owned = withdrawal ? pending.filter((ask) => senderIdentity(ask.sender) === senderIdentity(sender)) : [];
+    if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames)) {
+      if (!isOperator || !/^(?:will do|got it)\b/i.test(text)) continue;
+    }
     resolution = null;
     if (!isOperator && !scope) {
-      if (isWithdrawal(text) && (external || pending.some((ask) => senderIdentity(ask.sender) === senderIdentity(sender)))) {
-        const owner = senderIdentity(sender);
-        const topic = text
-          .replace(CLOSURE_RE, '')
-          .replace(/\b(?:please|thanks|thank you|both|all|of|them|it|this|that|i|we|my|our|on|for|about|the|a|an|is|was|are|were|has|have|had|already|just|now|ok|okay|sure|actually)\b/gi, '');
-        const scoped = contentTopics(topic, false).size > 0;
-        pending = pending.filter((ask) => senderIdentity(ask.sender) !== owner ||
-          (scoped && topicMatch(ask.text, topic) !== true));
-        if (lastExternal && senderIdentity(lastExternal.sender) === owner) lastExternal = undefined;
+      if (withdrawal && (external || owned.length)) {
+        const { singular, topic } = withdrawal;
+        const matches = topic ? owned.filter((ask) => topicMatch(ask.text, topic) === true) : owned;
+        // "I found it" refers to one item. An unqualified "never mind" covers the sender's whole request.
+        if (singular) {
+          const target = topic || owned.length === 1 ? matches.at(-1) : matches.findLast((ask) => !asksForDecision(ask.text));
+          pending = pending.filter((ask) => ask !== target);
+        } else {
+          const withdrawn = new Set(matches);
+          pending = pending.filter((ask) => !withdrawn.has(ask));
+        }
+        if (lastExternal && senderIdentity(lastExternal.sender) === senderIdentity(sender)) lastExternal = undefined;
         resolution = 'acknowledged';
         continue;
       }
@@ -736,7 +787,9 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     }
 
     if (isOperator) lastExternal = undefined;
-    const canAnswer = (ask: PendingAsk) => isOperator || !ask.requiresOperator;
+    const excluded = exception && new Set(pending.filter((ask) => topicMatch(ask.text, exception[1]) === true));
+    if (excluded && !excluded.size) continue;
+    const canAnswer = (ask: PendingAsk) => (isOperator || !ask.requiresOperator) && !excluded?.has(ask);
     const candidates = pending.filter(canAnswer);
     if (scope === 'both' || scope === 'all') {
       if (scope === 'both' && new Set(pending.map((ask) => ask.text)).size !== 2) continue;
@@ -749,16 +802,18 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     // Fix the target of a short answer before matching individual sentences.
     // A repeated "Approved." must not drift to a second decision.
     const decision = singleDecision(candidates);
-    const answers = candidates.length > 1 ? text.split(SENTENCE_BREAK_RE) : [text];
+    const answers = candidates.length > 1 ? answerText.split(SENTENCE_BREAK_RE) : [answerText];
     // A handoff or follow-up question applies to the whole team message.
     if (teammate && answers.some((part) => !affirmativeScope(part) && teamDefers(part, operatorNames))) continue;
     const fallback = answers.length === 1 ? candidates.at(-1) ?? (teammate ? lastExternal : undefined) : undefined;
+    const direct = isOperator && participants.size === 1 && pending.length === 1;
+    const role = teammate ? 'teammate' : direct ? 'direct' : 'operator';
     for (const answer of answers) {
       const affirmative = (answers.length === 1 ? scope : affirmativeScope(answer)) === 'one';
       const ask = affirmative
         ? decision
         : candidates.findLast((candidate) => topicMatch(candidate.text, answer) === true) ?? fallback;
-      if (!ask || (!affirmative && !answersAsk(ask.text, answer, teammate))) continue;
+      if (!ask || (!affirmative && !answersAsk(ask.text, answer, role))) continue;
       resolution = teammate ? 'handled_by_team' : null;
       pending = pending.filter((item) => !canAnswer(item) || item.text !== ask.text);
       lastExternal = undefined;
@@ -832,7 +887,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     if (resolution) {
       return { direction: 'inbound', state: 'waiting', waitReason: resolution };
     }
-    if (isWithdrawal(newest)) {
+    if (withdrawalScope(newest)) {
       return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
     }
   }
@@ -1998,7 +2053,7 @@ export function collectVaultComms(config: RuntimeConfig): VaultCommsResult {
         teamMemberNames: config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames,
       });
       if (attention.waitReason === 'handled_by_team' || attention.waitReason === 'operator_replied' ||
-          (attention.waitReason === 'acknowledged' && messages.some((m) => m.isOperator || isWithdrawal(m.text)))) {
+          (attention.waitReason === 'acknowledged' && messages.some((m) => m.isOperator || withdrawalScope(m.text)))) {
         resolved.add(id);
       }
       const latest = channel === 'Calls' ? parsed.lastLine : `${parsed.lastSender}: ${parsed.lastLine}`;
