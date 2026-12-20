@@ -43,7 +43,7 @@ import { cn } from '@/lib/utils';
 
 export interface ConnectorsViewProps {
   workspaces: WorkspaceDefinition[];
-  /** Workspaces of hidden ventures. They are not listed, but a route may still name them. */
+  /** Workspaces of hidden contexts. They are not listed, but a route may still name them. */
   hiddenWorkspaceIds?: readonly string[];
   /** Optional preloaded state (primarily for deterministic testing or SSR hydration). */
   initialOverview?: ConnectorsOverviewResponse | null;

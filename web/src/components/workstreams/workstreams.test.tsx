@@ -1,10 +1,14 @@
-import { act, Children, isValidElement, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
+import { act, Children, isValidElement, useState, type ComponentProps, type ElementType, type ReactElement, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { MenuItem } from '@/components/ui/menu-item';
 import { FluidProvider } from '@/lib/fluid-provider';
+import type { ContextVisibilityEntry } from '@/lib/types';
 import { fetchWorkstreams, type TrackerIssue, type TrackerPullRequest, type TrackerSnapshot, type TrackerWorkstream } from '@/lib/workstreams-api';
-import { WorkstreamsBoard } from '../WorkstreamsView';
+import { WorkstreamsBoard, WorkstreamsView } from '../WorkstreamsView';
+import { ContextPicker } from './ContextPicker';
 import { filterWorkstreams, summarize, type WorkstreamFilters } from './filters';
 import { IssueRow, WorkstreamList } from './WorkstreamRow';
 
@@ -22,7 +26,7 @@ const issue: TrackerIssue = {
   assigneeName: 'Dana', labels: ['Search'], updatedAt: '2026-06-01T12:00:00Z', pullRequests: [pull],
 };
 const row: TrackerWorkstream = {
-  id: 'payments', workspaceId: 'one', workspaceLabel: 'Studio', ventureId: 'one',
+  id: 'one:linear:payments', workspaceId: 'one', workspaceLabel: 'Studio', contextId: 'one', contextLabel: 'Studio',
   tracker: 'linear', title: 'Payments', parent: 'Billing',
   issues: [issue, {
     ...issue, id: '2', issueKey: 'PAY-42', title: 'Test refunds', stateName: 'Released', stateGroup: 'completed',
@@ -31,8 +35,8 @@ const row: TrackerWorkstream = {
   unmatchedPrs: [other],
 };
 const sibling: TrackerWorkstream = {
-  ...row, id: 'support', workspaceId: 'two', ventureId: 'two', workspaceLabel: 'Support', tracker: 'plane',
-  title: 'Tickets', parent: null, issues: [{ ...issue, title: 'Fix uploads', pullRequests: [] }], unmatchedPrs: [],
+  ...row, id: 'two:plane:tickets', workspaceId: 'two', workspaceLabel: 'Help desk', contextId: 'care', contextLabel: 'Care',
+  tracker: 'plane', title: 'Tickets', parent: null, issues: [{ ...issue, title: 'Fix uploads', pullRequests: [] }], unmatchedPrs: [],
 };
 const data: TrackerSnapshot = {
   configured: ['plane', 'linear'], unavailable: [], workstreams: [row, sibling], syncedAt: '2026-06-01T12:00:00Z',
@@ -40,21 +44,61 @@ const data: TrackerSnapshot = {
 const filter = (props: Partial<WorkstreamFilters>) => filterWorkstreams(data.workstreams,
   { focus: 'active', tracker: 'all', query: '', ...props });
 const render = (node: ReactNode) => renderToStaticMarkup(<FluidProvider>{node}</FluidProvider>);
-const refresh = vi.fn();
-const board = { data, refresh, busy: false, failed: false };
+const board = { data, refresh: vi.fn(), assign: vi.fn(), busy: false, failed: false };
 
-afterEach(() => {
+/** Studio is one workspace. Care is two, the help desk and the portal. */
+const contextsHiding = (...hidden: string[]): ContextVisibilityEntry[] => [
+  { contextId: 'one', label: 'Studio', workspaceIds: ['one'] },
+  { contextId: 'care', label: 'Care', workspaceIds: ['two', 'portal'] },
+].map(context => ({
+  ...context, hidden: hidden.includes(context.contextId), description: null, backgroundSyncActive: true,
+  activeItemCount: 0, updatedAt: null,
+}));
+const contexts = contextsHiding();
+
+let root: Root | undefined;
+/**
+ * The suite runs under Node. React owns state and effects on a root with no host children, and the
+ * element a component returns is kept to press and to render.
+ */
+async function mount(App: () => ReactNode) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {}, setInterval, clearInterval }));
+  root = createRoot({
+    nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
+  } as unknown as HTMLElement);
+  await act(async () => root!.render(<App />));
+}
+
+afterEach(async () => {
+  if (root) await act(async () => root!.unmount());
+  root = undefined;
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('workstream filters and summaries', () => {
-  it('applies the venture allowlist before workspace, tracker and search filters', () => {
-    expect(filter({ visibleWorkspaceIds: [] })).toEqual([]);
-    expect(filter({ workspaceFilter: 'two', visibleWorkspaceIds: new Set(['one']) })).toEqual([]);
-    expect(filter({ tracker: 'linear', visibleWorkspaceIds: ['two'] })).toEqual([]);
-    expect(filter({ tracker: 'plane', visibleWorkspaceIds: ['two'] })).toEqual([sibling]);
-    expect(filter({ query: 'MORGAN', visibleWorkspaceIds: ['two'] })).toEqual([]);
+  it('leaves hidden contexts out before the workspace, tracker and search filters', () => {
+    const studioHidden = { contexts: contextsHiding('one') };
+    expect(filter({ contexts: contextsHiding('one', 'care') })).toEqual([]);
+    expect(filter({ ...studioHidden, workspaceFilter: 'one' })).toEqual([]);
+    expect(filter({ ...studioHidden, tracker: 'linear' })).toEqual([]);
+    expect(filter({ ...studioHidden, tracker: 'plane' })).toEqual([sibling]);
+    expect(filter({ ...studioHidden, query: 'MORGAN' })).toEqual([]);
+  });
+
+  it('follows the context of a workstream, which may not be its workspace’s', () => {
+    const moved = { ...row, contextId: 'care', contextLabel: 'Care' };
+    const titles = (props: Partial<WorkstreamFilters>) =>
+      filterWorkstreams([moved, sibling], { focus: 'active', tracker: 'all', query: '', contexts, ...props }).map(r => r.title);
+    expect(titles({ contexts: contextsHiding('one') })).toEqual(['Payments', 'Tickets']);
+    expect(titles({ contexts: contextsHiding('care') })).toEqual([]);
+    // Its old workspace stops listing it. Every workspace of the new context does, next to their own.
+    expect(titles({ workspaceFilter: 'one' })).toEqual([]);
+    expect(titles({ workspaceFilter: 'two' })).toEqual(['Payments', 'Tickets']);
+    expect(titles({ workspaceFilter: 'portal' })).toEqual(['Payments']);
+    expect(titles({ query: 'care' })).toEqual(['Payments', 'Tickets']);
   });
 
   it.each(['payments', 'PAY-4', 'CUSTOMER', 'dana', 'casey', 'In Review', 'studio/core#41'])('matches %s', query => {
@@ -94,7 +138,7 @@ describe('tracker tab', () => {
   });
 
   it('distinguishes setup, unavailable sources and empty filters', () => {
-    const empty = render(<WorkstreamsBoard {...board} visibleWorkspaceIds={[]} />);
+    const empty = render(<WorkstreamsBoard {...board} contexts={contextsHiding('one', 'care')} />);
     expect(empty).toContain('No matching workstreams');
     expect(empty).not.toMatch(/Payments|Tickets|Morgan|Connectors/);
     const first = render(<WorkstreamsBoard {...board} data={{ ...data, configured: [], workstreams: [] }} />);
@@ -107,11 +151,6 @@ describe('tracker tab', () => {
   });
 
   it('expands a single row and toggles all from the board controls', async () => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), { HTMLIFrameElement: class {} }));
-    const root = createRoot({
-      nodeType: 1, tagName: 'DIV', ownerDocument: new EventTarget(), addEventListener() {},
-    } as unknown as HTMLElement);
     let view: ReactNode;
     function Capture() {
       view = WorkstreamsBoard(board);
@@ -128,25 +167,21 @@ describe('tracker tab', () => {
         }
       }
     }
-    try {
-      await act(async () => root.render(<Capture />));
-      const collapsed = render(view);
-      expect(collapsed).toContain('Blocked on Morgan');
-      expect(collapsed).toContain('Review by you');
-      expect(collapsed).not.toContain('Add customer search');
-      await act(async () => find('list')!.onToggle!('payments'));
-      const expanded = render(view);
-      expect(expanded).toContain('PR open · Review by you');
-      expect(expanded).toContain('PR open · Code review blocked on Morgan');
-      expect(expanded).toContain('Open PRs');
-      expect(expanded).not.toContain('Fix uploads');
-      await act(async () => find('Expand all')!.onClick!());
-      expect(render(view).match(/aria-expanded="true"/g)).toHaveLength(2);
-      await act(async () => find('Collapse all')!.onClick!());
-      expect(render(view).match(/aria-expanded="false"/g)).toHaveLength(2);
-    } finally {
-      await act(async () => root.unmount());
-    }
+    await mount(Capture);
+    const collapsed = render(view);
+    expect(collapsed).toContain('Blocked on Morgan');
+    expect(collapsed).toContain('Review by you');
+    expect(collapsed).not.toContain('Add customer search');
+    await act(async () => find('list')!.onToggle!(row.id));
+    const expanded = render(view);
+    expect(expanded).toContain('PR open · Review by you');
+    expect(expanded).toContain('PR open · Code review blocked on Morgan');
+    expect(expanded).toContain('Open PRs');
+    expect(expanded).not.toContain('Fix uploads');
+    await act(async () => find('Expand all')!.onClick!());
+    expect(render(view).match(/aria-expanded="true"/g)).toHaveLength(2);
+    await act(async () => find('Collapse all')!.onClick!());
+    expect(render(view).match(/aria-expanded="false"/g)).toHaveLength(2);
   });
 
   it('uses authenticated API paths for read and refresh and rejects malformed snapshots', async () => {
@@ -158,5 +193,181 @@ describe('tracker tab', () => {
     expect(http).toHaveBeenCalledWith('/api/workstreams/tracker', expect.objectContaining({ credentials: 'same-origin' }));
     expect(http).toHaveBeenCalledWith('/api/workstreams/tracker/refresh', expect.objectContaining({ method: 'POST' }));
     await expect(fetchWorkstreams()).rejects.toThrow('Incomplete tracker response');
+  });
+});
+
+describe('context picker', () => {
+  function all<T extends ElementType>(type: T, node: ReactNode): ComponentProps<T>[] {
+    return Children.toArray(node).flatMap(child => {
+      if (!isValidElement<{ children?: ReactNode }>(child)) return [];
+      return [...(child.type === type ? [child.props as ComponentProps<T>] : []), ...all(type, child.props.children)];
+    });
+  }
+  const onAssign = vi.fn();
+  async function open(shown = row, list = contexts) {
+    let view: ReactNode;
+    onAssign.mockReset();
+    await mount(() => {
+      view = ContextPicker({ row: shown, contexts: list, onAssign });
+      return null;
+    });
+    return {
+      html: () => render(view),
+      items: () => all(MenuItem, view).map(item => [item.label, item.checked]),
+      pick: (label: string) => act(async () => all(MenuItem, view).find(item => item.label.startsWith(label))!.onSelect!()),
+      element: () => view as ReactElement<{ onClick: (e: unknown) => void }>,
+    };
+  }
+
+  it('shows the context and lists every one, with the default and hidden ones marked', async () => {
+    const picker = await open(row, contextsHiding('care'));
+    expect(picker.html()).toContain('aria-label="Context: Studio"');
+    expect(picker.items()).toEqual([['Studio (default)', true], ['Care (hidden)', false]]);
+  });
+
+  it('shows the choice while it is saved, then whatever the server kept', async () => {
+    const picker = await open();
+    let finish!: () => void;
+    onAssign.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await picker.pick('Care');
+    expect(onAssign).toHaveBeenCalledWith(row, 'care');
+    expect(picker.html()).toContain('aria-label="Context: Care" aria-busy="true"');
+    await picker.pick('Studio');
+    expect(onAssign).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(picker.html()).toContain('aria-label="Context: Studio"');
+    expect(picker.html()).not.toContain('aria-busy');
+  });
+
+  it('goes back to the default with null, and skips the context it already has', async () => {
+    const picker = await open({ ...row, contextId: 'care', contextLabel: 'Care' });
+    expect(picker.items()).toEqual([['Studio (default)', false], ['Care', true]]);
+    await picker.pick('Care');
+    expect(onAssign).not.toHaveBeenCalled();
+    await picker.pick('Studio');
+    expect(onAssign).toHaveBeenCalledWith(expect.objectContaining({ id: row.id }), null);
+  });
+
+  it('keeps its clicks from the row, and is a plain label when there is nothing to pick', async () => {
+    const stopPropagation = vi.fn();
+    (await open()).element().props.onClick({ stopPropagation });
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    await act(async () => root!.unmount());
+    const only = await open(row, contexts.slice(0, 1));
+    expect(only.html()).toContain('Studio');
+    expect(only.html()).not.toContain('<button');
+  });
+});
+
+describe('contexts in the Workstreams tab', () => {
+  type Board = ReactElement<ComponentProps<typeof WorkstreamsBoard>>;
+  const url = '/api/workstreams/tracker';
+  const http = vi.fn<typeof fetch>();
+  /** The rows as the server has them. */
+  let saved: TrackerWorkstream[];
+  let view: ReactNode;
+  /** A change to the contexts, as a live update from the server brings it. */
+  let receive: (contexts: ContextVisibilityEntry[]) => void;
+
+  const labels = new Map(contexts.map(context => [context.contextId, context.label]));
+  const respond: typeof fetch = async (path, init) => {
+    if (init?.method !== 'PATCH') return Response.json({ ...data, workstreams: saved });
+    const { contextId } = JSON.parse(String(init.body)) as { contextId: string | null };
+    const target = saved.find(r => path === `${url}/${encodeURIComponent(r.id)}/context`)!;
+    const next = contextId ?? 'one';
+    saved = saved.map(r => r === target ? { ...r, contextId: next, contextLabel: labels.get(next)! } : r);
+    return Response.json({ id: target.id, contextId: next, contextLabel: labels.get(next) });
+  };
+  const requests = () => http.mock.calls.map(([path, init]) => (init?.method ?? 'GET') + ' ' + path);
+
+  async function open() {
+    saved = [row, sibling];
+    http.mockReset().mockImplementation(respond);
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', http);
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
+    vi.spyOn(toast, 'info').mockReturnValue('info');
+    vi.spyOn(toast, 'error').mockReturnValue('error');
+    await mount(() => {
+      const [current, setCurrent] = useState(contexts);
+      receive = setCurrent;
+      view = WorkstreamsView({ contexts: current });
+      return null;
+    });
+  }
+  const hide = (...ids: string[]) => act(async () => receive(contextsHiding(...ids)));
+  const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  const move = (contextId: string | null, target = saved[0]) => act(async () => (view as Board).props.assign(target, contextId));
+  /** The titles on screen, each with its context. */
+  const shown = () => {
+    const html = render(view);
+    const titles = [...html.matchAll(/data-workstream-title[^>]*>([^<]+)/g)].map(match => match[1]);
+    const badges = [...html.matchAll(/aria-label="Context: ([^"]+)"/g)].map(match => match[1]);
+    return titles.map((title, i) => `${title} in ${badges[i]}`);
+  };
+
+  it('takes a hidden context’s workstreams out at once, keeps polling, and shows them again at once', async () => {
+    await open();
+    expect(shown()).toEqual(['Payments in Studio', 'Tickets in Care']);
+    await hide('one');
+    expect(shown()).toEqual(['Tickets in Care']);
+    expect(requests()).toEqual(['GET ' + url]);
+
+    saved = [{ ...row, title: 'Payments and refunds' }, sibling];
+    await poll();
+    expect(requests()).toEqual(Array(2).fill('GET ' + url));
+    expect(shown()).toEqual(['Tickets in Care']);
+    // What arrived while it was hidden is already there. Showing it asks the server for nothing.
+    await hide();
+    expect(shown()).toEqual(['Payments and refunds in Studio', 'Tickets in Care']);
+    expect(requests()).toHaveLength(2);
+  });
+
+  it('hides and shows a moved workstream with its new context', async () => {
+    await open();
+    await move('care');
+    expect(requests()).toEqual(['GET ' + url, `PATCH ${url}/one%3Alinear%3Apayments/context`]);
+    expect(shown()).toEqual(['Payments in Care', 'Tickets in Care']);
+    await hide('one');
+    expect(shown()).toEqual(['Payments in Care', 'Tickets in Care']);
+    await hide('care');
+    expect(shown()).toEqual([]);
+    await poll();
+    expect(shown()).toEqual([]);
+    await hide();
+    expect(shown()).toEqual(['Payments in Care', 'Tickets in Care']);
+    await move(null);
+    expect(shown()).toEqual(['Payments in Studio', 'Tickets in Care']);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it('says where a workstream went when its new context is hidden', async () => {
+    await open();
+    await hide('care');
+    await move('care');
+    expect(shown()).toEqual([]);
+    expect(toast.info).toHaveBeenCalledWith('Payments moved to Care', expect.objectContaining({
+      description: expect.stringContaining('Settings'),
+    }));
+  });
+
+  it('is not undone by a read that began before the move', async () => {
+    await open();
+    let answer!: (res: Response) => void;
+    http.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    await poll();
+    const before = Response.json({ ...data, workstreams: saved });
+    await move('care');
+    await act(async () => answer(before));
+    expect(shown()).toEqual(['Payments in Care', 'Tickets in Care']);
+    expect(requests().slice(1)).toEqual(['GET ' + url, expect.stringContaining('PATCH'), 'GET ' + url]);
+  });
+
+  it('leaves a workstream where it was when the save is refused', async () => {
+    await open();
+    http.mockResolvedValueOnce(Response.json({ error: 'Unknown context: care' }, { status: 400 }));
+    await move('care');
+    expect(shown()).toEqual(['Payments in Studio', 'Tickets in Care']);
+    expect(toast.error).toHaveBeenCalledWith('Could not move Payments. Unknown context: care');
   });
 });

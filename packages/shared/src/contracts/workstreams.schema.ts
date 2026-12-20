@@ -1,7 +1,9 @@
 /** Runtime schemas for `workstreams.ts`. */
 
 import { z } from 'zod';
-import type { TrackerIssue, TrackerPullRequest, TrackerSnapshot, TrackerWorkstream } from './workstreams.js';
+import type {
+  TrackerIssue, TrackerPullRequest, TrackerSnapshot, TrackerWorkstream, WorkstreamContextUpdate,
+} from './workstreams.js';
 
 const tracker = z.enum(['plane', 'linear']);
 const source = z.enum(['plane', 'linear', 'github']);
@@ -43,7 +45,8 @@ export const trackerWorkstreamSchema = z.object({
   tracker: source,
   workspaceId: z.string(),
   workspaceLabel: z.string(),
-  ventureId: z.string(),
+  contextId: z.string(),
+  contextLabel: z.string(),
   issues: z.array(trackerIssueSchema),
   unmatchedPrs: z.array(trackerPullRequestSchema),
 }) satisfies z.ZodType<TrackerWorkstream>;
@@ -54,3 +57,8 @@ export const trackerSnapshotSchema = z.object({
   unavailable: z.array(source),
   workstreams: z.array(trackerWorkstreamSchema),
 }) satisfies z.ZodType<TrackerSnapshot>;
+
+export const workstreamContextUpdateSchema = z.object(
+  { contextId: z.string().nullable() },
+  { errorMap: () => ({ message: 'Send { contextId }, or null for the default.' }) }
+).strict() satisfies z.ZodType<WorkstreamContextUpdate>;

@@ -113,8 +113,8 @@ import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
 } from './types.js';
-import { registerVentureVisibilityRoutes } from './visibility/routes.js';
-import { VentureVisibilityService } from './visibility/service.js';
+import { registerContextRoutes } from './contexts/routes.js';
+import { ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -574,8 +574,8 @@ export async function createApp(opts?: {
   const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, onboarding);
   const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
   const hostAdapters = createHostAdapters(config, voice);
-  const visibility = new VentureVisibilityService(store, config);
-  const sync = new SyncEngine(store, config, push, voice, hostAdapters, visibility);
+  const contexts = new ContextService(store, config);
+  const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
@@ -1524,17 +1524,17 @@ export async function createApp(opts?: {
   });
 
   registerTrackerWorkstreamsRoutes(app, {
-    config, workspaceForRepo: repo => classifyWorkspace(config, repo), ...opts?.trackerDeps,
+    config, contexts, workspaceForRepo: repo => classifyWorkspace(config, repo), ...opts?.trackerDeps,
   });
 
-  // Full live snapshot. `?includeHidden=1` returns the rows of hidden ventures too.
+  // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
   app.get('/api/snapshot', async (req, reply) => {
     reply.header('Cache-Control', 'private, no-store');
     const { includeHidden } = req.query as { includeHidden?: string };
     return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
   });
 
-  registerVentureVisibilityRoutes(app, { visibility, sync });
+  registerContextRoutes(app, { contexts, sync });
 
   const automation = new AutomationService(store, config, () => sync.emitSnapshot());
   let automationInterval: NodeJS.Timeout | undefined;

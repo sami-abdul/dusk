@@ -1,7 +1,7 @@
 import { parseClosingBlock } from '../collectors/t3.js';
 import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
-import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert } from '../visibility/service.js';
+import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert } from '../contexts/service.js';
 import type { T3HostAdapter } from './adapter.js';
 import type { EnvironmentSource } from '@dusk/shared/types';
 import type { Provider, ShellThread, StreamEvent } from './types.js';
@@ -214,14 +214,15 @@ export class EnvironmentAggregator {
       buried: open.filter((c) => c.buriedTurns > 0).length };
     // The store counted this machine's asks, hidden ones too. Only the feed has the other machines'.
     const asks = feed.cards.filter((c) => c.threadId && !c.threadId.startsWith('@' + localId + '/') && !isHostAlert(c));
-    const ventureVisibility = base.ventureVisibility && {
-      ...base.ventureVisibility,
-      ventures: base.ventureVisibility.ventures.map((v) => ({
-        ...v, activeItemCount: v.activeItemCount + asks.filter((c) => v.workspaceIds.includes(c.workspace)).length,
+    const contextVisibility = base.contextVisibility && {
+      ...base.contextVisibility,
+      contexts: base.contextVisibility.contexts.map((context) => ({
+        ...context,
+        activeItemCount: context.activeItemCount + asks.filter((c) => context.workspaceIds.includes(c.workspace)).length,
       })),
     };
     const result = {
-      ...base, counts, ventureVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
+      ...base, counts, contextVisibility, cards: [...cards, ...added], workstreams: [...workstreams, ...streams],
       activeRunsByThread,
       environments: feed.environments, environmentProviders: feed.providers, environmentSubscriptions: feed.subscriptions,
     };

@@ -6,7 +6,7 @@ Running multiple long-lived AI coding-agent HQ threads across several subscripti
 
 ## Product Purpose
 
-Dusk is a calm, decision-first control plane over unmodified T3 Code servers. Instead of hunting through dozens of chat threads, one operator works through a single ranked queue of unresolved asks, sees every workstream's blocking state at a glance, reviews outbound message drafts before sending, monitors connectors and subscriptions out-of-band, and dispatches replies or account switches directly back into T3 threads.
+Dusk is a calm, decision-first control plane over unmodified T3 Code servers. Instead of hunting through dozens of chat threads, one operator works through a single ranked queue of unresolved asks, sees which review each workstream waits on, reviews outbound message drafts before sending, monitors connectors and subscriptions out-of-band, and dispatches replies or account switches directly back into T3 threads.
 
 ## Primary User & Use Scene
 
@@ -16,10 +16,11 @@ Dusk is a calm, decision-first control plane over unmodified T3 Code servers. In
 ## Core Surfaces (v1)
 
 1. **Needs You (Decision Inbox):** Ranked, deduplicated queue of unresolved human asks, auth/grant prompts, PR review gates, connector breakages, and tracker triage batches. Later agent turns update cards in place and never bury an open ask. Keyboard-first (`J`/`K`, `Enter`, `R`, `E`, `P`, `X`, hold `Space` for voice).
-2. **Workstreams (Holistic Board):** Per-workstream view organized by three explicit blocking states: Blocked on Me, Waiting on Others, and Running / Scheduled, with active subscription, lane, open PRs, and deep-links into T3 threads.
+2. **Workstreams (Issues and Reviews):** The operator's Plane and Linear projects, each opening to its issues with live states, assignees and the person every pull request waits on. It shows no T3 threads. Threads that wait on the operator are in Needs You.
 3. **Comms & Drafts:** Unified feed of inbound messages, pending outbound drafts (always human-confirmed before send), and waiting-on-external items, strictly isolated by workspace (`workspace` boundaries never cross-contaminate).
 4. **Health & Subscriptions (Out-of-Band Strip + Drawer):** Calm when green, crimson only when broken. Live connector status, host health, `t3-watch` checks, subscription quota bars with reset countdowns, and 1-tap thread account/model reassignment.
 5. **Preference Memory:** Explicit learning loop on priority (`P`) and hide (`X` with optional "why didn't this need you?" rule) that filters future noise and tunes ranking.
+6. **Contexts:** The operator chooses which areas of work appear and can move a workstream from one to another. A hidden context keeps syncing and running in the background.
 
 ## Non-Goals (v1)
 

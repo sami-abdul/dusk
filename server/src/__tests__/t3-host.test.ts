@@ -491,7 +491,7 @@ it('upgrades local cards in place, routes identical thread IDs separately and to
   expect(store.getCardById(legacy.card.id)?.status).toBe('open');
 });
 
-it('hides a venture on every paired machine while their feeds keep running, and restores it at once', async () => {
+it('hides a context on every paired machine while their feeds keep running, and restores it at once', async () => {
   const local = await mockServer('dev-laptop');
   const other = await mockServer('workstation-alpha');
   const dir = temporary();
@@ -514,20 +514,20 @@ it('hides a venture on every paired machine while their feeds keep running, and 
   cleanup.push(async () => { await app.close(); });
   const feed = async () => (await app.inject('/api/environments/feed')).json();
   const setHidden = async (hidden: boolean) => {
-    const res = await app.inject({ method: 'PATCH', url: '/api/settings/ventures', payload: { ventureId: 'beta', hidden } });
+    const res = await app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'beta', hidden } });
     expect(res.statusCode).toBe(200);
     // Other clients read the same state from the settings route and from the next snapshot.
-    expect((await app.inject('/api/settings/ventures')).json().ventures).toEqual(res.json().ventures);
+    expect((await app.inject('/api/settings/contexts')).json().contexts).toEqual(res.json().contexts);
     return res.json().snapshot as DashboardSnapshot;
   };
   const shown = (snapshot: DashboardSnapshot) => ({
     cards: snapshot.cards.map((c) => c.threadId).sort(),
     threads: snapshot.workstreams.map((w) => w.threadId).sort(),
     needsYou: snapshot.counts.needsYou,
-    waiting: snapshot.ventureVisibility?.ventures.map((v) => v.activeItemCount),
+    waiting: snapshot.contextVisibility?.contexts.map((v) => v.activeItemCount),
   });
 
-  // Every machine has a thread of each venture that waits on an answer.
+  // Every machine has a thread of each context that waits on an answer.
   const rollout = { ...row, id: 'rollout', title: 'Plan the rollout' };
   await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(2), { timeout: 2500 });
   for (const host of [local, other]) host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: rollout });
@@ -564,7 +564,7 @@ it('hides a venture on every paired machine while their feeds keep running, and 
   expect(JSON.stringify([hidden.cards, hidden.workstreams, hidden.activeRunsByThread])).not.toContain('rollout');
   expect(shown(sync.buildSnapshot({ includeHidden: true })).needsYou).toBe(5);
 
-  // A machine to pair again holds up every venture, so its card shows wherever it was filed.
+  // A machine to pair again holds up every context, so its card shows wherever it was filed.
   other.state.reject = true;
   await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
   expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'beta' });

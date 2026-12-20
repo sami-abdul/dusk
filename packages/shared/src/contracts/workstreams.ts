@@ -43,8 +43,9 @@ export interface TrackerWorkstream {
   tracker: Tracker | 'github';
   workspaceId: string;
   workspaceLabel: string;
-  /** The venture as Settings lists it. Every venture is sent, hidden ones too. The tab filters them. */
-  ventureId: string;
+  /** The context picked for this workstream, or else its workspace's. One from Settings either way. */
+  contextId: string;
+  contextLabel: string;
   issues: TrackerIssue[];
   unmatchedPrs: TrackerPullRequest[];
 }
@@ -54,5 +55,13 @@ export interface TrackerSnapshot {
   configured: Tracker[];
   syncedAt: string | null;
   unavailable: (Tracker | 'github')[];
+  /** Those of hidden contexts too. The tab leaves them out, so they are ready when shown again. */
   workstreams: TrackerWorkstream[];
 }
+
+/** `PATCH /api/workstreams/tracker/:workstreamId/context`. Null goes back to the workspace's context. */
+export interface WorkstreamContextUpdate {
+  contextId: string | null;
+}
+
+export type WorkstreamContext = Pick<TrackerWorkstream, 'id' | 'contextId' | 'contextLabel'>;

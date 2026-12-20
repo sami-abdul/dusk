@@ -6,13 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../index.js';
 import { PushService } from '../services/push.js';
 import type {
-  CommsItem, DashboardSnapshot, HealthCheck, InboxCard, TrackerItem, VentureVisibilityState, WorkspaceDefinition,
+  CommsItem, ContextVisibilityState, DashboardSnapshot, HealthCheck, InboxCard, TrackerItem, TrackerSnapshot,
+  WorkspaceDefinition,
 } from '../types.js';
-import { listVentures } from '../visibility/service.js';
+import { listContexts } from '../contexts/service.js';
+import type { TrackerWorkspace } from '../workstreams/sources.js';
 
 type NewCard = Omit<InboxCard, 'id' | 'updatedAt'>;
 /** This server always sends the state. Only an older one leaves it out. */
-type Snapshot = DashboardSnapshot & { ventureVisibility: VentureVisibilityState };
+type Snapshot = DashboardSnapshot & { contextVisibility: ContextVisibilityState };
 
 /** What the mocked network collectors return. T3 threads and vault files go through the real ones. */
 const sources = vi.hoisted(() => ({
@@ -30,12 +32,13 @@ vi.mock('../collectors/health.js', async (importOriginal) => ({
   }),
 }));
 
-const workspace = (id: string, label: string, extra: Partial<WorkspaceDefinition> = {}): WorkspaceDefinition => ({
+type Extra = Partial<WorkspaceDefinition & TrackerWorkspace>;
+const workspace = (id: string, label: string, extra: Extra = {}): WorkspaceDefinition => ({
   id, label, threadTitlePatterns: [`^${id}`], commsFilePatterns: [id], trackerSources: [], ...extra,
 });
-const alpha = workspace('alpha', 'Venture Alpha', { description: 'Client delivery' });
-const services = workspace('services', 'Studio: Services', { description: 'Client services', venture: 'Studio' });
-const launch = workspace('launch', 'Studio: Launch', { venture: 'Studio' });
+const alpha = workspace('alpha', 'Context Alpha', { description: 'Client delivery' });
+const services = workspace('services', 'Studio: Services', { description: 'Client services', context: 'Studio' });
+const launch = workspace('launch', 'Studio: Launch', { context: 'Studio' });
 
 const T3_READER = `#!/usr/bin/env node
 const { DatabaseSync } = require('node:sqlite');
@@ -70,34 +73,39 @@ let projection: DatabaseSync;
 let server: Awaited<ReturnType<typeof createApp>>;
 const file = (name: string) => path.join(directory, name);
 
-/** Every test reads its ventures from a workspaces.json on disk, the way the app does. */
+/** Every test reads its contexts from a workspaces.json on disk, the way the app does. */
 const configure = (workspaces: WorkspaceDefinition[], extra: Record<string, unknown> = {}) =>
   fs.writeFileSync(file('workspaces.json'), JSON.stringify({
     t3EnvironmentId: 'local', t3DataDir: directory, t3HistoryBin: file('t3.cjs'), t3CliBin: file('t3.cjs'),
     vaultDir: directory, wattsonDir: directory, operatorNames: ['Operator'], workspaces, ...extra,
   }));
+/** Linear's answer to the Workstreams tab. The tab reads it only for workspaces that use Linear. */
+const linear = vi.fn<typeof fetch>();
 const start = async () => {
-  server = await createApp({ dbPath: file('inbox.sqlite'), uploadsDir: file('uploads'), disableTimer: true });
+  server = await createApp({
+    dbPath: file('inbox.sqlite'), uploadsDir: file('uploads'), disableTimer: true,
+    trackerDeps: { request: linear, readKey: () => 'key', runGh: async () => '[]' },
+  });
 };
 const restart = async () => {
   await server.app.close();
   await start();
 };
 
-const ventures = async (): Promise<VentureVisibilityState & { backgroundSyncNote: string }> =>
-  (await server.app.inject('/api/settings/ventures')).json();
+const contexts = async (): Promise<ContextVisibilityState & { backgroundSyncNote: string }> =>
+  (await server.app.inject('/api/settings/contexts')).json();
 const snapshot = async (query = ''): Promise<Snapshot> =>
   (await server.app.inject(`/api/snapshot${query}`)).json();
 const patch = (payload: unknown) =>
-  server.app.inject({ url: '/api/settings/ventures', method: 'PATCH', payload: payload as object });
-const setHidden = async (ventureId: string, hidden: boolean): Promise<Snapshot> => {
-  const res = await patch({ ventureId, hidden });
+  server.app.inject({ url: '/api/settings/contexts', method: 'PATCH', payload: payload as object });
+const setHidden = async (contextId: string, hidden: boolean): Promise<Snapshot> => {
+  const res = await patch({ contextId, hidden });
   expect(res.statusCode).toBe(200);
   return res.json().snapshot;
 };
 
 beforeEach(async () => {
-  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-ventures-'));
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-contexts-'));
   fs.mkdirSync(file('meetings'));
   fs.writeFileSync(file('t3.cjs'), T3_READER, { mode: 0o700 });
   projection = new DatabaseSync(file('statev2.sqlite'));
@@ -167,139 +175,139 @@ function receiveWhatsApp(slug: string, contact: string, text: string) {
   );
 }
 
-describe('venture list', () => {
-  it('treats every workspace that names no venture as its own', () => {
-    const beta = workspace('beta', 'Venture Beta');
-    expect(listVentures([alpha, beta])).toEqual([
-      { id: 'alpha', label: 'Venture Alpha', description: 'Client delivery', workspaceIds: ['alpha'] },
-      { id: 'beta', label: 'Venture Beta', description: null, workspaceIds: ['beta'] },
+describe('context list', () => {
+  it('treats every workspace that names no context as its own', () => {
+    const beta = workspace('beta', 'Context Beta');
+    expect(listContexts([alpha, beta])).toEqual([
+      { id: 'alpha', label: 'Context Alpha', description: 'Client delivery', workspaceIds: ['alpha'] },
+      { id: 'beta', label: 'Context Beta', description: null, workspaceIds: ['beta'] },
     ]);
   });
 
-  it('groups workspaces that name the same venture', () => {
-    expect(listVentures([services, alpha, launch])).toEqual([
+  it('groups workspaces that name the same context', () => {
+    expect(listContexts([services, alpha, launch])).toEqual([
       {
         id: 'Studio', label: 'Studio', description: 'Studio: Services, Studio: Launch',
         workspaceIds: ['services', 'launch'],
       },
-      { id: 'alpha', label: 'Venture Alpha', description: 'Client delivery', workspaceIds: ['alpha'] },
+      { id: 'alpha', label: 'Context Alpha', description: 'Client delivery', workspaceIds: ['alpha'] },
     ]);
   });
 
-  it('accepts group as another name for venture and ignores values that are not names', () => {
+  it('reads the older venture setting when context is not set, and ignores values that are not names', () => {
     const members = [
-      workspace('a', 'A', { group: ' Studio ' }),
-      workspace('b', 'B', { venture: 'Studio', group: 'Ignored' }),
-      workspace('c', 'C', { venture: '  ', group: 'Studio' }),
-      workspace('d', 'D', { venture: '' }),
-      workspace('e', 'E', { venture: 7 as unknown as string }),
+      workspace('a', 'A', { venture: ' Studio ' }),
+      workspace('b', 'B', { context: 'Studio', venture: 'Ignored' }),
+      workspace('c', 'C', { context: '  ', venture: 'Studio' }),
+      workspace('d', 'D', { context: '' }),
+      workspace('e', 'E', { context: 7 as unknown as string }),
     ];
-    expect(listVentures(members).map(({ id, workspaceIds }) => [id, workspaceIds])).toEqual([
+    expect(listContexts(members).map(({ id, workspaceIds }) => [id, workspaceIds])).toEqual([
       ['Studio', ['a', 'b', 'c']], ['d', ['d']], ['e', ['e']],
     ]);
   });
 
-  it('adds a workspace to the one its venture names, under that label', () => {
-    const extra = workspace('extra', 'Extra', { venture: 'alpha' });
-    expect(listVentures([alpha, extra])).toEqual([{
-      id: 'alpha', label: 'Venture Alpha', description: 'Venture Alpha, Extra', workspaceIds: ['alpha', 'extra'],
+  it('adds a workspace to the one its context names, under that label', () => {
+    const extra = workspace('extra', 'Extra', { context: 'alpha' });
+    expect(listContexts([alpha, extra])).toEqual([{
+      id: 'alpha', label: 'Context Alpha', description: 'Context Alpha, Extra', workspaceIds: ['alpha', 'extra'],
     }]);
   });
 
   it('follows workspaces.json', async () => {
-    expect(await ventures()).toEqual({
-      ventures: [
+    expect(await contexts()).toEqual({
+      contexts: [
         {
-          ventureId: 'alpha', label: 'Venture Alpha', description: 'Client delivery', workspaceIds: ['alpha'],
+          contextId: 'alpha', label: 'Context Alpha', description: 'Client delivery', workspaceIds: ['alpha'],
           hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
         },
         {
-          ventureId: 'Studio', label: 'Studio', description: 'Studio: Services, Studio: Launch',
+          contextId: 'Studio', label: 'Studio', description: 'Studio: Services, Studio: Launch',
           workspaceIds: ['services', 'launch'],
           hidden: false, backgroundSyncActive: true, activeItemCount: 0, updatedAt: null,
         },
       ],
-      hiddenVentureIds: [],
+      hiddenContextIds: [],
       hiddenWorkspaceIds: [],
-      backgroundSyncNote: 'Hidden ventures keep syncing and running in the background.',
+      backgroundSyncNote: 'Hidden contexts keep syncing and running in the background.',
     });
 
-    configure([alpha, workspace('beta', 'Venture Beta')]);
+    configure([alpha, workspace('beta', 'Context Beta')]);
     await restart();
-    expect((await ventures()).ventures.map((venture) => venture.label)).toEqual(['Venture Alpha', 'Venture Beta']);
+    expect((await contexts()).contexts.map((context) => context.label)).toEqual(['Context Alpha', 'Context Beta']);
   });
 });
 
 describe('saved choices', () => {
   it('survive a restart', async () => {
     await setHidden('Studio', true);
-    const saved = await ventures();
-    expect(saved).toMatchObject({ hiddenVentureIds: ['Studio'], hiddenWorkspaceIds: ['services', 'launch'] });
-    expect(saved.ventures[1]).toMatchObject({ hidden: true, updatedAt: expect.any(String) });
+    const saved = await contexts();
+    expect(saved).toMatchObject({ hiddenContextIds: ['Studio'], hiddenWorkspaceIds: ['services', 'launch'] });
+    expect(saved.contexts[1]).toMatchObject({ hidden: true, updatedAt: expect.any(String) });
 
     await restart();
-    expect(await ventures()).toEqual(saved);
+    expect(await contexts()).toEqual(saved);
     expect((await snapshot()).workspaces.map((ws) => ws.id)).toEqual(['alpha']);
 
     await setHidden('Studio', false);
     await restart();
-    expect((await ventures()).hiddenVentureIds).toEqual([]);
+    expect((await contexts()).hiddenContextIds).toEqual([]);
   });
 
-  it('outlive a venture that leaves workspaces.json for a while', async () => {
+  it('outlive a context that leaves workspaces.json for a while', async () => {
     await setHidden('Studio', true);
     configure([alpha]);
     await restart();
-    expect(await ventures()).toMatchObject({ ventures: [{ ventureId: 'alpha' }], hiddenVentureIds: [] });
+    expect(await contexts()).toMatchObject({ contexts: [{ contextId: 'alpha' }], hiddenContextIds: [] });
     configure([alpha, services]);
     await restart();
-    expect((await ventures()).hiddenWorkspaceIds).toEqual(['services']);
+    expect((await contexts()).hiddenWorkspaceIds).toEqual(['services']);
   });
 
   it('can be replaced all at once', async () => {
     await setHidden('Studio', true);
-    const swapped = await patch({ hiddenVentureIds: ['alpha'] });
-    expect(swapped.json()).toMatchObject({ ok: true, hiddenVentureIds: ['alpha'], hiddenWorkspaceIds: ['alpha'] });
-    expect((await patch({ hiddenVentureIds: [] })).json()).toMatchObject({ hiddenVentureIds: [] });
+    const swapped = await patch({ hiddenContextIds: ['alpha'] });
+    expect(swapped.json()).toMatchObject({ ok: true, hiddenContextIds: ['alpha'], hiddenWorkspaceIds: ['alpha'] });
+    expect((await patch({ hiddenContextIds: [] })).json()).toMatchObject({ hiddenContextIds: [] });
   });
 
   it('keep the time of the last real change', async () => {
     await setHidden('Studio', true);
-    const [, studio] = (await ventures()).ventures;
+    const [, studio] = (await contexts()).contexts;
     await setHidden('Studio', true);
     await setHidden('alpha', true);
-    expect((await ventures()).ventures[1].updatedAt).toBe(studio.updatedAt);
+    expect((await contexts()).contexts[1].updatedAt).toBe(studio.updatedAt);
   });
 
   it.each([
-    [{ ventureId: 'Missing', hidden: true }],
-    [{ hiddenVentureIds: ['alpha', 'Missing'] }],
-    [{ ventureId: 'alpha' }],
-    [{ ventureId: 'alpha', hidden: 'yes' }],
-    [{ ventureId: 'alpha', hidden: true, hiddenVentureIds: ['Studio'] }],
-    [{ hiddenVentureIds: 'alpha' }],
+    [{ contextId: 'Missing', hidden: true }],
+    [{ hiddenContextIds: ['alpha', 'Missing'] }],
+    [{ contextId: 'alpha' }],
+    [{ contextId: 'alpha', hidden: 'yes' }],
+    [{ contextId: 'alpha', hidden: true, hiddenContextIds: ['Studio'] }],
+    [{ hiddenContextIds: 'alpha' }],
     [{}],
     [[]],
   ])('reject %j without saving any of it', async (payload) => {
     await setHidden('Studio', true);
-    const before = await ventures();
+    const before = await contexts();
     const emitted = vi.spyOn(server.sync, 'emitSnapshot');
     const res = await patch(payload);
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toEqual(expect.any(String));
     expect(emitted).not.toHaveBeenCalled();
-    expect(await ventures()).toEqual(before);
+    expect(await contexts()).toEqual(before);
   });
 
   it('need the access token when the host has one', async () => {
     configure([alpha, services, launch], { apiToken: 'test-token' });
     await restart();
-    expect((await patch({ ventureId: 'alpha', hidden: true })).statusCode).toBe(401);
-    expect((await server.app.inject('/api/settings/ventures')).statusCode).toBe(401);
+    expect((await patch({ contextId: 'alpha', hidden: true })).statusCode).toBe(401);
+    expect((await server.app.inject('/api/settings/contexts')).statusCode).toBe(401);
   });
 });
 
-describe('snapshot of a hidden venture', () => {
+describe('snapshot of a hidden context', () => {
   const lists = ['cards', 'workstreams', 'projects', 'comms', 'trackers'] as const;
   const shownWorkspaces = (snap: DashboardSnapshot) =>
     Object.fromEntries(lists.map((list) => [list, [...new Set(snap[list].map((row) => row.workspace))].sort()]));
@@ -346,7 +354,7 @@ describe('snapshot of a hidden venture', () => {
 
   it('leaves it out of every list and count, and nothing else', async () => {
     seedEveryWorkspace();
-    // A thread renamed into Venture Alpha belongs there, whatever its earlier card says.
+    // A thread renamed into Context Alpha belongs there, whatever its earlier card says.
     addCard('services-moved', 'services', { status: 'done', threadId: 't-alpha' });
     const before = await snapshot();
     expect(shownWorkspaces(before)).toEqual(everyList(['alpha', 'launch', 'services']));
@@ -366,18 +374,18 @@ describe('snapshot of a hidden venture', () => {
       'alpha-1', 'alpha-open', 'alpha-question', 'app', 'old-alpha', 't-alpha',
     ]);
     // Settings still lists it, with what it holds.
-    expect(hidden.ventureVisibility.hiddenWorkspaceIds).toEqual(['services', 'launch']);
-    expect(hidden.ventureVisibility.ventures).toMatchObject([
-      { ventureId: 'alpha', hidden: false, activeItemCount: 2 },
-      { ventureId: 'Studio', hidden: true, activeItemCount: 4 },
+    expect(hidden.contextVisibility.hiddenWorkspaceIds).toEqual(['services', 'launch']);
+    expect(hidden.contextVisibility.contexts).toMatchObject([
+      { contextId: 'alpha', hidden: false, activeItemCount: 2 },
+      { contextId: 'Studio', hidden: true, activeItemCount: 4 },
     ]);
 
-    const rows = ({ snapshotSeq: _seq, ventureVisibility: _state, ...rest }: Snapshot) => rest;
+    const rows = ({ snapshotSeq: _seq, contextVisibility: _state, ...rest }: Snapshot) => rest;
     expect(rows(await snapshot('?includeHidden=1'))).toEqual(rows(before));
     expect(rows(await setHidden('Studio', false))).toEqual(rows(before));
   });
 
-  it('gives the rows it frees to visible ventures', async () => {
+  it('gives the rows it frees to visible contexts', async () => {
     addCard('alpha-done', 'alpha', { status: 'done', resolvedAt: minutesAgo(60) });
     addComms('alpha-quiet', 'alpha', { state: 'archived', updatedAt: minutesAgo(60) });
     addAudit('card', 'alpha-done');
@@ -396,29 +404,29 @@ describe('snapshot of a hidden venture', () => {
     expect(hidden.recentAudit.map((entry) => entry.targetId)).toEqual(['alpha-done']);
   });
 
-  it('keeps host alerts in view while any venture is', async () => {
+  it('keeps host alerts in view while any context is', async () => {
     addCard('expired-sign-in', 'services', { kind: 'auth_grant', sourceRef: 'health:sub-auth:slot' });
     addAudit('card', 'expired-sign-in');
     const hidden = await setHidden('Studio', true);
     expect(hidden.cards).toMatchObject([{ id: 'expired-sign-in', workspace: 'alpha' }]);
     expect(hidden.recentAudit).toMatchObject([{ targetId: 'expired-sign-in' }]);
     expect(hidden.counts.needsYou).toBe(1);
-    expect(hidden.ventureVisibility.ventures[1].activeItemCount).toBe(0);
+    expect(hidden.contextVisibility.contexts[1].activeItemCount).toBe(0);
     expect(server.store.getCardById('expired-sign-in')?.workspace).toBe('services');
     expect((await setHidden('alpha', true)).cards).toEqual([]);
   });
 
-  it('can be empty, with every venture still listed', async () => {
+  it('can be empty, with every context still listed', async () => {
     seedEveryWorkspace();
-    const { snapshot: hidden } = (await patch({ hiddenVentureIds: ['alpha', 'Studio'] })).json();
+    const { snapshot: hidden } = (await patch({ hiddenContextIds: ['alpha', 'Studio'] })).json();
     expect(hidden.workspaces).toEqual([]);
     expect(shownWorkspaces(hidden)).toEqual(everyList([]));
     expect(hidden.counts).toMatchObject({ needsYou: 0, urgent: 0, pendingDrafts: 0, dueTrackerMe: 0, waitingOnOthers: 0 });
-    expect(hidden.ventureVisibility.ventures).toHaveLength(2);
+    expect(hidden.contextVisibility.contexts).toHaveLength(2);
   });
 });
 
-describe('background work of a hidden venture', () => {
+describe('background work of a hidden context', () => {
   /** Everything the collectors can bring in for one workspace. */
   function newWorkFor(ws: string) {
     askInThread(`thread-${ws}`, `${ws} rollout`, `Which region goes first for ${ws}?`);
@@ -437,13 +445,13 @@ describe('background work of a hidden venture', () => {
     };
   };
 
-  it('collects the same as for a visible one, and shows it the moment the venture is visible', async () => {
+  it('collects the same as for a visible one, and shows it the moment the context is visible', async () => {
     await setHidden('Studio', true);
     newWorkFor('alpha');
     newWorkFor('services');
     const synced = await server.sync.syncNow();
 
-    // Both ventures got the same new work, and only the visible one shows it.
+    // Both contexts got the same new work, and only the visible one shows it.
     const asIfVisible = JSON.parse(JSON.stringify(collected('alpha')).replaceAll('alpha', 'services').replaceAll('ALPHA', 'SERVICES'));
     expect(collected('services')).toEqual(asIfVisible);
     expect(collected('services')).toMatchObject({
@@ -456,7 +464,7 @@ describe('background work of a hidden venture', () => {
     for (const list of ['cards', 'comms', 'trackers', 'workstreams', 'projects'] as const) {
       expect(new Set(synced[list].map((row) => row.workspace)), list).toEqual(new Set(['alpha']));
     }
-    expect(synced.ventureVisibility?.ventures[1]).toMatchObject({ hidden: true, activeItemCount: 3 });
+    expect(synced.contextVisibility?.contexts[1]).toMatchObject({ hidden: true, activeItemCount: 3 });
 
     const sync = vi.spyOn(server.sync, 'syncNow');
     const shown = await setHidden('Studio', false);
@@ -496,7 +504,7 @@ describe('background work of a hidden venture', () => {
     expect([status('services-old'), status('services-new')]).toEqual(['done', 'open']);
   });
 
-  it('does not alert, and showing the venture does not replay what was missed', async () => {
+  it('does not alert, and showing the context does not replay what was missed', async () => {
     const notified: string[] = [];
     vi.spyOn(PushService.prototype, 'notifyForCard').mockImplementation(async ({ threadTitle, title }) => {
       notified.push(threadTitle ?? title);
@@ -513,7 +521,7 @@ describe('background work of a hidden venture', () => {
 
     await setHidden('Studio', true);
     askInThread('t-pricing', 'services pricing', 'Which price should I use?', new Date().toISOString());
-    // A broken connector holds up every venture, so it alerts wherever its card is filed.
+    // A broken connector holds up every context, so it alerts wherever its card is filed.
     sources.health = [{
       id: 'connector:mail', category: 'connector', name: 'Mail', state: 'broken', summary: 'Connection refused',
       detail: null, repairHint: null, lastCheckedAt: minutesAgo(1), lastSuccessAt: null,
@@ -527,6 +535,115 @@ describe('background work of a hidden venture', () => {
     askInThread('t-launch', 'launch page', 'Which headline should I use?', new Date().toISOString());
     expect(await alerts()).toEqual(['Repair Mail', 'alpha rollout', 'launch page']);
   }, 15_000);
+});
+
+describe('the context of a workstream', () => {
+  const url = '/api/workstreams/tracker';
+  const payments = 'alpha:linear:linearProjects:Payments';
+  const site = 'launch:linear:linearProjects:Site';
+  const inLinear = (ws: WorkspaceDefinition, project: string) =>
+    workspace(ws.id, ws.label, { ...ws, trackerSources: ['linear'], linearProjects: [project] });
+  const alphaPayments = inLinear(alpha, 'Payments');
+  const launchSite = inLinear(launch, 'Site');
+
+  const answerWith = (stateName: string) =>
+    linear.mockImplementation(async () => Response.json({ data: { issues: { nodes: ['Payments', 'Site'].map((name) => ({
+      id: name, identifier: 'APP-1', title: name, url: `https://linear.example.test/${name}`, priority: 0,
+      updatedAt: minutesAgo(30), team: { id: 'team', name: 'Team' }, project: { id: name, name },
+      state: { name: stateName, type: 'started', color: '#888888' },
+    })) } } }));
+  const tab = async (refresh = false): Promise<TrackerSnapshot> =>
+    (await server.app.inject(refresh ? { url: `${url}/refresh`, method: 'POST' } : url)).json();
+  const placed = async () =>
+    Object.fromEntries((await tab()).workstreams.map((row) => [row.id, [row.contextId, row.contextLabel]]));
+  const assign = (workstreamId: string, payload: unknown, headers = {}) =>
+    server.app.inject({
+      url: `${url}/${encodeURIComponent(workstreamId)}/context`, method: 'PATCH', payload: payload as object, headers,
+    });
+
+  beforeEach(async () => {
+    linear.mockReset();
+    answerWith('In Progress');
+    configure([alphaPayments, launchSite]);
+    await restart();
+  });
+
+  it('is the one its workspace belongs to until another is picked, which survives a restart', async () => {
+    const byWorkspace = { [payments]: ['alpha', 'Context Alpha'], [site]: ['Studio', 'Studio'] };
+    expect(await placed()).toEqual(byWorkspace);
+
+    const res = await assign(payments, { contextId: 'Studio' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ id: payments, contextId: 'Studio', contextLabel: 'Studio' });
+    const moved = { ...byWorkspace, [payments]: ['Studio', 'Studio'] };
+    // The tab shows it at once. It asks Linear again only when its own reading is due.
+    expect(await placed()).toEqual(moved);
+    expect(linear).toHaveBeenCalledTimes(1);
+    await restart();
+    expect(await placed()).toEqual(moved);
+
+    await assign(payments, { contextId: 'alpha' });
+    await assign(site, { contextId: 'alpha' });
+    await restart();
+    expect(await placed()).toEqual({ ...byWorkspace, [site]: ['alpha', 'Context Alpha'] });
+
+    expect((await assign(site, { contextId: null })).json()).toEqual({ id: site, contextId: 'Studio', contextLabel: 'Studio' });
+    await restart();
+    expect(await placed()).toEqual(byWorkspace);
+  });
+
+  it('decides what hiding covers, while the trackers are still read', async () => {
+    await assign(payments, { contextId: 'Studio' });
+    const { contextVisibility } = await setHidden('Studio', true);
+    answerWith('Ready for QA');
+    const { workstreams } = await tab(true);
+    expect(linear).toHaveBeenCalledTimes(2);
+    expect(workstreams.map((row) => [row.id, row.issues[0].stateName])).toEqual([
+      [payments, 'Ready for QA'], [site, 'Ready for QA'],
+    ]);
+    expect(workstreams.filter((row) => !contextVisibility.hiddenContextIds.includes(row.contextId))).toEqual([]);
+
+    await assign(payments, { contextId: null });
+    const shown = (await tab()).workstreams.filter((row) => !contextVisibility.hiddenContextIds.includes(row.contextId));
+    expect(shown.map((row) => row.id)).toEqual([payments]);
+  });
+
+  it('falls back to the workspace while the picked one is out of workspaces.json', async () => {
+    await assign(payments, { contextId: 'Studio' });
+    configure([alphaPayments]);
+    await restart();
+    expect(await placed()).toEqual({ [payments]: ['alpha', 'Context Alpha'] });
+    configure([alphaPayments, services]);
+    await restart();
+    expect(await placed()).toEqual({ [payments]: ['Studio', 'Studio'] });
+  });
+
+  it.each([
+    [400, payments, { contextId: 'Missing' }],
+    [400, payments, { contextId: 7 }],
+    [400, payments, {}],
+    [400, payments, { contextId: 'Studio', hidden: true }],
+    [404, 'alpha:linear:linearProjects:Gone', { contextId: 'Studio' }],
+  ])('answers %i to a bad request for %s with %j and saves nothing', async (status, workstreamId, payload) => {
+    await assign(payments, { contextId: 'Studio' });
+    const before = await placed();
+    const res = await assign(workstreamId, payload);
+    expect(res.statusCode).toBe(status);
+    expect(res.json().error).toEqual(expect.any(String));
+    expect(await placed()).toEqual(before);
+    expect(server.store.db.prepare('SELECT workstream_key FROM workstream_context_assignments').all()).toEqual([
+      { workstream_key: payments },
+    ]);
+  });
+
+  it('needs the access token when the host has one', async () => {
+    configure([alphaPayments, launchSite], { apiToken: 'test-token' });
+    await restart();
+    expect((await assign(payments, { contextId: 'Studio' })).statusCode).toBe(401);
+    expect(linear).not.toHaveBeenCalled();
+    const headers = { authorization: 'Bearer test-token' };
+    expect((await assign(payments, { contextId: 'Studio' }, headers)).statusCode).toBe(200);
+  });
 });
 
 it('sends a change to every open tab', async () => {
@@ -557,7 +674,7 @@ it('sends a change to every open tab', async () => {
     for (const next of tabs) expect((await next()).cards).toHaveLength(1);
     await setHidden('Studio', true);
     for (const next of tabs) {
-      expect(await next()).toMatchObject({ cards: [], ventureVisibility: { hiddenVentureIds: ['Studio'] } });
+      expect(await next()).toMatchObject({ cards: [], contextVisibility: { hiddenContextIds: ['Studio'] } });
     }
     await setHidden('Studio', false);
     for (const next of tabs) expect((await next()).cards).toHaveLength(1);

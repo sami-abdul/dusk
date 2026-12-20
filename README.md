@@ -10,7 +10,8 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 
 - **Anti-Burial `Needs You` Inbox:** Deduplicates unresolved `NEEDS YOU` closing blocks, failed runs, connector breaks, auth/grant requests, outbound draft approvals, and due tracker batches into persistent cards that stay open even when later worker turns or heartbeats land in the same T3 thread.
 - **Direct T3 Dispatch & Account Switching:** Sends replies, voice-transcribed decisions, lane switches (`min` / `max`), and live provider/model swaps through the official local `t3 thread send` and `t3 thread configure` CLI commands.
-- **Workstreams Board:** Shows every active workstream grouped by workspace isolation boundary with explicit **Blocked on Me**, **Waiting on Others**, and **Running** buckets, open PRs, and compaction risk flags.
+- **Workstreams:** Lists your Plane and Linear projects with their issues, live states and assignees, and the GitHub pull requests that match them. A label says what each review waits on, such as `Review by you` or `Code review blocked on Casey`. The tab shows no T3 threads: the ones that wait on you are in Needs You.
+- **Contexts:** Choose which areas of work the app shows. A hidden one keeps syncing and running in the background.
 - **Per-Item Decisions:** A card with several asks shows each one with the exact default the agent proposes. Take the default, approve, override or hold item by item, take every safe default at once, and send the answers in one message through `POST /api/cards/:id/decide`.
 - **Always-Open Ask and Reply:** The ask is shown in full at the top of the card's conversation and the reply field is always on screen, with file and image uploads, paste, dictation, the model menu and the lane switch.
 - **Rich Agent Output:** Markdown tables, fenced CSV as a searchable table, code blocks, image cards with a viewer, and sandboxed HTML previews render inside the conversation. Raw HTML in a message is never executed.
@@ -51,9 +52,45 @@ Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each
 
 The first folder that has the file wins, so adding the second folder never changes a host that already works. `COMMAND_INBOX_CONFIG` names a settings file directly and overrides both.
 
+### Contexts
+
+A context is an area of work, such as one client or one product. Settings lists them all, each with a switch that shows or hides it. Each workspace is its own context unless it names one, and workspaces with the same `context` are shown and hidden together:
+
+```json
+{
+  "workspaces": [
+    { "id": "alpha", "label": "Alpha", "threadTitlePatterns": ["^alpha"], "commsFilePatterns": ["alpha"], "trackerSources": [] },
+    { "id": "services", "label": "Studio: Services", "context": "Studio", "threadTitlePatterns": ["services"], "commsFilePatterns": ["services"], "trackerSources": ["linear"] },
+    { "id": "launch", "label": "Studio: Launch", "context": "Studio", "threadTitlePatterns": ["launch"], "commsFilePatterns": ["launch"], "trackerSources": [] }
+  ]
+}
+```
+
+`venture` is the older name of this setting. It still works, and `context` wins when a workspace has both.
+
+Hiding a context takes its cards, conversations, workstreams, tracker items, activity and counts out of the app, and its cards send no push alerts. Nothing else changes: sync, automation and storage treat it like any other, so it is up to date the moment you show it again. Alerts about the host, such as a broken connector, show whatever is hidden. `GET /api/snapshot?includeHidden=1` returns hidden rows too.
+
+A workstream belongs to its workspace's context until you pick another one from the menu on its row. The choice is kept in the database and survives a restart. It applies to the Workstreams tab only, so cards and conversations still follow their workspace. Pick the context marked default to undo it.
+
+### Workstreams
+
+The Workstreams tab reads Plane and Linear with the keys in the settings files, and GitHub through the `gh` command's own sign-in. Accounts linked in Connectors do not feed it yet.
+
+| Setting | Goes in | Holds |
+|---|---|---|
+| `LINEAR_API_KEY` | `linear.env` | A Linear API key |
+| `PLANE_API_KEY` | `plane.env` | A Plane API key |
+| `planeBaseUrl`, `planeWorkspaceSlug` | `workspaces.json` | Where Plane runs, and the workspace to read there |
+| `trackerSources` | a workspace | The trackers it uses: `plane`, `linear` or both |
+| `planeProjects`, `planeModules` | a workspace | Plane projects or modules that belong to it |
+| `linearTeams`, `linearProjects`, `linearInitiatives` | a workspace | Linear teams, projects or initiatives that belong to it |
+| `githubRepos`, `githubOrgs` | a workspace | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
+
+The Plane and Linear lists take names, keys or IDs. An item that no list names goes to the first workspace that uses its tracker and has no such list. The server keeps each reading for two minutes, and the browser asks again every two minutes while the tab is open.
+
 ## Optional Host Tools
 
-The app needs T3 Code and, for now, the `t3-history` command from the `wattson-t3` kit, which reads the threads. Point `t3HistoryBin` at it if it is not in the kit's folder. Without it the inbox shows a broken-connector alert; Phase 2 replaces it with T3's own interface.
+The app needs T3 Code. On a host that has the `t3-history` command from the `wattson-t3` kit, it reads that host's threads with it. Point `t3HistoryBin` at the command if it is not in the kit's folder. On any other host, connect T3 under Settings, Connections, and the threads come through T3's own interface.
 
 Four more tools are optional. The app uses the ones a host has and stays quiet about the ones it lacks. `GET /api/health` lists what it found under `capabilities`.
 
@@ -69,22 +106,6 @@ Nothing searches the disk for these. With no `vaultDir` in the settings, the app
 ## Renaming the Product
 
 Edit `BRAND` in `packages/shared/src/brand.ts` and run `pnpm build`. The tab title, sidebar, install name, notifications and messages follow. If you change the logo or the light canvas colour, also run `pnpm icons` and commit the two PNG files. This README, `DESIGN.md`, `PRODUCT.md` and `CLAUDE.md` name the product by hand.
-
-### Ventures
-
-Settings lists every venture with a switch that shows or hides it. Each workspace is its own venture unless it names one, and workspaces with the same `venture` are shown and hidden together:
-
-```json
-{
-  "workspaces": [
-    { "id": "alpha", "label": "Venture Alpha", "threadTitlePatterns": ["^alpha"], "commsFilePatterns": ["alpha"], "trackerSources": [] },
-    { "id": "services", "label": "Studio: Services", "venture": "Studio", "threadTitlePatterns": ["services"], "commsFilePatterns": ["services"], "trackerSources": ["linear"] },
-    { "id": "launch", "label": "Studio: Launch", "venture": "Studio", "threadTitlePatterns": ["launch"], "commsFilePatterns": ["launch"], "trackerSources": [] }
-  ]
-}
-```
-
-Hiding a venture takes its cards, conversations, workstreams, tracker items, activity and counts out of the app, and its cards send no push alerts. Nothing else changes: sync, automation and storage treat it like any other, so it is up to date the moment you show it again. Alerts about the host, such as a broken connector, show whatever is hidden. `GET /api/snapshot?includeHidden=1` returns hidden rows too.
 
 ## Keyboard Shortcuts
 

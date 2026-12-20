@@ -39,7 +39,7 @@ import { useOnboardingSources } from '@/components/onboarding/live-sources';
 import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
 import type { SettingsSectionId } from '@/components/AutomationSettingsView';
 import type { OnboardingFinish } from '@/components/onboarding/onboarding-types';
-import { AllVenturesHidden } from '@/components/settings/AllVenturesHidden';
+import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
@@ -70,11 +70,11 @@ import {
   getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
+import { areAllContextsHidden } from '@/lib/contexts-api';
 import { normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot, TimelineUpdatedEvent, Workstream } from '@/lib/types';
-import { areAllVenturesHidden } from '@/lib/visibility-api';
 
 // Lazy-load secondary views and on-demand dialogs to keep the initial Inbox bundle lightweight
 const WorkstreamsView = lazy(() =>
@@ -832,7 +832,7 @@ export function App() {
 
   const workspaceTabs = useMemo(() => {
     const base = [
-      { value: 'all', label: snapshot?.ventureVisibility?.hiddenVentureIds.length ? 'All visible' : 'All' },
+      { value: 'all', label: snapshot?.contextVisibility?.hiddenContextIds.length ? 'All visible' : 'All' },
     ];
     if (!snapshot) return base;
     return [
@@ -1213,8 +1213,8 @@ export function App() {
                   setAuthNonce((n) => n + 1);
                 }}
               />
-            ) : view !== 'health' && view !== 'settings' && areAllVenturesHidden(snapshot) ? (
-              <AllVenturesHidden onOpenSettings={() => setView('settings')} />
+            ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
+              <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
               <InboxView
                 snapshot={snapshot}
@@ -1239,7 +1239,7 @@ export function App() {
                 <Suspense fallback={<ViewSkeleton view="workstreams" />}>
                   <WorkstreamsView
                     workspaceFilter={workspaceFilter}
-                    visibleWorkspaceIds={snapshot.workspaces.map(ws => ws.id)}
+                    contexts={snapshot.contextVisibility?.contexts}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

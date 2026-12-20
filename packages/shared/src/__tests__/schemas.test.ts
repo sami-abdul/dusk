@@ -4,12 +4,12 @@ import {
   applyClusterOverrides, CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, findMergeCycle, HOST_CAPABILITY_NAMES,
   LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, ROUTE_KINDS, ROUTE_LABELS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
-  type CommsItem, type CommsMessage, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
+  type CommsItem, type CommsMessage, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
   type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type NeedsOperatorItem,
   type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule,
   type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
-  type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot, type VentureVisibilityState,
-  type VentureVisibilityUpdate, type WorkspaceCluster, type WorkspaceDefinition, type WorkspaceSummary, type Workstream,
+  type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot, type WorkspaceCluster,
+  type WorkspaceDefinition, type WorkspaceSummary, type Workstream, type WorkstreamContextUpdate,
 } from '../index.js';
 import * as schemas from '../schemas.js';
 
@@ -25,6 +25,8 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.automationTaskConfigSchema>>().toEqualTypeOf<AutomationTaskConfig>();
     expectTypeOf<Out<typeof schemas.commsItemSchema>>().toEqualTypeOf<CommsItem>();
     expectTypeOf<Out<typeof schemas.commsMessageSchema>>().toEqualTypeOf<CommsMessage>();
+    expectTypeOf<Out<typeof schemas.contextVisibilityStateSchema>>().toEqualTypeOf<ContextVisibilityState>();
+    expectTypeOf<Out<typeof schemas.contextVisibilityUpdateSchema>>().toEqualTypeOf<ContextVisibilityUpdate>();
     expectTypeOf<Out<typeof schemas.dashboardSnapshotSchema>>().toEqualTypeOf<DashboardSnapshot>();
     expectTypeOf<Out<typeof schemas.environmentPatchSchema>>().toEqualTypeOf<EnvironmentPatch>();
     expectTypeOf<Out<typeof schemas.environmentRouteSchema>>().toEqualTypeOf<EnvironmentRoute>();
@@ -46,11 +48,10 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.timelineUpdatedEventSchema>>().toEqualTypeOf<TimelineUpdatedEvent>();
     expectTypeOf<Out<typeof schemas.trackerItemSchema>>().toEqualTypeOf<TrackerItem>();
     expectTypeOf<Out<typeof schemas.trackerSnapshotSchema>>().toEqualTypeOf<TrackerSnapshot>();
-    expectTypeOf<Out<typeof schemas.ventureVisibilityStateSchema>>().toEqualTypeOf<VentureVisibilityState>();
-    expectTypeOf<Out<typeof schemas.ventureVisibilityUpdateSchema>>().toEqualTypeOf<VentureVisibilityUpdate>();
     expectTypeOf<Out<typeof schemas.workspaceDefinitionSchema>>().toEqualTypeOf<WorkspaceDefinition>();
     expectTypeOf<Out<typeof schemas.workspaceSummarySchema>>().toEqualTypeOf<WorkspaceSummary>();
     expectTypeOf<Out<typeof schemas.workstreamSchema>>().toEqualTypeOf<Workstream>();
+    expectTypeOf<Out<typeof schemas.workstreamContextUpdateSchema>>().toEqualTypeOf<WorkstreamContextUpdate>();
   });
 
   it('cover every live event and every host capability', () => {

@@ -1,10 +1,12 @@
-import { workspaceVentureName } from '../config.js';
 import type {
   RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
 } from '../types.js';
 
+/** What the trackers hold. The operator's choice of context is added to each response. */
+export type SourceWorkstream = Omit<TrackerWorkstream, 'contextId' | 'contextLabel'>;
+
 // Optional selectors on each runtime workspace. Existing trackerSources entries need no migration.
-export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'label' | 'venture' | 'group'> {
+export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'label'> {
   trackerSources?: WorkspaceDefinition['trackerSources'];
   planeProjects?: string[];
   planeModules?: string[];
@@ -30,15 +32,16 @@ function matches(entity: Named, ids?: string[]) {
     .some(value => value?.toLowerCase() === id.trim().toLowerCase()));
 }
 
-export function streamFor(ws: TrackerWorkspace, tracker: TrackerWorkstream['tracker'], id: string, title: string, parent?: string): TrackerWorkstream {
+export function streamFor(ws: TrackerWorkspace, tracker: SourceWorkstream['tracker'], id: string, title: string, parent?: string): SourceWorkstream {
   return {
-    id: [ws.id, tracker, id].join(':'), workspaceId: ws.id, ventureId: workspaceVentureName(ws) ?? ws.id,
-    workspaceLabel: ws.label, tracker, title, parent: parent ?? null, issues: [], unmatchedPrs: [],
+    // Assignments are saved under this ID, so it has to stay the same from one read to the next.
+    id: [ws.id, tracker, id].join(':'), workspaceId: ws.id, workspaceLabel: ws.label,
+    tracker, title, parent: parent ?? null, issues: [], unmatchedPrs: [],
   };
 }
 
 class Groups {
-  private readonly streams = new Map<string, TrackerWorkstream>();
+  private readonly streams = new Map<string, SourceWorkstream>();
 
   constructor(private tracker: Tracker, private workspaces: TrackerWorkspace[]) {}
 

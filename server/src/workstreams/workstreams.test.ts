@@ -13,7 +13,7 @@ const config: TrackerConfig = {
   operatorNames: ['Casey', '@operator-login'],
   prReviewerRules: [{ repoPattern: '^studio/core$', label: 'Morgan reviewer' }],
   workspaces: [
-    { id: 'a', label: 'Studio', venture: 'studio', trackerSources: ['plane'], githubRepos: ['studio/core'] },
+    { id: 'a', label: 'Studio', trackerSources: ['plane'], githubRepos: ['studio/core'] },
     { id: 'b', label: 'Tools', trackerSources: ['linear'] },
   ],
 };
@@ -77,7 +77,7 @@ describe('tracker workstreams', () => {
   it('paginates Plane, resolves foreign keys and groups by module or project without dropping completed issues', async () => {
     const rows = await readPlane(config, readKey(), planeFetch);
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toMatchObject({ title: 'Alerts', parent: 'Studio Core', ventureId: 'studio', workspaceId: 'a' });
+    expect(rows[0]).toMatchObject({ title: 'Alerts', parent: 'Studio Core', workspaceId: 'a' });
     expect(rows[0].issues[0]).toMatchObject({
       issueKey: 'PAY-4', title: 'Tune alerts', stateName: 'In Review', stateGroup: 'started', stateColor: state.color,
       assigneeName: 'Morgan', labels: ['Design'], priority: 'low', updatedAt: timestamp,
@@ -113,7 +113,7 @@ describe('tracker workstreams', () => {
     const rows = await readLinear(config, readKey(), linearFetch);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
-      title: 'Invoices', parent: 'Billing', workspaceId: 'b', ventureId: 'b', issues: [{
+      title: 'Invoices', parent: 'Billing', workspaceId: 'b', issues: [{
         issueKey: 'APP-31', stateName: 'Ready for QA', stateColor: '#00ccbb', stateGroup: 'started',
         priority: 'High', assigneeName: 'Casey', labels: ['UI'], url: linearIssue.url, updatedAt: timestamp,
       }],
@@ -236,9 +236,9 @@ describe('source isolation and caching', () => {
   it('never reads unconfigured services or reports missing configuration as a fault', async () => {
     const runGh = vi.fn();
     const request = vi.fn();
-    const get = createTrackerWorkstreamsService({ config, request, runGh });
+    const { get } = createTrackerWorkstreamsService({ config, request, runGh });
     expect(await get()).toEqual({ workstreams: [], configured: [], unavailable: [], syncedAt: null });
-    const unset = createTrackerWorkstreamsService({
+    const { get: unset } = createTrackerWorkstreamsService({
       config: { ...config, workspaces: [{ id: 'empty', label: 'Empty' }] }, request, readKey, runGh,
     });
     expect(await unset()).toEqual({ workstreams: [], configured: [], unavailable: [], syncedAt: null });
@@ -276,6 +276,10 @@ describe('source isolation and caching', () => {
     registerTrackerWorkstreamsRoutes(app, {
       config, runGh, request: planeFetch, now: () => now,
       readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
+      contexts: {
+        assignWorkstream: vi.fn(),
+        placeWorkstreams: rows => rows.map(row => ({ ...row, contextId: row.workspaceId, contextLabel: row.workspaceLabel })),
+      },
     });
     try {
       const url = '/api/workstreams/tracker';
@@ -310,7 +314,7 @@ describe('source isolation and caching', () => {
       if (failed) return Promise.resolve(Response.json({ results: [], next_cursor: 'same', next_page_results: true }));
       return planeFetch(url, init);
     };
-    const get = createTrackerWorkstreamsService({ config, readKey, request, runGh });
+    const { get } = createTrackerWorkstreamsService({ config, readKey, request, runGh });
     const [a, b] = await Promise.all([get(), get(true)]);
     expect(a).toBe(b);
     expect(runGh).toHaveBeenCalledTimes(1);
@@ -323,7 +327,7 @@ describe('source isolation and caching', () => {
 
   it('retains an unmatched PR under its only workspace stream and removes it when closed', async () => {
     const runGh = vi.fn().mockResolvedValueOnce(githubPages()).mockResolvedValueOnce('[]');
-    const get = createTrackerWorkstreamsService({
+    const { get } = createTrackerWorkstreamsService({
       config: { ...config, workspaces: [{ ...config.workspaces[0], planeModules: ['Alerts'] }] },
       readKey, runGh, request: planeFetch,
     });

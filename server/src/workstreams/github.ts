@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import type { ReviewPill, TrackerPullRequest, TrackerWorkstream } from '../types.js';
-import { mapLimited, streamFor, type TrackerConfig, type TrackerWorkspace } from './sources.js';
+import type { ReviewPill, TrackerPullRequest } from '../types.js';
+import { mapLimited, streamFor, type SourceWorkstream, type TrackerConfig, type TrackerWorkspace } from './sources.js';
 
 interface Reviewer { login?: string; name?: string | null; teamName?: string; slug?: string }
 interface Review { author?: Reviewer | null; state: string }
@@ -192,7 +192,7 @@ function repoOwner(workspaces: TrackerWorkspace[], repository: string) {
   return orgs.length === 1 ? orgs[0] : undefined;
 }
 
-function matchingStreams(streams: TrackerWorkstream[], repository: string) {
+function matchingStreams(streams: SourceWorkstream[], repository: string) {
   const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
   const name = slug(repository.split('/')[1] ?? repository);
   return streams.filter(s => slug(s.title) === name || (s.parent && slug(s.parent) === name));
@@ -200,10 +200,10 @@ function matchingStreams(streams: TrackerWorkstream[], repository: string) {
 
 /** Mutates only this refresh's copies. PR bodies, branches and raw reviews never enter the response. */
 export function attachReviews(
-  streams: TrackerWorkstream[], prs: GitHubPr[], config: TrackerConfig,
+  streams: SourceWorkstream[], prs: GitHubPr[], config: TrackerConfig,
   workspaceForRepo?: (repo: string) => string,
 ) {
-  const issues = new Map<string, { stream: TrackerWorkstream; issue: TrackerWorkstream['issues'][number] }[]>();
+  const issues = new Map<string, { stream: SourceWorkstream; issue: SourceWorkstream['issues'][number] }[]>();
   for (const stream of streams) {
     for (const issue of stream.issues) {
       const key = issue.issueKey.toUpperCase();
@@ -213,7 +213,7 @@ export function attachReviews(
     }
   }
   const unmatched: { pr: TrackerPullRequest; owner?: TrackerWorkspace }[] = [];
-  const linked = new Map<string, Set<TrackerWorkstream>>();
+  const linked = new Map<string, Set<SourceWorkstream>>();
   for (const raw of prs) {
     const pr = describePr(raw, config);
     const owner = repoOwner(config.workspaces, pr.repository);
@@ -237,7 +237,7 @@ export function attachReviews(
   }
 
   // Prefer a repository's actual issue links. Keep ambiguous PRs together at workspace level.
-  const byWorkspace = new Map<string, TrackerWorkstream>();
+  const byWorkspace = new Map<string, SourceWorkstream>();
   for (const { pr, owner } of unmatched) {
     const peers = [...(linked.get(pr.repository) ?? [])];
     const candidates = peers.length ? peers : matchingStreams(streams, pr.repository);

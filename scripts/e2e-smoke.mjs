@@ -39,6 +39,9 @@ const ONE_LINE_STREAM_TITLES = `(() => {
   return titles.length > 0 && titles.every((h) => h.getBoundingClientRect().height < 30);
 })()`;
 
+/** The Linear workstream of the tracker fixtures, which belongs to Alpha until it is moved. */
+const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
+
 async function main() {
   const synthetic = await bootSyntheticApp();
   const browser = await openBrowser();
@@ -704,7 +707,7 @@ async function main() {
       }
       check(!/Release Thread|workers running|New workstream|Settle|Open in T3|PAY-42/.test(streams), 'only tracker summaries show before expansion');
       equal(await navBadge('workstreams'), 0, 'no thread count on Workstreams');
-      await cdp.clickText('Payments');
+      await cdp.pointerClick(`${PAYMENTS} > div`, 'the middle of the Payments header');
       await waitText('PAY-42');
       for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
         check(await bodyHas(label), 'expanded workstream shows ' + label);
@@ -853,24 +856,34 @@ async function main() {
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
-    // ── 14. A hidden venture leaves the app while its work keeps arriving ──
-    await section('venture visibility: hide, keep collecting, show again', async () => {
+    // ── 14. A hidden context leaves the app while its work keeps arriving, and takes its workstreams along ──
+    await section('contexts: hide, keep collecting, move a workstream, show again', async () => {
       const openCards = synthetic.store.listCards('open');
       const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
       const beta = openCards.filter((c) => c.workspace === 'ws-beta').length;
       check(beta > 0, 'Beta has an open card to hide');
       const waiting = await navBadge('comms');
-      const toggle = (id) => cdp.click(`[data-venture-toggle="${id}"]`, `${id} switch`);
+      const toggle = (id) => cdp.click(`[data-context-toggle="${id}"]`, `${id} switch`);
       const allLabel = `document.querySelector('[data-workspace="all"]')?.innerText.trim()`;
+      const contextOf = (row) => `document.querySelector(${q(`${row} [data-context-picker]`)})?.innerText.trim()`;
+      const movePayments = async (choice) => {
+        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'context picker');
+        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'context menu');
+        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the context picker leaves the row closed');
+        await cdp.clickText(choice, '[role="menu"]');
+      };
 
       await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
       await goTo('settings');
-      await until(`document.querySelectorAll('[data-venture]').length === 2`, 'Settings lists both ventures');
-      check((await text('[data-venture-visibility]')).includes('Hidden ventures keep syncing and running in the background.'), 'the card says what hiding does');
+      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both contexts');
+      check(
+        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Contexts Choose which work contexts appear in the app. Hidden contexts keep syncing and running in the background.'),
+        'the section is called Contexts and says what hiding does'
+      );
       equal(await js(allLabel), 'All', 'nothing is hidden yet');
       await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
       await toggle('ws-beta');
-      await until(`document.querySelector('[data-venture="ws-beta"]').innerText.includes('Hidden · syncing in background')`, 'the hidden venture says it keeps syncing');
+      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden · syncing in background')`, 'the hidden context says it keeps syncing');
       await until(`!document.querySelector('[data-workspace="ws-beta"]')`, 'Beta leaves the sidebar');
       equal(
         await js(`[${allLabel}, document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')]`),
@@ -880,10 +893,14 @@ async function main() {
       await waitBadge('inbox', alpha);
       await waitBadge('comms', waiting - 1);
       await goTo('workstreams');
-      await waitText('Release Thread', 'the visible workstreams');
-      check(!(await bodyHas('Portal Thread')), 'Workstreams leaves out the hidden venture');
+      await waitText('Payments', 'the visible workstreams');
+      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden context');
+      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the context of its workspace');
+      await movePayments('Beta (hidden)');
+      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden context leaves with it');
+      await waitText('Payments moved to Beta', 'where the workstream went');
 
-      // What a collector stores when the hidden venture gets a new ask
+      // What a collector stores when the hidden context gets a new ask
       synthetic.store.upsertCard({
         ...openCards[0], id: undefined, fingerprint: 'e2e_while_hidden', kind: 'decision', workspace: 'ws-beta',
         title: 'Region', summary: 'Asked while Beta was hidden', body: 'Asked while Beta was hidden',
@@ -897,6 +914,12 @@ async function main() {
       await until(`Boolean(document.querySelector('[data-workspace="ws-beta"]'))`, 'Beta is back in the sidebar');
       await goTo('inbox');
       await waitText('Asked while Beta was hidden', 'the ask that came in while it was hidden');
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('workstreams');
+      await until(`Boolean(document.querySelector(${q(PAYMENTS)})) && document.body.innerText.includes('Accessibility')`, 'showing Beta brings back its own workstream and the one moved there');
+      equal(await js(contextOf(PAYMENTS)), 'Beta', 'the move survives a reload');
+      await movePayments('Alpha (default)');
+      await until(`${contextOf(PAYMENTS)} === 'Alpha'`, 'the default puts it back');
 
       await goTo('settings');
       await toggle('ws-alpha');
@@ -904,16 +927,17 @@ async function main() {
       await waitBadge('inbox', 0);
       for (const view of ['inbox', 'workstreams', 'comms']) {
         await goTo(view);
-        await until(`Boolean(document.querySelector('[data-all-ventures-hidden]'))`, `${view} says every venture is hidden`);
+        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says every context is hidden`);
       }
       await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
       await sleep(300);
-      await noOverflow('phone with every venture hidden');
-      await cdp.click('[data-all-ventures-hidden] button', 'Choose ventures to show');
-      await until(`document.querySelectorAll('[data-venture-hidden]').length === 2`, 'one tap opens the venture list');
-      await noOverflow('phone venture list');
-      await cdp.click('[data-show-all-ventures]', 'Show all');
-      await until(`document.querySelectorAll('[data-venture-hidden], [data-show-all-ventures]').length === 0`, 'Show all brings every venture back');
+      await noOverflow('phone with every context hidden');
+      await cdp.click('[data-all-contexts-hidden] button', 'Choose contexts to show');
+      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the context list');
+      await noOverflow('phone context list');
+      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all contexts', 'the button names what it shows');
+      await cdp.click('[data-show-all-contexts]', 'Show all contexts');
+      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all contexts brings every one back');
       await waitBadge('inbox', alpha + beta + 1);
       await goTo('inbox');
       await until(QUEUE_ON_SCREEN, 'the queue is back');

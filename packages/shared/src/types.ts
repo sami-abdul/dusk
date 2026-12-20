@@ -5,12 +5,12 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
-import type { VentureVisibilityState } from './contracts/ventures.js';
+import type { ContextVisibilityState } from './contracts/contexts.js';
 
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/onboarding.js';
-export * from './contracts/ventures.js';
+export * from './contracts/contexts.js';
 export * from './contracts/workstreams.js';
 
 export type Priority = 'urgent' | 'high' | 'normal' | 'low';
@@ -37,10 +37,10 @@ export interface WorkspaceSummary {
 
 /** A workspace with the host's routing rules. Only the server uses the patterns. */
 export interface WorkspaceDefinition extends WorkspaceSummary {
-  /** Workspaces with the same venture are shown and hidden together. Unset, a workspace is its own venture. */
+  /** Workspaces that name the same context are shown and hidden together. Unset, a workspace is its own context. */
+  context?: string;
+  /** The older name of `context`. Read when `context` is not set. */
   venture?: string;
-  /** Another name for `venture`, which wins when both are set. */
-  group?: string;
   threadTitlePatterns: string[];
   commsFilePatterns: string[];
   teamMemberNames?: string[];
@@ -361,10 +361,10 @@ export interface DashboardSnapshot {
   tailscaleUrl: string;
   workspaces: WorkspaceSummary[];
   /**
-   * Every configured venture, hidden ones too. Rows and counts in the rest of the snapshot leave hidden
-   * ventures out. Missing on servers older than this setting.
+   * Every configured context, hidden ones too. Rows and counts in the rest of the snapshot leave hidden
+   * contexts out. Missing on servers older than this setting.
    */
-  ventureVisibility?: VentureVisibilityState;
+  contextVisibility?: ContextVisibilityState;
   counts: {
     needsYou: number;
     urgent: number;

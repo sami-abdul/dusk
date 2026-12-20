@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronsDownUp, ChevronsUpDown, ListChecks, RefreshCw, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { toast } from '@/components/liquid-glass/glass-toast';
 import { ViewSkeleton } from '@/components/LoadingSkeleton';
 import { formatRelativeTime } from '@/lib/api';
-import { fetchWorkstreams, type TrackerSnapshot, type Tracker } from '@/lib/workstreams-api';
+import { assignContext, fetchWorkstreams, type Tracker, type TrackerSnapshot } from '@/lib/workstreams-api';
+import type { AssignContext } from './workstreams/ContextPicker';
 import { WorkstreamList } from './workstreams/WorkstreamRow';
 import { filterWorkstreams, toggleStream, type Focus, type WorkstreamFilters } from './workstreams/filters';
 
-type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'visibleWorkspaceIds'>;
+type WorkstreamsViewProps = Pick<WorkstreamFilters, 'workspaceFilter' | 'contexts'>;
 
 export function WorkstreamsView(props: WorkstreamsViewProps) {
   const [data, setData] = useState<TrackerSnapshot>();
@@ -48,22 +50,44 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     };
   }, [load]);
 
+  const assign: AssignContext = async (row, contextId) => {
+    try {
+      const saved = await assignContext(row.id, contextId);
+      setData(shown => shown && {
+        ...shown, workstreams: shown.workstreams.map(w => w.id === saved.id ? { ...w, ...saved } : w),
+      });
+      if (props.contexts?.some(context => context.hidden && context.contextId === saved.contextId)) {
+        toast.info(`${row.title} moved to ${saved.contextLabel}`, {
+          description: 'That context is hidden. Show it in Settings to see this workstream again.',
+        });
+      }
+    } catch (err) {
+      toast.error(`Could not move ${row.title}. ${err instanceof Error ? err.message : 'Server unavailable'}`);
+    }
+    // A read that was already on its way may still carry the old context, so start it again.
+    if (current.current) {
+      current.current.abort();
+      current.current = null;
+      void load();
+    }
+  };
+
   if (!data && !failed) return <ViewSkeleton view="workstreams" />;
-  return <WorkstreamsBoard {...props} data={data} failed={failed} busy={busy} refresh={() => void load(true)} />;
+  return <WorkstreamsBoard {...props} data={data} failed={failed} busy={busy} refresh={() => void load(true)} assign={assign} />;
 }
 
 const control = 'h-9 min-w-0 rounded-xl border border-hairline-strong bg-surface px-3 text-body text-ink focus-visible:border-brand';
 const sourceNames = { plane: 'Plane', linear: 'Linear', github: 'GitHub' };
 
-export function WorkstreamsBoard({ data, busy, failed, refresh, workspaceFilter, visibleWorkspaceIds }:
-  WorkstreamsViewProps & { data?: TrackerSnapshot; busy: boolean; failed: boolean; refresh: () => void }) {
+export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspaceFilter, contexts }:
+  WorkstreamsViewProps & { data?: TrackerSnapshot; busy: boolean; failed: boolean; refresh: () => void; assign: AssignContext }) {
   const [query, setQuery] = useState('');
   const [tracker, setTracker] = useState<Tracker | 'all'>('all');
   const [focus, setFocus] = useState<Focus>('active');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const rows = useMemo(() => filterWorkstreams(data?.workstreams ?? [], {
-    workspaceFilter, visibleWorkspaceIds, query, tracker, focus,
-  }), [data, workspaceFilter, visibleWorkspaceIds, query, tracker, focus]);
+    workspaceFilter, contexts, query, tracker, focus,
+  }), [data, workspaceFilter, contexts, query, tracker, focus]);
   const allExpanded = rows.length > 0 && rows.every(row => expanded.has(row.id));
   const unavailable = data?.unavailable.map(s => sourceNames[s]).join(', ');
   const configured = !!data?.configured.length;
@@ -118,7 +142,8 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, workspaceFilter,
           </div>
         )}
         {rows.length ? (
-          <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setExpanded(ids => toggleStream(ids, id))} />
+          <WorkstreamList rows={rows} expanded={expanded} onToggle={id => setExpanded(ids => toggleStream(ids, id))}
+            contexts={contexts ?? []} onAssign={assign} />
         ) : !error && (
           <div role="status" className="mt-6 rounded-2xl border border-hairline bg-surface-subtle px-5 py-12 text-center">
             <ListChecks className="mx-auto mb-3 size-6 text-brand" aria-hidden />

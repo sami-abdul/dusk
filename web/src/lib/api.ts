@@ -153,17 +153,17 @@ export function isValidDashboardSnapshot(value: unknown): value is DashboardSnap
   if (!isValidArrayOf(value.recentAudit, (a) => typeof a.id === 'string')) {
     return false;
   }
-  const visibility = value.ventureVisibility;
+  const visibility = value.contextVisibility;
   if (
     visibility !== undefined &&
     !(
       isPlainRecord(visibility) &&
-      Array.isArray(visibility.hiddenVentureIds) &&
+      Array.isArray(visibility.hiddenContextIds) &&
       Array.isArray(visibility.hiddenWorkspaceIds) &&
       isValidArrayOf(
-        visibility.ventures,
+        visibility.contexts,
         (v) =>
-          typeof v.ventureId === 'string' &&
+          typeof v.contextId === 'string' &&
           typeof v.label === 'string' &&
           typeof v.hidden === 'boolean' &&
           Array.isArray(v.workspaceIds)

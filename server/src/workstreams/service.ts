@@ -1,7 +1,7 @@
 import { readEnvValue } from '../collectors/tracker-credentials.js';
-import type { Tracker, TrackerSnapshot, TrackerWorkstream } from '../types.js';
+import type { Tracker, TrackerSnapshot } from '../types.js';
 import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
-import { readLinear, readPlane, type TrackerConfig } from './sources.js';
+import { readLinear, readPlane, type SourceWorkstream, type TrackerConfig } from './sources.js';
 
 export interface TrackerDependencies {
   config: TrackerConfig;
@@ -14,16 +14,18 @@ export interface TrackerDependencies {
 
 export const CACHE_MS = 120_000;
 
+export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstreams: SourceWorkstream[] };
+
 export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const { config, request = fetch, readKey = readEnvValue, now = Date.now } = deps;
-  let snapshot: TrackerSnapshot | undefined;
+  let snapshot: SourceSnapshot | undefined;
   let expiresAt = 0;
-  let pending: Promise<TrackerSnapshot> | undefined;
-  const previous = new Map<Tracker, { rows: TrackerWorkstream[]; at: number }>();
+  let pending: Promise<SourceSnapshot> | undefined;
+  const previous = new Map<Tracker, { rows: SourceWorkstream[]; at: number }>();
   let previousPrs: GitHubPr[] = [];
 
-  async function refresh(): Promise<TrackerSnapshot> {
-    const sources = new Map<Tracker, () => Promise<TrackerWorkstream[]>>();
+  async function refresh(): Promise<SourceSnapshot> {
+    const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
     const enabled = (tracker: Tracker) => config.workspaces.some(ws => ws.trackerSources?.includes(tracker));
     const plane = enabled('plane') && config.planeBaseUrl && config.planeWorkspaceSlug &&
       readKey(config.planeEnvFile, ['PLANE_API_KEY']);
@@ -42,7 +44,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       Promise.allSettled([...sources.values()].map(load => load())),
       readGitHub(config, deps.runGh, previousPrs),
     ]);
-    const workstreams: TrackerWorkstream[] = [];
+    const workstreams: SourceWorkstream[] = [];
     const times: number[] = [];
     results.forEach((result, index) => {
       const tracker = configured[index];
@@ -64,7 +66,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     };
   }
 
-  return function getTrackerWorkstreams(force = false) {
+  function get(force = false) {
     if (pending) return pending;
     if (!force && snapshot && now() < expiresAt) return Promise.resolve(snapshot);
     pending = refresh().then(result => {
@@ -73,5 +75,11 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       return result;
     }).finally(() => { pending = undefined; });
     return pending;
+  }
+
+  return {
+    get,
+    /** The last read, however old. Asks the trackers only when there has been none. */
+    latest: () => snapshot ? Promise.resolve(snapshot) : get(),
   };
 }

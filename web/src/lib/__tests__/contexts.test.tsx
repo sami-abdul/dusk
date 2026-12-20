@@ -5,32 +5,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveWorkspaceFilter } from '@/App';
 import { AutomationSettingsView } from '@/components/AutomationSettingsView';
 import { toast } from '@/components/liquid-glass/glass-toast';
-import { AllVenturesHidden } from '@/components/settings/AllVenturesHidden';
-import { VentureVisibilitySection } from '@/components/settings/VentureVisibilitySection';
+import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
+import { ContextsSection } from '@/components/settings/ContextsSection';
 import { isValidDashboardSnapshot } from '@/lib/api';
 import { computeRailBadges } from '@/lib/badges';
+import { areAllContextsHidden } from '@/lib/contexts-api';
 import { FluidProvider } from '@/lib/fluid-provider';
-import type { DashboardSnapshot, InboxCard, VentureVisibilityEntry } from '@/lib/types';
-import { areAllVenturesHidden } from '@/lib/visibility-api';
+import type { ContextVisibilityEntry, DashboardSnapshot, InboxCard } from '@/lib/types';
 
-const venture = (ventureId: string, extra: Partial<VentureVisibilityEntry>): VentureVisibilityEntry => ({
-  ventureId, label: ventureId, description: null, workspaceIds: [ventureId], hidden: false,
+const context = (contextId: string, extra: Partial<ContextVisibilityEntry>): ContextVisibilityEntry => ({
+  contextId, label: contextId, description: null, workspaceIds: [contextId], hidden: false,
   backgroundSyncActive: true, activeItemCount: 0, updatedAt: null, ...extra,
 });
-const ventures = [
-  venture('alpha', { label: 'Venture Alpha', description: 'Client delivery', activeItemCount: 2 }),
-  venture('Studio', { description: 'Studio: Services, Studio: Launch', workspaceIds: ['services', 'launch'] }),
+const contexts = [
+  context('alpha', { label: 'Context Alpha', description: 'Client delivery', activeItemCount: 2 }),
+  context('Studio', { description: 'Studio: Services, Studio: Launch', workspaceIds: ['services', 'launch'] }),
 ];
 const workspace = (id: string) => ({ id, label: id, threadTitlePatterns: [], commsFilePatterns: [], trackerSources: [] });
 
-/** What the server sends while these ventures are hidden: their rows are already left out. */
-function snapshotWith(...hiddenVentureIds: string[]): DashboardSnapshot {
-  const entries = ventures.map((entry) => ({ ...entry, hidden: hiddenVentureIds.includes(entry.ventureId) }));
+/** What the server sends while these contexts are hidden: their rows are already left out. */
+function snapshotWith(...hiddenContextIds: string[]): DashboardSnapshot {
+  const entries = contexts.map((entry) => ({ ...entry, hidden: hiddenContextIds.includes(entry.contextId) }));
   const shown = entries.filter((entry) => !entry.hidden).flatMap((entry) => entry.workspaceIds);
   return {
     syncedAt: '2026-01-01T00:00:00Z', hostName: '', tailscaleUrl: '', workspaces: shown.map(workspace),
-    ventureVisibility: {
-      ventures: entries, hiddenVentureIds,
+    contextVisibility: {
+      contexts: entries, hiddenContextIds,
       hiddenWorkspaceIds: entries.filter((entry) => entry.hidden).flatMap((entry) => entry.workspaceIds),
     },
     counts: {
@@ -50,9 +50,9 @@ function snapshotWith(...hiddenVentureIds: string[]): DashboardSnapshot {
     voiceStatus: { available: false, model: '' },
   };
 }
-const saved = (...hiddenVentureIds: string[]) => {
-  const snapshot = snapshotWith(...hiddenVentureIds);
-  return Response.json({ ok: true, ...snapshot.ventureVisibility, backgroundSyncNote: '', snapshot });
+const saved = (...hiddenContextIds: string[]) => {
+  const snapshot = snapshotWith(...hiddenContextIds);
+  return Response.json({ ok: true, ...snapshot.contextVisibility, backgroundSyncNote: '', snapshot });
 };
 
 const http = vi.fn<typeof fetch>();
@@ -81,7 +81,7 @@ async function mount(initial = snapshotWith()) {
   function App() {
     const [snapshot, setSnapshot] = useState(initial);
     receive = setSnapshot;
-    view = VentureVisibilitySection({ visibility: snapshot.ventureVisibility, onSnapshot: setSnapshot });
+    view = ContextsSection({ visibility: snapshot.contextVisibility, onSnapshot: setSnapshot });
     return null;
   }
   root = createRoot({
@@ -114,10 +114,10 @@ async function press(key: string, value: unknown = true) {
   await act(async () => onClick());
 }
 
-const toggle = (id: string) => press('data-venture-toggle', id);
-const isVisible = (id: string) => control('data-venture-toggle', id)?.['aria-checked'];
+const toggle = (id: string) => press('data-context-toggle', id);
+const isVisible = (id: string) => control('data-context-toggle', id)?.['aria-checked'];
 const requests = () => http.mock.calls.map(([url, init]) => [init?.method ?? 'GET', url, init?.body && JSON.parse(String(init.body))]);
-const patchOf = (change: unknown) => ['PATCH', '/api/settings/ventures', change];
+const patchOf = (change: unknown) => ['PATCH', '/api/settings/contexts', change];
 const reread = ['GET', '/api/snapshot', undefined];
 
 function holdResponse() {
@@ -126,20 +126,20 @@ function holdResponse() {
   return async (res: Response) => act(async () => release(res));
 }
 
-describe('venture visibility settings', () => {
-  it('lists every venture with what it holds', async () => {
+describe('Contexts in Settings', () => {
+  it('lists every context with what it holds', async () => {
     await mount(snapshotWith('Studio'));
     const html = markup();
     for (const text of [
-      'Venture visibility',
-      'Choose which ventures appear in the app. Hidden ventures keep syncing and running in the background.',
-      'Venture Alpha', 'Client delivery', '2 waiting', 'Studio: Services, Studio: Launch', '2 workspaces',
+      '>Contexts</h2>',
+      'Choose which work contexts appear in the app. Hidden contexts keep syncing and running in the background.',
+      'Context Alpha', 'Client delivery', '2 waiting', 'Studio: Services, Studio: Launch', '2 workspaces',
     ]) expect(html).toContain(text);
     expect(html).not.toContain('1 workspace');
     expect(html).not.toContain('0 waiting');
     expect(html.match(/Hidden · syncing in background/g)).toHaveLength(1);
-    expect(control('data-venture-toggle', 'alpha')).toMatchObject({
-      role: 'switch', 'aria-checked': true, 'aria-label': 'Show Venture Alpha',
+    expect(control('data-context-toggle', 'alpha')).toMatchObject({
+      role: 'switch', 'aria-checked': true, 'aria-label': 'Show Context Alpha',
     });
     expect(isVisible('Studio')).toBe(false);
   });
@@ -148,10 +148,10 @@ describe('venture visibility settings', () => {
     const settings = (snapshot: DashboardSnapshot) =>
       markup(<AutomationSettingsView snapshot={snapshot} onSnapshot={() => {}} />);
     const html = settings(snapshotWith());
-    expect(html).toContain('data-venture="alpha"');
-    expect(html.indexOf('Venture visibility')).toBeLessThan(html.indexOf('ci-skeleton'));
-    // A server from before this setting sends no ventures.
-    expect(settings({ ...snapshotWith(), ventureVisibility: undefined })).not.toContain('Venture visibility');
+    expect(html).toContain('data-context="alpha"');
+    expect(html.indexOf('>Contexts</h2>')).toBeLessThan(html.indexOf('ci-skeleton'));
+    // A server from before this setting sends no contexts.
+    expect(settings({ ...snapshotWith(), contextVisibility: undefined })).not.toContain('>Contexts</h2>');
   });
 
   it('shows a choice at once and keeps it when the save succeeds', async () => {
@@ -160,15 +160,15 @@ describe('venture visibility settings', () => {
     await toggle('Studio');
     expect(isVisible('Studio')).toBe(false);
     expect(markup()).toContain('Hidden · syncing in background');
-    expect(control('data-venture-toggle', 'Studio')?.['aria-busy']).toBe(true);
+    expect(control('data-context-toggle', 'Studio')?.['aria-busy']).toBe(true);
     // A live update sent before the save must not flip the switch back.
     await act(async () => receive(snapshotWith()));
     expect(isVisible('Studio')).toBe(false);
 
     await release(saved('Studio'));
     expect(isVisible('Studio')).toBe(false);
-    expect(control('data-venture-toggle', 'Studio')?.['aria-busy']).toBeUndefined();
-    expect(requests()).toEqual([patchOf({ ventureId: 'Studio', hidden: true })]);
+    expect(control('data-context-toggle', 'Studio')?.['aria-busy']).toBeUndefined();
+    expect(requests()).toEqual([patchOf({ contextId: 'Studio', hidden: true })]);
 
     http.mockResolvedValueOnce(saved());
     await toggle('Studio');
@@ -181,17 +181,17 @@ describe('venture visibility settings', () => {
     const release = holdResponse();
     await toggle('Studio');
     expect(isVisible('Studio')).toBe(false);
-    await release(Response.json({ error: 'Unknown venture: Studio' }, { status: 400 }));
+    await release(Response.json({ error: 'Unknown context: Studio' }, { status: 400 }));
     expect(isVisible('Studio')).toBe(true);
     expect(markup()).toContain('role="alert"');
-    expect(markup()).toContain('Could not hide Studio. Unknown venture: Studio');
+    expect(markup()).toContain('Could not hide Studio. Unknown context: Studio');
     expect(requests()).toHaveLength(1);
 
     http.mockResolvedValueOnce(saved('Studio'));
-    await press('data-retry-venture');
+    await press('data-retry-context');
     expect(isVisible('Studio')).toBe(false);
     expect(markup()).not.toContain('role="alert"');
-    expect(requests()).toEqual(Array(2).fill(patchOf({ ventureId: 'Studio', hidden: true })));
+    expect(requests()).toEqual(Array(2).fill(patchOf({ contextId: 'Studio', hidden: true })));
   });
 
   it.each([
@@ -213,8 +213,8 @@ describe('venture visibility settings', () => {
     expect(isVisible('Studio')).toBe(false);
     expect(markup()).toContain('Could not show Studio.');
     expect(requests()).toEqual([
-      patchOf({ ventureId: 'Studio', hidden: true }), reread,
-      patchOf({ ventureId: 'Studio', hidden: false }), reread,
+      patchOf({ contextId: 'Studio', hidden: true }), reread,
+      patchOf({ contextId: 'Studio', hidden: false }), reread,
     ]);
   });
 
@@ -223,7 +223,7 @@ describe('venture visibility settings', () => {
     http.mockRejectedValue(new TypeError('Failed to fetch'));
     await toggle('alpha');
     expect(isVisible('alpha')).toBe(true);
-    expect(markup()).toContain('Could not hide Venture Alpha. Failed to fetch');
+    expect(markup()).toContain('Could not hide Context Alpha. Failed to fetch');
   });
 
   it('reports a failure that arrives after leaving Settings', async () => {
@@ -232,10 +232,10 @@ describe('venture visibility settings', () => {
     await toggle('alpha');
     await unmount();
     await release(Response.json({ error: 'Storage is full' }, { status: 400 }));
-    expect(toast.error).toHaveBeenCalledWith('Could not hide Venture Alpha. Storage is full');
+    expect(toast.error).toHaveBeenCalledWith('Could not hide Context Alpha. Storage is full');
   });
 
-  it('saves each venture on its own and ignores a second press while one is saving', async () => {
+  it('saves each context on its own and ignores a second press while one is saving', async () => {
     await mount();
     const releaseStudio = holdResponse();
     const releaseAlpha = holdResponse();
@@ -244,7 +244,7 @@ describe('venture visibility settings', () => {
     await toggle('alpha');
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([false, false]);
     expect(requests()).toEqual([
-      patchOf({ ventureId: 'Studio', hidden: true }), patchOf({ ventureId: 'alpha', hidden: true }),
+      patchOf({ contextId: 'Studio', hidden: true }), patchOf({ contextId: 'alpha', hidden: true }),
     ]);
     await releaseAlpha(saved('alpha', 'Studio'));
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([false, false]);
@@ -253,22 +253,23 @@ describe('venture visibility settings', () => {
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([true, false]);
   });
 
-  it('shows all ventures with one press', async () => {
+  it('shows all contexts with one press', async () => {
     await mount();
-    expect(control('data-show-all-ventures', true)).toBeUndefined();
+    expect(control('data-show-all-contexts', true)).toBeUndefined();
     await act(async () => receive(snapshotWith('alpha', 'Studio')));
+    expect(control('data-show-all-contexts', true)?.children).toBe('Show all contexts');
     const release = holdResponse();
-    await press('data-show-all-ventures');
+    await press('data-show-all-contexts');
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([true, true]);
-    expect(control('data-show-all-ventures', true)).toBeUndefined();
+    expect(control('data-show-all-contexts', true)).toBeUndefined();
     await release(Response.json({ error: 'Rejected' }, { status: 400 }));
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([false, false]);
-    expect(markup()).toContain('Could not show all ventures. Rejected');
+    expect(markup()).toContain('Could not show all contexts. Rejected');
 
     http.mockResolvedValueOnce(saved());
-    await press('data-show-all-ventures');
+    await press('data-show-all-contexts');
     expect([isVisible('Studio'), isVisible('alpha')]).toEqual([true, true]);
-    expect(requests()).toEqual(Array(2).fill(patchOf({ hiddenVentureIds: [] })));
+    expect(requests()).toEqual(Array(2).fill(patchOf({ hiddenContextIds: [] })));
   });
 
   it('follows a change made in another tab', async () => {
@@ -288,29 +289,29 @@ describe('the rest of the app', () => {
     expect(resolveWorkspaceFilter('alpha', snapshotWith('Studio').workspaces)).toBe('alpha');
   });
 
-  it('counts only visible ventures in the badges, and all of them again once shown', () => {
+  it('counts only visible contexts in the badges, and all of them again once shown', () => {
     const inbox = (snapshot: DashboardSnapshot) => computeRailBadges(snapshot, 'all').inbox.count;
     expect([snapshotWith(), snapshotWith('Studio'), snapshotWith('alpha', 'Studio')].map(inbox)).toEqual([3, 1, 0]);
   });
 
-  it('offers the way back when every venture is hidden', () => {
-    expect([snapshotWith(), snapshotWith('Studio'), snapshotWith('alpha', 'Studio')].map(areAllVenturesHidden))
+  it('offers the way back when every context is hidden', () => {
+    expect([snapshotWith(), snapshotWith('Studio'), snapshotWith('alpha', 'Studio')].map(areAllContextsHidden))
       .toEqual([false, false, true]);
-    expect(areAllVenturesHidden({ ...snapshotWith(), ventureVisibility: undefined })).toBe(false);
+    expect(areAllContextsHidden({ ...snapshotWith(), contextVisibility: undefined })).toBe(false);
     const openSettings = vi.fn();
-    const empty = AllVenturesHidden({ onOpenSettings: openSettings });
-    expect(markup(empty)).toContain('All ventures are hidden');
+    const empty = AllContextsHidden({ onOpenSettings: openSettings });
+    expect(markup(empty)).toContain('All contexts are hidden');
     control('onClick', openSettings, empty)!.onClick!();
     expect(openSettings).toHaveBeenCalledOnce();
   });
 
-  it('refuses a snapshot whose venture list is malformed', () => {
-    const state = snapshotWith().ventureVisibility!;
+  it('refuses a snapshot whose context list is malformed', () => {
+    const state = snapshotWith().contextVisibility!;
     expect(isValidDashboardSnapshot(snapshotWith('Studio'))).toBe(true);
-    expect(isValidDashboardSnapshot({ ...snapshotWith(), ventureVisibility: undefined })).toBe(true);
-    for (const ventureVisibility of [
-      null, [], {}, { ...state, ventures: {} }, { ...state, hiddenVentureIds: null },
-      { ...state, ventures: [{ ...state.ventures[0], hidden: 'no' }] },
-    ]) expect(isValidDashboardSnapshot({ ...snapshotWith(), ventureVisibility })).toBe(false);
+    expect(isValidDashboardSnapshot({ ...snapshotWith(), contextVisibility: undefined })).toBe(true);
+    for (const contextVisibility of [
+      null, [], {}, { ...state, contexts: {} }, { ...state, hiddenContextIds: null },
+      { ...state, contexts: [{ ...state.contexts[0], hidden: 'no' }] },
+    ]) expect(isValidDashboardSnapshot({ ...snapshotWith(), contextVisibility })).toBe(false);
   });
 });

@@ -6,7 +6,9 @@ import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { useFluidHover, useRegisterFluidHoverItem, type UseFluidHoverReturn } from '@/hooks/use-fluid-hover';
 import { formatRelativeTime, safeHttpUrl } from '@/lib/api';
 import { spring } from '@/lib/springs';
+import type { ContextVisibilityEntry } from '@/lib/types';
 import type { ReviewPill, TrackerIssue, TrackerPullRequest, TrackerWorkstream } from '@/lib/workstreams-api';
+import { ContextPicker, type AssignContext } from './ContextPicker';
 import { summarize } from './filters';
 
 const tones: Record<ReviewPill['kind'], Tone> = {
@@ -121,59 +123,65 @@ interface RowProps {
   registerItem: UseFluidHoverReturn['registerItem'];
   expanded: boolean;
   onToggle: () => void;
+  contexts: readonly ContextVisibilityEntry[];
+  onAssign: AssignContext;
 }
 
-export function WorkstreamRow({ row, index, registerItem, expanded, onToggle }: RowProps) {
-  const ref = useRef<HTMLButtonElement>(null);
+export function WorkstreamRow({ row, index, registerItem, expanded, onToggle, contexts, onAssign }: RowProps) {
+  const ref = useRef<HTMLDivElement>(null);
   useRegisterFluidHoverItem(registerItem, index, ref);
   const reduced = useReducedMotion();
   const id = useId();
   const { reviews, states } = summarize(row);
+  const origin = [row.workspaceLabel !== row.contextLabel && row.workspaceLabel, row.parent].filter(Boolean).join(' · ');
   return (
     <section data-workstream-id={row.id} className="relative min-w-0">
-      <h2>
-        <button ref={ref} type="button" aria-expanded={expanded} aria-controls={id} onClick={onToggle}
-          className="relative flex w-full cursor-pointer items-start gap-2.5 rounded-lg px-3 py-5 text-left focus-visible:outline-offset-[-2px] sm:gap-3 sm:px-4">
-          <motion.span initial={false} animate={{ rotate: expanded ? 90 : 0 }} transition={spring.fast}
-            className="mt-0.5 shrink-0 text-ink-secondary">
-            <ChevronRight className="size-4" aria-hidden />
-          </motion.span>
-          <span className="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-x-6 gap-y-3">
-            <span className="flex min-w-0 flex-[1_1_20rem] flex-col gap-2">
-              <span className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-                <span data-workstream-title className="text-title font-semibold tracking-tight [overflow-wrap:anywhere]">{row.title}</span>
-                <ToneBadge tone="neutral">{{ plane: 'Plane', linear: 'Linear', github: 'GitHub' }[row.tracker]}</ToneBadge>
-                <ToneBadge className="border border-hairline-strong" style={{ backgroundColor: 'var(--surface)' }}>{row.workspaceLabel}</ToneBadge>
-              </span>
-              {row.parent && <span className="text-caption text-ink-secondary [overflow-wrap:anywhere]">{row.parent}</span>}
-              {row.issues.length > 0 && (
-                <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-ink-secondary tabular-nums">
-                  <span className="font-medium">{row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}</span>
-                  {states.map(([name, { count, color }]) => (
-                    <span key={name} className="inline-flex items-center gap-1.5 [overflow-wrap:anywhere]">
-                      <StatusDot color={color} />{count} {name}
-                    </span>
-                  ))}
-                </span>
-              )}
-            </span>
-            {reviews.length > 0 && (
-              <span className="flex min-w-0 max-w-full flex-wrap gap-1.5 @2xl:max-w-[45%] @2xl:justify-end">
-                {reviews.map(pill => (
-                  <span key={pill.label} className="inline-flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-caption font-medium"
-                    style={TONE_STYLES[tones[pill.kind]]}>
-                    <GitPullRequest aria-hidden className="size-3.5 shrink-0" />
-                    <span className="[overflow-wrap:anywhere]">
-                      {pill.count > 1 && pill.count + ' · '}
-                      {pill.label.replace(/^PR open · /, '').replace(/^Code review blocked on /, 'Blocked on ')}
-                    </span>
+      <div ref={ref} className="relative flex items-start gap-2.5 px-3 py-5 sm:gap-3 sm:px-4">
+        <motion.span initial={false} animate={{ rotate: expanded ? 90 : 0 }} transition={spring.fast}
+          className="mt-0.5 shrink-0 text-ink-secondary">
+          <ChevronRight className="size-4" aria-hidden />
+        </motion.span>
+        <div className="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-x-6 gap-y-3">
+          <div className="flex min-w-0 flex-[1_1_20rem] flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+              <h2 className="min-w-0 text-title font-semibold tracking-tight">
+                {/* Its overlay covers the header, so a press anywhere but the context picker opens the row. */}
+                <button type="button" aria-expanded={expanded} aria-controls={id} onClick={onToggle}
+                  className="cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-brand">
+                  <span data-workstream-title className="[overflow-wrap:anywhere]">{row.title}</span>
+                </button>
+              </h2>
+              <ToneBadge tone="neutral">{{ plane: 'Plane', linear: 'Linear', github: 'GitHub' }[row.tracker]}</ToneBadge>
+              <ContextPicker row={row} contexts={contexts} onAssign={onAssign} />
+            </div>
+            {origin && <p className="text-caption text-ink-secondary [overflow-wrap:anywhere]">{origin}</p>}
+            {row.issues.length > 0 && (
+              <p className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-caption text-ink-secondary tabular-nums">
+                <span className="font-medium">{row.issues.length} {row.issues.length === 1 ? 'issue' : 'issues'}</span>
+                {states.map(([name, { count, color }]) => (
+                  <span key={name} className="inline-flex items-center gap-1.5 [overflow-wrap:anywhere]">
+                    <StatusDot color={color} />{count} {name}
                   </span>
                 ))}
-              </span>
+              </p>
             )}
-          </span>
-        </button>
-      </h2>
+          </div>
+          {reviews.length > 0 && (
+            <div className="flex min-w-0 max-w-full flex-wrap gap-1.5 @2xl:max-w-[45%] @2xl:justify-end">
+              {reviews.map(pill => (
+                <span key={pill.label} className="inline-flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-caption font-medium"
+                  style={TONE_STYLES[tones[pill.kind]]}>
+                  <GitPullRequest aria-hidden className="size-3.5 shrink-0" />
+                  <span className="[overflow-wrap:anywhere]">
+                    {pill.count > 1 && pill.count + ' · '}
+                    {pill.label.replace(/^PR open · /, '').replace(/^Code review blocked on /, 'Blocked on ')}
+                  </span>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
       <div id={id} inert={!expanded}>
         <AnimatePresence initial={false}>
           {expanded && (
@@ -189,9 +197,9 @@ export function WorkstreamRow({ row, index, registerItem, expanded, onToggle }: 
   );
 }
 
-export function WorkstreamList({ rows, expanded, onToggle }: {
+export function WorkstreamList({ rows, expanded, onToggle, contexts, onAssign }: {
   rows: TrackerWorkstream[]; expanded: ReadonlySet<string>; onToggle: (id: string) => void;
-}) {
+} & Pick<RowProps, 'contexts' | 'onAssign'>) {
   const ref = useRef<HTMLDivElement>(null);
   const hover = useFluidHover(ref, { axis: 'y', gapClick: false });
   return (
@@ -199,7 +207,7 @@ export function WorkstreamList({ rows, expanded, onToggle }: {
       <FluidHoverHighlight hover={hover} className="rounded-lg" />
       {rows.map((row, index) => (
         <WorkstreamRow key={row.id} row={row} index={index} registerItem={hover.registerItem}
-          expanded={expanded.has(row.id)} onToggle={() => onToggle(row.id)} />
+          expanded={expanded.has(row.id)} onToggle={() => onToggle(row.id)} contexts={contexts} onAssign={onAssign} />
       ))}
     </div>
   );
