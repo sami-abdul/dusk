@@ -1,0 +1,325 @@
+import { randomUUID } from 'node:crypto';
+import WebSocket from 'ws';
+import { z } from 'zod';
+import { safeLookup, socketUrl, type Target } from './transport.js';
+import {
+  AuthError, HostError, dispatchPayload, message, projection, provider, run, runtimeRequest, shellThread,
+  threadId, type AuthSession, type Dispatch, type ShellThread, type StreamEvent,
+} from './types.js';
+
+interface Options {
+  environmentId: string;
+  target: Target;
+  session: AuthSession;
+  onEvent(event: StreamEvent): void;
+  onChange(connected: boolean, authRejected?: boolean): void;
+  accepts(title: string): boolean;
+  onDiscovery?(hints: { kind: 'lan' | 'tailnet'; httpBaseUrl: string }[]): void;
+  heartbeatMs?: number;
+}
+const envelope = z.object({
+  _tag: z.string(), requestId: z.string().optional(), values: z.array(z.unknown()).optional(),
+  exit: z.object({ _tag: z.string(), value: z.unknown() }).optional(),
+});
+const shell = z.object({
+  kind: z.string(), location: z.string().optional(), threadId: threadId.optional(),
+  thread: z.unknown(), snapshot: z.object({ threads: z.array(z.unknown()) }).optional(),
+});
+const config = z.object({
+  environment: z.object({ environmentId: z.string() }).optional(),
+  providers: z.array(z.unknown()),
+  directEndpoints: z.array(z.object({ kind: z.enum(['lan', 'tailnet']), httpBaseUrl: z.string() })).optional(),
+});
+const detail = z.object({
+  kind: z.string(), projection: projection.optional(),
+  event: z.object({ type: z.string(), payload: z.unknown() }).optional(),
+});
+const offline = () => new HostError('The T3 connection closed. Check the thread before retrying.', 503);
+
+export function reconnectDelay(attempt: number, random = Math.random) {
+  return Math.floor(Math.min(30_000, 400 * 2 ** Math.min(attempt, 8)) * (0.75 + random() * 0.25));
+}
+
+/** T3 protocol 2 uses Effect RPC JSON frames. Stream chunks require explicit acknowledgement. */
+export class RpcClient {
+  private socket?: WebSocket;
+  private controller?: AbortController;
+  private retry?: NodeJS.Timeout;
+  private heartbeat?: NodeJS.Timeout;
+  private startup?: NodeJS.Timeout;
+  private attempt = 0;
+  private stopped = true;
+  private seq = 0;
+  private pong = true;
+  private shellReady = false;
+  private configReady = false;
+  private streams = new Map<string, (raw: unknown) => void>();
+  private watching = new Map<string, string>();
+  private hydration = new Map<string, ShellThread>();
+  private reading = new Map<string, ShellThread>();
+  private requests = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
+
+  constructor(private readonly options: Options) {}
+  get ready() { return this.shellReady && this.configReady && this.socket?.readyState === WebSocket.OPEN; }
+
+  start() {
+    if (!this.stopped) return;
+    this.stopped = false;
+    void this.connect();
+  }
+
+  stop() {
+    this.stopped = true;
+    clearTimeout(this.retry);
+    this.reset();
+  }
+
+  private reset() {
+    this.controller?.abort();
+    this.controller = undefined;
+    clearInterval(this.heartbeat);
+    clearTimeout(this.startup);
+    const old = this.socket;
+    this.socket = undefined;
+    old?.terminate();
+    this.shellReady = this.configReady = false;
+    this.streams.clear();
+    this.watching.clear();
+    this.hydration.clear();
+    this.reading.clear();
+    for (const pending of this.requests.values()) pending.reject(offline());
+    this.requests.clear();
+  }
+
+  private disconnected(auth = false) {
+    if (this.stopped || !this.controller) return;
+    this.reset();
+    this.options.onChange(false, auth);
+    if (!this.stopped && !auth) {
+      this.retry = setTimeout(() => void this.connect(), reconnectDelay(this.attempt++)).unref();
+    }
+  }
+
+  private async connect() {
+    const controller = this.controller = new AbortController();
+    const { target, environmentId, session, heartbeatMs = 12_000 } = this.options;
+    try {
+      const url = await socketUrl(target, session,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]), environmentId);
+      if (controller.signal.aborted) return;
+      const socket = this.socket = new WebSocket(url, {
+        handshakeTimeout: 6000, maxPayload: 32 * 1024 * 1024, perMessageDeflate: false,
+        followRedirects: false, lookup: safeLookup(target.kind), family: 4,
+      });
+      const lost = () => { if (socket === this.socket) this.disconnected(); };
+      socket.on('error', lost);
+      socket.on('close', lost);
+      socket.on('open', () => {
+        if (socket !== this.socket) return;
+        this.startup = setTimeout(lost, 12000).unref();
+        this.pong = true;
+        this.heartbeat = setInterval(() => {
+          if (!this.pong) return lost();
+          this.pong = false;
+          this.send({ _tag: 'Ping' });
+        }, heartbeatMs).unref();
+        this.subscribe('orchestration.subscribeShell', {}, (data) => this.shell(data));
+        this.subscribe('subscribeServerConfig', { omitKeybindings: true, workspaceSnapshotsOnDemand: true },
+          (data) => this.catalog(data));
+      });
+      socket.on('message', (data) => {
+        if (socket !== this.socket) return;
+        try { this.receive(envelope.parse(JSON.parse(data.toString()))); }
+        catch { lost(); }
+      });
+    } catch (error) {
+      if (!controller.signal.aborted) this.disconnected(error instanceof AuthError);
+    }
+  }
+
+  private send(frame: object) {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.socket.send(JSON.stringify(frame));
+    return true;
+  }
+
+  private subscribe(tag: string, payload: object, receive: (data: unknown) => void) {
+    const id = String(++this.seq);
+    this.streams.set(id, receive);
+    this.send({ _tag: 'Request', id, tag, payload, headers: [] });
+    return id;
+  }
+
+  private receive(frame: z.infer<typeof envelope>) {
+    if (frame._tag === 'Pong') { this.pong = true; return; }
+    if (frame._tag === 'Defect') return this.disconnected();
+    const id = frame.requestId;
+    if (!id) return;
+    if (frame._tag === 'Chunk') {
+      const wasReady = this.ready;
+      for (const value of frame.values ?? []) this.streams.get(id)?.(value);
+      this.send({ _tag: 'Ack', requestId: id });
+      if (!wasReady && this.ready) {
+        clearTimeout(this.startup);
+        this.attempt = 0;
+        this.options.onChange(true);
+      }
+      this.readIdleThreads();
+    } else if (frame._tag === 'Exit') {
+      const request = this.requests.get(id);
+      if (request) {
+        this.requests.delete(id);
+        if (frame.exit?._tag === 'Success') request.resolve(frame.exit.value);
+        else request.reject(new HostError('T3 refused the request.', 502));
+      } else if (this.streams.delete(id)) {
+        const watch = [...this.watching].find(([, requestId]) => requestId === id);
+        if (!watch) return this.disconnected();
+        this.watching.delete(watch[0]);
+      }
+    }
+  }
+
+  private call(tag: string, payload: object): Promise<unknown> {
+    if (!this.ready) return Promise.reject(offline());
+    const id = String(++this.seq);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.requests.delete(id);
+        this.send({ _tag: 'Interrupt', requestId: id, interruptors: [] });
+        reject(offline());
+      }, 8000).unref();
+      this.requests.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      this.send({ _tag: 'Request', id, tag, payload, headers: [] });
+    });
+  }
+
+  private catalog(raw: unknown) {
+    const event = z.object({ type: z.string(), config: z.unknown(), payload: z.unknown() }).parse(raw);
+    if (event.type !== 'snapshot' && event.type !== 'providerStatuses') return;
+    const data = config.parse(event.type === 'snapshot' ? event.config : event.payload);
+    if (data.environment && data.environment.environmentId !== this.options.environmentId) throw offline();
+    if (event.type === 'snapshot') this.configReady = true;
+    this.options.onEvent({ type: 'catalog', providers: data.providers.flatMap((p) => {
+      const parsed = provider.safeParse(p);
+      return parsed.success ? [parsed.data] : [];
+    }) });
+    if (data.directEndpoints) this.options.onDiscovery?.(data.directEndpoints);
+  }
+
+  private shell(raw: unknown) {
+    const item = shell.parse(raw);
+    const accept = (value: unknown) => {
+      const t = shellThread.safeParse(value);
+      return t.success && !t.data.archivedAt && !t.data.settledAt && this.options.accepts(t.data.title) ? [t.data] : [];
+    };
+    if (item.kind === 'snapshot' && item.snapshot) {
+      const threads = item.snapshot.threads.flatMap(accept);
+      this.shellReady = true;
+      this.options.onEvent({ type: 'snapshot', threads });
+      for (const id of this.watching.keys()) this.watch(id, false);
+      this.hydration.clear();
+      this.reading.clear();
+      for (const t of threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) this.track(t);
+    } else if (item.kind === 'thread.updated') {
+      const [t] = accept(item.thread);
+      if (t && item.location !== 'archive') {
+        this.options.onEvent({ type: 'thread.updated', thread: t });
+        this.track(t);
+      } else {
+        const key = z.object({ id: threadId }).safeParse(item.thread);
+        if (key.success) this.remove(key.data.id);
+      }
+    } else if (item.kind === 'thread.removed' && item.threadId) this.remove(item.threadId);
+  }
+
+  private remove(id: string) {
+    this.hydration.delete(id);
+    this.reading.delete(id);
+    this.watch(id, false);
+    this.options.onEvent({ type: 'thread.removed', threadId: id });
+  }
+
+  private track(t: ShellThread) {
+    const live = Boolean(t.activeRunId || t.pendingRuntimeRequest || t.status === 'queued');
+    this.watch(t.id, live);
+    if (!live && !t.latestVisibleMessage) this.hydration.set(t.id, t);
+    else this.hydration.delete(t.id);
+  }
+
+  // T3 deliberately omits message bodies from shell snapshots, even for completed runs.
+  // Fetch bounded windows independently of the live subscriptions. Ignore superseded reads.
+  private readIdleThreads() {
+    if (!this.ready) return;
+    for (const [id, row] of this.hydration) {
+      if (this.reading.size >= 4) break;
+      if (this.reading.has(id)) continue;
+      this.reading.set(id, row);
+      this.hydration.delete(id);
+      void this.timeline(id).then((data) => {
+        if (this.reading.get(id) !== row || this.hydration.has(id) || this.watching.has(id)) return;
+        this.options.onEvent({ type: 'projection', threadId: id, projection: data });
+      }).catch(() => {
+        // A thread can disappear between the list and its detail read. The shell owns removal.
+      }).finally(() => {
+        if (this.reading.get(id) === row) this.reading.delete(id);
+        this.readIdleThreads();
+      });
+    }
+  }
+
+  private watch(id: string, enabled: boolean) {
+    const current = this.watching.get(id);
+    if (!enabled && current) {
+      this.streams.delete(current);
+      this.watching.delete(id);
+      this.send({ _tag: 'Interrupt', requestId: current, interruptors: [] });
+    }
+    if (!enabled || current) return;
+    const request = this.subscribe('orchestration.subscribeThread', { threadId: id, acceptBoundedSnapshot: true }, (raw) => {
+      const item = detail.parse(raw);
+      const emit = this.options.onEvent;
+      if (item.projection) emit({ type: 'projection', threadId: id, projection: item.projection });
+      const event = item.event;
+      if (event?.type === 'message.updated') emit({ type: 'message.updated', threadId: id, message: message.parse(event.payload) });
+      if (event?.type === 'runtime-request.updated') {
+        emit({ type: 'runtime-request.updated', threadId: id, request: runtimeRequest.parse(event.payload) });
+      }
+      if (event?.type === 'run.updated' || event?.type === 'run.created') {
+        const update = run.parse(event.payload);
+        emit({ type: update.status === 'queued' ? 'queue.updated' : 'run.updated', threadId: id, run: update });
+      }
+    });
+    this.watching.set(id, request);
+  }
+
+  async check() {
+    const info = z.object({ environment: z.object({ environmentId: z.string() }) }).parse(await this.call('server.getConfig', {}));
+    if (info.environment.environmentId !== this.options.environmentId) throw offline();
+    return this.options.session.scopes.includes('orchestration:operate');
+  }
+
+  async timeline(id: string) {
+    return projection.parse(await this.call('orchestration.getThreadProjection', {
+      threadId: threadId.parse(id), fields: ['messages', 'runtimeRequests', 'runs'],
+      acceptPrunedOffWindowMessages: true, omitCheckpointFiles: true,
+    }));
+  }
+
+  async dispatch(input: Dispatch, busy: boolean) {
+    const data = dispatchPayload.parse(input);
+    if (data.environmentId !== this.options.environmentId || !this.options.session.scopes.includes('orchestration:operate')) {
+      throw new HostError('This session cannot reply to that thread.', 403);
+    }
+    // T3 deduplicates command IDs. Never replay a write on a replacement route.
+    const messageId = randomUUID();
+    const result = z.object({ sequence: z.number() }).parse(await this.call('orchestration.dispatchCommand', {
+      type: 'message.dispatch', commandId: data.requestId, messageId, threadId: data.threadId,
+      text: data.text, attachments: [], createdBy: 'user', creationSource: 'web',
+      dispatchMode: { type: busy ? 'queue_after_active' : 'start_immediately' },
+    }));
+    return { messageId, sequence: result.sequence };
+  }
+}

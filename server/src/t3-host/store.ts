@@ -1,0 +1,101 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
+import { AuthError, authSession, environment, type AuthSession, type Environment, type RouteKind } from './types.js';
+
+function loadKey(file: string): Buffer {
+  try {
+    writeFileSync(file, randomBytes(32), { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size !== 32 || info.nlink !== 1) throw new Error('Invalid environment key file');
+    fchmodSync(fd, 0o600);
+    return readFileSync(fd);
+  } finally { closeSync(fd); }
+}
+
+/** Uses only the inbox database. Public rows and secrets never share a query. */
+export class EnvironmentStore {
+  private key?: Buffer;
+
+  constructor(private readonly db: DatabaseSync, private readonly dbPath: string) {
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS t3_environments (id TEXT PRIMARY KEY, data TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS t3_route_sessions (environment_id TEXT, kind TEXT, value BLOB NOT NULL,' +
+      ' PRIMARY KEY(environment_id, kind), FOREIGN KEY(environment_id) REFERENCES t3_environments(id) ON DELETE CASCADE);'
+    );
+  }
+
+  private encryptionKey() {
+    return this.key ??= this.dbPath === ':memory:' ? randomBytes(32) : loadKey(this.dbPath + '.t3-key');
+  }
+
+  private seal(label: string, value: unknown) {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.encryptionKey(), iv);
+    cipher.setAAD(Buffer.from(label));
+    return Buffer.concat([iv, cipher.update(JSON.stringify(value)), cipher.final(), cipher.getAuthTag()]);
+  }
+
+  private open(label: string, value: Uint8Array) {
+    const decipher = createDecipheriv('aes-256-gcm', this.encryptionKey(), value.subarray(0, 12));
+    decipher.setAAD(Buffer.from(label));
+    decipher.setAuthTag(value.subarray(-16));
+    return JSON.parse(Buffer.concat([decipher.update(value.subarray(12, -16)), decipher.final()]).toString());
+  }
+
+  list(): Environment[] {
+    return this.db.prepare('SELECT data FROM t3_environments ORDER BY rowid').all()
+      .map((row) => environment.parse(JSON.parse(String(row.data))));
+  }
+
+  save(host: Environment) {
+    this.db.prepare('INSERT INTO t3_environments VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
+      .run(host.id, JSON.stringify(environment.parse(host)));
+  }
+
+  pair(host: Environment, kind: RouteKind, session: AuthSession | null) {
+    const label = this.label(host, kind);
+    const sealed = session && this.seal(label, authSession.parse(session));
+    this.db.exec('SAVEPOINT pair_environment');
+    try {
+      this.save(host);
+      this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=? AND kind=?').run(host.id, kind);
+      if (sealed) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, kind, sealed);
+      this.db.exec('RELEASE pair_environment');
+    } catch (error) {
+      this.db.exec('ROLLBACK TO pair_environment; RELEASE pair_environment');
+      throw error;
+    }
+  }
+
+  private label(host: Environment, kind: RouteKind) {
+    return JSON.stringify([host.id, kind, host.routes.find((r) => r.kind === kind)?.origin]);
+  }
+
+  session(host: Environment, kind: RouteKind): AuthSession {
+    const row = this.db.prepare('SELECT value FROM t3_route_sessions WHERE environment_id=? AND kind=?')
+      .get(host.id, kind);
+    if (row?.value instanceof Uint8Array) {
+      try { return authSession.parse(this.open(this.label(host, kind), row.value)); }
+      catch { /* A missing or changed key requires pairing again. */ }
+    }
+    throw new AuthError();
+  }
+
+  forget(id: string) {
+    this.db.exec('SAVEPOINT forget_environment');
+    try {
+      this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=?').run(id);
+      this.db.prepare('DELETE FROM t3_environments WHERE id=?').run(id);
+      this.db.exec('RELEASE forget_environment');
+    } catch (error) {
+      this.db.exec('ROLLBACK TO forget_environment; RELEASE forget_environment');
+      throw error;
+    }
+  }
+}
