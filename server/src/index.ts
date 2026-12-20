@@ -78,6 +78,11 @@ import {
 import { isValidPushEndpoint, PushService } from './services/push.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
+import {
+  createConnectorRuntime,
+  registerConnectorRoutes,
+  type CreateConnectorRuntimeOptions,
+} from './connectors/index.js';
 import { SyncEngine } from './sync.js';
 import type { CommsItem, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent } from './types.js';
 
@@ -542,6 +547,12 @@ export async function createApp(opts?: {
   configOverride?: Partial<RuntimeConfig>;
   mcpTransport?: T3McpTransport;
   catalogTtlMs?: number;
+  connectors?: Partial<
+    Pick<
+      CreateConnectorRuntimeOptions,
+      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+    >
+  >;
 }) {
   const config: RuntimeConfig = { ...loadConfig(), ...(opts?.configOverride ?? {}) };
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
@@ -909,7 +920,11 @@ export async function createApp(opts?: {
     }
 
     const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
-    if (secFetchSite === 'cross-site') {
+    const isOAuthNavigateCallback =
+      req.method === 'GET' &&
+      /^\/api\/connectors\/[a-z0-9-]+\/oauth\/callback$/.test(decodedPath) &&
+      String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
+    if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
     const origin = req.headers.origin;
@@ -4266,6 +4281,34 @@ export async function createApp(opts?: {
       return reply.code(500).send({ error: 'Voice transcription failed' });
     }
   });
+
+  // ---- Consent-First Connectors Platform (Phase 4) ----
+
+  let connectorDefaultOrigin = `http://${config.host}:${config.port}`;
+  try {
+    connectorDefaultOrigin = new URL(config.tailscaleUrl).origin;
+  } catch {
+    // fallback to loopback host/port origin
+  }
+  const connectorRuntime = createConnectorRuntime({
+    db: store.db,
+    vaultDir:
+      opts?.connectors?.vaultDir !== undefined
+        ? opts.connectors.vaultDir
+        : dbPath === ':memory:'
+          ? null
+          : path.join(dataDir, 'connectors'),
+    allowedOrigins,
+    defaultOrigin: connectorDefaultOrigin,
+    masterKey: opts?.connectors?.masterKey,
+    t3McpProvider: opts?.connectors?.t3McpProvider,
+    t3ApiBaseUrl: opts?.connectors?.t3ApiBaseUrl,
+    oauthTransport: opts?.connectors?.oauthTransport,
+    probeTransport: opts?.connectors?.probeTransport,
+    env: opts?.connectors?.env,
+    now: opts?.connectors?.now,
+  });
+  registerConnectorRoutes(app, connectorRuntime);
 
   // Serve built frontend when web/dist exists
   const webDist = path.resolve(opts?.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'));

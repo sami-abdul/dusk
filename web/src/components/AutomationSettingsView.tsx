@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -13,6 +13,7 @@ import {
   Loader2,
   Mic,
   Play,
+  Plug,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -44,6 +45,12 @@ import type {
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
 import { cn } from '@/lib/utils';
+
+const ConnectorsView = lazy(() =>
+  import('@/components/connectors/ConnectorsView').then((m) => ({ default: m.ConnectorsView }))
+);
+
+export type SettingsSectionId = 'general' | 'connectors';
 
 const INTERVAL_OPTIONS: { value: AutomationIntervalMinutes; label: string }[] = [
   { value: 0, label: 'Manual only' },
@@ -438,12 +445,14 @@ export interface AutomationSettingsViewProps {
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth?: () => void;
+  initialSection?: SettingsSectionId;
 }
 
 /**
  * Unified Settings view:
  * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
  *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
+ * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
  * - Push & Local Voice notifications and faster-whisper status
  * - Priority & Noise Rules management
  */
@@ -453,7 +462,9 @@ export function AutomationSettingsView({
   onRefreshCatalog,
   onSnapshot,
   onOpenHealth,
+  initialSection = 'general',
 }: AutomationSettingsViewProps) {
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection);
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
@@ -592,40 +603,90 @@ export function AutomationSettingsView({
     >
       <div className="mx-auto max-w-4xl space-y-6 pb-10">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-4">
-          <div className="min-w-0">
-            <h1 className="font-display text-[22px] text-[var(--ink)]">
-              Settings
-            </h1>
-            <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-              Automation &amp; cleanup, push notifications, local voice, and inbox priority rules.
-            </p>
+        <div className="space-y-3 border-b border-[var(--hairline)] pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="font-display text-[22px] text-[var(--ink)]">
+                Settings
+              </h1>
+              <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+                Automation &amp; cleanup, connectors, push notifications, local voice, and inbox priority rules.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenHealth && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="tertiary"
+                  onClick={onOpenHealth}
+                >
+                  Inspect Health
+                </Button>
+              )}
+              {activeSection === 'general' && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="primary"
+                  leadingIcon={Play}
+                  loading={runAllBusy}
+                  disabled={loading || !settings || enabledTaskCount === 0}
+                  data-run-all-automation
+                  onClick={() => void handleRun()}
+                >
+                  Run all now
+                </Button>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {onOpenHealth && (
-              <Button
-                type="button"
-                size="compact"
-                variant="tertiary"
-                onClick={onOpenHealth}
-              >
-                Inspect Health
-              </Button>
-            )}
-            <Button
+
+          <div
+            role="tablist"
+            aria-label="Settings sections"
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--hairline)] bg-[var(--surface-subtle)] p-1"
+          >
+            <button
               type="button"
-              size="compact"
-              variant="primary"
-              leadingIcon={Play}
-              loading={runAllBusy}
-              disabled={loading || !settings || enabledTaskCount === 0}
-              data-run-all-automation
-              onClick={() => void handleRun()}
+              role="tab"
+              aria-selected={activeSection === 'general'}
+              data-settings-tab="general"
+              onClick={() => setActiveSection('general')}
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1 text-[12.5px] font-medium outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
+                activeSection === 'general'
+                  ? 'bg-[var(--surface-raised)] text-[var(--ink)] shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+              )}
             >
-              Run all now
-            </Button>
+              <SlidersHorizontal className="size-3.5" aria-hidden />
+              Automation &amp; Rules
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSection === 'connectors'}
+              data-settings-tab="connectors"
+              onClick={() => setActiveSection('connectors')}
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1 text-[12.5px] font-medium outline-none transition-colors focus-visible:outline-2 focus-visible:outline-[var(--brand)]',
+                activeSection === 'connectors'
+                  ? 'bg-[var(--surface-raised)] text-[var(--ink)] shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+              )}
+            >
+              <Plug className="size-3.5" aria-hidden />
+              Connectors
+            </button>
           </div>
         </div>
+
+        {activeSection === 'connectors' ? (
+          <Suspense fallback={<SettingsSkeleton />}>
+            <ConnectorsView workspaces={snapshot.workspaces} onOpenHealth={onOpenHealth} />
+          </Suspense>
+        ) : (
+          <>
 
         {notice && (
           <div
@@ -1215,6 +1276,8 @@ export function AutomationSettingsView({
             )}
           </div>
         </section>
+          </>
+        )}
       </div>
     </div>
   );
