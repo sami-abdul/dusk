@@ -524,6 +524,9 @@ const ACTION_RESULTS = {
 };
 const ACTION_VERB = Object.keys(ACTION_RESULTS).join('|');
 const ACTION_RESULT_RE = new RegExp(String.raw`\b(?:${Object.values(ACTION_RESULTS).join('|')})\b`, 'i');
+const DELIVERY_VERBS = ['send', 'resend', 'email', 'share', 'attach', 'upload', 'forward', 'provide'] as const;
+const DELIVERY_REQUEST_RE = new RegExp(String.raw`\b(?:${DELIVERY_VERBS.join('|')})\b`, 'i');
+const DELIVERY_RESULT_RE = new RegExp(String.raw`\b(?:${DELIVERY_VERBS.map((verb) => ACTION_RESULTS[verb]).join('|')})\b`, 'i');
 const NEGATED_ACTION_RE = new RegExp(
   String.raw`(?:\b(?:not|never|cannot)|n['’]t)\s+(?:yet\s+)?(?:(?:been|be)\s+)?(?:${ACTION_VERB}|${ACTION_RESULT_RE.source})\b`, 'i'
 );
@@ -561,7 +564,12 @@ const SCHEDULE_CONTEXT_WORDS = new Set([
 function contentTopics(text: string, schedule: boolean): Map<string, string | undefined> {
   const topics = new Map<string, string | undefined>();
   let modifier: string | undefined;
-  for (const word of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+  // Delivery details can be omitted without losing the subject. Keep "copy"
+  // and "text" as subjects in their own right in approval requests.
+  const content = DELIVERY_RESULT_RE.test(text)
+    ? text.replace(/\b(?:(?:by|via|over)\s+text|(?:a|another)\s+copy)\b/gi, ' ')
+    : text;
+  for (const word of content.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
     if (word.length < 3 || /^\d/.test(word) || TOPIC_STOP.has(word) || DELIVERY_WORDS.has(word) ||
         (schedule && SCHEDULE_CONTEXT_WORDS.has(word))) {
       modifier = undefined;
@@ -591,7 +599,7 @@ const DETAIL_QUESTION_RE = /\b(?:when|where|what|which|who|why|how)\b/i;
 const APPROVAL_REPLY_RE = /\b(?:approved|signed\s+off)\b/i;
 const DECISION_VERDICT_RE = /^(?:i|we) (?:approve|decline|reject)\b|\b(?:denied|declined|rejected)\b/i;
 const SCHEDULE_RE =
-  /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i;
+  /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for|booked for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i;
 const FUTURE_TIME_RE = /\b(?:tomorrow|later today|next week)\b/i;
 const EXCLUDED_TOPIC_RE = /\b(?:except(?:\s+for)?|but\s+not(?!\s+more\s+than)|apart\s+from|other\s+than|not\s+the)\s+(.+)/i;
 
@@ -603,8 +611,14 @@ function asksForDecision(ask: string): boolean {
   return approval >= 0 || /\b(?:can|could|may|should|shall)\s+(?:we|i)\b(?!\s+(?:get|receive|see)\b)/i.test(ask);
 }
 
+function asksToConfirmSchedule(ask: string): boolean {
+  return !APPROVAL_ASK_RE.test(ask) && !DETAIL_QUESTION_RE.test(ask) &&
+    (SCHEDULE_RE.test(ask) || FUTURE_TIME_RE.test(ask) ||
+      /\b(?:launch|meet|meeting|call|schedule|reschedule|date|time|still on)\b/i.test(ask));
+}
+
 const ASSENT_RE =
-  /^(?:yes|yep|yeah|yup|sure(?: thing)?|ok(?:ay)?|absolutely|of course|no problem|agreed|fine (?:by|with) me|all (?:yours|good)|(?:that )?(?:sounds|looks) (?:good|great|fine|perfect)(?: to me)?|(?:that )?works for me|that works|(?:i['’]m|i am) (?:happy|good|fine) with (?:it|that|this)|(?:that['’]s|this is) fine)\b/i;
+  /^(?:yes|yep|yeah|yup|sure(?: thing)?|ok(?:ay)?|absolutely|of course|no problem|agreed|fine (?:by|with) me|all (?:yours|good)|(?:that )?(?:sounds|looks) (?:good|great|fine|perfect)(?: to me)?|(?:that )?works for me|that works|(?:(?:i['’]m|i am) )?(?:happy|good|fine) with (?:it|that|this)|(?:that['’]s|this is) fine)\b/i;
 const PERMISSION_RE =
   /^(?:approved|signed off|you have (?:my approval|the green light|my go-ahead)|go (?:right )?ahead(?: and [a-z]+ it| with it)?|go for it|let['’]s do it|do(?: it|$)|proceed(?: with it)?)\b/i;
 // A spending limit qualifies an answer without introducing another subject.
@@ -622,7 +636,7 @@ function affirmativeScope(text: string): 'one' | 'both' | 'all' | null {
     ?? action.match(/^(?:go ahead with|proceed with|approved) (both|all)(?: of them)?$/)
     ?? action.match(/^(both|all) (?:are )?approved$/);
   if (plural) return plural[1] === 'both' ? 'both' : 'all';
-  const refusal = /^no (?:(?:please )?(?:hold off|don['’]t)(?: for now)?|(?:that['’]s )?too (?:much|high|expensive))$/;
+  const refusal = /^(?:(?:no |let['’]s )(?:please )?(?:hold off|don['’]t)(?: for now)?|no (?:that['’]s )?too (?:much|high|expensive))$/;
   if (action === 'done' || refusal.test(action)) return 'one';
   const followUp = PERMISSION_RE.exec(action) ?? ASSENT_RE.exec(action);
   if (!assent && !followUp) return null;
@@ -668,55 +682,68 @@ function teamDefers(newest: string, operatorNames: string[]): boolean {
     /[?？؟]|\b(?:can you|could you|please|need you to)\b/i.test(newest);
 }
 
-// The answer to a direct question may be a value ("in the shared folder")
-// or a delivery update ("sending now"). A statement naming a different
-// subject still needs to pass the normal topic check.
-function implicitDirectAnswer(ask: string, answer: string): boolean {
-  if (/\b(?:it|them|your inbox)\b/i.test(answer)) return true;
-  if (DETAIL_QUESTION_RE.test(ask)) {
-    return !/\b(?:i|we|is|are|was|were|has|have|will|starts?|paid|sent)\b/i.test(answer);
-  }
-  return /^(?:(?:just|already|i|we) )*(?:sending now|on its way)\b/i.test(answer);
+// A direct reply inherits the question's subject unless it names a different
+// one. Check the subject of "the invoice is attached" and the object of
+// "I attached the invoice", without treating "on your desk" as another task.
+const REPORTED_OBJECT_RE = new RegExp(
+  String.raw`^(?:(?:(?:i|we)(?:['’]ve)?|have|just|already)\s+)*(?:${ACTION_RESULT_RE.source}|here(?:['’]s| is| are))\s+(?:(?:you|them|us)\s+)?(?:the\s+)?([\w'-]+)`, 'i'
+);
+function namesSubject(answer: string): boolean {
+  const subject = /^(?!(?:after|before)\b)([^.!?,]{1,80}?)\s+(?:is|are|was|were|has|have|will|starts?)\b/i.exec(answer)?.[1];
+  if (subject && contentTopics(subject, false).size) return true;
+  const object = REPORTED_OBJECT_RE.exec(answer)?.[1];
+  // A result can be followed directly by how or when it was delivered.
+  return !!object && !/^(?:across|through|earlier|last|yesterday|\w+ly)$/i.test(object) && contentTopics(object, false).size > 0;
 }
 
 function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | 'teammate'): boolean {
+  // "Sent. Did you get it?" contains a result before the follow-up.
+  if (role === 'direct' && /[?？؟]/.test(newest)) {
+    const [first] = newest.split(SENTENCE_BREAK_RE);
+    if (!ACTION_RESULT_RE.test(first) && !APPROVAL_REPLY_RE.test(first)) return false;
+    newest = first;
+  }
   const negatedOrPending =
-    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:(?:i|we)(?:['’]ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approve|confirm|handle|fix|do|sort|check|follow\s+up|reply|update|see|find\s+out)|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
+    /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:(?:i|we)(?:['’]ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approve|confirm|handle|fix|do|sort|check|follow\s+up|reply|update|see(?!\s+you\b)|find\s+out)|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
   // Future delivery can follow a completed approval in active or passive voice.
   const futureDelivery = FUTURE_ACTION_RE.test(newest);
   const decision = asksForDecision(ask);
+  const scheduleChoice = asksToConfirmSchedule(ask);
   const asksWhen = !decision &&
     /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time|which\s+day|what\s+date)\b/i.test(ask);
   const explicitApproval = APPROVAL_REPLY_RE.test(newest);
   if (explicitApproval && approvalIsConditional(newest)) return false;
-  if (decision && !explicitApproval && /\b(?:if|unless|once|when(?:ever)?|after|until|before|provided|assuming|pending|waiting|as (?:soon|long) as|subject to)\b/i.test(newest)) return false;
-  if (/[?？؟]|\b(?:maybe|(?:let me|need to|have to) check|checking|not sure|no idea|don['’]t know|please approve)\b/i.test(newest)) return false;
+  if (!explicitApproval && (decision || (role === 'direct' && !ACTION_RESULT_RE.test(newest)))) {
+    if (/\b(?:if|unless|once|when(?:ever)?|until|provided|assuming|pending|waiting|as (?:soon|long) as|subject to)\b/i.test(newest)) return false;
+    if (decision && /\b(?:after|before)\b/i.test(newest) &&
+        !(scheduleChoice && /\b(?:after|before)\s+(?:\d|lunch|breakfast|dinner|noon)/i.test(newest))) return false;
+  }
+  if (/[?？؟]|\b(?:maybe|checking|not sure|no idea|don['’]t know|please approve)\b/i.test(newest)) return false;
+  if (/\b(?:let me|need to|have to|will|['’]ll) (?:check|look|ask|verify|confirm|review|see(?! you)|get back|get (?:it|that) to you|let you know)\b/i.test(newest)) return false;
   const futureTime = FUTURE_TIME_RE.test(newest);
   const proposesTime = /\b(?:works(?: for me)?|let['’]s do)\b/i.test(newest);
-  if (!asksWhen && futureTime && !(decision && proposesTime)) return false;
+  if (!asksWhen && futureTime && !scheduleChoice) return false;
   const sendingNow = role === 'direct' && !decision && /\b(?:now|right away)\b/i.test(newest);
   if (negatedOrPending || NEGATED_ACTION_RE.test(newest)) return false;
   if (futureDelivery && !sendingNow && !(decision && explicitApproval)) return false;
 
   const match = topicMatch(ask, newest, asksWhen || (futureTime && proposesTime));
+  if (match === false) {
+    if (role !== 'direct' || explicitApproval || DECISION_VERDICT_RE.test(newest) || namesSubject(newest)) return false;
+  }
   const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
   const mentionsSchedule = futureTime || SCHEDULE_RE.test(newest);
-  if (role !== 'teammate' && !decision && !explicitApproval) {
+  if (role !== 'teammate' && !explicitApproval && (!decision || (role === 'direct' && scheduleChoice))) {
     if (asksWhen && !mentionsSchedule && ACTION_RESULT_RE.test(newest)) return false;
-    return match !== false || (role === 'direct' && (!asksWhen || mentionsSchedule) && implicitDirectAnswer(ask, newest));
+    return true;
   }
-  if (match === false) return false;
   // For a decision, even the operator must give an answer. Merely promising
   // a review or repeating the subject does not settle the request.
   if (decision) {
     if (explicitApproval || PERMISSION_RE.test(newest) || DECISION_VERDICT_RE.test(newest)) return true;
     if (closure && (!mentionsSchedule || topicMatch(ask, newest, true) === true)) return true;
     // "Yes, Monday works" can settle a launch date, but gives no budget verdict.
-    if (mentionsSchedule) {
-      const scheduling = SCHEDULE_RE.test(ask) || FUTURE_TIME_RE.test(ask) ||
-        /\b(?:launch|meet|call|schedule|reschedule|date|time)\b/i.test(ask);
-      if (APPROVAL_ASK_RE.test(ask) || !scheduling) return false;
-    }
+    if (mentionsSchedule && !scheduleChoice) return false;
     return ASSENT_RE.test(newest) || /^no(?=[,.!]|$)/i.test(newest) || (mentionsSchedule && proposesTime);
   }
   if (asksWhen) return mentionsSchedule;
@@ -796,6 +823,9 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
   for (const [messageIndex, message] of messages.entries()) {
     const { text, sender, isOperator } = message;
     if (isBridgeStubText(text)) continue;
+    // Repeating the same reply cannot answer a different outstanding question.
+    const previous = messages[messageIndex - 1];
+    if (isOperator && previous?.isOperator && previous.text === text) continue;
     const teammate = !isOperator && team.length > 0 && isOperatorSender(sender, team);
     const external = !isOperator && !teammate;
     if (!isOperator) participants.add(senderIdentity(sender));
@@ -804,7 +834,8 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     // invoice", the invoice restricts the scope even though it is the only noun.
     const exception = !external && pending.length ? EXCLUDED_TOPIC_RE.exec(text) : null;
     const answerText = exception ? text.slice(0, exception.index).trim() : text;
-    const scope = !external && pending.length ? affirmativeScope(answerText) : null;
+    const meetingAck = isOperator && /\bsee you\b/i.test(text) && isClosingAcknowledgment(text, operatorNames);
+    const scope = meetingAck ? 'one' : !external && pending.length ? affirmativeScope(answerText) : null;
     const withdrawal = !isOperator && !scope ? withdrawalScope(text) : null;
     const owned = withdrawal ? pending.filter((ask) => senderIdentity(ask.sender) === senderIdentity(sender)) : [];
     if (!scope && !owned.length && isClosingAcknowledgment(text, operatorNames)) {
@@ -846,7 +877,15 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
     const excluded = exception && new Set(pending.filter((ask) => topicMatch(ask.text, exception[1]) === true));
     if (excluded && !excluded.size) continue;
     const canAnswer = (ask: PendingAsk) => (isOperator || !ask.requiresOperator) && !excluded?.has(ask);
-    const candidates = pending.filter(canAnswer);
+    let candidates = pending.filter(canAnswer);
+    // Match a confirmation or delivery with no named subject to the kind of
+    // question it can answer, even if another request came in more recently.
+    if (meetingAck) candidates = candidates.filter((ask) => asksToConfirmSchedule(ask.text));
+    if (isOperator && candidates.length > 1 && DELIVERY_RESULT_RE.test(answerText) &&
+        !contentTopics(answerText, false).size) {
+      candidates = candidates.filter((ask) => DELIVERY_REQUEST_RE.test(ask.text));
+      if (!singleDecision(candidates)) continue;
+    }
     if (scope === 'both' || scope === 'all') {
       if (scope === 'both' && new Set(pending.map((ask) => ask.text)).size !== 2) continue;
       // A plural yes can settle decisions, but cannot supply a time, place or name.

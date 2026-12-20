@@ -194,6 +194,8 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s questions from one sender', 
 describe.each(['WhatsApp', 'Missive'] as const)('%s one-to-one replies', (channel) => {
   const spend = 'Can we spend on ads?';
   const launch = 'Can we launch on Thursday?';
+  const move = 'Can we move it to Tuesday?';
+  const contract = 'Can you send the contract?';
   const send = 'Can you resend the invoice?';
   const recording = 'Where is the rehearsal recording?';
   const check = (question: string, answer: string, expected: CommsAttention) => {
@@ -255,6 +257,48 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s one-to-one replies', (channe
   });
 
   it.each([
+    [contract, 'On your desk'],
+    [contract, 'Already in the shared folder.'],
+    [contract, 'Just went out.'],
+    [contract, 'Sent across'],
+    [contract, 'Sent earlier this morning.'],
+    [contract, 'Sent separately.'],
+    [contract, 'Sent through the portal.'],
+    [contract, 'Sent yesterday.'],
+    [contract, 'Emailed to your work address.'],
+    [contract, 'I sent a PDF to your assistant.'],
+    [contract, 'Shared in the client folder.'],
+    [contract, 'Check your messages.'],
+    [contract, 'You should see an attachment.'],
+    [contract, 'Sent by text. Did you get it?'],
+    [send, 'Dropped a copy in your inbox.'],
+    [recording, 'The link is in the shared folder.'],
+    [recording, 'You can find a copy under Downloads.'],
+    [demoQuestion, 'In ten minutes.'],
+    [demoQuestion, 'Right after lunch.'],
+    [demoQuestion, "We're booked for 10."],
+    [move, 'All set for Tuesday.'],
+    [move, 'Tuesday is perfect.'],
+    [move, 'Fine with me, same time.'],
+    [move, 'That suits me.'],
+    [move, 'We can make that work.'],
+    [move, 'Moved it to Tuesday.'],
+    [move, 'See you at three.'],
+    [move, 'Yes, I’ll see you on Tuesday.'],
+    [move, 'Tomorrow would be better.'],
+    [move, 'After lunch is fine.'],
+    ['Are we still on for Friday?', 'Yes, we’re on for tomorrow.'],
+    ['Are we still on for Friday?', 'All set for tomorrow.'],
+    [spend, 'Yes, keep the daily cap at $300.'],
+    [spend, 'No, keep it below $300.'],
+    [spend, 'Go ahead, I’m happy with this.'],
+    [spend, 'Happy with that.'],
+    [spend, 'Let’s hold off for now.'],
+  ])('accepts "%s" followed by the direct reply "%s"', (question, answer) => {
+    check(question, answer, operatorReplied);
+  });
+
+  it.each([
     [spend, "I'll check tomorrow."],
     [spend, 'Not yet.'],
     [spend, 'Sure, if finance signs off.'],
@@ -265,7 +309,24 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s one-to-one replies', (channe
     [spend, 'Yes, but I will approve it later.'],
     [launch, 'Yes, but I will check tomorrow.'],
     [spend, 'Can you send the quote?'],
+    [spend, 'Yes, see you then.'],
     [spend, 'Thanks!'],
+    [contract, 'Which version should I send?'],
+    [contract, 'Thanks. Where should I send it?'],
+    [contract, 'I sent the invoice by text.'],
+    [contract, 'I sent you the invoice.'],
+    [contract, 'Let me look for it.'],
+    [contract, 'I’ll get back to you.'],
+    [contract, 'I will get that to you later.'],
+    [contract, 'If finance signs off, I can send the contract.'],
+    [demoQuestion, 'I’m waiting for confirmation.'],
+    [move, 'I need to check my calendar.'],
+    [move, 'I’ll let you know.'],
+    [move, 'Only if the client agrees.'],
+    [move, 'What time works for you?'],
+    ['Are we still on for Friday?', 'Let me confirm with everyone.'],
+    ['Are we still on for Friday?', 'Sure, if the client confirms.'],
+    [approvalQuestion, 'Yes, I’ll look at it later.'],
     [send, "I'll check tomorrow."],
     [send, 'Not yet.'],
     [recording, 'Let me check.'],
@@ -300,8 +361,42 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s short operator updates', (ch
   it.each([
     'Attached', 'Sent', 'Emailed', 'Shared', 'Uploaded', 'Forwarded', 'Just sent', 'Just shared',
     'Here it is', 'Here you go', 'See attached.', 'On it', 'Done', 'I’ve attached it.', 'Sent via email.',
+    'Sent by text', 'Just emailed you a copy', 'Sent it over', 'Shared in Drive',
   ])('accepts "%s" for a single contract request in direct and group chats', (reply) => {
     check(send, reply, operatorReplied);
+  });
+
+  it.each([
+    ['Are we still on for Friday?', 'Yes, see you then'],
+    ['Are we still on for Friday?', 'Yes, we are on for Friday'],
+    ['Are we still on for Friday?', 'All set for Friday'],
+    ['Can we move it to Tuesday?', 'Works for me, see you Tuesday'],
+    ['Can we move it to Tuesday?', 'Yep, see you then!'],
+  ])('confirms "%s" with "%s" in direct and group chats', (ask, reply) => {
+    check(ask, reply, operatorReplied);
+  });
+
+  it('keeps a scheduling acknowledgment scoped to a proposed date', () => {
+    check(approvalQuestion, 'Yes, see you then', needsReply);
+    check(demoQuestion, 'Yes, see you then', needsReply);
+    check('Are we still on for Friday?', 'Thanks!', needsReply);
+  });
+
+  it.each([
+    ['Are we still on for Friday?', 'Yes, see you then', approvalQuestion, approval],
+    [send, 'Just emailed you a copy', approvalQuestion, approval],
+    [send, 'Sent by text', 'Where is the recording?', 'The recording is in the folder.'],
+  ])('matches "%s" with "%s" while another request stays open', (ask, answer, other, remaining) => {
+    for (const sender of ['Client A', 'Client B']) {
+      const first: Turn = ['Client A', ask];
+      const second: Turn = [sender, other];
+      const reply: Turn = ['Operator', answer];
+      for (const requests of [[first, second], [second, first]]) {
+        expect(classifyTurns(channel, ...requests, reply)).toEqual(needsReply);
+        expect(classifyTurns(channel, ...requests, reply, reply)).toEqual(needsReply);
+        expect(classifyTurns(channel, ...requests, reply, ['Operator', remaining])).toEqual(operatorReplied);
+      }
+    }
   });
 
   it.each([
