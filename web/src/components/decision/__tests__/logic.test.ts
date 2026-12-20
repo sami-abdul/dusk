@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
 import {
+  applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
   canTakeAllDefaults,
@@ -10,6 +11,7 @@ import {
   emptyDraft,
   hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
+  isRowDefaultStale,
   isRowDraftStale,
   parseStoredDraft,
   pendingRows,
@@ -17,7 +19,9 @@ import {
   proposalLead,
   readAnswered,
   readRevisions,
+  reconcileDecisionDraftAfterConflict,
   remainingAfter,
+  rowDraftStaleReason,
   safeDefaultRows,
   selectSafeDefaults,
   sendSummary,
@@ -220,7 +224,12 @@ describe('safe defaults', () => {
     const rows = buildRowModels(card([item('A'), item('B'), item('C', { reversible: false })]));
     const draft: DecisionDraft = { ...emptyDraft('msg_1'), rows: { '1': { choice: 'hold', text: '' } } };
     const next = selectSafeDefaults(rows, draft);
-    expect(next.rows['0']).toEqual({ choice: 'default', text: '', baseAnsweredAt: null });
+    expect(next.rows['0']).toEqual({
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: 'Use three retries',
+    });
     expect(next.rows['1']).toEqual({ choice: 'hold', text: '' });
     expect(next.rows['2']).toBeUndefined();
   });
@@ -357,5 +366,95 @@ describe('stored drafts', () => {
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), rows: { '0': { choice: 'hold', text: '' } } })).toBe(false);
     expect(isDraftEmpty({ ...emptyDraft('msg_1'), note: 'typed, not sent' })).toBe(false);
     expect(draftStorageKey('card_9')).toBe('ci.draft.card_9');
+  });
+
+  it('persists baseDefaultAction, flags changed or legacy defaults as stale, and never adopts a newer proposal', () => {
+    const stored = JSON.stringify({
+      askMessageId: 'msg_1',
+      rows: {
+        '0': { choice: 'approve', text: '', baseAnsweredAt: null, baseDefaultAction: '' },
+        '1': { choice: 'default', text: '', baseAnsweredAt: null, baseDefaultAction: 'Use three retries' },
+      },
+      reopened: [],
+      note: '',
+    });
+    const parsed = parseStoredDraft(stored, 'msg_1');
+    expect(parsed.rows['0']).toEqual({
+      choice: 'approve',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: '',
+    });
+    expect(parsed.rows['1']).toEqual({
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: 'Use three retries',
+    });
+
+    // Unchanged proposals are NOT stale and keep Send enabled
+    const originalRows = buildRowModels(
+      card([
+        item('Approve prod cutover', { hasDefault: false, defaultAction: '', reversible: false }),
+        item('Pick retry count', { hasDefault: true, defaultAction: 'Use three retries', reversible: true }),
+      ])
+    );
+    expect(isRowDraftStale(originalRows[0], parsed.rows['0'], false)).toBe(false);
+    expect(isRowDraftStale(originalRows[1], parsed.rows['1'], false)).toBe(false);
+    expect(buildSelections(originalRows, parsed).selections).toEqual([
+      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+      { index: 1, choice: 'default', expectedDefaultAction: 'Use three retries', expectedPriorAnsweredAt: null },
+    ]);
+
+    // Sync updates row 0 from no default -> "Deploy v2 to production" and row 1 to "Use five retries"
+    const updatedCard = card([
+      item('Approve prod cutover', { hasDefault: true, defaultAction: 'Deploy v2 to production', reversible: false }),
+      item('Pick retry count', { hasDefault: true, defaultAction: 'Use five retries', reversible: true }),
+    ]);
+    const updatedRows = buildRowModels(updatedCard);
+    expect(isRowDefaultStale(updatedRows[0], parsed.rows['0'])).toBe(true);
+    expect(rowDraftStaleReason(updatedRows[0], parsed.rows['0'], false)).toBe('default_changed');
+    expect(isRowDraftStale(updatedRows[0], parsed.rows['0'], false)).toBe(true);
+    expect(rowDraftStaleReason(updatedRows[1], parsed.rows['1'], false)).toBe('default_changed');
+
+    // buildSelections still emits the originally staged baseDefaultAction (never silently adopting new proposals)
+    expect(buildSelections(updatedRows, parsed).selections).toEqual([
+      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+      { index: 1, choice: 'default', expectedDefaultAction: 'Use three retries', expectedPriorAnsweredAt: null },
+    ]);
+
+    // Legacy stored draft lacking baseDefaultAction is conservatively stale when row.hasDefault is true
+    const legacyApprove = { choice: 'approve' as const, text: '', baseAnsweredAt: null };
+    expect(isRowDraftStale(updatedRows[0], legacyApprove, false)).toBe(true);
+    expect(rowDraftStaleReason(updatedRows[0], legacyApprove, false)).toBe('default_changed');
+    expect(isRowDraftStale(originalRows[0], legacyApprove, false)).toBe(false);
+
+    // Review latest clears the stale choice so the operator consciously re-selects against the new proposal
+    const reviewed = applyReviewLatestToDraft(updatedRows[0], parsed);
+    expect(reviewed.rows['0']).toBeUndefined();
+    expect(reviewed.rows['1']).toEqual(parsed.rows['1']);
+    expect(isRowDraftStale(updatedRows[0], reviewed.rows['0'], false)).toBe(false);
+
+    // 409 reconciliation drops the changed-default approval while keeping untouched defaults with baseDefaultAction
+    const reconciled = reconcileDecisionDraftAfterConflict({
+      currentDraft: emptyDraft('msg_1'),
+      previousDraft: parsed,
+      submittedDecisions: buildSelections(updatedRows, parsed).selections,
+      refreshedCard: {
+        ...updatedCard,
+        status: 'open',
+        items: [
+          updatedCard.items[0],
+          item('Pick retry count', { hasDefault: true, defaultAction: 'Use three retries', reversible: true }),
+        ],
+      },
+    });
+    expect(reconciled.rows['0']).toBeUndefined();
+    expect(reconciled.rows['1']).toEqual({
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: 'Use three retries',
+    });
   });
 });

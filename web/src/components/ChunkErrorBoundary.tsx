@@ -5,6 +5,7 @@ import { LoadingSpinner } from '@/components/LoadingSkeleton';
 import {
   formatChunkBoundaryMessage,
   isChunkLoadError,
+  persistChunkReloadCardId,
   tryGuardedChunkReload,
 } from '@/lib/chunk-recovery';
 
@@ -20,6 +21,8 @@ export interface ChunkErrorBoundaryProps {
   fallback?: ReactNode;
   /** Render the inline notice in document flow instead of a fixed viewport corner overlay. */
   inFlow?: boolean;
+  /** Called right before Retry resets boundary state so lazy chunks can re-fetch with a fresh attempt. */
+  onRetry?: (error: unknown) => void;
   onDismiss?: () => void;
   /** Optional hook for tests to intercept guarded reload attempts. */
   onGuardedReload?: () => boolean;
@@ -91,12 +94,21 @@ export class ChunkErrorBoundary extends Component<
 
   componentDidUpdate(prevProps: ChunkErrorBoundaryProps) {
     if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      const err = this.state.error;
+      this.props.onRetry?.(err);
       this.setState(INITIAL_STATE);
       this.props.onDismiss?.();
     }
   }
 
+  private handleRetry = () => {
+    const err = this.state.error;
+    this.props.onRetry?.(err);
+    this.setState(INITIAL_STATE);
+  };
+
   private handleReload = () => {
+    persistChunkReloadCardId();
     if (this.props.onManualReload) {
       this.props.onManualReload();
       return;
@@ -147,7 +159,7 @@ export class ChunkErrorBoundary extends Component<
               <button
                 type="button"
                 data-chunk-retry
-                onClick={() => this.setState(INITIAL_STATE)}
+                onClick={this.handleRetry}
                 className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
               >
                 Retry

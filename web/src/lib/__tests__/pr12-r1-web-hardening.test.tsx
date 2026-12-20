@@ -55,6 +55,7 @@ import {
   isRowDraftStale,
   parseStoredDraft,
   reconcileDecisionDraftAfterConflict,
+  rowDraftStaleReason,
   selectSafeDefaults,
 } from '@/components/decision/logic';
 import { useDecisionDraft } from '@/components/decision/useDecisionDraft';
@@ -78,11 +79,19 @@ import {
 import { pr11Api } from '@/lib/pr11-api';
 import {
   canAutoReloadOnChunkError,
+  CHUNK_RELOAD_CARD_STORAGE_KEY,
   CHUNK_RELOAD_STORAGE_KEY,
+  consumeChunkReloadCardId,
+  createRetryableLazy,
   hasUnsentWork,
   installChunkPreloadRecovery,
+  peekChunkReloadCardId,
+  persistChunkReloadCardId,
   registerUnsentWorkGuard,
+  resolveRetryModuleUrl,
+  setActiveChunkRecoveryCardId,
   subscribeBlockedChunkReload,
+  tryGuardedChunkReload,
 } from '@/lib/chunk-recovery';
 import {
   clearAllScopedDrafts,
@@ -273,6 +282,7 @@ afterEach(() => {
   clearAllScopedDrafts();
   clearAllCommsRequestIds();
   clearSettleT3Notices();
+  setActiveChunkRecoveryCardId(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -2139,7 +2149,12 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       JSON.stringify({
         askMessageId: 'ask-stale-1',
         rows: {
-          '0': { choice: 'default', text: '', baseAnsweredAt: null },
+          '0': {
+            choice: 'default',
+            text: '',
+            baseAnsweredAt: null,
+            baseDefaultAction: 'Deploy at 18:00 PKT',
+          },
           '1': { choice: 'override', text: 'Keep beta region', baseAnsweredAt: null },
         },
         reopened: [],
@@ -2329,10 +2344,17 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       expect.any(Object)
     );
 
-    // Control (a): genuinely fresh reopen opened AFTER B saved T2 records baseAnsweredAt: T2 and is NOT stale
+    // Control (a): genuinely fresh reopen opened AFTER B saved T2 records baseAnsweredAt: T2 and baseDefaultAction and is NOT stale
     const freshReopenDraft = {
       askMessageId: 'ask-sse-1',
-      rows: { '0': { choice: 'approve' as const, text: '', baseAnsweredAt: t2 } },
+      rows: {
+        '0': {
+          choice: 'approve' as const,
+          text: '',
+          baseAnsweredAt: t2,
+          baseDefaultAction: 'Run rehearsal tonight',
+        },
+      },
       reopened: [0],
       note: '',
     };
@@ -2346,10 +2368,17 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       },
     ]);
 
-    // Control (b): never-before-answered item 1 records baseAnsweredAt: null and is NOT stale
+    // Control (b): never-before-answered item 1 records baseAnsweredAt: null and baseDefaultAction and is NOT stale
     const freshUnansweredDraft = {
       askMessageId: 'ask-sse-1',
-      rows: { '1': { choice: 'default' as const, text: '', baseAnsweredAt: null } },
+      rows: {
+        '1': {
+          choice: 'default' as const,
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Use alerts channel',
+        },
+      },
       reopened: [],
       note: '',
     };
@@ -2416,7 +2445,7 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
 
     const enqueue = vi.fn();
     const runPreviewAndEnqueue = async (draftObj: {
-      rows: Record<string, { choice: 'default' | 'approve' | 'override' | 'hold' | 'done' | null; text: string; baseAnsweredAt?: string | null }>;
+      rows: Record<string, { choice: 'default' | 'approve' | 'override' | 'hold' | 'done' | null; text: string; baseAnsweredAt?: string | null; baseDefaultAction?: string }>;
       reopened: number[];
     }) => {
       writeCardDraft(
@@ -2471,7 +2500,12 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     const items2And4 = await runPreviewAndEnqueue({
       rows: {
         '3': { choice: 'override', text: 'On-call engineer A', baseAnsweredAt: null },
-        '1': { choice: 'default', text: '', baseAnsweredAt: null },
+        '1': {
+          choice: 'default',
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Keep 30 minute window',
+        },
       },
       reopened: [],
     });
@@ -2821,7 +2855,12 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       refreshedCard: deferredCard,
     });
     expect(reconciled.rows['0']).toBeUndefined();
-    expect(reconciled.rows['1']).toEqual({ choice: 'default', text: '', baseAnsweredAt: null });
+    expect(reconciled.rows['1']).toEqual({
+      choice: 'default',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: 'Use default bucket',
+    });
   });
 
   it('3. prevents 320x568 Override collapse and removes overscroll-contain scroll traps on landscape viewports', () => {
@@ -2920,7 +2959,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     const enqueue = vi.fn();
     const runWithDraft = async (
       draftObj: {
-        rows: Record<string, { choice: 'default' | 'override' | null; text: string; baseAnsweredAt: string | null }>;
+        rows: Record<string, { choice: 'default' | 'override' | null; text: string; baseAnsweredAt: string | null; baseDefaultAction?: string }>;
         reopened: number[];
       },
       only?: Array<{ index: number; choice: 'default'; expectedDefaultAction: string; expectedPriorAnsweredAt: string | null }>
@@ -2960,7 +2999,7 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     const onlyUnansweredSelected = await runWithDraft({
       rows: {
         '0': { choice: null, text: '', baseAnsweredAt: t1 },
-        '1': { choice: 'default', text: '', baseAnsweredAt: null },
+        '1': { choice: 'default', text: '', baseAnsweredAt: null, baseDefaultAction: 'alerts' },
       },
       reopened: [0],
     });
@@ -3385,7 +3424,17 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
         decisionDraftStorageKey(card.id),
         JSON.stringify({
           askMessageId: card.askMessageId,
-          rows: mode === 'decide' ? { '0': { choice: 'default', text: '', baseAnsweredAt: null } } : {},
+          rows:
+            mode === 'decide'
+              ? {
+                  '0': {
+                    choice: 'default',
+                    text: '',
+                    baseAnsweredAt: null,
+                    baseDefaultAction: 'Tonight',
+                  },
+                }
+              : {},
           reopened: [],
           note: mode === 'reply' ? 'Go with Tonight.' : '',
         })
@@ -3514,5 +3563,536 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
       'utf8'
     );
     expect(modalSrc).toMatch(/data-retry-launch[\s\S]{0,300}confirmNotDelivered:\s*true/);
+  });
+});
+
+describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
+  it('1. prevents staged approval from silently adopting a changed default after sync/reload and requires Review latest', async () => {
+    const { entries } = installSessionStorage();
+    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-default-changed');
+
+    const initialCard = makeCard({
+      id: 'card-r4-default-change',
+      askMessageId: 'ask-r4-default',
+      items: [
+        {
+          ask: 'Approve prod-db-cutover',
+          defaultAction: '',
+          hasDefault: false,
+          reversible: false,
+          deadlinePkt: null,
+        },
+      ],
+    });
+
+    // Operator stages Approve when row.defaultAction === '' -> stamped with baseDefaultAction: ''
+    writeCardDraft(
+      decisionDraftStorageKey(initialCard.id),
+      JSON.stringify({
+        askMessageId: 'ask-r4-default',
+        rows: {
+          '0': { choice: 'approve', text: '', baseAnsweredAt: null, baseDefaultAction: '' },
+        },
+        reopened: [],
+        note: '',
+      })
+    );
+
+    // Control: before sync changes the default, Send is enabled and dispatches cleanly
+    const initialRows = buildRowModels(initialCard);
+    const initialDraft = parseStoredDraft(
+      entries.get(decisionDraftStorageKey(initialCard.id)) ?? null,
+      'ask-r4-default'
+    );
+    expect(isRowDraftStale(initialRows[0], initialDraft.rows['0'], false)).toBe(false);
+    expect(buildSelections(initialRows, initialDraft).selections).toEqual([
+      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+    ]);
+    const initialSnap = makeSnapshot({ cards: [initialCard] });
+    const initialHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={initialCard}
+          snapshot={initialSnap}
+          nowMs={Date.parse(initialSnap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(initialHtml).not.toContain('data-decision-row-conflict');
+    const enabledSendBtn = initialHtml.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
+    expect(enabledSendBtn).toBeTruthy();
+    expect(enabledSendBtn).not.toMatch(/\sdisabled(?:="")?(?=[\s>])/);
+
+    // Sync updates the SAME ask with a concrete defaultAction ("Deploy v2 to production")
+    const updatedCard = makeCard({
+      id: 'card-r4-default-change',
+      askMessageId: 'ask-r4-default',
+      items: [
+        {
+          ask: 'Approve prod-db-cutover',
+          defaultAction: 'Deploy v2 to production',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: null,
+        },
+      ],
+    });
+    const updatedRows = buildRowModels(updatedCard);
+
+    // Reload hydration keeps baseDefaultAction: '' (never overwritten by sync)
+    const reloadedDraft = parseStoredDraft(
+      entries.get(decisionDraftStorageKey(updatedCard.id)) ?? null,
+      'ask-r4-default'
+    );
+    expect(reloadedDraft.rows['0']).toEqual({
+      choice: 'approve',
+      text: '',
+      baseAnsweredAt: null,
+      baseDefaultAction: '',
+    });
+    expect(rowDraftStaleReason(updatedRows[0], reloadedDraft.rows['0'], false)).toBe(
+      'default_changed'
+    );
+    expect(isRowDraftStale(updatedRows[0], reloadedDraft.rows['0'], false)).toBe(true);
+
+    // Direct buildSelections still emits expectedDefaultAction: '' (NEVER "Deploy v2 to production")
+    expect(buildSelections(updatedRows, reloadedDraft).selections).toEqual([
+      { index: 0, choice: 'approve', expectedDefaultAction: '', expectedPriorAnsweredAt: null },
+    ]);
+
+    // CardDetail renders [data-decision-row-conflict] with changed-default copy + Review latest, and disables Send
+    const updatedSnap = makeSnapshot({ cards: [updatedCard] });
+    const conflictHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={updatedCard}
+          snapshot={updatedSnap}
+          nowMs={Date.parse(updatedSnap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(conflictHtml).toContain('data-decision-row-conflict');
+    expect(conflictHtml).toContain('data-conflict-reason="default_changed"');
+    expect(conflictHtml).toContain("The agent&#x27;s proposed default changed — review before sending");
+    expect(conflictHtml).toContain('data-review-latest-decision');
+    expect(conflictHtml).toContain('Review latest');
+    const disabledSendBtn = conflictHtml.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
+    expect(disabledSendBtn).toMatch(/\sdisabled(?:="")?(?=[\s>])/);
+
+    // Blind submit is blocked and never enqueues
+    const enqueue = vi.fn();
+    let staleReply!: CardReplyState;
+    function StaleHarness() {
+      const decision = useDecisionDraft(updatedCard);
+      staleReply = useCardReply({
+        card: updatedCard,
+        decision,
+        onSnapshot: () => {},
+        queue: { enqueue } as unknown as MessageQueueState,
+      });
+      return null;
+    }
+    renderToStaticMarkup(<StaleHarness />);
+    expect(await staleReply.submit()).toBe(false);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(warningSpy).toHaveBeenCalled();
+
+    // Clicking "Review latest" clears the stale choice so operator consciously re-selects against the new default
+    const afterReview = applyReviewLatestToDraft(updatedRows[0], reloadedDraft);
+    expect(afterReview.rows['0']).toBeUndefined();
+    expect(isRowDraftStale(updatedRows[0], afterReview.rows['0'], false)).toBe(false);
+
+    // Re-staging Approve against the new proposal stamps baseDefaultAction: 'Deploy v2 to production' and re-enables Send
+    const reselectedDraft = {
+      ...afterReview,
+      rows: {
+        '0': {
+          choice: 'approve' as const,
+          text: '',
+          baseAnsweredAt: null,
+          baseDefaultAction: 'Deploy v2 to production',
+        },
+      },
+    };
+    writeCardDraft(decisionDraftStorageKey(updatedCard.id), JSON.stringify(reselectedDraft));
+    expect(isRowDraftStale(updatedRows[0], reselectedDraft.rows['0'], false)).toBe(false);
+    expect(buildSelections(updatedRows, reselectedDraft).selections).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: 'Deploy v2 to production',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+    const recoveredHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={updatedCard}
+          snapshot={updatedSnap}
+          nowMs={Date.parse(updatedSnap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(recoveredHtml).not.toContain('data-decision-row-conflict');
+    const recoveredSendBtn = recoveredHtml.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
+    expect(recoveredSendBtn).not.toMatch(/\sdisabled(?:="")?(?=[\s>])/);
+
+    // Legacy stored draft lacking baseDefaultAction while row.hasDefault is true is also conservatively stale
+    writeCardDraft(
+      decisionDraftStorageKey(updatedCard.id),
+      JSON.stringify({
+        askMessageId: 'ask-r4-default',
+        rows: { '0': { choice: 'approve', text: '', baseAnsweredAt: null } },
+        reopened: [],
+        note: '',
+      })
+    );
+    const legacyDraft = parseStoredDraft(
+      entries.get(decisionDraftStorageKey(updatedCard.id)) ?? null,
+      'ask-r4-default'
+    );
+    expect(isRowDraftStale(updatedRows[0], legacyDraft.rows['0'], false)).toBe(true);
+    expect(rowDraftStaleReason(updatedRows[0], legacyDraft.rows['0'], false)).toBe(
+      'default_changed'
+    );
+  });
+
+  it('2. creates fresh retryable chunk loads with cache-busted browser URLs and wires ChunkErrorBoundary Retry for CSV/HTML previews', async () => {
+    // 1. URL resolution in browser environments: error message, modulepreload fallback, loader fallback, and cross-origin rejection
+    const fromChromeErr = resolveRetryModuleUrl({
+      attempt: 1,
+      chunkName: 'CsvTable',
+      origin: 'http://127.0.0.1:8470',
+      locationHref: 'http://127.0.0.1:8470/',
+      lastError: new TypeError(
+        'Failed to fetch dynamically imported module: http://127.0.0.1:8470/assets/CsvTable-CMtS5E1L.js'
+      ),
+      now: () => 1700000000001,
+    });
+    expect(fromChromeErr).toBe(
+      'http://127.0.0.1:8470/assets/CsvTable-CMtS5E1L.js?retry=1&t=1700000000001'
+    );
+
+    // Second retry strips prior retry/t query params rather than stacking duplicates
+    const fromSecondRetryErr = resolveRetryModuleUrl({
+      attempt: 2,
+      chunkName: 'CsvTable',
+      origin: 'http://127.0.0.1:8470',
+      locationHref: 'http://127.0.0.1:8470/',
+      lastError: new TypeError(
+        'Failed to fetch dynamically imported module: http://127.0.0.1:8470/assets/CsvTable-CMtS5E1L.js?retry=1&t=1700000000001'
+      ),
+      now: () => 1700000000002,
+    });
+    expect(fromSecondRetryErr).toBe(
+      'http://127.0.0.1:8470/assets/CsvTable-CMtS5E1L.js?retry=2&t=1700000000002'
+    );
+
+    // Safari error message omits URL -> falls back to Vite's <link rel="modulepreload">
+    const fromPreload = resolveRetryModuleUrl({
+      attempt: 1,
+      chunkName: 'HtmlPreview',
+      origin: 'http://127.0.0.1:8470',
+      locationHref: 'http://127.0.0.1:8470/',
+      lastError: new TypeError('Importing a module script failed.'),
+      preloadHrefs: ['/assets/CsvTable-CMtS5E1L.js', '/assets/HtmlPreview-DzxR3BrC.js'],
+      now: () => 1700000000003,
+    });
+    expect(fromPreload).toBe(
+      'http://127.0.0.1:8470/assets/HtmlPreview-DzxR3BrC.js?retry=1&t=1700000000003'
+    );
+
+    // Cross-origin URLs in error messages are NEVER dynamically imported
+    const crossOrigin = resolveRetryModuleUrl({
+      attempt: 1,
+      chunkName: 'CsvTable',
+      origin: 'http://127.0.0.1:8470',
+      locationHref: 'http://127.0.0.1:8470/',
+      lastError: new TypeError(
+        'Failed to fetch dynamically imported module: https://evil.example.invalid/assets/CsvTable-abc.js'
+      ),
+      preloadHrefs: [],
+    });
+    expect(crossOrigin).toBeNull();
+
+    // 2. Non-browser / Vitest fallback: retry() builds a brand new React.lazy that re-invokes loader()
+    const FakeView = () => createElement('div', null, 'Recovered');
+    const loader = vi
+      .fn<() => Promise<{ default: typeof FakeView }>>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch dynamically imported module'))
+      .mockResolvedValueOnce({ default: FakeView });
+    const handle = createRetryableLazy(loader, { chunkName: 'CsvTable' });
+    const firstLazy = handle.getComponent();
+    expect(handle.getAttempt()).toBe(0);
+    // Invoke initial React.lazy payload loader directly (simulating React Suspense)
+    const initLazy = (comp: unknown) => {
+      const payload = (comp as { _payload: { _result: () => Promise<unknown> } })._payload;
+      return payload._result();
+    };
+    await expect(initLazy(firstLazy)).rejects.toThrow(/Failed to fetch/);
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    // Clicking Retry advances attempt and creates a distinct React.lazy that calls loader() again
+    expect(handle.retry(new TypeError('Failed to fetch dynamically imported module'))).toBe(1);
+    const secondLazy = handle.getComponent();
+    expect(secondLazy).not.toBe(firstLazy);
+    const mod = (await initLazy(secondLazy)) as { default: typeof FakeView };
+    expect(mod.default).toBe(FakeView);
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    // 3. Browser production flow: Retry calls importUrl with ?retry=1 -> if still blocked, Retry 2 calls ?retry=2 -> recovers
+    vi.stubGlobal('window', {
+      location: { origin: 'http://127.0.0.1:8470', href: 'http://127.0.0.1:8470/' },
+    });
+    const browserErr = new TypeError(
+      'Failed to fetch dynamically imported module: http://127.0.0.1:8470/assets/HtmlPreview-DzxR3BrC.js'
+    );
+    const prodLoader = vi
+      .fn<() => Promise<{ default: typeof FakeView }>>()
+      .mockRejectedValueOnce(browserErr);
+    const importUrl = vi
+      .fn<(url: string) => Promise<{ default: typeof FakeView }>>()
+      .mockRejectedValueOnce(
+        new TypeError(
+          'Failed to fetch dynamically imported module: http://127.0.0.1:8470/assets/HtmlPreview-DzxR3BrC.js?retry=1&t=100'
+        )
+      )
+      .mockResolvedValueOnce({ default: FakeView });
+    let tick = 100;
+    const prodHandle = createRetryableLazy(prodLoader, {
+      chunkName: 'HtmlPreview',
+      importUrl,
+      now: () => tick,
+    });
+    await expect(initLazy(prodHandle.getComponent())).rejects.toThrow(/HtmlPreview/);
+    prodHandle.retry(browserErr);
+    await expect(initLazy(prodHandle.getComponent())).rejects.toThrow(/retry=1/);
+    expect(importUrl).toHaveBeenNthCalledWith(
+      1,
+      'http://127.0.0.1:8470/assets/HtmlPreview-DzxR3BrC.js?retry=1&t=100'
+    );
+    tick = 200;
+    prodHandle.retry();
+    const recoveredMod = (await initLazy(prodHandle.getComponent())) as {
+      default: typeof FakeView;
+    };
+    expect(recoveredMod.default).toBe(FakeView);
+    expect(importUrl).toHaveBeenNthCalledWith(
+      2,
+      'http://127.0.0.1:8470/assets/HtmlPreview-DzxR3BrC.js?retry=2&t=200'
+    );
+
+    // 4. ChunkErrorBoundary Retry button invokes onRetry(error) and resets boundary state
+    const onRetry = vi.fn();
+    const boundary = new ChunkErrorBoundary({
+      inline: true,
+      inFlow: true,
+      label: 'table preview',
+      fallback: <pre data-chunk-raw-fallback="csv">a,b</pre>,
+      onRetry,
+      children: <div data-recovered="true">Table</div>,
+    });
+    boundary.state = {
+      ...boundary.state,
+      ...ChunkErrorBoundary.getDerivedStateFromError(browserErr),
+    };
+    boundary.setState = vi.fn((patch) => {
+      boundary.state = {
+        ...boundary.state,
+        ...(typeof patch === 'function' ? patch(boundary.state, boundary.props) : patch),
+      };
+    });
+    const rendered = boundary.render() as React.ReactElement;
+    // Locate the data-chunk-retry button inside the React tree and invoke its onClick handler
+    const findRetryOnClick = (node: unknown): (() => void) | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findRetryOnClick(item);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const el = node as { props?: { 'data-chunk-retry'?: boolean; onClick?: () => void; children?: unknown } };
+      if (el.props?.['data-chunk-retry'] && typeof el.props.onClick === 'function') {
+        return el.props.onClick;
+      }
+      return findRetryOnClick(el.props?.children);
+    };
+    const clickRetry = findRetryOnClick(rendered);
+    expect(clickRetry).toBeTypeOf('function');
+    clickRetry!();
+    expect(onRetry).toHaveBeenCalledWith(browserErr);
+    expect(boundary.state.hasError).toBe(false);
+
+    // RichContent wires onRetry for all CSV and HTML ChunkErrorBoundaries
+    const richSrc = readFileSync(
+      new URL('../../components/rich/RichContent.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(richSrc).toContain('createRetryableLazy');
+    expect(richSrc).toContain('onRetry={retryCsvTableChunk}');
+    expect(richSrc).toContain('onRetry={retryHtmlPreviewChunk}');
+  });
+
+  it('3. preserves and restores the open card across automatic and manual chunk-recovery reloads', () => {
+    const { entries } = installSessionStorage();
+
+    const releaseCard = makeCard({
+      id: 'card-release',
+      priority: 'urgent',
+      title: 'Release Thread: Approve rollout',
+      summary: 'Approve production rollout',
+      threadTitle: 'Release Thread',
+      updatedAt: '2026-12-20T05:00:00.000Z',
+    });
+    const reportingCard = makeCard({
+      id: 'card-reporting',
+      priority: 'normal',
+      title: 'Reporting Thread: Review quarterly metrics',
+      summary: 'Review quarterly metrics CSV and HTML report',
+      threadTitle: 'Reporting Thread',
+      updatedAt: '2026-12-20T04:00:00.000Z',
+    });
+    const snap = makeSnapshot({ cards: [releaseCard, reportingCard] });
+
+    // 1. Automatic chunk reload (tryGuardedChunkReload) persists the active open card ID
+    setActiveChunkRecoveryCardId(reportingCard.id);
+    const reloadSpy = vi.fn();
+    expect(tryGuardedChunkReload({ nowMs: 100_000, reload: reloadSpy })).toBe(true);
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(entries.get(CHUNK_RELOAD_CARD_STORAGE_KEY)).toBe(reportingCard.id);
+    expect(peekChunkReloadCardId()).toBe(reportingCard.id);
+
+    // 2. After reload, InboxView with selectedCardId=null renders Reporting Thread (NOT Release Thread!)
+    const restoredHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <InboxView
+          snapshot={snap}
+          workspaceFilter="all"
+          selectedCardId={null}
+          jumpRequest={null}
+          paletteOpen={false}
+          onSelectCard={() => {}}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(restoredHtml).toContain('Review quarterly metrics CSV and HTML report');
+    // The active queue row highlights Reporting Thread, not Release Thread
+    expect(restoredHtml).toMatch(/aria-current="true"[^>]*data-card-id="card-reporting"/);
+    expect(restoredHtml).not.toMatch(/aria-current="true"[^>]*data-card-id="card-release"/);
+
+    // 3. Explicit deep link (?card=card-release) still takes precedence over stored chunk-reload card
+    const deepLinkHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <InboxView
+          snapshot={snap}
+          workspaceFilter="all"
+          selectedCardId={releaseCard.id}
+          jumpRequest={{ cardId: releaseCard.id, nonce: 1 }}
+          paletteOpen={false}
+          onSelectCard={() => {}}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(deepLinkHtml).toMatch(/aria-current="true"[^>]*data-card-id="card-release"/);
+
+    // 4. Consuming the stored card ID clears it so later normal reloads open the first card
+    expect(consumeChunkReloadCardId()).toBe(reportingCard.id);
+    expect(peekChunkReloadCardId()).toBeNull();
+
+    // 5. Manual Reload button in ChunkErrorBoundary also persists the active open card ID before reloading
+    setActiveChunkRecoveryCardId(reportingCard.id);
+    const manualReloadSpy = vi.fn();
+    const boundary = new ChunkErrorBoundary({
+      inline: true,
+      inFlow: true,
+      label: 'table preview',
+      fallback: <pre data-chunk-raw-fallback="csv">a,b</pre>,
+      onManualReload: manualReloadSpy,
+      children: null,
+    });
+    boundary.state = {
+      ...boundary.state,
+      ...ChunkErrorBoundary.getDerivedStateFromError(
+        new TypeError('Failed to fetch dynamically imported module')
+      ),
+    };
+    const rendered = boundary.render() as React.ReactElement;
+    const findReloadOnClick = (node: unknown): (() => void) | null => {
+      if (!node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        for (const item of node) {
+          const hit = findReloadOnClick(item);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      const el = node as { props?: { 'data-chunk-reload'?: boolean; onClick?: () => void; children?: unknown } };
+      if (el.props?.['data-chunk-reload'] && typeof el.props.onClick === 'function') {
+        return el.props.onClick;
+      }
+      return findReloadOnClick(el.props?.children);
+    };
+    const clickReload = findReloadOnClick(rendered);
+    expect(clickReload).toBeTypeOf('function');
+    clickReload!();
+    expect(manualReloadSpy).toHaveBeenCalledTimes(1);
+    expect(entries.get(CHUNK_RELOAD_CARD_STORAGE_KEY)).toBe(reportingCard.id);
+
+    // 6. Snoozed/closed card restoration switches statusTab automatically so the card is visible
+    const snoozedCard = makeCard({
+      id: 'card-snoozed-report',
+      status: 'snoozed',
+      snoozedUntil: '2026-12-21T05:00:00.000Z',
+      title: 'Snoozed Report',
+      summary: 'Snoozed report details preserved across reload',
+    });
+    persistChunkReloadCardId(snoozedCard.id);
+    const snoozedSnap = makeSnapshot({ cards: [releaseCard, snoozedCard] });
+    const snoozedHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <InboxView
+          snapshot={snoozedSnap}
+          workspaceFilter="all"
+          selectedCardId={null}
+          jumpRequest={null}
+          paletteOpen={false}
+          onSelectCard={() => {}}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(snoozedHtml).toContain('Snoozed report details preserved across reload');
+    expect(snoozedHtml).toMatch(/aria-current="true"[^>]*data-card-id="card-snoozed-report"/);
   });
 });

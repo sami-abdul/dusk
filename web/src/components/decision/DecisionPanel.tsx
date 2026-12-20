@@ -16,8 +16,9 @@ import {
   canTakeAllDefaults,
   EMPTY_ROW,
   isPending,
-  isRowDraftStale,
   remainingAfter,
+  rowDefaultAction,
+  rowDraftStaleReason,
   rowRevision,
   safeDefaultRows,
   sendSummary,
@@ -215,10 +216,14 @@ export function DecisionPanel({
           : hasLegacyEntry
             ? null
             : rowRevision(row);
+      const expectedDefaultAction =
+        entry && (entry.choice === 'default' || entry.choice === 'approve') && entry.baseDefaultAction !== undefined
+          ? entry.baseDefaultAction
+          : rowDefaultAction(row);
       return {
         index: row.index,
         choice: 'default',
-        expectedDefaultAction: row.defaultAction,
+        expectedDefaultAction,
         expectedPriorAnsweredAt,
       };
     });
@@ -304,7 +309,13 @@ export function DecisionPanel({
           folded ? 'hidden' : 'flex'
         )}
       >
-        {rows.map((row) => (
+        {rows.map((row) => {
+          const staleReason = rowDraftStaleReason(
+            row,
+            draft.rows[String(row.index)],
+            draft.reopened.includes(row.index)
+          );
+          return (
           <DecisionRow
             key={row.index}
             ref={(el) => {
@@ -314,11 +325,8 @@ export function DecisionPanel({
             row={row}
             draft={draft.rows[String(row.index)] ?? EMPTY_ROW}
             pending={isPending(row, draft)}
-            stale={isRowDraftStale(
-              row,
-              draft.rows[String(row.index)],
-              draft.reopened.includes(row.index)
-            )}
+            stale={staleReason !== null}
+            staleReason={staleReason}
             multi={multi}
             active={activeRow?.index === row.index && pending.length > 1}
             disabled={disabled}
@@ -337,7 +345,8 @@ export function DecisionPanel({
               else inputRefs.current.delete(row.index);
             }}
           />
-        ))}
+          );
+        })}
       </div>
 
       <AnimatePresence initial={false}>
@@ -365,9 +374,20 @@ export function DecisionPanel({
               </button>
               <span data-decision-outcome className="text-[12px] leading-[16px] text-[var(--ink-tertiary)]">
                 {staleRows.length > 0
-                  ? staleRows.length === 1
-                    ? `Item ${staleRows[0].number} changed in another tab — review latest`
-                    : `${staleRows.length} items changed in another tab — review latest`
+                  ? staleRows.every(
+                      (row) =>
+                        rowDraftStaleReason(
+                          row,
+                          draft.rows[String(row.index)],
+                          draft.reopened.includes(row.index)
+                        ) === 'default_changed'
+                    )
+                    ? staleRows.length === 1
+                      ? `Item ${staleRows[0].number}'s proposed default changed — review latest`
+                      : `${staleRows.length} items' proposed defaults changed — review latest`
+                    : staleRows.length === 1
+                      ? `Item ${staleRows[0].number} changed in another tab — review latest`
+                      : `${staleRows.length} items changed in another tab — review latest`
                   : problems.length > 0
                     ? problems[0].message
                     : closes

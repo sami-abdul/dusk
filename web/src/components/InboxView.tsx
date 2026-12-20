@@ -6,6 +6,11 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
 import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatPktTime } from '@/lib/api';
+import {
+  consumeChunkReloadCardId,
+  peekChunkReloadCardId,
+  setActiveChunkRecoveryCardId,
+} from '@/lib/chunk-recovery';
 import { isOverlayTarget, isPlainKey, isTypingTarget } from '@/lib/key-scope';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import type { CardStatus, DashboardSnapshot, InboxCard } from '@/lib/types';
@@ -303,16 +308,36 @@ export function InboxView({
   onRefreshCatalog,
   onRetryConnection,
 }: InboxViewProps) {
-  const [statusTab, setStatusTab] = useState<QueueStatusTab>('open');
+  const [restoredReloadCardId, setRestoredReloadCardId] = useState<string | null>(() =>
+    !selectedCardId && !jumpRequest ? peekChunkReloadCardId() : null
+  );
+  const [statusTab, setStatusTab] = useState<QueueStatusTab>(() => {
+    if (!selectedCardId && !jumpRequest) {
+      const savedId = peekChunkReloadCardId();
+      const match = savedId ? snapshot.cards.find((c) => c.id === savedId) : undefined;
+      if (match) {
+        return match.status === 'open' ? 'open' : match.status === 'snoozed' ? 'later' : 'closed';
+      }
+    }
+    return 'open';
+  });
   const [queueQuery, setQueueQuery] = useState('');
   const [threadFilter, setThreadFilter] = useState<{ threadId: string; title: string } | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(() => {
+    if (!selectedCardId && !jumpRequest) {
+      const savedId = peekChunkReloadCardId();
+      return Boolean(savedId && snapshot.cards.some((c) => c.id === savedId));
+    }
+    return false;
+  });
   const [missingJumpCardId, setMissingJumpCardId] = useState<string | null>(null);
   const [isLargeViewport, setIsLargeViewport] = useState(() =>
-    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1024px)').matches
+      : true
   );
   const rootRef = useRef<HTMLDivElement>(null);
   const pendingKeyboardSyncIdRef = useRef<string | null>(null);
@@ -320,6 +345,7 @@ export function InboxView({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
     const mq = window.matchMedia('(min-width: 1024px)');
     const onChange = () => setIsLargeViewport(mq.matches);
     onChange();
@@ -534,7 +560,9 @@ export function InboxView({
     setThreadFilter(null);
     setSelectMode(false);
     setSelectedIds(new Set());
+    setRestoredReloadCardId(null);
     setMobileDetailOpen(true);
+    setActiveChunkRecoveryCardId(match.id);
     onSelectCard(match.id);
     onJumpHandled?.();
   }, [jumpRequest, snapshot.cards, statusTab, queueQuery, threadFilter, filteredCards, onSelectCard, onJumpHandled]);
@@ -546,8 +574,36 @@ export function InboxView({
       const pendingMatch = filteredCards.find((c) => c.id === pendingJumpCardIdRef.current);
       if (pendingMatch) return pendingMatch;
     }
-    return filteredCards.find((c) => c.id === selectedCardId) ?? filteredCards[0];
-  }, [filteredCards, selectedCardId, missingJumpCardId]);
+    if (selectedCardId) {
+      return filteredCards.find((c) => c.id === selectedCardId) ?? filteredCards[0];
+    }
+    if (restoredReloadCardId) {
+      const restoredMatch = filteredCards.find((c) => c.id === restoredReloadCardId);
+      if (restoredMatch) return restoredMatch;
+    }
+    return filteredCards[0];
+  }, [filteredCards, selectedCardId, restoredReloadCardId, missingJumpCardId]);
+
+  useEffect(() => {
+    if (jumpRequest) {
+      consumeChunkReloadCardId();
+      return;
+    }
+    if (!restoredReloadCardId) return;
+    consumeChunkReloadCardId();
+    if (
+      selectedCardId === restoredReloadCardId ||
+      !snapshot.cards.some((c) => c.id === restoredReloadCardId)
+    ) {
+      setRestoredReloadCardId(null);
+    }
+  }, [restoredReloadCardId, selectedCardId, snapshot.cards, jumpRequest]);
+
+  useEffect(() => {
+    setActiveChunkRecoveryCardId(activeCard?.id ?? null);
+  }, [activeCard?.id]);
+
+  useEffect(() => () => setActiveChunkRecoveryCardId(null), []);
 
   useEffect(() => {
     if (missingJumpCardId) return;
@@ -603,6 +659,8 @@ export function InboxView({
         onSelectCard: (nextId) => {
           pendingJumpCardIdRef.current = null;
           setMissingJumpCardId(null);
+          setRestoredReloadCardId(null);
+          setActiveChunkRecoveryCardId(nextId);
           onSelectCard(nextId);
         },
       });
@@ -652,6 +710,7 @@ export function InboxView({
         statusTab={statusTab}
         onStatusTab={(tab) => {
           setMissingJumpCardId(null);
+          setRestoredReloadCardId(null);
           setStatusTab(tab);
           onSelectCard(null);
         }}
@@ -678,6 +737,8 @@ export function InboxView({
         onOpenCard={(id) => {
           pendingJumpCardIdRef.current = null;
           setMissingJumpCardId(null);
+          setRestoredReloadCardId(null);
+          setActiveChunkRecoveryCardId(id);
           onSelectCard(id);
           setMobileDetailOpen(true);
         }}

@@ -5,7 +5,15 @@ import { Button } from '@/components/ui/button';
 import { useAutoHeight } from '@/hooks/useAutoHeight';
 import type { DecisionChoice } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import { CHOICE_LABELS, choicesFor, proposalLead, type RowDraft, type RowModel, type StoredAnswer } from './logic';
+import {
+  CHOICE_LABELS,
+  choicesFor,
+  proposalLead,
+  type RowDraft,
+  type RowModel,
+  type RowStaleReason,
+  type StoredAnswer,
+} from './logic';
 
 function answerSummary(answer: StoredAnswer): string {
   switch (answer.choice) {
@@ -71,8 +79,10 @@ export interface DecisionRowProps {
   draft: RowDraft;
   /** False for an item that is answered and not opened again: it shows as one closed line. */
   pending: boolean;
-  /** True when another tab updated this row's answer after the operator started editing it. */
+  /** True when another tab updated this row's answer or the agent's proposed default changed after staging. */
   stale?: boolean;
+  /** Why this row is stale (`'revision'` vs `'default_changed'`). */
+  staleReason?: RowStaleReason;
   /** The card has several items, so each shows its number. */
   multi: boolean;
   /** The row the keyboard is on. */
@@ -94,7 +104,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
+  { row, draft, pending, stale = false, staleReason = null, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   if (!pending && row.answered) {
@@ -237,10 +247,13 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
             <div
               role="alert"
               data-decision-row-conflict
+              data-conflict-reason={staleReason ?? undefined}
               className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-high-ink)]"
             >
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                {row.answered ? (
+                {staleReason === 'default_changed' ? (
+                  "The agent's proposed default changed — review before sending."
+                ) : row.answered ? (
                   <>
                     Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.
                   </>

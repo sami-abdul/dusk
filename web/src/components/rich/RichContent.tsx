@@ -1,10 +1,13 @@
-import { lazy, memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
+import { memo, Suspense, useMemo, type ComponentProps, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { InlineMediaSkeleton } from '@/components/LoadingSkeleton';
+import { createRetryableLazy } from '@/lib/chunk-recovery';
 import { cn } from '@/lib/utils';
 import { CodeFrame } from './CodeFrame';
+import type CsvTableComponent from './CsvTable';
+import type HtmlPreviewComponent from './HtmlPreview';
 import { childElements, codeLanguage, hastText, isElement } from './hast';
 import { ImageGallery, resolveImage, type RichImage } from './ImageCard';
 import { MdTable, MdTbody, MdTd, MdTh, MdThead, MdTr } from './MdTable';
@@ -12,8 +15,32 @@ import { localPathFromUrl, remarkLocalMedia } from './remarkLocalMedia';
 import { TABLE_FRAME } from './tableStyles';
 import { fileNameOf, looksLikeHtmlDocument, normalizeTypedBullets } from './text';
 
-const CsvTable = lazy(() => import('./CsvTable'));
-const HtmlPreview = lazy(() => import('./HtmlPreview'));
+export const csvTableChunk = createRetryableLazy(() => import('./CsvTable'), {
+  chunkName: 'CsvTable',
+  importMetaUrl: import.meta.url,
+});
+export const htmlPreviewChunk = createRetryableLazy(() => import('./HtmlPreview'), {
+  chunkName: 'HtmlPreview',
+  importMetaUrl: import.meta.url,
+});
+
+const retryCsvTableChunk = (error: unknown) => {
+  csvTableChunk.retry(error);
+};
+
+const retryHtmlPreviewChunk = (error: unknown) => {
+  htmlPreviewChunk.retry(error);
+};
+
+function CsvTable(props: ComponentProps<typeof CsvTableComponent>) {
+  const LazyCsvTable = csvTableChunk.getComponent();
+  return <LazyCsvTable {...props} />;
+}
+
+function HtmlPreview(props: ComponentProps<typeof HtmlPreviewComponent>) {
+  const LazyHtmlPreview = htmlPreviewChunk.getComponent();
+  return <LazyHtmlPreview {...props} />;
+}
 
 /**
  * Which addresses survive, and in what form. Web and mail links pass as written. A local
@@ -54,7 +81,14 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
   if (lang === 'csv' || lang === 'tsv') {
     const rawFallback = <RawPreviewFallback content={code} kind={lang} />;
     return (
-      <ChunkErrorBoundary inline inFlow label="table preview" resetKey={`csv:${lang}:${code.length}`} fallback={rawFallback}>
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label="table preview"
+        resetKey={`csv:${lang}:${code.length}`}
+        fallback={rawFallback}
+        onRetry={retryCsvTableChunk}
+      >
         <Suspense fallback={<CodeFrame code={code} lang={lang} />}>
           <CsvTable text={code} lang={lang} />
         </Suspense>
@@ -64,7 +98,14 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
   if (lang === 'html' || lang === 'htm' || lang === 'xhtml' || (!lang && looksLikeHtmlDocument(code))) {
     const rawFallback = <RawPreviewFallback content={code} kind="html" />;
     return (
-      <ChunkErrorBoundary inline inFlow label="HTML preview" resetKey={`html:${code.length}`} fallback={rawFallback}>
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label="HTML preview"
+        resetKey={`html:${code.length}`}
+        fallback={rawFallback}
+        onRetry={retryHtmlPreviewChunk}
+      >
         <Suspense fallback={<CodeFrame code={code} lang="html" />}>
           <HtmlPreview code={code} />
         </Suspense>
@@ -80,7 +121,14 @@ function LocalFileCard({ path, kind }: { path: string; kind: string }) {
   if (kind === 'table') {
     const rawFallback = <RawPreviewFallback content={path} kind="table" />;
     return (
-      <ChunkErrorBoundary inline inFlow label={label || 'table preview'} resetKey={`csv-file:${path}`} fallback={rawFallback}>
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label={label || 'table preview'}
+        resetKey={`csv-file:${path}`}
+        fallback={rawFallback}
+        onRetry={retryCsvTableChunk}
+      >
         <Suspense
           fallback={
             <figure className={TABLE_FRAME} aria-busy="true">
@@ -96,7 +144,14 @@ function LocalFileCard({ path, kind }: { path: string; kind: string }) {
   if (kind === 'html') {
     const rawFallback = <RawPreviewFallback content={path} kind="html" />;
     return (
-      <ChunkErrorBoundary inline inFlow label={label || 'HTML preview'} resetKey={`html-file:${path}`} fallback={rawFallback}>
+      <ChunkErrorBoundary
+        inline
+        inFlow
+        label={label || 'HTML preview'}
+        resetKey={`html-file:${path}`}
+        fallback={rawFallback}
+        onRetry={retryHtmlPreviewChunk}
+      >
         <Suspense
           fallback={
             <figure className={TABLE_FRAME} aria-busy="true">

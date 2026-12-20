@@ -1,6 +1,8 @@
+import { lazy, type ComponentType, type LazyExoticComponent } from 'react';
 import { hasUnsentComposerInput } from './draft-store';
 
 export const CHUNK_RELOAD_STORAGE_KEY = 'ci-chunk-reload-at';
+export const CHUNK_RELOAD_CARD_STORAGE_KEY = 'ci-chunk-reload-card';
 export const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
 
 const CHUNK_ERROR_PATTERNS: RegExp[] = [
@@ -56,10 +58,71 @@ export interface GuardedReloadOptions {
   reload?: () => void;
 }
 
-function defaultSessionStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+function defaultSessionStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return null;
     return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+let activeChunkRecoveryCardId: string | null = null;
+
+/** Records the Inbox card currently open so any chunk-recovery reload returns directly to it. */
+export function setActiveChunkRecoveryCardId(cardId: string | null): void {
+  activeChunkRecoveryCardId = cardId && cardId.trim() ? cardId.trim() : null;
+}
+
+/** Current Inbox card tracked for chunk-recovery reload restoration. */
+export function getActiveChunkRecoveryCardId(): string | null {
+  return activeChunkRecoveryCardId;
+}
+
+/**
+ * Persists the currently open Inbox card ID in `sessionStorage` right before a chunk-recovery
+ * reload (automatic or manual) so the page restores that exact card instead of bouncing back
+ * to the first card in the queue.
+ */
+export function persistChunkReloadCardId(
+  cardId: string | null | undefined = activeChunkRecoveryCardId,
+  storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'removeItem'>> | null = defaultSessionStorage()
+): void {
+  if (!storage) return;
+  const normalized = typeof cardId === 'string' && cardId.trim() ? cardId.trim() : null;
+  try {
+    if (normalized) {
+      storage.setItem(CHUNK_RELOAD_CARD_STORAGE_KEY, normalized);
+    } else if (typeof storage.removeItem === 'function') {
+      storage.removeItem(CHUNK_RELOAD_CARD_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
+/** Reads any card ID saved by a chunk-recovery reload without clearing it (safe during render). */
+export function peekChunkReloadCardId(
+  storage: Pick<Storage, 'getItem'> | null = defaultSessionStorage()
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(CHUNK_RELOAD_CARD_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads and removes the card ID saved by a chunk-recovery reload so normal reloads stay unaffected. */
+export function consumeChunkReloadCardId(
+  storage: Pick<Storage, 'getItem' | 'removeItem'> | null = defaultSessionStorage()
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(CHUNK_RELOAD_CARD_STORAGE_KEY);
+    storage.removeItem(CHUNK_RELOAD_CARD_STORAGE_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
   } catch {
     return null;
   }
@@ -147,6 +210,9 @@ export function tryGuardedChunkReload(options: GuardedReloadOptions = {}): boole
       }
     }
     storage.setItem(CHUNK_RELOAD_STORAGE_KEY, String(nowMs));
+    if (activeChunkRecoveryCardId) {
+      storage.setItem(CHUNK_RELOAD_CARD_STORAGE_KEY, activeChunkRecoveryCardId);
+    }
   } catch {
     return false;
   }
@@ -180,5 +246,234 @@ export function installChunkPreloadRecovery(
   target.addEventListener('vite:preloadError', onPreloadError);
   return () => {
     target.removeEventListener('vite:preloadError', onPreloadError);
+  };
+}
+
+export interface ResolveRetryModuleUrlOptions {
+  attempt: number;
+  lastError?: unknown;
+  chunkName?: string;
+  loader?: () => Promise<unknown>;
+  importMetaUrl?: string;
+  origin?: string;
+  locationHref?: string;
+  preloadHrefs?: readonly string[];
+  now?: () => number;
+}
+
+function matchesChunkFileName(pathname: string, chunkName?: string): boolean {
+  if (!chunkName) return true;
+  const escaped = chunkName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|/)${escaped}(?:-[A-Za-z0-9_-]+)?\\.(?:m?js|tsx?|jsx?)$`, 'i').test(
+    pathname
+  );
+}
+
+/**
+ * Resolves a same-origin HTTP(S) Vite chunk URL for a failed dynamic `import()` and appends
+ * a fresh `?retry=<attempt>&t=<ts>` cache-buster so browsers bypass the cached rejected ESM
+ * module map entry and issue a real network request on Retry. Returns `null` in non-browser /
+ * Vitest environments so callers fall back cleanly to re-invoking the loader.
+ */
+export function resolveRetryModuleUrl(options: ResolveRetryModuleUrlOptions): string | null {
+  const loc = typeof window !== 'undefined' ? window.location : undefined;
+  const origin =
+    options.origin ??
+    (loc && typeof loc.origin === 'string' && loc.origin !== 'null' ? loc.origin : '');
+  const locationHref =
+    options.locationHref ??
+    (loc && typeof loc.href === 'string' ? loc.href : origin ? `${origin}/` : '');
+  if (!origin || !/^https?:\/\//i.test(origin)) return null;
+
+  const normalizeSameOriginModuleUrl = (raw: string, base: string): URL | null => {
+    const trimmed = raw.trim().replace(/[),.;:'"\]}>]+$/, '');
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed, base);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (parsed.origin !== origin) return null;
+      if (!/\.(?:m?js|tsx?|jsx?)$/i.test(parsed.pathname)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  let resolved: URL | null = null;
+  let errorFallbackUrl: URL | null = null;
+
+  // 1. Prefer the exact failed chunk URL surfaced in Chrome/Firefox error messages.
+  const { message } = extractErrorDetails(options.lastError);
+  if (message) {
+    const urlMatches = message.match(/https?:\/\/[^\s"'<>]+|\/assets\/[^\s"'<>]+\.m?js(?:\?[^\s"'<>]*)?/gi) ?? [];
+    for (const raw of urlMatches) {
+      const parsed = normalizeSameOriginModuleUrl(raw, locationHref || origin);
+      if (!parsed) continue;
+      if (matchesChunkFileName(parsed.pathname, options.chunkName)) {
+        resolved = parsed;
+        break;
+      }
+      if (!errorFallbackUrl) errorFallbackUrl = parsed;
+    }
+  }
+
+  // 2. Fall back to Vite's injected <link rel="modulepreload"> tags (covers Safari, whose error omits URLs).
+  if (!resolved && options.chunkName) {
+    const hrefs: string[] = [];
+    if (options.preloadHrefs) {
+      hrefs.push(...options.preloadHrefs);
+    } else if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      const links = document.querySelectorAll('link[rel="modulepreload"][href]');
+      for (const link of Array.from(links)) {
+        const href = link.getAttribute('href');
+        if (href) hrefs.push(href);
+      }
+    }
+    for (const href of hrefs) {
+      const parsed = normalizeSameOriginModuleUrl(href, locationHref || origin);
+      if (parsed && matchesChunkFileName(parsed.pathname, options.chunkName)) {
+        resolved = parsed;
+        break;
+      }
+    }
+  }
+
+  // 3. Fall back to parsing the compiled `import("./Chunk-HASH.js")` specifier against `import.meta.url`.
+  if (!resolved && options.loader) {
+    const source = Function.prototype.toString.call(options.loader);
+    const importRe = /import\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+    let match: RegExpExecArray | null;
+    while ((match = importRe.exec(source)) !== null) {
+      const parsed = normalizeSameOriginModuleUrl(
+        match[1],
+        options.importMetaUrl || locationHref || origin
+      );
+      if (!parsed) continue;
+      if (matchesChunkFileName(parsed.pathname, options.chunkName)) {
+        resolved = parsed;
+        break;
+      }
+      if (!options.chunkName && !resolved) {
+        resolved = parsed;
+        break;
+      }
+    }
+  }
+
+  if (!resolved) resolved = errorFallbackUrl;
+  if (!resolved) return null;
+
+  resolved.searchParams.delete('retry');
+  resolved.searchParams.delete('t');
+  resolved.searchParams.set('retry', String(options.attempt));
+  resolved.searchParams.set('t', String((options.now ?? Date.now)()));
+  return resolved.toString();
+}
+
+export interface RetryableLazyModule<T extends ComponentType<any>> {
+  default: T;
+}
+
+export interface CreateRetryableLazyOptions<T extends ComponentType<any>> {
+  chunkName?: string;
+  importMetaUrl?: string;
+  /** Optional hook for tests to intercept cache-busted module URL imports. */
+  importUrl?: (url: string) => Promise<RetryableLazyModule<T>>;
+  now?: () => number;
+}
+
+export interface RetryableLazyHandle<T extends ComponentType<any>> {
+  /** Current React.lazy component for the active attempt (stable across normal re-renders). */
+  getComponent: () => LazyExoticComponent<T>;
+  /** Current retry generation (0 on initial load, incremented on each failed retry). */
+  getAttempt: () => number;
+  /**
+   * Advances to a fresh `React.lazy` instance after a failed load so clicking Retry re-fetches
+   * the chunk over the network (with `?retry=<attempt>` in browsers) instead of re-throwing the
+   * permanently rejected initial lazy Promise.
+   */
+  retry: (error?: unknown) => number;
+  /** Resets module cache and attempt counter (for tests). */
+  reset: () => void;
+}
+
+/**
+ * Wraps a Vite dynamic `import()` in a retryable `React.lazy` handle.
+ * Attempt 0 uses the original static-analyzable `loader` so Vite code-splits and preloads normally;
+ * subsequent retries create a new `React.lazy` that imports the resolved chunk URL with a fresh
+ * `?retry=<attempt>` query parameter (bypassing the browser ESM rejected-module cache) or re-invokes
+ * `loader()` cleanly in non-browser/Vitest environments.
+ */
+export function createRetryableLazy<T extends ComponentType<any>>(
+  loader: () => Promise<RetryableLazyModule<T>>,
+  options: CreateRetryableLazyOptions<T> = {}
+): RetryableLazyHandle<T> {
+  const importUrl =
+    options.importUrl ??
+    ((url: string) => import(/* @vite-ignore */ url) as Promise<RetryableLazyModule<T>>);
+
+  let attempt = 0;
+  let status: 'idle' | 'loading' | 'loaded' | 'failed' = 'idle';
+  let resolvedModule: RetryableLazyModule<T> | null = null;
+  let lastError: unknown = null;
+
+  const buildLazy = (gen: number): LazyExoticComponent<T> =>
+    lazy(() => {
+      if (resolvedModule) return Promise.resolve(resolvedModule);
+      status = 'loading';
+      const retryUrl =
+        gen > 0
+          ? resolveRetryModuleUrl({
+              attempt: gen,
+              lastError,
+              chunkName: options.chunkName,
+              loader,
+              importMetaUrl: options.importMetaUrl,
+              now: options.now,
+            })
+          : null;
+      const run = retryUrl
+        ? Promise.resolve().then(() => importUrl(retryUrl))
+        : Promise.resolve().then(() => loader());
+      return run.then(
+        (mod) => {
+          resolvedModule = mod;
+          status = 'loaded';
+          lastError = null;
+          return mod;
+        },
+        (err) => {
+          status = 'failed';
+          lastError = err;
+          throw err;
+        }
+      );
+    });
+
+  let currentLazy: LazyExoticComponent<T> = buildLazy(0);
+
+  return {
+    getComponent: () => currentLazy,
+    getAttempt: () => attempt,
+    retry: (error?: unknown) => {
+      if (resolvedModule) return attempt;
+      if (error !== undefined && error !== null) {
+        lastError = error;
+      }
+      if (status === 'loading' && attempt > 0) {
+        return attempt;
+      }
+      attempt += 1;
+      status = 'idle';
+      currentLazy = buildLazy(attempt);
+      return attempt;
+    },
+    reset: () => {
+      attempt = 0;
+      status = 'idle';
+      resolvedModule = null;
+      lastError = null;
+      currentLazy = buildLazy(0);
+    },
   };
 }
