@@ -16,7 +16,7 @@ export function OnboardingSettingsEntry({ onReplay, onRestart }: { onReplay: () 
       data-onb-settings
     >
       <DuskLogo size={22} />
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 grow basis-52">
         <h2 id="onb-settings-title" className="text-[14px] leading-[20px] text-[var(--ink)]">
           {BRAND.name} setup
         </h2>
