@@ -229,22 +229,23 @@ function canonicalLoginUrlIdentity(raw: string): string {
 
 function loginIdentity(card: Candidate): string | null {
   const text = asks(card).join('\n');
-  if (!/\b(?:log[ -]?in|sign[ -]?in|reauth|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
+  if (!/\b(?:log[ -]?in(?:to)?|sign[ -]?in(?:to)?|re-?auth(?:enticate)?|oauth|sso|device code|auth(?:orize|entication)? link)\b/i.test(text)) return null;
   // Keep account names, email addresses, profiles, access levels, scopes and service domains.
   // Only volatile link material and link-introduction phrasing change on refreshed sign-in asks.
   const normalize = (value: string) => value.toLowerCase()
-    .replace(/\b(?:please|again|still|now)\b/g, '')
+    .replace(/\b(?:please|again|still|now)\b/g, ' ')
     .replace(
-      /^\s*(?:use|open|visit|follow|click)\s+(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)\s+(?:to\s+)?/i,
+      /^\s*(?:use|open|visit|follow|click)\s+(?:https?:\/\/[^\s)]+\s+(?:and|to)\s+|(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:sign[ -]?in|log[ -]?in|login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)\s+(?:and\s+|to\s+)?)/i,
       ''
     )
+    .replace(/\b(?:sign|log)[ -]?into\b/g, 'login to')
     .replace(/\b(?:sign|log)[ -]?in\b/g, 'login')
     .replace(
       /(?:\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+)?(?:(?:the|this|that|your|a|an)\s+)?(?:(?:fresh|refreshed|updated|replacement|new|latest)\s+)?(?:(?:login|auth(?:orize|entication)?|oauth|sso|device)\s+)?\b(?:link|url|page)(?=\s*(?:https?:\/\/|[:=.,!?;)]|$))/gi,
       ' '
     )
-    .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+(?=https?:\/\/)/gi, ' ')
-    .replace(/https?:\/\/[^\s)]+/gi, (raw) => ' ' + canonicalLoginUrlIdentity(raw))
+    .replace(/\b(?:via|using|with|through|from|at|on|open|visit|follow|click)\s+https?:\/\/[^\s)]+/gi, ' ')
+    .replace(/https?:\/\/[^\s)]+/gi, ' ')
     .replace(/\b(?:fresh|refreshed|updated|replacement|new|latest)\s+(?=(?:login )?(?:link|url|code)\b)/g, '')
     .replace(/\b(?:the )?(?:link )?expires? (?:in|at|by) [\d:]+(?:\s*(?:seconds?|minutes?|mins?|hours?|pkt|utc))?/g, '')
     .replace(/\b(?:device |user )?code\s*[:=]\s*[\w-]+/g, '')
@@ -252,11 +253,11 @@ function loginIdentity(card: Candidate): string | null {
   const scope = ['provider', 'account', 'service', 'accountId', 'accountEmail', 'providerId', 'tenant']
     .map((field) => card.metadata[field] ?? null);
   // Preserve host + normalized path + identity query params (role, profile, access, etc.)
-  // for URLs appearing anywhere in card.body, not only the hostname.
-  const bodyUrlIdentities = [...card.body.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
+  // for URLs appearing anywhere in asks or card.body, not only the hostname.
+  const urlIdentities = [...`${text}\n${card.body}`.matchAll(/https?:\/\/[^\s)]+/gi)].map((m) =>
     canonicalLoginUrlIdentity(m[0])
   );
-  return JSON.stringify([scope, normalize(text), [...new Set(bodyUrlIdentities)].sort()]);
+  return JSON.stringify([scope, normalize(text), [...new Set(urlIdentities)].sort()]);
 }
 
 function tokens(text: string): Set<string> {
@@ -397,7 +398,6 @@ export function canSafelySupersede(older: Candidate, newer: Candidate): boolean 
 }
 
 function subsumes(older: Candidate, newer: Candidate): boolean {
-  if (!compatibleTargets(older, newer)) return false;
   const priorText = asks(older).join(' ');
   const currentText = asks(newer).join(' ');
   const negative = /\b(?:do not|never|don't|cancel|ignore|stop|without|not yet)\b/i;
@@ -409,6 +409,7 @@ function subsumes(older: Candidate, newer: Candidate): boolean {
     // Grant lists may grow, but a login is never evidence for a different grant.
     if (loginIdentity(newer)) return false;
   }
+  if (!compatibleTargets(older, newer)) return false;
   if (older.kind === 'failed_run' || newer.kind === 'failed_run') return false;
   const current = tokens(currentText);
   const currentSeq = orderedWords(currentText);

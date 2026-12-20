@@ -1,0 +1,1400 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as dispatch from '../actions/t3-dispatch.js';
+import {
+  classifyDefaultAction,
+  collectFromT3,
+  getThreadTimelineMessagesWithMeta,
+  hashReplyText,
+  inferCardKindAndPriority,
+  isExplicitAuthCompletion,
+  isGeneralFollowUp,
+  parseClosingBlock,
+} from '../collectors/t3.js';
+import { loadConfig } from '../config.js';
+import { Store } from '../db.js';
+import { createApp } from '../index.js';
+import { cardResolutions } from '../services/card-dedup.js';
+import { proposedDefaultAction, requiresExplicitAnswer } from '../services/decision-policy.js';
+import { validateAndComposeDecisions } from '../services/decisions.js';
+import type { PushService } from '../services/push.js';
+import type { VoiceService } from '../services/voice.js';
+import { SyncEngine } from '../sync.js';
+import type { InboxCard, NeedsOperatorItem, RuntimeConfig } from '../types.js';
+
+vi.mock('../collectors/health.js', () => ({
+  collectHealthAndUsage: vi.fn(async () => ({
+    health: [],
+    subscriptions: [],
+    alertCards: [],
+    failedSourcePrefixes: [],
+  })),
+  isActionableHealthIssue: () => false,
+  isTrackerAuthError: () => false,
+}));
+vi.mock('../collectors/trackers.js', () => ({
+  getTodayPkt: () => '2026-12-20',
+  collectLinearTrackers: vi.fn(async () => ({ items: [], error: null })),
+  collectPlaneTrackers: vi.fn(async () => ({ items: [], error: null })),
+}));
+vi.mock('../services/push.js', () => ({
+  PushService: class {
+    getPublicKey() {
+      return null;
+    }
+    async notifyForCard() {
+      return false;
+    }
+  },
+}));
+
+const fixtureCli = `#!/usr/bin/env node
+const path = require('node:path');
+const file = (name) => path.join(__dirname, name);
+const args = process.argv.slice(2);
+if (args[0] === 'sql') {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
+  const rows = db.prepare(args.at(-1)).all();
+  db.close();
+  const maxIdx = args.indexOf('--max-rows');
+  const maxRows = maxIdx !== -1 ? Number(args[maxIdx + 1]) : 400;
+  process.stdout.write(JSON.stringify(rows.slice(0, maxRows)));
+  if (rows.length === 0) process.exitCode = 1;
+} else {
+  process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
+}
+`;
+
+function minsAgo(minutes: number): string {
+  return new Date(Date.now() - minutes * 60_000).toISOString();
+}
+
+function createHarness() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-pr12-r1-'));
+  const file = (name: string) => path.join(dir, name);
+  fs.writeFileSync(file('config.json'), JSON.stringify({ t3EnvironmentId: 'local', t3DataDir: dir }));
+  fs.writeFileSync(file('t3.cjs'), fixtureCli, { mode: 0o700 });
+
+  const config: RuntimeConfig = {
+    ...loadConfig(),
+    apiToken: null,
+    t3DataDir: dir,
+    t3HistoryBin: file('t3.cjs'),
+    t3CliBin: file('t3.cjs'),
+    vaultDir: dir,
+    wattsonDir: dir,
+    excludeThreadTitlePatterns: [],
+    metaThreadTitlePatterns: [],
+    workspaces: [
+      {
+        id: 'ws-alpha',
+        label: 'Alpha',
+        threadTitlePatterns: ['Alpha'],
+        commsFilePatterns: [],
+        trackerSources: [],
+      },
+    ],
+  };
+
+  const projection = new DatabaseSync(file('statev2.sqlite'));
+  projection.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      project_id TEXT,
+      title TEXT,
+      provider_instance_id TEXT,
+      default_provider TEXT,
+      updated_at TEXT,
+      payload_json TEXT,
+      archived_at TEXT,
+      deleted_at TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      ordinal INTEGER,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      role TEXT,
+      streaming INTEGER DEFAULT 0,
+      created_at TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      ordinal INTEGER,
+      provider TEXT,
+      provider_instance_id TEXT,
+      status TEXT,
+      requested_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_subagents (
+      thread_id TEXT,
+      subagent_id TEXT,
+      payload_json TEXT,
+      status TEXT,
+      updated_at TEXT
+    );
+    CREATE TABLE projection_projects (
+      project_id TEXT,
+      title TEXT,
+      default_model_selection_json TEXT,
+      deleted_at TEXT,
+      archived_at TEXT
+    );
+    INSERT INTO projection_projects VALUES ('proj-alpha', 'Alpha', NULL, NULL, NULL);
+  `);
+
+  const store = new Store(file('inbox.sqlite'));
+  const push = {
+    getPublicKey: () => null,
+    notifyForCard: async () => false,
+  } as unknown as PushService;
+  const voice = {
+    getStatus: () => ({
+      available: false,
+      backend: 'none',
+      model: '',
+      detail: 'disabled in test',
+    }),
+  } as unknown as VoiceService;
+  const syncEngine = new SyncEngine(store, config, push, voice);
+
+  const seedThread = (
+    id: string,
+    minutesAgo = 20,
+    title = `Alpha ${id}`,
+    opts: { archivedAt?: string | null; deletedAt?: string | null; extraPayload?: Record<string, unknown> } = {}
+  ) => {
+    projection
+      .prepare(
+        `INSERT OR REPLACE INTO orchestration_v2_projection_threads
+         (thread_id, project_id, title, provider_instance_id, default_provider, updated_at, payload_json, archived_at, deleted_at)
+         VALUES (?, 'proj-alpha', ?, 'slot-alpha', 'codex', ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        title,
+        minsAgo(minutesAgo),
+        JSON.stringify({ createdBy: 'user', ...(opts.extraPayload ?? {}) }),
+        opts.archivedAt ?? null,
+        opts.deletedAt ?? null
+      );
+  };
+
+  const seedMessage = (
+    messageId: string,
+    threadId: string,
+    role: 'user' | 'assistant',
+    text: string,
+    createdAt: string,
+    extra: Record<string, unknown> = {}
+  ) => {
+    const runId = typeof extra.runId === 'string' ? extra.runId : null;
+    projection
+      .prepare(
+        `INSERT OR REPLACE INTO orchestration_v2_projection_messages
+         (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        messageId,
+        threadId,
+        runId,
+        role,
+        extra.streaming ? 1 : 0,
+        createdAt,
+        createdAt,
+        JSON.stringify({
+          createdBy: role === 'user' ? 'user' : 'agent',
+          text,
+          ...extra,
+        })
+      );
+  };
+
+  const seedTurnItem = (
+    turnItemId: string,
+    threadId: string,
+    type: string,
+    status: string,
+    updatedAt: string,
+    payload: Record<string, unknown>
+  ) => {
+    const runId = typeof payload.runId === 'string' ? payload.runId : null;
+    projection
+      .prepare(
+        `INSERT OR REPLACE INTO orchestration_v2_projection_turn_items
+         (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+         VALUES (?, ?, ?, 1, ?, ?, ?, ?)`
+      )
+      .run(turnItemId, threadId, runId, type, status, updatedAt, JSON.stringify(payload));
+  };
+
+  const seedRun = (
+    runId: string,
+    threadId: string,
+    status: string,
+    requestedAt: string,
+    completedAt: string | null,
+    payload: Record<string, unknown> = {}
+  ) => {
+    projection
+      .prepare(
+        `INSERT OR REPLACE INTO orchestration_v2_projection_runs
+         (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, completed_at, payload_json)
+         VALUES (?, ?, 1, 'codex', 'slot-alpha', ?, ?, ?, ?)`
+      )
+      .run(
+        runId,
+        threadId,
+        status,
+        requestedAt,
+        completedAt,
+        JSON.stringify({ id: runId, threadId, status, ...payload })
+      );
+  };
+
+  const cleanup = () => {
+    store.close();
+    projection.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  };
+
+  return {
+    dir,
+    file,
+    config,
+    projection,
+    store,
+    syncEngine,
+    seedThread,
+    seedMessage,
+    seedTurnItem,
+    seedRun,
+    cleanup,
+  };
+}
+
+function makeDecisionCard(items: NeedsOperatorItem[], askMessageId = 'ask-msg-1'): InboxCard {
+  const now = new Date().toISOString();
+  return {
+    id: 'card-test-1',
+    fingerprint: 'fp-test-1',
+    kind: 'decision',
+    workspace: 'ws-alpha',
+    priority: 'normal',
+    basePriority: 'normal',
+    score: 50,
+    status: 'open',
+    title: 'Alpha: Test decision',
+    summary: items[0]?.ask ?? 'Test',
+    body: items.map((it) => `Needs operator: ${it.ask}`).join('\n'),
+    recommendedDefault: null,
+    defaultDeadlinePkt: null,
+    dueAt: null,
+    askMessageId,
+    reversibleDefault: false,
+    items,
+    threadId: 'th-decision',
+    threadTitle: 'Alpha Decision',
+    threadLink: 't3-thread://v2/local/th-decision',
+    sourceRef: 't3:th-decision',
+    sender: 'Alpha Decision',
+    channel: 'T3 Thread',
+    buriedTurns: 0,
+    askCreatedAt: now,
+    updatedAt: now,
+    snoozedUntil: null,
+    resolvedAt: null,
+    resolutionNote: null,
+    appliedRuleIds: [],
+    metadata: {},
+  };
+}
+
+describe('PR #12 Round 1 Lane 2 fixes', () => {
+  let cleanups: (() => void)[] = [];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    cleanups = [];
+  });
+
+  afterEach(() => {
+    for (const fn of cleanups) fn();
+    cleanups = [];
+    vi.restoreAllMocks();
+  });
+
+  describe('1. Decision policy, wait/no-op defaults, and bare Approve gating', () => {
+    const waitDefaults = [
+      'none',
+      'wait',
+      'Please wait for me.',
+      'I will wait.',
+      'I will not take any action.',
+      'I will take no further action.',
+      'Leave this open.',
+      'Keep waiting.',
+      'No changes until you approve.',
+      'Nothing until I hear back.',
+      'Keep this pending.',
+      'No change.',
+      'Do nothing until you reply.',
+      'I will pause.',
+      'I will not change anything without your approval.',
+      'I will wait for approval.',
+      'Wait for your decision.',
+      'No default proposed.',
+      'I wait.',
+      'TBD',
+      'To be decided',
+      'Wait.',
+    ];
+
+    it.each(waitDefaults)('rejects wait/no-op default "%s" across policy, parser, store, and /decide', (rawDefault) => {
+      expect(proposedDefaultAction(rawDefault)).toBe('');
+      expect(classifyDefaultAction(rawDefault, 'Which region should I use?')).toEqual({
+        hasDefault: false,
+        defaultAction: '',
+        reversible: false,
+      });
+      const parsed = parseClosingBlock(
+        `NEEDS YOU\nNeeds operator: Which region should I use?\nDefault: ${rawDefault}`
+      );
+      expect(parsed?.items[0]).toMatchObject({ hasDefault: false, defaultAction: '', reversible: false });
+
+      const cachedCard = makeDecisionCard([
+        {
+          itemNumber: 1,
+          ask: 'Which region should I use?',
+          defaultAction: rawDefault,
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ]);
+      for (const choice of ['default', 'approve'] as const) {
+        const res = validateAndComposeDecisions(
+          cachedCard,
+          {
+            expectedAskMessageId: 'ask-msg-1',
+            decisions: [{ index: 0, choice, expectedDefaultAction: rawDefault }],
+          },
+          ''
+        );
+        expect(res).toMatchObject({ ok: false, status: 400 });
+      }
+    });
+
+    it.each([
+      'I will use Blue.',
+      'Rebase onto main.',
+      'Run the migration after tests pass.',
+      'Nothing but the logo changes.',
+    ])('preserves concrete proposal default "%s"', (concrete) => {
+      expect(proposedDefaultAction(concrete)).toBe(concrete);
+      expect(classifyDefaultAction(concrete, 'Pick an approach')).toMatchObject({
+        hasDefault: true,
+        defaultAction: concrete,
+      });
+    });
+
+    const explicitAnswerAsks = [
+      'Which region should I use?',
+      'In which region should the demo live?',
+      'Tell me the budget for the ads.',
+      'Can you tell me who is on call?',
+      'Can you tell me which region to use?',
+      'Can you tell me who is on call for the cutover?',
+      'Can you tell me what spending limit to set?',
+      'Please provide the target branch.',
+      'Please provide the project ID for the build.',
+      'Can you confirm the target region?',
+      'Could you confirm which repo I should use?',
+      'Please choose the deployment region.',
+      'Choose the branch to release.',
+      'I need the name of the target workspace.',
+      'What is the test project ID?',
+      'Who is on call during the cutover?',
+      'Please supply the target environment.',
+      'Specify the release version.',
+      'Share the build workspace ID.',
+      'Enter the monthly budget cap.',
+      'Name the reviewer for the release.',
+      'Please pick a deployment region.',
+      'Select the target branch.',
+    ];
+
+    it.each(explicitAnswerAsks)('disallows bare Approve for value/selection ask "%s"', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(true);
+      const card = makeDecisionCard([
+        {
+          itemNumber: 1,
+          ask,
+          defaultAction: '',
+          hasDefault: false,
+          reversible: false,
+          deadlinePkt: null,
+        },
+      ]);
+      const approveRes = validateAndComposeDecisions(
+        card,
+        {
+          expectedAskMessageId: 'ask-msg-1',
+          decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }],
+        },
+        ''
+      );
+      expect(approveRes).toMatchObject({
+        ok: false,
+        status: 400,
+        error: expect.stringMatching(/explicit answer.*override.*defer/i),
+      });
+
+      const overrideRes = validateAndComposeDecisions(
+        card,
+        {
+          expectedAskMessageId: 'ask-msg-1',
+          decisions: [{ index: 0, choice: 'override', overrideText: 'us-east-1' }],
+        },
+        ''
+      );
+      expect(overrideRes).toMatchObject({ ok: true, allResolved: true, message: 'us-east-1' });
+
+      const deferRes = validateAndComposeDecisions(
+        card,
+        {
+          expectedAskMessageId: 'ask-msg-1',
+          decisions: [{ index: 0, choice: 'hold' }],
+        },
+        ''
+      );
+      expect(deferRes).toMatchObject({ ok: true, allResolved: false });
+    });
+
+    const permissionAsks = [
+      'May I enable logging?',
+      'Can I proceed with a local rehearsal?',
+      'Should I run the rehearsal now?',
+      'OK to deploy staging?',
+      'Approve deploying the release?',
+      'May I run the Ticket-01 rehearsal?',
+      'Should I run the staging deploy?',
+      'Approve merging PR #42?',
+      'OK to proceed with step 2?',
+      'When CI passes, may I merge the branch?',
+    ];
+
+    it.each(permissionAsks)('allows bare Approve for permission ask "%s" when no default exists', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(false);
+      const card = makeDecisionCard([
+        {
+          itemNumber: 1,
+          ask,
+          defaultAction: 'Keep waiting.',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ]);
+      const approveRes = validateAndComposeDecisions(
+        card,
+        {
+          expectedAskMessageId: 'ask-msg-1',
+          decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }],
+        },
+        ''
+      );
+      expect(approveRes).toMatchObject({
+        ok: true,
+        allResolved: true,
+        message: 'Approved. Please proceed.',
+      });
+    });
+
+    it('enforces bare Approve gating on EVERY item of multi-item /decide HTTP requests', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const { app, store } = await createApp({
+        disableTimer: true,
+        dbPath: ':memory:',
+        uploadsDir: h.file('uploads'),
+        configOverride: h.config,
+      });
+      cleanups.push(() => {
+        void app.close();
+      });
+      vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+        ok: true,
+        stdout: JSON.stringify({ messageId: 'sent-decide-1' }),
+        stderr: '',
+      });
+
+      const { card } = store.upsertCard({
+        ...makeDecisionCard([
+          {
+            itemNumber: 1,
+            ask: 'May I enable logging?',
+            defaultAction: 'Leave this open.',
+            hasDefault: true,
+            reversible: true,
+            deadlinePkt: null,
+          },
+          {
+            itemNumber: 2,
+            ask: 'Can you confirm the target region?',
+            defaultAction: 'Keep this pending.',
+            hasDefault: true,
+            reversible: true,
+            deadlinePkt: null,
+          },
+        ]),
+      });
+
+      // Bare Approve on item 2 must return 400 with Override/Defer guidance
+      const bad = await app.inject({
+        method: 'POST',
+        url: `/api/cards/${card.id}/decide`,
+        payload: {
+          expectedAskMessageId: card.askMessageId,
+          decisions: [
+            { index: 0, choice: 'approve', expectedDefaultAction: '' },
+            { index: 1, choice: 'approve', expectedDefaultAction: '' },
+          ],
+        },
+      });
+      expect(bad.statusCode).toBe(400);
+      expect(bad.json().error).toMatch(/Item 2.*explicit answer.*Override.*Defer/i);
+
+      // Approve item 1 + Defer item 2 -> 200, kept open
+      const partial = await app.inject({
+        method: 'POST',
+        url: `/api/cards/${card.id}/decide`,
+        payload: {
+          expectedAskMessageId: card.askMessageId,
+          decisions: [
+            { index: 0, choice: 'approve', expectedDefaultAction: '' },
+            { index: 1, choice: 'defer' },
+          ],
+        },
+      });
+      expect(partial.statusCode).toBe(200);
+      expect(partial.json().allResolved).toBe(false);
+
+      // Override item 2 -> 200, resolved
+      const finalRes = await app.inject({
+        method: 'POST',
+        url: `/api/cards/${card.id}/decide`,
+        payload: {
+          expectedAskMessageId: card.askMessageId,
+          decisions: [{ index: 1, choice: 'override', overrideText: 'eu-west-1' }],
+        },
+      });
+      expect(finalRes.statusCode).toBe(200);
+      expect(finalRes.json().allResolved).toBe(true);
+    });
+  });
+
+  describe('2. Auth classification and refreshed sign-in link supersession', () => {
+    const authAsks = [
+      'Sign in to Copper',
+      'Sign in to GitHub.',
+      'Please sign into GitHub.',
+      'Log into GitHub.',
+      'Sign into the dashboard',
+      'Sign in via the link',
+      'The grant expired. Please log in.',
+      'Log in to OAuth',
+      'Login to GitHub',
+      'Reauthenticate GitHub.',
+      'Re-authenticate GitHub.',
+      'Use the refreshed link to sign in to AWS for the north profile https://login.example.invalid/device/NEW',
+      'Use the refreshed link to sign in to AWS for the south profile https://login.example.invalid/device/NEW',
+      'Follow this link to sign in to AWS for the north profile https://login.example.invalid/device/NEW',
+      'Open https://login.example.invalid/device/NEW and sign in to AWS for the north profile',
+      'Please grant read access to the dashboard',
+      'Approve the access request',
+      'Run `gh auth login`',
+      'Complete the Google sign-in',
+      'AWS SSO sign-in needed',
+    ];
+
+    it.each(authAsks)('classifies "%s" as urgent auth_grant', (ask) => {
+      expect(inferCardKindAndPriority('NEEDS YOU', ask, false)).toEqual({
+        kind: 'auth_grant',
+        priority: 'urgent',
+      });
+    });
+
+    it('keeps non-auth login discussions and PR reviews as decision or pr_review', () => {
+      for (const ask of [
+        'Fix login page',
+        'Can you review the login flow?',
+        'Approve the login flow design',
+        'Review the login button.',
+      ]) {
+        expect(inferCardKindAndPriority('NEEDS YOU', ask, false).kind, ask).toBe('decision');
+      }
+      for (const ask of [
+        'Approve PR #123: add a login page',
+        '[PR #42 login/logout]',
+        'Review PR #43: cross-site login',
+        'Review PR #44: sign-in page',
+      ]) {
+        expect(inferCardKindAndPriority('NEEDS YOU', ask, false).kind, ask).toBe('pr_review');
+      }
+    });
+
+    it('supersedes expired AWS sign-in links across all refreshed link phrasings end-to-end from SQLite while isolating profiles, roles, hosts, and PRs', async () => {
+      const refreshedVariants = [
+        ['use-refreshed', 'Use the refreshed link to sign in to AWS for the north profile https://login.example.invalid/device/NEW'],
+        ['follow-link', 'Follow this link to sign in to AWS for the north profile https://login.example.invalid/device/NEW'],
+        ['open-and', 'Open https://login.example.invalid/device/NEW and sign in to AWS for the north profile'],
+        ['using-new', 'Please sign in to AWS for the north profile using the new link https://login.example.invalid/device/NEW'],
+        ['click-to', 'Click https://login.example.invalid/device/NEW to sign in to AWS for the north profile'],
+        ['visit-and', 'Visit https://login.example.invalid/device/NEW and sign in to AWS for the north profile'],
+      ] as const;
+
+      for (const mode of ['cold', 'warm'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+
+        for (const [id] of refreshedVariants) {
+          h.seedThread(`th-${id}`, 10);
+          h.seedMessage(
+            `old-${id}`,
+            `th-${id}`,
+            'assistant',
+            'NEEDS YOU\nNeeds operator: Sign in to AWS for the north profile via https://login.example.invalid/device/OLD\nDefault: Wait.',
+            minsAgo(40)
+          );
+        }
+
+        // Isolation thread: north + south + admin role + other host + unrelated login PR & design asks
+        h.seedThread('th-isolate', 10);
+        h.seedMessage(
+          'iso-north-old',
+          'th-isolate',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Sign in to AWS for the north profile via https://login.example.invalid/device/OLD1\nDefault: Wait.',
+          minsAgo(60)
+        );
+        h.seedMessage(
+          'iso-south',
+          'th-isolate',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Use the refreshed link to sign in to AWS for the south profile https://login.example.invalid/device/NEW2\nDefault: Wait.',
+          minsAgo(50)
+        );
+        h.seedMessage(
+          'iso-admin',
+          'th-isolate',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Sign in to AWS admin for the north profile via https://login.example.invalid/device/NEW3\nDefault: Wait.',
+          minsAgo(45)
+        );
+        h.seedMessage(
+          'iso-host',
+          'th-isolate',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Sign in to AWS for the north profile via https://alt.example.invalid/device/NEW4\nDefault: Wait.',
+          minsAgo(40)
+        );
+        h.seedMessage(
+          'iso-pr',
+          'th-isolate',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Approve PR #123: add a login page\nDefault: Wait.',
+          minsAgo(35)
+        );
+        h.seedMessage(
+          'iso-design',
+          'th-isolate',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Approve the login flow design\nDefault: Wait.',
+          minsAgo(30)
+        );
+
+        if (mode === 'warm') {
+          await h.syncEngine.syncNow(false);
+        }
+
+        for (const [id, ask] of refreshedVariants) {
+          h.seedMessage(
+            `new-${id}`,
+            `th-${id}`,
+            'assistant',
+            `NEEDS YOU\nNeeds operator: ${ask}\nDefault: Wait.`,
+            minsAgo(15)
+          );
+        }
+
+        const snap = await h.syncEngine.syncNow(false);
+        for (const [id] of refreshedVariants) {
+          const open = snap.cards.filter((c) => c.threadId === `th-${id}` && c.status === 'open');
+          expect(open.map((c) => c.askMessageId), `${mode} ${id}`).toEqual([`new-${id}`]);
+          expect(open[0]?.kind, `${mode} ${id} kind`).toBe('auth_grant');
+          expect(open[0]?.priority, `${mode} ${id} priority`).toBe('urgent');
+        }
+
+        const isoOpen = snap.cards.filter((c) => c.threadId === 'th-isolate' && c.status === 'open');
+        expect(isoOpen.map((c) => c.askMessageId).sort(), `${mode} isolation`).toEqual([
+          'iso-admin',
+          'iso-design',
+          'iso-host',
+          'iso-north-old',
+          'iso-pr',
+          'iso-south',
+        ]);
+        expect(isoOpen.find((c) => c.askMessageId === 'iso-south')?.kind).toBe('auth_grant');
+        expect(isoOpen.find((c) => c.askMessageId === 'iso-pr')?.kind).toBe('pr_review');
+        expect(isoOpen.find((c) => c.askMessageId === 'iso-design')?.kind).toBe('decision');
+      }
+
+      // Query-param role distinction still preserved via cardResolutions
+      const baseCard = makeDecisionCard([], 'a');
+      const roleReader = {
+        ...baseCard,
+        kind: 'auth_grant' as const,
+        priority: 'urgent' as const,
+        basePriority: 'urgent' as const,
+        fingerprint: 'fp-reader',
+        askMessageId: 'm-r',
+        askCreatedAt: minsAgo(20),
+        summary: 'Sign in to AWS via https://login.example.invalid/device/111?role=reader&profile=north',
+        body: 'Sign in to AWS via https://login.example.invalid/device/111?role=reader&profile=north',
+        items: [{ ask: 'Sign in to AWS via https://login.example.invalid/device/111?role=reader&profile=north', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      };
+      const roleAdmin = {
+        ...roleReader,
+        fingerprint: 'fp-admin',
+        askMessageId: 'm-a',
+        askCreatedAt: minsAgo(10),
+        summary: 'Open https://login.example.invalid/device/222?role=admin&profile=north and sign in to AWS',
+        body: 'Open https://login.example.invalid/device/222?role=admin&profile=north and sign in to AWS',
+        items: [{ ask: 'Open https://login.example.invalid/device/222?role=admin&profile=north and sign in to AWS', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      };
+      expect(cardResolutions([roleReader, roleAdmin]).size).toBe(0);
+    }, 20_000);
+  });
+
+  describe('3. Explicit multi-ask exclusions (cold & warm sync parity)', () => {
+    type MultiCase = [id: string, kind: 'd' | 'a', reply: string, expectedOpen: string[], labels?: string[]];
+    const regular = ['Copper', 'Paper', 'Pearl'];
+    const cases: MultiCase[] = [
+      ['all-except-copper', 'd', 'Use Red for all except Copper.', ['Copper']],
+      ['all-but-copper', 'd', 'Use Red for all but Copper.', ['Copper']],
+      ['all-three-except-copper', 'd', 'Use Red for all three labels except Copper.', ['Copper']],
+      ['all-three-but-not-copper', 'd', 'Use Red for all three labels but not Copper.', ['Copper']],
+      ['all-two-mismatch', 'd', 'Use Red for all 2 labels except Copper.', ['Copper', 'Paper', 'Pearl']],
+      ['copper-not-paper', 'd', 'Use Red for Copper, not Paper.', ['Paper', 'Pearl']],
+      ['copper-and-not-paper', 'd', 'Use Red for Copper and not Paper.', ['Paper', 'Pearl']],
+      ['copper-only-not-for-paper', 'd', 'Use Red for Copper only, not for Paper.', ['Paper', 'Pearl']],
+      ['copper-leave-paper-open', 'd', 'Use Red for Copper, leave Paper open.', ['Paper', 'Pearl']],
+      ['only-copper-not-paper-pearl', 'd', 'Use Red only for Copper, not for Paper or Pearl.', ['Paper', 'Pearl']],
+      ['copper-but-not-paper', 'd', 'Use Red for Copper, but not Paper.', ['Paper', 'Pearl']],
+      ['copper-but-think-paper', 'd', 'Use Blue for Copper, but I need to think about Paper.', ['Paper', 'Pearl']],
+      ['auth-all-but-copper', 'a', 'I signed in to all but Copper.', ['Copper']],
+      ['auth-copper-not-paper', 'a', 'I signed in to Copper, not Paper.', ['Paper', 'Pearl']],
+      ['auth-all-three-except-paper', 'a', 'I signed in to all three except Paper.', ['Paper']],
+      ['do-not-approve-copper-yet', 'd', 'Do not approve Copper yet.', ['Copper', 'Paper', 'Pearl']],
+      ['come-back-paper-tomorrow', 'd', 'I will come back to Paper tomorrow.', ['Copper', 'Paper', 'Pearl']],
+      ['wait-team-before-paper', 'd', 'I will wait for the team before choosing Paper.', ['Copper', 'Paper', 'Pearl']],
+      ['unknown-exclusion-zinc', 'd', 'Use Red for all labels except Zinc.', ['Copper', 'Paper', 'Pearl']],
+      ['prefix-3-copper', 'd', 'Use Red for Copper.', ['Copper East', 'Copper East Coast'], ['Copper', 'Copper East', 'Copper East Coast']],
+      ['prefix-3-east', 'd', 'Use Red for Copper East.', ['Copper', 'Copper East Coast'], ['Copper', 'Copper East', 'Copper East Coast']],
+      ['prefix-3-coast', 'd', 'Use Red for Copper East Coast.', ['Copper', 'Copper East'], ['Copper', 'Copper East', 'Copper East Coast']],
+      ['prefix-3-except-east', 'd', 'Use Red for all except Copper East.', ['Copper East'], ['Copper', 'Copper East', 'Copper East Coast']],
+    ];
+
+    it('keeps excluded asks open across cold sync, warm syncNow, and warm syncT3Fast', async () => {
+      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+
+        for (const [id, kind, , , labels = regular] of cases) {
+          h.seedThread(id, 40);
+          labels.forEach((lbl, idx) => {
+            const q =
+              kind === 'a'
+                ? `Sign in to the ${lbl} connector to resume.`
+                : `Please choose Red or Blue for the ${lbl} label.`;
+            h.seedMessage(
+              `${id}__${lbl}`,
+              id,
+              'assistant',
+              `Task for ${lbl}.\nNEEDS YOU\nNeeds operator: ${q}\nDefault: none.`,
+              minsAgo(300 - idx * 30)
+            );
+          });
+        }
+
+        if (mode !== 'cold') {
+          const initial = await h.syncEngine.syncNow(false);
+          for (const [id, , , , labels = regular] of cases) {
+            const open = initial.cards.filter((c) => c.threadId === id && c.status === 'open');
+            expect(open, `${mode} initial ${id}`).toHaveLength(labels.length);
+          }
+        }
+
+        for (const [id, , reply] of cases) {
+          h.seedMessage(`reply-${id}`, id, 'user', reply, minsAgo(30));
+        }
+
+        if (mode === 'warm-fast') {
+          await h.syncEngine.syncT3Fast({ force: true });
+        } else {
+          await h.syncEngine.syncNow(false);
+        }
+
+        const snap = h.syncEngine.buildSnapshot();
+        for (const [id, , , expectedOpen] of cases) {
+          const openLabels = snap.cards
+            .filter((c) => c.threadId === id && c.status === 'open')
+            .map((c) => c.askMessageId?.split('__')[1] ?? '')
+            .sort();
+          expect(openLabels, `${mode} ${id}`).toEqual([...expectedOpen].sort());
+        }
+      }
+    }, 30_000);
+
+    it('handles deploy permission exclusions, last-remaining-ask follow-up answers, and DONE after earlier keep-open replies', async () => {
+      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+
+        // Opus #7: "May I deploy Copper?" & "May I deploy Paper?"
+        for (const [tid, reply] of [
+          ['deploy-except', 'Everything is approved except Paper'],
+          ['deploy-dont-touch', 'Deploy Copper. Do not touch Paper yet.'],
+        ] as const) {
+          h.seedThread(tid, 30);
+          h.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', minsAgo(200));
+          h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(180));
+          if (mode !== 'cold') await h.syncEngine.syncNow(false);
+          h.seedMessage(`reply-${tid}`, tid, 'user', reply, minsAgo(20));
+        }
+
+        // Opus #12: Multi-ask cycle narrowed to 1 remaining open ask, then plain answer closes it
+        for (const [tid, secondReply, expectOpen] of [
+          ['last-other-one', 'Red for the other one.', []],
+          ['last-approved', 'Approved, go ahead.', []],
+          ['last-unrelated', 'Put the Friday demo on the calendar.', ['Paper']],
+        ] as const) {
+          h.seedThread(tid, 30);
+          h.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Copper label.\nDefault: none.', minsAgo(200));
+          h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Paper label.\nDefault: none.', minsAgo(180));
+          if (mode !== 'cold') await h.syncEngine.syncNow(false);
+          h.seedMessage(`u1-${tid}`, tid, 'user', 'Use Blue for Copper.', minsAgo(60));
+          if (mode === 'warm-full') await h.syncEngine.syncNow(false);
+          if (mode === 'warm-fast') await h.syncEngine.syncT3Fast({ force: true });
+          h.seedMessage(`u2-${tid}`, tid, 'user', secondReply, minsAgo(20));
+          void expectOpen;
+        }
+
+        // Opus #13: Earlier sibling ask had a contextual keep-open reply, then thread emits DONE
+        h.seedThread('done-after-keep-open', 30);
+        h.seedMessage('dko__Copper', 'done-after-keep-open', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', minsAgo(200));
+        h.seedMessage('dko__Paper', 'done-after-keep-open', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(180));
+        if (mode !== 'cold') {
+          await h.syncEngine.syncNow(false);
+        }
+        const copperCard = h.store.listCards('open').find((c) => c.askMessageId === 'dko__Copper');
+        const keepOpenText = '[Re: May I deploy Copper?]\n\nDefer for now. Do not act on this yet.';
+        h.store.recordDispatchedReply(
+          'done-after-keep-open',
+          copperCard?.id ?? 'card-dko-copper',
+          hashReplyText(keepOpenText),
+          minsAgo(60),
+          'u-dko-keep',
+          'dko__Copper'
+        );
+        h.seedMessage('u-dko-keep', 'done-after-keep-open', 'user', keepOpenText, minsAgo(60));
+        h.seedMessage('a-dko-done', 'done-after-keep-open', 'assistant', 'All steps complete.\n\nDONE\nNeeds operator: none\nDefault: none', minsAgo(20));
+
+        // Opus #13b: Earlier sibling ask had a contextual closing reply -> RUNNING -> later DONE closes remaining sibling
+        h.seedThread('done-after-running', 30);
+        h.seedMessage('dar__Copper', 'done-after-running', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', minsAgo(200));
+        h.seedMessage('dar__Paper', 'done-after-running', 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(180));
+        if (mode !== 'cold') {
+          await h.syncEngine.syncNow(false);
+        }
+        const darCopperCard = h.store.listCards('open').find((c) => c.askMessageId === 'dar__Copper');
+        const scopedCloseText = '[Re: May I deploy Copper?]\n\nApproved. Please proceed.';
+        h.store.recordDispatchedReply(
+          'done-after-running',
+          darCopperCard?.id ?? 'card-dar-copper',
+          hashReplyText(scopedCloseText),
+          minsAgo(60),
+          'u-dar-close',
+          'dar__Copper'
+        );
+        h.seedMessage('u-dar-close', 'done-after-running', 'user', scopedCloseText, minsAgo(60));
+        h.seedMessage('a-dar-run', 'done-after-running', 'assistant', 'Deploying Copper now.\n\nRUNNING\nNeeds operator: none\nDefault: none', minsAgo(40));
+        h.seedMessage('a-dar-done', 'done-after-running', 'assistant', 'Everything deployed.\n\nDONE\nNeeds operator: none\nDefault: none', minsAgo(20));
+
+        if (mode === 'warm-fast') {
+          await h.syncEngine.syncT3Fast({ force: true });
+        } else {
+          await h.syncEngine.syncNow(false);
+        }
+
+        const snap = h.syncEngine.buildSnapshot();
+        const openFor = (tid: string) =>
+          snap.cards
+            .filter((c) => c.threadId === tid && c.status === 'open')
+            .map((c) => c.askMessageId?.split('__')[1] ?? '')
+            .sort();
+
+        expect(openFor('deploy-except'), `${mode} deploy-except`).toEqual(['Paper']);
+        expect(openFor('deploy-dont-touch'), `${mode} deploy-dont-touch`).toEqual(['Paper']);
+        expect(openFor('last-other-one'), `${mode} last-other-one`).toEqual([]);
+        expect(openFor('last-approved'), `${mode} last-approved`).toEqual([]);
+        expect(openFor('last-unrelated'), `${mode} last-unrelated`).toEqual(['Paper']);
+        expect(openFor('done-after-keep-open'), `${mode} done-after-keep-open`).toEqual([]);
+        expect(openFor('done-after-running'), `${mode} done-after-running`).toEqual([]);
+      }
+    }, 30_000);
+  });
+
+  describe('4. Single-ask & multi-ask deferrals and read-only explanation requests', () => {
+    const deferrals = [
+      'Please wait for my decision.',
+      'Please wait for me.',
+      'Hold this.',
+      'Hold this one',
+      'Please defer.',
+      'Not now.',
+      'I am not sure.',
+      'I am not sure',
+      'I need to consider this.',
+      'I will let you know.',
+      "I'll let you know",
+      'I will decide after lunch.',
+      'Wait for my approval.',
+      'I need to check with my team.',
+      'Before I decide, explain the risks.',
+      'Read only. Explain both options.',
+      'Before we decide, show the tradeoffs.',
+      'Just explain the options first.',
+      'I have not made up my mind.',
+      'Let me think.',
+      'I will decide later.',
+      'Please explain both options.',
+      'I am still thinking about this.',
+      'I will get back to you.',
+      'I will wait for your recommendation.',
+      'On my way to the laptop, will do it in ten minutes',
+    ];
+    const concreteAnswers = ['Go with Red.', 'Use Red.', 'Blue. Which font comes next?'];
+
+    it('keeps "On my way to the laptop, will do it in ten minutes" open for auth_grant too', async () => {
+      const msg = 'On my way to the laptop, will do it in ten minutes';
+      expect(isExplicitAuthCompletion(msg)).toBe(false);
+      expect(isGeneralFollowUp(msg)).toBe(true);
+
+      for (const mode of ['cold', 'warm'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+        h.seedThread('th-auth-omw', 20);
+        h.seedMessage(
+          'ask-omw',
+          'th-auth-omw',
+          'assistant',
+          'NEEDS YOU\nNeeds operator: Sign in to AWS SSO\nDefault: Wait.',
+          minsAgo(60)
+        );
+        if (mode === 'warm') await h.syncEngine.syncNow(false);
+        h.seedMessage('u-omw', 'th-auth-omw', 'user', msg, minsAgo(10));
+        const snap = await h.syncEngine.syncNow(false);
+        expect(snap.cards.filter((c) => c.threadId === 'th-auth-omw' && c.status === 'open'), mode).toHaveLength(1);
+      }
+    });
+
+    it('keeps all 26 deferrals open and closes concrete answers across cold sync, warm sync, and /reply', async () => {
+      for (const d of deferrals) expect(isGeneralFollowUp(d), d).toBe(true);
+      for (const a of concreteAnswers) expect(isGeneralFollowUp(a), a).toBe(false);
+
+      for (const mode of ['cold', 'warm'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+
+        const allPrompts = [
+          ...deferrals.map((text, idx) => ({ id: `def-${idx}`, text, expectOpen: 1 })),
+          ...concreteAnswers.map((text, idx) => ({ id: `ans-${idx}`, text, expectOpen: 0 })),
+        ];
+
+        for (const p of allPrompts) {
+          h.seedThread(p.id, 30);
+          h.seedMessage(
+            `ask-${p.id}`,
+            p.id,
+            'assistant',
+            'NEEDS YOU\nNeeds operator: Please choose Red or Blue.\nDefault: Wait.',
+            minsAgo(120)
+          );
+        }
+
+        if (mode === 'warm') {
+          await h.syncEngine.syncNow(false);
+        }
+
+        for (const p of allPrompts) {
+          h.seedMessage(`reply-${p.id}`, p.id, 'user', p.text, minsAgo(20));
+        }
+
+        const snap = await h.syncEngine.syncNow(false);
+        for (const p of allPrompts) {
+          const openCount = snap.cards.filter((c) => c.threadId === p.id && c.status === 'open').length;
+          expect(openCount, `${mode} ${p.id}: ${p.text}`).toBe(p.expectOpen);
+        }
+      }
+
+      // Verify POST /api/cards/:id/reply keeps all 22 deferrals open even with markDone=true, and closes concrete answers
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const { app, store } = await createApp({
+        disableTimer: true,
+        dbPath: ':memory:',
+        uploadsDir: h.file('uploads'),
+        configOverride: h.config,
+      });
+      cleanups.push(() => {
+        void app.close();
+      });
+      vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({
+        ok: true,
+        stdout: JSON.stringify({ messageId: 'sent-reply-1' }),
+        stderr: '',
+      });
+
+      for (const [idx, text] of deferrals.entries()) {
+        const { card } = store.upsertCard({
+          ...makeDecisionCard(
+            [{ itemNumber: 1, ask: 'Please choose Red or Blue.', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+            `ask-def-${idx}`
+          ),
+          id: `card-def-${idx}`,
+          fingerprint: `fp-def-${idx}`,
+          threadId: `th-def-${idx}`,
+        });
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${card.id}/reply`,
+          payload: { message: text, markDone: true, expectedAskMessageId: `ask-def-${idx}` },
+        });
+        expect(res.statusCode, text).toBe(200);
+        expect(res.json().keptOpen, text).toBe(true);
+        expect(store.getCardById(card.id)?.status, text).toBe('open');
+      }
+
+      for (const [idx, text] of concreteAnswers.entries()) {
+        const { card } = store.upsertCard({
+          ...makeDecisionCard(
+            [{ itemNumber: 1, ask: 'Please choose Red or Blue.', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+            `ask-ans-${idx}`
+          ),
+          id: `card-ans-${idx}`,
+          fingerprint: `fp-ans-${idx}`,
+          threadId: `th-ans-${idx}`,
+        });
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/cards/${card.id}/reply`,
+          payload: { message: text, markDone: true, expectedAskMessageId: `ask-ans-${idx}` },
+        });
+        expect(res.statusCode, text).toBe(200);
+        expect(res.json().keptOpen, text).toBe(false);
+        expect(store.getCardById(card.id)?.status, text).toBe('done');
+      }
+    }, 25_000);
+  });
+
+  describe('5. Cancelled, deleted, rolled-back, and unstarted queued replies', () => {
+    it('never resolves open asks on cancelled/deleted/rolled-back/queued user messages (cold & warm) and hides retained cancelled turn_items in timeline', async () => {
+      for (const mode of ['cold', 'warm'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+
+        const threads = [
+          'th-ti-cancelled',
+          'th-ti-deleted',
+          'th-ti-removed',
+          'th-run-rolledback',
+          'th-run-cancelled',
+          'th-queued',
+        ];
+        for (const tid of threads) {
+          h.seedThread(tid, 15);
+          h.seedMessage(
+            `ask-${tid}`,
+            tid,
+            'assistant',
+            'NEEDS YOU\nNeeds operator: Please choose Red or Blue.\nDefault: Wait.',
+            minsAgo(60)
+          );
+          h.seedTurnItem(`ti-ask-${tid}`, tid, 'assistant_message', 'completed', minsAgo(60), {
+            messageId: `ask-${tid}`,
+          });
+        }
+
+        if (mode === 'warm') {
+          await h.syncEngine.syncNow(false);
+        }
+
+        // 1. Retained turn_item with status = 'cancelled' (and cancelled run)
+        h.seedRun('run-c1', 'th-ti-cancelled', 'cancelled', minsAgo(20), minsAgo(19), {
+          userMessageId: 'u-c1',
+          startedAt: null,
+        });
+        h.seedMessage('u-c1', 'th-ti-cancelled', 'user', 'Use Red.', minsAgo(20), { runId: 'run-c1' });
+        h.seedTurnItem('ti-u-c1', 'th-ti-cancelled', 'user_message', 'cancelled', minsAgo(19), {
+          messageId: 'u-c1',
+          runId: 'run-c1',
+          startedAt: null,
+        });
+
+        // 2. Retained turn_item with status = 'deleted'
+        h.seedMessage('u-d1', 'th-ti-deleted', 'user', 'Use Red.', minsAgo(20));
+        h.seedTurnItem('ti-u-d1', 'th-ti-deleted', 'user_message', 'deleted', minsAgo(19), {
+          messageId: 'u-d1',
+        });
+
+        // 3. Deleted user message (removed from turn_items in a thread using turn_items)
+        h.seedMessage('u-rem1', 'th-ti-removed', 'user', 'Use Red.', minsAgo(20));
+
+        // 4. Rolled-back run
+        h.seedRun('run-rb1', 'th-run-rolledback', 'rolled_back', minsAgo(20), minsAgo(19), {
+          userMessageId: 'u-rb1',
+        });
+        h.seedMessage('u-rb1', 'th-run-rolledback', 'user', 'Use Red.', minsAgo(20), { runId: 'run-rb1' });
+        h.seedTurnItem('ti-u-rb1', 'th-run-rolledback', 'user_message', 'completed', minsAgo(20), {
+          messageId: 'u-rb1',
+          runId: 'run-rb1',
+        });
+
+        // 5. Cancelled projection_run (no turn_item)
+        h.seedRun('run-rc1', 'th-run-cancelled', 'cancelled', minsAgo(20), minsAgo(19), {
+          userMessageId: 'u-rc1',
+          startedAt: null,
+        });
+        h.seedMessage('u-rc1', 'th-run-cancelled', 'user', 'Use Red.', minsAgo(20), { runId: 'run-rc1' });
+
+        // 6. Unstarted queued reply behind an active run
+        h.seedRun('run-active', 'th-queued', 'running', minsAgo(25), null, { startedAt: minsAgo(25) });
+        h.seedRun('run-q1', 'th-queued', 'queued', minsAgo(20), null, {
+          userMessageId: 'u-q1',
+          startedAt: null,
+          queuePosition: 1,
+        });
+        h.seedMessage('u-q1', 'th-queued', 'user', 'Use Red.', minsAgo(20), { runId: 'run-q1' });
+        h.seedTurnItem('ti-u-q1', 'th-queued', 'user_message', 'queued', minsAgo(20), {
+          messageId: 'u-q1',
+          runId: 'run-q1',
+          inputIntent: 'queued_turn',
+          startedAt: null,
+          queuePosition: 1,
+        });
+
+        const snap = await h.syncEngine.syncNow(false);
+        for (const tid of threads) {
+          const open = snap.cards.filter((c) => c.threadId === tid && c.status === 'open');
+          expect(open, `${mode} ${tid} should remain open`).toHaveLength(1);
+        }
+
+        // Verify timeline NEVER shows retained cancelled turn_item as 'sent'
+        const timeline = await getThreadTimelineMessagesWithMeta(h.config, 'th-ti-cancelled', 20);
+        expect(timeline?.messages.map((m) => m.id)).toEqual(['ask-th-ti-cancelled']);
+
+        // Verify once the queued reply actually starts & completes, it resolves the ask cleanly!
+        h.projection
+          .prepare(`UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ? WHERE run_id = 'run-active'`)
+          .run(minsAgo(10));
+        h.projection
+          .prepare(`UPDATE orchestration_v2_projection_runs SET status = 'completed', completed_at = ?, payload_json = ? WHERE run_id = 'run-q1'`)
+          .run(
+            minsAgo(5),
+            JSON.stringify({ id: 'run-q1', threadId: 'th-queued', status: 'completed', userMessageId: 'u-q1', startedAt: minsAgo(9), completedAt: minsAgo(5), queuePosition: null })
+          );
+        h.projection
+          .prepare(`UPDATE orchestration_v2_projection_turn_items SET status = 'completed', payload_json = ? WHERE turn_item_id = 'ti-u-q1'`)
+          .run(
+            JSON.stringify({ messageId: 'u-q1', runId: 'run-q1', inputIntent: 'queued_turn', startedAt: minsAgo(9), completedAt: minsAgo(5), queuePosition: null })
+          );
+
+        const afterStart = await h.syncEngine.syncNow(false);
+        expect(afterStart.cards.filter((c) => c.threadId === 'th-queued' && c.status === 'open')).toHaveLength(0);
+      }
+    }, 20_000);
+  });
+
+  describe('6. Archived and deleted threads (cold, warm full/fast sync, and restoration)', () => {
+    it('excludes archived/deleted threads, prunes cached cards/workstreams, and restores them when cleared', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+
+      // Cold-start archived & deleted threads never enter the inbox
+      h.seedThread('th-cold-arch', 10, 'Alpha Cold Archived', { archivedAt: minsAgo(5) });
+      h.seedMessage('m-ca', 'th-cold-arch', 'assistant', 'NEEDS YOU\nNeeds operator: Pick Blue or Red.\nDefault: Wait.', minsAgo(10));
+      h.seedThread('th-cold-del', 10, 'Alpha Cold Deleted', { deletedAt: minsAgo(5) });
+      h.seedMessage('m-cd', 'th-cold-del', 'assistant', 'NEEDS YOU\nNeeds operator: Pick Blue or Red.\nDefault: Wait.', minsAgo(10));
+
+      // Active threads that will be archived / deleted after initial sync
+      h.seedThread('th-arch-fast', 10, 'Alpha Archive Fast');
+      h.seedMessage('m-af', 'th-arch-fast', 'assistant', 'NEEDS YOU\nNeeds operator: Pick Blue or Red.\nDefault: Wait.', minsAgo(10));
+      h.seedThread('th-del-full', 10, 'Alpha Delete Full');
+      h.seedMessage('m-df', 'th-del-full', 'assistant', 'NEEDS YOU\nNeeds operator: Pick Green or Amber.\nDefault: Wait.', minsAgo(10));
+
+      const snap1 = await h.syncEngine.syncNow(false);
+      expect(snap1.cards.filter((c) => c.status === 'open').map((c) => c.threadId).sort()).toEqual([
+        'th-arch-fast',
+        'th-del-full',
+      ]);
+      expect(snap1.workstreams.map((w) => w.threadId).sort()).toEqual(['th-arch-fast', 'th-del-full']);
+
+      // Archive th-arch-fast and verify fast sync prunes BOTH card and workstream
+      h.projection
+        .prepare(`UPDATE orchestration_v2_projection_threads SET archived_at = ? WHERE thread_id = 'th-arch-fast'`)
+        .run(minsAgo(2));
+      await h.syncEngine.syncT3Fast({ force: true });
+      const snapAfterFast = h.syncEngine.buildSnapshot();
+      expect(snapAfterFast.cards.filter((c) => c.status === 'open').map((c) => c.threadId)).toEqual(['th-del-full']);
+      expect(snapAfterFast.workstreams.map((w) => w.threadId)).toEqual(['th-del-full']);
+
+      // Delete th-del-full and verify full sync prunes BOTH card and workstream
+      h.projection
+        .prepare(`UPDATE orchestration_v2_projection_threads SET deleted_at = ? WHERE thread_id = 'th-del-full'`)
+        .run(minsAgo(1));
+      const snapAfterFull = await h.syncEngine.syncNow(false);
+      expect(snapAfterFull.cards.filter((c) => c.status === 'open')).toHaveLength(0);
+      expect(snapAfterFull.workstreams).toHaveLength(0);
+
+      // Clear archived_at and deleted_at -> both cards and workstreams REAPPEAR cleanly!
+      h.projection.exec(`
+        UPDATE orchestration_v2_projection_threads
+        SET archived_at = NULL, deleted_at = NULL
+        WHERE thread_id IN ('th-arch-fast', 'th-del-full')
+      `);
+      await h.syncEngine.syncT3Fast({ force: true });
+      const snapRestoredFast = h.syncEngine.buildSnapshot();
+      expect(snapRestoredFast.cards.filter((c) => c.status === 'open').map((c) => c.threadId).sort()).toEqual([
+        'th-arch-fast',
+        'th-del-full',
+      ]);
+      expect(snapRestoredFast.workstreams.map((w) => w.threadId).sort()).toEqual([
+        'th-arch-fast',
+        'th-del-full',
+      ]);
+
+      const snapRestoredFull = await h.syncEngine.syncNow(false);
+      expect(snapRestoredFull.cards.filter((c) => c.status === 'open').map((c) => c.threadId).sort()).toEqual([
+        'th-arch-fast',
+        'th-del-full',
+      ]);
+    }, 20_000);
+  });
+
+  describe('7. Busy-thread reconnect coverage beyond 60 messages', () => {
+    it('pages back past 60 progress messages to surface buried asks, reconcile buried resolutions, and report truncation past the hard ceiling', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+
+      const baseMs = Date.now() - 2 * 3600_000;
+      const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
+
+      // Thread A: New ask posted during outage followed by 85 progress messages (86 total > 60)
+      h.seedThread('th-buried-ask', 5, 'Alpha Buried Ask');
+      h.seedMessage(
+        'ba-ask',
+        'th-buried-ask',
+        'assistant',
+        'NEEDS YOU\nNeeds operator: Pick Blue or Red for deployment.\nDefault: Wait.',
+        at(0)
+      );
+      for (let i = 1; i <= 85; i++) {
+        h.seedMessage(`ba-prog-${i}`, 'th-buried-ask', 'assistant', `Progress update ${i}`, at(i));
+      }
+
+      // Thread B: Pre-existing open ask answered during outage, then 85 progress messages arrive (87 total > 60)
+      h.seedThread('th-buried-resolved', 5, 'Alpha Buried Resolved');
+      h.seedMessage(
+        'br-ask',
+        'th-buried-resolved',
+        'assistant',
+        'NEEDS YOU\nNeeds operator: Pick Blue or Red for staging.\nDefault: Wait.',
+        at(0)
+      );
+
+      // Sync once BEFORE the outage hits Thread B so Thread B has a cached open card
+      const beforeOutage = await h.syncEngine.syncNow(false);
+      expect(beforeOutage.cards.filter((c) => c.threadId === 'th-buried-ask' && c.status === 'open')).toHaveLength(1);
+      expect(beforeOutage.cards.find((c) => c.threadId === 'th-buried-ask')?.buriedTurns).toBe(85);
+      expect(beforeOutage.cards.filter((c) => c.threadId === 'th-buried-resolved' && c.status === 'open')).toHaveLength(1);
+      expect(beforeOutage.t3Coverage?.messageWindowsTruncated).toBe(0);
+
+      // Simulate history outage on Thread B: user answers, then 85 progress messages bury the answer beyond 60
+      h.seedMessage('br-reply', 'th-buried-resolved', 'user', 'Use Red.', at(1));
+      for (let i = 2; i <= 86; i++) {
+        h.seedMessage(`br-prog-${i}`, 'th-buried-resolved', 'assistant', `Progress after answer ${i}`, at(i));
+      }
+
+      // Thread C: Cold-import resolved ask buried behind 85 progress messages (must NOT create ghost card)
+      h.seedThread('th-cold-resolved', 5, 'Alpha Cold Buried Resolved');
+      h.seedMessage(
+        'cr-ask',
+        'th-cold-resolved',
+        'assistant',
+        'NEEDS YOU\nNeeds operator: Pick Blue or Red for cache.\nDefault: Wait.',
+        at(0)
+      );
+      h.seedMessage('cr-done', 'th-cold-resolved', 'assistant', 'DONE\nNeeds operator: none\nDefault: none', at(1));
+      for (let i = 2; i <= 86; i++) {
+        h.seedMessage(`cr-prog-${i}`, 'th-cold-resolved', 'assistant', `Post-done progress ${i}`, at(i));
+      }
+
+      const afterReconnect = await h.syncEngine.syncNow(false);
+      expect(afterReconnect.cards.filter((c) => c.threadId === 'th-buried-ask' && c.status === 'open')).toHaveLength(1);
+      expect(afterReconnect.cards.filter((c) => c.threadId === 'th-buried-resolved' && c.status === 'open')).toHaveLength(0);
+      expect(afterReconnect.cards.filter((c) => c.threadId === 'th-cold-resolved' && c.status === 'open')).toHaveLength(0);
+      expect(afterReconnect.t3Coverage?.messageWindowsTruncated).toBe(0);
+
+      // Thread D: Exceeds the hard 500-message ceiling without a DONE boundary -> reports partial coverage accurately
+      h.seedThread('th-over-ceiling', 5, 'Alpha Over Ceiling');
+      h.projection.exec('BEGIN');
+      h.seedMessage(
+        'oc-ask',
+        'th-over-ceiling',
+        'assistant',
+        'NEEDS YOU\nNeeds operator: Choose Green or Amber.\nDefault: Wait.',
+        at(0)
+      );
+      for (let i = 1; i <= 520; i++) {
+        h.seedMessage(`oc-prog-${String(i).padStart(4, '0')}`, 'th-over-ceiling', 'assistant', `Busy log ${i}`, at(i));
+      }
+      h.projection.exec('COMMIT');
+
+      const overResult = await collectFromT3(h.config, new Map(), new Set(), ['th-over-ceiling']);
+      expect(overResult.t3Error).toBeNull();
+      expect(overResult.coverage.messageWindowsTruncated).toBe(1);
+      expect(overResult.coverage.incomplete).toBe(true);
+    }, 30_000);
+  });
+});

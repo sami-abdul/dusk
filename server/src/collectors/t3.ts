@@ -518,10 +518,10 @@ const CONCRETE_DECISION_ACTION_RE =
   /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
 const DEFERRED_CLAUSE_RE =
-  /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|sure|ready(?:\s+to)?)|wait\s+(?:until|till)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not))\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
+  /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|wait\s+(?:until|till|for\b)|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
 
 const DEFERRAL_CORE_PATTERN =
-  String.raw`(?:not\s+(?:yet|sure\s+yet|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision))\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision))\b|hold\s+off|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+now|until\b|till\b))|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|think\s+about\s+(?:it|this)\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check\s+first|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|defer\s+(?:this|that|it|the\s+\w+))`;
+  String.raw`(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?|chosen(?:\s+yet)?|ready\b)|(?:have|has)\s+not\s+(?:yet\s+)?(?:decided|chosen|picked|selected|made\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind)\b|(?:haven['’]?t|hasn['’]?t|didn['’]?t)\s+(?:yet\s+)?(?:decided|chosen|picked|selected|decide|choose|pick|select|made\s+a\s+(?:choice|decision)|make\s+a\s+(?:choice|decision)|made\s+up\s+(?:my|our)\s+mind|make\s+up\s+(?:my|our)\s+mind)\b|(?:do\s+not|don['’]?t)\s+[a-z]+\b[^.!?;]{0,45}\byet\b|hold\s+off|hold\s+(?:(?:this|that)(?:\s+(?:one|ask|item|decision|card|task))?|it)(?=[.!,\s]*$|\s+(?:for\s+now|until\b|till\b|off\b|please\b))|hold\s+(?:(?![.!?;])[^.!?;]{1,35}\s+)?(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[^.!?;]{1,40}\s+)?(?:pending|open|on\s+hold)\b|(?:please\s+)?wait(?=[.!,\s]*$|\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment)|for\s+(?:now|me|us|my|our|the|your|approval|decision|confirmation|recommendation|feedback|input|reply|team)\b|until\b|till\b))|on\s+my\s+way\b|away\s+from\s+(?:my\s+|the\s+)?(?:laptop|computer|desk|keyboard)\b|be\s+(?:right\s+)?back\s+in\b|(?:(?:i|we)(?:['’]?ll|\s+(?:will|can|gonna|going\s+to))|\bwill)\s+(?:do|handle|check|look\s+at|take\s+care\s+of|answer|reply(?:\s+to)?|review|decide(?:\s+on)?)\s+(?:it|this|that|them)\s+(?:in\s+(?:a\s+(?:bit|sec(?:ond)?|min(?:ute)?|moment|few\s+(?:secs?|seconds?|mins?|minutes?|hours?))|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)\s+(?:secs?|seconds?|mins?|minutes?|hours?|days?))|later|soon|shortly|tomorrow|tonight|after\b|once\b|when\b)|(?:i|we)(?:['’]?ll|\s+(?:will|need\s+to|want\s+to|should|have\s+to))\s+(?:decide(?=[.!,\s]*$|\s+(?:(?:on|about)\s+[^.!?;]{1,40}\s+)?(?:later|tomorrow|tonight|soon|next\s+week|after\b|once\b|when\b|on\s+(?:mon|tue|wed|thu|fri|sat|sun)\b))|consider\b|weigh\b|mull\b|think\s+(?:about|over|through)\b|check\s+(?:in\s+)?with\b|come\s+back\s+to\b|let\s+you\s+know\b|(?:think(?:\s+about\s+(?:it|this))?|review|check|look|revisit|get\s+back\s+to\s+you)\s+(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|after\b)|get\s+back\s+to\s+you\b)|before\s+(?:i|we)\s+(?:decide|choose|pick|select|approve|answer|commit)\b|(?:(?:please|just)\s+)?(?:explain|summarize|compare|describe|outline|list|walk\s+(?:me|us)\s+through|show(?:\s+(?:me|us))?)\s+(?:(?:the|both|all|these|those|each)\s+)?(?:options?|choices?|trade-?offs?|pros\s+and\s+cons|risks?|differences?|implications?|impact|details?|alternatives?|option\s+[a-z0-9])\b|let\s+me\s+(?:think(?:\s+about\s+(?:it|this))?|sleep\s+on\s+(?:it|this)|decide\s+(?:later|tomorrow)|check(?:\s+first|\s+with\b)?|get\s+back\s+to\s+you|(?:see|review|check|read|look\s+at)\b[^.!?;]{0,50}\bfirst\b)|(?:show|send|share|give)\s+me\b[^.!?;]{0,50}\bfirst\b|give\s+me\s+(?:a\s+(?:day|moment|minute|sec(?:ond)?|hour|bit)|some\s+time)|(?:ask|ping|remind|check\s+with)\s+me\s+(?:again\s+)?(?:later|tomorrow|tonight|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun)|in\s+\d)|(?:check|circle)\s+back\s+(?:later|tomorrow|next\s+week|on\s+(?:mon|tue|wed|thu|fri|sat|sun))|revisit\s+(?:this\s+)?(?:later|tomorrow|next\s+week)|decide\s+(?:later|tomorrow)|park\s+(?:this|that|it)\s+for\s+now|need\s+more\s+time(?:\s+to\s+decide)?|still\s+(?:thinking|deciding)|(?:please\s+)?defer(?=[.!,\s]*$|\s+(?:for\s+now|this|that|it|the\s+\w+)))`;
 
 const DECISION_DEFERRAL_RE = new RegExp(
   String.raw`^(?:not\s+(?:yet|now|right\s+now|sure(?:\s+yet)?|decided(?:\s+yet)?)|hold\s+(?:off|on)|(?:please\s+)?wait(?:\s+(?:a\s+(?:bit|sec|moment)|for\s+now))?|later(?:\s+today)?|tomorrow|tbd|undecided|decide\s+(?:later|tomorrow))[.!,\s]*$|\b${DEFERRAL_CORE_PATTERN}\b`,
@@ -556,6 +556,9 @@ export function isExplicitAuthCompletion(message: string): boolean {
 const LEADING_QUESTION_RE =
   /^(?:how|when|where|which|what|why|who|is|are|does|did|(?:can|could|would|will|should)\s+(?:you|we|i|they|it)|do\s+(?:you|we|i|they))\b/i;
 
+const NON_ANSWER_LEAD_IN_RE =
+  /^(?:(?:quick|one|just\s+a|small|short|follow[- ]?up|clarifying|read[- ]?only|side|unrelated)\s+(?:question|thing|note|check|thought|clarification)|context|background|fyi|btw|by\s+the\s+way|sorry|excuse\s+me|pardon|hmm+|uh+|um+|well|so|actually|wait|hold\s+on|one\s+(?:sec|second|min|minute|moment)|no\s+rush|no\s+worries|never\s+mind|interesting|makes\s+sense|fair\s+enough|good\s+point|good\s+question|not\s+sure|unsure|maybe|perhaps|tbd|status|update|updates|checking\s+in|still\s+(?:checking|looking|waiting|thinking|broken|failing|blocked)|just\s+checking|before\s+(?:i|we)\s+\w+|let\s+me\s+\w+|i\s+(?:am|was|have|had|need|want|don['’]?t|can['’]?t|will|would|might|still)\b|we\s+(?:are|were|have|had|need|want|don['’]?t|can['’]?t|will|would|might|still)\b|it\s+(?:is|was|looks|seems|says|failed|broke|keeps|won['’]?t|doesn['’]?t)\b|this\s+(?:is|was|looks|seems)\b|that\s+(?:is|was|looks|seems)\b)/i;
+
 function hasDeclarativeConcreteDecision(text: string): boolean {
   const unquoted = stripReportedSpeech(text);
   const sentences = unquoted
@@ -569,7 +572,14 @@ function hasDeclarativeConcreteDecision(text: string): boolean {
     const effective = sentence
       .replace(DEFERRED_CLAUSE_RE, ' ')
       .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
-    return CONCRETE_DECISION_ACTION_RE.test(effective);
+    if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+    const cleaned = effective.replace(/^[\s.,;:!?*_`'"“‘()\[\]-]+|[\s.,;:!?*_`'"“‘()\[\]-]+$/g, '').trim();
+    if (!cleaned || !/[a-z0-9]/i.test(cleaned)) return false;
+    if (isHousekeepingText(cleaned) || BARE_ACK_OR_RESUME_RE.test(cleaned) || NON_ANSWER_LEAD_IN_RE.test(cleaned)) {
+      return false;
+    }
+    const wordCount = cleaned.split(/\s+/).length;
+    return wordCount <= 5;
   });
 }
 
@@ -582,7 +592,7 @@ export function isGeneralFollowUp(message: string): boolean {
   const text = message.trim().replace(/\s+/g, ' ');
   if (/^(?:status|updates?)[.!]*$/i.test(text)) return true;
   if (
-    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|any updates?|status update|read[- ]?only question)\b/i.test(
+    /\b(?:clarif(?:y|ication)|without approval|still broken|(?:do not|don['’]?t) mark|any updates?|status update|read[- ]?only)\b/i.test(
       text
     )
   ) {
@@ -634,16 +644,25 @@ const MULTI_ASK_EXPLICIT_BOTH_RE = new RegExp(
 const MULTI_ASK_BARE_BOTH_RE =
   /\bboth(?=$|[.,!?;:\s]+(?:$|and\b|or\b|now\b|here\b|too\b|as\s+well\b|already\b|thanks\b|thank\s+you\b|please\b|are\b|were\b|have\b|had\b|will\b|should\b|can\b|worked\b|done\b|ready\b|complete(?:d)?\b|verified\b|confirmed\b|signed\b|logged\b|approved\b|granted\b|for\b|to\b|in\b|on\b|with\b|at\b|by\b|from\b))/i;
 
+const ALL_COUNT_WORD = String.raw`(?:two|three|four|five|six|seven|eight|nine|ten|\d+)`;
+
 const MULTI_ASK_EXPLICIT_ALL_RE = new RegExp(
-  String.raw`\ball\s+(?:of\s+(?:them|these|those)|(?:(?:the|these|those|my|our)\s+)?(?:(two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?(?:other\s+)?(?:${ASK_PLURAL_NOUNS}|pending|open)\b)`,
+  String.raw`\ball\s+(?:of\s+(?:them|these|those)|(?:(?:the|these|those|my|our)\s+)?(?:(${ALL_COUNT_WORD})(?:\s+(?:other\s+)?(?:${ASK_PLURAL_NOUNS}|pending|open)\b|(?=$|[.,!?;:\s]+(?:$|except\b|but\b|of\b|are\b|were\b|have\b|done\b|now\b|please\b|thanks\b)))|(?:other\s+)?(?:${ASK_PLURAL_NOUNS}|pending|open)\b))`,
   'i'
 );
 
 const MULTI_ASK_BARE_ALL_RE =
   /\b(?:for|to|on|with|in|approved|completed|finished|did)\s+all(?=$|[.,!?\s]+(?:of\s+(?:them|these|those)|$))/i;
 
+const ALL_QUANTIFIER_CORE = String.raw`(?:all(?:\s+of\s+(?:them|these|those)|\s+(?:(?:the|these|those|my|our)\s+)?(?:(${ALL_COUNT_WORD})(?:\s+(?:other\s+)?${ASK_PLURAL_NOUNS})?|(?:other\s+)?${ASK_PLURAL_NOUNS}))?|everything)`;
+
+const ALL_QUANTIFIER_TAIL_RE = new RegExp(
+  String.raw`\b(?:all(?:\s+of\s+(?:them|these|those)|\s+(?:(?:the|these|those|my|our)\s+)?(?:${ALL_COUNT_WORD}(?:\s+(?:other\s+)?${ASK_PLURAL_NOUNS})?|(?:other\s+)?${ASK_PLURAL_NOUNS}))?|everything)\s*$`,
+  'i'
+);
+
 const ALL_EXCEPT_CLAUSE_RE = new RegExp(
-  String.raw`^(.*?\b(?:all(?:\s+of\s+(?:them|these|those)|\s+(?:(?:the|these|those|my|our)\s+)?(?:(?:two|three|four|five|six|seven|eight|nine|ten|\d+)\s+)?${ASK_PLURAL_NOUNS})?|everything))\s+(?:except(?:\s+for)?|but(?:\s+not)?)\s+(.+)$`,
+  String.raw`^(.*?\b${ALL_QUANTIFIER_CORE}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+except(?:\s+for)?\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE}\b(?:\s+[^.!?;,]{1,40}?)?)\s*,?\s+but\s+not\s+(.+)$|^(.*?\b${ALL_QUANTIFIER_CORE}\b)\s+but\s+(.+)$`,
   'i'
 );
 
@@ -896,7 +915,33 @@ interface TextClause {
 }
 
 const CLAUSE_SPLIT_RE =
-  /\s*,\s+(?=(?:but|however|though|although|yet|while|whereas)\b)|\s+(?=(?:but|however|though|although|while|whereas)\b)|(?:\s*,\s+|\s+)(?=and\s+(?:(?:i|we|you|it|that|this)(?:['’](?:m|re|s|ve|ll|d))?\b|still\b|not\b|don['’]?t\b|do\s+not\b|haven['’]?t\b|hasn['’]?t\b|didn['’]?t\b|can['’]?t\b|cannot\b|won['’]?t\b|hold\b|defer\b|wait\b|park\b|skip\b|need\b|please\b|use\b|pick\b|choose\b|go\s+with\b|keep\b|approve\b|merge\b|deploy\b|ship\b|sign(?:ed)?\b|log(?:ged)?\b|what\b|how\b|why\b|can\b|could\b|would\b|should\b|(?:[a-z0-9_-]+\s+){1,2}(?:is|isn['’]?t|are|aren['’]?t|was|wasn['’]?t|has|hasn['’]?t|have|haven['’]?t|still|needs?|failed|broken)\b))/i;
+  /\s*,\s+(?=(?:but|however|though|although|yet|while|whereas|not|leave|keep|hold|defer|park|skip|wait|don['’]?t|do\s+not|except)\b)|\s+(?=(?:but|however|though|although|while|whereas)\b)|(?:\s*,\s+|\s+)(?=and\s+(?:(?:i|we|you|it|that|this)(?:['’](?:m|re|s|ve|ll|d))?\b|still\b|not\b|don['’]?t\b|do\s+not\b|haven['’]?t\b|hasn['’]?t\b|didn['’]?t\b|can['’]?t\b|cannot\b|won['’]?t\b|hold\b|defer\b|wait\b|park\b|skip\b|leave\b|need\b|please\b|use\b|pick\b|choose\b|go\s+with\b|keep\b|approve\b|merge\b|deploy\b|ship\b|sign(?:ed)?\b|log(?:ged)?\b|what\b|how\b|why\b|can\b|could\b|would\b|should\b|(?:[a-z0-9_-]+\s+){1,2}(?:is|isn['’]?t|are|aren['’]?t|was|wasn['’]?t|has|hasn['’]?t|have|haven['’]?t|still|needs?|failed|broken)\b))/gi;
+
+function splitSentenceClauses(sentence: string): string[] {
+  const parts: string[] = [];
+  let lastIdx = 0;
+  CLAUSE_SPLIT_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = CLAUSE_SPLIT_RE.exec(sentence)) !== null) {
+    const splitPos = m.index;
+    const afterPos = splitPos + m[0].length;
+    const remainder = sentence.slice(afterPos);
+    const prefix = sentence.slice(lastIdx, splitPos);
+    // Keep "all ... but <target>", "all ... except <target>", and "everything ... but not <target>" intact.
+    if (/^(?:but|except)\b/i.test(remainder) && ALL_QUANTIFIER_TAIL_RE.test(prefix)) {
+      continue;
+    }
+    if (/^(?:but\s+not|except)\b/i.test(remainder) && /\b(?:all|everything)\b/i.test(prefix)) {
+      continue;
+    }
+    const seg = prefix.trim();
+    if (seg) parts.push(seg);
+    lastIdx = afterPos;
+  }
+  const tail = sentence.slice(lastIdx).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
 
 function splitIntoClauses(text: string): TextClause[] {
   const sentences = text
@@ -905,10 +950,7 @@ function splitIntoClauses(text: string): TextClause[] {
     .filter(Boolean);
   const clauses: TextClause[] = [];
   for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
-    const parts = sentences[sIdx]
-      .split(CLAUSE_SPLIT_RE)
-      .map((p) => p.trim())
-      .filter(Boolean);
+    const parts = splitSentenceClauses(sentences[sIdx]);
     for (const part of parts) {
       clauses.push({
         text: part,
@@ -1006,15 +1048,26 @@ function evaluateMultiAskUserMessage(
       continue;
     }
 
-    // Handle "all except <target>" / "everything except <target>" when <target> explicitly names sibling ask(s).
+    // Handle "all ... except <target>" / "everything is approved except <target>" / "all but <target>".
     const allExceptMatch = unquoted.match(ALL_EXCEPT_CLAUSE_RE);
     if (allExceptMatch) {
-      const prefixText = allExceptMatch[1].trim();
-      const excludedPart = allExceptMatch[2].trim();
+      const prefixText = (allExceptMatch[1] ?? allExceptMatch[4] ?? allExceptMatch[7] ?? '').trim();
+      const rawCount = (allExceptMatch[2] ?? allExceptMatch[5] ?? allExceptMatch[8])?.toLowerCase();
+      const excludedPart = (allExceptMatch[3] ?? allExceptMatch[6] ?? allExceptMatch[9] ?? '').trim();
       const excludedKeys = matchCycleAskKeys(excludedPart, distinctiveMap);
-      if (excludedKeys.length > 0) {
+      for (const key of excludedKeys) vetoed.add(key);
+
+      let validCount = true;
+      if (rawCount) {
+        const count = COUNT_WORDS[rawCount] ?? Number.parseInt(rawCount, 10);
+        validCount =
+          Number.isFinite(count) && (count === cycleAskCount || count === eligibleOpenAsks.length);
+      }
+
+      // If the exclusion names an unknown target or the explicit count does not match the open/cycle count,
+      // stay conservative: never close everything or any excluded ask.
+      if (excludedKeys.length > 0 && validCount) {
         const excludedSet = new Set(excludedKeys);
-        for (const key of excludedKeys) vetoed.add(key);
         const prefixStripped = stripLeadingConjunction(prefixText);
         const isAuthNegPrefix =
           isAuthFollowUp(prefixText) || (prefixStripped.length > 0 && isAuthFollowUp(prefixStripped));
@@ -1042,59 +1095,134 @@ function evaluateMultiAskUserMessage(
             else if (isDecisionPosPrefix) candidates.set(ask.dedupKey, cl.sentenceIdx);
           }
         }
-        continue;
       }
+      continue;
     }
 
     const stripped = stripLeadingConjunction(unquoted);
+    const isExplicitExclusionClause =
+      /^(?:not(?:\s+(?:for|to|into|on|about|yet))?\b|except(?:\s+for)?\b|other\s+than\b|skip(?:ping)?\b)/i.test(
+        stripped
+      );
     const allMatchedCycleKeys = matchCycleAskKeys(unquoted, distinctiveMap);
     const explicitScopedKeys = matchExplicitScopedAskKeys(unquoted, distinctiveMap);
-    const matchedCycleKeys =
-      explicitScopedKeys.length > 0 ? explicitScopedKeys : allMatchedCycleKeys;
-    const hasPluralAll = matchesPluralAllQuantifier(
-      unquoted,
-      cycleAskCount,
-      eligibleOpenAsks.length,
-      matchedCycleKeys.length > 0
-    );
-    const matchedSet = new Set(matchedCycleKeys);
-    const targetOpenAsks = hasPluralAll
-      ? eligibleOpenAsks
-      : eligibleOpenAsks.filter((a) => matchedSet.has(a.dedupKey));
 
-    const isAuthNeg = isAuthFollowUp(unquoted) || (stripped.length > 0 && isAuthFollowUp(stripped));
+    const isAuthNeg =
+      isExplicitExclusionClause ||
+      isAuthFollowUp(unquoted) ||
+      (stripped.length > 0 && isAuthFollowUp(stripped));
     const isAuthPos =
       !isAuthNeg &&
       (isExplicitAuthCompletion(unquoted) || (stripped.length > 0 && isExplicitAuthCompletion(stripped)));
     const isPureNegativeChoice =
-      /\b(?:do\s+not|don['’]?t|never)\s+(?:use|pick|choose|select|go\s+with)\b/i.test(unquoted) &&
+      /\b(?:do\s+not|don['’]?t|never|avoid|skip)\s+[a-z]+\b/i.test(unquoted) &&
       !CONCRETE_DECISION_ACTION_RE.test(
         unquoted.replace(DEFERRED_CLAUSE_RE, ' ').replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ')
       );
-    const isDecisionNeg =
+    const isDecisionDeferralOrFollowUp =
       isPureNegativeChoice ||
       isGeneralFollowUp(unquoted) ||
       (stripped.length > 0 && isGeneralFollowUp(stripped)) ||
       (MULTI_ASK_CLARIFICATION_RE.test(unquoted) && !CONCRETE_DECISION_ACTION_RE.test(unquoted));
+    const isDecisionNeg = isExplicitExclusionClause || isDecisionDeferralOrFollowUp;
     const isDecisionPos =
       !isDecisionNeg &&
       stripped.length > 0 &&
       !isHousekeepingText(stripped) &&
       !BARE_ACK_OR_RESUME_RE.test(stripped);
 
-    if (targetOpenAsks.length > 0) {
-      for (const ask of targetOpenAsks) {
-        if (ask.isAuthAsk) {
-          if (isAuthNeg) vetoed.add(ask.dedupKey);
-          else if (isAuthPos) candidates.set(ask.dedupKey, cl.sentenceIdx);
-        } else {
-          if (isDecisionNeg) vetoed.add(ask.dedupKey);
-          else if (isDecisionPos) candidates.set(ask.dedupKey, cl.sentenceIdx);
+    const positiveMatchedCycleKeys =
+      explicitScopedKeys.length > 0 ? explicitScopedKeys : allMatchedCycleKeys;
+    const hasPluralAll =
+      !isExplicitExclusionClause &&
+      matchesPluralAllQuantifier(
+        unquoted,
+        cycleAskCount,
+        eligibleOpenAsks.length,
+        positiveMatchedCycleKeys.length > 0
+      );
+    const positiveMatchedSet = new Set(positiveMatchedCycleKeys);
+    const allMatchedSet = new Set(allMatchedCycleKeys);
+
+    // When only a single open ask remains in a multi-ask cycle and the clause names no other ask,
+    // allow unambiguous remainder references ("the other one") or explicit approvals/choices while
+    // still ignoring unrelated chatter (e.g. "Put the Friday demo on the calendar.").
+    const matchesSoleRemainingAsk = (ask: EvaluatedThreadAsk): boolean => {
+      if (eligibleOpenAsks.length !== 1 || allMatchedCycleKeys.length > 0 || hasPluralAll) {
+        return false;
+      }
+      const hasRemainderRef =
+        /\b(?:the\s+)?(?:other|remaining|last|final|second|third|next|leftover)\s+(?:one|ask|item|label|connector|account|decision|task|option|deployment|service|pr|branch|env(?:ironment)?)\b|\b(?:for\s+|on\s+|to\s+)?the\s+(?:other|remaining|last|rest)\b/i.test(
+          stripped
+        );
+      if (hasRemainderRef) return true;
+      if (ask.isAuthAsk) return false;
+      const effective = stripped
+        .replace(DEFERRED_CLAUSE_RE, ' ')
+        .replace(DEFERRAL_PHRASE_CLAUSE_RE, ' ');
+      if (CONCRETE_DECISION_ACTION_RE.test(effective)) return true;
+      if (
+        /^(?:(?:yes|yep|yeah|sure|ok(?:ay)?|alright|agreed|confirmed|lgtm|approved?)(?:[,.\s!]+(?:please\s+)?(?:go\s+ahead|proceed|do\s+it|deploy(?:\s+it)?|merge(?:\s+it)?|ship(?:\s+it)?|continue|use\s+\w+|go\s+with\s+\w+|approved?|confirmed|thanks|thank\s+you))*)[.!\s]*$/i.test(
+          stripped
+        )
+      ) {
+        return true;
+      }
+      const shortWords = stripped
+        .replace(/^[\s.,;:!?]+|[\s.,;:!?]+$/g, '')
+        .split(/\s+/)
+        .filter(Boolean);
+      if (shortWords.length > 0 && shortWords.length <= 6 && /\bor\b/i.test(ask.askText)) {
+        const askTokens = tokenizeTopicText(ask.askText);
+        const replyTokens = tokenizeTopicText(stripped);
+        for (const tok of replyTokens) {
+          if (askTokens.has(tok)) return true;
         }
       }
-    } else if (matchedCycleKeys.length === 0 && !hasPluralAll) {
-      if (isAuthNeg) unscopedAuthNegatives.push(cl);
-      if (isDecisionNeg) unscopedDecisionNegatives.push(cl);
+      return false;
+    };
+
+    // Negative / exclusion clauses veto every sibling ask named in the clause (including "not for Paper or Pearl"),
+    // whereas positive clauses prefer explicit preposition scoping ("for Copper") over incidental mentions.
+    let handledAnyAsk = false;
+    for (const ask of eligibleOpenAsks) {
+      if (ask.isAuthAsk) {
+        if (isAuthNeg) {
+          if (hasPluralAll || allMatchedSet.has(ask.dedupKey)) {
+            vetoed.add(ask.dedupKey);
+            handledAnyAsk = true;
+          }
+        } else if (
+          isAuthPos &&
+          (hasPluralAll || positiveMatchedSet.has(ask.dedupKey) || matchesSoleRemainingAsk(ask))
+        ) {
+          candidates.set(ask.dedupKey, cl.sentenceIdx);
+          handledAnyAsk = true;
+        }
+      } else {
+        if (isDecisionNeg) {
+          if (hasPluralAll || allMatchedSet.has(ask.dedupKey)) {
+            vetoed.add(ask.dedupKey);
+            handledAnyAsk = true;
+          }
+        } else if (
+          isDecisionPos &&
+          (hasPluralAll || positiveMatchedSet.has(ask.dedupKey) || matchesSoleRemainingAsk(ask))
+        ) {
+          candidates.set(ask.dedupKey, cl.sentenceIdx);
+          handledAnyAsk = true;
+        }
+      }
+    }
+    if (!handledAnyAsk && allMatchedCycleKeys.length === 0 && !hasPluralAll) {
+      // Do not treat an option-only negation like "Use Blue for Copper, not Red" as an unscoped veto
+      // unless it is also a genuine deferral/question/auth-follow-up.
+      if (isAuthNeg && (!isExplicitExclusionClause || isAuthFollowUp(unquoted))) {
+        unscopedAuthNegatives.push(cl);
+      }
+      if (isDecisionDeferralOrFollowUp) {
+        unscopedDecisionNegatives.push(cl);
+      }
     }
   }
 
@@ -1405,19 +1533,25 @@ export function extractDraftBlocks(text: string): {
 // feature, an object to share or a future prerequisite is an ordinary ask.
 function asksForAuthentication(text: string): boolean {
   const clauses = text.replace(/[*`_]/g, '')
-    .replace(/\b(?:pr|pull request)\s+#\d+\s*:\s*[^\n.!?]+/g, '')
+    .replace(/\b(?:pr|pull request)\s+#\d+\s*:\s*[^\n.!?]+/gi, '')
     .split(/(?:\n|[.!?;:]\s+|,\s+(?:then\s+)?|\s+and\s+then\s+)/);
   return clauses.some((clause) => {
     const action = clause.trim()
       .replace(/^(?:[-•]\s+|\d+[.)]\s*)/, '')
-      .replace(/^(?:(?:can|could|would|will)\s+you\s+|you\s+(?:must|need to|have to|should)\s+|(?:i|we)\s+need\s+you\s+to\s+|(?:please|kindly|now|then)\s+)+/, '');
-    if (/^(?:review|approve|merge)\b.*\b(?:pr|pull request)\b/.test(action)) return false;
-    if (/^(?:open|follow|visit)\s+.+?\s+and\s+(?:sign|log)\s+in(?:to)?\b/.test(action)) return true;
-    if (/^(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|re-?auth(?:enticate)?)(?=$|[.!?]|\s+(?:to|into|with|via|using|as|on|at|for|again|here|now|first|before|and|so|through|from|the|your|aws|sso|oauth|https?)\b)/.test(action)) return true;
-    if (/^(?:run\s+)?aws\s+sso\s+login(?:$|[.!?]|\s+--)/.test(action)) return true;
-    if (/^(?:complete|finish|renew|refresh|perform)\s+(?:(?:the|your|this|a|an|aws|sso|oauth|device)\s+){0,5}(?:sign[ -]?in|log[ -]?in|re-?auth(?:entication)?|authentication|authorization|mfa|2fa)\b(?!\s+(?:page|flow|feature|screen|form|test|button)\b)/.test(action)) return true;
-    if (/^(?:approve|allow|file|renew|extend|confirm|authorize|grant)\s+(?:[\w-]+\s+){0,5}(?:grant|access|permissions?|role|oauth consent|sso request|mfa|2fa)\b(?!\s+(?:page|flow|feature|screen|form|test|button)\b)/.test(action)) return true;
-    return /^(?:enter|type|use|provide|paste|submit|confirm|verify|approve)\s+(?:(?:your|the|this|a|an|aws|sso|oauth|six-digit|6-digit)\s+){0,4}(?:device[ -]code|verification code|one[ -]time (?:code|password)|otp|mfa|2fa|authenticator code)\b/.test(action);
+      .replace(/^(?:(?:can|could|would|will)\s+you\s+|you\s+(?:must|need to|have to|should)\s+|(?:i|we)\s+need\s+you\s+to\s+|(?:please|kindly|now|then)\s+)+/i, '');
+    if (/^(?:review|approve|merge)\b.*\b(?:pr|pull request)\b/i.test(action)) return false;
+    if (/^(?:use|open|follow|visit|click)\s+.+?\s+(?:and|to)\s+(?:sign[ -]?in(?:to)?|log[ -]?in(?:to)?|re-?auth(?:enticate)?)\b/i.test(action)) return true;
+    if (/^(?:sign[ -]?into|log[ -]?into|re-?auth(?:enticate)?)(?=$|[.!?]|\s+)(?!\s+(?:page|flow|feature|screen|form|test|button|design|ui|ux|styling|copy|text|bug|issue|error)\b)/i.test(action)) return true;
+    if (/^(?:sign[ -]?in|log[ -]?in)(?=$|[.!?]|\s+(?:to|into|with|via|using|as|on|at|for|again|here|now|first|before|and|so|through|from|the|your|aws|sso|oauth|https?)\b)/i.test(action)) return true;
+    if (/^(?:run\s+[\w-]+(?:\s+[\w-]+){0,2}\s+login|(?:aws\s+sso|gh\s+auth|gcloud\s+auth|az|npm|pnpm|docker|fly(?:\s+auth)?|vercel|stripe|tailscale|heroku|wrangler|supabase|firebase)\s+login)(?:$|[.!?]|\s+--|\s+-)/i.test(action)) return true;
+    if (/^(?:complete|finish|renew|refresh|perform)\s+(?:[\w.-]+\s+){0,5}(?:sign[ -]?in|log[ -]?in|re-?auth(?:entication)?|authentication|authorization|mfa|2fa)\b(?!\s+(?:page|flow|feature|screen|form|test|button|design|ui|ux|styling|copy|text)\b)/i.test(action)) return true;
+    if (/^(?:approve|allow|file|renew|extend|confirm|authorize|grant)\s+(?:[\w-]+\s+){0,5}(?:grant|access|permissions?|role|oauth consent|sso request|mfa|2fa)\b(?!\s+(?:page|flow|feature|screen|form|test|button|design|ui|ux|styling|copy|text|controls?)\b)/i.test(action)) return true;
+    if (
+      !/^(?:review|fix|check|test|update|build|add|design|style|write|edit|discuss)\b/i.test(action) &&
+      !/\b(?:page|flow|feature|screen|form|button|design|ui|ux|styling|copy)\b/i.test(action) &&
+      /\b(?:sign[ -]?in|log[ -]?in|re-?auth(?:entication)?|authentication|authorization|sso|oauth|mfa|2fa|access\s+grant)\s+(?:is\s+)?(?:needed|required|expired|pending)\b/i.test(action)
+    ) return true;
+    return /^(?:enter|type|use|provide|paste|submit|confirm|verify|approve)\s+(?:(?:your|the|this|a|an|aws|sso|oauth|six-digit|6-digit)\s+){0,4}(?:device[ -]code|verification code|one[ -]time (?:code|password)|otp|mfa|2fa|authenticator code)\b/i.test(action);
   });
 }
 
@@ -1560,6 +1694,8 @@ export const SETTLED_THREAD_SQL = `(
 
 interface RawThreadRow {
   has_active_run: number;
+  has_window_ask?: number;
+  has_unread?: number;
   recent: number;
   thread_id: string;
   project_id: string;
@@ -1568,6 +1704,8 @@ interface RawThreadRow {
   default_provider: string;
   updated_at: string;
   payload_json: string;
+  archived_at?: string | null;
+  deleted_at?: string | null;
   msg_count: number;
   total_threads: number;
 }
@@ -1579,6 +1717,18 @@ interface RawMsgRow {
   created_by: string | null;
   created_at: string;
   text: string | null;
+}
+
+interface RawCollectedMsgRow extends RawMsgRow {
+  run_id?: string | null;
+  is_streaming?: number;
+  msg_started_at?: string | null;
+  msg_queue_position?: number | string | null;
+  msg_input_intent?: string | null;
+  msg_status?: string | null;
+  msg_deleted_at?: string | null;
+  msg_cancelled_at?: string | null;
+  msg_canceled_at?: string | null;
 }
 
 interface RawWorkerRow {
@@ -1759,8 +1909,11 @@ export function classifyUserMessageDeliveryState(
     return 'queued';
   }
   const itemStatus = (turnItem?.status ?? '').trim().toLowerCase();
+  if (itemStatus === 'queued') {
+    return 'queued';
+  }
   if (
-    (inputIntent === 'queued_turn' || itemStatus === 'queued' || itemStatus === 'pending') &&
+    (inputIntent === 'queued_turn' || itemStatus === 'pending') &&
     Boolean(threadHasActiveRun)
   ) {
     return 'queued';
@@ -1802,6 +1955,7 @@ interface RawRunMetaRow {
 
 interface RawTurnItemMetaRow {
   turn_item_id: string;
+  thread_id?: string | null;
   type: string;
   status: string;
   updated_at: string;
@@ -1815,6 +1969,8 @@ interface RawTurnItemMetaRow {
   promoted_to_steer: number | boolean | null;
   promoted_to_steering: number | boolean | null;
 }
+
+const INACTIVE_TURN_STATUSES = new Set(['deleted', 'rolled_back', 'cancelled', 'canceled']);
 
 export interface ThreadTimelineResult {
   messages: ThreadMessageItem[];
@@ -2116,16 +2272,18 @@ async function readTimelineBatch(
     const run = pickRunForMessage(m, ti);
     const runStatus = (run?.status ?? '').trim().toLowerCase();
     const runStartedAt = nonEmptyString(run?.started_at) ?? nonEmptyString(run?.work_started_at);
+    const tiStatus = (ti?.status ?? '').trim().toLowerCase();
+    const tiStartedAt = nonEmptyString(ti?.started_at) ?? nonEmptyString(ti?.completed_at);
 
-    // Exclude rolled-back runs and cancelled unstarted queued messages immediately.
+    // Exclude rolled-back runs, deleted/cancelled retained turn items, and cancelled unstarted queued messages.
     if (run && runStatus === 'rolled_back') continue;
-    if (ti && (ti.status === 'deleted' || ti.status === 'rolled_back')) continue;
+    if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
     if (
       role === 'user' &&
       run &&
       (runStatus === 'cancelled' || runStatus === 'canceled') &&
-      !ti &&
-      runStartedAt === null
+      runStartedAt === null &&
+      tiStartedAt === null
     ) {
       continue;
     }
@@ -2275,6 +2433,8 @@ export async function findInactiveThreadIds(
       created_by: string | null;
       parent_id: string | null;
       lineage_parent_id: string | null;
+      archived_at: string | null;
+      deleted_at: string | null;
       settled: number;
     }>(
       config,
@@ -2284,6 +2444,8 @@ export async function findInactiveThreadIds(
         json_extract(payload_json, '$.createdBy') AS created_by,
         json_extract(payload_json, '$.parentThreadId') AS parent_id,
         json_extract(payload_json, '$.lineage.parentThreadId') AS lineage_parent_id,
+        archived_at,
+        deleted_at,
         ${SETTLED_THREAD_SQL} AS settled
       FROM orchestration_v2_projection_threads t
       WHERE thread_id IN (${idList})`
@@ -2291,6 +2453,7 @@ export async function findInactiveThreadIds(
     if (res.error) continue;
     for (const r of res.rows) {
       const title = r.title ?? '';
+      const isArchivedOrDeleted = r.archived_at != null || r.deleted_at != null;
       const isNonUserOrigin =
         r.created_by !== 'user' ||
         Boolean(r.parent_id) ||
@@ -2300,7 +2463,7 @@ export async function findInactiveThreadIds(
         r.thread_id.startsWith('thread:subagent:') ||
         isExcludedThreadTitle(config, title) ||
         isMetaThreadTitle(config, title);
-      if (r.settled === 1) {
+      if (r.settled === 1 || isArchivedOrDeleted) {
         settled.add(r.thread_id);
       } else if (isNonUserOrigin) {
         nonUser.add(r.thread_id);
@@ -2410,6 +2573,8 @@ export type DispatchedRepliesByThread = Map<string, DispatchedReplyRecord[]>;
 const DISPATCH_MATCH_BACKWARD_MS = 15_000;
 const DISPATCH_MATCH_FORWARD_MS = 10 * 60_000;
 const THREAD_MSG_WINDOW_SIZE = 60;
+const THREAD_DEEP_MSG_CEILING = 500;
+const THREAD_DEEP_PAGE_SIZE = 220;
 type DispatchTurn = Omit<RawMsgRow, 'thread_id'>;
 
 /** One receipt per echo. A receipt with a T3 ID can never claim a different turn by text. */
@@ -2659,9 +2824,23 @@ export function evaluateT3ThreadAsks(args: {
     const msgMs = Date.parse(msg.created_at);
 
     if (msg.role === 'user') {
-      // A completion for a contextual reply belongs to that ask. Applying a
-      // thread-wide cutoff here would also retire its unanswered siblings.
-      scopedReply = Boolean(dispatches.get(i)?.cardId && /^\[Re: [^\n]+\]\r?\n/i.test(msg.text ?? ''));
+      // A completion for a contextual closing reply belongs to that ask. Applying a
+      // thread-wide cutoff on its immediate reply would also retire unanswered siblings.
+      // Keep-open / deferral replies never block a later cycle DONE.
+      const dispatchRec = dispatches.get(i);
+      const strippedReplyBody = stripReplyEnvelope(operatorText(i)).trim();
+      const isKeepOpenScopedReply =
+        !strippedReplyBody ||
+        isHousekeepingText(strippedReplyBody) ||
+        isGeneralFollowUp(strippedReplyBody) ||
+        /\b(?:keep\s+(?:it|this|that|the\s+\w+)?\s*open|leave\s+(?:it|this|that|the\s+\w+)?\s*open|defer\s+for\s+now)\b/i.test(
+          strippedReplyBody
+        );
+      scopedReply = Boolean(
+        dispatchRec?.cardId &&
+        /^\[Re: [^\n]+\]\r?\n/i.test(msg.text ?? '') &&
+        !isKeepOpenScopedReply
+      );
       if (!operatorTurn(i) || dispatches.has(i) || openAsks.length === 0) continue;
 
       const msgText = msg.text ?? '';
@@ -2703,7 +2882,7 @@ export function evaluateT3ThreadAsks(args: {
 
     if (msg.role !== 'assistant' || !msg.text) continue;
     const parsed = parsedByIdx.get(i) ?? null;
-    if (parsed && (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED')) {
+    if (parsed && (parsed.state === 'NEEDS YOU' || parsed.state === 'FAILED' || parsed.state === 'RUNNING')) {
       scopedReply = false;
     }
 
@@ -2719,6 +2898,7 @@ export function evaluateT3ThreadAsks(args: {
           cycleAsks = [];
         }
       }
+      scopedReply = false;
       continue;
     }
 
@@ -2992,6 +3172,282 @@ export function normalizeOpenPullRequests(
     });
 }
 
+async function filterInactiveAndQueuedT3Messages(
+  config: RuntimeConfig,
+  msgsByThread: Map<string, RawCollectedMsgRow[]>,
+  activeRunsByThread: ReadonlyMap<string, ActiveRunInfo>
+): Promise<void> {
+  const threadIds = Array.from(msgsByThread.keys()).filter((tid) => (msgsByThread.get(tid)?.length ?? 0) > 0);
+  if (threadIds.length === 0) return;
+
+  const threadsUsingTurnItems = new Set<string>();
+  const threadsWithAssistantTurnItems = new Set<string>();
+  let turnItemsAvailable = true;
+
+  for (let i = 0; i < threadIds.length && turnItemsAvailable; i += 50) {
+    const chunk = threadIds.slice(i, i + 50);
+    const idList = chunk.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3Sql<{ thread_id: string; type: string }>(
+      config,
+      `SELECT DISTINCT thread_id, type
+      FROM orchestration_v2_projection_turn_items
+      WHERE thread_id IN (${idList})
+        AND type IN ('user_message', 'assistant_message', 'reasoning', 'command_execution', 'checkpoint', 'dynamic_tool')
+      LIMIT 400`
+    );
+    if (res.error) {
+      turnItemsAvailable = false;
+      break;
+    }
+    for (const r of res.rows) {
+      if (!r || typeof r.thread_id !== 'string') continue;
+      threadsUsingTurnItems.add(r.thread_id);
+      if (r.type === 'assistant_message') {
+        threadsWithAssistantTurnItems.add(r.thread_id);
+      }
+    }
+  }
+
+  const turnItemByThreadAndMsg = new Map<string, RawTurnItemMetaRow>();
+  const turnItemsFailedThreads = new Set<string>();
+  if (turnItemsAvailable && threadsUsingTurnItems.size > 0) {
+    const pairs: { threadId: string; messageId: string }[] = [];
+    for (const tid of threadsUsingTurnItems) {
+      for (const m of msgsByThread.get(tid) ?? []) {
+        if (m.message_id) pairs.push({ threadId: tid, messageId: m.message_id });
+      }
+    }
+    for (let i = 0; i < pairs.length; i += 120) {
+      const chunk = pairs.slice(i, i + 120);
+      const chunkThreadIds = Array.from(new Set(chunk.map((p) => p.threadId)));
+      const chunkMsgIds = Array.from(new Set(chunk.map((p) => p.messageId)));
+      const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+      const mIds = chunkMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+      const res = await runT3Sql<RawTurnItemMetaRow>(
+        config,
+        `SELECT
+          turn_item_id,
+          thread_id,
+          type,
+          status,
+          updated_at,
+          json_extract(payload_json, '$.runId') AS run_id,
+          json_extract(payload_json, '$.turnId') AS turn_id,
+          json_extract(payload_json, '$.messageId') AS message_id,
+          json_extract(payload_json, '$.inputIntent') AS input_intent,
+          json_extract(payload_json, '$.startedAt') AS started_at,
+          json_extract(payload_json, '$.completedAt') AS completed_at,
+          json_extract(payload_json, '$.queuePosition') AS queue_position,
+          json_extract(payload_json, '$.promotedToSteer') AS promoted_to_steer,
+          json_extract(payload_json, '$.promotedToSteering') AS promoted_to_steering
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id IN (${tIds})
+          AND type IN ('user_message', 'assistant_message')
+          AND (
+            json_extract(payload_json, '$.messageId') IN (${mIds})
+            OR turn_item_id IN (${mIds})
+          )
+        LIMIT 400`
+      );
+      if (res.error) {
+        for (const tid of chunkThreadIds) turnItemsFailedThreads.add(tid);
+        continue;
+      }
+      for (const ti of res.rows) {
+        if (
+          !ti ||
+          typeof ti.turn_item_id !== 'string' ||
+          typeof ti.thread_id !== 'string' ||
+          (ti.type !== 'user_message' && ti.type !== 'assistant_message')
+        ) {
+          continue;
+        }
+        const msgKey = nonEmptyString(ti.message_id) ?? ti.turn_item_id;
+        const primaryKey = `${ti.thread_id}\0${msgKey}`;
+        if (!turnItemByThreadAndMsg.has(primaryKey)) {
+          turnItemByThreadAndMsg.set(primaryKey, ti);
+        }
+        const idKey = `${ti.thread_id}\0${ti.turn_item_id}`;
+        if (!turnItemByThreadAndMsg.has(idKey)) {
+          turnItemByThreadAndMsg.set(idKey, ti);
+        }
+      }
+    }
+  }
+
+  const runLookupItems: { threadId: string; userMsgId: string | null; runIds: string[] }[] = [];
+  for (const tid of threadIds) {
+    for (const m of msgsByThread.get(tid) ?? []) {
+      const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
+      const rIds = [nonEmptyString(m.run_id), nonEmptyString(ti?.run_id), nonEmptyString(ti?.turn_id)].filter(
+        (id): id is string => id !== null
+      );
+      if (m.role === 'user' || rIds.length > 0) {
+        runLookupItems.push({
+          threadId: tid,
+          userMsgId: m.role === 'user' && m.message_id ? m.message_id : null,
+          runIds: rIds,
+        });
+      }
+    }
+  }
+
+  const runsByRunId = new Map<string, RawRunMetaRow>();
+  const runsByThreadAndUserMsgId = new Map<string, RawRunMetaRow[]>();
+  let runsAvailable = true;
+  for (let i = 0; i < runLookupItems.length && runsAvailable; i += 80) {
+    const chunk = runLookupItems.slice(i, i + 80);
+    const chunkThreadIds = Array.from(new Set(chunk.map((c) => c.threadId)));
+    const chunkRunIds = Array.from(new Set(chunk.flatMap((c) => c.runIds)));
+    const chunkUserMsgIds = Array.from(
+      new Set(chunk.map((c) => c.userMsgId).filter((id): id is string => id !== null))
+    );
+    const predicates: string[] = [];
+    if (chunkRunIds.length > 0) {
+      predicates.push(`run_id IN (${chunkRunIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`);
+    }
+    if (chunkUserMsgIds.length > 0) {
+      predicates.push(
+        `json_extract(payload_json, '$.userMessageId') IN (${chunkUserMsgIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',')})`
+      );
+    }
+    if (predicates.length === 0) continue;
+    const tIds = chunkThreadIds.map((id) => `'${id.replace(/'/g, "''")}'`).join(',');
+    const res = await runT3Sql<RawRunMetaRow>(
+      config,
+      `SELECT
+        run_id,
+        thread_id,
+        status,
+        requested_at,
+        completed_at,
+        provider,
+        json_extract(payload_json, '$.userMessageId') AS user_message_id,
+        json_extract(payload_json, '$.startedAt') AS started_at,
+        json_extract(payload_json, '$.workStartedAt') AS work_started_at,
+        json_extract(payload_json, '$.completedAt') AS payload_completed_at,
+        json_extract(payload_json, '$.queuePosition') AS queue_position,
+        json_extract(payload_json, '$.queueHeld') AS queue_held
+      FROM orchestration_v2_projection_runs
+      WHERE thread_id IN (${tIds})
+        AND (${predicates.join(' OR ')})
+      ORDER BY requested_at DESC
+      LIMIT 400`
+    );
+    if (res.error) {
+      runsAvailable = false;
+      break;
+    }
+    for (const r of res.rows) {
+      if (!r || typeof r.run_id !== 'string' || typeof r.thread_id !== 'string' || typeof r.status !== 'string') {
+        continue;
+      }
+      runsByRunId.set(r.run_id, r);
+      const uMsgId = nonEmptyString(r.user_message_id);
+      if (uMsgId) {
+        const key = `${r.thread_id}\0${uMsgId}`;
+        const list = runsByThreadAndUserMsgId.get(key) ?? [];
+        list.push(r);
+        runsByThreadAndUserMsgId.set(key, list);
+      }
+    }
+  }
+
+  for (const tid of threadIds) {
+    const msgs = msgsByThread.get(tid);
+    if (!msgs || msgs.length === 0) continue;
+    const threadUsesTurnItems =
+      threadsUsingTurnItems.has(tid) && !turnItemsFailedThreads.has(tid);
+    const threadHasAssistantTurnItems =
+      threadsWithAssistantTurnItems.has(tid) && !turnItemsFailedThreads.has(tid);
+    const threadHasActiveRun = activeRunsByThread.has(tid);
+
+    const filtered: RawCollectedMsgRow[] = [];
+    for (const m of msgs) {
+      const ti = turnItemByThreadAndMsg.get(`${tid}\0${m.message_id}`);
+      const directId = nonEmptyString(m.run_id);
+      const tiRunId = nonEmptyString(ti?.run_id);
+      const tiTurnId = nonEmptyString(ti?.turn_id);
+      let run: RawRunMetaRow | null = null;
+      if (directId && runsByRunId.has(directId)) run = runsByRunId.get(directId)!;
+      else if (tiRunId && runsByRunId.has(tiRunId)) run = runsByRunId.get(tiRunId)!;
+      else if (tiTurnId && runsByRunId.has(tiTurnId)) run = runsByRunId.get(tiTurnId)!;
+      else {
+        const byMsg = runsByThreadAndUserMsgId.get(`${tid}\0${m.message_id}`);
+        if (byMsg && byMsg.length > 0) {
+          const preferred = byMsg.find((r) => !INACTIVE_TURN_STATUSES.has(r.status.trim().toLowerCase()));
+          run = preferred ?? byMsg[0];
+        }
+      }
+
+      const msgStatus = (m.msg_status ?? '').trim().toLowerCase();
+      const tiStatus = (ti?.status ?? '').trim().toLowerCase();
+      const runStatus = (run?.status ?? '').trim().toLowerCase();
+
+      if (
+        INACTIVE_TURN_STATUSES.has(msgStatus) ||
+        nonEmptyString(m.msg_deleted_at) !== null ||
+        nonEmptyString(m.msg_cancelled_at) !== null ||
+        nonEmptyString(m.msg_canceled_at) !== null
+      ) {
+        continue;
+      }
+      if (ti && INACTIVE_TURN_STATUSES.has(tiStatus)) continue;
+      if (run && runStatus === 'rolled_back') continue;
+
+      if (m.role === 'user') {
+        if (run && INACTIVE_TURN_STATUSES.has(runStatus)) continue;
+        const deliveryState = classifyUserMessageDeliveryState({
+          turnItem: ti
+            ? {
+                inputIntent: ti.input_intent,
+                status: ti.status,
+                startedAt: ti.started_at,
+                completedAt: ti.completed_at,
+                queuePosition: finiteNumber(ti.queue_position),
+                promotedToSteer: Boolean(ti.promoted_to_steer) || Boolean(ti.promoted_to_steering),
+              }
+            : null,
+          run: run
+            ? {
+                status: run.status,
+                startedAt: run.started_at,
+                workStartedAt: run.work_started_at,
+                completedAt: run.completed_at ?? run.payload_completed_at,
+                queuePosition: finiteNumber(run.queue_position),
+                queueHeld: Boolean(run.queue_held),
+              }
+            : null,
+          messagePayload: {
+            inputIntent: m.msg_input_intent,
+            startedAt: m.msg_started_at,
+            queuePosition: finiteNumber(m.msg_queue_position),
+          },
+          threadHasActiveRun,
+        });
+        if (deliveryState === 'queued') continue;
+        if (threadUsesTurnItems && !ti) {
+          const isStartingUnprojected =
+            run !== null &&
+            run.completed_at == null &&
+            (runStatus === 'starting' || runStatus === 'preparing');
+          const isInternalAgentMsg = m.created_by === 'agent';
+          if (!isStartingUnprojected && !isInternalAgentMsg) {
+            continue;
+          }
+        }
+      } else if (m.role === 'assistant') {
+        if (threadHasAssistantTurnItems && !ti && !Boolean(m.is_streaming)) {
+          continue;
+        }
+      }
+
+      filtered.push(m);
+    }
+    msgsByThread.set(tid, filtered);
+  }
+}
+
 export async function collectFromT3(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
@@ -3008,7 +3464,8 @@ export async function collectFromT3(
     incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0,
   };
   const pullRequestsByThread = new Map<string, PullRequestState[]>();
-  const priorityIds = [...new Set([...openThreadIds, ...runtimeThreadIds])].filter(isValidThreadId)
+  const openThreadSet = new Set(openThreadIds.filter(isValidThreadId));
+  const priorityIds = [...new Set([...openThreadSet, ...runtimeThreadIds])].filter(isValidThreadId)
     .slice(0, 200).map((id) => "'" + id + "'").join(',') || 'NULL';
 
   // Page all eligible metadata for Workstreams. Only recent threads need a message scan.
@@ -3021,10 +3478,22 @@ export async function collectFromT3(
       t.default_provider,
       t.updated_at,
       t.payload_json,
+      t.archived_at,
+      t.deleted_at,
       COUNT(*) OVER () AS total_threads,
       t.updated_at >= '${since14d}' AS recent,
       t.thread_id IN (SELECT r.thread_id FROM orchestration_v2_projection_runs r
         WHERE r.completed_at IS NULL AND r.status IN ('running', 'starting')) AS has_active_run,
+      EXISTS (SELECT 1 FROM (
+        SELECT m.payload_json FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id = t.thread_id AND m.role = 'assistant'
+        ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${THREAD_DEEP_MSG_CEILING}
+      ) WHERE payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%') AS has_window_ask,
+      (
+        COALESCE(json_extract(t.payload_json, '$.unread'), 0) = 1
+        OR COALESCE(json_extract(t.payload_json, '$.unreadCount'), 0) > 0
+        OR COALESCE(json_extract(t.payload_json, '$.pendingRequestCount'), 0) > 0
+      ) AS has_unread,
       (SELECT COUNT(*) FROM orchestration_v2_projection_messages m WHERE m.thread_id = t.thread_id) AS msg_count
     FROM orchestration_v2_projection_threads t
     WHERE t.deleted_at IS NULL
@@ -3042,8 +3511,8 @@ export async function collectFromT3(
       WHEN t.thread_id IN (${priorityIds}) OR json_extract(t.payload_json, '$.pendingRequestCount') > 0 THEN 0
       WHEN EXISTS (SELECT 1 FROM (
           SELECT m.payload_json FROM orchestration_v2_projection_messages m
-          WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC LIMIT ${THREAD_MSG_WINDOW_SIZE}
-        ) WHERE payload_json LIKE '%NEEDS YOU%') THEN 1
+          WHERE m.thread_id = t.thread_id AND m.role = 'assistant' ORDER BY m.created_at DESC, m.message_id DESC LIMIT ${THREAD_DEEP_MSG_CEILING}
+        ) WHERE payload_json LIKE '%NEEDS YOU%' OR payload_json LIKE '%FAILED%') THEN 1
       WHEN json_extract(t.payload_json, '$.pinned') OR json_extract(t.payload_json, '$.openPullRequestCount') > 0 THEN 2
       ELSE 3 END, t.updated_at DESC, t.thread_id
     LIMIT ${pageSize}`;
@@ -3123,6 +3592,7 @@ export async function collectFromT3(
 
   const activeThreads = [...threads.values()].filter((t) => {
     if (!isValidThreadId(t.thread_id)) return false;
+    if (t.archived_at != null || t.deleted_at != null) return false;
     if (isExcludedThreadTitle(config, t.title)) return false;
     if (isMetaThreadTitle(config, t.title)) return false;
     if (t.thread_id.startsWith('thread:project:')) return false;
@@ -3148,6 +3618,8 @@ export async function collectFromT3(
     FROM orchestration_v2_projection_subagents s
     JOIN orchestration_v2_projection_threads pt ON pt.thread_id = s.thread_id
     WHERE s.updated_at >= '${since24h}'
+      AND pt.deleted_at IS NULL
+      AND pt.archived_at IS NULL
       ${parentTitleExclSql}
     ORDER BY s.updated_at DESC
     LIMIT 200`
@@ -3225,34 +3697,49 @@ export async function collectFromT3(
     };
   }
 
-  const msgsByThread = new Map<string, RawMsgRow[]>();
+  const msgsByThread = new Map<string, RawCollectedMsgRow[]>();
+  const rawScannedCountByThread = new Map<string, number>();
   const THREAD_BATCH_SIZE = Math.floor(400 / THREAD_MSG_WINDOW_SIZE);
   const withMessages = topThreads.filter((thread) => thread.msg_count !== 0);
-  for (let b = 0; b < withMessages.length; b += THREAD_BATCH_SIZE) {
-    const batch = withMessages.slice(b, b + THREAD_BATCH_SIZE);
-    const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
-    const batchRes = await runT3Sql<RawMsgRow>(
-      config,
-      `WITH ranked AS (
-        SELECT
+  const msgSelectColumns = `
           m.message_id,
           m.thread_id,
           m.role,
           json_extract(m.payload_json, '$.createdBy') AS created_by,
           m.created_at,
+          json_extract(m.payload_json, '$.runId') AS run_id,
+          COALESCE(json_extract(m.payload_json, '$.streaming'), 0) AS is_streaming,
+          json_extract(m.payload_json, '$.startedAt') AS msg_started_at,
+          json_extract(m.payload_json, '$.queuePosition') AS msg_queue_position,
+          json_extract(m.payload_json, '$.inputIntent') AS msg_input_intent,
+          json_extract(m.payload_json, '$.status') AS msg_status,
+          json_extract(m.payload_json, '$.deletedAt') AS msg_deleted_at,
+          json_extract(m.payload_json, '$.cancelledAt') AS msg_cancelled_at,
+          json_extract(m.payload_json, '$.canceledAt') AS msg_canceled_at,
           CASE
             WHEN length(COALESCE(json_extract(m.payload_json, '$.text'), '')) > 24000
             THEN substr(json_extract(m.payload_json, '$.text'), 1, 10000) || char(10) || '...[truncated]...' || char(10) || substr(json_extract(m.payload_json, '$.text'), -13500)
             ELSE COALESCE(json_extract(m.payload_json, '$.text'), '')
-          END AS text,
-          ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC) AS rn
+          END AS text`;
+  for (let b = 0; b < withMessages.length; b += THREAD_BATCH_SIZE) {
+    const batch = withMessages.slice(b, b + THREAD_BATCH_SIZE);
+    const idList = batch.map((t) => `'${t.thread_id.replace(/'/g, "''")}'`).join(',');
+    const batchRes = await runT3Sql<RawCollectedMsgRow>(
+      config,
+      `WITH ranked AS (
+        SELECT
+          ${msgSelectColumns},
+          ROW_NUMBER() OVER (PARTITION BY m.thread_id ORDER BY m.created_at DESC, m.message_id DESC) AS rn
         FROM orchestration_v2_projection_messages m
         WHERE m.thread_id IN (${idList})
       )
-      SELECT message_id, thread_id, role, created_by, created_at, text
+      SELECT
+        message_id, thread_id, role, created_by, created_at,
+        run_id, is_streaming, msg_started_at, msg_queue_position, msg_input_intent,
+        msg_status, msg_deleted_at, msg_cancelled_at, msg_canceled_at, text
       FROM ranked
       WHERE rn <= ${THREAD_MSG_WINDOW_SIZE}
-      ORDER BY thread_id, created_at ASC`
+      ORDER BY thread_id, created_at ASC, message_id ASC`
     );
 
     if (batchRes.error) {
@@ -3281,6 +3768,68 @@ export async function collectFromT3(
     }
   }
 
+  for (const [tid, list] of msgsByThread.entries()) {
+    rawScannedCountByThread.set(tid, list.length);
+  }
+
+  // Busy-thread reconnect coverage: when a thread with open cards, unread activity, dispatched replies,
+  // active runs, or asks within the deep ceiling exceeds the initial 60-message window, page back up to
+  // THREAD_DEEP_MSG_CEILING so neither new buried asks nor resolution evidence get dropped after outages.
+  const deepCandidates = withMessages.filter((th) => {
+    const initialCount = rawScannedCountByThread.get(th.thread_id) ?? 0;
+    if (th.msg_count <= initialCount || initialCount === 0) return false;
+    return (
+      openThreadSet.has(th.thread_id) ||
+      runtimeThreadIds.has(th.thread_id) ||
+      dispatchedRepliesByThread.has(th.thread_id) ||
+      th.has_window_ask === 1 ||
+      th.has_unread === 1 ||
+      th.has_active_run === 1
+    );
+  });
+
+  for (const th of deepCandidates) {
+    const existing = msgsByThread.get(th.thread_id) ?? [];
+    const seenMsgIds = new Set(existing.map((m) => m.message_id));
+    const escapedThread = th.thread_id.replace(/'/g, "''");
+    let combined = existing.slice();
+    let oldest = combined[0];
+
+    while (oldest && combined.length < THREAD_DEEP_MSG_CEILING && combined.length < th.msg_count) {
+      const remaining = THREAD_DEEP_MSG_CEILING - combined.length;
+      const pageLimit = Math.min(THREAD_DEEP_PAGE_SIZE, remaining);
+      const escTime = oldest.created_at.replace(/'/g, "''");
+      const escMsgId = oldest.message_id.replace(/'/g, "''");
+      const pageRes = await runT3Sql<RawCollectedMsgRow>(
+        config,
+        `SELECT
+          ${msgSelectColumns}
+        FROM orchestration_v2_projection_messages m
+        WHERE m.thread_id = '${escapedThread}'
+          AND (m.created_at < '${escTime}' OR (m.created_at = '${escTime}' AND m.message_id < '${escMsgId}'))
+        ORDER BY m.created_at DESC, m.message_id DESC
+        LIMIT ${pageLimit}`
+      );
+      if (pageRes.error || pageRes.rows.length === 0) break;
+      const freshOlder: RawCollectedMsgRow[] = [];
+      for (const row of pageRes.rows) {
+        if (seenMsgIds.has(row.message_id)) continue;
+        seenMsgIds.add(row.message_id);
+        freshOlder.push(row);
+      }
+      if (freshOlder.length === 0) break;
+      freshOlder.reverse();
+      combined = [...freshOlder, ...combined];
+      oldest = combined[0];
+      if (pageRes.rows.length < pageLimit) break;
+    }
+
+    msgsByThread.set(th.thread_id, combined);
+    rawScannedCountByThread.set(th.thread_id, combined.length);
+  }
+
+  await filterInactiveAndQueuedT3Messages(config, msgsByThread, activeRunsByThread);
+
   for (const th of activeThreads) {
     let payload: Record<string, unknown> = {};
     try {
@@ -3307,8 +3856,10 @@ export async function collectFromT3(
     const tracked = trackedPullRequests(rawPrs);
     pullRequestsByThread.set(th.thread_id, tracked);
 
+    const rawScannedCount = rawScannedCountByThread.get(th.thread_id) ?? 0;
+    const hasOlderUnscanned = scannedIds.has(th.thread_id) && th.msg_count > rawScannedCount;
     const dispatches = matchDispatchedReplies(
-      threadMsgs, dispatchedRepliesByThread.get(th.thread_id), threadMsgs.length >= THREAD_MSG_WINDOW_SIZE
+      threadMsgs, dispatchedRepliesByThread.get(th.thread_id), hasOlderUnscanned
     );
     for (const receipt of dispatches.values()) {
       if (receipt.resolveOnEcho && receipt.id) recoveredReplyIds.push(receipt.id);
@@ -3364,7 +3915,7 @@ export async function collectFromT3(
 
     // Only flag a truncated message window when older messages were cut off WITHOUT a closing DONE
     // boundary inside the scanned window, so finished long threads do not cause false warnings.
-    if (scannedIds.has(th.thread_id) && th.msg_count > THREAD_MSG_WINDOW_SIZE && !latestDoneAtByThread.has(th.thread_id)) {
+    if (hasOlderUnscanned && !latestDoneAtByThread.has(th.thread_id)) {
       coverage.messageWindowsTruncated++;
     }
 
