@@ -167,11 +167,25 @@ export function CommandPalette({
       });
     }
 
-    if (onNewWorkstream && (!q || 'new start launch thread workstream'.includes(q))) {
+    if (q && 'workstreams plane linear issues reviews'.includes(q)) {
+      out.push({
+        id: 'nav_workstreams',
+        group: 'Navigation',
+        label: 'Workstreams',
+        sublabel: 'Browse Plane and Linear issues and pull request reviews',
+        icon: Activity,
+        onSelect: () => {
+          onNavigate('workstreams');
+          onClose();
+        },
+      });
+    }
+
+    if (onNewWorkstream && (!q || 'new start launch thread'.includes(q))) {
       out.push({
         id: 'act_new_workstream',
         group: 'Action',
-        label: 'Start a new workstream',
+        label: 'Start a new thread',
         sublabel: `Launch a new T3 thread across ${snapshot.projects?.length ?? 0} active projects`,
         icon: Plus,
         onSelect: () => {
@@ -270,7 +284,7 @@ export function CommandPalette({
       if (!q || `${w.title} ${w.activeProvider} ${w.activeModel} ${wsLabels.get(w.workspace) ?? ''}`.toLowerCase().includes(q)) {
         out.push({
           id: w.id,
-          group: 'Workstream',
+          group: 'Thread',
           label: w.title,
           sublabel: withWsLabel(
             w.workspace,
@@ -281,7 +295,7 @@ export function CommandPalette({
             if (onSelectWorkstream) {
               onSelectWorkstream(w);
             } else {
-              onNavigate('workstreams');
+              onNavigate('inbox');
             }
             onClose();
           },
@@ -456,7 +470,7 @@ export function CommandPalette({
                   setQuery(e.target.value);
                   setSelectedId(null);
                 }}
-                placeholder="Search asks, workstreams, drafts, connectors..."
+                placeholder="Search asks, threads, drafts, connectors..."
                 className="flex-1 bg-transparent text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:outline-none"
               />
               <Kbd>Esc</Kbd>

@@ -36,7 +36,7 @@ import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
-import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
@@ -266,20 +266,6 @@ export function App() {
     return 'inbox';
   });
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
-  // Keep the synchronous duplicate guard and pending state alive across view switches.
-  const { busyByKey: settlingThreadIds, runAction: runSettlement } = useActionFeedback();
-  const settleThread = (ws: Workstream) => {
-    void runSettlement(ws.threadId, 'Settle', async () => {
-      const result = await api.settleThread(ws.threadId);
-      setSnapshot(result.snapshot);
-      toast.success(`Settled ${ws.title}`);
-    }, {
-      onError: (error) => toast.error('Could not settle thread', {
-        description: error instanceof Error ? error.message : 'Check the T3 connection.',
-      }),
-    });
-  };
-  const [highlightWorkstreamId, setHighlightWorkstreamId] = useState<string | null>(null);
   const [selectedWorkspace, setWorkspaceFilter] = useState('all');
   // Derive the effective filter before children render so they never see a transient empty queue.
   const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
@@ -762,32 +748,15 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
-  const handleJumpToThreadCard = useCallback(
-    (threadId: string, cardId?: string) => {
-      if (!snapshot) return;
-      const found =
-        (cardId
-          ? snapshot.cards.find((c) => c.status === 'open' && c.id === cardId && c.threadId === threadId)
-          : undefined) ??
-        snapshot.cards.find((c) => c.status === 'open' && c.threadId === threadId);
-      if (found) {
-        handleJumpToCard(found.id);
-      } else {
-        setView('inbox');
-      }
+  const handleJumpToThread = useCallback(
+    (ws: Workstream) => {
+      const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
+      if (card) return handleJumpToCard(card.id);
+      const url = safeT3Link(ws.threadLink);
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      else toast.error('No link available for this thread');
     },
     [snapshot, handleJumpToCard]
-  );
-
-  const handleJumpToWorkstream = useCallback(
-    (ws: Workstream) => {
-      if (workspaceFilter !== 'all' && ws.workspace !== workspaceFilter) {
-        setWorkspaceFilter('all');
-      }
-      setHighlightWorkstreamId(ws.id);
-      setView('workstreams');
-    },
-    [workspaceFilter]
   );
 
   const handleJumpToComms = useCallback(
@@ -858,7 +827,7 @@ export function App() {
     badge?: keyof typeof railBadges;
   }[] = [
     { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
-    { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity, badge: 'workstreams' },
+    { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
     { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
@@ -1202,17 +1171,9 @@ export function App() {
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
                 <Suspense fallback={<ViewSkeleton view="workstreams" />}>
                   <WorkstreamsView
-                    settlingThreadIds={settlingThreadIds}
-                    onSettle={settleThread}
-                    snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
-                    providerCatalog={providerCatalog}
-                    onRefreshCatalog={refreshProviderCatalog}
-                    highlightWorkstreamId={highlightWorkstreamId}
-                    onHighlightHandled={() => setHighlightWorkstreamId(null)}
-                    onSnapshot={setSnapshot}
-                    onJumpToCard={handleJumpToThreadCard}
-                    onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                    visibleWorkspaceIds={snapshot.workspaces.map(ws => ws.id)}
+                    onOpenSettings={() => setView('settings')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1309,7 +1270,7 @@ export function App() {
                     workspaceFilter={workspaceFilter}
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
-                    onSelectWorkstream={handleJumpToWorkstream}
+                    onSelectWorkstream={handleJumpToThread}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
@@ -1382,7 +1343,6 @@ export function App() {
                     providerCatalog={providerCatalog}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
-                    onStarted={() => setView('workstreams')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
