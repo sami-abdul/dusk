@@ -512,7 +512,27 @@ function sharesTopicWithAsk(askText: string, replyText: string): boolean {
   return false;
 }
 
+// "Attached" reports an action. In "Attached the invoice" only the invoice
+// identifies the subject. Keep the same verbs for negative and future updates.
+const ACTION_RESULTS = {
+  send: 'sent', resend: 'resent', pay: 'paid', fix: 'fixed', update: 'updated', check: 'checked',
+  push: 'pushed', merge: 'merged', share: 'shared', answer: 'answered', reply: 'replied',
+  attach: 'attached', upload: 'uploaded', email: 'emailed', message: 'messaged', call: 'called',
+  forward: 'forwarded', schedule: 'scheduled', book: 'booked', deploy: 'deployed', add: 'added',
+  create: 'created', remove: 'removed', delete: 'deleted', save: 'saved', post: 'posted',
+  provide: 'provided', include: 'included', complete: 'completed', finish: 'finished',
+};
+const ACTION_VERB = Object.keys(ACTION_RESULTS).join('|');
+const ACTION_RESULT_RE = new RegExp(String.raw`\b(?:${Object.values(ACTION_RESULTS).join('|')})\b`, 'i');
+const NEGATED_ACTION_RE = new RegExp(
+  String.raw`(?:\b(?:not|never|cannot)|n['’]t)\s+(?:yet\s+)?(?:(?:been|be)\s+)?(?:${ACTION_VERB}|${ACTION_RESULT_RE.source})\b`, 'i'
+);
+const FUTURE_ACTION_RE = new RegExp(
+  String.raw`\b(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+${ACTION_RESULT_RE.source}` +
+  String.raw`|\b(?:will|['’]ll|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:${ACTION_VERB})\b`, 'i'
+);
 const TOPIC_STOP = new Set([
+  ...Object.values(ACTION_RESULTS),
   'the', 'and', 'for', 'are', 'was', 'were', 'can', 'not', 'you', 'but', 'yet', 'has', 'had',
   'our', 'its', 'who', 'how', 'why', 'when', 'what', 'which', 'where', 'all', 'any', 'one',
   'two', 'get', 'got', 'set', 'let', 'put', 'out', 'off', 'now', 'too', 'very', 'until',
@@ -520,11 +540,11 @@ const TOPIC_STOP = new Set([
   'about', 'just', 'already', 'also', 'here', 'there', 'them', 'they', 'your', 'ours', 'mine',
   'have', 'been', 'will', 'would', 'could', 'should', 'please', 'thanks', 'thank', 'hello',
   'good', 'great', 'looks', 'sure', 'okay', 'done', 'approved', 'approve', 'confirmed',
-  'confirm', 'handled', 'handle', 'fixed', 'fix', 'resolved', 'resolve', 'sorted', 'decided',
-  'completed', 'complete', 'sent', 'send', 'ready', 'taken', 'care', 'signed', 'updated',
-  'update', 'checked', 'check', 'pushed', 'merged', 'shared', 'answered', 'replied', 'team',
+  'confirm', 'handled', 'handle', 'fix', 'resolved', 'resolve', 'sorted', 'decided',
+  'complete', 'send', 'ready', 'taken', 'care', 'signed', 'update', 'check', 'team',
   'client', 'start', 'starts', 'need', 'needs', 'new', 'changes', 'change', 'cannot',
-  'yes', 'yep', 'yeah', 'nope', 'nah', 'works', 'resent', 'paid', 'again',
+  'yes', 'yep', 'yeah', 'nope', 'nah', 'works', 'again', 'see', 'via',
+  'thing', 'fine', 'yours', 'cap', 'under', 'within',
 ]);
 const DELIVERY_WORDS = new Set([
   'noon', 'morning', 'afternoon', 'evening', 'today', 'tonight', 'monday', 'tuesday',
@@ -636,20 +656,18 @@ function teamDefers(newest: string, operatorNames: string[]): boolean {
 // or a delivery update ("sending now"). A statement naming a different
 // subject still needs to pass the normal topic check.
 function implicitDirectAnswer(ask: string, answer: string): boolean {
-  if (/\b(?:it|them|here|there|your inbox)\b/i.test(answer)) return true;
+  if (/\b(?:it|them|your inbox)\b/i.test(answer)) return true;
   if (DETAIL_QUESTION_RE.test(ask)) {
     return !/\b(?:i|we|is|are|was|were|has|have|will|starts?|paid|sent)\b/i.test(answer);
   }
-  return /^(?:(?:just|already|i|we) )*(?:sent|resent|sending|emailed|forwarded|shared|attached|see attached|on its way)\b(?! (?:the|a|an|your) )/i.test(answer);
+  return /^(?:(?:just|already|i|we) )*(?:sending now|on its way)\b/i.test(answer);
 }
 
 function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | 'teammate'): boolean {
   const negatedOrPending =
     /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:has|have|was|were|is|are)\s+not\s+(?:yet\s+)?(?:been\s+)?(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:cannot|can['’]?t|could(?:n['’]?t|\s+not)|won['’]?t|will\s+not|should(?:n['’]?t|\s+not))\s+be\s+(?:approved|confirmed|done|ready|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+(?:approved|confirmed|done|ready|fixed|resolved|signed\s+off|completed|handled|sorted|decided)|(?:haven['’]?t|have\s+not|hasn['’]?t|has\s+not|didn['’]?t|did\s+not|won['’]?t|will\s+not)\s+(?:yet\s+)?(?:been\s+)?(?:approved?|confirmed?|done|fixed|resolved|sent|signed\s+off|completed|handled|sorted|decided)|still\s+(?:waiting|pending|open|blocked|needs?|not\s+done|not\s+approved)|(?:(?:i|we)(?:['’]ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?(?:approve|confirm|handle|fix|do|sort|check|follow\s+up|reply|update|see|find\s+out)|in\s+progress\b|working\s+on\s+it\b|\bpending\b|not\s+yet\b|until\s+(?:the\s+)?(?:changes|review|approval|sign-?off|it\s+is|they\s+are|we\b|you\b))\b/i.test(newest);
   // Future delivery can follow a completed approval in active or passive voice.
-  const futureDelivery =
-    /\b(?:will|['’]ll|should|shall|can|could|would|must|(?:has|have|needs?)\s+to)\s+(?:be|get)\s+sent\b/i.test(newest) ||
-    /\b(?:(?:i|we)(?:['’]ll|\s+will)|going\s+to|gonna)\s+(?:get\s+it\s+)?send\b/i.test(newest);
+  const futureDelivery = FUTURE_ACTION_RE.test(newest);
   const decision = asksForDecision(ask);
   const asksWhen = !decision &&
     /\bwhen(?:['’]?s|\s+(?:is|are|will|would|does|do|did|can|could|should|was|were))\b|\b(?:what\s+time|which\s+day|what\s+date)\b/i.test(ask);
@@ -661,13 +679,15 @@ function answersAsk(ask: string, newest: string, role: 'direct' | 'operator' | '
   const proposesTime = /\b(?:works(?: for me)?|let['’]s do)\b/i.test(newest);
   if (!asksWhen && futureTime && !(decision && proposesTime)) return false;
   const sendingNow = role === 'direct' && !decision && /\b(?:now|right away)\b/i.test(newest);
-  if (negatedOrPending || (futureDelivery && !sendingNow && !(decision && explicitApproval))) return false;
+  if (negatedOrPending || NEGATED_ACTION_RE.test(newest)) return false;
+  if (futureDelivery && !sendingNow && !(decision && explicitApproval)) return false;
 
   const match = topicMatch(ask, newest, asksWhen || (futureTime && proposesTime));
   const closure = /\b(?:confirmed|handled|done|sorted|decided|completed|taken\s+care)\b/i.test(newest);
   const mentionsSchedule = futureTime ||
     /\b(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|utc|pkt|est|pst|gmt)\b|monday|tuesday|wednesday|thursday|friday|saturday|sunday|today\s+at|(?:at|plan for)\s+\d{1,2}\b|(?:half|quarter) (?:past|to)|noon|morning|afternoon|evening|scheduled\s+for|starts?\s+at)\b/i.test(newest);
   if (role !== 'teammate' && !decision && !explicitApproval) {
+    if (asksWhen && !mentionsSchedule && ACTION_RESULT_RE.test(newest)) return false;
     return match !== false || (role === 'direct' && (!asksWhen || mentionsSchedule) && implicitDirectAnswer(ask, newest));
   }
   if (match === false) return false;

@@ -285,6 +285,74 @@ describe.each(['WhatsApp', 'Missive'] as const)('%s one-to-one replies', (channe
   });
 });
 
+describe.each(['WhatsApp', 'Missive'] as const)('%s short operator updates', (channel) => {
+  const send = 'Can you send the contract?';
+  const check = (ask: string, reply: string, expected: CommsAttention) => {
+    const discussion: Turn = ['Client B', 'The quotes are in.'];
+    for (const context of [[], [discussion]]) {
+      const turns: Turn[] = [['Client A', ask], ...context, ['Operator', reply]];
+      expect(classifyTurns(channel, ...turns)).toEqual(expected);
+      expect(classifyTurns(channel, ...turns, ['Client A', 'Thanks!']))
+        .toEqual(expected === operatorReplied ? acknowledged : expected);
+    }
+  };
+
+  it.each([
+    'Attached', 'Sent', 'Emailed', 'Shared', 'Uploaded', 'Forwarded', 'Just sent', 'Just shared',
+    'Here it is', 'Here you go', 'See attached.', 'On it', 'Done', 'I’ve attached it.', 'Sent via email.',
+  ])('accepts "%s" for a single contract request in direct and group chats', (reply) => {
+    check(send, reply, operatorReplied);
+  });
+
+  it.each([
+    ['Can you pay the invoice?', 'Paid'],
+    ['Can you message the reviewer?', 'Messaged'],
+    ['Can you call the supplier?', 'Called'],
+    ['Can you schedule the demo?', 'Scheduled'],
+    ['Can you book the venue?', 'Booked'],
+    ['Can you deploy the release?', 'Deployed'],
+    ['Can you fix the export?', 'Fixed'],
+    ['Can you merge the patch?', 'Merged'],
+    ['Can you add a column?', 'Added'],
+    ['Can you create a ticket?', 'Created'],
+    ['Can you remove the duplicate?', 'Removed'],
+    ['Can you delete the draft?', 'Deleted'],
+    ['Can you save the document?', 'Saved'],
+    ['Can you post the notice?', 'Posted'],
+    ['Can you reply to the supplier?', 'Replied'],
+    ['Can you answer the query?', 'Answered'],
+    ['Can you provide a receipt?', 'Provided'],
+    ['Can you include the appendix?', 'Included'],
+    ['Can you update the spreadsheet?', 'Updated'],
+    ['Can you complete the form?', 'Completed'],
+    ['Can you finish the report?', 'Finished'],
+  ])('resolves "%s" with "%s" in direct and group chats', (ask, reply) => {
+    check(ask, reply, operatorReplied);
+  });
+
+  it.each([
+    'Will send in 5 mins', 'Will send it in 5 mins.', 'Will send the contract in 5 mins.', 'Will send.',
+    "I'll send it later.", 'It will be attached.', 'Not attached.', 'Not uploaded yet.', 'Not shared.',
+    'I have not emailed it.', 'I did not send it.', 'Not forwarded.', 'The invoice is attached.',
+    'I uploaded the invoice.', 'Attached invoice.', 'Here is the invoice.',
+  ])('keeps the contract request open after "%s" in direct and group chats', (reply) => {
+    check(send, reply, needsReply);
+  });
+
+  it.each([
+    ['Can you pay the invoice?', 'I’ll pay it later.'],
+    ['Can you book the venue?', 'Will book it in 5 mins.'],
+    ['Can you call the supplier?', 'Will call in 5 mins.'],
+  ])('keeps "%s" open for the promise "%s"', (ask, reply) => {
+    check(ask, reply, needsReply);
+  });
+
+  it('does not use an attachment as a decision or a time', () => {
+    check(approvalQuestion, 'Uploaded.', needsReply);
+    check(demoQuestion, 'Attached.', needsReply);
+  });
+});
+
 describe.each(['WhatsApp', 'Missive'] as const)('%s withdrawals', (channel) => {
   describe.each(['Client A', 'Teammate'])('%s as requester', (sender) => {
     const ask: Turn = [sender, approvalQuestion];
