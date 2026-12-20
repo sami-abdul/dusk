@@ -9,7 +9,7 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 ## What v1 Includes
 
 - **Anti-Burial `Needs You` Inbox:** Deduplicates unresolved `NEEDS YOU` closing blocks, failed runs, connector breaks, auth/grant requests, outbound draft approvals, and due tracker batches into persistent cards that stay open even when later worker turns or heartbeats land in the same T3 thread.
-- **Direct T3 Dispatch & Account Switching:** Sends replies, voice-transcribed decisions, lane switches (`min` / `max`), and live provider/model swaps through the official local `t3 thread send` and `t3 thread configure` CLI commands.
+- **Direct T3 Dispatch & Account Switching:** Sends replies to a paired machine's threads over its authenticated T3 RPC session, and sends local replies, voice-transcribed decisions, lane switches (`min` / `max`), and live provider/model swaps through the official local `t3 thread send` and `t3 thread configure` CLI commands.
 - **Workstreams:** Lists your Plane and Linear projects with their issues, live states and assignees, and the GitHub pull requests that match them. A label says what each review waits on, such as `Review by you` or `Code review blocked on Casey`. The tab shows no T3 threads: the ones that wait on you are in Needs You.
 - **Contexts:** Choose which areas of work the app shows. A hidden one keeps syncing and running in the background.
 - **Per-Item Decisions:** A card with several asks shows each one with the exact default the agent proposes. Take the default, approve, override or hold item by item, take every safe default at once, and send the answers in one message through `POST /api/cards/:id/decide`.

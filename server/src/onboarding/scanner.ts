@@ -5,6 +5,7 @@ import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import { resolveProviderHomePath } from '../services/provider-catalog.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
+import type { MachineThreadList } from '../t3-host/aggregator.js';
 import type {
   MaintenanceModelCandidate,
   MaintenanceModelConfig,
@@ -217,6 +218,11 @@ export interface OnboardingScannerDeps {
   /** The automation settings in force, so an existing choice is kept as the default. */
   currentMaintenance?: () => { provider: string; model: string; effort: string | null } | null;
   runSql?: SqlRunner;
+  /**
+   * Paired machines' live thread lists, this device's own T3 among them when it is paired over RPC.
+   * Read when `t3-history` cannot answer, so a host without it still previews its real threads.
+   */
+  machineThreads?: () => readonly MachineThreadList[];
   canRunMaintenance?: (providerInstanceId: string, driver: string) => boolean;
   now?: () => Date;
   cacheTtlMs?: number;
@@ -224,7 +230,8 @@ export interface OnboardingScannerDeps {
 
 /**
  * Previews what Dusk would import from T3 without importing anything. Every T3 query is a SELECT
- * through `t3-history sql`, and the inbox store is only read.
+ * through `t3-history sql`, and the inbox store is only read. Without `t3-history`, it reads the
+ * paired machines' thread lists already in memory.
  */
 export class OnboardingScanner {
   private cache: { at: number; scan: BaseScan } | null = null;
@@ -299,7 +306,7 @@ export class OnboardingScanner {
       ) GROUP BY bucket`,
       10
     );
-    if (buckets.error) return this.syntheticThreads();
+    if (buckets.error) return this.pairedThreads() ?? this.syntheticThreads();
 
     const count = (bucket: string) => Number(buckets.rows.find((r) => r.bucket === bucket)?.n ?? 0);
     const notes: string[] = [];
@@ -341,7 +348,7 @@ export class OnboardingScanner {
         LIMIT ${MAX_ROWS}`,
         MAX_ROWS
       );
-      if (rows.error) return this.syntheticThreads();
+      if (rows.error) return this.pairedThreads() ?? this.syntheticThreads();
     }
 
     let filtered = 0;
@@ -416,6 +423,45 @@ export class OnboardingScanner {
       },
       clusters: list,
       notes,
+    };
+  }
+
+  /**
+   * The paired machines' live thread lists, when T3's database cannot be read here. The lists carry
+   * no T3 project, so each machine is one suggested workspace. They hold only threads a person
+   * started that are not archived or settled, so those counts stay at zero, and buried asks are not
+   * counted. Null when no machine has listed a thread, so the preview falls back to its sample.
+   */
+  private pairedThreads(): Omit<BaseScan, 'scannedAt' | 'maintenance'> | null {
+    const lists = (this.deps.machineThreads?.() ?? []).filter((list) => list.threads.length > 0);
+    if (!lists.length) return null;
+    let filtered = 0;
+    const clusters = new Map<string, WorkspaceCluster>();
+    for (const list of lists) {
+      const label = list.label.trim() || UNSORTED_LABEL;
+      const id = clusterIdFor(label);
+      const cluster = clusters.get(id) ?? {
+        id, label, suggestedLabel: label, threadCount: 0, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
+      };
+      clusters.set(id, cluster);
+      for (const thread of list.threads) {
+        if (isExcludedThreadTitle(this.deps.config, thread.title) || isMetaThreadTitle(this.deps.config, thread.title)) filtered++;
+        else cluster.threadCount++;
+      }
+    }
+    const list = sortClusters([...clusters.values()].filter((cluster) => cluster.threadCount > 0));
+    return {
+      source: 'live',
+      t3Connected: true,
+      totals: {
+        userThreads: list.reduce((sum, cluster) => sum + cluster.threadCount, 0),
+        buriedAsks: 0,
+        excluded: { subagents: 0, settled: 0, archived: 0, filtered, total: filtered },
+      },
+      clusters: list,
+      notes: [
+        'Read from the live thread lists of paired machines, one workspace per machine. Buried asks are not counted here.',
+      ],
     };
   }
 

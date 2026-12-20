@@ -633,6 +633,16 @@ describe('Paired-machine asks are stored and reconciled', () => {
     expect(host.state.sent).toEqual([]);
   });
 
+  it('lets setup preview the paired machine\'s threads on a host without t3-history', async () => {
+    const { app, pair, host } = await fixture();
+    const scan = async () => (await app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh: true } })).json().preview;
+    expect(await scan()).toMatchObject({ source: 'synthetic', t3Connected: false });
+    await pair();
+    const preview = await scan();
+    expect(preview).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
+    expect(preview.clusters).toMatchObject([{ label: host.id, threadCount: 1 }]);
+  });
+
   it('shows and accepts a reply to a newer ask on a thread whose older ask is open locally', async () => {
     const { sync, keep, reply, host, call } = await selfPaired();
     keep('local-q1');

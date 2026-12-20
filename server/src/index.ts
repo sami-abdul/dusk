@@ -1600,6 +1600,7 @@ export async function createApp(opts?: {
     scanner: new OnboardingScanner({
       config,
       store,
+      machineThreads: () => environments.threadLists(),
       getCatalog: async () => {
         const { providers, changed } = await catalogService.getCatalog(store);
         if (changed) broadcastCatalog(providers);

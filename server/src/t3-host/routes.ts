@@ -262,6 +262,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   // Keep the existing receipt, stale-ask and duplicate protections for upgraded local cards.
   return {
+    /** Paired machines' live thread lists, for setup's import preview. */
+    threadLists: () => aggregate.threadLists(),
     async localReply(id: string, text: string): ReturnType<typeof dispatchToT3Thread> {
       const adapter = hosts.get(config.t3EnvironmentId);
       if (!adapter || adapter.status === 'compatibility') return dispatchToT3Thread(config, id, text);

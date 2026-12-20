@@ -22,6 +22,12 @@ type Thread = {
   evidence: ThreadEvidence;
 };
 type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: Provider[] };
+/** One machine's threads, as setup's import preview reads them. */
+export interface MachineThreadList {
+  environmentId: string;
+  label: string;
+  threads: { id: string; title: string }[];
+}
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
 const link = (env: string, id: string) => 't3-thread://v2/' + env + '/' + id;
 // A dashboard key cannot pass the local CLI's thread ID validator, even for an identical T3 ID.
@@ -276,6 +282,20 @@ export class EnvironmentAggregator {
       if (state) return classifyWorkspace(this.config, state.row.title);
     }
     return null;
+  }
+
+  /**
+   * Each enabled machine's live thread list, read from memory. The wire filter has already kept only
+   * threads a person started that are not archived, settled or deleted.
+   */
+  threadLists(): MachineThreadList[] {
+    return [...this.hosts.values()]
+      .filter(({ adapter }) => adapter.host.enabled)
+      .map(({ adapter, threads }) => ({
+        environmentId: adapter.host.id,
+        label: adapter.host.name,
+        threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),
+      }));
   }
 
   feed() {

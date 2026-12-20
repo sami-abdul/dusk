@@ -621,6 +621,39 @@ describe('onboarding scan preview', () => {
     expect(sample.notes.join(' ')).toMatch(/sample/);
   });
 
+  it('previews the paired machines\' live threads when t3-history cannot answer', async () => {
+    let lists = [
+      { environmentId: 'env-build', label: 'Build server', threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
+      { environmentId: 'env-lab', label: 'Home lab', threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
+      { environmentId: 'env-idle', label: 'Laptop', threads: [] },
+    ];
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 0,
+    });
+    const preview = await scanner.preview();
+    expect(preview).toMatchObject({ source: 'live', t3Connected: true, readOnly: true });
+    expect(preview.clusters.map(({ id, label, threadCount, buriedAskCount }) => ({ id, label, threadCount, buriedAskCount }))).toEqual([
+      { id: 'ws:home-lab', label: 'Home lab', threadCount: 2, buriedAskCount: 0 },
+      { id: 'ws:build-server', label: 'Build server', threadCount: 1, buriedAskCount: 0 },
+    ]);
+    expect(preview.totals).toEqual({
+      userThreads: 3, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 1, total: 1 },
+    });
+    expect(preview.notes.join(' ')).toMatch(/paired machines/);
+    // Merges still apply to the machines' clusters.
+    const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:build-server', mergeInto: 'ws:home-lab' }] });
+    expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab', threadCount: 3, mergedFrom: ['ws:build-server'] }]);
+
+    // No machine has listed a thread: the sample, as before.
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', threads: [] }];
+    expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'synthetic', t3Connected: false });
+  });
+
   it('refuses any statement that could write', () => {
     for (const sql of [
       'UPDATE orchestration_v2_projection_threads SET title = 1',
