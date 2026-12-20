@@ -77,7 +77,7 @@ import {
 } from '@/components/composer/useMessageQueue';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { ChatThread } from '@/components/chat/ChatThread';
-import { withReplyContext } from '../../../../server/src/services/reply-context';
+import { withReplyContext } from '@dusk/shared';
 import {
   applyReviewLatestToDraft,
   buildRowModels,

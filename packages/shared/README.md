@@ -1,0 +1,24 @@
+# @dusk/shared
+
+Types and rules that the server and the web app have to agree on.
+
+| Import | Holds |
+|---|---|
+| `@dusk/shared` | Everything below except the schemas |
+| `@dusk/shared/brand` | Product name, links, colours, logo, install manifest |
+| `@dusk/shared/types` | API types, live events, host capabilities, and the contracts for environments, onboarding and connectors |
+| `@dusk/shared/schemas` | A Zod schema for each type, and the request bodies the server accepts |
+| `@dusk/shared/sorting` | Queue order, deadlines, urgency and badge counts |
+| `@dusk/shared/decisions` | Hashes that tie an answer to the exact question or draft it was given for |
+| `@dusk/shared/decision-policy` | Which asks need a person |
+| `@dusk/shared/reply-context` | The context added to a reply |
+
+## Rules
+
+- **No Node or browser APIs.** The build has neither set of types, so using one fails to compile.
+- **Zod stays behind `/schemas`.** The web app does not import that path, so its bundle holds no validation library.
+- **A type and its schema change together.** `pnpm typecheck` fails when they differ.
+- **Each later phase edits its own contract files** in `src/contracts/`: `environments`, `onboarding` or `connectors`, each with a `.schema.ts` beside it.
+- **Never give a contract a credential field.** Schemas drop fields they do not know, which keeps a token that was attached by mistake out of a response.
+
+`dist/` is built by `pnpm install` and by the root scripts. After an edit, run `pnpm build:shared` or keep `pnpm dev` running.

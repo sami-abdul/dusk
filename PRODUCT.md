@@ -1,4 +1,4 @@
-# Command Inbox — Product Context
+# Dusk: Product Context
 
 ## Problem
 
@@ -6,7 +6,7 @@ Running multiple long-lived AI coding-agent HQ threads across several subscripti
 
 ## Product Purpose
 
-Command Inbox is a calm, decision-first control plane over unmodified T3 Code servers. Instead of hunting through dozens of chat threads, one operator works through a single ranked queue of unresolved asks, sees every workstream's blocking state at a glance, reviews outbound message drafts before sending, monitors connectors and subscriptions out-of-band, and dispatches replies or account switches directly back into T3 threads.
+Dusk is a calm, decision-first control plane over unmodified T3 Code servers. Instead of hunting through dozens of chat threads, one operator works through a single ranked queue of unresolved asks, sees every workstream's blocking state at a glance, reviews outbound message drafts before sending, monitors connectors and subscriptions out-of-band, and dispatches replies or account switches directly back into T3 threads.
 
 ## Primary User & Use Scene
 

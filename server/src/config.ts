@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BRAND } from '@dusk/shared/brand';
 import type { RuntimeConfig, WorkspaceDefinition } from './types.js';
 
-const HOME = os.homedir();
+/** The vault updater writes this file, so a folder that has it really is the operator's vault. */
+const VAULT_MARKER = path.join('_index', 'source-sync-state.json');
 
 const DEFAULT_WORKSPACES: WorkspaceDefinition[] = [
   {
@@ -42,8 +44,8 @@ const DEFAULT_META_PATTERNS = [
   '^Fleet health$',
 ];
 
-function readEnvironmentId(): string {
-  const envFile = path.join(HOME, '.t3', 'userdata', 'environment-id');
+function readEnvironmentId(homeDir: string): string {
+  const envFile = path.join(homeDir, '.t3', 'userdata', 'environment-id');
   try {
     if (fs.existsSync(envFile)) {
       return fs.readFileSync(envFile, 'utf8').trim();
@@ -54,10 +56,30 @@ function readEnvironmentId(): string {
   return 'local';
 }
 
-export function loadConfig(): RuntimeConfig {
+/**
+ * Finds one settings file. The brand's folders under `~/.config` are tried in order and the first one
+ * that has the file wins, so a host keeps its settings when a second folder appears. When no folder
+ * has it, this is its place in the first folder.
+ */
+export function settingsFile(homeDir: string, name: string): string {
+  const candidates = BRAND.configDirNames.map((dir) => path.join(homeDir, '.config', dir, name));
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0];
+}
+
+/**
+ * The vault to read, or `''` for none. A folder named in the settings is used as it is. The default
+ * `~/vault` counts only when it carries the vault updater's file, because the name is common and an
+ * unrelated folder must not be read or served.
+ */
+export function resolveVaultDir(homeDir: string, configured?: string | null): string {
+  if (typeof configured === 'string') return configured;
+  const fallback = path.join(homeDir, 'vault');
+  return fs.existsSync(path.join(fallback, VAULT_MARKER)) ? fallback : '';
+}
+
+export function loadConfig(homeDir: string = os.homedir()): RuntimeConfig {
   const configPath =
-    process.env.COMMAND_INBOX_CONFIG ??
-    path.join(HOME, '.config', 'command-inbox', 'workspaces.json');
+    process.env.COMMAND_INBOX_CONFIG ?? settingsFile(homeDir, 'workspaces.json');
 
   let userOverrides: Partial<RuntimeConfig> = {};
   try {
@@ -68,6 +90,7 @@ export function loadConfig(): RuntimeConfig {
     console.warn(`[config] failed to load ${configPath}:`, err);
   }
 
+  const vaultDir = resolveVaultDir(homeDir, userOverrides.vaultDir);
   const port = Number(process.env.COMMAND_INBOX_PORT ?? userOverrides.port ?? 8470);
   const host = process.env.COMMAND_INBOX_HOST ?? userOverrides.host ?? '127.0.0.1';
 
@@ -79,21 +102,19 @@ export function loadConfig(): RuntimeConfig {
       userOverrides.tailscaleUrl ??
       `http://${host}:${port}`,
     apiToken: process.env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
-    t3EnvironmentId: userOverrides.t3EnvironmentId ?? readEnvironmentId(),
-    t3DataDir: userOverrides.t3DataDir ?? path.join(HOME, '.t3', 'userdata'),
+    t3EnvironmentId: userOverrides.t3EnvironmentId ?? readEnvironmentId(homeDir),
+    t3DataDir: userOverrides.t3DataDir ?? path.join(homeDir, '.t3', 'userdata'),
     t3HistoryBin:
       userOverrides.t3HistoryBin ??
-      path.join(HOME, '.config', 'wattson-t3', 'global', 'bin', 't3-history'),
-    t3CliBin: userOverrides.t3CliBin ?? path.join(HOME, '.local', 'bin', 't3'),
+      path.join(homeDir, '.config', 'wattson-t3', 'global', 'bin', 't3-history'),
+    t3CliBin: userOverrides.t3CliBin ?? path.join(homeDir, '.local', 'bin', 't3'),
     t3WatchEntry:
-      userOverrides.t3WatchEntry ?? path.join(HOME, 'Projects', 't3-watch', 'bin', 't3-watch.js'),
-    wattsonDir: userOverrides.wattsonDir ?? path.join(HOME, '.config', 'wattson-t3'),
-    vaultDir: userOverrides.vaultDir ?? path.join(HOME, 'vault'),
-    linearEnvFile:
-      userOverrides.linearEnvFile ?? path.join(HOME, '.config', 'command-inbox', 'linear.env'),
+      userOverrides.t3WatchEntry ?? path.join(homeDir, 'Projects', 't3-watch', 'bin', 't3-watch.js'),
+    wattsonDir: userOverrides.wattsonDir ?? path.join(homeDir, '.config', 'wattson-t3'),
+    vaultDir,
+    linearEnvFile: userOverrides.linearEnvFile ?? settingsFile(homeDir, 'linear.env'),
     linearEnvVar: userOverrides.linearEnvVar ?? 'LINEAR_API_KEY',
-    planeEnvFile:
-      userOverrides.planeEnvFile ?? path.join(HOME, '.config', 'command-inbox', 'plane.env'),
+    planeEnvFile: userOverrides.planeEnvFile ?? settingsFile(homeDir, 'plane.env'),
     planeBaseUrl: userOverrides.planeBaseUrl ?? '',
     planeWorkspaceSlug: userOverrides.planeWorkspaceSlug ?? '',
     operatorNames:
@@ -112,9 +133,8 @@ export function loadConfig(): RuntimeConfig {
       userOverrides.mediaRoots && userOverrides.mediaRoots.length > 0
         ? userOverrides.mediaRoots
         : [
-            path.join(userOverrides.vaultDir ?? path.join(HOME, 'vault'), 'meetings'),
-            path.join(userOverrides.vaultDir ?? path.join(HOME, 'vault'), 'assets'),
-            path.join(HOME, '.t3', 'userdata', 'attachments'),
+            ...(vaultDir ? [path.join(vaultDir, 'meetings'), path.join(vaultDir, 'assets')] : []),
+            path.join(homeDir, '.t3', 'userdata', 'attachments'),
           ],
     workspaces:
       userOverrides.workspaces && userOverrides.workspaces.length > 0

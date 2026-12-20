@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildCardChat } from '@/components/inbox/CardDetail';
 import { ApiError } from '@/lib/api';
 import type { ThreadMessageItem } from '@/lib/types';
-import { needsReplyContext, withReplyContext } from '../../../../../server/src/services/reply-context';
+import { needsReplyContext, withReplyContext } from '@dusk/shared';
 import { matchesDelivery, matchesOutgoingMessage, replyNeedle } from '../reply-matching';
 import {
   createQueuedMessageItem, formatQueueErrorMessage, markQueueItemFailed, markQueueItemSending,

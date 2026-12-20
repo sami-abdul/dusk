@@ -1122,7 +1122,7 @@ export function AutomationSettingsView({
               </span>
               <span
                 className={`font-mono ${
-                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]'
+                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--ink-tertiary)]'
                 }`}
               >
                 {snapshot.voiceStatus.available

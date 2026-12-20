@@ -1,6 +1,6 @@
 import type { DecisionChoice, DecisionSelection } from '@/lib/api';
 import type { InboxCard, NeedsOperatorItem } from '@/lib/types';
-import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from '../../../../server/src/services/decision-policy';
+import { isImplicitReferenceApproval, proposedDefaultAction, requiresExplicitAnswer } from '@dusk/shared';
 
 /** What the server recorded for an item the operator already answered. */
 export interface StoredAnswer {

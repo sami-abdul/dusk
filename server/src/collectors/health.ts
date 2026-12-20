@@ -1,39 +1,7 @@
-import { execFile } from 'node:child_process';
-import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
-import { promisify } from 'node:util';
+import { createSourceAdapters, type SourceAdapters, type UsageRouting } from '../adapters/index.js';
 import type { HealthCheck, InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import { fingerprintAsk } from './t3.js';
-
-const execFileAsync = promisify(execFile);
-
-interface WattsonHealthFile {
-  at?: string;
-  host?: string;
-  checks?: { name: string; state: string; line: string; items?: string[] }[];
-}
-
-interface WattsonUsageLine {
-  at?: string;
-  accounts?: {
-    name: string;
-    provider: string;
-    provider_id: string;
-    state: string;
-    error?: string | null;
-    can_serve: boolean;
-    five_hour: number | null;
-    seven_day: number | null;
-    five_hour_resets: string | null;
-    seven_day_resets: string | null;
-  }[];
-}
-
-interface WattsonRoutingFile {
-  order?: string[];
-  last_resort?: string[];
-}
 
 export interface VaultStatusClassification {
   state: HealthCheck['state'];
@@ -489,38 +457,6 @@ export function buildVaultConnectorHealthAndAlerts(
   return { health, alertCards };
 }
 
-function readLastLineTail(filePath: string, maxBytes = 65536): string | null {
-  let fd: number | null = null;
-  try {
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(filePath);
-    } catch (err: unknown) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw err;
-    }
-    if (!stat.isFile() || stat.size === 0) return null;
-    const readSize = Math.min(stat.size, maxBytes);
-    const buf = Buffer.alloc(readSize);
-    fd = fs.openSync(filePath, 'r');
-    fs.readSync(fd, buf, 0, readSize, stat.size - readSize);
-    const lines = buf
-      .toString('utf8')
-      .trim()
-      .split(/\r?\n/)
-      .filter((l) => l.trim().length > 0);
-    return lines.length > 0 ? lines[lines.length - 1] : null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
 function makeBrokenAlertCard(
   config: RuntimeConfig,
   opts: {
@@ -579,7 +515,8 @@ function makeBrokenAlertCard(
 
 export async function collectHealthAndUsage(
   config: RuntimeConfig,
-  providerRuns24h: Map<string, { runs: number; failed: number }>
+  providerRuns24h: Map<string, { runs: number; failed: number }>,
+  adapters: SourceAdapters = createSourceAdapters(config)
 ): Promise<HealthAndUsageResult> {
   const now = new Date().toISOString();
   const hostName = os.hostname();
@@ -594,13 +531,9 @@ export async function collectHealthAndUsage(
 
   // 0. Subscriptions & Usage FIRST so signed-out re-auth checks are authoritative
   //    (quota low / exhausted is managed by agents and NEVER triggers Health alerts or inbox cards).
-  const readingsPath = path.join(config.wattsonDir, 'usage', 'readings.jsonl');
-  const routingPath = path.join(config.wattsonDir, 'usage', 'routing.json');
-  let routing: WattsonRoutingFile = {};
+  let routing: UsageRouting = {};
   try {
-    if (fs.existsSync(routingPath)) {
-      routing = JSON.parse(fs.readFileSync(routingPath, 'utf8')) as WattsonRoutingFile;
-    }
+    routing = adapters.quota.readRouting() ?? {};
   } catch (err) {
     console.warn('[usage] routing.json parse failed:', (err as Error).message);
   }
@@ -610,22 +543,21 @@ export async function collectHealthAndUsage(
   const signedOutSubs: { name: string; provider: string; updatedAt: string }[] = [];
 
   try {
-    const lastLine = readLastLineTail(readingsPath);
-    if (!lastLine) {
+    const reading = adapters.quota.readUsage();
+    if (reading === null) {
       // Without a readable usage reading, preserve existing re-auth alerts and subscriptions until recovery is confirmed
       failedSourcePrefixes.push('health:sub-auth:');
       preserveHealthPrefixes.push('sub-auth:');
       preserveSubscriptions = true;
     } else {
-      const parsed = JSON.parse(lastLine) as WattsonUsageLine;
-      const accounts = Array.isArray(parsed?.accounts) ? parsed.accounts : [];
+      const accounts = Array.isArray(reading.accounts) ? reading.accounts : [];
       if (accounts.length === 0) {
         // Valid JSON with an empty accounts list gives no positive evidence of restored logins
         failedSourcePrefixes.push('health:sub-auth:');
         preserveHealthPrefixes.push('sub-auth:');
         preserveSubscriptions = true;
       } else {
-        const updatedAt = typeof parsed.at === 'string' && parsed.at ? parsed.at : now;
+        const updatedAt = typeof reading.at === 'string' && reading.at ? reading.at : now;
         for (const acc of accounts) {
           if (!acc || typeof acc !== 'object') continue;
           const accName = typeof acc.name === 'string' && acc.name ? acc.name : String(acc.provider_id ?? 'unknown');
@@ -753,13 +685,12 @@ export async function collectHealthAndUsage(
   // 1. Fleet health (host units, timers, t3 tasks, updater, logins)
   //    Only vault updater connector failures and login re-auth failures are actionable Health alerts;
   //    quota/routing/unit/scheduled-task notes stay informational ('degraded') because agents manage them.
-  const healthPath = path.join(config.wattsonDir, 'health', 'latest.json');
   try {
-    if (fs.existsSync(healthPath)) {
-      const stat = fs.statSync(healthPath);
-      const data = JSON.parse(fs.readFileSync(healthPath, 'utf8')) as WattsonHealthFile;
-      const checkedAt = data.at ?? new Date(stat.mtimeMs).toISOString();
-      const checkedMs = Number.isFinite(Date.parse(checkedAt)) ? Date.parse(checkedAt) : stat.mtimeMs;
+    const fleet = adapters.quota.readFleetHealth();
+    if (fleet) {
+      const data = fleet.reading;
+      const checkedAt = data.at ?? new Date(fleet.writtenAtMs).toISOString();
+      const checkedMs = Number.isFinite(Date.parse(checkedAt)) ? Date.parse(checkedAt) : fleet.writtenAtMs;
       const ageMinutes = (Date.now() - checkedMs) / 60_000;
       if (ageMinutes > 45) {
         const staleSummary = `Fleet health snapshot has not updated for ${Math.round(ageMinutes)} minutes (last ${checkedAt}).`;
@@ -885,13 +816,8 @@ export async function collectHealthAndUsage(
 
   // 2. t3-watch status (informational watch monitor; does not emit connector_alert noise)
   try {
-    if (fs.existsSync(config.t3WatchEntry)) {
-      const { stdout } = await execFileAsync(
-        process.execPath,
-        [config.t3WatchEntry, 'status'],
-        { timeout: 5000 }
-      );
-      const line = stdout.trim();
+    const line = await adapters.watch.readStatus();
+    if (line !== null) {
       const failingMatch = line.match(/(\d+)\s+failing/i);
       const failingCount = failingMatch ? Number(failingMatch[1]) : 0;
       const state: HealthCheck['state'] = !line.toLowerCase().startsWith('running')
@@ -930,18 +856,17 @@ export async function collectHealthAndUsage(
   }
 
   // 3. Vault source connectors (source-sync-state.json)
-  const syncStatePath = path.join(config.vaultDir, '_index', 'source-sync-state.json');
   let vaultConnectorSnapshotRead = false;
   const vaultConnectorSources: VaultConnectorSourceRecord[] = [];
   const excludedVaultSourceKeys: string[] = [];
   const excludedVaultConnectorCheckIds = new Set<string>();
   try {
-    if (fs.existsSync(syncStatePath)) {
-      const raw = JSON.parse(fs.readFileSync(syncStatePath, 'utf8')) as {
-        sources?: Record<string, Record<string, unknown>>;
-      };
+    const raw = adapters.vault.readSourceSyncState() as {
+      sources?: Record<string, Record<string, unknown>>;
+    } | null;
+    if (raw !== null) {
       const sourcesObj =
-        raw && typeof raw.sources === 'object' && raw.sources !== null && !Array.isArray(raw.sources)
+        typeof raw.sources === 'object' && raw.sources !== null && !Array.isArray(raw.sources)
           ? raw.sources
           : null;
       const sourceEntries = sourcesObj ? Object.entries(sourcesObj) : [];
@@ -1016,60 +941,43 @@ export async function collectHealthAndUsage(
 
   // 4. WhatsApp bridge freshness (newest meetings/*-whatsapp.md mtime)
   try {
-    const meetingsDir = path.join(config.vaultDir, 'meetings');
-    if (fs.existsSync(meetingsDir)) {
-      const files = fs
-        .readdirSync(meetingsDir)
-        .filter((f) => f.endsWith('-whatsapp.md'))
-        .map((f) => {
-          try {
-            const st = fs.statSync(path.join(meetingsDir, f));
-            if (!st.isFile()) return null;
-            return { mtimeMs: st.mtimeMs };
-          } catch {
-            return null;
-          }
-        })
-        .filter((x): x is { mtimeMs: number } => x !== null)
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      if (files.length > 0) {
-        const newest = files[0];
-        const ageHours = (Date.now() - newest.mtimeMs) / (3600 * 1000);
-        // Avoid false broken alerts on quiet days; mark degraded past 24h and broken past 72h
-        const state: HealthCheck['state'] =
-          ageHours > 72 ? 'broken' : ageHours > 24 ? 'degraded' : 'ok';
-        const lastIso = new Date(newest.mtimeMs).toISOString();
-        health.push({
-          id: 'connector:whatsapp-bridge',
-          category: 'connector',
-          name: 'WhatsApp Bridge',
-          state,
-          summary:
-            ageHours < 1
-              ? `Synced ${Math.round(ageHours * 60)}m ago`
-              : `Last message synced ${ageHours.toFixed(1)}h ago`,
-          detail: null,
-          repairHint:
-            state !== 'ok'
-              ? 'Check your local WhatsApp bridge service and verify vault git sync.'
-              : null,
-          lastCheckedAt: now,
-          lastSuccessAt: lastIso,
-        });
-        if (state === 'broken') {
-          alertCards.push(
-            makeBrokenAlertCard(config, {
-              id: 'connector:whatsapp-bridge',
-              title: 'WhatsApp bridge has not synced in over 72 hours',
-              summary: `Last message synced ${ageHours.toFixed(1)}h ago`,
-              body: `No WhatsApp log file updated since ${lastIso}. Verify the desktop bridge and vault sync.`,
-              ask: 'Verify local WhatsApp bridge and vault sync',
-              sender: 'WhatsApp Bridge',
-              channel: 'Connector Monitor',
-              checkedAt: now,
-            })
-          );
-        }
+    const newestMs = adapters.vault.newestChatLogMs();
+    if (newestMs !== null) {
+      const ageHours = (Date.now() - newestMs) / (3600 * 1000);
+      // Avoid false broken alerts on quiet days; mark degraded past 24h and broken past 72h
+      const state: HealthCheck['state'] =
+        ageHours > 72 ? 'broken' : ageHours > 24 ? 'degraded' : 'ok';
+      const lastIso = new Date(newestMs).toISOString();
+      health.push({
+        id: 'connector:whatsapp-bridge',
+        category: 'connector',
+        name: 'WhatsApp Bridge',
+        state,
+        summary:
+          ageHours < 1
+            ? `Synced ${Math.round(ageHours * 60)}m ago`
+            : `Last message synced ${ageHours.toFixed(1)}h ago`,
+        detail: null,
+        repairHint:
+          state !== 'ok'
+            ? 'Check your local WhatsApp bridge service and verify vault git sync.'
+            : null,
+        lastCheckedAt: now,
+        lastSuccessAt: lastIso,
+      });
+      if (state === 'broken') {
+        alertCards.push(
+          makeBrokenAlertCard(config, {
+            id: 'connector:whatsapp-bridge',
+            title: 'WhatsApp bridge has not synced in over 72 hours',
+            summary: `Last message synced ${ageHours.toFixed(1)}h ago`,
+            body: `No WhatsApp log file updated since ${lastIso}. Verify the desktop bridge and vault sync.`,
+            ask: 'Verify local WhatsApp bridge and vault sync',
+            sender: 'WhatsApp Bridge',
+            channel: 'Connector Monitor',
+            checkedAt: now,
+          })
+        );
       }
     }
   } catch {

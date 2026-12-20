@@ -1,3 +1,4 @@
+// Served as /sw.js. The build fills in the product name: see web/vite/brand-shell.ts.
 self.addEventListener('install', () => {
   self.skipWaiting();
 });
@@ -8,7 +9,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('push', (event) => {
   if (!event.data) return;
-  let data = { title: 'Command Inbox', body: 'An item needs your decision.', url: '/' };
+  let data = { title: __BRAND_NAME__, body: 'An item needs your decision.', url: '/' };
   try {
     data = { ...data, ...event.data.json() };
   } catch {
@@ -60,7 +61,7 @@ self.addEventListener('notificationclick', (event) => {
         } catch {
           continue;
         }
-        // Only target the Command Inbox SPA root (not API/media tabs lacking the app listener).
+        // Only target the app's own page (not API/media tabs lacking the app listener).
         if (pathname !== '/' && pathname !== '/index.html') continue;
         const acked = await sendOpenCardWithAck(client, targetUrl);
         if (acked) {

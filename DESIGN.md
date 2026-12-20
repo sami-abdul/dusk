@@ -1,4 +1,4 @@
-# Command Inbox: Design System
+# Dusk: Design System
 
 ## Mode and visual world
 
@@ -7,6 +7,14 @@
 - **Soft Velvet Charcoal (`.dark`, by toggle):** canvas `#1A1C1F`, rail `#202226`, surfaces `#24262A` / `#2C2F34` / `#1F2125`, selection `#30333A`, hairlines `rgba(255,255,255,0.09)` and `rgba(255,255,255,0.16)`, ink `#EDEEF0` / `#B4B8C0` / `#848993`, brand `#8FB2EA`.
 - The choice is stored under `command-inbox-theme-v2`. A script in `web/index.html` applies it and sets `theme-color` (`#F7F5F0` light, `#1A1C1F` dark) before the first paint. There is no ambient aura and no third theme.
 - **Shell:** a fog sidebar holds Search (`⌘K`) at the top, 30px navigation rows with rolling counters at the right edge, the workspace filter and a utility footer. The work area is one inset rounded card (`rounded-2xl`, 1px hairline, `--surface`). Phones get a top bar and a bottom tab bar.
+
+## Brand
+
+- The name, tagline, colours and logo come from `packages/shared/src/brand.ts`. Never write the product name into a component: read `BRAND.name`. A test finds names written by hand.
+- **Logo:** the sunset crescent, a ring with an orange, amber, violet and slate-blue sweep and an off-centre opening. Use `DuskLogo` from `web/src/components/DuskLogo.tsx`: 18px beside the name in the sidebar, 28px on the unlock screen. The opening is a real hole, so it works on any surface. Give it a `label` only where the name is not next to it.
+- `BRAND.theme` repeats six tokens for code that cannot read CSS, such as the manifest. A test keeps them equal to `web/src/index.css`.
+- `scenicGradient('light' | 'dark')` is the dusk sky for full-page moments such as onboarding. Keep it out of the working views.
+- The PNG install icons are drawn from the same logo by `pnpm icons`.
 
 ## Urgency
 

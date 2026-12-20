@@ -1,0 +1,95 @@
+import type { HostCapabilityName } from '@dusk/shared/types';
+import type { VaultCommsResult } from '../collectors/comms.js';
+
+/**
+ * Optional integrations with tools that only some hosts have.
+ *
+ * Every adapter keeps the same promise, so the rest of the server never asks which host it runs on:
+ *
+ * - **Absent** (never installed or not configured): read methods return `null` or an empty result.
+ *   Nothing is started, logged or reported to the operator.
+ * - **Present but failing**: read methods throw. The caller reports the fault and keeps the alerts it
+ *   already raised.
+ *
+ * An adapter looks only at its own configured paths. None of them searches the disk.
+ */
+export interface HostAdapter {
+  readonly capability: HostCapabilityName;
+  /** A few file lookups, no process and no exception. Safe to call on every health request. */
+  isAvailable(): boolean;
+}
+
+// ---- Quota readings and fleet health ----
+
+/** One line of the usage readings. The collector still checks every field, because a tool writes it. */
+export interface UsageReading {
+  at?: string;
+  accounts?: {
+    name: string;
+    provider: string;
+    provider_id: string;
+    state: string;
+    error?: string | null;
+    can_serve: boolean;
+    five_hour: number | null;
+    seven_day: number | null;
+    five_hour_resets: string | null;
+    seven_day_resets: string | null;
+  }[];
+}
+
+export interface UsageRouting {
+  order?: string[];
+  last_resort?: string[];
+}
+
+export interface FleetHealthReading {
+  at?: string;
+  host?: string;
+  checks?: { name: string; state: string; line: string; items?: string[] }[];
+}
+
+export interface QuotaAdapter extends HostAdapter {
+  readonly capability: 'quota';
+  /** The newest usage reading. `null` when there is none yet. */
+  readUsage(): UsageReading | null;
+  /** The order agents use accounts in. `null` when the host does not set one. */
+  readRouting(): UsageRouting | null;
+  /** The newest host check, with the time its file was written. `null` when there is none. */
+  readFleetHealth(): { reading: FleetHealthReading; writtenAtMs: number } | null;
+}
+
+// ---- Watch bridge ----
+
+export interface WatchAdapter extends HostAdapter {
+  readonly capability: 'watch';
+  /** The bridge's own status line. `null` when the bridge is not installed. */
+  readStatus(): Promise<string | null>;
+}
+
+// ---- Local vault ----
+
+export interface VaultAdapter extends HostAdapter {
+  readonly capability: 'vault';
+  /** The vault updater's record of its sources. `null` when there is no record. */
+  readSourceSyncState(): unknown;
+  /** When the newest chat log was written. `null` when the vault has none. */
+  newestChatLogMs(): number | null;
+  /** Conversations from the vault. Empty, with `scannedOk: false`, when there is no vault. */
+  collectComms(): VaultCommsResult;
+}
+
+// ---- Local dictation ----
+
+export interface VoiceTranscript {
+  text: string;
+  durationSeconds: number;
+  model: string;
+}
+
+export interface VoiceTranscriptionAdapter extends HostAdapter {
+  readonly capability: 'voice';
+  getStatus(): { available: boolean; model: string; warm: boolean };
+  /** Rejects with `VoiceUnavailableError` when the host has no dictation worker. */
+  transcribe(audio: Buffer, extension: string): Promise<VoiceTranscript>;
+}

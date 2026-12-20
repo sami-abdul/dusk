@@ -1,5 +1,5 @@
 // Local stand-in for `pdfjs-dist`, wired through the `pdfjs-dist` alias in vite.config.ts and
-// tsconfig.json. Command Inbox does not draw PDF first pages: the real library adds a chunk above
+// tsconfig.json. The app does not draw PDF first pages: the real library adds a chunk above
 // the 500 kB limit and loads its worker from a third-party CDN. FileThumbnail catches the
 // rejection below and shows its document glyph, and the file still uploads as an attachment.
 

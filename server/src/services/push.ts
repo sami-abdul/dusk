@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
+import { BRAND } from '@dusk/shared/brand';
 import type { Store } from '../db.js';
 import type { InboxCard, RuntimeConfig } from '../types.js';
 
@@ -169,7 +170,7 @@ export class PushService {
     let sent = 0;
     let failed = 0;
     const payload = JSON.stringify({
-      title: 'Command Inbox: Tier-1 Push Ready',
+      title: `${BRAND.name}: Tier-1 Push Ready`,
       body: 'Only unresolved human blockers and broken connectors will alert here.',
       url: this.config.tailscaleUrl,
       tag: 'command-inbox-test',

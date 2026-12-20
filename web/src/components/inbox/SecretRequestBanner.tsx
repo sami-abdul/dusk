@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BRAND } from '@dusk/shared';
 import {
   Check,
   Copy,
@@ -721,7 +722,7 @@ function UserInputRequestCard({
               <span className="text-[11.5px] text-[var(--ink-tertiary)]">
                 {canDirectSubmit
                   ? allQuestionsAnswered
-                    ? 'Submits directly to T3 without leaving Command Inbox.'
+                    ? `Submits directly to T3 without leaving ${BRAND.name}.`
                     : `Answer ${totalQuestions - answeredCount} more ${totalQuestions - answeredCount === 1 ? 'question' : 'questions'} to submit.`
                   : 'Answer directly in T3, or stage your selection into the reply box below.'}
               </span>
