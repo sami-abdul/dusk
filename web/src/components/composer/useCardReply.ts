@@ -4,6 +4,7 @@ import { FILES_ONLY_MESSAGE, matchesDelivery, replyNeedle } from './reply-matchi
 import {
   decisionContextCard,
   draftStorageKey,
+  hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
   previewReply,
   reconcileDecisionDraftAfterConflict,
@@ -52,7 +53,7 @@ function stripReportedSpeech(text: string): string {
 }
 
 const CONCRETE_DECISION_ACTION_RE =
-  /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
+  /\b(?:go\s+with|use\s+\w+|pick\s+\w+|choose\s+\w+|(?:merge|deploy|approve|ship)\b|keep\s+the\b|option\s+[a-z0-9])\b|(?:^|[.!?\n]\s*(?:(?:yes|ok(?:ay)?|sure|alright|please|just)\s*,?\s*)*)(?:send\s+(?:it|this|that|them|now|the\s+(?!options?\b|alternatives?\b|risks?\b|trade-?offs?\b|details?\b|context\b|info(?:rmation)?\b)\w+)|go\s+ahead|proceed|publish\s+(?:it|this|that|them)|run\s+(?:it|this|that)|do\s+(?:it|this|that)|execute\s+(?:it|this|that)|launch\s+(?:it|this|that)|release\s+(?:it|this|that)|apply\s+(?:it|this|that)|enable\s+(?:it|this|that)|disable\s+(?:it|this|that)|submit\s+(?:it|this|that)|push\s+(?:it|this|that)|post\s+(?:it|this|that)|cancel\s+(?:it|this|that)|skip\s+(?:it|this|that))\b|\b(?:decision|item|question)\s*[a-z0-9]+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*|(?:^|[.!?\n]\s*)\d+\s*:\s*(?!\d\d\b)[*_`'"“‘(\[]*[a-z0-9]\w*/i;
 
 const DEFERRED_CLAUSE_RE =
   /\b(?:hold\s+off(?:\s+on)?|hold\s+(?:this|that|it|on(?:\s+(?:this|that|it))?)\b|hold\s+(?:(?![.!?;])[\w-]+\s+){0,3}(?:until|till|for\s+now)\b|(?:leave|keep)\s+(?:(?![.!?;])[\w-]+\s+){0,4}(?:pending|open|on\s+hold)\b|defer(?:\s+(?:the|this|that|it))?|park(?:\s+(?:the|this|that|it))?|not\s+(?:yet|now|right\s+now|sure|ready(?:\s+to)?)|no\s+(?:decision|choice|answer|verdict|preference)\s+yet\b|wait\s+(?:until|till|for\b)|on\s+(?:my|our|the)\s+way\b|(?:(?:i|we)(?:['’]?ll|\s+will)|\bwill)\s+(?:do|handle|check|review|look\s+at|get\s+to|reply|respond)\s+(?:it|this|that)\b|before\s+(?:you|we|i|approving|merging|deploying|shipping|picking|choosing|using)|(?:if|when|whether)\s+(?:(?:we|you|i)\s+(?:should|can)|to)|do(?:n['’]?t|\s+not)|never\s+[a-z]+)\b(?:(?!\b(?:but|then)\b)[^,.;!])*/gi;
@@ -78,6 +79,14 @@ const READ_ONLY_NON_ANSWER_RE =
 
 const NON_ANSWER_LEAD_IN_RE =
   /^(?:hi|hey|hello|thanks|thank\s+you|ty|thx|sorry|excuse\s+me|pardon|fyi|btw|by\s+the\s+way|note|update|updates|status|ok(?:ay)?|k|got\s+it|understood|noted|cool|sure|alright|roger|ack|makes\s+sense|fair\s+enough|good\s+point|good\s+question|interesting|sounds\s+good|never\s+mind|(?:quick|one|just\s+a|small|short|follow[- ]?up|clarifying|side|unrelated|another)\s+(?:question|thing|note|check|thought|clarification|detail|point)|question|clarification|context|background|details?|info(?:rmation)?|more\s+(?:info|information|context|details?|background|time|clarity|clarification)|read[- ]?only(?=[.,!:;—–\s]*$|[.,!:;—–](?:\s|$)|\s+[-—–]\s|\s+(?:question|check|query|inquiry|clarification|status|follow[- ]?up|please|for\s+now)\b)|just\s+checking|checking\s+in|one\s+thing|one\s+(?:sec(?:ond)?|moment|minute)|hang\s+on|hmm+|hm+|um+|uh+|well|so|actually|wait|hold|pause|maybe|perhaps|unsure|undecided|unclear|uncertain|not\s+(?:yet|now|sure|decided|chosen|ready|clear)|no\s+(?:decision|choice|answer|verdict|preference|call|idea|rush|worries|hurry|clue)|nothing\s+yet|none\s+yet|need\s+(?:more\s+)?(?:info|information|context|details?|background|time|clarity|clarification)|let\s+me\s+\w+|give\s+me\s+\w+|before\s+(?:i|we|deciding|choosing|picking|approving)\b|still\s+\w+|thinking|considering|pending|on\s+hold|tbd|deferred|later|soon|please\b|just\b|(?:i|we)(?:['’]?(?:m|re|ve|ll|d)|\s+(?:am|are|have|had|need|want|don['’]?t|do\s+not|can['’]?t|cannot|will|would|might|was|were|just|still))\b|(?:it|this|that|there)(?:['’]?s|\s+(?:is|are|was|were|looks|seems|says|failed|broke|keeps|won['’]?t|doesn['’]?t))\b)|.*\byet$/i;
+
+/** Vague objections or evaluative reactions before a question (e.g. "Too expensive. What else is there?"). */
+const VAGUE_OBJECTION_LEAD_IN_RE =
+  /^(?:(?:way|far|much|a\s+bit|a\s+little|slightly|pretty|very|really|quite|rather|somewhat|kind\s+of|sort\s+of|still|probably)\s+)?(?:too\s+\w+|(?:looks?|seems?|sounds?|feels?|appears?)\s+(?:(?:a\s+(?:bit|little)|too|pretty|very|really|quite|kind\s+of|sort\s+of|somewhat)\s+)?(?:risky|expensive|costly|pricey|slow|sluggish|off|wrong|weird|odd|strange|sketchy|fragile|brittle|unsafe|dangerous|unclear|confusing|ambiguous|incomplete|broken|buggy|bad|worse|poor|weak|heavy|noisy|messy|bloated|complex|complicated|hard|difficult|tricky|questionable|doubtful|suspicious|concerning|worrying|worrisome|problematic|unnecessary|excessive|redundant|overkill|premature|outdated|stale|rough|tight|high|low|unrealistic|unconvincing|unreasonable|unacceptable|not\s+\w+)|(?:expensive|costly|pricey|risky|unsafe|dangerous|slow|sluggish|complex|complicated|confusing|overkill|premature|questionable|concerning|worrying|worrisome|problematic|sketchy|fragile|brittle|messy|bloated|wrong|off|bad|poor|weak|unconvincing|unreasonable|unacceptable|weird|odd|strange|skeptical|concerned|worried|hesitant|reluctant|doubtful|meh|ouch|yikes)\b|not\s+(?:good|great|ideal|worth|enough|convinced|sold|happy|comfortable|loving|thrilled|feeling|working|quite|really|a\s+fan)\b|(?:hard\s+)?pass\b|no\s+thanks\b|nah\b)/i;
+
+/** Follow-up questions explicitly soliciting other options or alternatives rather than moving to a next step. */
+const ALTERNATIVES_FOLLOWUP_QUESTION_RE =
+  /\b(?:what\s+else\s+(?:is\s+there|do\s+we\s+have|can\s+we\s+(?:do|use|try))|(?:any|what)\s+(?:are\s+(?:the\s+)?)?(?:other|alternative)\s+(?:options?|choices?|approaches?|paths?|ways?|ideas?)|alternatives?\b|anything\s+else\s+(?:we\s+can\s+(?:do|use|try)|cheaper|faster|simpler|safer|better)|instead\s*[?？])/i;
 
 function isDecisionDeferral(text: string): boolean {
   const unquoted = stripReportedSpeech(text);
@@ -111,7 +120,16 @@ function hasDeclarativeConcreteDecision(text: string): boolean {
       const cleaned = normalizedEffective
         .replace(/^[*_`'"“‘([\s]+|[*_`'"”’)\].!,\s]+$/g, '')
         .trim();
-      if (!cleaned || NON_ANSWER_LEAD_IN_RE.test(cleaned) || FOLLOWUP_QUESTION_RE.test(cleaned)) {
+      if (
+        !cleaned ||
+        NON_ANSWER_LEAD_IN_RE.test(cleaned) ||
+        VAGUE_OBJECTION_LEAD_IN_RE.test(cleaned) ||
+        FOLLOWUP_QUESTION_RE.test(cleaned)
+      ) {
+        return false;
+      }
+      const rest = sentences.slice(1).join(' ');
+      if (ALTERNATIVES_FOLLOWUP_QUESTION_RE.test(rest)) {
         return false;
       }
       const words = cleaned.split(/\s+/);
@@ -656,7 +674,7 @@ export function useCardReply({
   );
 
   const dispatch = useCallback(
-    async (payload: PendingSend): Promise<boolean> => {
+    async (payload: PendingSend, opts?: { confirmNotDelivered?: boolean }): Promise<boolean> => {
       if (inFlight.current || inFlightCardSends.has(card.id)) return false;
       inFlight.current = true;
       inFlightCardSends.add(card.id);
@@ -671,6 +689,9 @@ export function useCardReply({
         `req-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const markDoneOnReply =
         !keepOpen && !shouldKeepCardOpenOnReply(card, decision.pending.length, payload.note);
+      const effectiveIncludeAskContext =
+        includeAskContext ||
+        (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, payload.selections));
       const outgoing = withReplyContext(
         payload.selections.length > 0
           ? decisionContextCard(card, decision.rows, payload.selections)
@@ -686,7 +707,7 @@ export function useCardReply({
             ]
               .filter(Boolean)
               .join('\n\n'),
-        includeAskContext
+        effectiveIncludeAskContext
       );
       try {
         if (payload.selections.length > 0) {
@@ -696,6 +717,7 @@ export function useCardReply({
             note: payload.note || undefined,
             lane: payload.lane,
             attachments,
+            ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
             clientRequestId,
           });
           onSnapshot(result.snapshot);
@@ -724,6 +746,7 @@ export function useCardReply({
             markDone: markDoneOnReply,
             lane: payload.lane,
             attachments,
+            ...(opts?.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
             clientRequestId,
           });
           onSnapshot(result.snapshot);
@@ -888,7 +911,7 @@ export function useCardReply({
         });
         return false;
       }
-      if (!only && decision.staleRows.length > 0) {
+      if (decision.staleRows.length > 0) {
         cardToast.warning('An item changed in another tab', {
           ...toastLink,
           description: 'Review the latest answer on the highlighted item before sending.',
@@ -941,6 +964,9 @@ export function useCardReply({
           selections.length === 0 &&
           !keepOpen &&
           !shouldKeepCardOpenOnReply(card, decision.pending.length, text);
+        const effectiveIncludeAskContext =
+          includeAskContext ||
+          (Boolean(card.threadId) && hasMultipleDecisionAsksInPlay(decision.rows, selections));
         queue.enqueue({
           kind: selections.length > 0 ? 'decide' : 'reply',
           text,
@@ -949,7 +975,7 @@ export function useCardReply({
               ? decisionContextCard(card, decision.rows, selections)
               : card,
             outgoingText,
-            includeAskContext
+            effectiveIncludeAskContext
           ),
           expectedAskMessageId: card.askMessageId ?? null,
           markDone: selections.length > 0 ? !keepOpen : markDoneOnReply,
@@ -1087,7 +1113,7 @@ export function useCardReply({
     if (await checkUnconfirmed() !== 'missing') return;
     const current = readUnconfirmed(card.id, pending.expectedAskMessageId);
     if (!current || current.clientRequestId !== pending.clientRequestId) return;
-    const ok = await dispatch(pending);
+    const ok = await dispatch(pending, { confirmNotDelivered: true });
     if (ok) resolveUnconfirmedOutboxItems(card.id, pending.clientRequestId);
   }, [unconfirmed, card.id, card.askMessageId, checkUnconfirmed, dispatch, refresh, setUnconfirmed, toastLink]);
 

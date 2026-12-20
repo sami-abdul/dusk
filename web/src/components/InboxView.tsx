@@ -622,9 +622,22 @@ export function InboxView({
   }, [activeCard?.id]);
 
   const showWorkspace = workspaceFilter === 'all';
+  const coverageIncomplete = Boolean(
+    snapshot.t3Coverage &&
+      (snapshot.t3Coverage.incomplete ||
+        snapshot.t3Coverage.asksOmitted > 0 ||
+        snapshot.t3Coverage.threadsOmitted > 0 ||
+        snapshot.t3Coverage.messageWindowsTruncated > 0)
+  );
+  const partialOpenEmpty = statusTab === 'open' && !queueQuery.trim() && coverageIncomplete;
   const empty = queueQuery.trim()
     ? { title: 'No matching cards', line: 'Try clearing or widening your queue filter.' }
-    : EMPTY_COPY[statusTab];
+    : partialOpenEmpty
+      ? {
+          title: 'No more loaded requests right now.',
+          line: 'Older activity was omitted above — check T3 directly to make sure nothing older is still waiting.',
+        }
+      : EMPTY_COPY[statusTab];
 
   return (
     <div ref={rootRef} data-inbox-view className="flex h-full min-h-0 flex-col">
@@ -726,7 +739,11 @@ export function InboxView({
             onRetryConnection={onRetryConnection}
           />
         ) : (
-          <div data-inbox-empty className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+          <div
+            data-inbox-empty
+            data-inbox-empty-partial={partialOpenEmpty ? 'true' : undefined}
+            className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center"
+          >
             {mobileDetailOpen && (
               <button
                 type="button"
@@ -736,8 +753,18 @@ export function InboxView({
                 Back to Needs you
               </button>
             )}
-            <div className="mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl bg-[var(--ok-soft)] text-[var(--ok-ink)]">
-              <CheckCheck className="size-5" aria-hidden />
+            <div
+              className={`mx-auto mb-4 flex size-11 items-center justify-center rounded-2xl ${
+                partialOpenEmpty
+                  ? 'bg-[var(--u-high-soft)] text-[var(--u-high-ink)]'
+                  : 'bg-[var(--ok-soft)] text-[var(--ok-ink)]'
+              }`}
+            >
+              {partialOpenEmpty ? (
+                <AlertCircle className="size-5" aria-hidden />
+              ) : (
+                <CheckCheck className="size-5" aria-hidden />
+              )}
             </div>
             <h2 className="text-[19px] leading-[26px] text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
               {empty.title}

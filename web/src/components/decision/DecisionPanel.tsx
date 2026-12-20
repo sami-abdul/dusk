@@ -18,6 +18,7 @@ import {
   isPending,
   isRowDraftStale,
   remainingAfter,
+  rowRevision,
   safeDefaultRows,
   sendSummary,
   willResolve,
@@ -61,7 +62,7 @@ export function DecisionPanel({
   onSendSelections,
   keysEnabled,
 }: DecisionPanelProps) {
-  const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, reopen, closeReopened, selectSafe } = state;
+  const { rows, draft, pending, staleRows, selections, problems, setChoice, setText, reopen, closeReopened, reviewLatest, selectSafe } = state;
   const multi = rows.length > 1;
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -205,12 +206,15 @@ export function DecisionPanel({
   const takeAllSelections = (): DecisionSelection[] =>
     pending.map((row) => {
       const entry = draft.rows[String(row.index)];
+      const isReopened = draft.reopened.includes(row.index);
+      const hasLegacyEntry =
+        isReopened || Boolean(entry && (entry.choice !== null || entry.text.trim().length > 0));
       const expectedPriorAnsweredAt =
         entry?.baseAnsweredAt !== undefined
           ? entry.baseAnsweredAt
-          : row.answered
-            ? row.answered.answeredAt
-            : null;
+          : hasLegacyEntry
+            ? null
+            : rowRevision(row);
       return {
         index: row.index,
         choice: 'default',
@@ -296,7 +300,7 @@ export function DecisionPanel({
         data-decision-rows
         hidden={folded}
         className={cn(
-          '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto overscroll-contain px-1 pb-1 max-h-[min(26dvh,320px)] sm:max-h-[min(30dvh,340px)]',
+          '-mx-1 min-h-0 shrink flex-col gap-1.5 overflow-y-auto px-1 pb-1 max-h-[min(28dvh,320px)] sm:max-h-[min(30dvh,340px)] [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:shrink-0 [@media(max-height:500px)]:overflow-visible max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:shrink-0 max-sm:[@media(max-height:680px)]:overflow-visible',
           folded ? 'hidden' : 'flex'
         )}
       >
@@ -326,6 +330,7 @@ export function DecisionPanel({
               setActiveIndex(row.index);
             }}
             onKeepAnswer={() => closeReopened(row.index)}
+            onReviewLatest={() => reviewLatest(row.index)}
             onActivate={() => setActiveIndex(row.index)}
             registerInput={(el) => {
               if (el) inputRefs.current.set(row.index, el);

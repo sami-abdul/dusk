@@ -123,6 +123,36 @@ export function classifyWorkstreamLaunchError(err: unknown): {
   };
 }
 
+export function buildWorkstreamLaunchPayload(args: {
+  projectId: string;
+  message: string;
+  title?: string;
+  selectedSub: string;
+  model: string;
+  effort: string | null;
+  effortOptionId: string | null;
+  useWorktree: boolean;
+  worktreeRef: string;
+  branchName: string;
+  clientRequestId: string;
+  confirmNotDelivered?: boolean;
+}) {
+  const trimmedTitle = (args.title ?? '').trim();
+  return {
+    projectId: args.projectId,
+    message: args.message.trim(),
+    title: trimmedTitle || undefined,
+    provider: args.selectedSub !== 'default' ? args.selectedSub : undefined,
+    model: args.selectedSub !== 'default' ? args.model.trim() : undefined,
+    effort: args.selectedSub !== 'default' ? args.effort : undefined,
+    effortOptionId: args.selectedSub !== 'default' ? args.effortOptionId : undefined,
+    worktree: args.useWorktree ? args.worktreeRef.trim() : undefined,
+    branch: args.useWorktree && args.branchName.trim() ? args.branchName.trim() : undefined,
+    clientRequestId: args.clientRequestId,
+    ...(args.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
+  };
+}
+
 export function shouldApplyWorkstreamModalOutcome(args: {
   mounted: boolean;
   currentSession: number;
@@ -372,7 +402,10 @@ export function NewWorkstreamModal({
 
   const canSubmit = !submitting && !uncertainLaunch && hasValidFields;
 
-  const executeLaunch = async (reuseClientRequestId?: string) => {
+  const executeLaunch = async (
+    reuseClientRequestId?: string,
+    opts?: { confirmNotDelivered?: boolean }
+  ) => {
     if (submitting || !hasValidFields) return;
     const launchSession = openSessionRef.current;
     const trimmedMessage = message.trim();
@@ -382,20 +415,25 @@ export function NewWorkstreamModal({
       attemptClientRequestIdRef.current ??
       createWorkstreamClientRequestId();
     attemptClientRequestIdRef.current = clientRequestId;
+    const isExplicitPostCheckRetry = Boolean(reuseClientRequestId && opts?.confirmNotDelivered);
     setSubmitting(true);
     try {
-      const res = await pr11Api.startThreadWithEffort({
-        projectId,
-        message: trimmedMessage,
-        title: trimmedTitle || undefined,
-        provider: selectedSub !== 'default' ? selectedSub : undefined,
-        model: selectedSub !== 'default' ? model.trim() : undefined,
-        effort: selectedSub !== 'default' ? effort : undefined,
-        effortOptionId: selectedSub !== 'default' ? effortOptionId : undefined,
-        worktree: useWorktree ? worktreeRef.trim() : undefined,
-        branch: useWorktree && branchName.trim() ? branchName.trim() : undefined,
-        clientRequestId,
-      });
+      const res = await pr11Api.startThreadWithEffort(
+        buildWorkstreamLaunchPayload({
+          projectId,
+          message: trimmedMessage,
+          title: trimmedTitle,
+          selectedSub,
+          model,
+          effort,
+          effortOptionId,
+          useWorktree,
+          worktreeRef,
+          branchName,
+          clientRequestId,
+          confirmNotDelivered: isExplicitPostCheckRetry,
+        })
+      );
       if (isValidDashboardSnapshot(res.snapshot)) {
         onSnapshot(res.snapshot);
       } else {
@@ -800,8 +838,13 @@ export function NewWorkstreamModal({
                         {!uncertainLaunch.duplicateConflict && (
                           <button
                             type="button"
+                            data-retry-launch
                             disabled={submitting}
-                            onClick={() => void executeLaunch(uncertainLaunch.clientRequestId)}
+                            onClick={() =>
+                              void executeLaunch(uncertainLaunch.clientRequestId, {
+                                confirmNotDelivered: true,
+                              })
+                            }
                             className="inline-flex items-center gap-1.5 rounded-lg border border-current/25 px-2.5 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-50"
                           >
                             Retry launch

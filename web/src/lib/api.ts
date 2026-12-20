@@ -384,6 +384,7 @@ export const api = {
       lane?: 'min' | 'max' | null;
       attachments?: ReplyAttachment[];
       markDone?: boolean;
+      confirmNotDelivered?: boolean;
       clientRequestId?: string;
     }
   ) =>
@@ -396,6 +397,7 @@ export const api = {
         lane: payload.lane ?? null,
         attachments: payload.attachments ?? [],
         markDone: payload.markDone,
+        ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
         clientRequestId: payload.clientRequestId,
       }),
     }).then(assertMutationResult),
@@ -497,6 +499,7 @@ export const api = {
     worktree?: string;
     branch?: string;
     clientRequestId?: string;
+    confirmNotDelivered?: boolean;
   }) =>
     apiFetch<{
       ok: boolean;
@@ -505,7 +508,17 @@ export const api = {
       snapshot: DashboardSnapshot;
     }>('/api/threads/start', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        projectId: payload.projectId,
+        message: payload.message,
+        title: payload.title,
+        provider: payload.provider,
+        model: payload.model,
+        worktree: payload.worktree,
+        branch: payload.branch,
+        ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
+        ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
+      }),
     }).then(assertStartThreadResult),
 
   /** Oldest first. `before` is an ISO time: pass the oldest loaded message's time to page back. */

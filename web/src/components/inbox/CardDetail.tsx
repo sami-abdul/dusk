@@ -16,6 +16,7 @@ import { useMessageQueue, type QueueDispatchPayload } from '@/components/compose
 import { DecisionPanel } from '@/components/decision/DecisionPanel';
 import {
   draftStorageKey as decisionDraftStorageKey,
+  hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
   readAnswered,
   reconcileDecisionDraftAfterConflict,
@@ -445,7 +446,7 @@ export function CardDetail({
     timelineReady: timeline.state === 'ready',
     includeAskContext: Boolean(card.threadId) && needsReplyContext(
       card,
-      decision.pending.length > 1 ||
+      hasMultipleDecisionAsksInPlay(decision.rows, decision.selections) ||
         snapshot.cards.some((other) => other.id !== card.id && other.threadId === card.threadId && other.status === 'open'),
       timeline.messages.findLast((m) => m.role === 'assistant')?.createdAt
     ),
@@ -1171,17 +1172,17 @@ export function CardDetail({
         </div>
       )}
 
-      {/* Rows 2 + 3: scrollable together on short landscape viewports so chat never collapses or overlaps Decisions */}
+      {/* Rows 2 + 3: scrollable together on short landscape & narrow compact viewports so chat and Decisions never collapse or trap scroll */}
       <div
         data-card-body
-        className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:500px)]:overflow-y-auto max-sm:[@media(max-height:680px)]:overflow-y-auto"
       >
       {/* Row 2: the conversation */}
       {/* The view is placed on the ask, not pinned to the end, so the scroller does not follow. */}
       <MessageScroller
         autoScroll={false}
         label="Conversation"
-        className="min-h-0 flex-1 [@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0"
+        className="min-h-0 flex-1 [@media(max-height:500px)]:min-h-[120px] [@media(max-height:500px)]:max-h-[55dvh] [@media(max-height:500px)]:shrink-0 max-sm:[@media(max-height:680px)]:min-h-[120px] max-sm:[@media(max-height:680px)]:max-h-[38dvh] max-sm:[@media(max-height:680px)]:shrink-0"
         viewportClassName="px-3 pt-3 pb-4 sm:px-5"
       >
         <MessageScrollerContent className="mx-auto w-full max-w-[820px]" aria-busy={timeline.state === 'loading'}>
@@ -1365,7 +1366,7 @@ export function CardDetail({
       {/* Row 3: decisions and the reply field, docked — bounded height keeps header, chat & Send visible */}
       <div
         data-detail-dock
-        className="flex max-h-[45dvh] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2"
+        className="flex max-h-[min(60dvh,500px)] shrink-0 flex-col border-t border-[var(--hairline)] bg-[var(--surface)] px-3 pt-2.5 pb-3 sm:px-5 [@media(max-height:500px)]:max-h-none [@media(max-height:500px)]:overflow-visible [@media(max-height:500px)]:py-2 max-sm:[@media(max-height:680px)]:max-h-none max-sm:[@media(max-height:680px)]:overflow-visible"
       >
         <div className="mx-auto flex min-h-0 w-full max-w-[820px] flex-col gap-2.5">
           {!open && (

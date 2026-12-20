@@ -3,6 +3,7 @@ import { readCardDraft, writeCardDraft } from '@/lib/draft-store';
 import type { DecisionChoice } from '@/lib/api';
 import type { InboxCard } from '@/lib/types';
 import {
+  applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
   draftStorageKey,
@@ -12,6 +13,7 @@ import {
   isRowDraftStale,
   parseStoredDraft,
   pendingRows,
+  rowRevision,
   selectSafeDefaults,
   type DecisionDraft,
   type RowModel,
@@ -67,7 +69,7 @@ export function useDecisionDraft(card: InboxCard | null) {
 
   const setChoice = useCallback((index: number, choice: DecisionChoice | null) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
-    const prior = currentRow?.answered ? currentRow.answered.answeredAt : null;
+    const prior = currentRow ? rowRevision(currentRow) : null;
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
       // Picking the chosen option again clears it.
@@ -78,7 +80,14 @@ export function useDecisionDraft(card: InboxCard | null) {
         delete rest[String(index)];
         return { ...current, rows: rest };
       }
-      const baseAnsweredAt = row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : prior;
+      const hadLegacyDraft =
+        isReopened || row.choice !== null || row.text.trim().length > 0;
+      const baseAnsweredAt =
+        row.baseAnsweredAt !== undefined
+          ? row.baseAnsweredAt
+          : hadLegacyDraft
+            ? null
+            : prior;
       return {
         ...current,
         rows: {
@@ -91,10 +100,18 @@ export function useDecisionDraft(card: InboxCard | null) {
 
   const setText = useCallback((index: number, text: string) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
-    const prior = currentRow?.answered ? currentRow.answered.answeredAt : null;
+    const prior = currentRow ? rowRevision(currentRow) : null;
     setDraft((current) => {
       const row = current.rows[String(index)] ?? EMPTY_ROW;
-      const baseAnsweredAt = row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : prior;
+      const isReopened = current.reopened.includes(index);
+      const hadLegacyDraft =
+        isReopened || row.choice !== null || row.text.trim().length > 0;
+      const baseAnsweredAt =
+        row.baseAnsweredAt !== undefined
+          ? row.baseAnsweredAt
+          : hadLegacyDraft
+            ? null
+            : prior;
       return {
         ...current,
         rows: {
@@ -111,9 +128,18 @@ export function useDecisionDraft(card: InboxCard | null) {
 
   const reopen = useCallback((index: number) => {
     const currentRow = rowsRef.current.find((r) => r.index === index);
-    const prior = currentRow?.answered ? currentRow.answered.answeredAt : null;
+    const prior = currentRow ? rowRevision(currentRow) : null;
     setDraft((current) => {
       const existing = current.rows[String(index)];
+      const hadLegacyDraft =
+        current.reopened.includes(index) ||
+        Boolean(existing && (existing.choice !== null || existing.text.trim().length > 0));
+      const baseAnsweredAt =
+        existing?.baseAnsweredAt !== undefined
+          ? existing.baseAnsweredAt
+          : hadLegacyDraft
+            ? null
+            : prior;
       const nextRows =
         existing?.baseAnsweredAt !== undefined
           ? current.rows
@@ -122,7 +148,7 @@ export function useDecisionDraft(card: InboxCard | null) {
               [String(index)]: {
                 choice: existing?.choice ?? null,
                 text: existing?.text ?? '',
-                baseAnsweredAt: prior,
+                baseAnsweredAt,
               },
             };
       const nextReopened = current.reopened.includes(index)
@@ -137,6 +163,18 @@ export function useDecisionDraft(card: InboxCard | null) {
       const rest = { ...current.rows };
       delete rest[String(index)];
       return { ...current, rows: rest, reopened: current.reopened.filter((n) => n !== index) };
+    });
+  }, []);
+
+  const reviewLatest = useCallback((index: number) => {
+    const currentRow = rowsRef.current.find((r) => r.index === index);
+    setDraft((current) => {
+      if (!currentRow) {
+        const rest = { ...current.rows };
+        delete rest[String(index)];
+        return { ...current, rows: rest, reopened: current.reopened.filter((n) => n !== index) };
+      }
+      return applyReviewLatestToDraft(currentRow, current);
     });
   }, []);
 
@@ -170,6 +208,7 @@ export function useDecisionDraft(card: InboxCard | null) {
     setNote,
     reopen,
     closeReopened,
+    reviewLatest,
     selectSafe,
     replaceDraft,
     clear,

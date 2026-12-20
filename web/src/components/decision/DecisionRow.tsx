@@ -83,6 +83,7 @@ export interface DecisionRowProps {
   onText: (text: string) => void;
   onReopen: () => void;
   onKeepAnswer: () => void;
+  onReviewLatest?: () => void;
   onActivate: () => void;
   registerInput: (el: HTMLTextAreaElement | null) => void;
 }
@@ -93,7 +94,7 @@ export interface DecisionRowProps {
  * with a tick, and a click opens it again.
  */
 export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function DecisionRow(
-  { row, draft, pending, stale = false, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onActivate, registerInput },
+  { row, draft, pending, stale = false, multi, active, disabled, sending = false, onChoice, onText, onReopen, onKeepAnswer, onReviewLatest, onActivate, registerInput },
   ref
 ) {
   if (!pending && row.answered) {
@@ -232,14 +233,20 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
               placeholder={row.requiresAnswer ? 'Enter your answer' : 'What should the agent do instead?'}
             />
           )}
-          {stale && row.answered && (
+          {stale && (
             <div
               role="alert"
               data-decision-row-conflict
               className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-2.5 py-1.5 text-[12px] leading-[17px] text-[var(--u-high-ink)]"
             >
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.
+                {row.answered ? (
+                  <>
+                    Updated in another tab: <strong>{answerSummary(row.answered)}</strong>. Review before sending.
+                  </>
+                ) : (
+                  'Another tab deferred or updated this item — review the latest state before sending.'
+                )}
               </span>
               <Button
                 type="button"
@@ -247,7 +254,7 @@ export const DecisionRow = forwardRef<HTMLDivElement, DecisionRowProps>(function
                 variant="secondary"
                 data-review-latest-decision
                 disabled={disabled}
-                onClick={onKeepAnswer}
+                onClick={onReviewLatest ?? onKeepAnswer}
               >
                 Review latest
               </Button>

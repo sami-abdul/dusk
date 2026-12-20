@@ -21,16 +21,23 @@ import {
   buildExpectedCardStates,
   executeBatchUndoWithToast,
   handleInboxQueueNavigationKey,
+  InboxView,
   runChunkedBatchRestore,
   syncQueueRowAfterKeyboardStep,
 } from '@/components/InboxView';
 import {
+  buildWorkstreamLaunchPayload,
   clearNewWorkstreamDraft,
   NewWorkstreamModal,
   readNewWorkstreamDraft,
   writeNewWorkstreamDraft,
 } from '@/components/NewWorkstreamModal';
-import { WorkstreamsView } from '@/components/WorkstreamsView';
+import {
+  clearSettleT3Notices,
+  getSettleT3Notice,
+  settleWorkstreamWithFeedback,
+  WorkstreamsView,
+} from '@/components/WorkstreamsView';
 import {
   shouldKeepCardOpenOnReply,
   useCardReply,
@@ -38,11 +45,13 @@ import {
 } from '@/components/composer/useCardReply';
 import type { MessageQueueState } from '@/components/composer/useMessageQueue';
 import {
+  applyReviewLatestToDraft,
   buildRowModels,
   buildSelections,
   decisionContextCard,
   draftStorageKey as decisionDraftStorageKey,
   emptyDraft,
+  hasMultipleDecisionAsksInPlay,
   isRowDraftStale,
   parseStoredDraft,
   reconcileDecisionDraftAfterConflict,
@@ -66,6 +75,7 @@ import {
   type CardStateSnapshot,
   isValidDashboardSnapshot,
 } from '@/lib/api';
+import { pr11Api } from '@/lib/pr11-api';
 import {
   canAutoReloadOnChunkError,
   CHUNK_RELOAD_STORAGE_KEY,
@@ -211,6 +221,7 @@ function makeComms(overrides: Partial<CommsItem> = {}): CommsItem {
 
 function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnapshot {
   return {
+    ...(overrides.t3Coverage !== undefined ? { t3Coverage: overrides.t3Coverage } : {}),
     syncedAt: overrides.syncedAt ?? '2026-12-20T05:00:00.000Z',
     hostName: overrides.hostName ?? 'synthetic-host',
     tailscaleUrl: overrides.tailscaleUrl ?? 'https://synthetic.example.invalid',
@@ -261,6 +272,7 @@ function makeSnapshot(overrides: Partial<DashboardSnapshot> = {}): DashboardSnap
 afterEach(() => {
   clearAllScopedDrafts();
   clearAllCommsRequestIds();
+  clearSettleT3Notices();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -892,7 +904,7 @@ describe('PR #12 Round 1 — Fix 6: Responsive CardDetail header & short-viewpor
     // Short-viewport landscape layout prevents chat from collapsing to 28px or overlapping Decisions heading
     expect(html).toMatch(/data-card-body[^>]*\[@media\(max-height:500px\)\]:overflow-y-auto/);
     expect(html).toContain('[@media(max-height:500px)]:min-h-[120px]');
-    expect(html).toMatch(/data-detail-dock[^>]*max-h-\[45dvh\][^>]*\[@media\(max-height:500px\)\]:max-h-none/);
+    expect(html).toMatch(/data-detail-dock[^>]*max-h-\[min\(60dvh,500px\)\][^>]*\[@media\(max-height:500px\)\]:max-h-none/);
     expect(html).toMatch(/data-card-body.*aria-label="Conversation".*data-detail-dock.*data-decision-panel/s);
   });
 });
@@ -1984,11 +1996,11 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
 
     // 3b. [data-detail-dock] is a flex column (not dock-wide overflow-y-auto); only [data-decision-rows] scrolls while composer is pinned shrink-0
     expect(html).toMatch(
-      /data-detail-dock[^>]*class="[^"]*flex\s+max-h-\[45dvh\]\s+shrink-0\s+flex-col[^"]*"/
+      /data-detail-dock[^>]*class="[^"]*flex\s+max-h-\[min\(60dvh,500px\)\]\s+shrink-0\s+flex-col[^"]*"/
     );
     expect(html).not.toMatch(/data-detail-dock[^>]*class="[^"]*overflow-y-auto[^"]*"/);
     expect(html).toMatch(
-      /data-decision-rows[^>]*overflow-y-auto[^>]*max-h-\[min\(26dvh,320px\)\]\s+sm:max-h-\[min\(30dvh,340px\)\]/
+      /data-decision-rows[^>]*overflow-y-auto[^>]*max-h-\[min\(28dvh,320px\)\]\s+sm:max-h-\[min\(30dvh,340px\)\]/
     );
     expect(html).toMatch(/data-composer-dock[^>]*class="[^"]*shrink-0[^"]*"/);
     expect(html).toMatch(/data-decision-panel[\s\S]*data-decision-rows[\s\S]*data-composer-dock[\s\S]*data-prompt-composer/);
@@ -2037,14 +2049,14 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
       },
     });
 
-    // 1. buildSelections emits expectedPriorAnsweredAt: null for unanswered items and T1 for reopened items
+    // 1. buildSelections emits expectedPriorAnsweredAt: null for unanswered items and T1 for reopened items with baseAnsweredAt: T1
     const rowsBefore = buildRowModels(cardBefore);
     const built = buildSelections(rowsBefore, {
       askMessageId: 'ask-stale-1',
       rows: {
-        '0': { choice: 'default', text: '' },
-        '1': { choice: 'override', text: 'Keep beta region' },
-        '2': { choice: 'hold', text: '' },
+        '0': { choice: 'default', text: '', baseAnsweredAt: null },
+        '1': { choice: 'override', text: 'Keep beta region', baseAnsweredAt: null },
+        '2': { choice: 'hold', text: '', baseAnsweredAt: answeredAtT1 },
       },
       reopened: [2],
       note: 'Carry note forward',
@@ -2293,7 +2305,8 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     expect(html).toContain('Cancel the rehearsal. Do not proceed.');
     expect(html).toContain('data-review-latest-decision');
     expect(html).toContain('Review latest');
-    expect(html).toMatch(/data-send-decisions[^>]*disabled|disabled[^>]*data-send-decisions/);
+    const staleSendBtn = html.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
+    expect(staleSendBtn).toMatch(/\sdisabled(?:="")?(?=[\s>])/);
 
     // Blind keyboard submit is also blocked with a warning toast
     const enqueue = vi.fn();
@@ -2502,5 +2515,1004 @@ describe('PR #12 Round 2 — Lane 4 Frontend hardening', () => {
     }
     renderToStaticMarkup(<LongHarness />);
     expect(longReply.previewText).toBe(`[Re: ${longAsk.slice(0, 100)}]\n\n2. Default: B`);
+  });
+});
+
+describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
+  it('1. flags legacy reopened/staged drafts missing baseAnsweredAt as stale and sends expectedPriorAnsweredAt: null', async () => {
+    installSessionStorage();
+    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-legacy');
+    const t2 = '2026-12-20T04:30:00.000Z';
+
+    const cardWithTabBAnswer = makeCard({
+      id: 'card-r3-legacy',
+      askMessageId: 'ask-r3-1',
+      items: [
+        {
+          ask: 'Approve the rehearsal plan',
+          defaultAction: 'Run rehearsal tonight',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Enable canary flag',
+          defaultAction: 'Enable canary',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-r3-1',
+          items: {
+            '0': { choice: 'override', text: 'Cancel rehearsal immediately', answeredAt: t2 },
+          },
+          revisions: {
+            '0': t2,
+          },
+        },
+      },
+    });
+
+    // Legacy 550b576 draft stored in sessionStorage WITHOUT baseAnsweredAt
+    writeCardDraft(
+      decisionDraftStorageKey(cardWithTabBAnswer.id),
+      JSON.stringify({
+        askMessageId: 'ask-r3-1',
+        rows: {
+          '0': { choice: 'approve', text: '' },
+        },
+        reopened: [0],
+        note: '',
+      })
+    );
+
+    const rows = buildRowModels(cardWithTabBAnswer);
+    const parsedLegacy = parseStoredDraft(
+      window.sessionStorage.getItem(decisionDraftStorageKey(cardWithTabBAnswer.id)),
+      'ask-r3-1'
+    );
+    expect(parsedLegacy.rows['0'].baseAnsweredAt).toBeUndefined();
+    expect(isRowDraftStale(rows[0], parsedLegacy.rows['0'], true)).toBe(true);
+
+    // Even reopen-only legacy draft (no rows['0'] entry yet) is flagged stale
+    expect(isRowDraftStale(rows[0], undefined, true)).toBe(true);
+
+    // buildSelections MUST emit expectedPriorAnsweredAt: null (NEVER silently adopting T2!)
+    const built = buildSelections(rows, parsedLegacy);
+    expect(built.selections).toEqual([
+      {
+        index: 0,
+        choice: 'approve',
+        expectedDefaultAction: 'Run rehearsal tonight',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+
+    // selectSafeDefaults on a legacy reopened safe row must also preserve baseAnsweredAt: null
+    const safeAnsweredCard = {
+      ...cardWithTabBAnswer,
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-r3-1',
+          items: { '1': { choice: 'override', text: 'Keep canary off', answeredAt: t2 } },
+          revisions: { '1': t2 },
+        },
+      },
+    };
+    const safeRows = buildRowModels(safeAnsweredCard);
+    const afterSelectSafe = selectSafeDefaults(safeRows, {
+      askMessageId: 'ask-r3-1',
+      rows: {},
+      reopened: [1],
+      note: '',
+    });
+    expect(afterSelectSafe.rows['1']?.baseAnsweredAt).toBeNull();
+    expect(isRowDraftStale(safeRows[1], afterSelectSafe.rows['1'], true)).toBe(true);
+
+    // CardDetail renders inline conflict banner + "Review latest" immediately and disables Send
+    const snap = makeSnapshot({ cards: [cardWithTabBAnswer] });
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={cardWithTabBAnswer}
+          snapshot={snap}
+          nowMs={Date.parse(snap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(html).toContain('data-decision-row-conflict');
+    expect(html).toContain('Cancel rehearsal immediately');
+    expect(html).toContain('data-review-latest-decision');
+    expect(html).toContain('Review latest');
+    const staleSendBtn = html.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
+    expect(staleSendBtn).toMatch(/\sdisabled(?:="")?(?=[\s>])/);
+
+    // Blind submit is blocked and never enqueues
+    const enqueue = vi.fn();
+    let reply!: CardReplyState;
+    function Harness() {
+      const decision = useDecisionDraft(cardWithTabBAnswer);
+      reply = useCardReply({
+        card: cardWithTabBAnswer,
+        decision,
+        onSnapshot: () => {},
+        queue: { enqueue } as unknown as MessageQueueState,
+      });
+      return null;
+    }
+    renderToStaticMarkup(<Harness />);
+    expect(await reply.submit()).toBe(false);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(warningSpy).toHaveBeenCalledWith('An item changed in another tab', expect.any(Object));
+  });
+
+  it('2. detects deferred (hold) revision conflicts, renders Review latest even when row.answered is null, and recovers Send', () => {
+    installSessionStorage();
+    const t1 = '2026-12-20T03:00:00.000Z';
+    const t2 = '2026-12-20T04:15:00.000Z';
+
+    // Tab B deferred item 0 -> items['0'] cleared (row.answered === null), revisions['0'] advanced to T2
+    const deferredCard = makeCard({
+      id: 'card-r3-deferred',
+      askMessageId: 'ask-r3-def',
+      items: [
+        {
+          ask: 'Approve staging cutover window',
+          defaultAction: 'Cut over at 20:00 PKT',
+          hasDefault: true,
+          reversible: false,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Pick telemetry bucket',
+          defaultAction: 'Use default bucket',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-r3-def',
+          items: {},
+          revisions: {
+            '0': t2,
+          },
+        },
+      },
+    });
+
+    const rows = buildRowModels(deferredCard);
+    expect(rows[0].answered).toBeNull();
+    expect(rows[0].revision).toBe(t2);
+    expect(rows[1].revision).toBeNull();
+
+    // Window A had reopened item 0 at T1 and staged Override
+    const draftWithStaleBase = {
+      askMessageId: 'ask-r3-def',
+      rows: {
+        '0': { choice: 'override' as const, text: 'Run at 22:00 PKT', baseAnsweredAt: t1 },
+      },
+      reopened: [0],
+      note: '',
+    };
+    writeCardDraft(decisionDraftStorageKey(deferredCard.id), JSON.stringify(draftWithStaleBase));
+    expect(isRowDraftStale(rows[0], draftWithStaleBase.rows['0'], true)).toBe(true);
+
+    // Even if an older server omitted revisions (so row.revision === null), null !== T1 is ALSO stale!
+    const legacyDeferredCard = {
+      ...deferredCard,
+      metadata: { answeredDecisions: { askMessageId: 'ask-r3-def', items: {} } },
+    };
+    const legacyDeferredRows = buildRowModels(legacyDeferredCard);
+    expect(legacyDeferredRows[0].answered).toBeNull();
+    expect(legacyDeferredRows[0].revision).toBeNull();
+    expect(isRowDraftStale(legacyDeferredRows[0], draftWithStaleBase.rows['0'], true)).toBe(true);
+
+    // CardDetail renders [data-decision-row-conflict] WITH [data-review-latest-decision] even though row.answered === null!
+    const snap = makeSnapshot({ cards: [deferredCard] });
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={deferredCard}
+          snapshot={snap}
+          nowMs={Date.parse(snap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(html).toContain('data-decision-row-conflict');
+    expect(html).toContain('Another tab deferred or updated this item');
+    expect(html).toContain('data-review-latest-decision');
+    expect(html).toContain('Review latest');
+    const staleSendBtn = html.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
+    expect(staleSendBtn).toMatch(/\sdisabled(?:="")?(?=[\s>])/);
+
+    // Verify real reviewLatest transition (applyReviewLatestToDraft) on a deferred item:
+    // clears stale conflict, syncs baseAnsweredAt to T2, preserves Override text, and re-enables Send
+    const syncedDraft = applyReviewLatestToDraft(rows[0], draftWithStaleBase);
+    expect(syncedDraft).toEqual({
+      askMessageId: 'ask-r3-def',
+      rows: {
+        '0': { choice: 'override', text: 'Run at 22:00 PKT', baseAnsweredAt: t2 },
+      },
+      reopened: [],
+      note: '',
+    });
+    writeCardDraft(decisionDraftStorageKey(deferredCard.id), JSON.stringify(syncedDraft));
+    expect(isRowDraftStale(rows[0], syncedDraft.rows['0'], false)).toBe(false);
+    expect(buildSelections(rows, syncedDraft).selections).toEqual([
+      {
+        index: 0,
+        choice: 'override',
+        overrideText: 'Run at 22:00 PKT',
+        expectedPriorAnsweredAt: t2,
+      },
+    ]);
+
+    // And when another tab answered (row.answered !== null), applyReviewLatestToDraft drops the stale draft to show the confirmed answer
+    const answeredRow = {
+      ...rows[0],
+      answered: { choice: 'approve' as const, text: 'Cut over at 20:00 PKT', answeredAt: t2 },
+      revision: t2,
+    };
+    expect(applyReviewLatestToDraft(answeredRow, draftWithStaleBase)).toEqual({
+      askMessageId: 'ask-r3-def',
+      rows: {},
+      reopened: [],
+      note: '',
+    });
+    const recoveredHtml = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={deferredCard}
+          snapshot={snap}
+          nowMs={Date.parse(snap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+    expect(recoveredHtml).not.toContain('data-decision-row-conflict');
+    const recoveredSendBtn = recoveredHtml.match(/<button[^>]*data-send-decisions[^>]*>/)?.[0] ?? '';
+    expect(recoveredSendBtn).toBeTruthy();
+    expect(recoveredSendBtn).not.toMatch(/\sdisabled(?:="")?(?=[\s>])/);
+
+    // Conflict reconciliation after 409 drops the externally deferred item (revision changed) while keeping untouched item 1
+    const reconciled = reconcileDecisionDraftAfterConflict({
+      currentDraft: emptyDraft('ask-r3-def'),
+      previousDraft: {
+        askMessageId: 'ask-r3-def',
+        rows: {
+          '0': { choice: 'override', text: 'Run at 22:00 PKT', baseAnsweredAt: t1 },
+          '1': { choice: 'default', text: '', baseAnsweredAt: null },
+        },
+        reopened: [0],
+        note: '',
+      },
+      submittedDecisions: [
+        { index: 0, choice: 'override', overrideText: 'Run at 22:00 PKT', expectedPriorAnsweredAt: t1 },
+        { index: 1, choice: 'default', expectedDefaultAction: 'Use default bucket', expectedPriorAnsweredAt: null },
+      ],
+      refreshedCard: deferredCard,
+    });
+    expect(reconciled.rows['0']).toBeUndefined();
+    expect(reconciled.rows['1']).toEqual({ choice: 'default', text: '', baseAnsweredAt: null });
+  });
+
+  it('3. prevents 320x568 Override collapse and removes overscroll-contain scroll traps on landscape viewports', () => {
+    const snap = makeSnapshot();
+    const fourDecisionCard = makeCard({
+      id: 'card-r3-responsive-scroll',
+      items: Array.from({ length: 4 }, (_, i) => ({
+        ask: `Decision item ${i + 1}`,
+        defaultAction: `Default ${i + 1}`,
+        hasDefault: true,
+        reversible: i === 1 || i === 2,
+        deadlinePkt: null,
+      })),
+    });
+
+    const html = renderToStaticMarkup(
+      <FluidProvider>
+        <CardDetail
+          card={fourDecisionCard}
+          snapshot={snap}
+          nowMs={Date.parse(snap.syncedAt)}
+          workspaceLabel="Alpha Workspace"
+          threadCount={1}
+          threadFilterActive={false}
+          onToggleThreadFilter={() => {}}
+          keysEnabled={false}
+          onSnapshot={() => {}}
+          onOpenHealth={() => {}}
+          onBack={() => {}}
+        />
+      </FluidProvider>
+    );
+
+    // Body scrolls on both landscape (<=500px tall) and compact narrow portrait (320x568)
+    expect(html).toMatch(/data-card-body[^>]*\[@media\(max-height:500px\)\]:overflow-y-auto/);
+    expect(html).toMatch(/data-card-body[^>]*max-sm:\[@media\(max-height:680px\)\]:overflow-y-auto/);
+
+    // Dock releases max-height on both landscape and narrow portrait so Override textarea never crushes to 4px
+    expect(html).toMatch(/data-detail-dock[^>]*\[@media\(max-height:500px\)\]:max-h-none/);
+    expect(html).toMatch(/data-detail-dock[^>]*max-sm:\[@media\(max-height:680px\)\]:max-h-none/);
+
+    // Decision rows remove overscroll-contain (so 812x375 & 667x375 swipe-chaining reaches Reply)
+    // and release max-height on short landscape & compact narrow portrait
+    const rowsTag = html.match(/<div[^>]*data-decision-rows[^>]*>/)?.[0] ?? '';
+    expect(rowsTag).toBeTruthy();
+    expect(rowsTag).not.toContain('overscroll-contain');
+    expect(rowsTag).toContain('[@media(max-height:500px)]:max-h-none');
+    expect(rowsTag).toContain('[@media(max-height:500px)]:overflow-visible');
+    expect(rowsTag).toContain('max-sm:[@media(max-height:680px)]:max-h-none');
+    expect(rowsTag).toContain('max-sm:[@media(max-height:680px)]:overflow-visible');
+  });
+
+  it('4. matches server [Re: ...] rule (|unansweredIndices ∪ selectedIndices| > 1) when reopening answered items', async () => {
+    installSessionStorage();
+    const t1 = '2026-12-20T03:00:00.000Z';
+    const twoItemCard = makeCard({
+      id: 'card-r3-re-parity',
+      askMessageId: 'ask-r3-parity',
+      summary: 'Confirm notification channel',
+      buriedTurns: 0,
+      items: [
+        {
+          ask: 'Pick deployment region',
+          defaultAction: 'us-east',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+        {
+          ask: 'Confirm notification channel',
+          defaultAction: 'alerts',
+          hasDefault: true,
+          reversible: true,
+          deadlinePkt: null,
+        },
+      ],
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'ask-r3-parity',
+          items: {
+            '0': { choice: 'default', text: 'us-east', answeredAt: t1 },
+          },
+        },
+      },
+    });
+
+    const rows = buildRowModels(twoItemCard);
+    // Reopening item 0 while item 1 is unanswered -> |{1} ∪ {0}| = 2 > 1 -> include [Re: ...]
+    expect(hasMultipleDecisionAsksInPlay(rows, [{ index: 0 }])).toBe(true);
+    // Selecting ONLY unanswered item 1 (even if item 0 happens to be reopened without a choice) -> |{1} ∪ {1}| = 1 -> no [Re: ...]
+    expect(hasMultipleDecisionAsksInPlay(rows, [{ index: 1 }])).toBe(false);
+    // Free-text reply -> |{1} ∪ {}| = 1 -> no [Re: ...]
+    expect(hasMultipleDecisionAsksInPlay(rows, [])).toBe(false);
+
+    // End-to-end via useCardReply: reopening item 0 with selection matches preview and queued outgoingText
+    const enqueue = vi.fn();
+    const runWithDraft = async (
+      draftObj: {
+        rows: Record<string, { choice: 'default' | 'override' | null; text: string; baseAnsweredAt: string | null }>;
+        reopened: number[];
+      },
+      only?: Array<{ index: number; choice: 'default'; expectedDefaultAction: string; expectedPriorAnsweredAt: string | null }>
+    ) => {
+      writeCardDraft(
+        decisionDraftStorageKey(twoItemCard.id),
+        JSON.stringify({ askMessageId: twoItemCard.askMessageId, note: '', ...draftObj })
+      );
+      let reply!: CardReplyState;
+      function Harness() {
+        const decision = useDecisionDraft(twoItemCard);
+        const includeAskContext = hasMultipleDecisionAsksInPlay(decision.rows, decision.selections);
+        reply = useCardReply({
+          card: twoItemCard,
+          decision,
+          includeAskContext,
+          onSnapshot: () => {},
+          queue: { enqueue } as unknown as MessageQueueState,
+        });
+        return null;
+      }
+      renderToStaticMarkup(<Harness />);
+      enqueue.mockClear();
+      await reply.submit(only);
+      const last = enqueue.mock.calls.at(-1)?.[0] as { outgoingText?: string } | undefined;
+      return { previewText: reply.previewText, outgoingText: last?.outgoingText ?? '' };
+    };
+
+    const reopenedSelected = await runWithDraft({
+      rows: { '0': { choice: 'override', text: 'eu-west', baseAnsweredAt: t1 } },
+      reopened: [0],
+    });
+    expect(reopenedSelected.previewText).toBe('[Re: Pick deployment region]\n\n1. Override: eu-west');
+    expect(reopenedSelected.outgoingText).toBe(reopenedSelected.previewText);
+
+    // Reopened item 0 unselected (modern reopen stamped baseAnsweredAt: t1), answering only item 1 -> neither preview nor dispatch adds [Re: ...]
+    const onlyUnansweredSelected = await runWithDraft({
+      rows: {
+        '0': { choice: null, text: '', baseAnsweredAt: t1 },
+        '1': { choice: 'default', text: '', baseAnsweredAt: null },
+      },
+      reopened: [0],
+    });
+    expect(onlyUnansweredSelected.previewText).toBe('2. Default: alerts');
+    expect(onlyUnansweredSelected.outgoingText).toBe('2. Default: alerts');
+
+    // Take all defaults on reopened item 0 (stamped baseAnsweredAt: t1) + unanswered item 1 -> outgoingText includes [Re: Pick deployment region]
+    const takeAllBoth = await runWithDraft(
+      { rows: { '0': { choice: null, text: '', baseAnsweredAt: t1 } }, reopened: [0] },
+      [
+        { index: 0, choice: 'default', expectedDefaultAction: 'us-east', expectedPriorAnsweredAt: t1 },
+        { index: 1, choice: 'default', expectedDefaultAction: 'alerts', expectedPriorAnsweredAt: null },
+      ]
+    );
+    expect(takeAllBoth.outgoingText).toBe('[Re: Pick deployment region]\n\n1. Default: us-east\n2. Default: alerts');
+  });
+
+  it('5. enforces composer opener/future parity for vague objections before ? and concrete actions before future remarks', async () => {
+    const decisionCard = { kind: 'decision' as const, items: [] };
+
+    const mustKeepOpen = [
+      'Too expensive. What else is there?',
+      'Looks risky. What are the alternatives?',
+      'Too slow. Any other options?',
+      'Too complex. Why do we need this tier?',
+      'Not ideal. What else can we use?',
+      'Seems fragile. Can we simplify it?',
+      'I will review it tomorrow.',
+      "Don't send it. I will review it tomorrow.",
+      'Hold off on sending it. I will review it tomorrow.',
+      'Send me the options first.',
+    ];
+    for (const phrase of mustKeepOpen) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, phrase), phrase).toBe(true);
+    }
+
+    const mustMarkDone = [
+      'Blue. Which font comes next?',
+      'Yes. When does it deploy?',
+      'Send it. I will review it tomorrow.',
+      'Go ahead. I will check it tomorrow.',
+      "Proceed. I'll review it later.",
+    ];
+    for (const answer of mustMarkDone) {
+      expect(shouldKeepCardOpenOnReply(decisionCard, 1, answer), answer).toBe(false);
+    }
+
+    // End-to-end check through useCardReply.submit -> queue.enqueue markDone flag
+    installSessionStorage();
+    const card = makeCard({
+      id: 'card-r3-composer-parity',
+      askMessageId: 'ask-r3-comp',
+      items: [{ ask: 'Approve quote or choose option', defaultAction: 'Standard plan', reversible: true, deadlinePkt: null }],
+    });
+    const enqueue = vi.fn();
+    const sendNote = async (text: string) => {
+      writeCardDraft(
+        decisionDraftStorageKey(card.id),
+        JSON.stringify({ askMessageId: card.askMessageId, rows: {}, reopened: [], note: text })
+      );
+      let reply!: CardReplyState;
+      function Harness() {
+        const decision = useDecisionDraft(card);
+        reply = useCardReply({
+          card,
+          decision,
+          onSnapshot: () => {},
+          queue: { enqueue } as unknown as MessageQueueState,
+        });
+        return null;
+      }
+      renderToStaticMarkup(<Harness />);
+      await reply.submit();
+    };
+
+    for (const [text, expectedMarkDone] of [
+      ['Too expensive. What else is there?', false],
+      ['Looks risky. What are the alternatives?', false],
+      ['Too slow. Any other options?', false],
+      ['Blue. Which font comes next?', true],
+      ['Yes. When does it deploy?', true],
+      ['Send it. I will review it tomorrow.', true],
+    ] as const) {
+      await sendNote(text);
+      expect(enqueue).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text, markDone: expectedMarkDone })
+      );
+    }
+  });
+
+  it('6. renders raw CSV/HTML in a <pre> fallback alongside an in-flow Retry/Reload notice when lazy preview chunks fail', () => {
+    installSessionStorage();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const richSrc = readFileSync(
+      new URL('../../components/rich/RichContent.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(richSrc).toContain('RawPreviewFallback');
+    expect(richSrc).toMatch(/<ChunkErrorBoundary[^>]*inline[^>]*inFlow[^>]*fallback=\{rawFallback\}[^>]*>[\s\S]*?<CsvTable\s+text=/);
+    expect(richSrc).toMatch(/<ChunkErrorBoundary[^>]*inline[^>]*inFlow[^>]*fallback=\{rawFallback\}[^>]*>[\s\S]*?<HtmlPreview\s+code=/);
+
+    const renderFailedPreview = (label: string, kind: string, rawText: string) => {
+      const boundary = new ChunkErrorBoundary({
+        inline: true,
+        inFlow: true,
+        label,
+        fallback: (
+          <pre data-chunk-raw-fallback={kind}>
+            <code>{rawText}</code>
+          </pre>
+        ),
+        children: null,
+      });
+      const err = new Error(`Failed to fetch dynamically imported module /assets/${kind}-deadbeef.js`);
+      boundary.state = {
+        ...boundary.state,
+        ...ChunkErrorBoundary.getDerivedStateFromError(err),
+      };
+      return renderToStaticMarkup(boundary.render() as React.ReactElement);
+    };
+
+    const csvHtml = renderFailedPreview('table preview', 'csv', 'day,signups\nMon,120\nTue,141');
+    expect(csvHtml).toContain('data-chunk-error-inline');
+    expect(csvHtml).toContain('data-chunk-error-flow');
+    expect(csvHtml).toContain('data-chunk-retry');
+    expect(csvHtml).toContain('data-chunk-reload');
+    expect(csvHtml).toContain('<pre data-chunk-raw-fallback="csv"><code>day,signups\nMon,120\nTue,141</code></pre>');
+    expect(csvHtml).not.toContain('fixed right-4 bottom-4');
+    expect(csvHtml).not.toContain('deadbeef.js');
+
+    const htmlFallback = renderFailedPreview('HTML preview', 'html', '<section><h1>Weekly report</h1></section>');
+    expect(htmlFallback).toContain('data-chunk-error-flow');
+    expect(htmlFallback).toContain('&lt;section&gt;&lt;h1&gt;Weekly report&lt;/h1&gt;&lt;/section&gt;');
+    expect(htmlFallback).not.toContain('fixed right-4 bottom-4');
+  });
+
+  it('7. shows honest Open in T3 toast & inline notice when Settle returns 403 requiresT3Action and rejects unsafe links', async () => {
+    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-settle');
+    const errorSpy = vi.spyOn(toast, 'error').mockReturnValue('err-settle');
+    const successSpy = vi.spyOn(toast, 'success').mockReturnValue('ok-settle');
+    const openExternal = vi.fn();
+
+    const wsFull = makeWorkstream({
+      id: 'ws_full_1',
+      threadId: 'th-full-1',
+      title: 'Full-Access Release Thread',
+      threadLink: 't3-thread://v2/local/th-full-1',
+    });
+
+    const fetch403 = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: 'T3 requires settling full-access threads directly in T3.',
+          requiresT3Action: true,
+          threadLink: 'https://t3.example.test/threads/th-full-1',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const res = await settleWorkstreamWithFeedback({
+      stream: wsFull,
+      onSnapshot: () => {},
+      fetchImpl: fetch403 as unknown as typeof fetch,
+      openExternal,
+    });
+    expect(res).toEqual({
+      status: 'requires_t3_action',
+      message: 'T3 requires settling full-access threads directly in T3.',
+      threadLink: 'https://t3.example.test/threads/th-full-1',
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(warningSpy).toHaveBeenCalledWith(
+      'Settle directly in T3',
+      expect.objectContaining({
+        description: 'T3 requires settling full-access threads directly in T3.',
+        action: expect.objectContaining({ label: 'Open in T3' }),
+      })
+    );
+    // Clicking the toast action opens the validated URL
+    const actionFn = warningSpy.mock.calls[0]?.[1]?.action?.onAction;
+    actionFn?.(undefined, {} as never);
+    expect(openExternal).toHaveBeenCalledWith('https://t3.example.test/threads/th-full-1');
+
+    // Rendered WorkstreamsView surfaces inline notice with safe "Open in T3" link
+    const htmlWithNotice = renderToStaticMarkup(
+      createElement(WorkstreamsView, {
+        snapshot: makeSnapshot({ workstreams: [wsFull], cards: [] }),
+        workspaceFilter: 'all',
+        onSnapshot: () => {},
+        onJumpToCard: () => {},
+        onSettle: () => {},
+        settlingThreadIds: {},
+      })
+    );
+    expect(htmlWithNotice).toContain('data-settle-t3-notice="th-full-1"');
+    expect(htmlWithNotice).toContain('T3 requires settling full-access threads directly in T3.');
+    expect(htmlWithNotice).toContain('data-settle-open-t3');
+    expect(htmlWithNotice).toContain('href="https://t3.example.test/threads/th-full-1"');
+    expect(htmlWithNotice).toContain('Open in T3');
+
+    // Unsafe javascript: threadLink is stripped (no Open in T3 link or action)
+    const wsUnsafe = makeWorkstream({
+      id: 'ws_full_unsafe',
+      threadId: 'th-full-unsafe',
+      title: 'Unsafe Link Thread',
+      threadLink: '',
+    });
+    const fetch403Unsafe = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          error: 'Settle in T3 directly.',
+          requiresT3Action: true,
+          threadLink: 'javascript:alert(1)',
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const unsafeRes = await settleWorkstreamWithFeedback({
+      stream: wsUnsafe,
+      onSnapshot: () => {},
+      fetchImpl: fetch403Unsafe as unknown as typeof fetch,
+      openExternal,
+    });
+    expect(unsafeRes.threadLink).toBeNull();
+    expect(warningSpy.mock.calls[1]?.[1]?.action).toBeUndefined();
+    const htmlUnsafe = renderToStaticMarkup(
+      createElement(WorkstreamsView, {
+        snapshot: makeSnapshot({ workstreams: [wsUnsafe], cards: [] }),
+        workspaceFilter: 'all',
+        onSnapshot: () => {},
+        onJumpToCard: () => {},
+        onSettle: () => {},
+        settlingThreadIds: {},
+      })
+    );
+    expect(htmlUnsafe).toContain('data-settle-t3-notice="th-full-unsafe"');
+    expect(htmlUnsafe).not.toContain('javascript:');
+    expect(htmlUnsafe).not.toContain('data-settle-open-t3');
+
+    // Successful 200 settlement clears prior notice and updates snapshot
+    const nextSnap = makeSnapshot({ workstreams: [], cards: [] });
+    const onSnapshot = vi.fn();
+    const fetch200 = vi.fn(async () =>
+      new Response(JSON.stringify({ ok: true, snapshot: nextSnap }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const okRes = await settleWorkstreamWithFeedback({
+      stream: wsFull,
+      onSnapshot,
+      fetchImpl: fetch200 as unknown as typeof fetch,
+    });
+    expect(okRes.status).toBe('settled');
+    expect(getSettleT3Notice(wsFull.threadId)).toBeNull();
+    expect(onSnapshot).toHaveBeenCalledWith(nextSnap);
+    expect(successSpy).toHaveBeenCalledWith('Settled Full-Access Release Thread');
+
+    // Generic 502 error shows error toast and does not create a requiresT3Action notice
+    const fetch502 = vi.fn(async () =>
+      new Response(JSON.stringify({ error: 'T3 RPC unavailable' }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const errRes = await settleWorkstreamWithFeedback({
+      stream: wsFull,
+      onSnapshot: () => {},
+      fetchImpl: fetch502 as unknown as typeof fetch,
+    });
+    expect(errRes.status).toBe('error');
+    expect(getSettleT3Notice(wsFull.threadId)).toBeNull();
+    expect(errorSpy).toHaveBeenCalledWith('Could not settle thread', {
+      description: 'T3 RPC unavailable',
+    });
+  });
+
+  it('8. qualifies empty open Inbox state when T3 coverage is partial instead of claiming "You\'re caught up"', () => {
+    const renderEmptyInbox = (t3Coverage?: DashboardSnapshot['t3Coverage']) =>
+      renderToStaticMarkup(
+        <FluidProvider>
+          <InboxView
+            snapshot={makeSnapshot({ cards: [], t3Coverage })}
+            workspaceFilter="all"
+            selectedCardId={null}
+            jumpRequest={null}
+            paletteOpen={false}
+            onSelectCard={() => {}}
+            onSnapshot={() => {}}
+            onOpenHealth={() => {}}
+          />
+        </FluidProvider>
+      );
+
+    // Partial coverage cases (threadsOmitted, asksOmitted, messageWindowsTruncated)
+    for (const partial of [
+      { incomplete: true, threadsScanned: 50, threadsOmitted: 8, messageWindowsTruncated: 0, asksOmitted: 0 },
+      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 3 },
+      { incomplete: true, threadsScanned: 20, threadsOmitted: 0, messageWindowsTruncated: 2, asksOmitted: 0 },
+    ]) {
+      const html = renderEmptyInbox(partial);
+      expect(html).toContain('data-inbox-empty-partial="true"');
+      expect(html).toContain('No more loaded requests right now.');
+      expect(html).toMatch(/older activity was omitted above.*check t3 directly/i);
+      expect(html).not.toContain("You&#x27;re caught up");
+      expect(html).not.toContain("You're caught up");
+      expect(html).not.toContain('Nothing waits on your decision right now.');
+    }
+
+    // Complete coverage still renders normal "You're caught up"
+    const completeHtml = renderEmptyInbox({
+      incomplete: false,
+      threadsScanned: 20,
+      threadsOmitted: 0,
+      messageWindowsTruncated: 0,
+      asksOmitted: 0,
+    });
+    expect(completeHtml).not.toContain('data-inbox-empty-partial="true"');
+    expect(completeHtml).toMatch(/You(?:&#x27;|')re caught up/);
+    expect(completeHtml).toContain('Nothing waits on your decision right now.');
+
+    // Undefined coverage also renders normal "You're caught up"
+    const defaultHtml = renderEmptyInbox(undefined);
+    expect(defaultHtml).toMatch(/You(?:&#x27;|')re caught up/);
+    expect(defaultHtml).toContain('Nothing waits on your decision right now.');
+  });
+
+  it('9. forwards confirmNotDelivered: true ONLY on explicit post-check retries across reply, decide, comms, and startThread', async () => {
+    installSessionStorage();
+    vi.spyOn(toast, 'warning').mockReturnValue('warn-retry');
+    vi.spyOn(toast, 'success').mockReturnValue('ok-retry');
+    const snap = makeSnapshot();
+
+    // 1. API wrappers omit confirmNotDelivered on initial calls and forward confirmNotDelivered: true when set
+    const sentBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      sentBodies.push({
+        url,
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      });
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          askSuperseded: false,
+          allResolved: true,
+          dispatchedMessage: 'ok',
+          threadId: 'th-new-1',
+          threadLink: null,
+          snapshot: snap,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api.replyCard('c-1', 'Proceed', { expectedAskMessageId: 'ask-1', clientRequestId: 'r-1' });
+    await api.replyCard('c-1', 'Proceed', {
+      expectedAskMessageId: 'ask-1',
+      clientRequestId: 'r-1',
+      confirmNotDelivered: true,
+    });
+    await api.decideCard('c-1', {
+      decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'A', expectedPriorAnsweredAt: null }],
+      expectedAskMessageId: 'ask-1',
+      clientRequestId: 'd-1',
+    });
+    await api.decideCard('c-1', {
+      decisions: [{ index: 0, choice: 'default', expectedDefaultAction: 'A', expectedPriorAnsweredAt: null }],
+      expectedAskMessageId: 'ask-1',
+      clientRequestId: 'd-1',
+      confirmNotDelivered: true,
+    });
+    await api.confirmComms('comm-1', 'request_revision', 'Tighten tone', {
+      expectedBodyHash: 'h-1',
+      clientRequestId: 'rev-1',
+    });
+    await api.confirmComms('comm-1', 'request_revision', 'Tighten tone', {
+      expectedBodyHash: 'h-1',
+      clientRequestId: 'rev-1',
+      confirmNotDelivered: true,
+    });
+    await api.startThread({ projectId: 'proj-alpha', message: 'Start', clientRequestId: 'ws-1' });
+    await api.startThread({
+      projectId: 'proj-alpha',
+      message: 'Start',
+      clientRequestId: 'ws-1',
+      confirmNotDelivered: true,
+    });
+    await pr11Api.startThreadWithEffort({
+      projectId: 'proj-alpha',
+      message: 'Start effort',
+      clientRequestId: 'ws-2',
+    });
+    await pr11Api.startThreadWithEffort({
+      projectId: 'proj-alpha',
+      message: 'Start effort',
+      clientRequestId: 'ws-2',
+      confirmNotDelivered: true,
+    });
+
+    expect(sentBodies[0].body.confirmNotDelivered).toBeUndefined();
+    expect(sentBodies[1].body.confirmNotDelivered).toBe(true);
+    expect(sentBodies[2].body.confirmNotDelivered).toBeUndefined();
+    expect(sentBodies[3].body.confirmNotDelivered).toBe(true);
+    expect(sentBodies[4].body.confirmNotDelivered).toBeUndefined();
+    expect(sentBodies[5].body.confirmNotDelivered).toBe(true);
+    expect(sentBodies[6].body.confirmNotDelivered).toBeUndefined();
+    expect(sentBodies[7].body.confirmNotDelivered).toBe(true);
+    expect(sentBodies[8].body.confirmNotDelivered).toBeUndefined();
+    expect(sentBodies[9].body.confirmNotDelivered).toBe(true);
+
+    // 2. useCardReply: initial reply & decide omit confirmNotDelivered; explicit retryUnconfirmed after Verify sends confirmNotDelivered: true
+    for (const mode of ['reply', 'decide'] as const) {
+      const card = makeCard({
+        id: `card-r3-cnd-${mode}`,
+        askMessageId: `ask-cnd-${mode}`,
+        items: [{ ask: 'Confirm window', defaultAction: 'Tonight', hasDefault: true, reversible: true, deadlinePkt: null }],
+      });
+      writeCardDraft(
+        decisionDraftStorageKey(card.id),
+        JSON.stringify({
+          askMessageId: card.askMessageId,
+          rows: mode === 'decide' ? { '0': { choice: 'default', text: '', baseAnsweredAt: null } } : {},
+          reopened: [],
+          note: mode === 'reply' ? 'Go with Tonight.' : '',
+        })
+      );
+
+      const decideSpy = vi
+        .spyOn(api, 'decideCard')
+        .mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false))
+        .mockResolvedValueOnce({
+          ok: true,
+          askSuperseded: false,
+          allResolved: true,
+          dispatchedMessage: 'Go with your default: Tonight',
+          snapshot: snap,
+        });
+      const replySpy = vi
+        .spyOn(api, 'replyCard')
+        .mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false))
+        .mockResolvedValueOnce({
+          ok: true,
+          askSuperseded: false,
+          dispatchedMessage: 'Go with Tonight.',
+          snapshot: snap,
+        });
+      const threadSpy = vi
+        .spyOn(api, 'getThreadMessages')
+        .mockResolvedValue({ ok: true, threadId: card.threadId!, messages: [] });
+
+      let replyState!: CardReplyState;
+      function Harness() {
+        const decision = useDecisionDraft(card);
+        replyState = useCardReply({ card, decision, onSnapshot: () => {}, timelineReady: true });
+        return null;
+      }
+      renderToStaticMarkup(<Harness />);
+      await replyState.submit();
+      // Re-render to pick up persisted unconfirmed state from sessionStorage
+      renderToStaticMarkup(<Harness />);
+      expect(replyState.unconfirmed).not.toBeNull();
+      await replyState.retryUnconfirmed();
+
+      if (mode === 'decide') {
+        expect(decideSpy).toHaveBeenCalledTimes(2);
+        expect(decideSpy.mock.calls[0]?.[1]?.confirmNotDelivered).toBeUndefined();
+        expect(decideSpy.mock.calls[1]?.[1]?.confirmNotDelivered).toBe(true);
+        expect(decideSpy.mock.calls[1]?.[1]?.clientRequestId).toBe(
+          decideSpy.mock.calls[0]?.[1]?.clientRequestId
+        );
+      } else {
+        expect(replySpy).toHaveBeenCalledTimes(2);
+        expect(replySpy.mock.calls[0]?.[2]?.confirmNotDelivered).toBeUndefined();
+        expect(replySpy.mock.calls[1]?.[2]?.confirmNotDelivered).toBe(true);
+        expect(replySpy.mock.calls[1]?.[2]?.clientRequestId).toBe(
+          replySpy.mock.calls[0]?.[2]?.clientRequestId
+        );
+      }
+      expect(threadSpy).toHaveBeenCalledTimes(1);
+      decideSpy.mockRestore();
+      replySpy.mockRestore();
+      threadSpy.mockRestore();
+    }
+
+    // 3. CommsView: initial revision omits confirmNotDelivered; explicit Retry revision passes confirmNotDelivered: true
+    const comm = makeComms({ id: 'comm-r3-cnd' });
+    const confirmSpy = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError('Gateway Timeout', 504, false, false))
+      .mockResolvedValueOnce({ ok: true, snapshot: snap });
+    const firstRev = await executeCommsRevisionRequest({
+      item: comm,
+      note: 'Shorten opening',
+      currentUncertain: null,
+      confirmComms: confirmSpy as unknown as typeof api.confirmComms,
+    });
+    expect(firstRev.outcome).toBe('uncertain');
+    expect(confirmSpy.mock.calls[0]?.[3]?.confirmNotDelivered).toBeUndefined();
+
+    const retriedRev = await executeCommsRevisionRequest({
+      item: comm,
+      note: 'Shorten opening',
+      currentUncertain: firstRev.uncertainRevision!,
+      allowRetry: true,
+      confirmNotDelivered: true,
+      overrideClientRequestId: firstRev.clientRequestId,
+      confirmComms: confirmSpy as unknown as typeof api.confirmComms,
+    });
+    expect(retriedRev.outcome).toBe('sent');
+    expect(confirmSpy.mock.calls[1]?.[3]?.confirmNotDelivered).toBe(true);
+    expect(confirmSpy.mock.calls[1]?.[3]?.clientRequestId).toBe(firstRev.clientRequestId);
+
+    const commsSrc = readFileSync(new URL('../../components/CommsView.tsx', import.meta.url), 'utf8');
+    expect(commsSrc).toMatch(/data-retry-revision[\s\S]{0,400}confirmNotDelivered:\s*true/);
+
+    // 4. NewWorkstreamModal: initial launch payload omits confirmNotDelivered; explicit Retry launch sets confirmNotDelivered: true
+    const initialLaunchPayload = buildWorkstreamLaunchPayload({
+      projectId: 'proj-alpha',
+      message: 'Audit rollout',
+      selectedSub: 'default',
+      model: '',
+      effort: null,
+      effortOptionId: null,
+      useWorktree: false,
+      worktreeRef: 'main',
+      branchName: '',
+      clientRequestId: 'ws-cnd-1',
+    });
+    expect(initialLaunchPayload.confirmNotDelivered).toBeUndefined();
+    const retryLaunchPayload = buildWorkstreamLaunchPayload({
+      projectId: 'proj-alpha',
+      message: 'Audit rollout',
+      selectedSub: 'default',
+      model: '',
+      effort: null,
+      effortOptionId: null,
+      useWorktree: false,
+      worktreeRef: 'main',
+      branchName: '',
+      clientRequestId: 'ws-cnd-1',
+      confirmNotDelivered: true,
+    });
+    expect(retryLaunchPayload.confirmNotDelivered).toBe(true);
+    expect(retryLaunchPayload.clientRequestId).toBe('ws-cnd-1');
+
+    const modalSrc = readFileSync(
+      new URL('../../components/NewWorkstreamModal.tsx', import.meta.url),
+      'utf8'
+    );
+    expect(modalSrc).toMatch(/data-retry-launch[\s\S]{0,300}confirmNotDelivered:\s*true/);
   });
 });

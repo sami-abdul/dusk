@@ -12,6 +12,14 @@ export interface ChunkErrorBoundaryProps {
   label: string;
   resetKey?: string;
   inline?: boolean;
+  /**
+   * Optional in-flow fallback rendered when an inline rich preview chunk fails (for example,
+   * a `<pre>` showing the raw CSV or HTML source) alongside a single compact Retry/Reload notice
+   * so underlying content stays accessible and multiple failed previews never stack on top of each other.
+   */
+  fallback?: ReactNode;
+  /** Render the inline notice in document flow instead of a fixed viewport corner overlay. */
+  inFlow?: boolean;
   onDismiss?: () => void;
   /** Optional hook for tests to intercept guarded reload attempts. */
   onGuardedReload?: () => boolean;
@@ -112,6 +120,50 @@ export class ChunkErrorBoundary extends Component<
             tone="brand"
             label={`Reloading ${this.props.label}…`}
           />
+        </div>
+      );
+    }
+
+    if (this.props.inline && (this.props.fallback !== undefined || this.props.inFlow)) {
+      return (
+        <div
+          data-chunk-error-inline
+          data-chunk-error-flow
+          className="not-typeset my-2 space-y-2 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] p-2.5"
+        >
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]"
+          >
+            <span className="min-w-0 flex-1">
+              <strong className="font-medium text-[var(--ink)]">
+                Could not open {this.props.label}.
+              </strong>{' '}
+              {this.props.fallback !== undefined
+                ? 'Showing raw content — retry or reload after finishing any draft.'
+                : 'Retry or reload after finishing any draft.'}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-chunk-retry
+                onClick={() => this.setState(INITIAL_STATE)}
+                className="cursor-pointer rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink)] hover:bg-[var(--hover)]"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                data-chunk-reload
+                onClick={this.handleReload}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--ink)] px-2.5 py-1 text-xs font-medium text-[var(--surface)] hover:opacity-90"
+              >
+                <RefreshCw className="size-3" aria-hidden="true" />
+                Reload
+              </button>
+            </div>
+          </div>
+          {this.props.fallback}
         </div>
       );
     }

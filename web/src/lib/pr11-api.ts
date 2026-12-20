@@ -430,6 +430,7 @@ export const pr11Api = {
     worktree?: string;
     branch?: string;
     clientRequestId?: string;
+    confirmNotDelivered?: boolean;
   }) =>
     pr11Fetch<{
       ok: boolean;
@@ -451,6 +452,7 @@ export const pr11Api = {
         worktree: payload.worktree,
         branch: payload.branch,
         ...(payload.clientRequestId ? { clientRequestId: payload.clientRequestId } : {}),
+        ...(payload.confirmNotDelivered ? { confirmNotDelivered: true } : {}),
       }),
     }).then(assertStartThreadResult),
 

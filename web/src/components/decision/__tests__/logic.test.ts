@@ -8,12 +8,15 @@ import {
   CHOICE_LABELS,
   draftStorageKey,
   emptyDraft,
+  hasMultipleDecisionAsksInPlay,
   isDraftEmpty,
+  isRowDraftStale,
   parseStoredDraft,
   pendingRows,
   previewReply,
   proposalLead,
   readAnswered,
+  readRevisions,
   remainingAfter,
   safeDefaultRows,
   selectSafeDefaults,
@@ -151,6 +154,55 @@ describe('answered items', () => {
   it('ignores answers that were given to an older ask', () => {
     expect(readAnswered({ ...answeredCard, askMessageId: 'msg_2' })).toEqual({});
     expect(readAnswered(card(mixed.items, { metadata: { answeredDecisions: 'broken' } }))).toEqual({});
+  });
+
+  it('exposes per-item revision from revisions map or answeredAt and flags legacy drafts lacking baseAnsweredAt', () => {
+    const t2 = '2026-12-20T04:00:00.000Z';
+    const deferredCard = card(mixed.items, {
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'msg_1',
+          items: {},
+          revisions: { '0': t2 },
+        },
+      },
+    });
+    expect(readRevisions(deferredCard)).toEqual({ 0: t2 });
+    const rows = buildRowModels(deferredCard);
+    expect(rows[0].answered).toBeNull();
+    expect(rows[0].revision).toBe(t2);
+    expect(rows[1].revision).toBeNull();
+
+    // Legacy draft (no baseAnsweredAt) against a row with a live revision is stale and sends null
+    const legacyDraft: DecisionDraft = {
+      askMessageId: 'msg_1',
+      rows: { '0': { choice: 'default', text: '' } },
+      reopened: [0],
+      note: '',
+    };
+    expect(isRowDraftStale(rows[0], legacyDraft.rows['0'], true)).toBe(true);
+    expect(buildSelections(rows, legacyDraft).selections).toEqual([
+      {
+        index: 0,
+        choice: 'default',
+        expectedDefaultAction: 'Use three retries',
+        expectedPriorAnsweredAt: null,
+      },
+    ]);
+
+    // Server [Re: ...] parity: |unansweredIndices ∪ selectedIndices| > 1
+    const twoItemAnswered = card([item('A'), item('B')], {
+      metadata: {
+        answeredDecisions: {
+          askMessageId: 'msg_1',
+          items: { '0': { choice: 'default', text: 'Use three retries', answeredAt: t2 } },
+        },
+      },
+    });
+    const twoRows = buildRowModels(twoItemAnswered);
+    expect(hasMultipleDecisionAsksInPlay(twoRows, [{ index: 0 }])).toBe(true);
+    expect(hasMultipleDecisionAsksInPlay(twoRows, [{ index: 1 }])).toBe(false);
+    expect(hasMultipleDecisionAsksInPlay(twoRows, [])).toBe(false);
   });
 });
 

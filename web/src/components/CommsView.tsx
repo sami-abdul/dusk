@@ -309,6 +309,7 @@ export async function executeCommsRevisionRequest(args: {
   note: string;
   currentUncertain: UncertainCommsRevision | null;
   allowRetry?: boolean;
+  confirmNotDelivered?: boolean;
   overrideClientRequestId?: string;
   confirmComms?: typeof api.confirmComms;
 }): Promise<CommsRevisionAttemptResult> {
@@ -342,10 +343,12 @@ export async function executeCommsRevisionRequest(args: {
   const clientRequestId =
     args.overrideClientRequestId ?? readOrCreateCommsRequestId(storageKey, 'rev');
   const sendComms = args.confirmComms ?? api.confirmComms;
+  const sendConfirmNotDelivered = Boolean(args.allowRetry && args.confirmNotDelivered);
   try {
     const res = await sendComms(args.item.id, 'request_revision', text, {
       expectedBodyHash: bodyHash,
       clientRequestId,
+      ...(sendConfirmNotDelivered ? { confirmNotDelivered: true } : {}),
     });
     clearCommsRequestId(storageKey);
     clearUncertainCommsRevision(args.item.workspace, args.item.id);
@@ -812,7 +815,7 @@ export function CommsView({
   const requestRevision = async (
     item: CommsItem,
     note: string,
-    opts?: { allowRetry?: boolean; overrideClientRequestId?: string }
+    opts?: { allowRetry?: boolean; confirmNotDelivered?: boolean; overrideClientRequestId?: string }
   ) => {
     const text = note.trim();
     if (!text || revising || revisingRef.current) return;
@@ -824,6 +827,7 @@ export function CommsView({
         note: text,
         currentUncertain: uncertainRevision,
         allowRetry: opts?.allowRetry,
+        confirmNotDelivered: opts?.confirmNotDelivered,
         overrideClientRequestId: opts?.overrideClientRequestId,
       });
       if (result.outcome === 'sent') {
@@ -1228,6 +1232,7 @@ export function CommsView({
                             onClick={() =>
                               void requestRevision(active, activeUncertainRevision.note, {
                                 allowRetry: true,
+                                confirmNotDelivered: true,
                                 overrideClientRequestId: activeUncertainRevision.clientRequestId,
                               })
                             }

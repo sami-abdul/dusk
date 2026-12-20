@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -23,6 +24,7 @@ import {
   resolveValidEffort,
   resolveWorkstreamEffort,
 } from '@/components/composer/ModelEffortPicker';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { InlineMediaSkeleton, TimelineSkeleton } from '@/components/LoadingSkeleton';
@@ -30,7 +32,14 @@ import { MarkdownText } from '@/components/MarkdownText';
 import { SectionLabel } from '@/components/SectionLabel';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { ToneBadge } from '@/components/ToneBadge';
-import { api, formatPktTime, formatRelativeTime, safeHttpUrl } from '@/lib/api';
+import {
+  api,
+  assertMutationResult,
+  formatPktTime,
+  formatRelativeTime,
+  notifyUnauthorized,
+  safeHttpUrl,
+} from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
@@ -46,6 +55,150 @@ const META_FACT =
 /** A pull request chip. Its parts stay whole and move to a second line when the card is narrow. */
 const PR_CHIP =
   'inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-1 rounded-xl border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs';
+
+export interface SettleT3Notice {
+  message: string;
+  threadLink: string | null;
+}
+
+export interface SettleWorkstreamResult {
+  status: 'settled' | 'requires_t3_action' | 'error';
+  message: string;
+  threadLink?: string | null;
+  snapshot?: DashboardSnapshot;
+}
+
+const inFlightSettleThreads = new Set<string>();
+const settleT3NoticesByThread = new Map<string, SettleT3Notice>();
+
+export function getSettleT3Notice(threadId: string): SettleT3Notice | null {
+  return settleT3NoticesByThread.get(threadId) ?? null;
+}
+
+export function clearSettleT3Notices(): void {
+  settleT3NoticesByThread.clear();
+  inFlightSettleThreads.clear();
+}
+
+/**
+ * Calls `POST /api/threads/:threadId/settle` and preserves structured `403` responses with
+ * `requiresT3Action: true` and optional `threadLink` so full-access threads show an honest
+ * notice with a validated `"Open in T3"` link instead of a generic failure.
+ */
+export async function requestSettleWorkstream(
+  ws: Pick<Workstream, 'threadId' | 'title' | 'threadLink'>,
+  fetchImpl: typeof fetch = fetch
+): Promise<SettleWorkstreamResult> {
+  let res: Response;
+  try {
+    res = await fetchImpl(`/api/threads/${encodeURIComponent(ws.threadId)}/settle`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  } catch (err) {
+    return {
+      status: 'error',
+      message: err instanceof Error && err.message ? err.message : 'Check the T3 connection.',
+    };
+  }
+
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  let payload: Record<string, unknown> | null = null;
+  if (contentType.includes('application/json')) {
+    try {
+      const parsed = (await res.json()) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!res.ok) {
+    if (res.status === 401) notifyUnauthorized();
+    const serverError =
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : `HTTP ${res.status}`;
+    if (res.status === 403 && payload?.requiresT3Action === true) {
+      const hasExplicitLink =
+        typeof payload.threadLink === 'string' && payload.threadLink.trim().length > 0;
+      const rawLink = hasExplicitLink ? (payload.threadLink as string) : ws.threadLink;
+      const safeLink = safeT3Link(rawLink);
+      return {
+        status: 'requires_t3_action',
+        message:
+          typeof payload.error === 'string' && payload.error.trim()
+            ? payload.error.trim()
+            : 'T3 requires settling full-access threads directly in T3.',
+        threadLink: safeLink,
+      };
+    }
+    return { status: 'error', message: serverError };
+  }
+
+  try {
+    const validated = assertMutationResult(
+      (payload ?? {}) as { ok?: boolean; error?: string; snapshot?: DashboardSnapshot }
+    );
+    return {
+      status: 'settled',
+      message: `Settled ${ws.title}`,
+      snapshot: validated.snapshot,
+    };
+  } catch (err) {
+    return {
+      status: 'error',
+      message: err instanceof Error && err.message ? err.message : 'Incomplete or malformed response from server',
+    };
+  }
+}
+
+export async function settleWorkstreamWithFeedback(args: {
+  stream: Pick<Workstream, 'threadId' | 'title' | 'threadLink'>;
+  onSnapshot: (snap: DashboardSnapshot) => void;
+  fetchImpl?: typeof fetch;
+  openExternal?: (url: string) => void;
+}): Promise<SettleWorkstreamResult> {
+  const { stream, onSnapshot, fetchImpl = fetch, openExternal } = args;
+  const result = await requestSettleWorkstream(stream, fetchImpl);
+  if (result.status === 'settled' && result.snapshot) {
+    settleT3NoticesByThread.delete(stream.threadId);
+    onSnapshot(result.snapshot);
+    toast.success(`Settled ${stream.title}`);
+    return result;
+  }
+  if (result.status === 'requires_t3_action') {
+    const safeLink = result.threadLink ?? null;
+    settleT3NoticesByThread.set(stream.threadId, {
+      message: result.message,
+      threadLink: safeLink,
+    });
+    toast.warning('Settle directly in T3', {
+      description: result.message,
+      action: safeLink
+        ? {
+            label: 'Open in T3',
+            onAction: () => {
+              if (openExternal) {
+                openExternal(safeLink);
+              } else if (typeof window !== 'undefined') {
+                window.open(safeLink, '_blank', 'noopener,noreferrer');
+              }
+            },
+          }
+        : undefined,
+    });
+    return result;
+  }
+  toast.error('Could not settle thread', {
+    description: result.message || 'Check the T3 connection.',
+  });
+  return result;
+}
 
 interface WorkstreamsViewProps {
   settlingThreadIds: Readonly<Record<string, string>>;
@@ -80,7 +233,7 @@ function ciDotClass(state: OpenPullRequest['checksState']): { cls: string; label
 
 export function WorkstreamsView({
   settlingThreadIds,
-  onSettle,
+  onSettle: _onSettle,
   snapshot,
   workspaceFilter,
   providerCatalog = [],
@@ -108,6 +261,58 @@ export function WorkstreamsView({
   const [selectedEffort, setSelectedEffort] = useState<string | null>(null);
   const [selectedEffortOptionId, setSelectedEffortOptionId] = useState<string | null>(null);
   const [laneBusyThreadIds, setLaneBusyThreadIds] = useState<Set<string>>(() => new Set());
+  const [localSettlingIds, setLocalSettlingIds] = useState<Set<string>>(() => new Set(inFlightSettleThreads));
+  const [settleNotices, setSettleNotices] = useState<Record<string, SettleT3Notice>>(() =>
+    Object.fromEntries(settleT3NoticesByThread.entries())
+  );
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleSettle = useCallback(
+    async (ws: Workstream) => {
+      if (inFlightSettleThreads.has(ws.threadId) || Object.hasOwn(settlingThreadIds, ws.threadId)) {
+        return;
+      }
+      inFlightSettleThreads.add(ws.threadId);
+      setLocalSettlingIds((prev) => {
+        const next = new Set(prev);
+        next.add(ws.threadId);
+        return next;
+      });
+      try {
+        await settleWorkstreamWithFeedback({ stream: ws, onSnapshot });
+        if (mountedRef.current) {
+          setSettleNotices(Object.fromEntries(settleT3NoticesByThread.entries()));
+        }
+      } finally {
+        inFlightSettleThreads.delete(ws.threadId);
+        if (mountedRef.current) {
+          setLocalSettlingIds((prev) => {
+            if (!prev.has(ws.threadId)) return prev;
+            const next = new Set(prev);
+            next.delete(ws.threadId);
+            return next;
+          });
+        }
+      }
+    },
+    [onSnapshot, settlingThreadIds]
+  );
+
+  const dismissSettleNotice = useCallback((threadId: string) => {
+    settleT3NoticesByThread.delete(threadId);
+    setSettleNotices((prev) => {
+      if (!Object.hasOwn(prev, threadId)) return prev;
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+  }, []);
   const [peekThreadId, setPeekThreadId] = useState<string | null>(null);
   const [peekMessages, setPeekMessages] = useState<ThreadMessageItem[]>([]);
   const [expandedPeekIds, setExpandedPeekIds] = useState<Set<string>>(() => new Set());
@@ -309,7 +514,8 @@ export function WorkstreamsView({
 
   const renderStreamRow = (ws: Workstream) => {
     const isConfigOpen = configuringId === ws.id;
-    const settling = Object.hasOwn(settlingThreadIds, ws.threadId);
+    const settling = Object.hasOwn(settlingThreadIds, ws.threadId) || localSettlingIds.has(ws.threadId);
+    const settleNotice = settleNotices[ws.threadId] ?? null;
     const isPeekOpen = peekThreadId === ws.threadId;
     const topAsk = ws.blockedOnMeSummary[0] ?? null;
     const extraAsks = Math.max(0, ws.blockedOnMeSummary.length - 1);
@@ -422,7 +628,7 @@ export function WorkstreamsView({
               title="Settle in T3 and close outstanding asks"
               disabled={settling}
               aria-busy={settling}
-              onClick={() => onSettle(ws)}
+              onClick={() => void handleSettle(ws)}
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--hairline-strong)] bg-[var(--surface-subtle)] px-2 text-xs text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink)] disabled:opacity-60"
             >
               {settling ? <Loader2 className="size-3 motion-safe:animate-spin" aria-hidden /> : <CheckCircle2 className="size-3.5" />}
@@ -485,6 +691,42 @@ export function WorkstreamsView({
             </a>
           </div>
         </div>
+
+        {/* Inline notice when T3 requires settling full-access threads directly in T3 */}
+        {settleNotice && (
+          <div
+            role="alert"
+            data-settle-t3-notice={ws.threadId}
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--u-high-edge)] bg-[var(--u-high-wash)] px-3 py-2 text-xs text-[var(--u-high-ink)]"
+          >
+            <span className="inline-flex min-w-0 flex-1 items-start gap-2">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{settleNotice.message}</span>
+            </span>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {settleNotice.threadLink && (
+                <a
+                  href={settleNotice.threadLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-settle-open-t3
+                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--u-high-edge)] bg-[var(--surface)] px-2.5 text-xs font-medium text-[var(--ink)] transition-colors hover:bg-[var(--hover)]"
+                >
+                  <span>Open in T3</span>
+                  <ExternalLink className="size-3" aria-hidden />
+                </a>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss settle notice"
+                onClick={() => dismissSettleNotice(ws.threadId)}
+                className="inline-flex h-7 items-center rounded-lg px-2 text-xs text-[var(--u-high-ink)] opacity-80 transition-opacity hover:opacity-100"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Single-line top blocking ask */}
         {topAsk && (

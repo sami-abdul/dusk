@@ -34,6 +34,17 @@ function urlTransform(url: string): string {
   return defaultUrlTransform(url);
 }
 
+function RawPreviewFallback({ content, kind }: { content: string; kind: string }) {
+  return (
+    <pre
+      data-chunk-raw-fallback={kind}
+      className="max-h-80 overflow-auto rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-2.5 font-mono text-[12px] leading-[18px] text-[var(--ink)]"
+    >
+      <code>{content}</code>
+    </pre>
+  );
+}
+
 /** A fenced block: a table for CSV, a preview for HTML, the code frame for everything else. */
 function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
   const codeElement = node ? childElements(node, 'code')[0] : undefined;
@@ -41,8 +52,9 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
   const lang = codeLanguage(codeElement);
 
   if (lang === 'csv' || lang === 'tsv') {
+    const rawFallback = <RawPreviewFallback content={code} kind={lang} />;
     return (
-      <ChunkErrorBoundary inline label="table preview" resetKey={`csv:${lang}:${code.length}`}>
+      <ChunkErrorBoundary inline inFlow label="table preview" resetKey={`csv:${lang}:${code.length}`} fallback={rawFallback}>
         <Suspense fallback={<CodeFrame code={code} lang={lang} />}>
           <CsvTable text={code} lang={lang} />
         </Suspense>
@@ -50,8 +62,9 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
     );
   }
   if (lang === 'html' || lang === 'htm' || lang === 'xhtml' || (!lang && looksLikeHtmlDocument(code))) {
+    const rawFallback = <RawPreviewFallback content={code} kind="html" />;
     return (
-      <ChunkErrorBoundary inline label="HTML preview" resetKey={`html:${code.length}`}>
+      <ChunkErrorBoundary inline inFlow label="HTML preview" resetKey={`html:${code.length}`} fallback={rawFallback}>
         <Suspense fallback={<CodeFrame code={code} lang="html" />}>
           <HtmlPreview code={code} />
         </Suspense>
@@ -65,8 +78,9 @@ function Pre({ node }: ComponentProps<'pre'> & ExtraProps) {
 function LocalFileCard({ path, kind }: { path: string; kind: string }) {
   const label = fileNameOf(path);
   if (kind === 'table') {
+    const rawFallback = <RawPreviewFallback content={path} kind="table" />;
     return (
-      <ChunkErrorBoundary inline label={label || 'table preview'} resetKey={`csv-file:${path}`}>
+      <ChunkErrorBoundary inline inFlow label={label || 'table preview'} resetKey={`csv-file:${path}`} fallback={rawFallback}>
         <Suspense
           fallback={
             <figure className={TABLE_FRAME} aria-busy="true">
@@ -80,8 +94,9 @@ function LocalFileCard({ path, kind }: { path: string; kind: string }) {
     );
   }
   if (kind === 'html') {
+    const rawFallback = <RawPreviewFallback content={path} kind="html" />;
     return (
-      <ChunkErrorBoundary inline label={label || 'HTML preview'} resetKey={`html-file:${path}`}>
+      <ChunkErrorBoundary inline inFlow label={label || 'HTML preview'} resetKey={`html-file:${path}`} fallback={rawFallback}>
         <Suspense
           fallback={
             <figure className={TABLE_FRAME} aria-busy="true">

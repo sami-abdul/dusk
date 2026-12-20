@@ -33,6 +33,8 @@ export interface RowModel {
   sensitive: boolean;
   deadline: string | null;
   answered: StoredAnswer | null;
+  /** Latest server revision timestamp for this item (advances on answers and defers), or null if untouched. */
+  revision: string | null;
 }
 
 export interface RowDraft {
@@ -88,11 +90,44 @@ export function readAnswered(card: Pick<InboxCard, 'askMessageId' | 'items' | 'm
   return out;
 }
 
+/**
+ * Per-item revision timestamps recorded by the server for this ask (advances on both answers and
+ * defers so a deferred item still carries a newer revision even after `items[i]` is cleared).
+ */
+export function readRevisions(
+  card: Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>
+): Record<number, string> {
+  const raw = card.metadata?.answeredDecisions;
+  if (!raw || typeof raw !== 'object') return {};
+  const state = raw as { askMessageId?: unknown; revisions?: unknown };
+  if (!state.revisions || typeof state.revisions !== 'object') return {};
+  const storedAsk = typeof state.askMessageId === 'string' ? state.askMessageId : null;
+  if (storedAsk !== (card.askMessageId ?? null)) return {};
+
+  const out: Record<number, string> = {};
+  const entries = state.revisions as Record<string, unknown>;
+  for (let i = 0; i < card.items.length; i++) {
+    const rev = entries[String(i)];
+    if (typeof rev === 'string' && rev.trim()) {
+      out[i] = rev;
+    }
+  }
+  return out;
+}
+
+/** Effective server revision for a row (`revisions[i] ?? answered?.answeredAt ?? null`). */
+export function rowRevision(
+  row: Pick<RowModel, 'answered'> & { revision?: string | null }
+): string | null {
+  return row.revision !== undefined ? row.revision : (row.answered?.answeredAt ?? null);
+}
+
 function describeItem(
   card: Pick<InboxCard, 'kind' | 'items' | 'metadata'>,
   item: NeedsOperatorItem,
   index: number,
-  answered: StoredAnswer | null
+  answered: StoredAnswer | null,
+  revision: string | null
 ): RowModel {
   const defaultAction = item.hasDefault ? proposedDefaultAction(item.defaultAction) : '';
   const hasDefault = Boolean(defaultAction);
@@ -117,13 +152,19 @@ function describeItem(
     sensitive,
     deadline: item.deadlinePkt ?? null,
     answered,
+    revision,
   };
 }
 
 /** One model per item of the card: what it asks, what the agent proposes, what can be chosen. */
 export function buildRowModels(card: Pick<InboxCard, 'kind' | 'askMessageId' | 'items' | 'metadata'>): RowModel[] {
   const answered = readAnswered(card);
-  return card.items.map((item, index) => describeItem(card, item, index, answered[index] ?? null));
+  const revisions = readRevisions(card);
+  return card.items.map((item, index) => {
+    const ans = answered[index] ?? null;
+    const revision = revisions[index] ?? ans?.answeredAt ?? null;
+    return describeItem(card, item, index, ans, revision);
+  });
 }
 
 /** The choices a row offers, in display order. Only what the server will accept. */
@@ -150,19 +191,23 @@ export function proposalLead(row: RowModel): string {
 }
 
 /**
- * True when a staged or reopened draft row was opened against an earlier server answer state
- * (or unanswered state) than the row now carries after a live SSE refresh or page reload.
+ * True when a staged or reopened draft row was opened against an earlier server revision
+ * (or legacy unknown revision when `baseAnsweredAt` is missing) than the row now carries
+ * after another tab answered, updated, or deferred it.
  */
 export function isRowDraftStale(
-  row: Pick<RowModel, 'answered'>,
+  row: Pick<RowModel, 'answered'> & { revision?: string | null },
   entry: RowDraft | undefined,
   isReopened: boolean
 ): boolean {
-  if (!entry || entry.baseAnsweredAt === undefined) return false;
-  const hasEdits = isReopened || entry.choice !== null || entry.text.trim().length > 0;
+  const hasEdits =
+    isReopened || Boolean(entry && (entry.choice !== null || entry.text.trim().length > 0));
   if (!hasEdits) return false;
-  const currentAnsweredAt = row.answered ? row.answered.answeredAt : null;
-  return currentAnsweredAt !== entry.baseAnsweredAt;
+  const currentRevision = rowRevision(row);
+  // Legacy drafts (saved before `baseAnsweredAt` existed) have unknown provenance (`null`),
+  // so any server answer or revision triggers a conflict instead of silently adopting it.
+  const baseRevision = entry?.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
+  return currentRevision !== baseRevision;
 }
 
 /** A row still needs the operator: not answered yet, opened again, or holding a stale staged edit. */
@@ -190,18 +235,50 @@ export function canTakeAllDefaults(rows: RowModel[], draft: DecisionDraft): bool
   return pending.length > 0 && pending.every((row) => row.accept === 'default');
 }
 
+/**
+ * Resolves a stale per-row conflict when the operator clicks "Review latest":
+ * - When another tab saved a confirmed answer (`row.answered !== null`), drops the stale draft
+ *   for that row and collapses it back to the confirmed answer.
+ * - When another tab deferred the item (`row.answered === null`), clears the reopened/stale flag
+ *   and syncs `baseAnsweredAt` to the latest `row.revision` so Send re-enables immediately.
+ */
+export function applyReviewLatestToDraft(
+  row: Pick<RowModel, 'index' | 'answered'> & { revision?: string | null },
+  draft: DecisionDraft
+): DecisionDraft {
+  const index = row.index;
+  const nextReopened = draft.reopened.filter((n) => n !== index);
+  const existing = draft.rows[String(index)];
+  if (row.answered !== null || !existing || (existing.choice === null && existing.text.trim() === '')) {
+    const rest = { ...draft.rows };
+    delete rest[String(index)];
+    return { ...draft, rows: rest, reopened: nextReopened };
+  }
+  return {
+    ...draft,
+    rows: {
+      ...draft.rows,
+      [String(index)]: { ...existing, baseAnsweredAt: rowRevision(row) },
+    },
+    reopened: nextReopened,
+  };
+}
+
 /** Mark every safe row as "use default" without touching rows the operator already set. */
 export function selectSafeDefaults(rows: RowModel[], draft: DecisionDraft): DecisionDraft {
   const next: Record<string, RowDraft> = { ...draft.rows };
   for (const row of safeDefaultRows(rows, draft)) {
     const current = next[String(row.index)];
     if (current?.choice) continue;
+    const isReopened = draft.reopened.includes(row.index);
+    const hasLegacyDraft =
+      isReopened || Boolean(current && (current.choice !== null || current.text.trim().length > 0));
     const baseAnsweredAt =
       current?.baseAnsweredAt !== undefined
         ? current.baseAnsweredAt
-        : row.answered
-          ? row.answered.answeredAt
-          : null;
+        : hasLegacyDraft
+          ? null
+          : rowRevision(row);
     next[String(row.index)] = { choice: 'default', text: current?.text ?? '', baseAnsweredAt };
   }
   return { ...draft, rows: next };
@@ -227,11 +304,7 @@ export function buildSelections(rows: RowModel[], draft: DecisionDraft): BuiltSe
     if (!entry?.choice) continue;
     if (!choicesFor(row).includes(entry.choice)) continue;
     const expectedPriorAnsweredAt =
-      entry.baseAnsweredAt !== undefined
-        ? entry.baseAnsweredAt
-        : row.answered
-          ? row.answered.answeredAt
-          : null;
+      entry.baseAnsweredAt !== undefined ? entry.baseAnsweredAt : null;
     if (entry.choice === 'override') {
       const text = entry.text.trim();
       if (!text) {
@@ -294,6 +367,22 @@ export function reconcileDecisionDraftAfterConflict(args: {
   }
 
   const latestAnswered = readAnswered(refreshedCard);
+  const latestRevisions = readRevisions(refreshedCard);
+  const priorBaseFor = (idx: number): string | null | undefined => {
+    const fromPrev =
+      previousDraft && (previousDraft.askMessageId ?? null) === refreshedAskId
+        ? previousDraft.rows[String(idx)]?.baseAnsweredAt
+        : undefined;
+    if (fromPrev !== undefined) return fromPrev;
+    const fromSubmitted = submittedDecisions.find((s) => s.index === idx)?.expectedPriorAnsweredAt;
+    return fromSubmitted;
+  };
+  const revisionChanged = (idx: number): boolean => {
+    const latestRev = latestRevisions[idx] ?? null;
+    if (!latestRev) return false;
+    const prior = priorBaseFor(idx) ?? null;
+    return latestRev !== prior;
+  };
   const nextRows: Record<string, RowDraft> = {};
 
   // 1. Seed from the pre-submit draft (if it belonged to this same ask).
@@ -301,22 +390,26 @@ export function reconcileDecisionDraftAfterConflict(args: {
     for (const [key, row] of Object.entries(previousDraft.rows)) {
       const idx = Number(key);
       if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
-      if (latestAnswered[idx]) continue;
+      if (latestAnswered[idx] || revisionChanged(idx)) continue;
       if (row.choice === null && row.text.trim() === '') continue;
-      nextRows[key] = { choice: row.choice, text: row.text, baseAnsweredAt: null };
+      nextRows[key] = {
+        choice: row.choice,
+        text: row.text,
+        baseAnsweredAt: latestRevisions[idx] ?? null,
+      };
     }
   }
 
   // 2. Include any still-unanswered items from the rejected payload (covers Take all defaults too).
   for (const sel of submittedDecisions) {
     if (!Number.isInteger(sel.index) || sel.index < 0 || sel.index >= refreshedCard.items.length) continue;
-    if (latestAnswered[sel.index]) continue;
+    if (latestAnswered[sel.index] || revisionChanged(sel.index)) continue;
     const key = String(sel.index);
     if (nextRows[key]?.choice) continue;
     nextRows[key] = {
       choice: sel.choice,
       text: sel.choice === 'override' ? (sel.overrideText ?? '') : (nextRows[key]?.text ?? ''),
-      baseAnsweredAt: null,
+      baseAnsweredAt: latestRevisions[sel.index] ?? null,
     };
   }
 
@@ -327,7 +420,12 @@ export function reconcileDecisionDraftAfterConflict(args: {
       if (!Number.isInteger(idx) || idx < 0 || idx >= refreshedCard.items.length) continue;
       if (latestAnswered[idx]) continue;
       if (row.choice === null && row.text.trim() === '') continue;
-      nextRows[key] = { choice: row.choice, text: row.text, baseAnsweredAt: null };
+      nextRows[key] = {
+        choice: row.choice,
+        text: row.text,
+        baseAnsweredAt:
+          row.baseAnsweredAt !== undefined ? row.baseAnsweredAt : (latestRevisions[idx] ?? null),
+      };
     }
   }
 
@@ -371,6 +469,24 @@ export function selectedDecisionAsk(
     if (ask) return ask;
   }
   return null;
+}
+
+/**
+ * True when the active decision surface spans more than one item (`|unansweredIndices ∪ selectedIndices| > 1`),
+ * matching the server's `[Re: ...]` reply-context rule when reopening an answered item alongside an unanswered one.
+ */
+export function hasMultipleDecisionAsksInPlay(
+  rows: Pick<RowModel, 'index' | 'answered'>[],
+  selections: Pick<DecisionSelection, 'index'>[]
+): boolean {
+  const active = new Set<number>();
+  for (const row of rows) {
+    if (row.answered === null) active.add(row.index);
+  }
+  for (const sel of selections) {
+    active.add(sel.index);
+  }
+  return active.size > 1;
 }
 
 export function decisionContextCard<
