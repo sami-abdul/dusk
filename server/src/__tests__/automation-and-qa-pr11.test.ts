@@ -38,6 +38,7 @@ const workspaces = [{
 let directory: string;
 let server: Awaited<ReturnType<typeof createApp>>;
 const file = (name: string) => path.join(directory, name);
+const stubEmptyHistory = () => fs.writeFileSync(file('reader.cjs'), '#!/bin/sh\necho "[]"\n', { mode: 0o700 });
 const start = (disableTimer = true, dbPath = ':memory:') => createApp({
   disableTimer, dbPath, uploadsDir: file('uploads'),
   configOverride: {
@@ -440,6 +441,7 @@ describe('Guarding writes from stale tabs', () => {
   });
 
   it('rejects replayed request IDs while a clarification keeps the ask open and closes an explicit answer', async () => {
+    stubEmptyHistory();
     const send = mockSend();
     seed('open', 'Choose a colour', { items: [{
       ask: 'Choose a colour', defaultAction: 'Use blue', hasDefault: true, deadlinePkt: null, reversible: true,
@@ -457,6 +459,7 @@ describe('Guarding writes from stale tabs', () => {
   });
 
   it('keeps drafts, grants, and partially answered asks open during clarification', async () => {
+    stubEmptyHistory();
     mockSend();
     seed('outbound', 'Confirm draft', { kind: 'outbound_draft' });
     seed('login', 'Sign in', { kind: 'auth_grant' });
@@ -488,6 +491,7 @@ describe('Guarding writes from stale tabs', () => {
   });
 
   it('checks the full draft hash and closes only the matching contact in this thread', async () => {
+    stubEmptyHistory();
     const send = mockSend();
     for (const [id, draftContact] of [['one', 'Partner One'], ['two', 'partner   two '], ['different', 'Partner Two']]) {
       seed(id, 'Draft ' + id, { kind: 'outbound_draft', metadata: { draftContact },
@@ -961,6 +965,7 @@ describe('Final QA hardening regressions', () => {
   });
 
   it('enforces Round 1 review security, idempotency, redaction, health, and automation guards', async () => {
+    stubEmptyHistory();
     // 1. Leading-hyphen effort rejected by PATCH /api/automation/settings
     expect((await patch({ effort: '--dangerously-skip' })).statusCode).toBe(400);
 
@@ -1063,6 +1068,7 @@ describe('Final QA hardening regressions', () => {
   });
 
   it('keeps paired confirmation writes atomic and persists receipts across restart, clock jump, and cross-view retry', async () => {
+    stubEmptyHistory();
     const dbFile = file('restart-confirm.sqlite');
     let dispatchCount = 0;
     const spy = vi.spyOn(dispatch, 'dispatchToT3Thread').mockImplementation(async () => {
@@ -1521,6 +1527,7 @@ else console.log('[]');
   });
 
   it('guards distinct identical-body drafts, uncertain cross-view locks, durable receipt reporting, 10m retry, cannot_serve, and RUNNING auth blocks', async () => {
+    stubEmptyHistory();
     const t0 = '2026-12-19T10:00:00.000Z';
     const t1 = '2026-12-19T10:01:00.000Z';
     const t2 = '2026-12-19T10:02:00.000Z';
@@ -1761,6 +1768,7 @@ else console.log('[]');
   });
 
   it('covers Round 6 decision isolation, snooze confirmation, legacy pairing, durable pre-dispatch receipts, PR links, and real-host auth errors', async () => {
+    stubEmptyHistory();
     const t0 = '2026-12-19T10:00:00.000Z';
     const t1 = '2026-12-19T10:01:00.000Z';
     const t2 = '2026-12-19T10:02:00.000Z';

@@ -104,6 +104,24 @@ function matchesCardExpectations(card: InboxCard, expected: z.infer<typeof cardE
     (expected.expectedAskMessageId === undefined || (card.askMessageId ?? null) === expected.expectedAskMessageId);
 }
 
+function nativeInputRequest(card?: InboxCard | null) {
+  const request = card?.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
+  return (request?.type ?? request?.kind) === 'user_input_request' ? request : undefined;
+}
+
+function promptQuestionsHash(request: Record<string, unknown>): string {
+  return String(request.questionsHash ?? computeQuestionsHash(normalizeRuntimeQuestions(request.questions))).toLowerCase();
+}
+
+const staleReplyQuestions = {
+  error: 'The pending T3 prompt changed or completed. Refresh before replying.',
+  staleQuestions: true, dispatchFailedBeforeDelivery: true,
+};
+
+function cardItemsMatch(card: InboxCard, hashes: readonly string[]): boolean {
+  return card.items.length === hashes.length && card.items.every((item, i) => hashDecisionItem(item) === hashes[i]);
+}
+
 export { isAuthFollowUp } from './collectors/t3.js';
 
 function directActionType(part: Record<string, unknown>): 'secret_request' | 'approval_request' | null {
@@ -115,30 +133,42 @@ function directActionType(part: Record<string, unknown>): 'secret_request' | 'ap
   return null;
 }
 
-function listConfirmsAbsent(result: unknown, threadId: string, requestId: string, turnItemId?: string): boolean {
+function listedRequestState(
+  result: unknown, threadId: string, requestId: string, turnItemId: string | undefined, questionsHash: string
+): 'absent' | 'pending' | 'unknown' {
   const { failed, malformed, parts } = inspectT3Result(result);
-  if (failed || malformed) return false;
-  let verified = false;
+  if (failed || malformed) return 'unknown';
+  let listed: boolean | undefined;
+  let referenced = false;
   for (const part of parts) {
-    if ('threadId' in part && part.threadId !== threadId) return false;
-    if (part.requestId === requestId) return false;
-    // A turn-only entry cannot prove absence without a local turn ID.
-    if ('turnItemId' in part && (turnItemId ? part.turnItemId === turnItemId : !part.requestId)) return false;
-    if ('requestIds' in part) {
-      if (!Array.isArray(part.requestIds) ||
-          part.requestIds.some((id) => !isValidRuntimeRequestId(id) || id === requestId)) return false;
-      verified = true;
+    if ('threadId' in part && part.threadId !== threadId) return 'unknown';
+    if (part.requestId === requestId) {
+      referenced = true;
+      if (directActionType(part) || (turnItemId && 'turnItemId' in part && part.turnItemId !== turnItemId) ||
+          ('questionsHash' in part && part.questionsHash !== questionsHash) ||
+          ('questions' in part && computeQuestionsHash(normalizeRuntimeQuestions(part.questions)) !== questionsHash) ||
+          ('status' in part && !['waiting', 'pending', 'in_progress'].includes(String(part.status)))) return 'unknown';
+    } else if ('turnItemId' in part && (turnItemId ? part.turnItemId === turnItemId : !part.requestId)) {
+      // A turn alone cannot confirm the request ID, or prove its absence.
+      return 'unknown';
     }
-    for (const key of ['items', 'requests']) {
+    for (const key of ['requestIds', 'items', 'requests']) {
       if (!(key in part)) continue;
       const items = part[key];
-      if (!Array.isArray(items) || items.some((item) =>
-        !item || typeof item !== 'object' || !isValidRuntimeRequestId(item.requestId ?? item.turnItemId)
-      )) return false;
-      verified = true;
+      if (!Array.isArray(items)) return 'unknown';
+      let contains = false;
+      for (const item of items) {
+        const id = key === 'requestIds' ? item : item?.requestId;
+        if (!isValidRuntimeRequestId(id ?? item?.turnItemId)) return 'unknown';
+        if (id === requestId) contains = true;
+      }
+      // Structured and text representations must agree before either outcome is safe.
+      if (listed !== undefined && listed !== contains) return 'unknown';
+      listed = contains;
     }
   }
-  return verified;
+  if (listed) return 'pending';
+  return listed === false && !referenced ? 'absent' : 'unknown';
 }
 
 function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
@@ -377,19 +407,10 @@ export async function createApp(opts?: {
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
-  // A history reader may serve a projection outside t3DataDir. Once a source
-  // has been seen, losing access to it must never disable the prompt check.
+  // A configured reader can serve an external projection. Even on cold start
+  // a missing or inaccessible reader must fail the live check before sending.
   function hasHistorySource(): boolean {
-    if (getT3DbChangeSignature(config) !== null || store.getMeta('t3_coverage')) return true;
-    const reader = config.t3HistoryBin;
-    if (!reader) return false;
-    if (!reader.includes(path.sep)) return true; // execFile resolves bare commands on PATH.
-    try {
-      fs.accessSync(reader, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
+    return Boolean(config.t3HistoryBin || getT3DbChangeSignature(config) !== null || store.getMeta('t3_coverage'));
   }
   let historySeen = hasHistorySource();
 
@@ -433,9 +454,7 @@ export async function createApp(opts?: {
 
     // A direct answer may target only the same question the operator saw.
     const [row] = result.rows;
-    const expectedHash = String(
-      target.questionsHash ?? computeQuestionsHash(normalizeRuntimeQuestions(target.questions))
-    ).toLowerCase();
+    const expectedHash = promptQuestionsHash(target);
     const questions = normalizeRuntimeQuestions(row?.questions_json);
     const liveHash = questions.length ? computeQuestionsHash(questions).toLowerCase() : '';
     if (!row || !(target.turnItemId || target.requestId) ||
@@ -458,15 +477,18 @@ export async function createApp(opts?: {
     card?: InboxCard,
     opts?: { allowNativeRetry?: boolean; onNativeLock?: (lock: NativePromptLock) => void }
   ): Promise<boolean> {
+    const target = nativeInputRequest(card);
     if (hasInFlightPendingRequestForThread(threadId)) {
       reply.code(409).send({
         error: 'A response to the pending T3 prompt on this thread is already in flight. Wait for it to finish before sending another message.',
+        ...(target && normalizeRuntimeQuestions(target.questions).length > 1 && {
+          requiresT3Action: true,
+          threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${threadId}`,
+        }),
         dispatchFailedBeforeDelivery: true,
       });
       return true;
     }
-    const request = card?.metadata.t3RuntimeRequest as Record<string, unknown> | undefined;
-    const target = (request?.type ?? request?.kind) === 'user_input_request' ? request : undefined;
     const cached = () => store.hasWaitingNativePrompt(threadId, target && card?.id);
     if (!cached()) {
       const live = await livePromptState(threadId, target);
@@ -478,10 +500,7 @@ export async function createApp(opts?: {
         return true;
       }
       if (live.status === 'changed') {
-        reply.code(409).send({
-          error: 'The pending T3 prompt changed or completed. Refresh before replying.',
-          dispatchFailedBeforeDelivery: true,
-        });
+        reply.code(409).send(staleReplyQuestions);
         return true;
       }
       if (live.status === 'multi_question') {
@@ -1175,8 +1194,7 @@ export async function createApp(opts?: {
     if (!fresh) return false;
     if (fresh.status !== 'open' && !(allowSnoozed && fresh.status === 'snoozed')) return false;
     if ((fresh.askMessageId ?? null) !== expectedAskMessageId) return false;
-    if (fresh.items.length !== expectedItemHashes.length) return false;
-    return fresh.items.every((it, idx) => hashDecisionItem(it) === expectedItemHashes[idx]);
+    return cardItemsMatch(fresh, expectedItemHashes);
   };
 
   // Health probe
@@ -1338,6 +1356,11 @@ export async function createApp(opts?: {
         confirmNotDelivered: z.boolean().optional().default(false),
         lane: z.enum(['min', 'max']).nullable().optional(),
         expectedAskMessageId: z.string().max(200).nullable().optional(),
+        expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
+        expectedItems: z.array(z.object({
+          ask: z.string(), defaultAction: z.string().optional().default(''), deadlinePkt: z.string().nullable().optional(),
+        })).max(64).optional(),
+        expectedItemHashes: z.array(z.string()).max(64).optional(),
         attachments: z
           .array(z.object({ path: z.string().min(1).max(512) }))
           .max(10)
@@ -1355,6 +1378,33 @@ export async function createApp(opts?: {
     const nativeLockState: { lock: NativePromptLock | null } = { lock: null };
     try {
       const card = store.getCardById(id);
+      // A sync can replace the proposal or prompt in place without changing
+      // the ask message ID. Check the client's version again after each read.
+      const clientItems = body.expectedItems?.map(hashDecisionItem);
+      const clientHash = body.expectedQuestionsHash?.toLowerCase() ?? null;
+      const originalPrompt = nativeInputRequest(card);
+      const rejectStaleReply = (current: InboxCard | null) => {
+        const prompt = nativeInputRequest(current);
+        if (body.expectedQuestionsHash !== undefined && (
+          clientHash !== (prompt ? promptQuestionsHash(prompt) : null) ||
+          (prompt && (current?.status !== 'open' || !current.threadId ||
+            current.threadId !== card?.threadId ||
+            prompt.requestId !== originalPrompt?.requestId || prompt.turnItemId !== originalPrompt?.turnItemId))
+        )) {
+          reply.code(409).send(staleReplyQuestions);
+          return true;
+        }
+        if (current && ((clientItems && !cardItemsMatch(current, clientItems)) ||
+            (body.expectedItemHashes && !cardItemsMatch(current, body.expectedItemHashes)))) {
+          reply.code(409).send({
+            error: 'The ask or proposed action changed. Refresh and review before replying.',
+            dispatchFailedBeforeDelivery: true,
+          });
+          return true;
+        }
+        return false;
+      };
+      if (rejectStaleReply(card)) return reply;
       if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (card.status !== 'open') return reply.code(409).send({ error: 'This card is no longer open' });
       if (
@@ -1485,6 +1535,7 @@ export async function createApp(opts?: {
         finalMessage = await contextualReply(card, finalMessage);
       }
       const preDispatchCard = store.getCardById(id);
+      if (rejectStaleReply(preDispatchCard)) return reply;
       if (
         !preDispatchCard ||
         preDispatchCard.status !== 'open' ||
@@ -1606,6 +1657,7 @@ export async function createApp(opts?: {
           return reply;
         }
         const latest = store.getCardById(id);
+        if (rejectStaleReply(latest)) return reply;
         if (latest?.threadId !== card.threadId || !cardAskStillMatches(latest, expectedAskMsgId, expectedItemHashes)) {
           return reply.code(409).send({ error: 'The ask changed or closed. Refresh before replying.' });
         }
@@ -1620,7 +1672,19 @@ export async function createApp(opts?: {
         // 'uncertain' receipt BEFORE spawning t3 so mid-dispatch storage failures or crashes never
         // lose restart protection across views or between /reply and /respond.
         let dispatchId: string;
+        let claimedPrompt = false;
         try {
+          if (nativePromptLock && !nativePromptLock.hadPriorUncertain) {
+            claimedPrompt = store.claimT3ConfirmReceipts(nativePromptLock.uncertainKeys);
+            if (!claimedPrompt) {
+              releaseUndelivered(requestKey);
+              return reply.code(409).send({
+                error: 'A response for this pending T3 prompt was already attempted. Check the thread in T3.',
+                requiresT3Action: true, threadLink: `t3-thread://v2/${config.t3EnvironmentId}/${card.threadId}`,
+                dispatchFailedBeforeDelivery: true,
+              });
+            }
+          }
           dispatchId = retry?.id ?? store.recordDispatchedReply(
             card.threadId,
             card.id,
@@ -1636,7 +1700,7 @@ export async function createApp(opts?: {
               throw new Error('Failed to persist confirmation reservation');
             }
           }
-          if (nativePromptLock && !store.recordT3ConfirmReceipts(nativePromptLock.uncertainKeys, 'uncertain')) {
+          if (nativePromptLock?.hadPriorUncertain && !store.recordT3ConfirmReceipts(nativePromptLock.uncertainKeys, 'uncertain')) {
             throw new Error('Failed to persist pending prompt reservation');
           }
         } catch (err) {
@@ -1644,7 +1708,7 @@ export async function createApp(opts?: {
           if (confirmReceiptKeys.length > 0 && !hadPriorUncertainReceipt) {
             clearInMemoryConfirmReceipts(confirmReceiptKeys);
           }
-          if (nativePromptLock && !nativePromptLock.hadPriorUncertain) {
+          if (nativePromptLock && claimedPrompt) {
             try {
               store.clearT3ConfirmReceipts(nativePromptLock.uncertainKeys);
             } catch {
@@ -1676,7 +1740,7 @@ export async function createApp(opts?: {
             }
           }
           recordFailedAttempt(requestKey, preDelivery);
-          if (preDelivery && nativePromptLock && !nativePromptLock.hadPriorUncertain) {
+          if (preDelivery && nativePromptLock && claimedPrompt) {
             try {
               store.clearT3ConfirmReceipts(nativePromptLock.uncertainKeys);
             } catch {
@@ -1841,23 +1905,27 @@ export async function createApp(opts?: {
       })
       .parse(req.body);
 
+    const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
+      error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
+      requiresT3Action: true,
+      threadLink: current.threadId ? `t3-thread://v2/${config.t3EnvironmentId}/${current.threadId}` : current.threadLink,
+      dispatchFailedBeforeDelivery: true,
+    });
+    const card = store.getCardById(id);
+    if (!card) return reply.code(404).send({ error: 'Card not found' });
+    if (card.metadata.t3RuntimeRequest) return rejectNativeDecision(card);
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card' });
     }
     inFlightCardMutations.add(id);
     try {
-      const card = store.getCardById(id);
-      if (!card) return reply.code(404).send({ error: 'Card not found' });
       if (card.status !== 'open') {
         return reply.code(409).send({ error: `Card is already ${card.status}` });
       }
       const decideRequestKey = clientRequestKey(body.clientRequestId, 'decide', id);
       const expectedAskMsgId = card.askMessageId ?? null;
       const expectedItemHashes = card.items.map((it) => hashDecisionItem(it));
-      const isNativeRuntimeReq = Boolean(card.metadata?.t3RuntimeRequest);
-
-      const payload = isNativeRuntimeReq ? { ...body, markDone: false } : body;
-      const composed = validateAndComposeDecisions(card, payload, uploadsDir);
+      const composed = validateAndComposeDecisions(card, body, uploadsDir);
       if (!composed.ok) {
         return reply.code(composed.status).send({ error: composed.error });
       }
@@ -1872,7 +1940,7 @@ export async function createApp(opts?: {
         }
         return {
           ok: true as const,
-          ...mergeDecisionProgress(latest, payload, current, composed.nextAnsweredDecisions),
+          ...mergeDecisionProgress(latest, body, current, composed.nextAnsweredDecisions),
         };
       };
 
@@ -1901,6 +1969,7 @@ export async function createApp(opts?: {
         if (!retry?.messageId && await blockWaitingPrompt(reply, card.threadId, card)) return reply;
         // Recheck the ask after all asynchronous history reads.
         const beforeDispatch = store.getCardById(id);
+        if (beforeDispatch?.metadata.t3RuntimeRequest) return rejectNativeDecision(beforeDispatch);
         if (
           beforeDispatch?.threadId !== card.threadId ||
           beforeDispatch.status !== 'open' ||
@@ -1942,7 +2011,7 @@ export async function createApp(opts?: {
         messageId = extractDispatchedMessageId(res.stdout);
         const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
         try {
-          const recover = !res.ok && !preDelivery && composed.allResolved && !isNativeRuntimeReq && card.kind !== 'outbound_draft';
+          const recover = !res.ok && !preDelivery && composed.allResolved && card.kind !== 'outbound_draft';
           store.finalizeDispatchedReply(dispatchId, messageId, recover);
         } catch (err) {
           console.warn('[decide] finalizeDispatchedReply failed after T3 delivery:', err);
@@ -1966,7 +2035,7 @@ export async function createApp(opts?: {
       // Guard post-dispatch state update: only record progress or close if the same ask is still active
       // and the card is not a live native T3 runtime request.
       const freshCard = store.getCardById(card.id);
-      const progress = freshCard && cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes)
+      const progress = freshCard && !freshCard.metadata.t3RuntimeRequest && cardAskStillMatches(freshCard, expectedAskMsgId, expectedItemHashes)
         ? progressFor(freshCard) : null;
       const stillSameAsk = progress?.ok === true;
       let resolvedNow = false;
@@ -1975,7 +2044,7 @@ export async function createApp(opts?: {
           ...freshCard.metadata,
           answeredDecisions: progress.nextAnsweredDecisions,
         });
-        if (progress.allResolved && !isNativeRuntimeReq) {
+        if (progress.allResolved) {
           store.updateCardStatus(card.id, 'done', {
             resolutionNote: composed.message.slice(0, 140),
           });
@@ -3041,8 +3110,15 @@ export async function createApp(opts?: {
         });
       }
 
+      // Claim the entire question after the asynchronous reads. A second
+      // instance may have answered since our initial receipt check.
       try {
-        store.assertWritable();
+        if (!store.claimT3ConfirmReceipts(scopeKeys)) {
+          return reply.code(409).send({
+            error: 'This response was already attempted. Check the pending request in T3.',
+            dispatchFailedBeforeDelivery: true,
+          });
+        }
       } catch (err) {
         return reply.code(503).send({
           error:
@@ -3052,14 +3128,6 @@ export async function createApp(opts?: {
         });
       }
 
-      // Reserve this question before dispatch. A lost reply must block a
-      // second write even after a restart or a retry with a new client token.
-      if (!store.recordT3ConfirmReceipts(scopeKeys, 'uncertain')) {
-        return reply.code(503).send({
-          error: 'Could not reserve this answer. No answer was submitted.',
-          dispatchFailedBeforeDelivery: true,
-        });
-      }
       const releaseQuestion = () => {
         try {
           store.clearT3ConfirmReceipts(scopeKeys);
@@ -3154,7 +3222,10 @@ export async function createApp(opts?: {
         { action: 'list', threadId },
         { timeoutMs: 5_000, rawResult: true }
       );
-      let stillPending = !listRes.ok || !listConfirmsAbsent(listRes.data, threadId, requestId, expectedTurnItemId);
+      const listed = listRes.ok
+        ? listedRequestState(listRes.data, threadId, requestId, expectedTurnItemId, expectedHash)
+        : 'unknown';
+      let stillPending = listed !== 'absent';
       const afterLookup = await lookupT3RuntimeRequest(config, threadId, requestId);
       if (!listRes.ok && listRes.runtimeModeEscalationDenied) {
         stillPending = !matchesInput(afterLookup) || !afterLookup.terminal;
@@ -3164,14 +3235,16 @@ export async function createApp(opts?: {
            (expectedTurnItemId && afterLookup.turnItemId && afterLookup.turnItemId !== expectedTurnItemId))) {
         stillPending = true;
       }
-      if (!stillPending) {
+      // A failed list or a lagging projection can keep the card open without
+      // giving another tab permission to submit a second answer.
+      if (idempRecorded && listed === 'pending' && (!afterLookup.found || waitingForInput(afterLookup))) {
+        releaseQuestion();
+      } else {
         try {
           store.recordT3ConfirmReceipts(scopeKeys, 'confirmed');
         } catch {
           // Keep the prior uncertain scope key in place if storage is momentarily read-only.
         }
-      } else if (idempRecorded) {
-        releaseQuestion();
       }
 
       if (!stillPending && matchingCard) {

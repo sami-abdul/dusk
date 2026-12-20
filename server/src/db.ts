@@ -107,6 +107,8 @@ export class Store {
       }
     }
     this.db = new DatabaseSync(dbPath);
+    // Let a concurrent inbox worker finish a short write before checking its receipts.
+    this.db.exec('PRAGMA busy_timeout = 1000;');
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.migrate();
@@ -954,8 +956,11 @@ export class Store {
         : existing.askCreatedAt;
 
       isNew = isReopenedEpisode;
+      // Keep the closed ask's ID and time together until the PR snapshot catches up.
+      const heldByPr = keepStatus && existing.status === 'done' && existing.resolutionNote === 'pr_closed';
       input = {
         ...input, priority: nextPriority, score: nextScore, status: nextStatus,
+        askMessageId: heldByPr ? existing.askMessageId : input.askMessageId,
         askCreatedAt: nextAskCreatedAt, snoozedUntil: nextSnoozedUntil,
         resolvedAt: nextResolvedAt, resolutionNote: nextResolutionNote, metadata: mergedMetadata,
       };
@@ -2969,6 +2974,23 @@ export class Store {
 
   hasT3ConfirmReceipt(keys: readonly string[]): boolean {
     return this.getT3ConfirmReceiptStatus(keys) === 'confirmed';
+  }
+
+  /** Claim all aliases under one BEGIN IMMEDIATE. Only a competing receipt returns false. */
+  claimT3ConfirmReceipts(keys: readonly string[], status: 'uncertain' = 'uncertain'): boolean {
+    if (!keys.length) return true;
+    const conflict = new Error('A T3 receipt already exists');
+    try {
+      return this.transaction(() => {
+        const exists = this.db.prepare('SELECT 1 FROM t3_confirm_receipts WHERE receipt_key = ?');
+        if (keys.some((key) => exists.get(key))) throw conflict;
+        if (!this.recordT3ConfirmReceipts(keys, status)) throw new Error('Could not persist T3 receipts');
+        return true;
+      });
+    } catch (err) {
+      if (err === conflict) return false;
+      throw err;
+    }
   }
 
   recordT3ConfirmReceipts(

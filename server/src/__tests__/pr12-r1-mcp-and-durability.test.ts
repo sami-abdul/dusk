@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
 import * as t3 from '../collectors/t3.js';
 import * as runtime from '../collectors/t3-runtime-requests.js';
+import { Store } from '../db.js';
 import { createApp } from '../index.js';
 import { extractValidAnsweredDecisions, hashDecisionItem, validateAndComposeDecisions } from '../services/decisions.js';
 import { getProviderCatalog, ProviderCatalogService } from '../services/provider-catalog.js';
@@ -36,6 +37,10 @@ let server: Awaited<ReturnType<typeof createApp>> | undefined;
 
 function fixtureCli(script: string) {
   fs.writeFileSync(file('fixture-cli.cjs'), '#!/usr/bin/env node\n' + script + '\n', { mode: 0o700 });
+}
+
+function stubEmptyHistory() {
+  fs.writeFileSync(file('history.cjs'), '#!/bin/sh\necho "[]"\n', { mode: 0o700 });
 }
 
 function transport(tool: (action: string, args: Record<string, unknown>) => unknown): T3McpTransport {
@@ -159,6 +164,7 @@ describe('pending request validation across MCP representations', () => {
     if (completed) expect(server!.store.getCardById('card-one')?.metadata.t3RuntimeRequest).toMatchObject({ status: 'completed' });
     await open(mcp, dbPath);
     expect((await post()).statusCode).toBe(409);
+    expect((await post('second-tab')).statusCode).toBe(409);
     expect(calls).toEqual(['read', 'respond', 'list']);
     expect(JSON.parse(fs.readFileSync(file('calls'), 'utf8'))).toEqual([['thread', 'send', '--json', threadId, '-'], 'test']);
   });
@@ -497,6 +503,41 @@ describe('pending request validation across MCP representations', () => {
   });
 
   it.each([
+    new Error('socket hang up'), new DOMException('Timed out', 'TimeoutError'), {},
+    { ok: false, requestIds: [requestId] },
+    { structuredContent: { requestIds: [requestId] }, content: [{ type: 'text', text: '{' }] },
+    { threadId: 'other', requestIds: [requestId] },
+    { requestIds: [], data: { requestIds: [requestId] } },
+    { requests: [{ turnItemId }] },
+    { requestIds: [requestId, null] },
+    { items: [{ requestId, turnItemId: 'other' }] },
+    { items: [{ requestId, type: 'approval_request' }] },
+    { items: [{ requestId, questions: ['Replaced'] }] },
+    { requests: [{ requestId, status: 'completed' }] },
+  ])('keeps the whole question reserved across restart on inconclusive list evidence %j', async (list) => {
+    const dbPath = file('pending.sqlite');
+    const { post, mcp, calls, state } = await pending({ respond: sequenceResult, list }, requestId, dbPath);
+    expect((await post()).json()).toMatchObject({ resolved: false, stillPending: true });
+    await open(mcp, dbPath);
+    expect((await post('second-tab')).statusCode).toBe(409);
+    expect(state()).toBe('open');
+    expect(calls).toEqual(['read', 'respond', 'list']);
+  });
+
+  it.each([
+    { requestIds: [requestId] },
+    { structuredContent: { requests: [{ threadId, requestId, turnItemId, status: 'waiting' }] } },
+    textResult({ items: [{ requestId, turnItemId }] }),
+  ])('allows a new answer only when the list still contains the same request %j', async (list) => {
+    const { post, results, calls } = await pending({ list });
+    expect((await post()).json()).toMatchObject({ stillPending: true });
+    expect((await post()).statusCode).toBe(409);
+    results.list = { requestIds: [] };
+    expect((await post('second-tab')).json()).toMatchObject({ resolved: true });
+    expect(calls).toEqual(['read', 'respond', 'list', 'read', 'respond', 'list']);
+  });
+
+  it.each([
     ['failed read', { ...read, ok: false }, 502],
     ['failure inside content', { structuredContent: read, content: [jsonBlock({ data: { success: false } })] }, 502],
     ['nested error', { ...read, payload: { result: { error: 'failed' } } }, 502],
@@ -578,6 +619,50 @@ describe('pending request validation across MCP representations', () => {
 });
 
 describe('free-text replies while T3 is waiting for input', () => {
+  it.each(['proposal', 'count', 'hashes', 'during policy read', 'during prompt read'])(
+    'checks the proposal shown to the operator before reserving a reply: %s', async (change) => {
+      stubEmptyHistory();
+      const { app, store } = await open();
+      const input = cardInput();
+      const original = [{ ...input.items[0], defaultAction: 'Keep blue' }];
+      const replacement = [{ ...input.items[0], defaultAction: 'Switch to green' }];
+      const replace = () => store.upsertCard({ ...input, items: replacement });
+      store.upsertCard({ ...input, items: original });
+      if (change === 'during policy read') {
+        vi.spyOn(t3, 'checkThreadExclusionStatus').mockImplementationOnce(async () => {
+          replace();
+          return 'allowed';
+        });
+      } else if (change === 'during prompt read') {
+        vi.spyOn(t3, 'runT3Sql').mockImplementationOnce(async () => {
+          replace();
+          return { rows: [], error: null };
+        });
+      } else {
+        replace();
+      }
+      const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+      const reserve = vi.spyOn(store, 'reserveClientRequest');
+      const reply = (items: typeof original) => app.inject({
+        method: 'POST', url: '/api/cards/card-one/reply',
+        payload: {
+          message: 'Go ahead', clientRequestId: 'reply', expectedAskMessageId: input.askMessageId,
+          ...(change === 'hashes' ? { expectedItemHashes: items.map(hashDecisionItem) } : { expectedItems: items }),
+        },
+      });
+      const stale = await reply(change === 'count' ? [] : original);
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json()).toEqual({
+        error: 'The ask or proposed action changed. Refresh and review before replying.',
+        dispatchFailedBeforeDelivery: true,
+      });
+      expect(send).not.toHaveBeenCalled();
+      expect(reserve).not.toHaveBeenCalled();
+      expect((await reply(replacement)).statusCode).toBe(200);
+      expect(send).toHaveBeenCalledOnce();
+    }
+  );
+
   it('blocks a sibling approval before reserving it when a prompt appears during preflight', async () => {
     const { app, store } = await open();
     const input = cardInput();
@@ -908,7 +993,7 @@ process.stdout.write(JSON.stringify(rows));
 }
 
 describe('sync reconciliation', () => {
-  it('pr-wake reopens a PR card for a new ask even when it predates the local closure timestamp', async () => {
+  async function closedPrFixture() {
     const db = fixtureProjection();
     const { sync, store } = await open();
     const setPr = (state: string) => db.prepare(
@@ -927,6 +1012,11 @@ describe('sync reconciliation', () => {
     await refresh();
     const [closed] = store.listCards('done');
     expect(closed).toMatchObject({ askMessageId: 'ask-one', askCreatedAt: now, resolutionNote: 'pr_closed' });
+    return { store, setPr, ask, refresh, closed };
+  }
+
+  it('pr-wake reopens a PR card for a new ask even when it predates the local closure timestamp', async () => {
+    const { store, setPr, ask, refresh, closed } = await closedPrFixture();
     setPr('OPEN');
     await refresh();
     expect(store.getCardById(closed.id)).toMatchObject({ status: 'done', resolutionNote: 'pr_closed' });
@@ -937,6 +1027,21 @@ describe('sync reconciliation', () => {
       id: closed.id, askMessageId: 'ask-two', askCreatedAt: late, resolvedAt: null, resolutionNote: null,
     }]);
     expect(store.getCardById(closed.id)?.resolutionReason).toBeUndefined();
+  }, 15_000);
+
+  it('pr-wake preserves a repeated ask received while the PR still reports CLOSED and reopens it on OPEN', async () => {
+    const { store, setPr, ask, refresh, closed } = await closedPrFixture();
+    const repeatedAt = new Date(Date.parse(now) + 1_000).toISOString();
+    ask('ask-two', repeatedAt);
+    await refresh();
+    expect(store.getCardById(closed.id)).toMatchObject({
+      status: 'done', resolutionNote: 'pr_closed', askMessageId: 'ask-one', askCreatedAt: now,
+    });
+    setPr('OPEN');
+    await refresh();
+    expect(store.listCards('open')).toMatchObject([{
+      id: closed.id, askMessageId: 'ask-two', askCreatedAt: repeatedAt, resolutionNote: null, resolvedAt: null,
+    }]);
   }, 15_000);
 
   it.each([
@@ -962,6 +1067,7 @@ describe('sync reconciliation', () => {
   });
 
   it('preserves the version of an unchanged card after applying manual priority and partial decisions', async () => {
+    stubEmptyHistory();
     const { store, app } = await open();
     const input = cardInput();
     input.items.push({ ...input.items[0], ask: 'Second question' });
@@ -1115,6 +1221,54 @@ describe('sync reconciliation', () => {
     }
   }, 15_000);
 
+  it('keeps the legacy hash for an option without a description and includes description changes', () => {
+    const prompt = (description?: string) => [{ ...questions[0], options: [{ label: 'Blue', description }] }];
+    const legacy = 'c421366e0b633f2acdb28099249ea0d9d5886146f58072e3dd6421526873384f';
+    expect(hash(prompt())).toBe(legacy);
+    expect(hash(JSON.stringify(prompt()))).toBe(legacy);
+    expect(hash(prompt('Preview only'))).not.toBe(hash(prompt('Apply changes')));
+  });
+
+  it.each(['text', 'option description'])('rejects a stale plain reply after fast sync replaces only the %s', async (change) => {
+    const db = fixtureProjection();
+    const { store, sync, app } = await open();
+    const seed = (question: string, description: string) => {
+      const next = [{ id: 'target', question, options: [{ label: 'Blue', description }] }];
+      db.prepare("INSERT OR REPLACE INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)")
+        .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions: next }));
+      return hash(next);
+    };
+    const initial = seed('Choose a target', 'Preview only');
+    await sync.syncT3Fast({ force: true });
+    const card = store.getCardByFingerprint('t3-request:' + turnItemId)!;
+    expect(card.metadata.t3RuntimeRequest).toMatchObject({ questionsHash: initial });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const answer = (expectedQuestionsHash: string) => app.inject({
+      method: 'POST', url: `/api/cards/${card.id}/reply`,
+      payload: { message: 'Blue', clientRequestId: 'tab', expectedQuestionsHash },
+    });
+    const stale = {
+      error: 'The pending T3 prompt changed or completed. Refresh before replying.',
+      staleQuestions: true, dispatchFailedBeforeDelivery: true,
+    };
+    const next = change === 'text' ? seed('Choose a new target', 'Preview only') : seed('Choose a target', 'Apply changes');
+    // The projection has moved, but this process still has the original card.
+    const beforeSync = await answer(initial);
+    expect(beforeSync.statusCode).toBe(409);
+    expect(beforeSync.json()).toMatchObject(stale);
+    await sync.syncT3Fast({ force: true });
+    expect(store.getCardById(card.id)?.metadata.t3RuntimeRequest).toMatchObject({ questionsHash: next });
+    const afterSync = await answer(initial);
+    expect(afterSync.statusCode).toBe(409);
+    expect(afterSync.json()).toMatchObject(stale);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.db.prepare('SELECT * FROM client_request_reservations').all()).toEqual([]);
+    expect(store.db.prepare('SELECT * FROM t3_confirm_receipts').all()).toEqual([]);
+    expect(store.getRecentDispatchedReplies().size).toBe(0);
+    expect((await answer(next)).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  }, 15_000);
+
   it('detects changed ask text on legacy native cards without a hash', async () => {
     const { store } = await open();
     const original = { ...cardInput(), metadata: { t3RuntimeRequest: { turnItemId: requestId } } };
@@ -1190,6 +1344,7 @@ describe('individual decisions from two tabs', () => {
   const conflict = 'Item 1 was already answered or updated. Refresh to review the latest decision before sending.';
 
   async function decisionsFixture() {
+    stubEmptyHistory();
     const { app, store } = await open();
     const input = cardInput();
     const { card } = store.upsertCard({
@@ -1604,7 +1759,8 @@ const mutations = [
 ];
 
 describe('durable client request IDs', () => {
-  async function fixture() {
+  async function fixture({ missingReader = false } = {}) {
+    if (!missingReader && !fs.existsSync(file('history.cjs'))) stubEmptyHistory();
     const dbPath = file('requests.sqlite');
     const start = async () => {
       const { sync } = await open(undefined, dbPath);
@@ -1769,8 +1925,24 @@ describe('durable client request IDs', () => {
     expect((await submit(mutations[1])).statusCode).toBe(200);
   });
 
+  it.each(['missing', 'mode 0600'])('blocks a cold send with a configured but %s history reader', async (mode) => {
+    if (mode === 'mode 0600') fs.writeFileSync(file('history.cjs'), '#!/bin/sh\necho "[]"\n', { mode: 0o600 });
+    const { submit, send, keys } = await fixture({ missingReader: mode === 'missing' });
+    expect(t3.getT3DbChangeSignature(server!.config)).toBeNull();
+    expect(server!.store.getMeta('t3_coverage')).toBeNull();
+    const response = await submit(mutations[1]);
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
+    expect(send).not.toHaveBeenCalled();
+    expect(keys()).toEqual([]);
+    fixtureProjection('reader-only.sqlite');
+    fs.chmodSync(file('history.cjs'), 0o700);
+    expect((await submit(mutations[1])).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('question-interrupted verifies cached questions even after local completion and restart', async () => {
-    const { submit, send, keys, restart } = await fixture();
+    const { submit, send, keys, restart } = await fixture({ missingReader: true });
     server!.store.upsertCard({
       ...cardInput(), id: 'native', fingerprint: 'native',
       metadata: { t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash } },
@@ -1874,6 +2046,8 @@ describe('durable client request IDs', () => {
     ['Usage: t3 thread send <id> <message>', '', true],
     ['socket hang up', '', false],
     ['failed to connect: socket hang up', '', false],
+    ['failed to connect: WebSocket closed with code 1006', '', false],
+    ['cannot connect: WebSocket connection was closed with code 1011', '', false],
     ['cannot connect: ECONNRESET', '', false],
     ['failed to connect: EPIPE', '', false],
     ['failed to connect: premature close', '', false],
@@ -2471,6 +2645,163 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
     });
   }
 
+  it.each(['user_input_request', 'approval_request', 'secret_request'])('rejects /decide on a native %s before reservation', async (type) => {
+    seedNativePrompt(questions);
+    const { app, store } = await open();
+    const { card } = store.upsertCard({
+      ...cardInput(), metadata: { t3RuntimeRequest: { ...read, type, turnItemId, questionsHash: expectedQuestionsHash } },
+    });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const reserve = vi.spyOn(store, 'reserveClientRequest');
+    const response = await app.inject({
+      method: 'POST', url: `/api/cards/${card.id}/decide`,
+      payload: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }], clientRequestId: 'decision' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({
+      error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
+      requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one', dispatchFailedBeforeDelivery: true,
+    });
+    expect(reserve).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(store.getCardById(card.id)).toEqual(card);
+  });
+
+  it.each(['completed', 'ordinary card'])('rejects a supplied question hash after replacement or completion: %s', async (state) => {
+    const { app, store } = await open();
+    seedNativeCard(store, questions, expectedQuestionsHash);
+    if (state === 'completed') store.updateCardStatus('native', 'done');
+    else store.updateCardMetadata('native', {});
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const response = await app.inject({
+      method: 'POST', url: '/api/cards/native/reply', payload: { message: 'Blue', expectedQuestionsHash },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ staleQuestions: true, dispatchFailedBeforeDelivery: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('claims request and turn aliases together across two stores, including when only the last key conflicts', () => {
+    const dbPath = file('shared.sqlite');
+    const first = new Store(dbPath);
+    const second = new Store(dbPath);
+    try {
+      const aliases = ['pending-req:request', 'pending-req:turn'];
+      expect(first.getT3ConfirmReceiptInfo(aliases)).toBeNull();
+      expect(second.getT3ConfirmReceiptInfo(aliases)).toBeNull();
+      expect(first.claimT3ConfirmReceipts(aliases)).toBe(true);
+      expect(second.claimT3ConfirmReceipts(aliases)).toBe(false);
+      expect(second.claimT3ConfirmReceipts(['pending-req:other', aliases[1]])).toBe(false);
+      expect(first.getT3ConfirmReceiptInfo(['pending-req:other'])).toBeNull();
+      for (const key of aliases) expect(second.getT3ConfirmReceiptStatus([key])).toBe('uncertain');
+      expect(first.recordT3ConfirmReceipts(aliases, 'confirmed')).toBe(true);
+      expect(second.claimT3ConfirmReceipts(aliases)).toBe(false);
+      expect(second.getT3ConfirmReceiptStatus(aliases)).toBe('confirmed');
+    } finally {
+      second.close();
+      first.close();
+    }
+  });
+
+  it('rolls back every alias and returns 503 when SQLite rejects the second receipt', async () => {
+    seedNativePrompt(questions);
+    const { store, app } = await open();
+    seedNativeCard(store, questions, expectedQuestionsHash);
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    store.db.exec(`
+      CREATE TRIGGER fail_second_alias BEFORE INSERT ON t3_confirm_receipts
+      WHEN EXISTS (SELECT 1 FROM t3_confirm_receipts)
+      BEGIN SELECT RAISE(ABORT, 'write failed'); END;
+    `);
+    const answer = () => app.inject({
+      method: 'POST', url: '/api/cards/native/reply',
+      payload: { message: 'Green', expectedQuestionsHash, clientRequestId: 'retry' },
+    });
+    const refused = await answer();
+    expect(refused.statusCode).toBe(503);
+    expect(refused.json().dispatchFailedBeforeDelivery).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    expect(store.db.prepare('SELECT * FROM t3_confirm_receipts').all()).toEqual([]);
+    expect(store.db.prepare('SELECT * FROM client_request_reservations').all()).toEqual([]);
+    store.db.exec('DROP TRIGGER fail_second_alias');
+    expect((await answer()).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('prevents a delayed /respond from racing a plain reply through a second app on the same database', async () => {
+    seedNativePrompt(questions);
+    const dbPath = file('shared.sqlite');
+    const reading = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const mcp = asyncTransport(async (action) => {
+      calls.push(action);
+      if (action === 'read') {
+        reading.resolve();
+        await resume.promise;
+        return textResult(read);
+      }
+      return action === 'respond' ? sequenceResult : { requestIds: [] };
+    });
+    const first = await open(mcp, dbPath);
+    seedNativeCard(first.store, questions, expectedQuestionsHash);
+    const second = await createApp({
+      dbPath, disableTimer: true, configOverride: first.config, uploadsDir: dir, mcpTransport: mcp,
+    });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    try {
+      const delayed = first.app.inject({
+        method: 'POST', url: `/api/threads/${threadId}/requests/${requestId}/respond`,
+        payload: { answers: { target: 'Green' }, expectedQuestionsHash, clientRequestId: 'delayed' },
+      });
+      await reading.promise;
+      const winner = await second.app.inject({
+        method: 'POST', url: '/api/cards/native/reply',
+        payload: { message: 'Blue', expectedQuestionsHash, clientRequestId: 'winner' },
+      });
+      resume.resolve();
+      expect(winner.statusCode).toBe(200);
+      expect((await delayed).statusCode).toBe(409);
+      expect(send).toHaveBeenCalledOnce();
+      expect(calls).toEqual(['read']);
+    } finally {
+      resume.resolve();
+      await second.app.close();
+    }
+  });
+
+  it('preserves the winning claim when /reply loses after its receipt check', async () => {
+    seedNativePrompt(questions);
+    const dbPath = file('shared.sqlite');
+    const { app, store } = await open(undefined, dbPath);
+    seedNativeCard(store, questions, expectedQuestionsHash);
+    const winner = new Store(dbPath);
+    try {
+      const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+      const original = store.getT3ConfirmReceiptInfo.bind(store);
+      let aliases: readonly string[] = [];
+      vi.spyOn(store, 'getT3ConfirmReceiptInfo').mockImplementationOnce((keys) => {
+        const before = original(keys);
+        aliases = keys;
+        expect(winner.claimT3ConfirmReceipts(keys)).toBe(true);
+        return before;
+      });
+      const response = await app.inject({
+        method: 'POST', url: '/api/cards/native/reply',
+        payload: { message: 'Green', expectedQuestionsHash, clientRequestId: 'loser' },
+      });
+      expect(response.statusCode).toBe(409);
+      expect(response.json().dispatchFailedBeforeDelivery).toBe(true);
+      expect(send).not.toHaveBeenCalled();
+      expect(aliases).toHaveLength(2);
+      for (const key of aliases) expect(winner.getT3ConfirmReceiptStatus([key])).toBe('uncertain');
+      expect(store.db.prepare('SELECT * FROM client_request_reservations').all()).toEqual([]);
+      expect(store.getRecentDispatchedReplies().size).toBe(0);
+    } finally {
+      winner.close();
+    }
+  });
+
   it('blocks plain /reply on multi-question native prompts before, during held /respond, and after 403 full-access refusal', async () => {
     const { qHash } = seedNativePrompt(multiQuestions);
     let respondEntered!: () => void;
@@ -2524,9 +2855,12 @@ describe('native prompt two-path and multi-question overlap (native-overlap & na
       url: '/api/cards/native/reply',
       payload: { message: 'When are we starting?' },
     });
-    expect(plainDuring.statusCode).toBe(409);
-    expect(send).not.toHaveBeenCalled();
     releaseRespond(modeDenied);
+    expect(plainDuring.statusCode).toBe(409);
+    expect(plainDuring.json()).toMatchObject({
+      requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one', dispatchFailedBeforeDelivery: true,
+    });
+    expect(send).not.toHaveBeenCalled();
     const respond1 = await respond1Promise;
     expect(respond1.statusCode).toBe(403);
     expect(respond1.json()).toMatchObject({ requiresT3Action: true });

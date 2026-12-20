@@ -82,6 +82,7 @@ function serverConnectionFailed(code: number | null, stdout: string, stderr: str
   // A broken connection can follow a successful write, even if the CLI
   // wraps the socket error in a generic "failed to connect" diagnostic.
   if (/\b(?:timed?\s*out|ETIMEDOUT|ECONNRESET|EPIPE|socket hang up|premature close|terminated|connection reset|broken pipe)\b/i.test(diagnostic) ||
+      /\bweb\s*socket\b[^\r\n]*\bclos(?:e[ds]?|ing|ure)\b/i.test(diagnostic) ||
       /\b(?:connected|delivered|submitted|accepted|sent|reconnect(?:ing)?)\b/i.test(diagnostic) ||
       /\bafter (?:connect|dispatch|send|writ)/i.test(diagnostic)) {
     return false;

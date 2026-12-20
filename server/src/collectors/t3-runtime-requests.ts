@@ -68,6 +68,16 @@ function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? value as Record<string, unknown> : {};
 }
 
+// The option description can change what a choice means. Keep it in both
+// the displayed question and the hash, including the legacy empty string.
+function normalizeRuntimeOption(raw: unknown) {
+  const option = record(raw);
+  return {
+    label: text(option.label ?? option.value ?? raw, 500),
+    description: text(option.description, 1000),
+  };
+}
+
 export function normalizeRuntimeQuestions(raw: unknown): RuntimeQuestion[] {
   let value: unknown = raw;
   if (typeof raw === 'string') {
@@ -82,11 +92,7 @@ export function normalizeRuntimeQuestions(raw: unknown): RuntimeQuestion[] {
     const item = record(entry);
     const question = text(item.question ?? item.prompt ?? item.title ?? entry);
     if (!question) return [];
-    const options = (Array.isArray(item.options) ? item.options : []).flatMap((rawOpt) => {
-      const option = record(rawOpt);
-      const label = text(option.label ?? option.value ?? rawOpt, 500);
-      return label ? [{ label, description: text(option.description, 1000) }] : [];
-    });
+    const options = (Array.isArray(item.options) ? item.options : []).map(normalizeRuntimeOption).filter((opt) => opt.label);
     return [{
       id: text(item.id, 500) || String(index + 1),
       header: text(item.header, 200),
@@ -104,10 +110,7 @@ export function computeQuestionsHash(questions: readonly RuntimeQuestion[]): str
     header: text(q.header, 200),
     question: text(q.question, 4000),
     multiSelect: q.multiSelect === true,
-    options: (Array.isArray(q.options) ? q.options : []).map((opt) => ({
-      label: text(opt.label, 500),
-      description: text(opt.description, 1000),
-    })),
+    options: (Array.isArray(q.options) ? q.options : []).map(normalizeRuntimeOption),
   }));
   return createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
