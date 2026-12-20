@@ -56,6 +56,12 @@ import type {
   SubscriptionStatus,
   TimelineUpdatedEvent,
 } from './types.js';
+import {
+  filterCardsForView,
+  filterItemsByVisibleWorkspaces,
+  isWorkspaceHidden,
+  VentureVisibilityService,
+} from './visibility/service.js';
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -114,7 +120,8 @@ export class SyncEngine {
     private readonly config: RuntimeConfig,
     private readonly push: PushService,
     voice: VoiceService,
-    adapters?: HostAdapterRegistry
+    adapters?: HostAdapterRegistry,
+    private readonly visibility = new VentureVisibilityService(store, config)
   ) {
     this.adapters = adapters ?? createHostAdapters(config, voice);
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
@@ -1939,7 +1946,7 @@ export class SyncEngine {
     if (notifyPush) {
       // Evaluate ALL open cards (push_sent_log deduplicates already-delivered cards, while
       // cards previously suppressed during PKT quiet hours automatically fire once quiet hours end).
-      const openPushCandidates = this.store.listCards('open');
+      const openPushCandidates = this.store.listCards('open').filter(this.visibility.pushFilter());
       if (openPushCandidates.length > 0) {
         const pushBatch = Promise.allSettled(
           openPushCandidates.map((card) =>
@@ -2001,9 +2008,20 @@ export class SyncEngine {
     return this.emitSnapshot();
   }
 
-  buildSnapshot(): DashboardSnapshot {
+  /**
+   * What the app shows. Hidden ventures are left out here and nowhere earlier, so collectors,
+   * automation and the stored rows treat them like any other.
+   */
+  buildSnapshot({ includeHidden = false } = {}): DashboardSnapshot {
+    const ventureVisibility = this.visibility.getState();
+    const hiddenIds = includeHidden ? [] : ventureVisibility.hiddenWorkspaceIds;
+    const hidden = new Set(hiddenIds);
+    const workspaces = this.config.workspaces.filter((ws) => !isWorkspaceHidden(ws.id, hidden));
+    const shownCards = filterCardsForView(
+      this.store.listSnapshotCards(60, hiddenIds), hidden, workspaces[0]?.id
+    );
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
-    const cards = this.store.listSnapshotCards(60).map((card) => {
+    const cards = shownCards.map((card) => {
       const hydrated = ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests));
       return hydrated.items.length === 0
         ? hydrated
@@ -2015,14 +2033,14 @@ export class SyncEngine {
             })),
           };
     });
-    const workstreams = this.store.listWorkstreams();
-    const projects = this.store.listProjects();
-    const comms = this.store.listComms();
+    const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
+    const projects = filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden);
+    const comms = this.store.listComms(hiddenIds);
     const health = this.store.listHealthChecks();
     const subscriptions = this.store.listSubscriptions();
-    const trackers = this.store.listTrackerItems();
-    const rules = this.store.listRules();
-    const recentAudit = this.store.listRecentAudit(30);
+    const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
+    const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
+    const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
     const dueTrackerMe = trackers.filter(
@@ -2033,7 +2051,9 @@ export class SyncEngine {
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
     const healthIssues = health.filter(isActionableHealthIssue).length;
-    const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace();
+    const commsActionableByWorkspace = Object.fromEntries(
+      Object.entries(this.store.countActionableCommsByWorkspace()).filter(([id]) => !isWorkspaceHidden(id, hidden))
+    );
 
     const coverage = this.store.getMeta('t3_coverage');
     const snapshot: DashboardSnapshot = {
@@ -2044,7 +2064,8 @@ export class SyncEngine {
       serverBootId: this.serverBootId,
       hostName: os.hostname(),
       tailscaleUrl: this.config.tailscaleUrl,
-      workspaces: this.config.workspaces,
+      workspaces,
+      ventureVisibility,
       counts: {
         needsYou: openCards.length,
         urgent: openCards.filter((c) => c.priority === 'urgent').length,

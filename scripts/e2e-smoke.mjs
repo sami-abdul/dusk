@@ -853,6 +853,72 @@ async function main() {
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
     });
 
+    // ── 14. A hidden venture leaves the app while its work keeps arriving ──
+    await section('venture visibility: hide, keep collecting, show again', async () => {
+      const openCards = synthetic.store.listCards('open');
+      const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
+      const beta = openCards.filter((c) => c.workspace === 'ws-beta').length;
+      check(beta > 0, 'Beta has an open card to hide');
+      const waiting = await navBadge('comms');
+      const toggle = (id) => cdp.click(`[data-venture-toggle="${id}"]`, `${id} switch`);
+      const allLabel = `document.querySelector('[data-workspace="all"]')?.innerText.trim()`;
+
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await goTo('settings');
+      await until(`document.querySelectorAll('[data-venture]').length === 2`, 'Settings lists both ventures');
+      check((await text('[data-venture-visibility]')).includes('Hidden ventures keep syncing and running in the background.'), 'the card says what hiding does');
+      equal(await js(allLabel), 'All', 'nothing is hidden yet');
+      await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
+      await toggle('ws-beta');
+      await until(`document.querySelector('[data-venture="ws-beta"]').innerText.includes('Hidden · syncing in background')`, 'the hidden venture says it keeps syncing');
+      await until(`!document.querySelector('[data-workspace="ws-beta"]')`, 'Beta leaves the sidebar');
+      equal(
+        await js(`[${allLabel}, document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')]`),
+        ['All visible', 'true'],
+        'the filter falls back from the hidden workspace to All visible'
+      );
+      await waitBadge('inbox', alpha);
+      await waitBadge('comms', waiting - 1);
+      await goTo('workstreams');
+      await waitText('Release Thread', 'the visible workstreams');
+      check(!(await bodyHas('Portal Thread')), 'Workstreams leaves out the hidden venture');
+
+      // What a collector stores when the hidden venture gets a new ask
+      synthetic.store.upsertCard({
+        ...openCards[0], id: undefined, fingerprint: 'e2e_while_hidden', kind: 'decision', workspace: 'ws-beta',
+        title: 'Region', summary: 'Asked while Beta was hidden', body: 'Asked while Beta was hidden',
+        items: [], metadata: {}, threadId: null, threadTitle: null, threadLink: null, sourceRef: null, askMessageId: null,
+        askCreatedAt: new Date().toISOString(),
+      });
+      await goTo('settings');
+      await toggle('ws-beta');
+      await waitBadge('inbox', alpha + beta + 1);
+      await waitBadge('comms', waiting);
+      await until(`Boolean(document.querySelector('[data-workspace="ws-beta"]'))`, 'Beta is back in the sidebar');
+      await goTo('inbox');
+      await waitText('Asked while Beta was hidden', 'the ask that came in while it was hidden');
+
+      await goTo('settings');
+      await toggle('ws-alpha');
+      await toggle('ws-beta');
+      await waitBadge('inbox', 0);
+      for (const view of ['inbox', 'workstreams', 'comms']) {
+        await goTo(view);
+        await until(`Boolean(document.querySelector('[data-all-ventures-hidden]'))`, `${view} says every venture is hidden`);
+      }
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await sleep(300);
+      await noOverflow('phone with every venture hidden');
+      await cdp.click('[data-all-ventures-hidden] button', 'Choose ventures to show');
+      await until(`document.querySelectorAll('[data-venture-hidden]').length === 2`, 'one tap opens the venture list');
+      await noOverflow('phone venture list');
+      await cdp.click('[data-show-all-ventures]', 'Show all');
+      await until(`document.querySelectorAll('[data-venture-hidden], [data-show-all-ventures]').length === 0`, 'Show all brings every venture back');
+      await waitBadge('inbox', alpha + beta + 1);
+      await goTo('inbox');
+      await until(QUEUE_ON_SCREEN, 'the queue is back');
+    });
+
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');
     equal(browser.pageErrors, [], 'no uncaught page errors');
     equal(browser.consoleErrors, [], 'no console errors');

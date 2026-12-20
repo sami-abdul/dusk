@@ -70,6 +70,22 @@ Nothing searches the disk for these. With no `vaultDir` in the settings, the app
 
 Edit `BRAND` in `packages/shared/src/brand.ts` and run `pnpm build`. The tab title, sidebar, install name, notifications and messages follow. If you change the logo or the light canvas colour, also run `pnpm icons` and commit the two PNG files. This README, `DESIGN.md`, `PRODUCT.md` and `CLAUDE.md` name the product by hand.
 
+### Ventures
+
+Settings lists every venture with a switch that shows or hides it. Each workspace is its own venture unless it names one, and workspaces with the same `venture` are shown and hidden together:
+
+```json
+{
+  "workspaces": [
+    { "id": "alpha", "label": "Venture Alpha", "threadTitlePatterns": ["^alpha"], "commsFilePatterns": ["alpha"], "trackerSources": [] },
+    { "id": "services", "label": "Studio: Services", "venture": "Studio", "threadTitlePatterns": ["services"], "commsFilePatterns": ["services"], "trackerSources": ["linear"] },
+    { "id": "launch", "label": "Studio: Launch", "venture": "Studio", "threadTitlePatterns": ["launch"], "commsFilePatterns": ["launch"], "trackerSources": [] }
+  ]
+}
+```
+
+Hiding a venture takes its cards, conversations, workstreams, tracker items, activity and counts out of the app, and its cards send no push alerts. Nothing else changes: sync, automation and storage treat it like any other, so it is up to date the moment you show it again. Alerts about the host, such as a broken connector, show whatever is hidden. `GET /api/snapshot?includeHidden=1` returns hidden rows too.
+
 ## Keyboard Shortcuts
 
 Press `?` in the app for the same list.

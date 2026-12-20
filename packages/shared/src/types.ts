@@ -5,9 +5,12 @@
  * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
  */
 
+import type { VentureVisibilityState } from './contracts/ventures.js';
+
 export * from './contracts/connectors.js';
 export * from './contracts/environments.js';
 export * from './contracts/onboarding.js';
+export * from './contracts/ventures.js';
 
 export type Priority = 'urgent' | 'high' | 'normal' | 'low';
 export type CardStatus = 'open' | 'snoozed' | 'done' | 'hidden';
@@ -33,6 +36,10 @@ export interface WorkspaceSummary {
 
 /** A workspace with the host's routing rules. Only the server uses the patterns. */
 export interface WorkspaceDefinition extends WorkspaceSummary {
+  /** Workspaces with the same venture are shown and hidden together. Unset, a workspace is its own venture. */
+  venture?: string;
+  /** Another name for `venture`, which wins when both are set. */
+  group?: string;
   threadTitlePatterns: string[];
   commsFilePatterns: string[];
   teamMemberNames?: string[];
@@ -352,6 +359,11 @@ export interface DashboardSnapshot {
   hostName: string;
   tailscaleUrl: string;
   workspaces: WorkspaceSummary[];
+  /**
+   * Every configured venture, hidden ones too. Rows and counts in the rest of the snapshot leave hidden
+   * ventures out. Missing on servers older than this setting.
+   */
+  ventureVisibility?: VentureVisibilityState;
   counts: {
     needsYou: number;
     urgent: number;

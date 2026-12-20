@@ -563,11 +563,16 @@ export class Store {
     return row ? this.rowToCard(row) : null;
   }
 
-  listSnapshotCards(resolvedLimit = 60): InboxCard[] {
+  /**
+   * Hidden workspaces are left out in SQL, ahead of the cap, so they never use up visible rows.
+   * Host alerts are kept whatever workspace they are filed under.
+   */
+  listSnapshotCards(resolvedLimit = 60, hiddenWorkspaces: readonly string[] = []): InboxCard[] {
+    const shown = `(workspace NOT IN (${hiddenWorkspaces.map(() => '?').join(',')}) OR source_ref LIKE 'health:%')`;
     const activeRows = this.db
       .prepare(
         `SELECT * FROM cards
-         WHERE status IN ('open', 'snoozed')
+         WHERE status IN ('open', 'snoozed') AND ${shown}
          ORDER BY
            CASE status WHEN 'open' THEN 0 ELSE 1 END,
            CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
@@ -575,15 +580,15 @@ export class Store {
            ask_created_at ASC,
            id ASC`
       )
-      .all() as Record<string, unknown>[];
+      .all(...hiddenWorkspaces) as Record<string, unknown>[];
     const resolvedRows = this.db
       .prepare(
         `SELECT * FROM cards
          WHERE status IN ('done', 'hidden')
-           AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit'
+           AND COALESCE(resolution_note, '') != 'capped_by_per_thread_limit' AND ${shown}
          ORDER BY updated_at DESC LIMIT ?`
       )
-      .all(resolvedLimit) as Record<string, unknown>[];
+      .all(...hiddenWorkspaces, resolvedLimit) as Record<string, unknown>[];
     return [
       ...activeRows.map((r) => this.rowToCard(r)),
       ...resolvedRows.map((r) => {
@@ -2699,25 +2704,26 @@ export class Store {
    * Every conversation waiting on the operator, plus the 80 most recent others. The waiting rows
    * are never cut off, so the list always holds exactly what the Comms badge counts.
    */
-  listComms(): CommsItem[] {
+  listComms(hiddenWorkspaces: readonly string[] = []): CommsItem[] {
+    const shown = `workspace NOT IN (${hiddenWorkspaces.map(() => '?').join(',')})`;
     const active = this.db
       .prepare(
         `SELECT * FROM comms_items
-         WHERE (direction = 'inbound' AND state = 'needs_reply')
-            OR (direction = 'outbound_draft' AND state = 'pending_review')
+         WHERE ((direction = 'inbound' AND state = 'needs_reply')
+            OR (direction = 'outbound_draft' AND state = 'pending_review')) AND ${shown}
          ORDER BY updated_at DESC`
       )
-      .all() as Record<string, unknown>[];
+      .all(...hiddenWorkspaces) as Record<string, unknown>[];
     const others = this.db
       .prepare(
         `SELECT * FROM comms_items
          WHERE NOT (
            (direction = 'inbound' AND state = 'needs_reply')
            OR (direction = 'outbound_draft' AND state = 'pending_review')
-         )
+         ) AND ${shown}
          ORDER BY updated_at DESC LIMIT 80`
       )
-      .all() as Record<string, unknown>[];
+      .all(...hiddenWorkspaces) as Record<string, unknown>[];
     return [...active, ...others]
       .map((r) => this.rowToComms(r))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -3219,10 +3225,31 @@ export class Store {
     return { ...entry, id, createdAt: now };
   }
 
-  listRecentAudit(limit = 30): AuditEntry[] {
+  /**
+   * Leaves out entries about a hidden workspace's rows. Once such a row is gone, its entries show.
+   * The hidden targets are one list of plain keys, which SQLite builds once and can look up fast.
+   */
+  listRecentAudit(limit = 30, hiddenWorkspaces: readonly string[] = []): AuditEntry[] {
+    const hidden = hiddenWorkspaces.map(() => '(?)').join(',');
     const rows = this.db
-      .prepare('SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?')
-      .all(limit) as Record<string, unknown>[];
+      .prepare(
+        hidden
+          ? `WITH hidden(id) AS (VALUES ${hidden})
+             SELECT * FROM audit_log
+             WHERE target_type || ':' || target_id NOT IN (
+               SELECT 'card:' || id FROM cards
+                 WHERE workspace IN hidden AND COALESCE(source_ref, '') NOT LIKE 'health:%'
+               UNION ALL SELECT 'comms:' || id FROM comms_items WHERE workspace IN hidden
+               UNION ALL SELECT 'tracker:' || id FROM tracker_items WHERE workspace IN hidden
+               UNION ALL SELECT 'thread:' || thread_id FROM workstreams WHERE workspace IN hidden
+               UNION ALL SELECT 'thread:' || thread_id FROM cards
+                 WHERE workspace IN hidden AND thread_id IS NOT NULL
+                   AND thread_id NOT IN (SELECT thread_id FROM workstreams)
+             )
+             ORDER BY created_at DESC LIMIT ?`
+          : 'SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?'
+      )
+      .all(...hiddenWorkspaces, limit) as Record<string, unknown>[];
     return rows.map((r) => ({
       id: String(r.id),
       action: String(r.action),

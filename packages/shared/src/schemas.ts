@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { ventureVisibilityStateSchema } from './contracts/ventures.schema.js';
 import {
   HOST_CAPABILITY_NAMES,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState,
@@ -18,6 +19,7 @@ import {
 
 export * from './contracts/environments.schema.js';
 export * from './contracts/onboarding.schema.js';
+export * from './contracts/ventures.schema.js';
 
 // ---- Building blocks ----
 
@@ -41,6 +43,8 @@ export const workspaceSummarySchema = z.object({
 }) satisfies z.ZodType<WorkspaceSummary>;
 
 export const workspaceDefinitionSchema = workspaceSummarySchema.extend({
+  venture: z.string().optional(),
+  group: z.string().optional(),
   threadTitlePatterns: z.array(z.string()),
   commsFilePatterns: z.array(z.string()),
   teamMemberNames: z.array(z.string()).optional(),
@@ -355,6 +359,7 @@ export const dashboardSnapshotSchema = z.object({
   hostName: z.string(),
   tailscaleUrl: z.string(),
   workspaces: z.array(workspaceSummarySchema),
+  ventureVisibility: ventureVisibilityStateSchema.optional(),
   counts: z.object({
     needsYou: count,
     urgent: count,
