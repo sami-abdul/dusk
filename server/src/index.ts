@@ -106,6 +106,7 @@ import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTranspo
 import { VoiceBusyError, VoiceService } from './services/voice.js';
 import {
   createConnectorRuntime,
+  oauthCorrelationCookieName,
   registerConnectorRoutes,
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
@@ -910,6 +911,10 @@ export async function createApp(opts?: {
     return payload;
   });
 
+  // Set once the connectors runtime exists. Until then no OAuth callback can pass the token gate.
+  let oauthCallbackCorrelated: (connectorId: string, state: string | undefined, cookie: string | undefined) => boolean =
+    () => false;
+
   // Strict origin / cross-site fetch guard + optional bearer/cookie token on all /api/* endpoints
   app.addHook('onRequest', async (req, reply) => {
     const rawPath = req.url.split('?')[0] ?? '';
@@ -934,10 +939,10 @@ export async function createApp(opts?: {
     }
 
     const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+    const oauthCallback =
+      req.method === 'GET' ? /^\/api\/connectors\/([a-z0-9-]+)\/oauth\/callback$/.exec(decodedPath) : null;
     const isOAuthNavigateCallback =
-      req.method === 'GET' &&
-      /^\/api\/connectors\/[a-z0-9-]+\/oauth\/callback$/.test(decodedPath) &&
-      String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
+      Boolean(oauthCallback) && String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
     if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
@@ -958,7 +963,18 @@ export async function createApp(opts?: {
       const cookieOk =
         Boolean(cookies.command_inbox_session) &&
         timingSafeEquals(cookies.command_inbox_session, expectedCookie);
-      if (!bearerOk && !cookieOk) {
+      // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
+      // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
+      // authenticated start route set for this exact pending state.
+      const connectorId = oauthCallback?.[1];
+      const correlated =
+        Boolean(connectorId) &&
+        oauthCallbackCorrelated(
+          connectorId!,
+          new URLSearchParams(req.url.split('?')[1] ?? '').get('state') ?? undefined,
+          cookies[oauthCorrelationCookieName(connectorId!)]
+        );
+      if (!bearerOk && !cookieOk && !correlated) {
         return reply.code(401).send({ error: 'Unauthorized' });
       }
     }
@@ -4236,6 +4252,8 @@ export async function createApp(opts?: {
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
   });
+  oauthCallbackCorrelated = (connectorId, state, cookie) =>
+    connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   registerConnectorRoutes(app, connectorRuntime);
 
   // Serve built frontend when web/dist exists

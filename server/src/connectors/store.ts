@@ -44,6 +44,29 @@ export class ConnectorStore {
     }
   }
 
+  private savepoints = 0;
+
+  /**
+   * Runs `fn` so its writes land together or not at all. A savepoint works whether or not the
+   * shared database already has a transaction open.
+   */
+  transaction<T>(fn: () => T): T {
+    const name = `connectors_${++this.savepoints}`;
+    this.db.exec(`SAVEPOINT ${name}`);
+    try {
+      const result = fn();
+      this.db.exec(`RELEASE SAVEPOINT ${name}`);
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${name}; RELEASE SAVEPOINT ${name}`);
+      } catch {
+        // The original error matters more than a failed rollback.
+      }
+      throw err;
+    }
+  }
+
   private migrate(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS connectors (
@@ -92,6 +115,12 @@ export class ConnectorStore {
         connector_id TEXT PRIMARY KEY,
         dismissed_at TEXT NOT NULL,
         reason TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS connector_generations (
+        connector_id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS remote_mcp_servers (
@@ -243,6 +272,31 @@ export class ConnectorStore {
       );
 
     return next;
+  }
+
+  // ---- connector_generations table ----
+
+  /**
+   * Each disconnect starts a new generation. Work that began under an older one, such as a token
+   * exchange, a refresh or a health check still in flight, must not write its result.
+   */
+  getGeneration(connectorId: string): number {
+    const row = this.db
+      .prepare('SELECT generation FROM connector_generations WHERE connector_id = ?')
+      .get(connectorId) as { generation: number } | undefined;
+    return Number(row?.generation ?? 0);
+  }
+
+  bumpGeneration(connectorId: string, now = new Date().toISOString()): number {
+    this.db
+      .prepare(
+        `INSERT INTO connector_generations (connector_id, generation, updated_at) VALUES (?, 1, ?)
+         ON CONFLICT(connector_id) DO UPDATE SET
+           generation = generation + 1,
+           updated_at = excluded.updated_at`
+      )
+      .run(connectorId, now);
+    return this.getGeneration(connectorId);
   }
 
   // ---- connector_workspace_routes table ----

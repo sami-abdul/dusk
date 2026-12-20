@@ -1,6 +1,6 @@
-import path from 'node:path';
 import { T3_MCP_SERVER_NAME_PATTERN } from '@dusk/shared/types';
 import type { ConnectorStore } from './store.js';
+import { sanitizeCommandSummary, sanitizeEndpointUrl } from './url-secrets.js';
 import type {
   DiscoveredT3McpServer,
   T3McpBridge,
@@ -34,20 +34,16 @@ export function sanitizeT3EndpointSummary(
   if (!trimmed) return transport === 'stdio' ? 'stdio bridge' : 'paired T3 bridge';
 
   if (transport === 'stdio' || (!trimmed.startsWith('http://') && !trimmed.startsWith('https://'))) {
-    // Strip any local filesystem directory prefix or arguments; expose only executable name.
-    const firstToken = trimmed.split(/\s+/)[0] ?? '';
-    const base = path.posix.basename(firstToken.replace(/\\/g, '/'));
-    return base || 'stdio';
+    // Only the command's own name: no folder, no arguments, nothing that looks like a token.
+    return sanitizeCommandSummary(trimmed, 'stdio');
   }
 
-  try {
-    const parsed = new URL(trimmed);
-    // Strip credentials, query strings, and fragments so no inline secret ever leaks.
-    const pathname = parsed.pathname === '/' ? '' : parsed.pathname;
-    return `${parsed.protocol}//${parsed.host}${pathname}`;
-  } catch {
-    return 'paired T3 bridge';
-  }
+  // Scheme, host, port and the path before any secret. No user info, query string or fragment.
+  const { url } = sanitizeEndpointUrl(trimmed);
+  if (!url) return 'paired T3 bridge';
+  const parsed = new URL(url);
+  const pathname = parsed.pathname === '/' ? '' : parsed.pathname;
+  return `${parsed.protocol}//${parsed.host}${pathname}`;
 }
 
 export function inferT3Capabilities(name: string, rawCaps?: unknown): string[] {
@@ -169,6 +165,8 @@ export function createPairedT3McpProvider(opts: DefaultT3McpProviderOptions = {}
         const res = await fetchFn(`${safeBase}/api/mcp/servers`, {
           method: 'GET',
           headers,
+          // The request may carry the bridge's credential, so a redirect elsewhere is refused.
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res.ok) {
@@ -291,7 +289,9 @@ export class T3McpReuseService {
   async reuseServers(names: readonly string[]): Promise<string[]> {
     const wanted = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
     if (wanted.length === 0) return [];
-    const { servers } = await this.listServers();
+    const { available, servers } = await this.listServers();
+    // With the bridge unreachable nothing can be turned on, so every pick is reported as failed.
+    if (!available) return wanted;
     const listed = new Map(servers.map((server) => [server.name, server]));
     const failed: string[] = [];
     for (const name of wanted) {

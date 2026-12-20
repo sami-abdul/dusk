@@ -3,7 +3,8 @@ import type { ConnectorCatalogEntry, ConnectorCategory } from './types.js';
 /**
  * First-class Tier B connector catalog.
  *
- * Every connector requests strictly minimal read-only or draft-only scopes.
+ * Every connector requests the least access the provider offers for its job. Where a provider has
+ * no narrower scope, such as Gmail's compose permission, the label says what else it allows.
  * Client & Team Comms connectors enforce `sendPolicy: 'confirm_before_send'`
  * so zero external messages are ever sent unattended.
  */
@@ -13,12 +14,14 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     id: 'github',
     name: 'GitHub',
     category: 'code_and_trackers',
-    description: 'Pull requests, review requests, CI checks, and repository notifications.',
-    scopes: ['read:user', 'notifications', 'repo:status'],
+    // GitHub has no read-only scope for notifications or commit statuses: `notifications` can mark
+    // threads read and change subscriptions, and `repo:status` can write statuses. Only the
+    // identity scope is asked for. Pull requests and checks come from the GitHub CLI on the host.
+    description:
+      'Your GitHub identity, read only. Pull requests, reviews and checks come from the GitHub CLI on this host.',
+    scopes: ['read:user'],
     scopeDetails: [
-      { scope: 'read:user', label: 'Read your GitHub profile identity', access: 'read' },
-      { scope: 'notifications', label: 'Read PR review and mention notifications', access: 'read' },
-      { scope: 'repo:status', label: 'Read commit and check statuses (no code write)', access: 'read' },
+      { scope: 'read:user', label: 'Read your GitHub profile. Nothing can be changed.', access: 'read' },
     ],
     sendPolicy: 'read_only',
     oauth: {
@@ -29,7 +32,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
       clientIdEnvVar: 'DUSK_OAUTH_GITHUB_CLIENT_ID',
       clientSecretEnvVar: 'DUSK_OAUTH_GITHUB_CLIENT_SECRET',
       supportsRefresh: true,
-      defaultScopes: ['read:user', 'notifications', 'repo:status'],
+      defaultScopes: ['read:user'],
     },
     healthProbe: {
       url: 'https://api.github.com/user',
@@ -192,7 +195,8 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     id: 'gmail',
     name: 'Gmail',
     category: 'client_and_team_comms',
-    description: 'Read incoming threads and prepare reviewable drafts. Human confirmation required before any send.',
+    description:
+      "Read incoming threads and save replies as Gmail drafts. Google's compose permission can also send mail; replies are only ever saved as drafts.",
     scopes: [
       'https://www.googleapis.com/auth/gmail.readonly',
       'https://www.googleapis.com/auth/gmail.compose',
@@ -205,7 +209,8 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
       },
       {
         scope: 'https://www.googleapis.com/auth/gmail.compose',
-        label: 'Create drafts only (sends require explicit human confirmation)',
+        label:
+          'Save reply drafts. Google grants sending with this permission too, but replies are only saved as drafts and never sent.',
         access: 'draft',
       },
     ],
@@ -302,6 +307,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
       method: 'POST',
       expectedStatuses: [200],
       label: 'Slack auth.test',
+      bodyCheck: 'slack_ok',
     },
     nudge: {
       mentionLabel: 'Slack',
@@ -348,11 +354,16 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     id: 'outlook-zoho',
     name: 'Outlook / Zoho Mail',
     category: 'client_and_team_comms',
-    description: 'Read incoming mail and stage drafts in Outlook or Zoho Mail with mandatory human confirmation.',
+    description:
+      'Read incoming mail and save reply drafts in Outlook or Zoho Mail. The draft permission can also move or delete mail, and it cannot send.',
     scopes: ['Mail.Read', 'Mail.ReadWrite', 'offline_access'],
     scopeDetails: [
       { scope: 'Mail.Read', label: 'Read incoming client and team email threads', access: 'read' },
-      { scope: 'Mail.ReadWrite', label: 'Stage draft replies only (outbound send gated by confirmation)', access: 'draft' },
+      {
+        scope: 'Mail.ReadWrite',
+        label: 'Save reply drafts. This permission can also move or delete mail. It cannot send.',
+        access: 'draft',
+      },
       { scope: 'offline_access', label: 'Keep session refreshed until revoked', access: 'read' },
     ],
     sendPolicy: 'confirm_before_send',

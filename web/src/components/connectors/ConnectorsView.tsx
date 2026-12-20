@@ -1,5 +1,5 @@
-import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { BRAND } from '@dusk/shared';
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BRAND, OAUTH_COMPLETE_CHANNEL, OAUTH_COMPLETE_MESSAGE_TYPE } from '@dusk/shared';
 import {
   Activity,
   AlertTriangle,
@@ -38,6 +38,7 @@ import {
   type T3McpReuseEntry,
   type WorkspaceRoute,
 } from '@/lib/connectors-api';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { WorkspaceDefinition } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -218,6 +219,25 @@ export function ConnectorsView({
   const [importError, setImportError] = useState<string | null>(null);
   const [importBusy, setImportBusy] = useState(false);
 
+  // Both Tier C dialogs are modal: focus stays inside while one is open, and Escape closes it.
+  const addRemoteDialogRef = useRef<HTMLDivElement>(null);
+  const importDialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(addRemoteOpen, addRemoteDialogRef);
+  useFocusTrap(importOpen, importDialogRef);
+  useEffect(() => {
+    if (!addRemoteOpen && !importOpen) return;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (importOpen) setImportOpen(false);
+      else setAddRemoteOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [addRemoteOpen, importOpen]);
+
   const setBusy = useCallback((key: string, value: boolean) => {
     setBusyIds((prev) => {
       const next = new Set(prev);
@@ -244,21 +264,35 @@ export function ConnectorsView({
     void refreshOverview();
   }, [initialOverview, refreshOverview]);
 
-  // Listen for OAuth completion messages from external OAuth popup windows
+  // The sign-in window is opened without an opener, so its callback page announces completion on a
+  // same-origin BroadcastChannel. A window that kept its opener also posts a message, accepted only
+  // from this origin. Each page sends one nonce, so hearing both reacts once.
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    if (typeof window === 'undefined') return;
+    const seen = new Set<string>();
+    const complete = (data: unknown) => {
+      const message = data as { type?: unknown; nonce?: unknown } | null;
+      if (!message || message.type !== OAUTH_COMPLETE_MESSAGE_TYPE) return;
+      if (typeof message.nonce === 'string') {
+        if (seen.has(message.nonce)) return;
+        seen.add(message.nonce);
+      }
+      toast.success('Connector authenticated', {
+        description: 'Encrypted OAuth session saved locally.',
+      });
+      void refreshOverview();
+    };
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
-      const data = event.data as { type?: string; connectorId?: string } | null;
-      if (data?.type === 'dusk:oauth-complete') {
-        toast.success('Connector authenticated', {
-          description: 'Encrypted OAuth session saved locally.',
-        });
-        void refreshOverview();
-      }
+      complete(event.data);
     };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
+    window.addEventListener?.('message', onMessage);
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(OAUTH_COMPLETE_CHANNEL) : null;
+    if (channel) channel.onmessage = (event: MessageEvent) => complete(event.data);
+    return () => {
+      window.removeEventListener?.('message', onMessage);
+      channel?.close();
+    };
   }, [refreshOverview]);
 
   const codeAndTrackers = useMemo(
@@ -275,7 +309,11 @@ export function ConnectorsView({
       setBusy(connector.id, true);
       setOauthNotice(null);
       try {
-        const started = await connectorsApi.startOAuth(connector.id);
+        // The provider sends the browser back to this same origin, where the callback page can
+        // reach this view. The server checks the address against its allowed origins.
+        const started = await connectorsApi.startOAuth(connector.id, {
+          redirectUri: `${window.location.origin}/api/connectors/${encodeURIComponent(connector.id)}/oauth/callback`,
+        });
         if (started.demoMode) {
           await connectorsApi.completeCallbackJson(started.authorizationUrl);
           if (started.warning) setOauthNotice(started.warning);
@@ -1034,7 +1072,11 @@ export function ConnectorsView({
           data-add-remote-mcp-modal
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-5 shadow-lg">
+          <div
+            ref={addRemoteDialogRef}
+            tabIndex={-1}
+            className="w-full max-w-lg rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-5 shadow-lg outline-none"
+          >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] pb-3">
               <h2 className="flex items-center gap-2 text-[15px] font-semibold text-[var(--ink)]">
                 <Link2 className="size-4 text-[var(--brand-ink)]" aria-hidden />
@@ -1220,7 +1262,11 @@ export function ConnectorsView({
           data-import-mcp-modal
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
         >
-          <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-5 shadow-lg">
+          <div
+            ref={importDialogRef}
+            tabIndex={-1}
+            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface-raised)] p-5 shadow-lg outline-none"
+          >
             <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] pb-3">
               <h2 className="flex items-center gap-2 text-[15px] font-semibold text-[var(--ink)]">
                 <FileUp className="size-4 text-[var(--brand-ink)]" aria-hidden />

@@ -7,7 +7,8 @@ import {
   OAuthPkceManager,
   type OAuthHttpTransport,
 } from './oauth-pkce.js';
-import { OutboundSendGuard } from './send-guard.js';
+import { getConnectorCatalogEntry } from './catalog.js';
+import { OutboundSendGuard, type LinkedAccountState } from './send-guard.js';
 import { ConnectorStore } from './store.js';
 import {
   createPairedT3McpProvider,
@@ -27,6 +28,7 @@ export * from './health-monitor.js';
 export * from './t3-mcp-reuse.js';
 export * from './mcp-import.js';
 export * from './routes.js';
+export * from './url-secrets.js';
 
 export interface CreateConnectorRuntimeOptions {
   db: DatabaseSync;
@@ -47,6 +49,8 @@ export interface CreateConnectorRuntimeOptions {
  * Wires all Phase 4 consent-first Connector services with ZERO silent disk sweeps on boot.
  */
 export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): ConnectorRouteDeps {
+  const env = opts.env ?? process.env;
+  const now = opts.now ?? (() => Date.now());
   const connectorStore = new ConnectorStore(opts.db);
   const tokenStore = new EncryptedTokenStore({
     vaultDir: opts.vaultDir,
@@ -69,13 +73,42 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       healthMonitor.clearRecoveryAlert(connectorId, true);
     },
   });
+  // The paired T3's MCP list is read from the bridge address set for this service, if any. Without
+  // one the bridge reports itself unavailable; nothing on disk is searched for it.
+  const bridgeUrl = opts.t3ApiBaseUrl ?? env.T3_MCP_BRIDGE_URL?.trim() ?? env.DUSK_T3_MCP_LIST_URL?.trim() ?? null;
+  const bridgeToken = env.T3_MCP_BRIDGE_TOKEN?.trim();
   const t3Provider =
     opts.t3McpProvider ??
     createPairedT3McpProvider({
-      t3ApiBaseUrl: opts.t3ApiBaseUrl ?? opts.env?.DUSK_T3_MCP_LIST_URL ?? null,
+      t3ApiBaseUrl: bridgeUrl || null,
+      authHeader: bridgeToken ? `Bearer ${bridgeToken}` : null,
     });
   const t3McpReuse = new T3McpReuseService(connectorStore, t3Provider);
-  const sendGuard = new OutboundSendGuard({ now: opts.now });
+
+  /** A real OAuth account that has not expired. A local demo connection never counts. */
+  const linkedAccount = (connectorId: string): LinkedAccountState => {
+    const name = getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
+    const generation = connectorStore.getGeneration(connectorId);
+    const meta = tokenStore.getTokenMetadata(connectorId, now());
+    if (!meta.hasToken) {
+      return { linked: false, account: null, generation, reason: `${name} is not connected, so nothing can be sent through it.` };
+    }
+    if (meta.authMode !== 'oauth_pkce') {
+      return {
+        linked: false,
+        account: null,
+        generation,
+        reason: `${name} is connected in local demo mode, which has no real account to send through.`,
+      };
+    }
+    if (meta.isExpired) {
+      return { linked: false, account: null, generation, reason: `${name}'s session expired. Sign in again first.` };
+    }
+    // A new sign-in changes when the account was connected; a refresh does not.
+    const connectedAt = connectorStore.getConnector(connectorId)?.connectedAt ?? meta.obtainedAt ?? '';
+    return { linked: true, account: `${meta.accountLabel ?? ''}|${connectedAt}`, generation };
+  };
+  const sendGuard = new OutboundSendGuard({ now: opts.now, linkedAccount });
 
   return {
     connectorStore,

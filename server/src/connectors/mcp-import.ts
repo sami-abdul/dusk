@@ -1,7 +1,13 @@
 import net from 'node:net';
 import { BRAND } from '@dusk/shared/brand';
-import path from 'node:path';
 import type { ConnectorStore } from './store.js';
+import {
+  isSecretPathSegment,
+  looksLikeSecretValue,
+  sanitizeCommandSummary,
+  sanitizeEndpointUrl,
+  SENSITIVE_PARAM_NAME,
+} from './url-secrets.js';
 import type {
   McpImportPreviewResult,
   McpImportPreviewServer,
@@ -273,14 +279,24 @@ export function validateRemoteMcpUrl(
   }
 
   // Block secret-looking query parameters in remote MCP registration
-  for (const key of parsed.searchParams.keys()) {
-    if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+  for (const [key, value] of parsed.searchParams.entries()) {
+    if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase()) || SENSITIVE_PARAM_NAME.test(key) || looksLikeSecretValue(value)) {
       throw new McpImportError(
         400,
         'URL_SECRET_QUERY_FORBIDDEN',
-        `Remote MCP URLs must not embed secrets in query parameter "${key}". Use OAuth authentication instead.`
+        'Remote MCP URLs must not carry a secret in their query string. Use OAuth authentication instead.'
       );
     }
+  }
+
+  // A token written into the path, as in `/mcp/<key>/sse`, is a credential too.
+  const segments = parsed.pathname.split('/').slice(1);
+  if (segments.some((segment, i) => isSecretPathSegment(segment, segments[i - 1]))) {
+    throw new McpImportError(
+      400,
+      'URL_SECRET_PATH_FORBIDDEN',
+      'Remote MCP URLs must not carry a secret in their path. Use OAuth authentication instead.'
+    );
   }
 
   parsed.hash = '';
@@ -364,60 +380,14 @@ function sanitizeImportedUrl(rawUrl: string): {
   redactedCount: number;
   redactedCategories: string[];
 } {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl.trim());
-  } catch {
-    return { sanitizedUrl: null, redactedCount: 0, redactedCategories: [] };
-  }
-
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return { sanitizedUrl: null, redactedCount: 0, redactedCategories: [] };
-  }
-
-  let redactedCount = 0;
-  const categories = new Set<string>();
-
-  if (parsed.username) {
-    parsed.username = '';
-    redactedCount++;
-    categories.add('URL credentials');
-  }
-  if (parsed.password) {
-    parsed.password = '';
-    redactedCount++;
-    categories.add('URL credentials');
-  }
-
-  const keysToDelete: string[] = [];
-  for (const [k, v] of parsed.searchParams.entries()) {
-    const low = k.toLowerCase();
-    if (
-      SENSITIVE_QUERY_KEYS.has(low) ||
-      /token|secret|key|auth|pass|bearer/i.test(low) ||
-      SENSITIVE_ARG_PATTERNS.some((re) => re.test(v))
-    ) {
-      keysToDelete.push(k);
-    }
-  }
-  for (const k of keysToDelete) {
-    parsed.searchParams.delete(k);
-    redactedCount++;
-    categories.add('URL query secrets');
-  }
-
-  parsed.hash = '';
-  return {
-    sanitizedUrl: parsed.toString(),
-    redactedCount,
-    redactedCategories: Array.from(categories),
-  };
+  // Keep scheme, host, port and the path before the first secret. The query string and fragment
+  // are dropped whole, and every credential among them is counted.
+  const { url, redactedCount, redactedCategories } = sanitizeEndpointUrl(rawUrl);
+  return { sanitizedUrl: url, redactedCount, redactedCategories };
 }
 
 function sanitizeCommandName(rawCommand: string): string {
-  const firstToken = rawCommand.trim().split(/\s+/)[0] ?? '';
-  const base = path.posix.basename(firstToken.replace(/\\/g, '/'));
-  return base.replace(/[^\w.@-]/g, '') || 'stdio-mcp';
+  return sanitizeCommandSummary(rawCommand, 'stdio-mcp');
 }
 
 function extractServerMap(parsed: unknown): Record<string, Record<string, unknown>> {
@@ -672,8 +642,16 @@ export function confirmMcpImport(
     );
   }
 
-  const imported: RemoteMcpServerRow[] = [];
-  for (const raw of input.servers.slice(0, MAX_IMPORT_SERVERS)) {
+  if (input.servers.length > MAX_IMPORT_SERVERS) {
+    throw new McpImportError(
+      400,
+      'TOO_MANY_SERVERS',
+      `Import at most ${MAX_IMPORT_SERVERS} MCP servers at a time.`
+    );
+  }
+
+  // Check every server before saving any, so a batch with one bad entry leaves nothing behind.
+  const prepared = input.servers.map((raw) => {
     const name = sanitizeServerName(raw.name);
     const transport: RemoteMcpTransport =
       raw.transport === 'sse' ? 'sse' : raw.transport === 'stdio' ? 'stdio' : 'http';
@@ -698,20 +676,19 @@ export function confirmMcpImport(
       });
     }
 
-    const row = store.createRemoteMcpServer({
+    return {
       name,
       transport,
       endpoint: cleanEndpoint,
-      source: 'imported_mcp',
+      source: 'imported_mcp' as const,
       requiresAuth: true,
-      status: 'needs_auth',
+      status: 'needs_auth' as const,
       redactedSecretsCount: Math.max(0, Math.floor(raw.redactedSecretsCount ?? 0)) + extraRedacted,
       enabled: true,
       workspaceMode: input.workspaceMode ?? (input.workspaceIds?.length ? 'selected' : 'all'),
       workspaceIds: input.workspaceIds ?? [],
-    });
-    imported.push(row);
-  }
+    };
+  });
 
-  return imported;
+  return store.transaction(() => prepared.map((server) => store.createRemoteMcpServer(server)));
 }

@@ -63,6 +63,7 @@ import { decisionDigitsClaimed } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
+  modalDialogOpen,
 } from '@/lib/shortcut-guard';
 import {
   type BadgeTone,
@@ -715,8 +716,9 @@ export function App() {
       // Setup owns the keyboard while it is open.
       if (authRequired || !snapshot || onboardingOpen) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        // Never stack CommandPalette on top of another open modal dialog.
-        if (!paletteOpen && (activityOpen || newWorkstreamOpen || shortcutsOpen)) return;
+        // Never stack CommandPalette on top of another open modal dialog, including ones this
+        // component does not own, such as the Connectors dialogs in Settings.
+        if (!paletteOpen && (activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen())) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
@@ -731,11 +733,12 @@ export function App() {
 
       if (e.key === '?') {
         if (paletteOpen || activityOpen || newWorkstreamOpen) return;
+        if (!shortcutsOpen && modalDialogOpen()) return;
         e.preventDefault();
         setShortcutsOpen((v) => !v);
         return;
       }
-      if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) return;
+      if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
       if (target?.closest('[role="dialog"], [role="slider"]')) return;
       // On a card with several open decisions the digits pick a decision, not a view.

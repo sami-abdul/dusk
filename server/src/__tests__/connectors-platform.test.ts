@@ -233,7 +233,7 @@ describe('Phase 4 Connectors Platform — Security & Privacy Guarantees', () => 
             access_token: secretAccess,
             refresh_token: secretRefresh,
             token_type: 'Bearer',
-            scope: 'read:user notifications',
+            scope: 'read:user',
             expires_in: 3600,
           }),
         };
@@ -556,7 +556,8 @@ describe('Phase 4 — Mandatory confirm_before_send Policy Guard', () => {
       expect(readOnlySend.statusCode).toBe(403);
       expect(readOnlySend.json()).toMatchObject({ code: 'SEND_NOT_PERMITTED' });
 
-      const tokenRes = await app.inject({
+      // Missive is not linked, so there is nothing to confirm a send through.
+      const unlinkedRes = await app.inject({
         method: 'POST',
         url: '/api/connectors/missive/send/confirm-token',
         payload: {
@@ -565,43 +566,8 @@ describe('Phase 4 — Mandatory confirm_before_send Policy Guard', () => {
           body: 'Explicitly confirmed human reply.',
         },
       });
-      expect(tokenRes.statusCode).toBe(200);
-      const { confirmationToken } = tokenRes.json() as { confirmationToken: string };
-
-      const confirmedRes = await app.inject({
-        method: 'POST',
-        url: '/api/connectors/missive/send',
-        payload: {
-          recipient: 'partner@example.test',
-          subject: 'Follow-up',
-          body: 'Explicitly confirmed human reply.',
-          humanConfirmed: true,
-          confirmationToken,
-          initiator: 'human',
-        },
-      });
-      expect(confirmedRes.statusCode).toBe(200);
-      expect(confirmedRes.json()).toMatchObject({
-        ok: true,
-        policy: 'confirm_before_send',
-        queuedForConfirmedDispatch: true,
-      });
-
-      // Replay of same confirmation token must be blocked with 403
-      const replayRes = await app.inject({
-        method: 'POST',
-        url: '/api/connectors/missive/send',
-        payload: {
-          recipient: 'partner@example.test',
-          subject: 'Follow-up',
-          body: 'Explicitly confirmed human reply.',
-          humanConfirmed: true,
-          confirmationToken,
-          initiator: 'human',
-        },
-      });
-      expect(replayRes.statusCode).toBe(403);
-      expect(replayRes.json()).toMatchObject({ code: 'CONFIRMATION_REQUIRED' });
+      expect(unlinkedRes.statusCode).toBe(409);
+      expect(unlinkedRes.json()).toMatchObject({ code: 'CONNECTOR_NOT_LINKED' });
     } finally {
       await app.close();
     }
@@ -697,7 +663,8 @@ describe('Phase 4 — Tier C Remote OAuth MCP & Explicit MCP File Import', () =>
 
     const linearPreview = preview.servers.find((s) => s.name === 'linear')!;
     expect(linearPreview.transport).toBe('sse');
-    expect(linearPreview.endpoint).toBe('https://mcp.linear.app/sse?region=us');
+    // The whole query string goes, harmless `region` included; only credentials are counted.
+    expect(linearPreview.endpoint).toBe('https://mcp.linear.app/sse');
     expect(linearPreview.requiresAuth).toBe(true);
 
     const ghPreview = preview.servers.find((s) => s.name === 'githubLocal')!;

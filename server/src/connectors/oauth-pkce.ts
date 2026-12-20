@@ -13,11 +13,85 @@ export class OAuthPkceError extends Error {
   constructor(
     readonly statusCode: number,
     readonly code: string,
-    message: string
+    message: string,
+    /** Safe, structured facts for the caller, such as the scopes a provider added. Never a secret. */
+    readonly details?: Record<string, unknown>
   ) {
     super(message);
     this.name = 'OAuthPkceError';
   }
+}
+
+/**
+ * What a provider may say went wrong, from RFC 6749 and OpenID Connect. Anything else is reported as
+ * `other`, and the provider's own description is never repeated, since the provider writes it.
+ */
+const PROVIDER_AUTH_ERRORS: Record<string, string> = {
+  access_denied: 'Access was declined at the provider, so nothing was connected.',
+  invalid_request: 'The provider did not accept the sign-in request. Start again from Settings.',
+  unauthorized_client: "This host's OAuth app is not allowed to ask for this access.",
+  unsupported_response_type: 'The provider does not support this kind of sign-in.',
+  invalid_scope: 'The provider did not accept the requested access.',
+  server_error: 'The provider had an error. Try again later.',
+  temporarily_unavailable: 'The provider is busy. Try again in a few minutes.',
+  login_required: 'Sign in at the provider, then connect again.',
+  consent_required: 'Approve the access at the provider, then connect again.',
+  interaction_required: 'The provider needs you to finish signing in there, then connect again.',
+};
+
+const TOKEN_ERRORS = new Set([
+  'invalid_request',
+  'invalid_client',
+  'invalid_grant',
+  'unauthorized_client',
+  'unsupported_grant_type',
+  'invalid_scope',
+  'server_error',
+  'temporarily_unavailable',
+]);
+
+function tokenErrorCode(payload: Record<string, unknown>, status: number): string {
+  const raw = typeof payload.error === 'string' ? payload.error : '';
+  if (TOKEN_ERRORS.has(raw)) return raw;
+  return raw ? 'other' : `HTTP ${status}`;
+}
+
+/**
+ * Scopes that only name the signed-in person. Providers add them to a grant on their own, and they
+ * give no access to the account's data.
+ */
+const IDENTITY_SCOPES = new Set([
+  'openid',
+  'profile',
+  'email',
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/userinfo.profile',
+]);
+
+const GRAPH_PREFIX = 'https://graph.microsoft.com/';
+
+function normalizeScope(scope: string): string {
+  const trimmed = scope.trim();
+  return trimmed.toLowerCase().startsWith(GRAPH_PREFIX) ? trimmed.slice(GRAPH_PREFIX.length) : trimmed;
+}
+
+/** The scopes in a token answer, split on spaces or commas, or null when the answer names none. */
+export function parseGrantedScopes(raw: unknown): string[] | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const scopes = raw
+    .split(/[\s,]+/)
+    .map(normalizeScope)
+    .filter(Boolean);
+  return scopes.length > 0 ? Array.from(new Set(scopes)) : null;
+}
+
+/** The granted scopes that the operator did not agree to. Identity-only scopes are allowed. */
+export function scopesBeyondConsent(granted: readonly string[], consented: readonly string[]): string[] {
+  const allowed = new Set(consented.map((scope) => normalizeScope(scope).toLowerCase()));
+  return granted.filter((scope) => {
+    const key = normalizeScope(scope).toLowerCase();
+    return !allowed.has(key) && !IDENTITY_SCOPES.has(key);
+  });
 }
 
 export interface OAuthHttpResponse {
@@ -46,6 +120,8 @@ export function createDefaultOAuthHttpTransport(): OAuthHttpTransport {
           ...headers,
         },
         body,
+        // Token requests carry the code verifier, client secret and tokens: never follow a redirect.
+        redirect: 'error',
         signal: AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS),
       });
       const text = await response.text();
@@ -172,6 +248,10 @@ interface PendingPkceTransaction {
   createdAtMs: number;
   expiresAtMs: number;
   demoMode: boolean;
+  /** The connector's disconnect generation when sign-in started. */
+  generation: number;
+  /** Set in an HttpOnly cookie by the start route and checked when the provider sends the browser back. */
+  correlation: string;
 }
 
 export type StartOAuthResult = OAuthStartResult;
@@ -260,6 +340,18 @@ export class OAuthPkceManager {
     redirectUri: string;
     scopes?: string[];
   }): StartOAuthResult {
+    return this.startAuthorizationWithCorrelation(input).result;
+  }
+
+  /**
+   * Starts sign-in and also returns the correlation value for the browser's HttpOnly cookie. The
+   * value never goes into the JSON answer.
+   */
+  startAuthorizationWithCorrelation(input: {
+    connectorId: string;
+    redirectUri: string;
+    scopes?: string[];
+  }): { result: StartOAuthResult; correlation: string } {
     const entry = getConnectorCatalogEntry(input.connectorId);
     if (!entry) {
       throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${input.connectorId}`);
@@ -308,6 +400,7 @@ export class OAuthPkceManager {
     }
 
     const demoMode = !oauthConfigured;
+    const correlation = crypto.randomBytes(32).toString('base64url');
 
     this.pending.set(state, {
       state,
@@ -319,6 +412,8 @@ export class OAuthPkceManager {
       createdAtMs: nowMs,
       expiresAtMs,
       demoMode,
+      generation: this.connectorStore.getGeneration(entry.id),
+      correlation,
     });
 
     let authorizationUrl: string;
@@ -346,17 +441,57 @@ export class OAuthPkceManager {
     }
 
     return {
-      connectorId: entry.id,
-      authorizationUrl,
-      state,
-      codeChallengeMethod: 'S256',
-      redirectUri: validatedRedirectUri,
-      scopes: [...requestedScopes],
-      expiresAt: new Date(expiresAtMs).toISOString(),
-      oauthConfigured,
-      demoMode,
-      warning,
+      result: {
+        connectorId: entry.id,
+        authorizationUrl,
+        state,
+        codeChallengeMethod: 'S256',
+        redirectUri: validatedRedirectUri,
+        scopes: [...requestedScopes],
+        expiresAt: new Date(expiresAtMs).toISOString(),
+        oauthConfigured,
+        demoMode,
+        warning,
+      },
+      correlation,
     };
+  }
+
+  /**
+   * True when `state` is a live, unused sign-in for this connector and `correlation` is the value
+   * its start set in the browser's cookie. It does not use up the state.
+   */
+  matchesCorrelation(connectorId: string, state: string | undefined, correlation: string | undefined): boolean {
+    if (!state || !correlation) return false;
+    const tx = this.pending.get(state);
+    if (!tx || tx.connectorId !== connectorId || tx.expiresAtMs <= this.now()) return false;
+    const expected = Buffer.from(tx.correlation);
+    const given = Buffer.from(correlation);
+    return expected.length === given.length && crypto.timingSafeEqual(expected, given);
+  }
+
+  /** Revokes a token at the provider when it can, without waiting on or reporting the outcome. */
+  private async discardIssuedToken(connectorId: string, accessToken: string): Promise<void> {
+    const entry = getConnectorCatalogEntry(connectorId);
+    if (!entry?.oauth.revokeUrl || !accessToken) return;
+    try {
+      const form: Record<string, string> = { token: accessToken };
+      const clientId = this.env[entry.oauth.clientIdEnvVar]?.trim();
+      if (clientId) form.client_id = clientId;
+      await this.transport.postForm(entry.oauth.revokeUrl, form);
+    } catch {
+      // Best effort: the token was never stored, so nothing on this host can use it.
+    }
+  }
+
+  private assertSameGeneration(connectorId: string, generation: number): void {
+    if (this.connectorStore.getGeneration(connectorId) !== generation) {
+      throw new OAuthPkceError(
+        409,
+        'AUTHORIZATION_SUPERSEDED',
+        'This connector was disconnected while signing in, so the sign-in was discarded.'
+      );
+    }
   }
 
   async handleCallback(input: {
@@ -402,9 +537,16 @@ export class OAuthPkceManager {
     }
 
     if (input.error) {
-      const desc = input.errorDescription ? `: ${input.errorDescription}` : '';
-      throw new OAuthPkceError(400, 'PROVIDER_AUTH_ERROR', `${input.error}${desc}`);
+      const known = Object.hasOwn(PROVIDER_AUTH_ERRORS, input.error) ? input.error : 'other';
+      throw new OAuthPkceError(
+        400,
+        'PROVIDER_AUTH_ERROR',
+        PROVIDER_AUTH_ERRORS[known] ?? `${entry.name} reported a sign-in error. Start again from Settings.`,
+        { providerError: known }
+      );
     }
+
+    this.assertSameGeneration(entry.id, tx.generation);
 
     const code = input.code?.trim() ?? '';
     if (!code) {
@@ -459,11 +601,12 @@ export class OAuthPkceManager {
       const response = await this.transport.postForm(entry.oauth.tokenUrl, form);
       const payload = parseTokenPayload(response.body);
       if (response.status < 200 || response.status >= 300 || payload.error) {
-        const errCode = typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`;
+        const errCode = tokenErrorCode(payload, response.status);
         throw new OAuthPkceError(
           502,
           'TOKEN_EXCHANGE_FAILED',
-          `OAuth token exchange failed for ${entry.name} (${errCode})`
+          `OAuth token exchange failed for ${entry.name} (${errCode})`,
+          { providerError: errCode }
         );
       }
 
@@ -477,6 +620,26 @@ export class OAuthPkceManager {
         );
       }
 
+      // A disconnect during the exchange wins: the new token is thrown away, never stored.
+      if (this.connectorStore.getGeneration(entry.id) !== tx.generation) {
+        await this.discardIssuedToken(entry.id, accessToken);
+        this.assertSameGeneration(entry.id, tx.generation);
+      }
+
+      // The grant must stay inside what the operator agreed to. A provider can widen it on its own,
+      // for example GitHub returns every scope the app was ever granted. Nothing is stored then.
+      const granted = parseGrantedScopes(payload.scope) ?? [...tx.scopes];
+      const beyond = scopesBeyondConsent(granted, tx.scopes);
+      if (beyond.length > 0) {
+        await this.discardIssuedToken(entry.id, accessToken);
+        throw new OAuthPkceError(
+          403,
+          'SCOPE_ESCALATION',
+          `${entry.name} granted more access than you agreed to, so nothing was saved. Remove the app's extra access at ${entry.name}, then connect again.`,
+          { requestedScopes: [...tx.scopes], grantedScopes: granted, extraScopes: beyond }
+        );
+      }
+
       const refreshToken =
         typeof payload.refresh_token === 'string' && payload.refresh_token.trim()
           ? payload.refresh_token.trim()
@@ -485,14 +648,6 @@ export class OAuthPkceManager {
         typeof payload.token_type === 'string' && payload.token_type.trim()
           ? payload.token_type.trim()
           : 'Bearer';
-      const rawScope =
-        typeof payload.scope === 'string' && payload.scope.trim()
-          ? payload.scope.trim()
-          : tx.scopes.join(' ');
-      const grantedScopes = rawScope
-        .split(/[\s,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
       const expiresInSec = Number(payload.expires_in);
       const expiresAt =
         Number.isFinite(expiresInSec) && expiresInSec > 0
@@ -510,8 +665,8 @@ export class OAuthPkceManager {
         accessToken,
         refreshToken,
         tokenType,
-        scope: rawScope,
-        scopes: grantedScopes.length > 0 ? grantedScopes : [...tx.scopes],
+        scope: granted.join(' '),
+        scopes: granted,
         expiresAt,
         obtainedAt,
         accountLabel,
@@ -519,6 +674,7 @@ export class OAuthPkceManager {
       };
     }
 
+    this.assertSameGeneration(entry.id, tx.generation);
     this.tokenStore.setToken(tokenRecord);
     this.connectorStore.upsertConnector({
       id: entry.id,
@@ -555,6 +711,7 @@ export class OAuthPkceManager {
 
     const nowMs = this.now();
     const obtainedAt = new Date(nowMs).toISOString();
+    const generation = this.connectorStore.getGeneration(entry.id);
 
     if (existing.authMode === 'local_demo') {
       const updated: StoredOAuthToken = {
@@ -603,7 +760,8 @@ export class OAuthPkceManager {
       throw new OAuthPkceError(
         502,
         'TOKEN_REFRESH_FAILED',
-        `Failed to refresh ${entry.name} token (HTTP ${response.status})`
+        `Failed to refresh ${entry.name} token (HTTP ${response.status})`,
+        { providerError: tokenErrorCode(payload, response.status) }
       );
     }
 
@@ -611,6 +769,31 @@ export class OAuthPkceManager {
       typeof payload.access_token === 'string' ? payload.access_token.trim() : '';
     if (!accessToken) {
       throw new OAuthPkceError(502, 'TOKEN_REFRESH_FAILED', 'Provider omitted refreshed access token');
+    }
+
+    // A disconnect while the refresh was in flight wins, and the new token is thrown away.
+    if (this.connectorStore.getGeneration(entry.id) !== generation || !this.tokenStore.hasToken(entry.id)) {
+      await this.discardIssuedToken(entry.id, accessToken);
+      throw new OAuthPkceError(
+        409,
+        'AUTHORIZATION_SUPERSEDED',
+        `${entry.name} was disconnected while its session was refreshing, so the new token was discarded.`
+      );
+    }
+
+    // A refresh may never widen the grant past what was consented and stored at sign-in.
+    const refreshedScopes = parseGrantedScopes(payload.scope);
+    if (refreshedScopes) {
+      const beyond = scopesBeyondConsent(refreshedScopes, existing.scopes);
+      if (beyond.length > 0) {
+        await this.discardIssuedToken(entry.id, accessToken);
+        throw new OAuthPkceError(
+          403,
+          'SCOPE_ESCALATION',
+          `${entry.name} widened the session's access on refresh, so the new token was not saved. Disconnect and connect again.`,
+          { grantedScopes: refreshedScopes, consentedScopes: [...existing.scopes], extraScopes: beyond }
+        );
+      }
     }
 
     const expiresInSec = Number(payload.expires_in);
@@ -626,6 +809,7 @@ export class OAuthPkceManager {
         typeof payload.refresh_token === 'string' && payload.refresh_token.trim()
           ? payload.refresh_token.trim()
           : existing.refreshToken,
+      ...(refreshedScopes ? { scope: refreshedScopes.join(' '), scopes: refreshedScopes } : {}),
       expiresAt,
       obtainedAt,
     };
@@ -647,6 +831,13 @@ export class OAuthPkceManager {
     if (!entry) {
       throw new OAuthPkceError(404, 'UNKNOWN_CONNECTOR', `Unknown connector: ${connectorId}`);
     }
+
+    // Every sign-in still open for this connector stops working, and the new generation makes any
+    // exchange, refresh or health check already in flight discard its result.
+    for (const [state, tx] of this.pending.entries()) {
+      if (tx.connectorId === entry.id) this.pending.delete(state);
+    }
+    this.connectorStore.bumpGeneration(entry.id, new Date(this.now()).toISOString());
 
     const existing = this.tokenStore.getToken(connectorId);
     let remoteRevoked = false;

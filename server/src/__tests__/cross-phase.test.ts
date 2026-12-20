@@ -132,7 +132,7 @@ describe('a linked account', () => {
     const oauthTransport: OAuthHttpTransport = {
       async postForm() {
         return { status: 200, body: JSON.stringify({
-          access_token: access, refresh_token: refresh, token_type: 'Bearer', scope: 'read:user notifications', expires_in: 3600,
+          access_token: access, refresh_token: refresh, token_type: 'Bearer', scope: 'read:user', expires_in: 3600,
         }) };
       },
     };

@@ -1,5 +1,11 @@
+import crypto from 'node:crypto';
 import { BRAND } from '@dusk/shared/brand';
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import {
+  OAUTH_COMPLETE_CHANNEL,
+  OAUTH_COMPLETE_MESSAGE_TYPE,
+  type OAuthCompleteMessage,
+} from '@dusk/shared/types';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { CONNECTOR_CATALOG, getConnectorCatalogEntry, isKnownConnectorId } from './catalog.js';
 import type { ConnectorHealthMonitor } from './health-monitor.js';
@@ -10,7 +16,11 @@ import {
   registerRemoteMcpServer,
 } from './mcp-import.js';
 import { OAuthPkceError, type OAuthPkceManager } from './oauth-pkce.js';
-import { ConfirmationRequiredError, type OutboundSendGuard } from './send-guard.js';
+import {
+  ConfirmationRequiredError,
+  ConnectorNotLinkedError,
+  type OutboundSendGuard,
+} from './send-guard.js';
 import type { ConnectorStore } from './store.js';
 import { isValidT3ServerName, type T3McpReuseService } from './t3-mcp-reuse.js';
 import type { EncryptedTokenStore } from './token-store.js';
@@ -144,9 +154,40 @@ function escapeHtml(text: string): string {
     .replaceAll("'", '&#39;');
 }
 
+/**
+ * The cookie that ties an OAuth callback to the browser that started it. It is set by the
+ * authenticated start route and sent back on the provider's cross-site redirect, which a
+ * `SameSite=Strict` session cookie is not. Its value is single-use and lives as long as the state.
+ */
+export function oauthCorrelationCookieName(connectorId: string): string {
+  return `command_inbox_oauth_${connectorId}`;
+}
+
+const OAUTH_COOKIE_PATH = '/api/connectors';
+const OAUTH_COOKIE_MAX_AGE_SEC = 10 * 60;
+
+function isHttps(req: FastifyRequest): boolean {
+  return req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https';
+}
+
+function oauthCookie(req: FastifyRequest, connectorId: string, value: string, maxAgeSec: number): string {
+  const secure = isHttps(req) ? '; Secure' : '';
+  return `${oauthCorrelationCookieName(connectorId)}=${value}; HttpOnly; SameSite=Lax; Path=${OAUTH_COOKIE_PATH}; Max-Age=${maxAgeSec}${secure}`;
+}
+
+/** JSON for an inline script: `<` is escaped so no value can close the script element. */
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+}
+
 function sendConnectorError(reply: FastifyReply, err: unknown) {
   if (err instanceof OAuthPkceError) {
-    return reply.code(err.statusCode).send({ error: err.message, code: err.code });
+    return reply
+      .code(err.statusCode)
+      .send({ error: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) });
+  }
+  if (err instanceof ConnectorNotLinkedError) {
+    return reply.code(err.statusCode).send(err.toResponseBody());
   }
   if (err instanceof McpImportError) {
     return reply.code(err.statusCode).send({ error: err.message, code: err.code });
@@ -229,12 +270,13 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     const body = oauthStartSchema.parse(req.body ?? {});
     const defaultRedirectUri = `${deps.defaultOrigin.replace(/\/$/, '')}/api/connectors/${encodeURIComponent(id)}/oauth/callback`;
     try {
-      const started = deps.oauthManager.startAuthorization({
+      const { result, correlation } = deps.oauthManager.startAuthorizationWithCorrelation({
         connectorId: id,
         redirectUri: body.redirectUri ?? defaultRedirectUri,
         scopes: body.scopes,
       });
-      return { ok: true, ...started } satisfies OAuthStartResponse;
+      reply.header('Set-Cookie', oauthCookie(req, result.connectorId, correlation, OAUTH_COOKIE_MAX_AGE_SEC));
+      return { ok: true, ...result } satisfies OAuthStartResponse;
     } catch (err) {
       return sendConnectorError(reply, err);
     }
@@ -245,6 +287,8 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     reply.header('Cache-Control', 'private, no-store');
     const { id } = req.params as { id: string };
     const query = (req.query ?? {}) as Record<string, string | undefined>;
+    // The correlation cookie is single-use like the state, so it is cleared whatever the outcome.
+    if (isKnownConnectorId(id)) reply.header('Set-Cookie', oauthCookie(req, id, '', 0));
     try {
       const result = await deps.oauthManager.handleCallback({
         connectorId: id,
@@ -259,12 +303,20 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         query.format !== 'json' && accept.includes('text/html') && !accept.includes('application/json');
 
       if (wantsHtml) {
-        const entry = getConnectorCatalogEntry(id);
-        const safeName = escapeHtml(entry?.name ?? id);
-        const safeId = escapeHtml(id);
+        const entry = getConnectorCatalogEntry(result.connectorId);
+        const safeName = escapeHtml(entry?.name ?? result.connectorId);
         const safeBrand = escapeHtml(BRAND.name);
+        const message: OAuthCompleteMessage = {
+          type: OAUTH_COMPLETE_MESSAGE_TYPE,
+          connectorId: result.connectorId,
+          status: 'connected',
+          nonce: crypto.randomBytes(12).toString('base64url'),
+        };
         reply.header('Content-Type', 'text/html; charset=utf-8');
         reply.header('X-Content-Type-Options', 'nosniff');
+        // The sign-in window is opened with `noopener`, so it has no opener to post to. A
+        // same-origin BroadcastChannel reaches the Connectors view anyway; `window.opener` is kept
+        // for a window that has one, and both only ever target this page's own origin.
         return reply.send(`<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>${safeName} connected · ${safeBrand}</title></head>
@@ -272,9 +324,22 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
   <h1 style="font-size:18px;margin-bottom:8px">${safeName} connected</h1>
   <p style="font-size:13px;color:#4A5266;line-height:1.5">Your OAuth session was stored in ${safeBrand}&apos;s encrypted local vault. You can close this window and return to Settings &rarr; Connectors.</p>
   <script>
-    if (window.opener && typeof window.opener.postMessage === 'function') {
-      try { window.opener.postMessage({ type: 'dusk:oauth-complete', connectorId: ${JSON.stringify(safeId)}, status: 'connected' }, window.location.origin); } catch {}
-    }
+    (function () {
+      var message = ${scriptJson(message)};
+      try {
+        if (typeof BroadcastChannel === 'function') {
+          var channel = new BroadcastChannel(${scriptJson(OAUTH_COMPLETE_CHANNEL)});
+          channel.postMessage(message);
+          channel.close();
+        }
+      } catch (e) {}
+      try {
+        if (window.opener && typeof window.opener.postMessage === 'function') {
+          window.opener.postMessage(message, window.location.origin);
+        }
+      } catch (e) {}
+      setTimeout(function () { try { window.close(); } catch (e) {} }, 600);
+    })();
   </script>
 </body>
 </html>`);
@@ -481,11 +546,17 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         background: body.background,
         initiator: body.initiator,
       });
-      return {
-        ...verified,
+      // The guard passed, but no linked account can deliver yet. Saying so beats reporting a send
+      // that never happens; the used confirmation cannot be replayed later.
+      return reply.code(501).send({
+        error: 'Sending through a linked account is not available yet. Nothing was sent.',
+        code: 'DELIVERY_NOT_AVAILABLE',
+        connectorId: verified.connectorId,
+        payloadHash: verified.payloadHash,
+        confirmedAt: verified.confirmedAt,
         policy: 'confirm_before_send',
-        queuedForConfirmedDispatch: true,
-      };
+        sent: false,
+      });
     } catch (err) {
       return sendConnectorError(reply, err);
     }

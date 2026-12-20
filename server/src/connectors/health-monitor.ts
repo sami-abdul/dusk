@@ -4,6 +4,67 @@ import type { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard } from './types.js';
 
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
+const MAX_PROBE_BODY_BYTES = 64 * 1024;
+
+/** Reads at most `limit` bytes of a response body, so a hostile endpoint cannot exhaust memory. */
+async function readBoundedText(res: Response, limit: number): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      chunks.push(value.subarray(0, Math.max(0, limit - size)));
+      size += value.length;
+      if (size >= limit) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** Slack answers `auth.test` with HTTP 200 even for a dead token, and says so in `{ ok: false }`. */
+const SLACK_AUTH_ERRORS = new Set([
+  'invalid_auth',
+  'not_authed',
+  'account_inactive',
+  'token_revoked',
+  'token_expired',
+  'org_login_required',
+  'ekm_access_denied',
+]);
+const SLACK_OTHER_ERRORS = new Set([
+  'missing_scope',
+  'not_allowed_token_type',
+  'ratelimited',
+  'request_timeout',
+  'fatal_error',
+  'internal_error',
+  'service_unavailable',
+  'team_added_to_org',
+  'invalid_arguments',
+]);
+
+type BodyVerdict = { kind: 'ok' } | { kind: 'auth'; code: string } | { kind: 'error'; code: string };
+
+export function slackProbeVerdict(body: string | undefined): BodyVerdict {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body ?? '');
+  } catch {
+    return { kind: 'error', code: 'unreadable_response' };
+  }
+  if (!parsed || typeof parsed !== 'object') return { kind: 'error', code: 'unreadable_response' };
+  const record = parsed as { ok?: unknown; error?: unknown };
+  if (record.ok === true) return { kind: 'ok' };
+  // Only codes from Slack's documented list are repeated. Anything else is reported as unknown.
+  const raw = typeof record.error === 'string' ? record.error : '';
+  if (SLACK_AUTH_ERRORS.has(raw)) return { kind: 'auth', code: raw };
+  return { kind: 'error', code: SLACK_OTHER_ERRORS.has(raw) ? raw : 'unknown_error' };
+}
 
 export interface HealthProbeRequest {
   url: string;
@@ -16,6 +77,8 @@ export interface HealthProbeRequest {
 export interface HealthProbeResponse {
   status: number;
   ok: boolean;
+  /** The start of the body, for providers that report a refused token inside a 200 answer. */
+  body?: string;
 }
 
 export interface HealthProbeTransport {
@@ -29,11 +92,14 @@ export function createDefaultHealthProbeTransport(): HealthProbeTransport {
         method: req.method,
         headers: req.headers,
         body: req.body,
+        // The probe carries the account's access token, so it never follows a redirect.
+        redirect: 'error',
         signal: AbortSignal.timeout(req.timeoutMs),
       });
       return {
         status: res.status,
         ok: res.ok,
+        body: await readBoundedText(res, MAX_PROBE_BODY_BYTES),
       };
     },
   };
@@ -234,6 +300,21 @@ export class ConnectorHealthMonitor {
     const startMs = this.now();
     const checkedAt = new Date(startMs).toISOString();
     const token = this.tokenStore.getToken(connectorId);
+    const generation = this.connectorStore.getGeneration(entry.id);
+    // A disconnect while the request was in flight wins: the answer must not mark it connected.
+    const disconnectedMeanwhile = (latencyMs: number): ConnectorProbeResult | null =>
+      this.connectorStore.getGeneration(entry.id) !== generation || !this.tokenStore.hasToken(entry.id)
+        ? {
+            connectorId: entry.id,
+            ok: false,
+            status: 'disconnected',
+            latencyMs,
+            checkedAt,
+            summary: `${entry.name} was disconnected while it was being checked.`,
+            needsReconnect: false,
+            alertCard: null,
+          }
+        : null;
 
     if (!token) {
       return {
@@ -313,6 +394,31 @@ export class ConnectorHealthMonitor {
         timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
       });
       const latencyMs = Math.max(0, this.now() - startMs);
+      const stale = disconnectedMeanwhile(latencyMs);
+      if (stale) return stale;
+
+      const verdict =
+        entry.healthProbe.bodyCheck === 'slack_ok' && entry.healthProbe.expectedStatuses.includes(response.status)
+          ? slackProbeVerdict(response.body)
+          : ({ kind: 'ok' } as const);
+
+      if (verdict.kind === 'auth') {
+        const { card } = this.fileRecoveryAlert(
+          entry.id,
+          verdict.code === 'token_expired' ? 'token_expired' : 'token_revoked',
+          `${entry.name} refused the session (${verdict.code}). Sign in again to resume sync.`
+        );
+        return {
+          connectorId: entry.id,
+          ok: false,
+          status: 'expired',
+          latencyMs,
+          checkedAt,
+          summary: card.summary,
+          needsReconnect: true,
+          alertCard: card,
+        };
+      }
 
       if (response.status === 401 || response.status === 403) {
         const { card } = this.fileRecoveryAlert(
@@ -332,7 +438,7 @@ export class ConnectorHealthMonitor {
         };
       }
 
-      const ok = entry.healthProbe.expectedStatuses.includes(response.status);
+      const ok = entry.healthProbe.expectedStatuses.includes(response.status) && verdict.kind === 'ok';
       if (ok) {
         this.connectorStore.upsertConnector({
           id: entry.id,
@@ -365,7 +471,10 @@ export class ConnectorHealthMonitor {
         };
       }
 
-      const errSummary = `${entry.healthProbe.label} returned unexpected HTTP ${response.status}.`;
+      const errSummary =
+        verdict.kind === 'error'
+          ? `${entry.healthProbe.label} reported ${verdict.code}.`
+          : `${entry.healthProbe.label} returned unexpected HTTP ${response.status}.`;
       this.connectorStore.upsertConnector({
         id: entry.id,
         tier: 'tier_b',
@@ -396,6 +505,8 @@ export class ConnectorHealthMonitor {
       };
     } catch (err) {
       const latencyMs = Math.max(0, this.now() - startMs);
+      const stale = disconnectedMeanwhile(latencyMs);
+      if (stale) return stale;
       // Never echo raw error messages that might inadvertently contain headers/tokens.
       const rawMessage = err instanceof Error ? err.message : 'Probe request failed';
       const sanitizedError = rawMessage.includes(token.accessToken)

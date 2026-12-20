@@ -41,7 +41,13 @@ export function settledConnectorIds(
   const ids = new Set<string>();
   for (const item of overview.connectors) if (item.status !== 'disconnected') ids.add(item.id);
   for (const server of overview.t3Bridge.servers) if (server.enabled) ids.add(server.name.toLowerCase());
-  for (const check of health) if (check.id.startsWith('connector:')) ids.add(check.id.slice('connector:'.length));
+  // Health rows for a connector come as `connector:<id>`, or as `vault-connector:<id>` when the
+  // connector is set up through the vault's settings.
+  for (const check of health) {
+    for (const prefix of ['connector:', 'vault-connector:']) {
+      if (check.id.startsWith(prefix)) ids.add(check.id.slice(prefix.length));
+    }
+  }
   return ids;
 }
 

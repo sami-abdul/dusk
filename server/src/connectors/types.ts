@@ -37,6 +37,8 @@ export interface ConnectorHealthProbeConfig {
   expectedStatuses: number[];
   label: string;
   headers?: Record<string, string>;
+  /** Slack reports a refused token as `{ ok: false }` inside a 200 answer, so its body is read too. */
+  bodyCheck?: 'slack_ok';
 }
 
 export interface ConnectorCatalogEntry {

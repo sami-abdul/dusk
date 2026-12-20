@@ -29,6 +29,34 @@ export class ConfirmationRequiredError extends Error {
   }
 }
 
+/** The connector has no working linked account, so there is nothing to send through. */
+export class ConnectorNotLinkedError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'CONNECTOR_NOT_LINKED';
+  constructor(
+    readonly connectorId: string,
+    message: string
+  ) {
+    super(message);
+    this.name = 'ConnectorNotLinkedError';
+  }
+
+  toResponseBody(): Record<string, unknown> {
+    return { error: this.message, code: this.code, connectorId: this.connectorId };
+  }
+}
+
+/** Whether a connector has a real linked account right now, and which one. */
+export interface LinkedAccountState {
+  linked: boolean;
+  /** Names the account, so a confirmation made for one account never sends through another. */
+  account: string | null;
+  /** The connector's disconnect generation. A reconnect starts a new one. */
+  generation: number;
+  /** Why it is not linked, in words for the operator. */
+  reason?: string;
+}
+
 export interface OutboundSendPayload {
   connectorId: string;
   recipient: string;
@@ -45,7 +73,10 @@ export interface OutboundSendRequest extends OutboundSendPayload {
   automated?: boolean;
   /** Unconditionally rejected if true. */
   background?: boolean;
-  /** Only `'human'` is permitted; `'agent'`, `'scheduler'`, `'background'` are always rejected. */
+  /**
+   * Must be exactly `'human'`. A missing initiator is refused like `'agent'`, `'scheduler'` or
+   * `'background'`.
+   */
   initiator?: 'human' | 'agent' | 'scheduler' | 'background' | string;
 }
 
@@ -54,18 +85,26 @@ interface PendingConfirmationRecord {
   connectorId: string;
   payloadHash: string;
   expiresAtMs: number;
+  /** The linked account and generation the operator confirmed for, when the guard knows them. */
+  account: string | null;
+  generation: number | null;
 }
 
+/**
+ * Hashes the message exactly as it will go out. Nothing is trimmed or lower-cased, so a token
+ * confirms one recipient, subject and body and no variant of them.
+ */
 export function computeOutboundPayloadHash(payload: OutboundSendPayload): string {
   return crypto
     .createHash('sha256')
     .update(
-      JSON.stringify({
-        connectorId: payload.connectorId,
-        recipient: payload.recipient.trim().toLowerCase(),
-        subject: (payload.subject ?? '').trim(),
-        body: payload.body,
-      })
+      JSON.stringify([
+        'outbound-send-v2',
+        payload.connectorId,
+        payload.recipient,
+        payload.subject ?? null,
+        payload.body,
+      ])
     )
     .digest('hex');
 }
@@ -84,10 +123,29 @@ export class OutboundSendGuard {
   private readonly tokens = new Map<string, PendingConfirmationRecord>();
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private readonly linkedAccount?: (connectorId: string) => LinkedAccountState;
 
-  constructor(opts?: { ttlMs?: number; now?: () => number }) {
+  constructor(opts?: {
+    ttlMs?: number;
+    now?: () => number;
+    /** Reports the connector's linked account. Without it the guard checks the message only. */
+    linkedAccount?: (connectorId: string) => LinkedAccountState;
+  }) {
     this.ttlMs = opts?.ttlMs ?? DEFAULT_CONFIRMATION_TTL_MS;
     this.now = opts?.now ?? (() => Date.now());
+    this.linkedAccount = opts?.linkedAccount;
+  }
+
+  private requireLinked(connectorId: string, name: string): LinkedAccountState | null {
+    if (!this.linkedAccount) return null;
+    const link = this.linkedAccount(connectorId);
+    if (!link.linked) {
+      throw new ConnectorNotLinkedError(
+        connectorId,
+        link.reason ?? `${name} has no linked account, so nothing can be sent through it. Connect it first.`
+      );
+    }
+    return link;
   }
 
   private pruneExpired(): void {
@@ -130,6 +188,8 @@ export class OutboundSendGuard {
       );
     }
 
+    const link = this.requireLinked(entry.id, entry.name);
+
     this.pruneExpired();
     if (this.tokens.size >= MAX_PENDING_CONFIRMATIONS) {
       const oldest = this.tokens.keys().next().value;
@@ -144,6 +204,8 @@ export class OutboundSendGuard {
       connectorId: entry.id,
       payloadHash,
       expiresAtMs,
+      account: link?.account ?? null,
+      generation: link?.generation ?? null,
     });
 
     return {
@@ -178,7 +240,7 @@ export class OutboundSendGuard {
       );
     }
 
-    if (req.automated === true || req.background === true || (req.initiator && req.initiator !== 'human')) {
+    if (req.automated === true || req.background === true || req.initiator !== 'human') {
       throw new ConfirmationRequiredError(
         'CONFIRMATION_REQUIRED',
         entry.id,
@@ -218,6 +280,16 @@ export class OutboundSendGuard {
         entry.id,
         entry.sendPolicy,
         `Human confirmation token does not match the outbound message payload for ${entry.name}.`
+      );
+    }
+
+    const link = this.requireLinked(entry.id, entry.name);
+    if (link && (record.account !== link.account || record.generation !== link.generation)) {
+      throw new ConfirmationRequiredError(
+        'CONFIRMATION_REQUIRED',
+        entry.id,
+        entry.sendPolicy,
+        `${entry.name} is now linked to a different session than the one you confirmed for. Confirm the message again.`
       );
     }
 

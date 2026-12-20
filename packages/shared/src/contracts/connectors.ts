@@ -207,6 +207,21 @@ export interface OAuthStartResult {
 
 export type OAuthStartResponse = { ok: true } & OAuthStartResult;
 
+/**
+ * The OAuth callback page announces a finished sign-in on this same-origin `BroadcastChannel`, and
+ * also to `window.opener` when the popup kept one. The Connectors view listens on both.
+ */
+export const OAUTH_COMPLETE_CHANNEL = 'command-inbox:oauth-complete';
+export const OAUTH_COMPLETE_MESSAGE_TYPE = 'command-inbox:oauth-complete';
+
+export interface OAuthCompleteMessage {
+  type: typeof OAUTH_COMPLETE_MESSAGE_TYPE;
+  connectorId: string;
+  status: 'connected';
+  /** Differs per callback page, so a view that hears both announcements reacts once. */
+  nonce: string;
+}
+
 export interface ConnectorProbeResult {
   connectorId: string;
   ok: boolean;
@@ -258,4 +273,3 @@ export interface DismissNudgeResponse {
   dismissedAt: string;
   dismissedNudges: string[];
 }
-
