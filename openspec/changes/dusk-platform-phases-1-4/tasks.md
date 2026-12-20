@@ -76,7 +76,7 @@
 - [x] 9.5 Suggest connecting a service an open card mentions, mark setup's account picks in Connectors, and label a local demo connection
 - [x] 9.6 Keep a fresh host quiet without `t3-history` or tracker settings, and test it
 - [x] 9.7 Test that a linked account's token stays out of responses, live snapshots and logs
-- [ ] 9.8 Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui` and `openspec validate --all --strict`, and check that `web/src/components/liquid-glass/` is unchanged and that no private name, path or secret is in the diff
+- [x] 9.8 Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui` and `openspec validate --all --strict`, and check that `web/src/components/liquid-glass/` is unchanged and that no private name, path or secret is in the diff
 
 ## 10. Release
 
