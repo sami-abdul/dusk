@@ -1916,15 +1916,15 @@ if (args[0] === 'sql') {
     });
   });
 
-  describe('R2-6. Preserve older urgent/due asks past the per-thread cap (urgent-limit)', () => {
-    it('never drops an older urgent/due-now ask behind 11 newer routine undated asks and keeps asksOmitted honest', async () => {
+  describe('R2-6. Preserve all open asks up to 50 and rank urgent/due asks ahead of routine ones (urgent-limit + clear-window)', () => {
+    it('surfaces all 14 routine undated asks without omission and preserves older urgent/due asks past the 50 safety cap', async () => {
       const h = createHarness();
       cleanups.push(h.cleanup);
 
       const baseMs = Date.now() - 3 * 3600_000;
       const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
 
-      // Thread 1: peer QA urgent-limit scenario (oldest ask is urgent+now, 11 newer routine undated asks)
+      // Thread 1: peer QA urgent-limit scenario (oldest ask is urgent+now, 11 newer routine undated asks -> all 12 surfaced, urgent #1)
       h.seedThread('th-urgent-limit', 5, 'Alpha Urgent Limit');
       h.seedMessage(
         'ul-0',
@@ -1943,7 +1943,19 @@ if (args[0] === 'sql') {
         );
       }
 
-      // Thread 2: oldest ask has a concrete deadline, 11 newer routine undated asks
+      // Thread 2: peer QA clear-window scenario (14 routine undated open asks -> ALL 14 surfaced, 0 omitted!)
+      h.seedThread('th-clear-window', 5, 'Alpha Clear Window');
+      for (let i = 1; i <= 14; i++) {
+        h.seedMessage(
+          `cw-${i}`,
+          'th-clear-window',
+          'assistant',
+          `NEEDS YOU\nNeeds operator: Choose a label for routine item ${i}.\nDefault: Wait.`,
+          at(i)
+        );
+      }
+
+      // Thread 3: oldest ask has a concrete deadline, 11 newer routine undated asks -> all 12 surfaced, dated #1
       h.seedThread('th-dated-limit', 5, 'Alpha Dated Limit');
       h.seedMessage(
         'dl-0',
@@ -1962,63 +1974,74 @@ if (args[0] === 'sql') {
         );
       }
 
-      // Thread 3: 14 urgent asks + 2 routine asks -> preserves all 14 urgent asks (up to safety cap 50), omits 2 routine
-      h.seedThread('th-many-urgent', 5, 'Alpha Many Urgent');
-      for (let i = 0; i < 14; i++) {
-        h.seedMessage(
-          `mu-u-${i}`,
-          'th-many-urgent',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Urgent. Approve incident fix ${i} now.\nDefault: Wait.`,
-          at(i)
-        );
-      }
-      for (let i = 0; i < 2; i++) {
-        h.seedMessage(
-          `mu-r-${i}`,
-          'th-many-urgent',
-          'assistant',
-          `NEEDS YOU\nNeeds operator: Pick a routine note ${i}.\nDefault: Wait.`,
-          at(20 + i)
-        );
-      }
-
       const collected = await collectFromT3(h.config);
       expect(collected.t3Error).toBeNull();
 
       const ulCards = collected.cards.filter((c) => c.threadId === 'th-urgent-limit' && c.status === 'open');
-      expect(ulCards).toHaveLength(10);
+      expect(ulCards).toHaveLength(12);
       expect(ulCards[0]).toMatchObject({
         askMessageId: 'ul-0',
         priority: 'urgent',
         defaultDeadlinePkt: 'Now',
       });
-      expect(ulCards.some((c) => c.askMessageId === 'ul-0')).toBe(true);
+
+      const cwCards = collected.cards.filter((c) => c.threadId === 'th-clear-window' && c.status === 'open');
+      expect(cwCards).toHaveLength(14);
 
       const dlCards = collected.cards.filter((c) => c.threadId === 'th-dated-limit' && c.status === 'open');
-      expect(dlCards).toHaveLength(10);
+      expect(dlCards).toHaveLength(12);
       expect(dlCards[0]?.askMessageId).toBe('dl-0');
       expect(dlCards[0]?.dueAt).toBeTruthy();
 
-      const muCards = collected.cards.filter((c) => c.threadId === 'th-many-urgent' && c.status === 'open');
-      expect(muCards).toHaveLength(14);
-      expect(muCards.every((c) => c.askMessageId?.startsWith('mu-u-'))).toBe(true);
+      expect(collected.coverage.asksOmitted).toBe(0);
+      expect(collected.coverage.incomplete).toBe(false);
 
-      // 2 routine omitted from th-urgent-limit + 2 routine omitted from th-dated-limit + 2 routine omitted from th-many-urgent = 6
-      expect(collected.coverage.asksOmitted).toBe(6);
-      expect(collected.coverage.incomplete).toBe(true);
-
-      // End-to-end syncNow check: urgent payment card is present and open in snapshot
+      // End-to-end syncNow check: all 14 routine asks and the urgent payment card are open with 0 omitted
       const snap = await h.syncEngine.syncNow(false);
-      const paymentCard = snap.cards.find((c) => c.askMessageId === 'ul-0');
-      expect(paymentCard).toMatchObject({
+      expect(snap.cards.filter((c) => c.threadId === 'th-clear-window' && c.status === 'open')).toHaveLength(14);
+      expect(snap.cards.find((c) => c.askMessageId === 'ul-0')).toMatchObject({
         threadId: 'th-urgent-limit',
         status: 'open',
         priority: 'urgent',
         defaultDeadlinePkt: 'Now',
       });
-      expect(snap.t3Coverage?.asksOmitted).toBe(6);
-      expect(snap.t3Coverage?.incomplete).toBe(true);
+      expect(snap.t3Coverage?.asksOmitted).toBe(0);
+      expect(snap.t3Coverage?.incomplete).toBe(false);
+
+      // Thread 4: genuinely exceeds the 50 safety cap (1 oldest urgent+now + 51 newer routine = 52 asks)
+      // -> keeps oldest urgent+now at #1 plus 49 newest routine = 50 total, omits 2 oldest routine honestly
+      h.seedThread('th-over-50', 5, 'Alpha Over Fifty');
+      h.seedMessage(
+        'o50-urgent',
+        'th-over-50',
+        'assistant',
+        'NEEDS YOU\nNeeds operator: Urgent. Approve the payment fix now.\nDefault: Wait.',
+        at(0)
+      );
+      for (let i = 1; i <= 51; i++) {
+        h.seedMessage(
+          `o50-r-${String(i).padStart(2, '0')}`,
+          'th-over-50',
+          'assistant',
+          `NEEDS YOU\nNeeds operator: Pick a label for backlog item ${i}.\nDefault: Wait.`,
+          at(i)
+        );
+      }
+
+      const overCap = await collectFromT3(h.config);
+      expect(overCap.t3Error).toBeNull();
+      const over50Cards = overCap.cards.filter((c) => c.threadId === 'th-over-50' && c.status === 'open');
+      expect(over50Cards).toHaveLength(50);
+      expect(over50Cards[0]).toMatchObject({
+        askMessageId: 'o50-urgent',
+        priority: 'urgent',
+        defaultDeadlinePkt: 'Now',
+      });
+      expect(over50Cards.some((c) => c.askMessageId === 'o50-r-01')).toBe(false);
+      expect(over50Cards.some((c) => c.askMessageId === 'o50-r-02')).toBe(false);
+      expect(over50Cards.some((c) => c.askMessageId === 'o50-r-51')).toBe(true);
+      expect(overCap.coverage.asksOmitted).toBe(2);
+      expect(overCap.coverage.incomplete).toBe(true);
     }, 20_000);
   });
 });

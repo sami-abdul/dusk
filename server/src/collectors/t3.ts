@@ -4365,7 +4365,6 @@ export async function collectFromT3(
         dueMs: dueMs ?? Number.POSITIVE_INFINITY,
         prioRank: PRIO_RANK[card.priority] ?? 3,
         createdMs,
-        isUrgentOrDue: tier <= 4,
       };
     };
     const rankedOpen = openCandidates
@@ -4377,11 +4376,10 @@ export async function collectFromT3(
         if (a.key.createdMs !== b.key.createdMs) return b.key.createdMs - a.key.createdMs;
         return a.origIdx - b.origIdx;
       });
-    const urgentOrDueCount = rankedOpen.filter((entry) => entry.key.isUrgentOrDue).length;
-    const perThreadCap = Math.min(50, Math.max(10, urgentOrDueCount));
+    const PER_THREAD_OPEN_ASK_CAP = 50;
     let outstanding = 0;
     for (const { card } of rankedOpen) {
-      if (outstanding >= perThreadCap) {
+      if (outstanding >= PER_THREAD_OPEN_ASK_CAP) {
         coverage.asksOmitted++;
         continue;
       }
