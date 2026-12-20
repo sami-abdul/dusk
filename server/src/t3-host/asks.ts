@@ -224,16 +224,38 @@ export function markOf(message: Message): MessageMark {
 }
 
 /**
- * Keeps the newest marks. Ordinary progress can push an unanswered ask out; that closes nothing, so
- * the last full window stops counting as proof that a missing message was removed.
+ * Oldest first, by the time the ask rules compare: when a person wrote, when an agent finished. Marks
+ * with the same time keep the order they already had, which is T3's order and then the order they
+ * arrived in, so a message that arrives late still lands where it was written.
  */
-function keepLatest(evidence: ThreadEvidence): void {
-  if (evidence.marks.length <= MAX_MARKS) return;
-  evidence.marks.splice(0, evidence.marks.length - MAX_MARKS);
+function chronological(marks: readonly MessageMark[]): MessageMark[] {
+  return marks.map((mark, index) => ({ mark, index }))
+    .sort((a, b) => (a.mark.at === b.mark.at ? 0 : a.mark.at < b.mark.at ? -1 : 1) || a.index - b.index)
+    .map(({ mark }) => mark);
+}
+
+/**
+ * Keeps the newest marks. Ordinary progress can push an unanswered ask out; that closes nothing, so
+ * the last full window stops counting as proof that a missing message was removed. The latest
+ * closing block and the first person's message after it stay however much progress followed them,
+ * since they alone decide whether the thread still waits on that ask.
+ */
+function keepLatest(evidence: ThreadEvidence, limit = MAX_MARKS): void {
+  const { marks } = evidence;
+  if (marks.length <= limit) return;
+  const cut = marks.length - limit;
+  const pinned = new Set<MessageMark>();
+  const closing = marks.findLastIndex((m) => !m.streaming && m.closing);
+  if (closing >= 0 && closing < cut) {
+    pinned.add(marks[closing]);
+    const answer = marks.slice(closing + 1, cut).find((m) => m.human);
+    if (answer) pinned.add(answer);
+  }
+  evidence.marks = [...marks.slice(0, cut).filter((m) => pinned.has(m)), ...marks.slice(cut)];
   evidence.windowStart = evidence.windowEnd = null;
 }
 
-/** A message seen on its own: an update to one already seen, or a new one after them. */
+/** A message seen on its own: an update to one already seen, or a new one, placed by its time. */
 export function noteMessage(evidence: ThreadEvidence, message: Message): void {
   const mark = markOf(message);
   const index = evidence.marks.findIndex((m) => m.id === mark.id);
@@ -244,6 +266,7 @@ export function noteMessage(evidence: ThreadEvidence, message: Message): void {
   } else {
     evidence.marks.push(mark);
   }
+  evidence.marks = chronological(evidence.marks);
   keepLatest(evidence);
 }
 
@@ -251,9 +274,11 @@ export function noteMessage(evidence: ThreadEvidence, message: Message): void {
  * A window of the thread's latest messages, in T3's order, read in full. It replaces the messages
  * it holds. Messages newer than its newest one stay: a read that T3 answered before they arrived
  * never takes them back, and a copy of a message older than the one already held never replaces it.
+ * Every message T3 sent is read before the oldest are dropped, so an ask that a long run of progress
+ * followed is still found. `limit` is how many marks to keep.
  */
-export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[]): void {
-  const window = messages.slice(-MAX_MARKS).map(markOf);
+export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[], limit = MAX_MARKS): void {
+  const window = messages.map(markOf);
   if (!window.length) return;
   const end = newestOf(window);
   const held = new Map(evidence.marks.map((m) => [m.id, m]));
@@ -263,10 +288,10 @@ export function noteWindow(evidence: ThreadEvidence, messages: readonly Message[
     return known && time(known.updatedAt) > time(m.updatedAt) ? known : m;
   });
   const later = evidence.marks.filter((m) => !inWindow.has(m.id) && time(m.updatedAt) > end);
-  evidence.marks = [...merged, ...later];
-  evidence.windowStart = Math.min(...window.map((m) => m.at));
+  evidence.marks = chronological([...merged, ...later]);
+  evidence.windowStart = window.reduce((min, m) => Math.min(min, m.at), Infinity);
   evidence.windowEnd = end;
-  keepLatest(evidence);
+  keepLatest(evidence, limit);
 }
 
 export function noteHuman(evidence: ThreadEvidence, at: string | null | undefined): void {
@@ -311,7 +336,8 @@ export function closedBy(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { ki
     // The ask message itself was edited into something else.
     if (!own.streaming && own.closing?.state !== 'NEEDS YOU') return 'superseded_in_t3';
     for (const later of evidence.marks.slice(index + 1)) {
-      if (later.human) return 'answered_in_t3';
+      // A person's message written before the ask answers an earlier one, never this one.
+      if (later.human && later.at > askAt) return 'answered_in_t3';
       if (!later.streaming && later.closing) return 'superseded_in_t3';
     }
   } else {
@@ -350,13 +376,13 @@ export function failedRunOf(ask: Pick<StoredAsk, 'askId' | 'content'>): string |
 
 /**
  * Checks, against messages read from T3 just now, that an ask is still the one the thread waits on.
- * A reply goes out only when this holds.
+ * A reply goes out only when this holds. Every message T3 sent counts, however many followed the ask.
  */
 export function stillOpenIn(ask: Pick<StoredAsk, 'kind' | 'askId' | 'askAt'>, messages: readonly Message[]): boolean {
   // A runtime request is answered in T3, never through a reply.
   if (ask.kind === 'request') return false;
   const evidence = emptyEvidence();
-  noteWindow(evidence, messages);
+  noteWindow(evidence, messages, Infinity);
   if (ask.kind === 'closing' && !evidence.marks.some((m) => m.id === ask.askId)) return false;
   return closedBy({ ...ask, kind: ask.kind }, evidence) === null;
 }

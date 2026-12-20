@@ -84,6 +84,9 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     onReauthenticated: (connectorId) => {
       healthMonitor.clearRecoveryAlert(connectorId, true);
     },
+    onDisconnected: (connectorId) => {
+      healthMonitor.clearRecoveryAlert(connectorId, false);
+    },
   });
   // The paired T3's MCP list is read from the bridge address set for this service, if any. Without
   // one the bridge reports itself unavailable; nothing on disk is searched for it.

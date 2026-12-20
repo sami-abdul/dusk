@@ -1,7 +1,9 @@
 import { readEnvValue } from '../collectors/tracker-credentials.js';
 import type { Tracker, TrackerSnapshot } from '../types.js';
 import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
-import { readLinear, readPlane, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig } from './sources.js';
+import {
+  readLinear, readPlane, TrackerReadError, type PlaneReadOptions, type SourceWorkstream, type TrackerConfig,
+} from './sources.js';
 
 export interface TrackerDependencies {
   config: TrackerConfig;
@@ -25,10 +27,29 @@ export const CACHE_MS = 120_000;
  * the whole CACHE_MS would leave its rows off the board for two minutes after every start.
  */
 export const COLD_RETRY_MS = 15_000;
+/** The longest a tracker's own `Retry-After` holds back that early read. */
+export const MAX_COLD_RETRY_MS = 60_000;
 
-/** A failure's message, which the readers keep free of keys and URLs, cut to a log line's length. */
-function reasonOf(err: unknown) {
-  return err instanceof Error ? err.message.slice(0, 120) : 'unknown';
+const SAFE_CODE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * What a log line may say about a failure: the error's kind, and the HTTP status or fixed code the
+ * reader gave it. Never the message, which can quote a tracker's reply, as a `JSON.parse` error does.
+ */
+function reasonOf(err: unknown): { error: string; status?: number; code?: string } {
+  if (!(err instanceof Error)) return { error: 'unknown' };
+  const reason: { error: string; status?: number; code?: string } = { error: SAFE_CODE.test(err.name) ? err.name : 'Error' };
+  const { status, code, cause } = err as { status?: unknown; code?: unknown; cause?: { code?: unknown } };
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599) reason.status = status;
+  const safeCode = [code, cause?.code].find((c): c is string => typeof c === 'string' && SAFE_CODE.test(c));
+  if (safeCode) reason.code = safeCode;
+  return reason;
+}
+
+/** How long a tracker asked to be left alone, from a rate-limited read, or 0. */
+function retryAfterOf(err: unknown): number {
+  const ms = err instanceof TrackerReadError ? err.retryAfterMs : null;
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : 0;
 }
 
 export type SourceSnapshot = Omit<TrackerSnapshot, 'workstreams'> & { workstreams: SourceWorkstream[] };
@@ -42,7 +63,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
   const previous = new Map<Tracker, { rows: SourceWorkstream[]; at: number }>();
   let previousPrs: GitHubPr[] = [];
 
-  async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean }> {
+  async function refresh(): Promise<{ result: SourceSnapshot; cold: boolean; retryMs: number }> {
     const sources = new Map<Tracker, () => Promise<SourceWorkstream[]>>();
     const enabled = (tracker: Tracker) => config.workspaces.some(ws => ws.trackerSources?.includes(tracker));
     const plane = enabled('plane') && config.planeBaseUrl && config.planeWorkspaceSlug &&
@@ -54,7 +75,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     for (const tracker of previous.keys()) if (!sources.has(tracker)) previous.delete(tracker);
     if (!configured.length) {
       previousPrs = [];
-      return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false };
+      return { result: { configured, workstreams: [], syncedAt: null, unavailable: [] }, cold: false, retryMs: CACHE_MS };
     }
 
     const unavailable: TrackerSnapshot['unavailable'] = [];
@@ -65,6 +86,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const workstreams: SourceWorkstream[] = [];
     const times: number[] = [];
     let cold = false;
+    let asked = 0;
     results.forEach((result, index) => {
       const tracker = configured[index];
       if (result.status === 'fulfilled') previous.set(tracker, { rows: result.value, at: now() });
@@ -72,6 +94,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
         unavailable.push(tracker);
         // The other sources still show. One with nothing cached shows nothing, so it is asked again soon.
         if (!previous.has(tracker)) cold = true;
+        asked = Math.max(asked, retryAfterOf(result.reason));
         warn('Tracker source unavailable', { tracker, cachedRows: previous.has(tracker), reason: reasonOf(result.reason) });
       }
       const cached = previous.get(tracker);
@@ -90,16 +113,18 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
         syncedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
       },
       cold,
+      // Every source is read again together, so a longer wait a tracker asked for holds them all back.
+      retryMs: cold ? Math.max(COLD_RETRY_MS, Math.min(asked, MAX_COLD_RETRY_MS)) : CACHE_MS,
     };
   }
 
   function get(force = false) {
     if (pending) return pending;
     if (!force && snapshot && now() < expiresAt) return Promise.resolve(snapshot);
-    pending = refresh().then(({ result, cold }) => {
+    pending = refresh().then(({ result, cold, retryMs }) => {
       snapshot = result;
-      expiresAt = now() + (cold ? COLD_RETRY_MS : CACHE_MS);
-      if (cold) deps.retrySoon?.(COLD_RETRY_MS);
+      expiresAt = now() + retryMs;
+      if (cold) deps.retrySoon?.(retryMs);
       return result;
     }).finally(() => { pending = undefined; });
     return pending;

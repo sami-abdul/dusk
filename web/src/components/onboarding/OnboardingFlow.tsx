@@ -27,6 +27,7 @@ import {
   browserTimeZone,
   combinePatches,
   defaultOnboardingPreferences,
+  mergePreferences,
   ONBOARDING_STEP_COUNT,
   ONBOARDING_STEPS,
   type OnboardingEnvironment,
@@ -131,6 +132,15 @@ export function OnboardingFlow({
 
   useFocusTrap(true, dialogRef, { autoFocus: false });
 
+  /**
+   * Shows choices and records them in `flowRef` at once, so a save or the final commit built before
+   * the next render reads them. A merge after a conflict is never lost to a stale read.
+   */
+  const applyPrefs = useCallback((patch: OnboardingPreferencesPatch) => {
+    flowRef.current = { ...flowRef.current, prefs: mergePreferences(flowRef.current.prefs, patch) };
+    if (mounted.current) dispatch({ type: 'prefs', patch });
+  }, []);
+
   const cancelSave = useCallback(() => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = null;
@@ -152,11 +162,11 @@ export function OnboardingFlow({
         patch = rebasePatch(patch ?? {}, before, current);
         if (pending.current) pending.current = rebasePatch(pending.current, before, current);
         const newer = newerChoices(before, current);
-        if (Object.keys(newer).length > 0 && mounted.current) dispatch({ type: 'prefs', patch: newer });
+        if (Object.keys(newer).length > 0) applyPrefs(newer);
         track.onConflict?.(current);
       },
     }).catch(() => undefined);
-  }, [cancelSave, track, withVersion]);
+  }, [applyPrefs, cancelSave, track, withVersion]);
 
   const queue = useCallback(
     (patch: OnboardingStatePatch) => {
@@ -178,10 +188,10 @@ export function OnboardingFlow({
 
   const updatePrefs = useCallback(
     (patch: OnboardingPreferencesPatch) => {
-      dispatch({ type: 'prefs', patch });
+      applyPrefs(patch);
       queue(patch);
     },
-    [queue]
+    [applyPrefs, queue]
   );
 
   const go = useCallback(
@@ -232,24 +242,31 @@ export function OnboardingFlow({
     finishing.current = true;
     dispatch({ type: 'finish-start' });
     try {
-      const prefs = withTimeZone(flowRef.current.prefs, timeZone);
-      const res = await onboardingApi.complete(() => withVersion({ preferences: preferencesPatch(prefs) }), track);
+      // Built as it leaves, behind any draft save still on its way, so a conflict that save met has
+      // already merged the other window's choices into what is committed.
+      const res = await onboardingApi.complete(
+        () => withVersion({ preferences: preferencesPatch(withTimeZone(flowRef.current.prefs, timeZone)) }),
+        track
+      );
       done.current = true;
       onDoneRef.current({ outcome: 'completed', state: res.state, applied: res.applied, applyError: res.applyError });
     } catch (err) {
       finishing.current = false;
       const conflict = err instanceof OnboardingConflictError;
-      // The next try commits what this window shows, on top of what the other window saved.
+      // As with a draft, the other window's newer choices show here and win, and this window's other
+      // choices stay. The next try commits what the screen then shows, on top of that save.
       if (conflict) {
+        const newer = newerChoices(base.current, err.state);
         base.current = err.state;
         version.current = err.state.version;
+        if (Object.keys(newer).length > 0) applyPrefs(newer);
       }
       const message = conflict
         ? 'Setup was changed in another window. Check your choices here, then finish again.'
         : errorMessage(err, 'Setup was not saved. Try again.');
       if (mounted.current) dispatch({ type: 'finish-failed', error: message });
     }
-  }, [cancelSave, firstRun, state, timeZone, track, withVersion]);
+  }, [applyPrefs, cancelSave, firstRun, state, timeZone, track, withVersion]);
 
   const skip = useCallback(() => {
     if (done.current || finishing.current) return;

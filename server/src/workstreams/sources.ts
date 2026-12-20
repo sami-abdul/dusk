@@ -2,6 +2,7 @@ import {
   claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
   selectorsUse, type TrackerEntity, type TrackerGroup, type TrackerScope, type TrackerSelectors,
 } from '../collectors/tracker-ownership.js';
+import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from '../collectors/plane-pages.js';
 import type {
   RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
 } from '../types.js';
@@ -83,8 +84,19 @@ export async function mapLimited<T, R>(items: T[], limit: number, run: (item: T)
   return results;
 }
 
+/**
+ * A tracker read that failed for a reason the reader knows. `code` and `status` say why and are safe
+ * to log, as neither holds anything the tracker sent. A rate limit keeps the wait the tracker asked for.
+ */
+export class TrackerReadError extends Error {
+  constructor(message: string, readonly code: string, readonly status?: number, readonly retryAfterMs?: number | null) {
+    super(message);
+    this.name = 'TrackerReadError';
+  }
+}
+
 function advance(cursor: string | null | undefined, seen: Set<string>) {
-  if (!cursor || seen.has(cursor)) throw new Error('Pagination did not advance');
+  if (!cursor || seen.has(cursor)) throw new TrackerReadError('Pagination did not advance', 'pagination_stalled');
   seen.add(cursor);
   return cursor;
 }
@@ -98,7 +110,7 @@ function samePageGuard() {
   return (ids: readonly string[]) => {
     if (!ids.length) return;
     const key = ids.join('\n');
-    if (pages.has(key)) throw new Error('Pagination repeated a page');
+    if (pages.has(key)) throw new TrackerReadError('Pagination repeated a page', 'pagination_repeated');
     pages.add(key);
   };
 }
@@ -106,7 +118,7 @@ function samePageGuard() {
 /** One page of a Linear connection. A page without nodes or page info is an error, never an empty list. */
 function linearPage<T>(page: Connection<T> | undefined): { nodes: T[]; next: string | null | undefined; more: boolean } {
   if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') {
-    throw new Error('Linear response malformed');
+    throw new TrackerReadError('Linear response malformed', 'linear_malformed');
   }
   return { nodes: page.nodes, more: page.pageInfo.hasNextPage, next: page.pageInfo.endCursor };
 }
@@ -149,9 +161,9 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
       method: 'POST', headers: { Authorization: key, 'Content-Type': 'application/json' },
       body: JSON.stringify({ query, variables }), redirect: 'error', signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new Error('Linear unavailable');
+    if (!response.ok) throw new TrackerReadError('Linear unavailable', 'linear_unavailable', response.status);
     const json = await response.json() as { data: T; errors?: unknown[] };
-    if (json.errors?.length || !json.data) throw new Error('Linear query failed');
+    if (json.errors?.length || !json.data) throw new TrackerReadError('Linear query failed', 'linear_query_failed');
     return json.data;
   }
 
@@ -163,7 +175,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
     const repeated = samePageGuard();
     repeated(page.nodes.map(n => n.id));
     for (let pages = 1; page.more; pages++) {
-      if (pages >= PAGE_LIMIT) throw new Error('Linear pagination exceeded the page limit');
+      if (pages >= PAGE_LIMIT) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
       const after = advance(page.next, seen);
       const next = await query<{ item?: { related?: Connection<Named> } }>(`
         query Related($id: String!, $after: String!) {
@@ -184,7 +196,7 @@ export async function readLinear(config: TrackerConfig, key: string, request: ty
   let after: string | null = null;
   let pages = 0;
   do {
-    if (++pages > PAGE_LIMIT) throw new Error('Linear pagination exceeded the page limit');
+    if (++pages > PAGE_LIMIT) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
     const data: { issues?: Connection<LinearIssue> } = await query(linearQuery, { after });
     const page = linearPage(data.issues);
     repeated(page.nodes.map(issue => issue.id));
@@ -227,12 +239,17 @@ interface PlaneIssue extends Named {
   module_ids?: string[] | null;
   module?: string | Named | (string | Named)[] | null;
 }
-interface PlanePage<T> { results?: T[]; next_page_results?: boolean; next_cursor?: string | null; next?: string | null }
+interface PlanePage<T> extends PlanePageInfo { results?: T[] }
 
 /** A work item whose state is gone or never sent still shows, as open work. */
 const UNKNOWN_STATE: Pick<PlaneState, 'name' | 'group' | 'color'> = { name: 'Open', group: 'started', color: undefined };
 
-class PlaneNotFound extends Error {}
+class PlaneNotFound extends TrackerReadError {
+  constructor() {
+    super('Plane route missing', 'plane_route_missing', 404);
+    this.name = 'PlaneNotFound';
+  }
+}
 
 /** How Plane reads are paced and retried. Tests pass a `sleep` that returns at once. */
 export interface PlaneReadOptions {
@@ -263,20 +280,6 @@ export function retryAfterMs(value: string | null, now = Date.now()): number | n
   return Number.isFinite(at) ? Math.max(0, at - now) : null;
 }
 
-/**
- * Where the next Plane page starts. Servers page by cursor or by page number. Only the value is kept:
- * a key is never sent to a URL the tracker supplied.
- */
-function nextPlanePage<T>(page: PlanePage<T>, url: URL, seen: Set<string>): [name: 'cursor' | 'page', value: string] | null {
-  if (!page.next_page_results && !page.next) return null;
-  const next = page.next ? new URL(page.next, url) : null;
-  const cursor = page.next_cursor || next?.searchParams.get('cursor');
-  if (cursor) return ['cursor', advance(cursor, seen)];
-  const number = next?.searchParams.get('page');
-  if (number && /^\d+$/.test(number)) return ['page', advance('page:' + number, seen).slice('page:'.length)];
-  throw new Error('Pagination did not advance');
-}
-
 export async function readPlane(config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) {
   const { sleep = wait, paceMs = PLANE_PACE_MS, now = Date.now } = options;
   const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
@@ -305,7 +308,7 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
         const waitMs = after ?? 1000 * 2 ** attempt;
         if (attempt >= PLANE_RATE_RETRIES || waitMs > PLANE_MAX_WAIT_MS) {
           warn('Plane rate limit: source unavailable for now', { status: 429, route, attempts: attempt + 1, retryAfterMs: after });
-          throw new Error('Plane rate limited');
+          throw new TrackerReadError('Plane rate limited', 'plane_rate_limited', 429, after);
         }
         warn('Plane rate limit: waiting before retrying', { status: 429, route, attempt: attempt + 1, waitMs });
         await sleep(waitMs);
@@ -321,10 +324,10 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
     const keyOf = options.key ?? (byId as (row: T) => string | null);
     const items = new Map<string, T>();
     const seen = new Set<string>();
-    let next: [name: 'cursor' | 'page', value: string] | null = null;
+    let next: PlaneNextPage | null = null;
     let pages = 0;
     do {
-      if (++pages > PAGE_LIMIT) throw new Error('Plane pagination exceeded the page limit');
+      if (++pages > PAGE_LIMIT) throw new TrackerReadError('Plane pagination exceeded the page limit', 'plane_page_limit');
       const url = new URL(base + route + '/');
       url.searchParams.set('per_page', '100');
       if (next) url.searchParams.set(next[0], next[1]);
@@ -339,13 +342,13 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
         if (res.status === 404 && pages === 1 && route.endsWith('/work-items')) {
           return list<T>(route.replace(/work-items$/, 'issues'), options);
         }
-        if (res.status === 404) throw new PlaneNotFound('Plane route missing');
-        throw new Error('Plane unavailable');
+        if (res.status === 404) throw new PlaneNotFound();
+        throw new TrackerReadError('Plane unavailable', 'plane_unavailable', res.status);
       }
       const page = await res.json() as T[] | PlanePage<T>;
       const rows = Array.isArray(page) ? page : page?.results;
       // A page without rows is an error, so a bad reply never replaces the last good read with nothing.
-      if (!Array.isArray(rows)) throw new Error('Plane response malformed');
+      if (!Array.isArray(rows)) throw new TrackerReadError('Plane response malformed', 'plane_malformed');
       for (const item of rows) {
         const id = item && typeof item === 'object' ? keyOf(item) : null;
         if (id && !items.has(id)) items.set(id, item);
@@ -401,7 +404,9 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
         }
       }
       // When no module can be read, membership is unknown and a module's owner could lose its issues.
-      if (modules.size > 0 && missing === modules.size) throw new Error('Plane module membership unavailable');
+      if (modules.size > 0 && missing === modules.size) {
+        throw new TrackerReadError('Plane module membership unavailable', 'plane_modules_unavailable');
+      }
     }
 
     for (const row of rows) {

@@ -4,7 +4,7 @@ import { createApp } from '../index.js';
 import { describe, expect, it, vi } from 'vitest';
 import { attachReviews, describePr, readGitHub, type GitHubPr } from './github.js';
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
-import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService } from './service.js';
+import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
 import {
   PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, readLinear, readPlane as readPlaneSource, retryAfterMs,
   streamFor,
@@ -711,7 +711,9 @@ describe('Plane module membership a workspace depends on', () => {
     const stale = await get(true);
     expect(stale.unavailable).toEqual(['plane']);
     expect(stale.workstreams).toEqual(good.workstreams);
-    expect(warn).toHaveBeenCalledWith('Tracker source unavailable', { tracker: 'plane', cachedRows: true, reason: 'Plane route missing' });
+    expect(warn).toHaveBeenCalledWith('Tracker source unavailable', {
+      tracker: 'plane', cachedRows: true, reason: { error: 'PlaneNotFound', status: 404, code: 'plane_route_missing' },
+    });
   });
 });
 
@@ -819,7 +821,9 @@ describe('Workstreams after a failed read', () => {
     const first = await get();
     expect(first).toMatchObject({ configured: ['plane'], unavailable: ['plane'], workstreams: [], syncedAt: null });
     expect(retrySoon).toHaveBeenCalledWith(COLD_RETRY_MS);
-    expect(warn).toHaveBeenCalledWith('Tracker source unavailable', { tracker: 'plane', cachedRows: false, reason: 'Plane unavailable' });
+    expect(warn).toHaveBeenCalledWith('Tracker source unavailable', {
+      tracker: 'plane', cachedRows: false, reason: { error: 'TrackerReadError', status: 503, code: 'plane_unavailable' },
+    });
     state.down = false;
     now += COLD_RETRY_MS - 1;
     expect(await get()).toBe(first);
@@ -854,7 +858,7 @@ describe('Workstreams after a failed read', () => {
     expect(request.mock.calls.length).toBeGreaterThan(reads);
   });
 
-  it('shows Linear while Plane is rate limited, and asks Plane again soon', async () => {
+  it('shows Linear while Plane is rate limited, and asks Plane again once its Retry-After has passed', async () => {
     const retrySoon = vi.fn();
     const request: typeof fetch = async (url, init) => String(url).includes('linear')
       ? linearFetch(url, init)
@@ -866,7 +870,7 @@ describe('Workstreams after a failed read', () => {
     expect(snapshot.configured).toEqual(['plane', 'linear']);
     expect(snapshot.unavailable).toEqual(['plane']);
     expect(snapshot.workstreams.map(s => [s.workspaceId, s.title])).toEqual([['b', 'Invoices'], ['b', 'Platform']]);
-    expect(retrySoon).toHaveBeenCalledWith(COLD_RETRY_MS);
+    expect(retrySoon).toHaveBeenCalledWith(60_000);
   });
 
   it('reads a source that failed cold again soon on the server’s schedule, and stops when the server closes', async () => {
@@ -900,6 +904,61 @@ describe('Workstreams after a failed read', () => {
       expect(broadcast).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('Workstreams after a failed read, Codex R3', () => {
+  it('logs only the error kind and a safe status or code, never what a tracker sent', async () => {
+    const fragment = 'leaked-response-fragment-31';
+    const warn = vi.fn();
+    let reply: () => Response | Promise<Response> = () => new Response(`<html>${fragment}</html>`, { status: 200 });
+    const request: typeof fetch = async () => reply();
+    const { get } = createTrackerWorkstreamsService({
+      config: planeOnly, readKey, request, runGh: async () => noPrs(), plane: quick, warn,
+    });
+    await get(true);
+    // A reply that is not JSON throws a `SyntaxError` whose message quotes the reply.
+    expect(warn).toHaveBeenLastCalledWith('Tracker source unavailable', {
+      tracker: 'plane', cachedRows: false, reason: { error: 'SyntaxError' },
+    });
+    // A network failure keeps its system code, never its message.
+    reply = () => {
+      throw Object.assign(new TypeError(`fetch failed ${fragment}`), { cause: { code: 'ECONNREFUSED', message: fragment } });
+    };
+    await get(true);
+    expect(warn).toHaveBeenLastCalledWith('Tracker source unavailable', {
+      tracker: 'plane', cachedRows: false, reason: { error: 'TypeError', code: 'ECONNREFUSED' },
+    });
+    // A refusal keeps its HTTP status and the reader's own code.
+    reply = () => new Response(fragment, { status: 502 });
+    await get(true);
+    expect(warn).toHaveBeenLastCalledWith('Tracker source unavailable', {
+      tracker: 'plane', cachedRows: false, reason: { error: 'TrackerReadError', status: 502, code: 'plane_unavailable' },
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(fragment);
+  });
+
+  it('holds a cold retry back for as long as Plane\'s Retry-After asks, up to a minute', async () => {
+    for (const [retryAfter, expected] of [['45', 45_000], ['600', MAX_COLD_RETRY_MS], ['5', COLD_RETRY_MS]] as const) {
+      let now = Date.parse(timestamp);
+      const retrySoon = vi.fn();
+      const request = vi.fn<typeof fetch>(async () => new Response(null, { status: 429, headers: { 'Retry-After': retryAfter } }));
+      const { get } = createTrackerWorkstreamsService({
+        config: planeOnly, readKey, request, runGh: async () => noPrs(), now: () => now,
+        plane: { ...quick, sleep: async () => undefined }, warn: () => undefined, retrySoon,
+      });
+      const first = await get();
+      expect(first.unavailable).toEqual(['plane']);
+      expect(retrySoon).toHaveBeenCalledWith(expected);
+      // Nothing asks Plane again before that wait is over.
+      const reads = request.mock.calls.length;
+      now += expected - 1;
+      expect(await get()).toBe(first);
+      expect(request.mock.calls.length).toBe(reads);
+      now += 1;
+      await get();
+      expect(request.mock.calls.length).toBeGreaterThan(reads);
     }
   });
 });

@@ -356,8 +356,9 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     reply.header('Cache-Control', 'private, no-store');
     const { id } = req.params as { id: string };
     try {
+      // The disconnected account's sign-in alert is cleared inside `revoke`, before the provider is
+      // asked. Clearing it here, after that call, could take a newer account's alert.
       const result = await deps.oauthManager.revoke(id);
-      deps.healthMonitor.clearRecoveryAlert(id, false);
       return { ok: true, ...result };
     } catch (err) {
       return sendConnectorError(reply, err);

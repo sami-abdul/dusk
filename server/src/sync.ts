@@ -1882,26 +1882,21 @@ export class SyncEngine {
       );
     }
 
-    const skipTrackerWorkspaces = new Set<string>();
+    // A tracker that could not be read keeps its own cards as they are, workspace by workspace. A
+    // Plane outage says nothing about Linear's items, so a card holding only those still closes.
+    const failedTrackerSources = new Map<string, Set<'linear' | 'plane'>>();
     const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
-    if (isRealTrackerError(linearRes.error)) {
-      const linearWs = this.config.workspaces
-        .filter((w) => w.trackerSources.includes('linear'))
+    for (const [source, res] of [['linear', linearRes], ['plane', planeRes]] as const) {
+      if (!isRealTrackerError(res.error)) continue;
+      const owners = this.config.workspaces
+        .filter((w) => w.trackerSources.includes(source))
         .map((w) => w.id);
-      for (const ws of linearWs.length > 0 ? linearWs : [classifyWorkspace(this.config, 'linear', 'tracker')]) {
-        skipTrackerWorkspaces.add(ws);
-      }
-    }
-    if (isRealTrackerError(planeRes.error)) {
-      const planeWs = this.config.workspaces
-        .filter((w) => w.trackerSources.includes('plane'))
-        .map((w) => w.id);
-      for (const ws of planeWs.length > 0 ? planeWs : [classifyWorkspace(this.config, 'plane', 'tracker')]) {
-        skipTrackerWorkspaces.add(ws);
+      for (const ws of owners.length > 0 ? owners : [classifyWorkspace(this.config, source, 'tracker')]) {
+        failedTrackerSources.set(ws, (failedTrackerSources.get(ws) ?? new Set<'linear' | 'plane'>()).add(source));
       }
     }
     const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
-    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, skipTrackerWorkspaces);
+    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, failedTrackerSources);
 
     // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
     const nowMs = Date.now();

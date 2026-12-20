@@ -1,3 +1,4 @@
+import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
 import { readEnvValue } from './tracker-credentials.js';
 import {
   planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
@@ -369,13 +370,17 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
   const headers = { 'X-API-Key': apiKey, Accept: 'application/json' };
   const base = `${config.planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${config.planeWorkspaceSlug}`;
 
-  /** Every row of one paged Plane list, or why it could not be read whole. */
+  /**
+   * Every row of one paged Plane list, or why it could not be read whole. Pages follow a cursor or a
+   * `next` URL's page number, as in the Workstreams reader, and a page that repeats or does not say
+   * where the next one starts ends the read as incomplete.
+   */
   async function readAll<T>(route: string): Promise<{ rows: T[] } | { status: number | null; error: string }> {
     const rows: T[] = [];
     const seen = new Set<string>();
-    let cursor: string | null = null;
+    let next: PlaneNextPage | null = null;
     for (let pages = 1; pages <= 10; pages++) {
-      const url = `${base}/${route}/?per_page=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const url: string = `${base}/${route}/?per_page=100${next ? `&${next[0]}=${encodeURIComponent(next[1])}` : ''}`;
       let res: Response;
       try {
         res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
@@ -383,14 +388,16 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         return { status: null, error: (err as Error).message };
       }
       if (!res.ok) return { status: res.status, error: `HTTP ${res.status}` };
-      const json = (await res.json()) as T[] | { results?: T[]; next_page_results?: boolean; next_cursor?: string | null };
+      const json = (await res.json()) as T[] | ({ results?: T[] } & PlanePageInfo);
       const results = Array.isArray(json) ? json : json?.results;
       if (!Array.isArray(results)) return { status: res.status, error: 'response malformed' };
       rows.push(...results);
-      if (Array.isArray(json) || !json.next_page_results) return { rows };
-      if (!json.next_cursor || seen.has(json.next_cursor)) return { status: res.status, error: 'pagination incomplete' };
-      seen.add(json.next_cursor);
-      cursor = json.next_cursor;
+      try {
+        next = Array.isArray(json) ? null : nextPlanePage(json, url, seen);
+      } catch {
+        return { status: res.status, error: 'pagination incomplete' };
+      }
+      if (!next) return { rows };
     }
     return { status: null, error: 'pagination incomplete' };
   }
@@ -453,13 +460,13 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
   try {
     type PlaneProjectRaw = { id: string; name: string; identifier: string };
     const projects: PlaneProjectRaw[] = [];
-    let projCursor: string | null = null;
+    let projNext: PlaneNextPage | null = null;
     let projPages = 0;
-    const seenProjCursors = new Set<string>();
+    const seenProjPages = new Set<string>();
     while (projPages < 10) {
       projPages++;
-      const projUrl = projCursor
-        ? `${base}/projects/?per_page=100&cursor=${encodeURIComponent(projCursor)}`
+      const projUrl = projNext
+        ? `${base}/projects/?per_page=100&${projNext[0]}=${encodeURIComponent(projNext[1])}`
         : `${base}/projects/`;
       const projRes = await fetch(projUrl, {
         headers,
@@ -469,24 +476,18 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       if (!projRes.ok) {
         return { items: [], error: `Plane projects HTTP ${projRes.status}` };
       }
-      const projData = (await projRes.json()) as {
-        results?: PlaneProjectRaw[];
-        next_page_results?: boolean;
-        next_cursor?: string | null;
-      };
+      const projData = (await projRes.json()) as { results?: PlaneProjectRaw[] } & PlanePageInfo;
       if (!Array.isArray(projData?.results)) {
         return { items: [], error: 'Plane projects response malformed (missing results)' };
       }
       projects.push(...projData.results);
-      if (projData.next_page_results) {
-        if (!projData.next_cursor || seenProjCursors.has(projData.next_cursor) || projPages >= 10) {
-          return { items: [], error: 'Plane projects pagination incomplete' };
-        }
-        seenProjCursors.add(projData.next_cursor);
-        projCursor = projData.next_cursor;
-      } else {
-        break;
+      try {
+        projNext = nextPlanePage(projData, projUrl, seenProjPages);
+      } catch {
+        return { items: [], error: 'Plane projects pagination incomplete' };
       }
+      if (!projNext) break;
+      if (projPages >= 10) return { items: [], error: 'Plane projects pagination incomplete' };
     }
 
     // Resolve workspace members across all pages. An empty, truncated, failed, or unmatched
@@ -596,37 +597,16 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
     // A project no workspace could own is not read, as in the Workstreams view.
     for (const proj of projects.filter((p) => planeProjectWanted(config.workspaces, p))) {
       const statesMap = new Map<string, { name: string; group: string }>();
-      try {
-        const stRes = await fetch(`${base}/projects/${proj.id}/states/`, {
-          headers,
-          redirect: 'error',
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!stRes.ok) {
-          failedProjects.push(`${proj.identifier} states HTTP ${stRes.status}`);
-          continue;
-        }
-        const stJson = (await stRes.json()) as {
-          results?: { id: string; name: string; group: string }[];
-          next_page_results?: boolean;
-        };
-        if (!Array.isArray(stJson?.results)) {
-          failedProjects.push(`${proj.identifier} states response malformed`);
-          continue;
-        }
-        if (stJson.next_page_results) {
-          failedProjects.push(`${proj.identifier} states pagination incomplete`);
-          continue;
-        }
-        for (const st of stJson.results) {
-          statesMap.set(st.id, { name: st.name, group: st.group });
-        }
-      } catch (err) {
-        failedProjects.push(`${proj.identifier} states ${(err as Error).message}`);
+      const states = await readAll<{ id: string; name: string; group: string }>(`projects/${proj.id}/states`);
+      if ('error' in states) {
+        failedProjects.push(`${proj.identifier} states ${states.error}`);
         continue;
       }
+      for (const st of states.rows) {
+        statesMap.set(st.id, { name: st.name, group: st.group });
+      }
 
-      // Paginate through project issues (up to 10 pages x 100 items) and report truncation or errors
+      // Every page of the project's issues (up to 10 pages x 100 items), or the project fails closed
       type PlaneIssueRaw = {
         id: string;
         sequence_id: number;
@@ -640,56 +620,12 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         module_ids?: string[] | null;
         module?: string | TrackerEntity | (string | TrackerEntity)[] | null;
       };
-      const rawIssues: PlaneIssueRaw[] = [];
-      let issuesComplete = false;
-      let cursor: string | null = null;
-      let pages = 0;
-      const seenIssueCursors = new Set<string>();
-      while (pages < 10) {
-        pages++;
-        const url = cursor
-          ? `${base}/projects/${proj.id}/issues/?per_page=100&cursor=${encodeURIComponent(cursor)}`
-          : `${base}/projects/${proj.id}/issues/?per_page=100`;
-        let issRes: Response;
-        try {
-          issRes = await fetch(url, {
-            headers,
-            redirect: 'error',
-            signal: AbortSignal.timeout(10000),
-          });
-        } catch (err) {
-          failedProjects.push(`${proj.identifier} issues ${(err as Error).message}`);
-          break;
-        }
-        if (!issRes.ok) {
-          failedProjects.push(`${proj.identifier} issues HTTP ${issRes.status}`);
-          break;
-        }
-        const issJson = (await issRes.json()) as {
-          results?: PlaneIssueRaw[];
-          next_page_results?: boolean;
-          next_cursor?: string | null;
-        };
-        if (!Array.isArray(issJson?.results)) {
-          failedProjects.push(`${proj.identifier} issues response malformed`);
-          break;
-        }
-
-        rawIssues.push(...issJson.results);
-
-        if (issJson.next_page_results) {
-          if (!issJson.next_cursor || seenIssueCursors.has(issJson.next_cursor) || pages >= 10) {
-            failedProjects.push(`${proj.identifier} issues pagination incomplete`);
-            break;
-          }
-          seenIssueCursors.add(issJson.next_cursor);
-          cursor = issJson.next_cursor;
-        } else {
-          issuesComplete = true;
-          break;
-        }
+      const issues = await readAll<PlaneIssueRaw>(`projects/${proj.id}/issues`);
+      if ('error' in issues) {
+        failedProjects.push(`${proj.identifier} issues ${issues.error}`);
+        continue;
       }
-      if (!issuesComplete) continue;
+      const rawIssues = issues.rows;
 
       const openIssues = rawIssues.filter((iss) => {
         const group = (statesMap.get(iss.state) ?? { group: 'started' }).group;

@@ -283,6 +283,11 @@ export interface OAuthPkceManagerOptions {
   now?: () => number;
   allowDemoFallback?: boolean;
   onReauthenticated?: (connectorId: string) => void;
+  /**
+   * Called once the local token of a disconnected account is gone, before the provider is asked to
+   * revoke it, so whatever belonged to that account is cleared before a new one can link.
+   */
+  onDisconnected?: (connectorId: string) => void;
 }
 
 function parseTokenPayload(rawBody: string): Record<string, unknown> {
@@ -316,6 +321,7 @@ export class OAuthPkceManager {
   private readonly now: () => number;
   private readonly allowDemoFallback: boolean;
   private readonly onReauthenticated?: (connectorId: string) => void;
+  private readonly onDisconnected?: (connectorId: string) => void;
 
   constructor(opts: OAuthPkceManagerOptions) {
     this.tokenStore = opts.tokenStore;
@@ -327,6 +333,7 @@ export class OAuthPkceManager {
     this.now = opts.now ?? (() => Date.now());
     this.allowDemoFallback = opts.allowDemoFallback ?? true;
     this.onReauthenticated = opts.onReauthenticated;
+    this.onDisconnected = opts.onDisconnected;
   }
 
   private pruneExpired(): void {
@@ -899,6 +906,9 @@ export class OAuthPkceManager {
       summary: `${entry.name} disconnected and local encrypted token wiped.`,
       createdAt: nowIso,
     });
+    // The account's sign-in alert goes with it now. Cleared after a slow revoke, it could take the
+    // alert of an account linked while that call was out.
+    this.onDisconnected?.(entry.id);
 
     let remoteRevoked = false;
     if (existing && existing.authMode === 'oauth_pkce' && entry.oauth.revokeUrl) {

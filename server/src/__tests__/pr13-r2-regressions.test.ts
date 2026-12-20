@@ -292,7 +292,7 @@ describe('Slack consent says how much history it reads', () => {
     const slack = getConnectorCatalogEntry('slack')!;
     const label = (scope: string) => slack.scopeDetails.find((d) => d.scope === scope)!.label;
     expect(label('channels:history')).toMatch(/full message history/i);
-    expect(label('im:history')).toMatch(/full history of your direct messages/i);
+    expect(label('im:history')).toMatch(/full history of direct messages with/i);
     expect(slack.description).toMatch(/full message history/i);
   });
 });

@@ -266,9 +266,20 @@ export class EnvironmentAggregator {
         for (const ask of stored) this.asks.resolve(ask.id, 'archived_or_deleted');
         continue;
       }
-      const live = liveAsks(host.adapter, state);
+      const live = liveAsks(host.adapter, state).map((ask) => {
+        // A thread list without message bodies names a failed run by the run alone. The agent's own
+        // report on that run, already stored and open, stays the run's card, so the bodyless list
+        // after a restart neither closes it nor files the run a second time.
+        if (ask.kind !== 'failed' || !ask.askId.startsWith('failed:') || !ask.content.runId) return ask;
+        return stored.findLast((s) => s.kind === 'failed' && !s.askId.startsWith('failed:')
+          && failedRunOf(s) === ask.content.runId) ?? ask;
+      });
       for (const ask of live) {
-        if (this.asks.record(ask, fresh && ask.kind === 'closing') !== 'created' || !this.onOpened) continue;
+        // A full read may open again an ask that an inference closed: a closing block, or the
+        // agent's own report on a failed run that is still the thread's latest word. A run's
+        // placeholder, once its report replaced it, never opens again.
+        const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !ask.askId.startsWith('failed:')));
+        if (this.asks.record(ask, reopen) !== 'created' || !this.onOpened) continue;
         const saved = this.asks.get(ask.id);
         if (saved && !snoozed(state) && !this.heldLocally(saved)) this.onOpened(askCard(this.config, host.adapter, saved, state));
       }
@@ -389,6 +400,9 @@ export class EnvironmentAggregator {
       if (adapter.status === 'sign_in') cards.push(signInCard(this.config, adapter));
       const byThread = new Map<string, StoredAsk[]>();
       for (const ask of this.asks.open(adapter.host.id)) {
+        // This device's own store holds the card for it, so it is neither shown nor counted here:
+        // not as a card, and not in the thread's status, count or summaries either.
+        if (this.heldLocally(ask)) continue;
         byThread.set(ask.nativeThreadId, [...(byThread.get(ask.nativeThreadId) ?? []), ask]);
       }
       // A stored ask keeps its card while its machine is unreachable or before the thread list arrives.

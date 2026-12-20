@@ -301,6 +301,83 @@ describe('the setup flow', () => {
     expect(done).toMatchObject([{ outcome: 'completed' }]);
   });
 
+  it('shows the other window\'s newer choices after a refused finish, and commits them with this window\'s own', async () => {
+    const prefs = defaultOnboardingPreferences();
+    const theirs = stateDto({
+      status: 'in_progress', currentStep: 5, version: 5,
+      preferences: {
+        ...prefs, quietHours: { ...prefs.quietHours, start: '20:00' }, alerts: { ...prefs.alerts, humanBlockingAsks: false },
+      },
+    });
+    let refuse = true;
+    route({
+      'POST /api/onboarding/complete': () =>
+        refuse
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+          : reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, {
+      quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: false },
+    });
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    // As after a refused draft: their newer choices show and win, and this window's others stay.
+    expect(byType(flow.view(), QuietHoursMobileStep).prefs).toMatchObject({
+      quietHours: { start: '20:00', end: '06:00' }, alerts: { humanBlockingAsks: false, urgentFailures: false },
+    });
+
+    refuse = false;
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const commits = sent('POST /api/onboarding/complete');
+    expect(commits[0]).toMatchObject({ preferences: { quietHours: { start: '23:00', end: '06:00' } }, expectedVersion: 1 });
+    expect(commits[1]).toMatchObject({
+      preferences: {
+        quietHours: { start: '20:00', end: '06:00' },
+        alerts: { humanBlockingAsks: false, urgentFailures: false, routineAgentTurnsMuted: true },
+      },
+      expectedVersion: 5,
+    });
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('commits the merged choices when a draft save queued ahead of the finish meets another window\'s save', async () => {
+    vi.useFakeTimers();
+    const prefs = defaultOnboardingPreferences();
+    const theirs = stateDto({
+      status: 'in_progress', currentStep: 5, version: 7,
+      preferences: { ...prefs, quietHours: { ...prefs.quietHours, start: '20:00' } },
+    });
+    const save = hold();
+    let patches = 0;
+    route({
+      'PATCH /api/onboarding/state': () => (++patches === 1 ? save.response : reply({ ok: true, state: { ...theirs, version: 8 } })),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    // The finish waits behind the draft save still on its way.
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+
+    await act(async () => save.release(reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state')).toEqual([
+      { alerts: { urgentFailures: false }, expectedVersion: 1 },
+      { alerts: { urgentFailures: false }, expectedVersion: 7 },
+    ]);
+    // The commit carries the other window's quiet hours, never the stale ones read before the conflict.
+    expect(sent('POST /api/onboarding/complete')).toMatchObject([{
+      preferences: { quietHours: { start: '20:00', end: '08:00' }, alerts: { urgentFailures: false } },
+      expectedVersion: 8,
+    }]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
   it('shows the map\'s choices again when the operator comes back to the connect screen', async () => {
     const flow = await mount(() => {
       const sources = useOnboardingSources('first-run');

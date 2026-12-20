@@ -836,6 +836,12 @@ describe('Paired-machine asks are stored and reconciled', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(asks()).toEqual([id]);
     expect(waiting()).toBe(1);
+    // T3 sent every message, so the ask is still the one to answer and a reply to it goes out.
+    const reply = await app.inject({ method: 'POST', url: '/api/environments/' + host.id + '/reply', payload: {
+      environmentId: host.id, cardId: id, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
+    } });
+    expect(reply.statusCode).toBe(200);
+    expect(host.state.sent).toHaveLength(1);
   }, 15_000);
 
   it('sends no live update for a removed thread of a hidden context or one the inbox never held', async () => {

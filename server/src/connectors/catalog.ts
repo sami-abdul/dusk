@@ -1,3 +1,4 @@
+import { BRAND } from '@dusk/shared/brand';
 import type { ConnectorCatalogEntry, ConnectorCategory } from './types.js';
 
 /**
@@ -281,14 +282,15 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     id: 'slack',
     name: 'Slack',
     category: 'client_and_team_comms',
+    // These are bot scopes: the app reads only conversations it was added to, never all of yours.
     description:
-      'Reads the full message history of your public channels and direct messages to find what waits on you; draft responses require human confirmation.',
+      `Reads the full message history of public channels ${BRAND.name} is added to, and of direct messages with ${BRAND.name}, to find what waits on you; draft responses require human confirmation.`,
     scopes: ['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read'],
     scopeDetails: [
-      { scope: 'channels:read', label: 'List joined Slack channels', access: 'read' },
-      { scope: 'channels:history', label: 'Read the full message history of public channels you are in', access: 'read' },
-      { scope: 'im:read', label: 'List direct message conversations', access: 'read' },
-      { scope: 'im:history', label: 'Read the full history of your direct messages', access: 'read' },
+      { scope: 'channels:read', label: "List the workspace's public channels", access: 'read' },
+      { scope: 'channels:history', label: `Read the full message history of public channels ${BRAND.name} is added to`, access: 'read' },
+      { scope: 'im:read', label: `List direct messages with ${BRAND.name}`, access: 'read' },
+      { scope: 'im:history', label: `Read the full history of direct messages with ${BRAND.name}`, access: 'read' },
       { scope: 'users:read', label: 'Resolve sender names', access: 'read' },
     ],
     sendPolicy: 'confirm_before_send',

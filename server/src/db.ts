@@ -2123,26 +2123,55 @@ export class Store {
     }
   }
 
+  /**
+   * Closes the tracker triage cards that no current card replaces. `failedSources` names, for each
+   * workspace, the trackers that could not be read: a card holding an item from one of them stays as
+   * it is until that tracker answers again. A card whose items all come from trackers that answered
+   * closes as usual, whatever happened to another tracker in the same workspace.
+   */
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
-    skipWorkspaces: Set<string> = new Set()
+    failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map()
   ): void {
     const now = new Date().toISOString();
     // A snoozed card closes too. Its items may have moved to another workspace, hidden or not, and
     // waking it later would show them again under the workspace that no longer owns them.
     const rows = this.db
-      .prepare(`SELECT id, fingerprint, workspace FROM cards WHERE kind = 'tracker_triage' AND status IN ('open', 'snoozed')`)
-      .all() as { id: string; fingerprint: string; workspace: string }[];
+      .prepare(`SELECT id, fingerprint, workspace, metadata_json FROM cards WHERE kind = 'tracker_triage' AND status IN ('open', 'snoozed')`)
+      .all() as { id: string; fingerprint: string; workspace: string; metadata_json: string }[];
     for (const row of rows) {
-      if (skipWorkspaces.has(row.workspace)) continue;
-      if (!activeFingerprints.has(row.fingerprint)) {
-        this.db
-          .prepare(
-            `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
-          )
-          .run(now, now, row.id);
+      if (activeFingerprints.has(row.fingerprint)) continue;
+      const failed = failedSources.get(row.workspace);
+      if (failed?.size) {
+        const sources = this.trackerSourcesOfCard(row.metadata_json);
+        // A card that does not say where its items came from waits for every tracker.
+        if (!sources || sources.some((source) => failed.has(source))) continue;
       }
+      this.db
+        .prepare(
+          `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'all_due_items_cleared', updated_at = ? WHERE id = ?`
+        )
+        .run(now, now, row.id);
     }
+  }
+
+  /** The trackers a triage card's items came from, or null when the card does not say for each one. */
+  private trackerSourcesOfCard(metadataJson: string): string[] | null {
+    let ids: unknown;
+    try {
+      ids = (JSON.parse(metadataJson) as { trackerItemIds?: unknown } | null)?.trackerItemIds;
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(ids) || ids.length === 0) return null;
+    const sources = new Set<string>();
+    for (const id of ids) {
+      const prefix = String(id).split(':')[0];
+      const source = this.getTrackerItemById(String(id))?.source ?? (prefix === 'linear' || prefix === 'plane' ? prefix : null);
+      if (!source) return null;
+      sources.add(source);
+    }
+    return [...sources];
   }
 
   resolveAnsweredT3Cards(

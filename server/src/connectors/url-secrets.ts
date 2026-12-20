@@ -20,12 +20,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Query and fragment names that carry a credential. */
 export const SENSITIVE_PARAM_NAME = /token|secret|key|auth|pass|bearer|sig|session|credential|jwt|^pat$|^code$/i;
 
+/**
+ * The text with every layer of percent-encoding removed, as a server that decodes more than once
+ * reads it: `%253D` and `%3D` are both `=`. A malformed escape stays as it is and never stops the
+ * escapes around it from being read.
+ */
 function decoded(part: string): string {
-  try {
-    return decodeURIComponent(part);
-  } catch {
-    return part;
+  let text = part;
+  for (let layer = 0; layer < 32; layer++) {
+    const next = text
+      .replace(/%[0-7][0-9a-f]/gi, (hex) => String.fromCharCode(Number.parseInt(hex.slice(1), 16)))
+      .replace(/(?:%[89a-f][0-9a-f])+/gi, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return run;
+        }
+      });
+    if (next === text) break;
+    text = next;
   }
+  return text;
 }
 
 /** True for a value that looks like a token: a known prefix, or a long random-looking string. */
@@ -44,18 +59,22 @@ export function looksLikeSecretValue(raw: string): boolean {
 /**
  * A path segment split into its own text and the parameters after it. RFC 3986 lets any segment
  * carry `;name=value` parameters, as in `/v1/mcp;access_token=...`, and some servers read an encoded
- * `%3B` the same way.
+ * `%3B`, or one encoded again as `%253B`, the same way.
  */
 function segmentParts(segment: string): { base: string; params: string[] } {
-  const [base, ...params] = segment.split(/;|%3B/i);
+  const [base, ...params] = segment.split(/;|%(?:25)*3B/i);
   return { base: base ?? '', params };
 }
 
-/** True for a `name=value` pair whose name or value marks a credential, or a bare value that looks like one. */
+/**
+ * True for a `name=value` pair whose name or value marks a credential, or a bare value that looks
+ * like one. The pair is decoded before it is split, so `token%3Dabc` reads as `token=abc`.
+ */
 function isSecretPair(pair: string): boolean {
-  const at = pair.indexOf('=');
-  if (at < 0) return looksLikeSecretValue(pair);
-  return SENSITIVE_PARAM_NAME.test(decoded(pair.slice(0, at))) || looksLikeSecretValue(pair.slice(at + 1));
+  const text = decoded(pair);
+  const at = text.indexOf('=');
+  if (at < 0) return looksLikeSecretValue(text);
+  return SENSITIVE_PARAM_NAME.test(text.slice(0, at)) || looksLikeSecretValue(text.slice(at + 1));
 }
 
 /** True when a segment's own text, parameters aside, is a credential or announces one with `name=value`. */
