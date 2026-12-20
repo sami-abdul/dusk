@@ -15,6 +15,7 @@ export function proposedDefaultAction(raw: string | null | undefined): string {
     /^(?:(?:i|we)\s+)?(?:stop(?:ping)?|paus(?:e|ing))(?=[.!,\s]*$|\s+(?:here|now|for\s+now|work|working|and\s+wait|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|on\s+(?:this|that|it)\b|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|run|work|agent)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
     /^(?:(?:i|we)\s+)?hold(?:ing)?(?=[.!,\s]*$|\s+(?:off\b|on(?=[.!,\s]*$|\s+(?:this|that|it|for\s+now|until\b|till\b))|here|now|for\s+now|until\b|till\b|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)|(?:this|that|it|everything|all)(?=[.!,\s]*$|\s+(?:one\b|for\s+now|until\b|till\b|open|pending|off\b))|(?:the\s+)?(?:ask|card|item|decision|issue|question|request|thread|task|action|change|changes)(?=[.!,\s]*$|\s+(?:open|pending|for\s+now|until\b|till\b))))/.test(action) ||
     /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+[^.!?;]{1,45}\b(?:until\s+(?:you|i\s+hear|approved|confirmed|further\s+notice)|for\s+your\s+(?:approval|confirmation|decision|reply|input|answer|choice))\b/.test(action) ||
+    /^(?:(?:i|we)\s+)?(?:hold(?:ing)?|paus(?:e|ing)|stop(?:ping)?)\s+(?:(?:the|this|that|my|our)\s+)?(?:deploy(?:ment|ing)?|release|releasing|merge|merging|ship(?:ping)?|publish(?:ing)?|push(?:ing)?|rollout|rolling\s+out|cutover|migration|migrating|send(?:ing)?|launch(?:ing)?|posting|applying|execution|update|updating|pr|pull\s+request|build)(?:\s+(?:for\s+now|here|now|open|pending|until\b[^.!?;]*|till\b[^.!?;]*|for\s+(?:you|your|operator|approval|confirmation|input|reply|decision|answer)\b[^.!?;]*))?[.!,\s]*$/.test(action) ||
     /^(?:keep|stay|remain)\s+(?:waiting|awaiting|paused|on\s+hold|pending|idle)\b/.test(action) ||
     /^(?:leave|keep)\s+(?:(?:this|that|it|the\s+(?:ask|card|item|decision|issue|question|request|thread|task))\s+)?(?:open|pending|waiting|on\s+hold|paused|unanswered|unresolved)\b/.test(action) ||
     /^(?:not|do not|don't|will not|(?:i |we )?won't)\s+(?:proceed|act|continue|do anything|change anything|make (?:any )?(?:further )?changes?|take (?:any )?(?:further )?action|touch anything)\b/.test(action) ||
@@ -90,21 +91,37 @@ const BARE_SLOT_QUESTION_RE = new RegExp(
 const YES_NO_OR_ACTION_ALLOWLIST_RE =
   /^(?:(?:may|can|could|should|shall|might)\s+(?:i|we)\b|(?:is\s+it|would\s+it\s+be|are\s+(?:we|you))\s+(?:ok(?:ay)?|alright|good|fine|safe|ready)\b|(?:ok(?:ay)?|alright|good|fine|safe|all\s+good)\s+(?:to\b|if\s+(?:i|we)\b)|(?:permission|ready)\s+(?:to\b|for\s+(?:me|us)\s+to\b)|(?:(?:i|we)\s+)?(?:still\s+|also\s+)?need(?:s)?\s+(?:your\s+|an?\s+|operator\s+)?(?:approval|permission|confirmation|go-?ahead|sign-?off|green\s*light|ok(?:ay)?)\b|(?:your\s+|operator\s+)?(?:approval|permission|confirmation|sign-?off|go-?ahead|green\s*light)\s+(?:needed|required|requested|to\b|for\b)|(?:waiting\s+(?:for|on)|awaiting|requesting)\s+(?:your\s+|operator\s+)?(?:approval|permission|confirmation|go-?ahead|sign-?off|green\s*light)\b|(?:do\s+you|would\s+you|will\s+you)\s+(?:approve|allow|authorize|agree|want\s+(?:me|us)\s+to|like\s+(?:me|us)\s+to|confirm\b)|(?:want|like)\s+(?:me|us)\s+to\b|does\s+(?:this|that|it)\s+look\s+(?:ok(?:ay)?|good|right|fine)\b|(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:approve|allow|authorize|merge|review|sign\s*off|confirm\b)|(?:(?:please|kindly)\s+)*(?:approve|allow|authorize|confirm|proceed|continue|merge|deploy|release|ship|publish|push|rebase|run|execute|start|enable|disable|delete|drop|remove|rotate|revoke|grant|sign[ -]?in(?:to)?|log[ -]?in(?:to)?|re-?auth(?:enticate)?|send|post|review|apply|migrate|restart|rollback|cancel|close|reopen|keep|use|go\s+with|choose|pick|select)\b)/i;
 
+const CONDITIONAL_BRIDGE_PREFIX_RE =
+  /^(?:(?:if\s+(?:so|yes|approved|confirmed|needed|necessary|possible|ready|applicable|that\s+(?:works|helps|sounds\s+good|is\s+ok(?:ay)?)|we\s+do|you\s+(?:agree|approve|confirm))|when\s+(?:ready|approved|confirmed|applicable)|once\s+(?:ready|approved|confirmed)|in\s+that\s+case)\s*,?\s*)+/i;
+
+const EMBEDDED_PREP_WH_QUESTION_RE =
+  /\b(?:to|in|into|for|on|with|from|at|by|under|via)\s+(?:(?:which|what|whose)(?!\s+(?:i|we|you|he|she|it|they|this|that|these|those|there)\b)|who|whom|where|when)\b/i;
+
+const EMBEDDED_INTERROGATIVE_WH_RE =
+  /\b(?:(?:which|what|whose)\s+(?:[a-z0-9_-]+\s+){0,3}|(?:who|whom|where|when)\s+)(?:should|shall|can|could|would|will|do|does|did)\s+(?:i|we|you|it|they|this|that|the\b)|\b(?:run|execute|deploy|merge|ship|publish|push|rebase|use|target|update|delete|drop|remove|restart|rollback|enable|disable|migrate|apply|tag|notify|ping|email|send|review|approve|pick|choose|select|check|set|open|close|reopen|keep|edit|fix|test|build|schedule|assign|route|promote|scale|connect|grant)\s+(?:which|what|whose)\s+(?!(?:i|we|you|he|she|it|they|this|that|these|those|there)\b)[a-z0-9_-]+(?:\s+[a-z0-9_-]+){0,3}\s*\?$|\b(?:which|what|who|whom|whose|where|when)\s*\?$/i;
+
 function isSingleClauseValueSeeking(clause: string): boolean {
   if (!clause) return false;
+  const effective = clause.replace(CONDITIONAL_BRIDGE_PREFIX_RE, '').trim() || clause;
   if (
-    /\sor\s(?!not\b)/i.test(clause) ||
-    /\b(?:choose|pick|select|decide)\s+between\b/i.test(clause) ||
-    UNSPECIFIED_ONE_OF_RE.test(clause)
+    /\sor\s(?!not\b)/i.test(effective) ||
+    /\b(?:choose|pick|select|decide)\s+between\b/i.test(effective) ||
+    UNSPECIFIED_ONE_OF_RE.test(effective)
   ) {
     return true;
   }
-  if (POLITE_VALUE_REQUEST_RE.test(clause)) return true;
-  if (FIRST_PERSON_INFO_REQUEST_RE.test(clause)) return true;
-  if (NEED_VALUE_RE.test(clause)) return true;
-  if (BARE_SLOT_QUESTION_RE.test(clause)) return true;
-  if (PREP_WH_PREFIX_RE.test(clause)) return true;
-  const body = clause.replace(POLITE_REQUEST_PREFIX, '').trim();
+  if (
+    /\?\s*$/.test(effective) &&
+    (EMBEDDED_PREP_WH_QUESTION_RE.test(effective) || EMBEDDED_INTERROGATIVE_WH_RE.test(effective))
+  ) {
+    return true;
+  }
+  if (POLITE_VALUE_REQUEST_RE.test(effective)) return true;
+  if (FIRST_PERSON_INFO_REQUEST_RE.test(effective)) return true;
+  if (NEED_VALUE_RE.test(effective)) return true;
+  if (BARE_SLOT_QUESTION_RE.test(effective)) return true;
+  if (PREP_WH_PREFIX_RE.test(effective)) return true;
+  const body = effective.replace(POLITE_REQUEST_PREFIX, '').trim();
   if (!body) return false;
   if (CONCRETE_SELECTED_THE_PHRASE_RE.test(body)) return false;
   return (
@@ -119,8 +136,13 @@ function isSingleClauseValueSeeking(clause: string): boolean {
 function isExplicitValueSeeking(clause: string): boolean {
   if (isSingleClauseValueSeeking(clause)) return true;
   const subClauses = clause
-    .split(/(?:\s*,\s*(?:and\s+|also\s+|plus\s+)?|\s+(?:and|plus)\s+)/i)
-    .map((s) => s.replace(/^(?:also|plus|and|then)\b\s*,?\s*/i, '').trim())
+    .split(/(?:\s*,\s*(?:and\s+|also\s+|plus\s+)?|\s+(?:and|plus)\s+|\s+[—–-]{1,2}\s+)/i)
+    .map((s) =>
+      s
+        .replace(/^(?:also|plus|and|then)\b\s*,?\s*/i, '')
+        .replace(CONDITIONAL_BRIDGE_PREFIX_RE, '')
+        .trim()
+    )
     .filter(Boolean);
   if (subClauses.length <= 1) return false;
   return subClauses.some((sub) => isSingleClauseValueSeeking(sub));

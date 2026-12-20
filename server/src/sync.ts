@@ -8,6 +8,7 @@ import {
 } from './collectors/health.js';
 import {
   collectFromT3,
+  compareOpenT3CardsForCap,
   evaluateT3ThreadAsks,
   findDispatchedMessageIndices,
   findInactiveThreadIds,
@@ -16,6 +17,7 @@ import {
   isNoOpAsk,
   matchDispatchedReplies,
   parseDeadlineToIso,
+  PER_THREAD_OPEN_ASK_CAP,
   type T3CollectionResult,
 } from './collectors/t3.js';
 import {
@@ -143,6 +145,7 @@ export class SyncEngine {
     workstreamSig: string;
     activeRunSig: string;
     draftSig: string;
+    coverageSig: string;
   } {
     const cardById = new Map<string, string>();
     const cardThreadById = new Map<string, string>();
@@ -176,7 +179,141 @@ export class SyncEngine {
         .filter((c) => c.direction === 'outbound_draft')
         .map((c) => [c.id, c.state, c.updatedAt])
     );
-    return { cardById, cardThreadById, workstreamSig, activeRunSig, draftSig };
+    const coverageSig = this.store.getMeta('t3_coverage') ?? '';
+    return { cardById, cardThreadById, workstreamSig, activeRunSig, draftSig, coverageSig };
+  }
+
+  private collectLocallyClosedT3Asks(): {
+    locallyClosedAskKeys: Set<string>;
+    locallyClosedCardsByFingerprint: Map<
+      string,
+      { status: 'done' | 'hidden'; askCreatedAt: string; resolvedAt: string | null; resolutionNote: string | null }
+    >;
+  } {
+    const locallyClosedAskKeys = new Set<string>();
+    const locallyClosedCardsByFingerprint = new Map<
+      string,
+      { status: 'done' | 'hidden'; askCreatedAt: string; resolvedAt: string | null; resolutionNote: string | null }
+    >();
+    for (const c of [...this.store.listCards('done'), ...this.store.listCards('hidden')]) {
+      if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
+      if (
+        c.status === 'done' &&
+        (c.resolutionNote === 'settled_in_t3' || c.resolutionNote === 'capped_by_per_thread_limit')
+      ) {
+        continue;
+      }
+      locallyClosedAskKeys.add(c.fingerprint);
+      locallyClosedCardsByFingerprint.set(c.fingerprint, {
+        status: c.status as 'done' | 'hidden',
+        askCreatedAt: c.askCreatedAt,
+        resolvedAt: c.resolvedAt,
+        resolutionNote: c.resolutionNote,
+      });
+    }
+    return { locallyClosedAskKeys, locallyClosedCardsByFingerprint };
+  }
+
+  /**
+   * Reopen a card previously parked by the per-thread 10-card cap when it re-enters the active
+   * top-10 window (e.g., after the user marks earlier cards done).
+   */
+  private reopenIfCappedByPerThreadLimit(rawCard: Omit<InboxCard, 'id' | 'updatedAt'>): boolean {
+    if (!rawCard.threadId || rawCard.metadata.t3RuntimeRequest || rawCard.status !== 'open') {
+      return false;
+    }
+    const existing = this.store.getCardByFingerprint(rawCard.fingerprint);
+    if (
+      existing &&
+      existing.status === 'done' &&
+      existing.resolutionNote === 'capped_by_per_thread_limit'
+    ) {
+      this.store.updateCardStatus(existing.id, 'open', { resolutionNote: null });
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Enforce the per-thread 10-card active cap on persisted open non-native T3 cards (handling
+   * warm syncs and upgrades from older 50-cap builds). Excess cards beyond the top 10 ranked
+   * by deadline -> priority -> oldest-first are parked as done with resolutionNote
+   * 'capped_by_per_thread_limit' (never user 'done') so they automatically reopen once slots clear.
+   */
+  private reconcilePerThreadOpenCap(t3Res: T3CollectionResult): Map<string, string[]> {
+    const cappedByThread = new Map<string, string[]>();
+    if (t3Res.t3Error) return cappedByThread;
+    const openByThread = new Map<string, InboxCard[]>();
+    for (const c of this.store.listCards('open')) {
+      if (!c.threadId || c.metadata.t3RuntimeRequest) continue;
+      const arr = openByThread.get(c.threadId) ?? [];
+      arr.push(c);
+      openByThread.set(c.threadId, arr);
+    }
+    const nowRankMs = Date.now();
+    for (const [tid, list] of openByThread.entries()) {
+      if (list.length <= PER_THREAD_OPEN_ASK_CAP) continue;
+      const ranked = [...list].sort((a, b) => {
+        const cmp = compareOpenT3CardsForCap(a, b, nowRankMs);
+        if (cmp !== 0) return cmp;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+      const overflow = ranked.slice(PER_THREAD_OPEN_ASK_CAP);
+      const cappedFps: string[] = [];
+      for (const card of overflow) {
+        this.store.updateCardStatus(card.id, 'done', {
+          resolutionNote: 'capped_by_per_thread_limit',
+        });
+        cappedFps.push(card.fingerprint);
+      }
+      if (cappedFps.length > 0) {
+        cappedByThread.set(tid, cappedFps);
+      }
+    }
+    return cappedByThread;
+  }
+
+  private reconcileT3Coverage(
+    t3Res: T3CollectionResult,
+    cappedByThread: ReadonlyMap<string, string[]> = new Map()
+  ): void {
+    if (t3Res.t3Error) return;
+    const omittedByThread = t3Res.omittedAskFingerprintsByThread;
+    let actualAsksOmitted = t3Res.coverage.asksOmitted;
+    if (omittedByThread || cappedByThread.size > 0) {
+      const storedActiveFingerprints = new Set<string>();
+      for (const c of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+        storedActiveFingerprints.add(c.fingerprint);
+      }
+      const allThreads = new Set<string>([
+        ...(omittedByThread ? omittedByThread.keys() : []),
+        ...cappedByThread.keys(),
+      ]);
+      let totalStillOmitted = 0;
+      for (const tid of allThreads) {
+        if (this.settledDuringSync.has(tid)) continue;
+        const threadOmitted = new Set<string>([
+          ...(omittedByThread?.get(tid) ?? []),
+          ...(cappedByThread.get(tid) ?? []),
+        ]);
+        for (const fp of threadOmitted) {
+          if (!storedActiveFingerprints.has(fp)) {
+            totalStillOmitted++;
+          }
+        }
+      }
+      actualAsksOmitted = totalStillOmitted;
+    }
+    const reconciledCoverage = {
+      ...t3Res.coverage,
+      asksOmitted: actualAsksOmitted,
+      incomplete:
+        Boolean(t3Res.metadataUnavailable) ||
+        t3Res.coverage.threadsOmitted > 0 ||
+        t3Res.coverage.messageWindowsTruncated > 0 ||
+        actualAsksOmitted > 0,
+    };
+    this.store.setMeta('t3_coverage', JSON.stringify(reconciledCoverage));
   }
 
   private async reconcileT3AnsweredAndDrafts(
@@ -457,12 +594,17 @@ export class SyncEngine {
 
       const runtime = await collectT3RuntimeRequests(this.config);
       const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+      const locallyClosed = this.collectLocallyClosedT3Asks();
       const t3Res = await collectFromT3(
         this.config,
         dispatchedReplies,
         new Set(runtime.cards.map((card) => card.threadId)),
         this.store.listOpenT3ThreadIds(),
-        { reconcileCards: autoReconcileEnabled }
+        {
+          reconcileCards: autoReconcileEnabled,
+          locallyClosedAskKeys: locallyClosed.locallyClosedAskKeys,
+          locallyClosedCardsByFingerprint: locallyClosed.locallyClosedCardsByFingerprint,
+        }
       );
       if (!t3Res.t3Error && currentSig !== null) {
         this.lastT3DbSignature = currentSig;
@@ -472,7 +614,6 @@ export class SyncEngine {
         await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
       }
       if (!t3Res.t3Error) {
-        this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
         await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
         for (const c of t3Res.draftComms) {
           this.store.upsertCommsItem(c);
@@ -509,6 +650,9 @@ export class SyncEngine {
       let upsertChanged = false;
       for (const rawCard of candidateCards) {
         if (rawCard.threadId && this.settledDuringSync.has(rawCard.threadId)) continue;
+        if (this.reopenIfCappedByPerThreadLimit(rawCard)) {
+          upsertChanged = true;
+        }
         const evaluated = evaluateCardWithRules(rawCard, rules);
         const { changed } = this.store.upsertCard({
           ...rawCard,
@@ -549,6 +693,8 @@ export class SyncEngine {
       }
 
       if (!t3Res.t3Error) {
+        const cappedByThread = this.reconcilePerThreadOpenCap(t3Res);
+        this.reconcileT3Coverage(t3Res, cappedByThread);
         this.reconcileT3Workstreams(t3Res);
         this.lastSyncedAt = nowIso;
         this.store.setMeta('last_synced_at', nowIso);
@@ -574,7 +720,8 @@ export class SyncEngine {
         cardsChanged ||
         before.workstreamSig !== after.workstreamSig ||
         before.activeRunSig !== after.activeRunSig ||
-        before.draftSig !== after.draftSig;
+        before.draftSig !== after.draftSig ||
+        before.coverageSig !== after.coverageSig;
 
       let snapshot: DashboardSnapshot | undefined;
       if (snapshotChanged) {
@@ -673,16 +820,23 @@ export class SyncEngine {
     }
     const runtime = await collectT3RuntimeRequests(this.config);
     const autoReconcileEnabled = isAutomationTaskEnabled(this.store, 'reconcile_cards');
+    const locallyClosed = this.collectLocallyClosedT3Asks();
     const t3Res = await collectFromT3(
       this.config, dispatchedReplies, new Set(runtime.cards.map((card) => card.threadId)),
       this.store.listOpenT3ThreadIds(),
-      { reconcileCards: autoReconcileEnabled }
+      {
+        reconcileCards: autoReconcileEnabled,
+        locallyClosedAskKeys: locallyClosed.locallyClosedAskKeys,
+        locallyClosedCardsByFingerprint: locallyClosed.locallyClosedCardsByFingerprint,
+      }
     );
     const dbChanged = prevDbSig !== null && preReadDbSig !== null && prevDbSig !== preReadDbSig;
     if (!t3Res.t3Error && preReadDbSig !== null) {
       this.lastT3DbSignature = preReadDbSig;
     }
-    this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
+    if (t3Res.t3Error) {
+      this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
+    }
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
     const vaultCommsRes = collectVaultComms(this.config);
     const vaultComms = vaultCommsRes.items;
@@ -1229,6 +1383,7 @@ export class SyncEngine {
     const newOpenCards = [];
 
     for (const rawCard of candidateCards) {
+      this.reopenIfCappedByPerThreadLimit(rawCard);
       const evaluated = evaluateCardWithRules(rawCard, rules);
       const { card, isNew } = this.store.upsertCard({
         ...rawCard,
@@ -1271,8 +1426,11 @@ export class SyncEngine {
       }
     }
 
-    // Reconcile workstreams with actual persisted open cards so cards answered, snoozed,
-    // or suppressed in Command Inbox never keep a workstream stuck in 'needs_you'.
+    // Reconcile per-thread 10-card cap, T3 coverage, and workstreams against actual persisted
+    // open cards so overflow trims cleanly, omission counts stay honest, and suppressed cards
+    // never stick a workstream open.
+    const cappedByThread = this.reconcilePerThreadOpenCap(t3Res);
+    this.reconcileT3Coverage(t3Res, cappedByThread);
     this.reconcileT3Workstreams(t3Res);
 
     const afterT3 = this.captureT3StateFingerprints();

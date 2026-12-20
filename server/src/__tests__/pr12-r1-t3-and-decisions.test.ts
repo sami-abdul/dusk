@@ -7,12 +7,16 @@ import * as dispatch from '../actions/t3-dispatch.js';
 import {
   classifyDefaultAction,
   collectFromT3,
+  extractDeadlineLabel,
+  fingerprintAsk,
   getThreadTimelineMessagesWithMeta,
   hashReplyText,
   inferCardKindAndPriority,
   isExplicitAuthCompletion,
   isGeneralFollowUp,
+  itemDeadline,
   parseClosingBlock,
+  parseDeadlineToIso,
 } from '../collectors/t3.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
@@ -1984,15 +1988,17 @@ if (args[0] === 'sql') {
         priority: 'urgent',
         defaultDeadlinePkt: 'Now',
       });
-      expect(ulCards.some((c) => c.askMessageId === 'ul-1')).toBe(false);
-      expect(ulCards.some((c) => c.askMessageId === 'ul-2')).toBe(false);
-      expect(ulCards.some((c) => c.askMessageId === 'ul-11')).toBe(true);
+      expect(ulCards.some((c) => c.askMessageId === 'ul-1')).toBe(true);
+      expect(ulCards.some((c) => c.askMessageId === 'ul-9')).toBe(true);
+      expect(ulCards.some((c) => c.askMessageId === 'ul-10')).toBe(false);
+      expect(ulCards.some((c) => c.askMessageId === 'ul-11')).toBe(false);
 
       const cwCards = collected.cards.filter((c) => c.threadId === 'th-clear-window' && c.status === 'open');
       expect(cwCards).toHaveLength(10);
-      expect(cwCards.some((c) => c.askMessageId === 'cw-1')).toBe(false);
-      expect(cwCards.some((c) => c.askMessageId === 'cw-4')).toBe(false);
-      expect(cwCards.some((c) => c.askMessageId === 'cw-14')).toBe(true);
+      expect(cwCards.some((c) => c.askMessageId === 'cw-1')).toBe(true);
+      expect(cwCards.some((c) => c.askMessageId === 'cw-10')).toBe(true);
+      expect(cwCards.some((c) => c.askMessageId === 'cw-11')).toBe(false);
+      expect(cwCards.some((c) => c.askMessageId === 'cw-14')).toBe(false);
 
       const dlCards = collected.cards.filter((c) => c.threadId === 'th-dated-limit' && c.status === 'open');
       expect(dlCards).toHaveLength(10);
@@ -2505,6 +2511,830 @@ if (args[0] === 'sql') {
       expect(inferCardKindAndPriority('NEEDS YOU', 'Fix login page', false).kind).toBe('decision');
       expect(inferCardKindAndPriority('NEEDS YOU', 'Review the login flow', false).kind).toBe('decision');
       expect(inferCardKindAndPriority('NEEDS YOU', 'Approve PR #123: add a login page', false).kind).toBe('pr_review');
+    });
+  });
+});
+
+describe('PR #12 Round 4 Lane 2 fixes', () => {
+  let cleanups: (() => void)[] = [];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    cleanups = [];
+  });
+
+  afterEach(() => {
+    for (const fn of cleanups) fn();
+    cleanups = [];
+    vi.restoreAllMocks();
+  });
+
+  describe('R4-1. Exact 58/59/60 scoped-DONE boundary keeps unanswered sibling Paper open (Codex R4 #4)', () => {
+    it('keeps Paper open across 58, 59, and 60 status/progress messages after Copper approval + scoped DONE on cold, warm-full, and warm-fast sync', async () => {
+      const counts = [57, 58, 59, 60, 61] as const;
+      const baseMs = Date.now() - 4 * 3600_000;
+      const at = (seq: number) => new Date(baseMs + seq * 1000).toISOString();
+      const approvalText = '[Re: May I deploy Copper?]\n\nApproved. Please proceed.';
+      const scopedDoneText = 'Copper deployed.\n\nDONE\nNeeds operator: none\nDefault: none';
+
+      for (const mode of ['cold-no-receipt', 'cold-with-receipt', 'warm-full', 'warm-fast'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+
+        for (const afterDoneCount of counts) {
+          const tid = `th-r4-boundary-${afterDoneCount}`;
+          h.seedThread(tid, 5, `Alpha Boundary ${afterDoneCount}`);
+          h.seedMessage(
+            `${tid}__Copper`,
+            tid,
+            'assistant',
+            'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.',
+            at(0)
+          );
+          h.seedMessage(
+            `${tid}__Paper`,
+            tid,
+            'assistant',
+            'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.',
+            at(1)
+          );
+        }
+
+        if (mode === 'warm-full' || mode === 'warm-fast') {
+          await h.syncEngine.syncNow(false);
+        }
+
+        for (const afterDoneCount of counts) {
+          const tid = `th-r4-boundary-${afterDoneCount}`;
+          const copperCard = h.store.listCards('open').find((c) => c.askMessageId === `${tid}__Copper`);
+          if (copperCard) {
+            h.store.updateCardStatus(copperCard.id, 'done', { resolutionNote: 'decided_in_t3' });
+          }
+          if (mode !== 'cold-no-receipt') {
+            h.store.recordDispatchedReply(
+              tid,
+              copperCard?.id ?? `card-copper-${afterDoneCount}`,
+              hashReplyText(approvalText),
+              at(2),
+              `${tid}__u-approve`,
+              `${tid}__Copper`
+            );
+          }
+          h.seedMessage(`${tid}__u-approve`, tid, 'user', approvalText, at(2));
+          h.seedMessage(`${tid}__a-done`, tid, 'assistant', scopedDoneText, at(3));
+          for (let p = 1; p <= afterDoneCount; p++) {
+            h.seedMessage(`${tid}__p-${p}`, tid, 'assistant', `Status progress update ${p}`, at(3 + p));
+          }
+          h.projection
+            .prepare(`UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?`)
+            .run(at(3 + afterDoneCount), tid);
+        }
+
+        if (mode === 'warm-fast') {
+          await h.syncEngine.syncT3Fast({ force: true });
+        } else {
+          await h.syncEngine.syncNow(false);
+        }
+
+        const snap = h.syncEngine.buildSnapshot();
+        for (const afterDoneCount of counts) {
+          const tid = `th-r4-boundary-${afterDoneCount}`;
+          const openAsks = snap.cards
+            .filter((c) => c.threadId === tid && c.status === 'open')
+            .map((c) => c.askMessageId?.split('__')[1] ?? '')
+            .sort();
+          expect(openAsks, `${mode} with ${afterDoneCount} post-DONE status msgs`).toEqual(
+            mode === 'cold-with-receipt' ? ['Copper', 'Paper'] : ['Paper']
+          );
+          const paperCard = snap.cards.find((c) => c.askMessageId === `${tid}__Paper`);
+          expect(paperCard?.status, `${mode} Paper status at ${afterDoneCount}`).toBe('open');
+        }
+      }
+
+      // Also verify incremental warm progression 58 -> 59 -> 60 on the exact same thread (deepThreadScanCache transition)
+      const inc = createHarness();
+      cleanups.push(inc.cleanup);
+      const tid = 'th-r4-inc';
+      inc.seedThread(tid, 5, 'Alpha Incremental Boundary');
+      inc.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', at(0));
+      inc.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', at(1));
+      await inc.syncEngine.syncNow(false);
+      const copper = inc.store.listCards('open').find((c) => c.askMessageId === `${tid}__Copper`)!;
+      inc.store.updateCardStatus(copper.id, 'done', { resolutionNote: 'decided_in_t3' });
+      inc.store.recordDispatchedReply(tid, copper.id, hashReplyText(approvalText), at(2), `${tid}__u`, `${tid}__Copper`);
+      inc.seedMessage(`${tid}__u`, tid, 'user', approvalText, at(2));
+      inc.seedMessage(`${tid}__done`, tid, 'assistant', scopedDoneText, at(3));
+      for (let p = 1; p <= 58; p++) {
+        inc.seedMessage(`${tid}__p-${p}`, tid, 'assistant', `Progress ${p}`, at(3 + p));
+      }
+      inc.projection.prepare(`UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?`).run(at(61), tid);
+      await inc.syncEngine.syncT3Fast({ force: true });
+      expect(inc.store.listCards('open').map((c) => c.askMessageId)).toEqual([`${tid}__Paper`]);
+
+      // Exact 59th post-DONE progress message pushes [Re: ...] to rn=61 and DONE to rn=60 (existing[0])!
+      inc.seedMessage(`${tid}__p-59`, tid, 'assistant', 'Progress 59', at(62));
+      inc.projection.prepare(`UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?`).run(at(62), tid);
+      await inc.syncEngine.syncT3Fast({ force: true });
+      expect(inc.store.listCards('open').map((c) => c.askMessageId)).toEqual([`${tid}__Paper`]);
+      await inc.syncEngine.syncNow(false);
+      expect(inc.store.listCards('open').map((c) => c.askMessageId)).toEqual([`${tid}__Paper`]);
+
+      // 60th post-DONE progress message pushes DONE to rn=61
+      inc.seedMessage(`${tid}__p-60`, tid, 'assistant', 'Progress 60', at(63));
+      inc.projection.prepare(`UPDATE orchestration_v2_projection_threads SET updated_at = ? WHERE thread_id = ?`).run(at(63), tid);
+      await inc.syncEngine.syncT3Fast({ force: true });
+      expect(inc.store.listCards('open').map((c) => c.askMessageId)).toEqual([`${tid}__Paper`]);
+    }, 30_000);
+  });
+
+  describe('R4-2. Compound conditional+WH questions reject bare Approve (Codex R4 #6)', () => {
+    const mustRequireExplicit = [
+      'Can I deploy, and if so to which region?',
+      'Can I deploy, and if yes to which region?',
+      'Can I deploy, and if approved where should I push it?',
+      'Can I deploy, and if needed who should review it?',
+      'Can I deploy, and if that works what version should I tag?',
+      'Can I deploy, and when ready to which cluster?',
+      'Can I deploy to which region?',
+      'Should I schedule the cutover for when?',
+      'May I merge and which target branch should I use?',
+      'Can I deploy, and to which region?',
+      'May I know the launch date?',
+      'Approve one of the three mockups.',
+    ];
+
+    const mustAllowApprove = [
+      'When CI passes, may I merge the branch?',
+      'May I merge the branch when CI passes?',
+      'OK if I merge this?',
+      'I need your approval to merge PR 12.',
+      'May I enable logging?',
+    ];
+
+    it.each(mustRequireExplicit)('disallows bare Approve for "%s"', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(true);
+      const card = makeDecisionCard([
+        { itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null },
+      ]);
+      const res = validateAndComposeDecisions(
+        card,
+        { expectedAskMessageId: 'ask-msg-1', decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }] },
+        ''
+      );
+      expect(res).toMatchObject({ ok: false, status: 400 });
+    });
+
+    it.each(mustAllowApprove)('allows bare Approve for "%s"', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(false);
+      const card = makeDecisionCard([
+        { itemNumber: 1, ask, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null },
+      ]);
+      const res = validateAndComposeDecisions(
+        card,
+        { expectedAskMessageId: 'ask-msg-1', decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }] },
+        ''
+      );
+      expect(res).toMatchObject({ ok: true, allResolved: true, message: 'Approved. Please proceed.' });
+    });
+  });
+
+  describe('R4-3. Explicit exclusions with "the <plural> except for <target>" (Codex R4 #7)', () => {
+    it('closes non-excluded targets and keeps the excluded target open across cold, warm-full, and warm-fast sync', async () => {
+      const deployCases: Array<[id: string, reply: string, expectedOpen: string[]]> = [
+        ['r4-the-deployments-except-for', 'Approve the deployments except for Paper.', ['Paper']],
+        ['r4-the-deployments-comma-except-for', 'Approve the deployments, except for Paper.', ['Paper']],
+        ['r4-everything-apart-from', 'Approve everything apart from Paper.', ['Paper']],
+        ['r4-all-except-for', 'Approve all except for Paper.', ['Paper']],
+        ['r4-the-changes-excluding', 'Approve the changes excluding Paper.', ['Paper']],
+        ['r4-the-releases-but-not', 'Approve the releases but not Paper.', ['Paper']],
+        ['r4-unknown-target-safe', 'Approve the deployments except for Zinc.', ['Copper', 'Paper']],
+      ];
+      const labelCases: Array<[id: string, reply: string, expectedOpen: string[]]> = [
+        ['r4-the-labels-except-for', 'Use Red for the labels except for Copper.', ['Copper']],
+      ];
+
+      for (const mode of ['cold', 'warm-full', 'warm-fast'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+
+        for (const [tid] of deployCases) {
+          h.seedThread(tid, 30);
+          h.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Copper?\nDefault: Wait.', minsAgo(240));
+          h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: May I deploy Paper?\nDefault: Wait.', minsAgo(200));
+        }
+        for (const [tid] of labelCases) {
+          h.seedThread(tid, 30);
+          h.seedMessage(`${tid}__Copper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Copper label.\nDefault: none.', minsAgo(240));
+          h.seedMessage(`${tid}__Paper`, tid, 'assistant', 'NEEDS YOU\nNeeds operator: Please choose Red or Blue for the Paper label.\nDefault: none.', minsAgo(200));
+        }
+
+        if (mode !== 'cold') await h.syncEngine.syncNow(false);
+
+        for (const [tid, reply] of [...deployCases, ...labelCases]) {
+          h.seedMessage(`reply-${tid}`, tid, 'user', reply, minsAgo(20));
+        }
+
+        if (mode === 'warm-fast') {
+          await h.syncEngine.syncT3Fast({ force: true });
+        } else {
+          await h.syncEngine.syncNow(false);
+        }
+
+        const snap = h.syncEngine.buildSnapshot();
+        const openFor = (tid: string) =>
+          snap.cards
+            .filter((c) => c.threadId === tid && c.status === 'open')
+            .map((c) => c.askMessageId?.split('__')[1] ?? '')
+            .sort();
+
+        for (const [tid, reply, expectedOpen] of [...deployCases, ...labelCases]) {
+          expect(openFor(tid), `${mode} ${tid}: ${reply}`).toEqual([...expectedOpen].sort());
+        }
+      }
+    }, 30_000);
+  });
+
+  describe('R4-4. Per-thread 10-card cap: deadline-first ranking, oldest-first tie-break, locally-closed slot freeing & cold/warm parity (Codex R4 #9 & #10)', () => {
+    it('ranks future dated asks ahead of 10 undated urgent asks and orders overdue < Now < future dueAt < undated urgent', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+
+      const nowMs = Date.now();
+      const baseMs = nowMs - 3 * 3600_000;
+      const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
+
+      h.seedThread('th-r4-dated-over-urgent', 5, 'Alpha Dated Over Urgent');
+      // 10 undated urgent asks created earlier
+      for (let i = 1; i <= 10; i++) {
+        h.seedMessage(
+          `u-${i}`,
+          'th-r4-dated-over-urgent',
+          'assistant',
+          `NEEDS YOU\nNeeds operator: Urgent incident check for service ${i}.\nDefault: Wait.`,
+          at(i)
+        );
+      }
+      // 1 future dated normal ask created AFTER all 10 urgent asks — MUST rank #1 ahead of all 10 undated urgent asks!
+      const futureDate = new Date(nowMs + 48 * 3600_000).toISOString().slice(0, 10);
+      h.seedMessage(
+        'dated-future',
+        'th-r4-dated-over-urgent',
+        'assistant',
+        `NEEDS YOU\nNeeds operator: Approve the quarterly plan by ${futureDate} 18:00 PKT.\nDefault: Wait.`,
+        at(20)
+      );
+
+      const collected = await collectFromT3(h.config);
+      expect(collected.t3Error).toBeNull();
+      const cards = collected.cards.filter((c) => c.threadId === 'th-r4-dated-over-urgent' && c.status === 'open');
+      expect(cards).toHaveLength(10);
+      expect(cards[0]?.askMessageId).toBe('dated-future');
+      expect(cards[0]?.dueAt).toBeTruthy();
+      expect(cards[0]?.priority).toBe('normal');
+      // Oldest 9 undated urgent asks (u-1..u-9) fill the remaining 9 slots; u-10 is omitted!
+      expect(cards.slice(1).map((c) => c.askMessageId)).toEqual([
+        'u-1', 'u-2', 'u-3', 'u-4', 'u-5', 'u-6', 'u-7', 'u-8', 'u-9',
+      ]);
+      expect(collected.coverage.asksOmitted).toBe(1);
+
+      // Verify strict tier order: overdue < Now < future dueAt < undated urgent
+      const tierHarness = createHarness();
+      cleanups.push(tierHarness.cleanup);
+      tierHarness.seedThread('th-tiers', 5, 'Alpha Tiers');
+      const pastDate = new Date(nowMs - 48 * 3600_000).toISOString().slice(0, 10);
+      tierHarness.seedMessage('t-urg', 'th-tiers', 'assistant', 'NEEDS YOU\nNeeds operator: Urgent check for queue A.\nDefault: Wait.', at(1));
+      tierHarness.seedMessage('t-future', 'th-tiers', 'assistant', `NEEDS YOU\nNeeds operator: Approve budget by ${futureDate} 14:00 PKT.\nDefault: Wait.`, at(2));
+      tierHarness.seedMessage('t-now', 'th-tiers', 'assistant', 'NEEDS YOU\nNeeds operator: Please approve release now.\nDefault: Wait.', at(3));
+      tierHarness.seedMessage('t-overdue', 'th-tiers', 'assistant', `NEEDS YOU\nNeeds operator: Sign off audit by ${pastDate} 10:00 PKT.\nDefault: Wait.`, at(4));
+      const tierRes = await collectFromT3(tierHarness.config);
+      expect(tierRes.cards.map((c) => c.askMessageId)).toEqual(['t-overdue', 't-now', 't-future', 't-urg']);
+    }, 20_000);
+
+    it('keeps oldest-first QA-1..QA-10 for 12 equally urgent asks and immediately surfaces QA-11..QA-12 with 0 omitted after Mark done', async () => {
+      for (const syncMode of ['full', 'fast'] as const) {
+        const h = createHarness();
+        cleanups.push(h.cleanup);
+        const baseMs = Date.now() - 3 * 3600_000;
+        const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
+
+        h.seedThread('th-qa-12', 5, 'Alpha QA Twelve');
+        for (let i = 1; i <= 12; i++) {
+          h.seedMessage(
+            `qa-${i}`,
+            'th-qa-12',
+            'assistant',
+            `NEEDS YOU\nNeeds operator: Urgent sign-off for QA-${i}.\nDefault: Wait.`,
+            at(i)
+          );
+        }
+
+        const snap1 = await h.syncEngine.syncNow(false);
+        const open1 = snap1.cards
+          .filter((c) => c.threadId === 'th-qa-12' && c.status === 'open')
+          .map((c) => c.askMessageId);
+        expect(open1, `${syncMode} initial 10`).toEqual([
+          'qa-1', 'qa-2', 'qa-3', 'qa-4', 'qa-5', 'qa-6', 'qa-7', 'qa-8', 'qa-9', 'qa-10',
+        ]);
+        expect(snap1.t3Coverage?.asksOmitted).toBe(2);
+        expect(snap1.t3Coverage?.incomplete).toBe(true);
+
+        // User clicks Select all -> Mark done on QA-1..QA-10
+        const openIds = snap1.cards
+          .filter((c) => c.threadId === 'th-qa-12' && c.status === 'open')
+          .map((c) => c.id);
+        h.store.batchUpdateCardStatus(openIds, 'done', { resolutionNote: 'marked_done' });
+
+        if (syncMode === 'fast') {
+          await h.syncEngine.syncT3Fast({ force: true });
+        } else {
+          await h.syncEngine.syncNow(false);
+        }
+        const snap2 = h.syncEngine.buildSnapshot();
+        const open2 = snap2.cards
+          .filter((c) => c.threadId === 'th-qa-12' && c.status === 'open')
+          .map((c) => c.askMessageId);
+        expect(open2, `${syncMode} after Mark done`).toEqual(['qa-11', 'qa-12']);
+        expect(snap2.t3Coverage?.asksOmitted).toBe(0);
+        expect(snap2.t3Coverage?.incomplete).toBe(false);
+      }
+    }, 20_000);
+
+    it('maintains cold/warm 14-ask cap parity (10 open, 4 omitted) AND reports 0 omitted when intermediate sync leaves all 12 visible open', async () => {
+      const baseMs = Date.now() - 3 * 3600_000;
+      const at = (idx: number) => new Date(baseMs + idx * 60_000).toISOString();
+
+      // 1. Cold sync of 14 equal asks -> 10 open, 4 omitted
+      const cold = createHarness();
+      cleanups.push(cold.cleanup);
+      cold.seedThread('th-14', 5, 'Alpha Fourteen');
+      for (let i = 1; i <= 14; i++) {
+        cold.seedMessage(`m-${i}`, 'th-14', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for item ${i}.\nDefault: Wait.`, at(i));
+      }
+      const coldSnap = await cold.syncEngine.syncNow(false);
+      expect(coldSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open')).toHaveLength(10);
+      expect(coldSnap.t3Coverage?.asksOmitted).toBe(4);
+      expect(coldSnap.t3Coverage?.incomplete).toBe(true);
+
+      // 2. Warm sync of the SAME 14 asks (seeded 4 -> sync -> seeded 10 more -> sync -> fast sync) -> 10 open, 4 omitted (NEVER 14 open + 4 omitted!)
+      const warm = createHarness();
+      cleanups.push(warm.cleanup);
+      warm.seedThread('th-14', 5, 'Alpha Fourteen');
+      for (let i = 1; i <= 4; i++) {
+        warm.seedMessage(`m-${i}`, 'th-14', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for item ${i}.\nDefault: Wait.`, at(i));
+      }
+      await warm.syncEngine.syncNow(false);
+      for (let i = 5; i <= 14; i++) {
+        warm.seedMessage(`m-${i}`, 'th-14', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for item ${i}.\nDefault: Wait.`, at(i));
+      }
+      const warmSnap = await warm.syncEngine.syncNow(false);
+      expect(warmSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open').map((c) => c.askMessageId)).toEqual(
+        coldSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open').map((c) => c.askMessageId)
+      );
+      expect(warmSnap.t3Coverage?.asksOmitted).toBe(4);
+      expect(warmSnap.t3Coverage?.incomplete).toBe(true);
+
+      await warm.syncEngine.syncT3Fast({ force: true });
+      const warmFastSnap = warm.syncEngine.buildSnapshot();
+      expect(warmFastSnap.cards.filter((c) => c.threadId === 'th-14' && c.status === 'open')).toHaveLength(10);
+      expect(warmFastSnap.t3Coverage?.asksOmitted).toBe(4);
+      expect(warmFastSnap.t3Coverage?.incomplete).toBe(true);
+
+      // 3. Intermediate sync after QA-10: QA-1..QA-10 stored open, then QA-11 & QA-12 arrive with higher urgency
+      // -> warm cap reconciliation trims to top 10 (iq-11, iq-12, iq-1..iq-8), parks iq-9 & iq-10 with
+      // resolutionNote 'capped_by_per_thread_limit' and asksOmitted: 2 (matching cold sync!), then
+      // marking those 10 done immediately reopens iq-9 & iq-10 with asksOmitted: 0!
+      const inter = createHarness();
+      cleanups.push(inter.cleanup);
+      inter.seedThread('th-inter', 5, 'Alpha Intermediate');
+      for (let i = 1; i <= 10; i++) {
+        inter.seedMessage(`iq-${i}`, 'th-inter', 'assistant', `NEEDS YOU\nNeeds operator: Choose label for QA-${i}.\nDefault: Wait.`, at(i));
+      }
+      const interSnap1 = await inter.syncEngine.syncNow(false);
+      expect(interSnap1.cards.filter((c) => c.threadId === 'th-inter' && c.status === 'open')).toHaveLength(10);
+      expect(interSnap1.t3Coverage?.asksOmitted).toBe(0);
+
+      inter.seedMessage('iq-11', 'th-inter', 'assistant', 'NEEDS YOU\nNeeds operator: Urgent incident check for QA-11.\nDefault: Wait.', at(11));
+      inter.seedMessage('iq-12', 'th-inter', 'assistant', 'NEEDS YOU\nNeeds operator: Urgent incident check for QA-12.\nDefault: Wait.', at(12));
+      const interSnap2 = await inter.syncEngine.syncNow(false);
+      const interOpen2 = interSnap2.cards
+        .filter((c) => c.threadId === 'th-inter' && c.status === 'open')
+        .map((c) => c.askMessageId);
+      expect(interOpen2).toHaveLength(10);
+      expect(new Set(interOpen2)).toEqual(
+        new Set(['iq-11', 'iq-12', 'iq-1', 'iq-2', 'iq-3', 'iq-4', 'iq-5', 'iq-6', 'iq-7', 'iq-8'])
+      );
+      expect(interSnap2.t3Coverage?.asksOmitted).toBe(2);
+      expect(interSnap2.t3Coverage?.incomplete).toBe(true);
+      const cappedInter = inter.store
+        .listCards('done')
+        .filter((c) => c.threadId === 'th-inter' && c.resolutionNote === 'capped_by_per_thread_limit')
+        .map((c) => c.askMessageId)
+        .sort();
+      expect(cappedInter).toEqual(['iq-10', 'iq-9']);
+
+      // Marking the active 10 done immediately reopens the 2 capped cards with 0 omitted!
+      const interOpenIds = interSnap2.cards
+        .filter((c) => c.threadId === 'th-inter' && c.status === 'open')
+        .map((c) => c.id);
+      inter.store.batchUpdateCardStatus(interOpenIds, 'done', { resolutionNote: 'marked_done' });
+      await inter.syncEngine.syncT3Fast({ force: true });
+      const interReopenedSnap = inter.syncEngine.buildSnapshot();
+      expect(
+        interReopenedSnap.cards
+          .filter((c) => c.threadId === 'th-inter' && c.status === 'open')
+          .map((c) => c.askMessageId)
+      ).toEqual(['iq-9', 'iq-10']);
+      expect(interReopenedSnap.t3Coverage?.asksOmitted).toBe(0);
+      expect(interReopenedSnap.t3Coverage?.incomplete).toBe(false);
+
+      // 4. Upgrade cleanup from 50-cap build: 45 pre-existing open cards in store for one thread trim
+      // immediately to top 10 with capped_by_per_thread_limit, then surface next 10 after Mark done!
+      const upg = createHarness();
+      cleanups.push(upg.cleanup);
+      upg.seedThread('th-upg-45', 5, 'Alpha Upgrade 45');
+      for (let i = 1; i <= 45; i++) {
+        const askText = `Choose label for UPG-${i}.`;
+        const msgId = `upg-${i}`;
+        const createdAt = at(i);
+        upg.seedMessage(msgId, 'th-upg-45', 'assistant', `NEEDS YOU\nNeeds operator: ${askText}\nDefault: Wait.`, createdAt);
+        // Pre-populate store as if upgraded from the 50-cap build (all 45 stored open!)
+        upg.store.upsertCard({
+          fingerprint: fingerprintAsk('th-upg-45', 'decision', askText),
+          kind: 'decision',
+          workspace: 'ws-alpha',
+          priority: 'normal',
+          basePriority: 'normal',
+          score: 50,
+          status: 'open',
+          title: `Alpha Upgrade 45: ${askText}`,
+          summary: askText,
+          body: `NEEDS YOU\nNeeds operator: ${askText}\nDefault: Wait.`,
+          recommendedDefault: null,
+          defaultDeadlinePkt: null,
+          dueAt: null,
+          askMessageId: msgId,
+          reversibleDefault: false,
+          items: [{ itemNumber: 1, ask: askText, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+          threadId: 'th-upg-45',
+          threadTitle: 'Alpha Upgrade 45',
+          threadLink: 't3://thread/th-upg-45',
+          sourceRef: 't3:th-upg-45',
+          sender: 'Alpha Upgrade 45',
+          channel: 'T3 Thread',
+          buriedTurns: 0,
+          askCreatedAt: createdAt,
+          snoozedUntil: null,
+          resolvedAt: null,
+          resolutionNote: null,
+          appliedRuleIds: [],
+          metadata: {},
+        });
+      }
+      expect(upg.store.listCards('open').filter((c) => c.threadId === 'th-upg-45')).toHaveLength(45);
+      const upgSnap1 = await upg.syncEngine.syncNow(false);
+      const upgOpen1 = upgSnap1.cards.filter((c) => c.threadId === 'th-upg-45' && c.status === 'open');
+      expect(upgOpen1).toHaveLength(10);
+      expect(upgOpen1.map((c) => c.askMessageId)).toEqual([
+        'upg-1', 'upg-2', 'upg-3', 'upg-4', 'upg-5', 'upg-6', 'upg-7', 'upg-8', 'upg-9', 'upg-10',
+      ]);
+      expect(upgSnap1.t3Coverage?.asksOmitted).toBe(35);
+      expect(upgSnap1.t3Coverage?.incomplete).toBe(true);
+      expect(
+        upg.store.listCards('done').filter((c) => c.threadId === 'th-upg-45' && c.resolutionNote === 'capped_by_per_thread_limit')
+      ).toHaveLength(35);
+
+      // Mark the top 10 done -> next 10 (upg-11..upg-20) immediately reopen!
+      upg.store.batchUpdateCardStatus(
+        upgOpen1.map((c) => c.id),
+        'done',
+        { resolutionNote: 'marked_done' }
+      );
+      const upgSnap2 = await upg.syncEngine.syncNow(false);
+      expect(
+        upgSnap2.cards
+          .filter((c) => c.threadId === 'th-upg-45' && c.status === 'open')
+          .map((c) => c.askMessageId)
+      ).toEqual([
+        'upg-11', 'upg-12', 'upg-13', 'upg-14', 'upg-15', 'upg-16', 'upg-17', 'upg-18', 'upg-19', 'upg-20',
+      ]);
+      expect(upgSnap2.t3Coverage?.asksOmitted).toBe(25);
+    }, 30_000);
+  });
+
+  describe('R4-5. Fulfillment-deadline extraction (Peer QA answer-time)', () => {
+    const thursday = '2026-12-17T05:00:00.000Z';
+
+    it('prefers explicit immediate decision deadlines as Now over future default/event execution times', () => {
+      // 1. Ask says "I need your decision now." while Default says "Publish the report tomorrow at 17:00 PKT."
+      const block1 = parseClosingBlock(
+        'NEEDS YOU\nNeeds operator: Should I release the report? I need your decision now.\nDefault: Publish the report tomorrow at 17:00 PKT.',
+        thursday
+      );
+      expect(block1?.items[0]).toMatchObject({ deadlinePkt: 'Now', deadlineAt: null });
+      expect(
+        itemDeadline(
+          'Should I release the report? I need your decision now.',
+          'Publish the report tomorrow at 17:00 PKT.',
+          thursday
+        )
+      ).toEqual({ deadlinePkt: 'Now', deadlineAt: null });
+
+      // 2. Ask has event start time tomorrow + "Please decide now."
+      const block2 = parseClosingBlock(
+        'NEEDS YOU\nNeeds operator: The meeting starts tomorrow at 15:30 PKT. Please decide now.\nDefault: Wait.',
+        thursday
+      );
+      expect(block2?.items[0]).toMatchObject({ deadlinePkt: 'Now', deadlineAt: null });
+      expect(extractDeadlineLabel('The meeting starts tomorrow at 15:30 PKT. Please decide now.')).toBe('Now');
+
+      // 3. Ask says "Approve immediately so I can publish tomorrow at 17:00 PKT."
+      const block3 = parseClosingBlock(
+        'NEEDS YOU\nNeeds operator: Approve immediately so I can publish tomorrow at 17:00 PKT.\nDefault: Wait.',
+        thursday
+      );
+      expect(block3?.items[0]).toMatchObject({ deadlinePkt: 'Now', deadlineAt: null });
+      expect(extractDeadlineLabel('Approve immediately so I can publish tomorrow at 17:00 PKT.')).toBe('Now');
+    });
+
+    it('recognizes explicit "today" in decision asks matching "by today" while keeping "Now that ..." as No deadline', () => {
+      const byToday = parseDeadlineToIso('Please approve this budget by today.', thursday);
+      const bareToday = parseDeadlineToIso('Please approve this budget today.', thursday);
+      expect(byToday).toBe('2026-12-17T18:59:00.000Z');
+      expect(bareToday).toBe(byToday);
+
+      const todayBlock = parseClosingBlock(
+        'NEEDS YOU\nNeeds operator: Please approve this budget today.\nDefault: Wait.',
+        thursday
+      );
+      expect(todayBlock?.items[0]).toMatchObject({
+        deadlinePkt: 'today',
+        deadlineAt: '2026-12-17T18:59:00.000Z',
+      });
+
+      // Controls: "Now that ..." and non-deadline "today" prose must stay No deadline
+      for (const control of [
+        'Now that CI passed, may I merge?',
+        'Now that the build succeeded, should I deploy?',
+        'Hold for now.',
+        'Build started today.',
+        "Today's report is ready. May I share it?",
+        'Done for today.',
+      ]) {
+        expect(extractDeadlineLabel(control), control).toBeNull();
+        expect(parseDeadlineToIso(control, thursday), control).toBeNull();
+        const block = parseClosingBlock(`NEEDS YOU\nNeeds operator: ${control}\nDefault: Wait.`, thursday);
+        expect(block?.items[0], control).toMatchObject({ deadlinePkt: null, deadlineAt: null });
+      }
+    });
+  });
+
+  describe('R4-6. Opus R4 #1: Flat-row SQL queries (no json_group_array/json_object) preserve threads & secret masking', () => {
+    it('executes zero json_group_array/json_object SQL and preserves threads with JSON error strings & masked secrets', async () => {
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+
+      const sqlLogPath = path.join(h.dir, 'r4-flat-sql.log');
+      const maskingCli = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const file = (name) => path.join(__dirname, name);
+const args = process.argv.slice(2);
+if (args[0] === 'sql') {
+  const query = args.at(-1);
+  fs.appendFileSync(${JSON.stringify(sqlLogPath)}, query + '\\n---SQL---\\n');
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
+  const rows = db.prepare(query).all();
+  db.close();
+  const maxIdx = args.indexOf('--max-rows');
+  const maxRows = maxIdx !== -1 ? Number(args[maxIdx + 1]) : 400;
+  // Simulate t3-history's top-level string secret masking:
+  // On nested JSON strings (json_group_array), raw regex masking corrupts escaped quotes and leaks tokens;
+  // on flat rows, masking operates cleanly on leaf string fields before outer JSON serialization.
+  const maskText = (val) => {
+    if (typeof val !== 'string') return val;
+    return val
+      .replace(/(x-api-key:\\s*)[^\\s"']+/gi, '$1[REDACTED]')
+      .replace(/(Invalid token:\\s*)[^\\s"'}]+/gi, '$1[REDACTED]')
+      .replace(new RegExp('\\\\b' + ['sk', 'live', ''].join('-') + '[A-Za-z0-9]+\\\\b', 'g'), '[REDACTED]')
+      .replace(new RegExp('\\\\b' + 'ghp' + '_[A-Za-z0-9]+\\\\b', 'g'), '[REDACTED]')
+      .replace(new RegExp('\\\\b' + 'AKIA' + '[0-9A-Z]{16}\\\\b', 'g'), '[REDACTED]');
+  };
+  const maskedRows = rows.slice(0, maxRows).map((row) => {
+    const out = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = maskText(v);
+    }
+    return out;
+  });
+  process.stdout.write(JSON.stringify(maskedRows));
+  if (rows.length === 0) process.exitCode = 1;
+} else {
+  process.stdout.write(JSON.stringify({ threadId: 'new-thread', messageId: 'msg-cli' }));
+}
+`;
+      const maskingCliPath = path.join(h.dir, 't3-masking.cjs');
+      fs.writeFileSync(maskingCliPath, maskingCli, { mode: 0o700 });
+      h.config.t3HistoryBin = maskingCliPath;
+
+      const baseMs = Date.now() - 2 * 3600_000;
+      const at = (idx: number) => new Date(baseMs + idx * 1000).toISOString();
+      const tid = 'th-r4-secrets-flat';
+      h.seedThread(tid, 5, 'Alpha Secret Masking Flat');
+
+      // Seed > 60 messages so BOTH initial flat batch AND deep backfill flat batch + turn_items + projection_runs execute!
+      const synthStripe = ['sk', 'live', 'FakeToken123456'].join('-');
+      const synthGithub = ['ghp', 'FakeSyntheticToken987654'].join('_');
+      const synthAwsKey = ['AKIA', 'IOSFODNN7EXAMPLE'].join('');
+      h.seedMessage(
+        `${tid}-m-000`,
+        tid,
+        'assistant',
+        `Captured error: {"error":"Invalid token: expired"} and curl -H "x-api-key: $API_KEY" with synthetic tokens ${synthStripe}, ${synthGithub}, ${synthAwsKey}.\n\nNEEDS YOU\nNeeds operator: May I rotate the staging webhook config?\nDefault: Wait.`,
+        at(0)
+      );
+      h.seedTurnItem(`ti-${tid}-000`, tid, 'assistant_message', 'completed', at(0), {
+        messageId: `${tid}-m-000`,
+      });
+      for (let i = 1; i <= 65; i++) {
+        const msgId = `${tid}-m-${String(i).padStart(3, '0')}`;
+        if (i === 5) {
+          const runId = `run-${tid}-5`;
+          h.seedRun(runId, tid, 'completed', at(i), at(i), {
+            userMessageId: msgId,
+            startedAt: at(i),
+            completedAt: at(i),
+          });
+          h.seedMessage(msgId, tid, 'user', 'status?', at(i), { runId });
+          h.seedTurnItem(`ti-${msgId}`, tid, 'user_message', 'completed', at(i), {
+            messageId: msgId,
+            runId,
+            startedAt: at(i),
+            completedAt: at(i),
+          });
+        } else {
+          const body =
+            i === 65
+              ? `Latest check saw {"error":"Invalid token: expired"} and -H "x-api-key: $API_KEY" with ${synthStripe}`
+              : `Progress step ${i}`;
+          h.seedMessage(msgId, tid, 'assistant', body, at(i));
+          h.seedTurnItem(`ti-${msgId}`, tid, 'assistant_message', 'completed', at(i), {
+            messageId: msgId,
+          });
+        }
+      }
+
+      const snap = await h.syncEngine.syncNow(false);
+      const queries = fs
+        .readFileSync(sqlLogPath, 'utf8')
+        .split('\n---SQL---\n')
+        .map((q) => q.trim())
+        .filter(Boolean);
+
+      expect(queries.length).toBeGreaterThan(0);
+      for (const q of queries) {
+        expect(q, 'must never use json_group_array').not.toMatch(/json_group_array/i);
+        expect(q, 'must never use json_object').not.toMatch(/json_object/i);
+      }
+
+      // Thread MUST NOT be dropped, ask MUST surface intact, and all 3 synthetic tokens MUST be masked!
+      const openCards = snap.cards.filter((c) => c.threadId === tid && c.status === 'open');
+      expect(openCards).toHaveLength(1);
+      expect(openCards[0]?.askMessageId).toBe(`${tid}-m-000`);
+      expect(openCards[0]?.summary).toBe('May I rotate the staging webhook config?');
+      expect(openCards[0]?.body).toContain('[REDACTED]');
+      expect(openCards[0]?.body).not.toContain(synthStripe);
+      expect(openCards[0]?.body).not.toContain(synthGithub);
+      expect(openCards[0]?.body).not.toContain(synthAwsKey);
+    }, 20_000);
+  });
+
+  describe('R4-7. Opus R4 #5 & #10: Bare hold/pause defaults and mid-sentence/trailing WH questions', () => {
+    it.each([
+      'hold the deploy.',
+      'hold the release.',
+      'hold deploy.',
+      'pause the deploy.',
+      'hold shipping.',
+      'pause the release.',
+      'hold the merge.',
+      'I will hold the deploy.',
+      'Hold the rollout for now.',
+    ])('treats bare hold/pause default "%s" as no-op so Approve sends "Approved. Please proceed."', (rawDef) => {
+      expect(proposedDefaultAction(rawDef)).toBe('');
+      const block = parseClosingBlock(
+        `NEEDS YOU\nNeeds operator: May I deploy to production?\nDefault: ${rawDef}`
+      );
+      expect(block?.items[0]).toMatchObject({ hasDefault: false, defaultAction: '' });
+      const card = makeDecisionCard(block!.items);
+      const res = validateAndComposeDecisions(
+        card,
+        { expectedAskMessageId: 'ask-msg-1', decisions: [{ index: 0, choice: 'approve', expectedDefaultAction: '' }] },
+        ''
+      );
+      expect(res).toMatchObject({ ok: true, allResolved: true, message: 'Approved. Please proceed.' });
+    });
+
+    it.each([
+      'I stop the old cron and move to the new one.',
+      'Hold the canary at 10% for 1 hour.',
+      'Hold the rollout at 10% for 1 hour.',
+      'Pause the deploy and notify ops.',
+    ])('preserves concrete follow-up or timed rollout default "%s"', (concrete) => {
+      expect(proposedDefaultAction(concrete)).toBe(concrete);
+    });
+
+    it.each([
+      'Run the migration on which database?',
+      'Run which migration?',
+      'Deploy which branch?',
+      'Target what environment?',
+      'Notify who?',
+      'Can I deploy, and if so to which region?',
+    ])('rejects bare Approve for mid-sentence/trailing WH question "%s"', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(true);
+    });
+
+    it.each([
+      'May I proceed with what we agreed?',
+      'Should I merge the PR in which we fixed the bug?',
+      'When CI passes, may I merge the branch?',
+    ])('still allows bare Approve for non-value-seeking control "%s"', (ask) => {
+      expect(requiresExplicitAnswer(ask)).toBe(false);
+    });
+  });
+
+  describe('R4-8. Opus R4 #8 & #9: Concise value/choice replies with review remarks & non-auth OAuth code tasks', () => {
+    it('closes concise value/choice replies followed by later review remarks while keeping deferrals open', async () => {
+      const mustClose = [
+        '$500. I will review it next week.',
+        'Blue for now, we can review later.',
+        '$500 for now, we can revisit next week.',
+        'Option A for now, I will check next week.',
+        '$1,500. We can review later.',
+      ];
+      const mustStayOpen = [
+        'Blue, wait until tomorrow.',
+        'Blue, let me check first.',
+        'Hold for now, we can review later.',
+        'Not sure for now, we can review later.',
+      ];
+      for (const reply of mustClose) {
+        expect(isGeneralFollowUp(reply), `close: ${reply}`).toBe(false);
+      }
+      for (const reply of mustStayOpen) {
+        expect(isGeneralFollowUp(reply), `keep open: ${reply}`).toBe(true);
+      }
+
+      const h = createHarness();
+      cleanups.push(h.cleanup);
+      const scenarios = [
+        ...mustClose.map((text, i) => ({ id: `r4-c-${i}`, text, expectOpen: 0 })),
+        ...mustStayOpen.map((text, i) => ({ id: `r4-o-${i}`, text, expectOpen: 1 })),
+      ];
+      for (const s of scenarios) {
+        h.seedThread(s.id, 30);
+        h.seedMessage(
+          `ask-${s.id}`,
+          s.id,
+          'assistant',
+          'NEEDS YOU\nNeeds operator: What budget or color should I use?\nDefault: Wait.',
+          minsAgo(120)
+        );
+      }
+      await h.syncEngine.syncNow(false);
+      for (const s of scenarios) {
+        h.seedMessage(`reply-${s.id}`, s.id, 'user', s.text, minsAgo(20));
+      }
+      const snap = await h.syncEngine.syncNow(false);
+      for (const s of scenarios) {
+        const openCount = snap.cards.filter((c) => c.threadId === s.id && c.status === 'open').length;
+        expect(openCount, `${s.id}: ${s.text}`).toBe(s.expectOpen);
+      }
+    }, 20_000);
+
+    it('keeps OAuth/auth code engineering asks out of auth_grant while keeping genuine sign-in asks as auth_grant', () => {
+      for (const ask of [
+        'Can I merge the OAuth refactor?',
+        'Review the OAuth refactor',
+        'Merge the auth middleware cleanup',
+        'Can I clean up the OAuth handler?',
+      ]) {
+        expect(inferCardKindAndPriority('NEEDS YOU', ask, false).kind, ask).not.toBe('auth_grant');
+      }
+      expect(inferCardKindAndPriority('NEEDS YOU', 'Review the OAuth refactor', false).kind).toBe('decision');
+
+      for (const ask of [
+        'Run gh auth login on the server',
+        'Complete the Google sign-in',
+        'AWS SSO sign-in needed',
+        'Sign in to the OAuth service',
+      ]) {
+        expect(inferCardKindAndPriority('NEEDS YOU', ask, false), ask).toEqual({
+          kind: 'auth_grant',
+          priority: 'urgent',
+        });
+      }
     });
   });
 });
