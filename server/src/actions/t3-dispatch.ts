@@ -79,11 +79,15 @@ function serverConnectionFailed(code: number | null, stdout: string, stderr: str
     return false;
   }
   const diagnostic = (stderr + '\n' + stdout).replace(/\bnothing (?:was )?(?:sent|delivered)\b/gi, '');
-  if (/\b(?:timed?\s*out|ETIMEDOUT|ECONNRESET|connected|delivered|submitted|accepted|sent|reconnect(?:ing)?)\b/i.test(diagnostic) ||
+  // A broken connection can follow a successful write, even if the CLI
+  // wraps the socket error in a generic "failed to connect" diagnostic.
+  if (/\b(?:timed?\s*out|ETIMEDOUT|ECONNRESET|EPIPE|socket hang up|premature close|terminated|connection reset|broken pipe)\b/i.test(diagnostic) ||
+      /\b(?:connected|delivered|submitted|accepted|sent|reconnect(?:ing)?)\b/i.test(diagnostic) ||
       /\bafter (?:connect|dispatch|send|writ)/i.test(diagnostic)) {
     return false;
   }
-  return /\b(?:ECONNREFUSED|connection refused|server is not running|no running (?:T3 (?:Code )?)?server|failed to connect|cannot connect|socket hang up)\b/i.test(diagnostic) ||
+  return /\b(?:ECONNREFUSED|connection refused|server is not running|no running (?:T3 (?:Code )?)?server|failed to connect|cannot connect)\b/i.test(diagnostic) ||
+    /^\s*(?:(?:error|t3):\s*)?(?:invalid option\b|usage:\s*t3\b)/im.test(diagnostic) ||
     (/\bENOENT\b/i.test(diagnostic) && /(?:\.sock\b|\bsocket\b|\bconnect ENOENT\b)/i.test(diagnostic));
 }
 

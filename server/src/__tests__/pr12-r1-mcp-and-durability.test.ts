@@ -99,6 +99,7 @@ describe('pending request validation across MCP representations', () => {
     const request = { ...read, requestId: id };
     const lookup = vi.spyOn(runtime, 'lookupT3RuntimeRequest').mockResolvedValue({
       found: true, type: 'user_input_request', requestId: id, turnItemId, questionsHash: expectedQuestionsHash, terminal: false,
+      activeInputCount: 1,
     });
     const results: Record<string, unknown> = {
       read: textResult({ result: { payload: { request } } }),
@@ -125,6 +126,7 @@ describe('pending request validation across MCP representations', () => {
 
   const active = {
     found: true, type: 'user_input_request' as const, requestId, turnItemId, status: 'waiting', terminal: false,
+    activeInputCount: 1,
     questions: runtime.normalizeRuntimeQuestions(questions), questionsHash: expectedQuestionsHash,
   };
 
@@ -159,6 +161,46 @@ describe('pending request validation across MCP representations', () => {
     expect((await post()).statusCode).toBe(409);
     expect(calls).toEqual(['read', 'respond', 'list']);
     expect(JSON.parse(fs.readFileSync(file('calls'), 'utf8'))).toEqual([['thread', 'send', '--json', threadId, '-'], 'test']);
+  });
+
+  it('refuses an untargeted fallback when a second prompt appeared during MCP, then releases the reservation', async () => {
+    const db = fixtureProjection();
+    const insert = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', ?, ?, ?)");
+    insert.run(turnItemId, threadId, 'waiting', now, JSON.stringify({ requestId, questions }));
+    insert.run('unrelated', 'thread-two', 'waiting', now, '{}');
+    const { post, lookup, mcp, state } = await pending({ respond: modeDenied, list: modeDenied });
+    lookup.mockRestore();
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread').mockResolvedValue({ ok: true, stdout: '', stderr: '' });
+    const postJson = mcp.postJson;
+    mcp.postJson = async (...args) => {
+      if (JSON.parse(args[2]).params?.arguments?.action === 'respond') {
+        insert.run('uncached', threadId, 'pending', now, JSON.stringify({ requestId: 'other', questions }));
+        mcp.postJson = postJson;
+      }
+      return postJson(...args);
+    };
+    const denied = await post();
+    expect(denied.statusCode).toBe(409);
+    expect(denied.json()).toEqual({
+      error: 'Multiple native T3 prompts are waiting on this thread, so Command Inbox cannot target one safely via CLI. Open the thread in T3 to answer.',
+      requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one',
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(state()).toBe('open');
+    db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed' WHERE turn_item_id = 'uncached'");
+    expect((await post()).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'test']);
+  });
+
+  it('keeps CLI fallback disabled when the live prompt count cannot be verified', async () => {
+    const { post, lookup } = await pending({ respond: modeDenied });
+    lookup.mockResolvedValueOnce(active).mockResolvedValueOnce({ found: false, error: 'SQLITE_BUSY' });
+    const send = vi.spyOn(dispatch, 'dispatchToT3Thread');
+    const response = await post();
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one' });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('uses question order and exact answer keys when only respond is denied', async () => {
@@ -1476,7 +1518,7 @@ describe('durable client request IDs', () => {
     return { send, launch, submit, keys, restart: start };
   }
 
-  it.each(['open', 'snoozed', 'hidden', 'done'] as const)(
+  it.each(['open', 'snoozed', 'hidden', 'done', 'locked'] as const)(
     'blocks all six non-native sends before reservation while a waiting question is locally %s', async (status) => {
       const { send, submit, keys } = await fixture();
       const { store } = server!;
@@ -1487,11 +1529,12 @@ describe('durable client request IDs', () => {
       store.upsertCard({
         ...cardInput(), id: 'native', fingerprint: 'native', metadata: { t3RuntimeRequest: { ...read, turnItemId } },
       });
-      store.updateCardStatus('native', status);
-      if (status === 'done') {
+      store.updateCardStatus('native', status === 'locked' ? 'done' : status);
+      if (status === 'done' || status === 'locked') {
         const db = fixtureProjection();
         db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?)')
           .run(turnItemId, threadId, 'user_input_request', 'waiting', now, JSON.stringify({ requestId, questions }));
+        if (status === 'locked') db.exec('BEGIN EXCLUSIVE');
       }
       const reserve = vi.spyOn(store, 'reserveClientRequest');
       const receipt = vi.spyOn(store, 'recordT3ConfirmReceipts');
@@ -1503,9 +1546,11 @@ describe('durable client request IDs', () => {
       ];
       for (const action of actions) {
         const result = await submit(action);
-        expect(result.statusCode, action.url).toBe(409);
+        expect(result.statusCode, action.url).toBe(status === 'locked' ? 503 : 409);
         expect(result.json()).toEqual({
-          error: 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
+          error: status === 'locked'
+            ? 'Could not verify whether a native T3 prompt is waiting because T3 history is temporarily locked or unavailable. Nothing was sent; retry shortly.'
+            : 'A native T3 prompt is waiting on this thread. Answer it before sending another message to this thread.',
           dispatchFailedBeforeDelivery: true,
         });
       }
@@ -1515,7 +1560,11 @@ describe('durable client request IDs', () => {
       expect(keys()).toEqual([]);
       expect(send).not.toHaveBeenCalled();
       expect(store.getCommsById('draft-one')?.state).toBe('pending_review');
-      if (status === 'done') {
+      if (status === 'locked') {
+        projection!.exec('ROLLBACK');
+        expect((await submit(mutations[1])).statusCode).toBe(409);
+      }
+      if (status === 'done' || status === 'locked') {
         expect(store.getCardById('native')?.status).toBe('done');
         projection!.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
       } else store.updateCardStatus('native', 'done');
@@ -1523,6 +1572,58 @@ describe('durable client request IDs', () => {
       expect(send).toHaveBeenCalledTimes(actions.length);
     }
   );
+
+  it.each(['replaced-text', 'completed', 'late-read-error'])('protects a direct native reply against %s', async (change) => {
+    const db = fixtureProjection();
+    const { submit, send, keys } = await fixture();
+    const original = JSON.stringify({ requestId, questions });
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)")
+      .run(turnItemId, threadId, now, original);
+    server!.store.upsertCard({
+      ...cardInput(), id: 'native', fingerprint: 'native',
+      metadata: { t3RuntimeRequest: { ...read, turnItemId, questionsHash: expectedQuestionsHash } },
+    });
+    const action = { url: '/api/cards/native/reply', body: { message: 'Green' } };
+    if (change === 'late-read-error') {
+      vi.spyOn(t3, 'runT3Sql').mockResolvedValueOnce({ rows: [], error: 'SQLITE_BUSY' });
+    } else if (change === 'completed') {
+      db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
+    } else {
+      db.prepare('UPDATE orchestration_v2_projection_turn_items SET payload_json = ?')
+        .run(JSON.stringify({ requestId, questions: [{ id: 'target', question: 'Which day?' }] }));
+    }
+    const result = await submit(action);
+    expect(result.statusCode).toBe(change === 'late-read-error' ? 503 : 409);
+    if (change === 'late-read-error') expect(result.json().dispatchFailedBeforeDelivery).toBe(true);
+    else expect(result.json().error).toBe('The pending T3 prompt changed or completed. Refresh before replying.');
+    expect(send).not.toHaveBeenCalled();
+    expect(keys()).toEqual([]);
+    db.prepare("UPDATE orchestration_v2_projection_turn_items SET status = 'waiting', payload_json = ?").run(original);
+    expect((await submit(action)).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0].slice(1)).toEqual([threadId, 'Green']);
+  });
+
+  it('releases the cached guard after a hidden prompt completes in T3', async () => {
+    const db = fixtureProjection();
+    const { submit, send } = await fixture();
+    const { store, sync } = server!;
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, 'user_input_request', 'waiting', ?, ?)")
+      .run(turnItemId, threadId, now, JSON.stringify({ requestId, questions }));
+    await sync.syncT3Fast({ force: true });
+    const native = store.getCardByFingerprint('t3-request:' + turnItemId)!;
+    store.updateCardStatus(native.id, 'hidden');
+    const lane = { url: '/api/threads/thread-one/lane', body: { lane: 'min' } };
+    for (const action of [mutations[1], lane]) expect((await submit(action)).statusCode).toBe(409);
+    expect(send).not.toHaveBeenCalled();
+    db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
+    await sync.syncT3Fast({ force: true });
+    expect(store.getCardById(native.id)).toMatchObject({
+      status: 'done', resolutionNote: 't3_request_completed', metadata: { t3RuntimeRequest: { status: 'completed' } },
+    });
+    for (const action of [mutations[1], lane]) expect((await submit(action)).statusCode).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+  }, 15_000);
 
   it.each(['pending', 'in_progress'])('checks unsynced %s questions and allows only the matching native answer', async (status) => {
     const db = fixtureProjection();
@@ -1546,6 +1647,7 @@ describe('durable client request IDs', () => {
   });
 
   it('rechecks the cached prompt and the target ask after a live prompt lookup', async () => {
+    fixtureProjection();
     const { submit, send, keys } = await fixture();
     const { store } = server!;
     const sql = vi.spyOn(t3, 'runT3Sql');
@@ -1573,6 +1675,7 @@ describe('durable client request IDs', () => {
     expect(failed.statusCode).toBe(502);
     expect(failed.json()).toMatchObject({ dispatchFailedBeforeDelivery: true });
     expect(keys()).toEqual([]);
+    expect(server!.store.getRecentDispatchedReplies().size).toBe(0);
     await restart();
     fixtureCli("console.log(JSON.stringify({ threadId: 'started-thread', messageId: 'sent-once' }));");
     expect((await submit(mutation)).statusCode).toBe(200);
@@ -1588,7 +1691,15 @@ describe('durable client request IDs', () => {
     ['No running T3 Code server found. Nothing was sent.', '', true],
     ['failed to connect', '', true],
     ['cannot connect', '', true],
-    ['socket hang up', '', true],
+    ['invalid option --unsupported', '', true],
+    ['Usage: t3 thread send <id> <message>', '', true],
+    ['socket hang up', '', false],
+    ['failed to connect: socket hang up', '', false],
+    ['cannot connect: ECONNRESET', '', false],
+    ['failed to connect: EPIPE', '', false],
+    ['failed to connect: premature close', '', false],
+    ['failed to connect: terminated', '', false],
+    ['failed to connect: ETIMEDOUT', '', false],
     ['connect ENOENT t3.sock', '', true],
     ['ENOENT settings.json', '', false],
     ['failed to connect: timed out', '', false],
@@ -1604,6 +1715,152 @@ describe('durable client request IDs', () => {
     fixtureCli(`console.error(${JSON.stringify(diagnostic)}); console.log(${JSON.stringify(output)}); process.exitCode = 1;`);
     const sent = await dispatch.dispatchToT3Thread(config, threadId, 'Example');
     expect(sent).toMatchObject({ ok: false, failedBeforeDelivery: preDelivery });
+  });
+
+  const cardSends = [
+    { url: mutations[1].url, body: { message: 'Green' } },
+    { url: mutations[2].url, body: { decisions: [{ index: 0, choice: 'override', overrideText: 'Green' }] } },
+  ];
+  const retryOf = (action: typeof cardSends[number]) => ({
+    ...action, body: { ...action.body, confirmNotDelivered: true },
+  });
+  const echo = (db: DatabaseSync, id: string, text: string, at = Date.now()) => {
+    db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?)")
+      .run(id, threadId, new Date(at).toISOString(), JSON.stringify({ createdBy: 'agent', text }));
+  };
+  const timeline = async (): Promise<ThreadMessageItem[]> => {
+    const res = await server!.app.inject('/api/threads/thread-one/messages');
+    expect(res.statusCode).toBe(200);
+    return res.json().messages;
+  };
+  const receipts = () => server!.store.getRecentDispatchedReplies(null, threadId).get(threadId) ?? [];
+  const lost = { ok: false, stdout: '', stderr: 'Connection lost', failedBeforeDelivery: false };
+
+  it.each(cardSends)('retains proof and blocks a blind retry after $url reaches T3 and the socket drops', async (action) => {
+    fixtureProjection();
+    const { send, submit, restart } = await fixture();
+    send.mockRestore();
+    fixtureCli(`
+      const text = require('node:fs').readFileSync(0, 'utf8');
+      const db = new (require('node:sqlite').DatabaseSync)(require('node:path').join(__dirname, 'statev2.sqlite'));
+      db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, ?)")
+        .run('echo-' + Date.now(), process.argv.at(-2), new Date().toISOString(), JSON.stringify({ createdBy: 'agent', text }));
+      db.close();
+      console.error('socket hang up');
+      process.exitCode = 1;
+    `);
+    const failed = await submit(action);
+    expect(failed.statusCode).toBe(502);
+    expect(failed.json()).toMatchObject({ messageId: null, dispatchFailedBeforeDelivery: false });
+    await restart();
+    expect((await submit(action)).statusCode).toBe(409);
+    expect(receipts()).toMatchObject([{
+      messageHash: t3.hashReplyText('Green'), messageId: null, cardId: 'card-one',
+      askMessageId: 'ask-one', clientRequestId: 'one',
+    }]);
+    expect(await timeline()).toMatchObject([{
+      role: 'user', createdBy: 'agent', text: 'Green', sentByOperator: true,
+      dispatchedCardId: 'card-one', dispatchedAskMessageId: 'ask-one', dispatchedRequestId: 'one',
+    }]);
+  });
+
+  it.each(cardSends)('reconciles a late $url echo between verification and retry without a second send', async (action) => {
+    const db = fixtureProjection();
+    const { send, submit, restart } = await fixture();
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    const [original] = receipts();
+    expect(await timeline()).toEqual([]);
+    await restart();
+    echo(db, 'late-echo', send.mock.calls[0][2]);
+    vi.mocked(t3.latestAssistantAt).mockResolvedValue(new Date().toISOString());
+    const retry = await submit(retryOf(action));
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json()).toMatchObject({ ok: true, messageId: 'late-echo', dispatchedMessage: 'Green' });
+    expect(receipts()).toEqual([{ ...original, messageId: 'late-echo', resolveOnEcho: false }]);
+    expect(server!.store.getCardById('card-one')?.status).toBe('done');
+    if (action.body.decisions) {
+      expect(extractValidAnsweredDecisions(server!.store.getCardById('card-one')!)[0].text).toBe('Green');
+    }
+    expect((await submit(retryOf(action))).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('verifies long decisions from full message text even after a page of newer turns', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    const input = cardInput();
+    input.items = Array.from({ length: 7 }, (_, index) => ({ ...input.items[0], ask: 'Choose ' + index }));
+    server!.store.upsertCard(input);
+    const decisions = input.items.map((_, index) => ({ index, choice: 'override', overrideText: 'x'.repeat(3500) }));
+    const action = { url: mutations[2].url, body: { decisions, markDone: false } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    const text = send.mock.calls[0][2];
+    expect(text.length).toBeGreaterThan(24_000);
+    const time = Date.now();
+    echo(db, 'long-echo', text, time);
+    for (let i = 1; i <= 40; i++) echo(db, 'other-' + i, 'Another turn', time + i);
+    const result = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(result.statusCode).toBe(200);
+    expect(result.json().messageId).toBe('long-echo');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a generic late confirmation uncertain when the thread has a sibling draft', async () => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    server!.store.upsertCard({
+      ...cardInput(), kind: 'outbound_draft',
+      metadata: { draftId: 'draft-one', draftBody: 'Body', draftChannel: 'Email', draftContact: 'Recipient' },
+    });
+    const action = { url: mutations[1].url, body: { message: 'Confirmed sent.', confirmSent: true } };
+    send.mockResolvedValueOnce(lost);
+    expect((await submit(action)).statusCode).toBe(502);
+    server!.store.upsertCommsItem({
+      ...server!.store.getCommsById('draft-one')!, id: 'draft-two', fullText: 'Second draft', sourceMessageId: 'ask-two',
+    });
+    echo(db, 'generic', 'Confirmed sent.');
+    const retry = await submit({ ...action, body: { ...action.body, confirmNotDelivered: true } });
+    expect(retry.statusCode).toBe(409);
+    expect(retry.json().uncertainConfirmation).toBe(true);
+    expect(server!.store.getCommsById('draft-one')?.state).toBe('pending_review');
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it.each(cardSends)('retries $url once when only older and sibling-owned echoes exist', async (action) => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    send.mockResolvedValueOnce(lost).mockResolvedValueOnce({ ok: true, stdout: '{"messageId":"retry"}', stderr: '' });
+    expect((await submit(action)).statusCode).toBe(502);
+    const text = send.mock.calls[0][2];
+    echo(db, 'before', text, Date.parse(now));
+    server!.store.recordDispatchedReply(threadId, 'sibling', t3.hashReplyText(text), undefined, 'foreign', 'ask-two', 'one');
+    echo(db, 'foreign', text);
+    const retried = await submit(retryOf(action));
+    expect(retried.statusCode).toBe(200);
+    expect(retried.json().messageId).toBe('retry');
+    expect((await submit(retryOf(action))).statusCode).toBe(409);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await timeline()).toMatchObject([{ id: 'before' }, { id: 'foreign', dispatchedCardId: 'sibling' }]);
+  });
+
+  it.each(['two echoes', 'two receipts'])('refuses an ambiguous retry with %s', async (conflict) => {
+    const db = fixtureProjection();
+    const { send, submit } = await fixture();
+    send.mockResolvedValueOnce(lost);
+    const action = cardSends[0];
+    expect((await submit(action)).statusCode).toBe(502);
+    const text = send.mock.calls[0][2];
+    if (conflict === 'two receipts') {
+      server!.store.recordDispatchedReply(threadId, 'sibling', t3.hashReplyText(text), undefined, null, 'ask-two', 'two');
+    } else echo(db, 'second', text);
+    echo(db, 'first', text);
+    expect((await submit(retryOf(action))).statusCode).toBe(409);
+    expect((await submit(action)).statusCode).toBe(409);
+    expect(receipts().every((r) => !r.messageId)).toBe(true);
+    expect(server!.store.getCardById('card-one')?.status).toBe('open');
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it.each(['Inbox', 'Comms'])('reuses the saved %s confirmation ID only after an explicit, validated retry', async (view) => {
@@ -1663,6 +1920,8 @@ describe('durable client request IDs', () => {
   });
 
   it.each(mutations)('only reclaims uncertain $key on explicit retry after validation and restart', async (mutation) => {
+    // A verified empty history permits retry. A failed history read cannot prove absence.
+    fixtureProjection();
     const { send, launch, submit, keys, restart } = await fixture();
     const retry = { ...mutation, body: { ...mutation.body, confirmNotDelivered: true } };
     const lost = { ok: false, threadId: null, stdout: '', stderr: 'Connection lost', failedBeforeDelivery: false };
@@ -1715,6 +1974,7 @@ describe('durable client request IDs', () => {
   });
 
   it('keeps a revision reserved when a newer inbound message arrives during the live prompt check', async () => {
+    fixtureProjection();
     const { submit, send } = await fixture();
     const action = mutations[3];
     const retry = (expectedLastInboundAt: string) => submit({

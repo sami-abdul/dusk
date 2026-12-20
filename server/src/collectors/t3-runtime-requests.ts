@@ -316,6 +316,8 @@ export function isValidRuntimeRequestId(id: unknown): id is string {
 
 export interface LiveRuntimeRequestLookup {
   found: boolean;
+  /** Counted in the same SQLite snapshot as the question used for CLI fallback. */
+  activeInputCount?: number;
   turnItemId?: string;
   requestId?: string;
   type?: RequestType;
@@ -343,6 +345,7 @@ export async function lookupT3RuntimeRequest(
     type: string;
     status: string;
     questions_json: string | null;
+    active_input_count: number;
     archived: number;
   }>(
     config,
@@ -352,6 +355,9 @@ export async function lookupT3RuntimeRequest(
         i.type,
         i.status,
         json_extract(i.payload_json, '$.questions') AS questions_json,
+        (SELECT COUNT(*) FROM orchestration_v2_projection_turn_items p
+          WHERE p.thread_id = i.thread_id AND p.type = 'user_input_request'
+            AND p.status IN ${ACTIVE_STATES}) AS active_input_count,
         (t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL) AS archived
       FROM orchestration_v2_projection_turn_items i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.thread_id
@@ -374,6 +380,7 @@ export async function lookupT3RuntimeRequest(
     const questions = normalizeRuntimeQuestions(row.questions_json);
     return {
       found: true,
+      activeInputCount: row.active_input_count,
       turnItemId: row.turn_item_id,
       requestId: validItemId(row.request_id) ? row.request_id : row.turn_item_id,
       type,
@@ -466,7 +473,8 @@ export async function resolveFinishedRuntimeRequests(
   config: RuntimeConfig, store: Store, activeIds: ReadonlySet<string>
 ): Promise<void> {
   const pending = new Map<string, InboxCard>();
-  for (const card of [...store.listCards('open'), ...store.listCards('snoozed')]) {
+  const unresolved: InboxCard['status'][] = ['open', 'snoozed', 'hidden'];
+  for (const card of unresolved.flatMap((status) => store.listCards(status))) {
     const id = record(card.metadata.t3RuntimeRequest).turnItemId;
     if (card.threadId && validItemId(id) && !activeIds.has(id)) pending.set(id, card);
   }
@@ -489,7 +497,7 @@ export async function resolveFinishedRuntimeRequests(
       if (!card || row.thread_id !== card.threadId ||
           !(row.archived || TERMINAL_RUNTIME_STATES.has(row.status))) continue;
       const fresh = store.getCardById(card.id);
-      if (!fresh || (fresh.status !== 'open' && fresh.status !== 'snoozed') ||
+      if (!fresh || !unresolved.includes(fresh.status) || fresh.threadId !== row.thread_id ||
           record(fresh.metadata.t3RuntimeRequest).turnItemId !== row.turn_item_id) continue;
       const status = row.archived ? 'archived' : row.status;
       store.updateCardMetadata(card.id, {

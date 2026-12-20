@@ -1048,12 +1048,17 @@ describe('follow-up chat replies', () => {
     expect(store.getCardById(card.id)).toMatchObject({ askMessageId: 'ask-two', status: 'open' });
   });
 
-  it('does not manufacture a dispatch or audit entry when the CLI fails', async () => {
+  it('retains an uncertain receipt without resolving or auditing when the CLI reads stdin and exits', async () => {
     const { card, post, store } = await seeded();
     fs.writeFileSync(file('cli-error'), '');
-    expect((await post({ message: 'Signed in' })).statusCode).toBe(502);
+    const result = await post({ message: 'Signed in' });
+    expect(result.statusCode).toBe(502);
+    expect(result.json().dispatchFailedBeforeDelivery).toBe(false);
+    expect(calls()).toMatchObject([{ input: 'Signed in' }]);
     expect(store.getCardById(card.id)?.status).toBe('open');
-    expect(store.getRecentDispatchedReplies().size).toBe(0);
+    expect(store.getRecentDispatchedReplies().get(threadId)).toMatchObject([{
+      cardId: card.id, askMessageId: 'ask-one', messageHash: hashReplyText('Signed in'), messageId: null,
+    }]);
     expect(store.listRecentAudit(1)).toEqual([]);
   });
 });
