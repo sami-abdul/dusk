@@ -226,7 +226,10 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
   for (const row of rows.reverse()) {
     const type = num(row.type);
     if (SKIPPED_TYPES.has(type)) continue;
-    const text = str(row.text).trim() || WHATSAPP_MEDIA_LABELS[type] || '';
+    // Media keeps its note in front of a caption, so a reader knows a photo or voice note came with it.
+    const caption = str(row.text).trim();
+    const label = WHATSAPP_MEDIA_LABELS[type];
+    const text = label ? (caption ? `${label} ${caption}` : label) : caption;
     if (!text) continue;
     const fromMe = Boolean(num(row.fromMe));
     const sender = fromMe

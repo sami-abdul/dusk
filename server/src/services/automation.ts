@@ -9,6 +9,7 @@ import type {
 } from '../types.js';
 import { BRAND } from '@dusk/shared/brand';
 import type { MaintenanceModelCandidate } from '@dusk/shared/types';
+import { hasWhatsAppMedia, isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
 import { EFFORT_PATTERN, runStructuredLlm } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
@@ -473,8 +474,13 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
       text: sanitized.slice(0, RECONCILE_COMMS_MAX_MESSAGE_CHARS),
     };
   });
+  // The model cannot hear a voice note or see a photo, so a WhatsApp chat waiting on one is never its call.
+  const unansweredFrom = msgs.findLastIndex((m) => m.isOperator) + 1;
+  const unreadMedia =
+    isWhatsAppMacConversation(item.conversationKey) &&
+    msgs.slice(unansweredFrom).some((m) => !m.isOperator && hasWhatsAppMedia(m.text ?? ''));
   return {
-    complete: !omittedInbound && !truncatedText,
+    complete: !omittedInbound && !truncatedText && !unreadMedia,
     messages: formatted,
   };
 }

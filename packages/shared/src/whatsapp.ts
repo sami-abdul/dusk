@@ -24,6 +24,13 @@ export function isWhatsAppMediaLabel(text: string): boolean {
   return MEDIA_LABEL_TEXTS.has(text);
 }
 
+/** Whether a message carries media: a media note alone, or one followed by the media's caption. */
+export function hasWhatsAppMedia(text: string): boolean {
+  if (MEDIA_LABEL_TEXTS.has(text)) return true;
+  for (const label of MEDIA_LABEL_TEXTS) if (text.startsWith(`${label} `)) return true;
+  return false;
+}
+
 /** The System Settings pane that lists Full Disk Access. */
 export const FULL_DISK_ACCESS_SETTINGS_URL =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';
