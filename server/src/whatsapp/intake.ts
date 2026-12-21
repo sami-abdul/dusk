@@ -5,9 +5,9 @@ import {
   type FullDiskAccessHelp, type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
 } from '@dusk/shared/whatsapp';
 import {
-  MEDIA_LABEL_TEXTS, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
+  type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
 } from '../adapters/whatsapp-mac.js';
-import { classifyCommsAttention } from '../collectors/comms.js';
+import { classifyCommsAttention, messagesForAttention } from '../collectors/comms.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
 import type { CommsItem, CommsMessage, RuntimeConfig } from '../types.js';
@@ -250,29 +250,29 @@ export class WhatsAppIntake {
       text: message.text,
     }));
     const last = commsMessages.at(-1)!;
-    // The vault rules read a bracketed note such as `[Photo]` as a bridge stub that waits on nobody.
-    // Here it is a real photo or voice note the person sent, so the rules see it without brackets.
-    const forAttention = commsMessages.map((message) =>
-      MEDIA_LABEL_TEXTS.has(message.text) ? { ...message, text: message.text.slice(1, -1) } : message
-    );
+    // A photo or voice note is a real message here, not a bridge stub: the same rule as the tidy-up.
+    const forAttention = messagesForAttention(whatsappMacConversationKey(chat.id), commsMessages);
     const attentionLast = forAttention.at(-1)!;
+    const workspace = classifyWorkspace(this.config, chat.name, 'comms');
+    // The tidy-up reads the stored full text as its tail block, so the first read does too.
+    const fullText = commsMessages.map((message) => `${message.sender}: ${message.text}`).join('\n');
     const attention = classifyCommsAttention({
       channel: 'WhatsApp',
       parsed: {
         lastSender: attentionLast.sender,
         lastLine: attentionLast.text,
-        tailBlock: '',
+        tailBlock: fullText,
         isOperatorLast: attentionLast.isOperator,
         messages: forAttention,
       },
-      operatorNames: [],
+      operatorNames: this.config.operatorNames,
+      teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);
-    const fullText = commsMessages.map((message) => `${message.sender}: ${message.text}`).join('\n');
     const updatedAt = last.sentAt ?? chat.lastMessageAt ?? new Date().toISOString();
     return {
       id: itemId(chat.id),
-      workspace: classifyWorkspace(this.config, chat.name, 'comms'),
+      workspace,
       channel: 'WhatsApp',
       direction: attention.direction,
       state: attention.state,

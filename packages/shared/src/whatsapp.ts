@@ -6,6 +6,34 @@
 /** Prefix of the conversation key of a chat read from the desktop app's database. */
 export const WHATSAPP_MAC_KEY_PREFIX = 'whatsapp-mac:';
 
+/** The note a WhatsApp app message with media and no text gets, keyed by its `ZMESSAGETYPE`. */
+export const WHATSAPP_MEDIA_LABELS: Readonly<Record<number, string>> = {
+  1: '[Photo]',
+  2: '[Video]',
+  3: '[Voice note]',
+  4: '[Contact]',
+  5: '[Location]',
+  8: '[Document]',
+  11: '[Video]',
+  15: '[Sticker]',
+};
+// A sticker is a reaction, not a request, so it stays a note that waits on nobody, as in vault logs.
+const MEDIA_LABEL_TEXTS: ReadonlySet<string> = new Set(
+  Object.values(WHATSAPP_MEDIA_LABELS).filter((label) => label !== '[Sticker]')
+);
+
+/** Whether a message's text is one of the media notes above, other than a sticker, written by Dusk. */
+export function isWhatsAppMediaLabel(text: string): boolean {
+  return MEDIA_LABEL_TEXTS.has(text);
+}
+
+/** Whether a message carries media: a media note alone, or one followed by the media's caption. */
+export function hasWhatsAppMedia(text: string): boolean {
+  if (MEDIA_LABEL_TEXTS.has(text)) return true;
+  for (const label of MEDIA_LABEL_TEXTS) if (text.startsWith(`${label} `)) return true;
+  return false;
+}
+
 /** The System Settings pane that lists Full Disk Access. */
 export const FULL_DISK_ACCESS_SETTINGS_URL =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';

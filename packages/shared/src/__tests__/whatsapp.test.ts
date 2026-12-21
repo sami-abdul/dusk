@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  hasWhatsAppMedia,
+  isWhatsAppMediaLabel,
+  WHATSAPP_MEDIA_LABELS,
   isWhatsAppMacConversation, whatsappMacConversationKey, whatsappPhoneFromChatId, whatsappReplyTarget,
 } from '../whatsapp.js';
 
@@ -39,5 +42,18 @@ describe('WhatsApp reply target', () => {
     expect(whatsappPhoneFromChatId('923001234567@s.whatsapp.net')).toBe('923001234567');
     expect(whatsappPhoneFromChatId('status@broadcast')).toBeNull();
     expect(whatsappPhoneFromChatId('12@s.whatsapp.net')).toBeNull();
+  });
+
+  it('tells the media notes Dusk writes from typed text', () => {
+    expect(isWhatsAppMediaLabel('[Voice note]')).toBe(true);
+    expect(isWhatsAppMediaLabel(WHATSAPP_MEDIA_LABELS[1])).toBe(true);
+    expect(isWhatsAppMediaLabel('<Media omitted>')).toBe(false);
+    expect(isWhatsAppMediaLabel('[file]')).toBe(false);
+    expect(hasWhatsAppMedia('[Photo] the receipt')).toBe(true);
+    expect(hasWhatsAppMedia('[Voice note]')).toBe(true);
+    expect(hasWhatsAppMedia('[Photo]graphy')).toBe(false);
+    expect(hasWhatsAppMedia('see [Photo] below')).toBe(false);
+    expect(isWhatsAppMediaLabel('[Sticker]')).toBe(false);
+    expect(hasWhatsAppMedia('[Sticker]')).toBe(false);
   });
 });

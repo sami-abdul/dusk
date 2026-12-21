@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
@@ -513,6 +514,21 @@ const BRIDGE_STUB_RE =
 
 function isBridgeStubText(text: string): boolean {
   return BRIDGE_STUB_RE.test(text.trim());
+}
+
+/**
+ * The messages the attention rules read for one conversation. A bracketed note such as `[Photo]` in
+ * a vault log is a bridge stub that waits on nobody. A conversation read from the WhatsApp app on the
+ * Mac writes the same note for a real photo or voice note the person sent, so the rules read it
+ * without brackets and it keeps waiting on a reply. The first read and the scheduled tidy-up both
+ * come through here, so they agree.
+ */
+export function messagesForAttention<T extends { text: string }>(
+  conversationKey: string | null | undefined,
+  messages: readonly T[]
+): T[] {
+  if (!isWhatsAppMacConversation(conversationKey)) return [...messages];
+  return messages.map((message) => (isWhatsAppMediaLabel(message.text) ? { ...message, text: message.text.slice(1, -1) } : message));
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {
@@ -2258,7 +2274,7 @@ export function classifyStoredCommsItem(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): CommsAttention {
   if (item.linkedReply?.connectorId === 'outlook-zoho') item = { ...item, channel: 'Email' };
-  const messages: StoredMessage[] = item.messages ?? [];
+  const messages: StoredMessage[] = messagesForAttention(item.conversationKey, item.messages ?? []);
   // A clipped preview may omit the question or its answer. Only a fresh
   // source scan can safely replace the full conversation's verdict.
   if (messages[0]?.earlierMessagesOmitted && (item.state === 'needs_reply' || item.state === 'waiting')) {
@@ -2267,7 +2283,7 @@ export function classifyStoredCommsItem(
   const last = messages[messages.length - 1];
   const previewSplit = item.preview.match(/^([^:\n]{1,64}):\s+([\s\S]*)$/);
   const lastSender = last?.sender ?? previewSplit?.[1]?.trim() ?? item.contact;
-  const lastText = last?.text ?? previewSplit?.[2] ?? item.preview;
+  const lastText = last?.text ?? messagesForAttention(item.conversationKey, [{ text: previewSplit?.[2] ?? item.preview }])[0].text;
   // On Missive, only external emails can be automated bulk mail; internal teammate comments are
   // never flagged by body keywords like "do not reply".
   const scansBody =

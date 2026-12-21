@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { WhatsAppChat } from '@dusk/shared/whatsapp';
+import { WHATSAPP_MEDIA_LABELS, type WhatsAppChat } from '@dusk/shared/whatsapp';
 
 /**
  * Reads the WhatsApp desktop app's own database on the Mac, read-only.
@@ -30,20 +30,8 @@ const REQUIRED: Record<string, readonly string[]> = {
 const SESSION_PERSON = 0;
 const SESSION_GROUP = 1;
 
-/** `ZMESSAGETYPE` values with no text worth showing, and labels for media. */
+/** `ZMESSAGETYPE` values with no text worth showing. Media labels live in the shared package. */
 const SKIPPED_TYPES = new Set([6, 10, 14]);
-const MEDIA_LABELS: Record<number, string> = {
-  1: '[Photo]',
-  2: '[Video]',
-  3: '[Voice note]',
-  4: '[Contact]',
-  5: '[Location]',
-  8: '[Document]',
-  11: '[Video]',
-  15: '[Sticker]',
-};
-/** The labels a media message with no text gets, so a reader can tell them from typed text. */
-export const MEDIA_LABEL_TEXTS: ReadonlySet<string> = new Set(Object.values(MEDIA_LABELS));
 
 export interface WhatsAppMacPaths {
   dbPath: string;
@@ -238,7 +226,10 @@ function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: 
   for (const row of rows.reverse()) {
     const type = num(row.type);
     if (SKIPPED_TYPES.has(type)) continue;
-    const text = str(row.text).trim() || MEDIA_LABELS[type] || '';
+    // Media keeps its note in front of a caption, so a reader knows a photo or voice note came with it.
+    const caption = str(row.text).trim();
+    const label = WHATSAPP_MEDIA_LABELS[type];
+    const text = label ? (caption ? `${label} ${caption}` : label) : caption;
     if (!text) continue;
     const fromMe = Boolean(num(row.fromMe));
     const sender = fromMe
