@@ -2223,6 +2223,9 @@ describe('This device joins Connections on its own', () => {
       } else {
         // The reader does not read, so the stream's ask shows and alerts now, once.
         await vi.waitFor(async () => expect(await cards()).toHaveLength(1), { timeout: 5000 });
+        // The card can appear before the notification. Also catch a second alert after the first.
+        await vi.waitFor(() => expect(streamed()).toHaveLength(1), { timeout: 5000 });
+        await new Promise((resolve) => setTimeout(resolve, 200));
         expect(streamed()).toHaveLength(1);
       }
       await second.close();

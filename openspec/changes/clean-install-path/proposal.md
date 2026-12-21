@@ -16,4 +16,4 @@ The shared archive extracts into the current directory. New users need a safe pl
 
 ## Impact
 
-The README covers the install path. The walkthrough uses disposable data and leaves the host service alone.
+The README covers the install path. The walkthrough uses disposable data and leaves the host service alone. The restart test checks the first alert separately from the first card.
