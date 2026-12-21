@@ -154,7 +154,7 @@ describe('the setup flow', () => {
     }));
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     await call(byType(flow.view(), ConnectT3Step).onContinue);
-    expect(byType(flow.view(), ImportPreviewStep).scan.status).not.toBe('ready');
+    expect((byType(flow.view(), ImportPreviewStep).scan as { status: string }).status).not.toBe('ready');
     await call(byType(flow.view(), ImportPreviewStep).onContinue);
     expect(step(flow)).toBe(4);
     // The plan arrives later and is preselected, but nobody saw it next to what tidying sends.
