@@ -117,6 +117,12 @@ export class ConnectorStore {
         reason TEXT
       );
 
+      -- A tracker the person disconnected: its settings-file key is ignored until it is connected again.
+      CREATE TABLE IF NOT EXISTS connector_file_key_ignored (
+        connector_id TEXT PRIMARY KEY,
+        since TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS connector_generations (
         connector_id TEXT PRIMARY KEY,
         generation INTEGER NOT NULL DEFAULT 0,
@@ -201,6 +207,8 @@ export class ConnectorStore {
   }): ConnectorStateRow {
     const existing = this.getConnector(input.id);
     const now = input.updatedAt ?? new Date().toISOString();
+    // Connecting again, in any way, lifts a Disconnect's hold on the settings-file key.
+    if (input.status === 'connected') this.clearFileKeyIgnored(input.id);
     const next: ConnectorStateRow = {
       id: input.id,
       tier: input.tier,
@@ -280,6 +288,25 @@ export class ConnectorStore {
    * Each disconnect starts a new generation. Work that began under an older one, such as a token
    * exchange, a refresh or a health check still in flight, must not write its result.
    */
+  /**
+   * Whether the person pressed Disconnect on this connector and has not connected it since. While it
+   * holds, Dusk reads no key from the connector's settings file, which it never edits. An install
+   * that never pressed Disconnect has no row and keeps reading the file.
+   */
+  isFileKeyIgnored(connectorId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM connector_file_key_ignored WHERE connector_id = ?').get(connectorId));
+  }
+
+  setFileKeyIgnored(connectorId: string, since = new Date().toISOString()): void {
+    this.db
+      .prepare('INSERT INTO connector_file_key_ignored (connector_id, since) VALUES (?, ?) ON CONFLICT(connector_id) DO UPDATE SET since = excluded.since')
+      .run(connectorId, since);
+  }
+
+  clearFileKeyIgnored(connectorId: string): void {
+    this.db.prepare('DELETE FROM connector_file_key_ignored WHERE connector_id = ?').run(connectorId);
+  }
+
   getGeneration(connectorId: string): number {
     const row = this.db
       .prepare('SELECT generation FROM connector_generations WHERE connector_id = ?')

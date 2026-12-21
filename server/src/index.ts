@@ -1579,7 +1579,7 @@ export async function createApp(opts?: {
     return { ok: true, authRequired: true };
   });
 
-  registerTrackerWorkstreamsRoutes(app, {
+  const trackerWorkstreams = registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
     // Set once the connector store is up, further down. Settings files still win.
     linkedAccess: () => sync.linkedAccounts?.trackerAccess() ?? null,
@@ -4327,6 +4327,12 @@ export async function createApp(opts?: {
     probeTransport: opts?.connectors?.probeTransport,
     env: opts?.connectors?.env,
     now: opts?.connectors?.now,
+    // A disconnected Linear or Plane leaves Needs You and Workstreams now, not at the next read.
+    onDisconnected: (connectorId) => {
+      if (connectorId !== 'linear' && connectorId !== 'plane') return;
+      sync.syncNow(false).catch((err) => app.log.warn({ err }, 'sync after a tracker disconnect failed'));
+      trackerWorkstreams.refreshNow().catch((err) => app.log.warn({ err }, 'Workstreams read after a tracker disconnect failed'));
+    },
     setup: {
       t3: { agentMcpServers: () => environments.localAgentMcpServers(), online: () => environments.localOnline() },
       // Whether the file has a key, never the key: the connector keeps reading it from the file.
@@ -4337,6 +4343,8 @@ export async function createApp(opts?: {
       ...opts?.connectors?.setup,
     },
   });
+  // Disconnect on Linear or Plane stops every reader and writer from using its settings-file key.
+  config.trackerFileKeyIgnored = (tracker) => connectorRuntime.connectorStore.isFileKeyIgnored(tracker);
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);

@@ -1,0 +1,275 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../config.js';
+import { createConnectorRuntime } from '../connectors/index.js';
+import { createApp } from '../index.js';
+import { ConnectorStore } from '../connectors/store.js';
+import {
+  collectLinearTrackers,
+  collectPlaneTrackers,
+  linkedTrackerKeyInUse,
+  mutateLinearIssue,
+  mutatePlaneIssue,
+} from '../collectors/trackers.js';
+import { Store } from '../db.js';
+import { createLinkedAccountsProvider } from '../linked-accounts/index.js';
+import type { PushService } from '../services/push.js';
+import type { VoiceService } from '../services/voice.js';
+import { SyncEngine } from '../sync.js';
+import type { RuntimeConfig, WorkspaceDefinition } from '../types.js';
+
+// The sync pass reads nothing real: T3, runtime requests, vault comms and settings-file trackers are fakes.
+vi.mock('../collectors/t3.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../collectors/t3.js')>();
+  return {
+    ...actual,
+    collectFromT3: vi.fn(async () => ({
+      coverage: { scannedThreads: 0, totalThreads: 0, complete: true, incomplete: false, truncated: false, asksOmitted: 0, t3Error: null },
+      pullRequestsByThread: new Map(), cards: [], workstreams: [], projects: [], projectsOk: true, draftComms: [],
+      providerRuns24h: new Map(), activeRunsByThread: new Map(), threadVersions: new Map(),
+      latestHumanReplyByThread: new Map(), latestHumanMessageByThread: new Map(), latestAuthConfirmByThread: new Map(),
+      latestProgressAfterReplyByThread: new Map(), latestDoneAtByThread: new Map(), t3Error: null,
+    })),
+    findInactiveThreadIds: vi.fn(async () => ({ settled: new Set(), nonUser: new Set() })),
+    getT3DbChangeSignature: vi.fn(() => null),
+  };
+});
+vi.mock('../collectors/t3-runtime-requests.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../collectors/t3-runtime-requests.js')>();
+  return {
+    ...actual,
+    collectT3RuntimeRequests: vi.fn(async () => ({ cards: [], activeRuntimeRequestIds: new Set(), error: null })),
+    resolveFinishedRuntimeRequests: vi.fn(async () => {}),
+  };
+});
+vi.mock('../collectors/comms.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../collectors/comms.js')>();
+  return { ...actual, collectVaultComms: vi.fn(() => ({ items: [], supersededFiles: [], scannedOk: true })) };
+});
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+const MISSING = '/nonexistent/tracker-disconnect-test';
+const today = new Date(Date.now() + 5 * 3600_000).toISOString().slice(0, 10);
+
+function testConfig(): { root: string; config: RuntimeConfig } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-tracker-disconnect-'));
+  tempDirs.push(root);
+  vi.stubEnv('COMMAND_INBOX_CONFIG', path.join(root, 'missing.json'));
+  const linearEnvFile = path.join(root, 'linear.env');
+  const planeEnvFile = path.join(root, 'plane.env');
+  fs.writeFileSync(linearEnvFile, 'LINEAR_API_KEY=file-linear-key\n');
+  fs.writeFileSync(planeEnvFile, 'PLANE_API_KEY=file-plane-key\n');
+  const workspace = {
+    id: 'tools', label: 'Tools', threadTitlePatterns: [], commsFilePatterns: [], trackerSources: ['linear', 'plane'],
+  } as unknown as WorkspaceDefinition;
+  return {
+    root,
+    config: {
+      ...loadConfig(root),
+      vaultDir: path.join(MISSING, 'vault'),
+      wattsonDir: path.join(MISSING, 'wattson'),
+      t3WatchEntry: path.join(MISSING, 't3-watch.js'),
+      linearEnvFile,
+      planeEnvFile,
+      linearEnvVar: 'LINEAR_API_KEY',
+      planeBaseUrl: 'https://plane.example.test',
+      planeWorkspaceSlug: 'studio',
+      operatorNames: ['Operator'],
+      workspaces: [workspace],
+    },
+  };
+}
+
+/** A Linear that answers every query with one issue due today, assigned to the operator. */
+function fakeLinear() {
+  const keys: string[] = [];
+  const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    if (String(url).includes('linear.app')) {
+      keys.push(String(headers.Authorization));
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: [{
+          id: 'lin-1', identifier: 'APP-1', title: 'Ship the fix', dueDate: today, priority: 2,
+          url: 'https://linear.example.test/APP-1', updatedAt: '2026-12-01T00:00:00.000Z',
+          state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+          team: { id: 't1', key: 'APP', name: 'Platform' }, project: null,
+        }], pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }
+    keys.push(String(headers['X-API-Key'] ?? headers.Authorization));
+    return Response.json({ results: [], next_page_results: false });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return { keys, fetchMock };
+}
+
+function fixture(dbFile?: string) {
+  const { config, root } = testConfig();
+  const store = new Store(dbFile ?? path.join(root, 'inbox.sqlite'));
+  const push = { getPublicKey: () => null, notifyForCard: async () => false } as unknown as PushService;
+  const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+  const runtime = createConnectorRuntime({
+    db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+    masterKey: crypto.randomBytes(32), env: {},
+  });
+  // The same wiring createApp does: the settings-file key is read only while the person has not disconnected it.
+  config.trackerFileKeyIgnored = (id) => runtime.connectorStore.isFileKeyIgnored(id);
+  const engine = new SyncEngine(store, config, push, voice);
+  engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => ({ status: 200, body: { items: [] } }), ghApi: async () => null });
+  return { store, engine, runtime, config };
+}
+
+const trackerCards = (store: Store) => store.listCards('open').filter((c) => c.kind === 'tracker_triage');
+
+describe('Disconnect on Linear or Plane stops the settings-file key everywhere', () => {
+  it('Needs You stops reading linear.env, drops its items and closes its card, and Connect brings it back', async () => {
+    const fx = fixture();
+    const linear = fakeLinear();
+    await fx.engine.syncNow(false);
+    expect(linear.keys).toContain('file-linear-key');
+    expect(fx.store.listTrackerItems().filter((t) => t.source === 'linear')).toHaveLength(1);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+
+    await fx.runtime.oauthManager.revoke('linear');
+    linear.keys.length = 0;
+    await fx.engine.syncNow(false);
+    expect(linear.keys).not.toContain('file-linear-key');
+    expect(fx.store.listTrackerItems().filter((t) => t.source === 'linear')).toEqual([]);
+    expect(trackerCards(fx.store)).toEqual([]);
+    // The settings file is left as it was.
+    expect(fs.readFileSync(fx.config.linearEnvFile, 'utf8')).toBe('LINEAR_API_KEY=file-linear-key\n');
+
+    // Connecting again with the settings file reads it again.
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'settings_file' });
+    await fx.engine.syncNow(false);
+    expect(linear.keys).toContain('file-linear-key');
+    expect(fx.store.listTrackerItems().filter((t) => t.source === 'linear')).toHaveLength(1);
+  });
+
+  it('a pasted Linear key that is disconnected takes its items and card with it', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.linearEnvFile, '');
+    const linear = fakeLinear();
+    fx.runtime.tokenStore.setToken({
+      connectorId: 'linear', accessToken: 'pasted-linear-key', tokenType: 'api_key', scope: '', scopes: [], expiresAt: null,
+      obtainedAt: new Date().toISOString(), accountLabel: 'Operator', authMode: 'api_key',
+    });
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    await fx.engine.syncNow(false);
+    expect(linear.keys).toContain('pasted-linear-key');
+    expect(trackerCards(fx.store)).toHaveLength(1);
+
+    await fx.runtime.oauthManager.revoke('linear');
+    await fx.engine.syncNow(false);
+    expect(fx.store.listTrackerItems().filter((t) => t.source === 'linear')).toEqual([]);
+    expect(trackerCards(fx.store)).toEqual([]);
+  });
+
+  it('an install that never pressed Disconnect keeps reading its settings files', async () => {
+    const fx = fixture();
+    const linear = fakeLinear();
+    expect(fx.runtime.connectorStore.isFileKeyIgnored('linear')).toBe(false);
+    await fx.engine.syncNow(false);
+    expect(linear.keys).toContain('file-linear-key');
+    expect(linear.keys).toContain('file-plane-key');
+  });
+
+  it('a failed read keeps the items and the card', async () => {
+    const fx = fixture();
+    fakeLinear();
+    await fx.engine.syncNow(false);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 503 })));
+    await fx.engine.syncNow(false);
+    expect(fx.store.listTrackerItems().filter((t) => t.source === 'linear')).toHaveLength(1);
+    expect(trackerCards(fx.store)).toHaveLength(1);
+  });
+
+  it('the choice survives a restart', () => {
+    const { root } = testConfig();
+    const dbFile = path.join(root, 'connectors.sqlite');
+    const first = new ConnectorStore(dbFile);
+    first.setFileKeyIgnored('plane', new Date().toISOString());
+    first.db.close();
+    const again = new ConnectorStore(dbFile);
+    expect(again.isFileKeyIgnored('plane')).toBe(true);
+    expect(again.isFileKeyIgnored('linear')).toBe(false);
+    again.upsertConnector({ id: 'plane', tier: 'tier_b', status: 'connected', authMode: 'settings_file' });
+    expect(again.isFileKeyIgnored('plane')).toBe(false);
+  });
+
+  it('collectors, card changes and the linked-key check all skip the ignored file key', async () => {
+    const { config } = testConfig();
+    const ignored = { ...config, trackerFileKeyIgnored: () => true };
+    const linear = fakeLinear();
+    expect((await collectLinearTrackers(ignored, null)).error).toMatch(/not configured|disconnected/i);
+    expect((await collectPlaneTrackers(ignored, null)).error).toMatch(/not configured|disconnected/i);
+    expect(await mutateLinearIssue(ignored, 'linear:lin-1', { close: true }, null)).toMatchObject({ ok: false });
+    expect(await mutatePlaneIssue(ignored, 'plane:p1:i1', { close: true }, null)).toMatchObject({ ok: false });
+    expect(linear.fetchMock).not.toHaveBeenCalled();
+    // A linked account connected after the disconnect is used, not the file.
+    await collectLinearTrackers(ignored, { authorization: 'Bearer linked' });
+    expect(linear.keys.every((k) => k === 'Bearer linked')).toBe(true);
+    expect(linkedTrackerKeyInUse(ignored, 'linear', { authorization: 'Bearer linked' })).toBe(true);
+    expect(linkedTrackerKeyInUse(ignored, 'plane', { headers: { 'X-API-Key': 'k' } })).toBe(true);
+  });
+
+  it('Workstreams skips the ignored file key', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    const request = vi.fn(async () => Response.json({ data: { viewer: { id: 'v' }, issues: { nodes: [], pageInfo: { hasNextPage: false } } } })) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'studio', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const, 'plane' as const] }],
+      trackerFileKeyIgnored: () => true,
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: () => 'file-key', linkedAccess: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+    });
+    expect((await service.get()).configured).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('the Disconnect button in a running app stops the file key for sync and card changes, and refreshes at once', async () => {
+    const { config, root } = testConfig();
+    const linear = fakeLinear();
+    const running = await createApp({
+      dbPath: ':memory:', disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: {
+        t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'no-t3-history'),
+        wattsonDir: '', vaultDir: '', t3WatchEntry: '',
+        linearEnvFile: config.linearEnvFile, planeEnvFile: config.planeEnvFile, linearEnvVar: 'LINEAR_API_KEY',
+        planeBaseUrl: config.planeBaseUrl, planeWorkspaceSlug: config.planeWorkspaceSlug,
+        operatorNames: config.operatorNames, workspaces: config.workspaces,
+      },
+      connectors: { vaultDir: null, masterKey: crypto.randomBytes(32) },
+    });
+    try {
+      await running.sync.syncNow(false);
+      expect(running.store.listTrackerItems().filter((t) => t.source === 'linear')).toHaveLength(1);
+      const res = await running.app.inject({ method: 'POST', url: '/api/connectors/linear/revoke' });
+      expect(res.statusCode).toBe(200);
+      linear.keys.length = 0;
+      // The Disconnect started a sync of its own; waiting on another one sees its result.
+      await running.sync.syncNow(false);
+      expect(linear.keys).not.toContain('file-linear-key');
+      expect(running.store.listTrackerItems().filter((t) => t.source === 'linear')).toEqual([]);
+      expect(running.store.listCards('open').filter((c) => c.kind === 'tracker_triage')).toEqual([]);
+      const change = await running.app.inject({ method: 'POST', url: '/api/trackers/linear:lin-1/mutate', payload: { close: true } });
+      expect(change.statusCode).toBeGreaterThanOrEqual(400);
+      expect(linear.keys).not.toContain('file-linear-key');
+    } finally {
+      await running.app.close();
+    }
+  });
+});

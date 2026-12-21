@@ -1,4 +1,4 @@
-import { readEnvValue } from '../collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { Tracker, TrackerSnapshot } from '../types.js';
 import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
@@ -77,7 +77,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     } catch {
       // A token store that cannot be read leaves the settings files only.
     }
-    const planeFileKey = readKey(config.planeEnvFile, ['PLANE_API_KEY']);
+    // A tracker the person disconnected in Connectors has its settings-file key ignored.
+    const planeFileKey = readTrackerFileKey(config, 'plane', readKey);
     // A linked key goes as its own headers: an API key or an OAuth bearer token.
     const linkedPlaneHeaders = linked?.plane?.headers && Object.keys(linked.plane.headers).length ? linked.plane.headers : null;
     let plane: { key: string | Record<string, string>; config: TrackerConfig } | null = null;
@@ -93,7 +94,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       if (planeConfig.planeWorkspaceSlug) plane = { key: { ...linkedPlaneHeaders }, config: planeConfig };
     }
     const linear = enabled('linear') &&
-      (readKey(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) || linked?.linear?.authorization || null);
+      (readTrackerFileKey(config, 'linear', readKey) || linked?.linear?.authorization || null);
     if (plane) {
       const read = plane;
       sources.set('plane', () => readPlane(read.config, read.key, request, deps.plane));
