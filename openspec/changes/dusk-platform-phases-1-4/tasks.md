@@ -70,7 +70,7 @@
 - [x] 8.10 Read Slack, Missive and Outlook into Needs You and Comms and raise sign-in alerts through the linked account feed
 - [x] 8.11 Make linked accounts work on an install with no settings files: a linked Plane key finds its user through the key, Workstreams reads linked Linear and Plane keys, a signed-out GitHub CLI asks for a new sign-in, and an account with more than 30 waiting items still closes cards whose items are gone
 - [x] 8.12 Drop what a linked account read when it was disconnected or linked again during the read, give a refused linked tracker key one sign-in card, and name the site in Jira and GitLab card ids
-- [x] 8.13 Keep nothing from an account swapped out mid-read: Workstreams caches and returns rows only for the account read now, a key check or GitHub CLI sign-in saves only if the account is unchanged, and a settings-file tracker read takes the same check as a linked one
+- [x] 8.14 Keep nothing from an account swapped out mid-read: Workstreams caches and returns rows only for the account read now, a key check or GitHub CLI sign-in saves only if the account is unchanged, and a settings-file tracker read takes the same check as a linked one
 - [x] 8.13 Preserve unanswered Slack mentions and keep fast T3 updates running during bounded account reads
 
 ## 9. Joining the phases
