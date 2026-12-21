@@ -836,6 +836,27 @@ export function AutomationSettingsView({
                     {settings.providerNote}
                   </p>
                 )}
+                {!settings.provider && settings.suggestedPlan && (
+                  <div data-suggested-plan className="mt-2 flex flex-wrap items-center gap-2">
+                    <p className="text-[11.5px] leading-[16px] text-[var(--ink-secondary)]">
+                      Tidying sends the text of waiting messages to the plan you pick, and to another of your plans
+                      when that one has no room. {settings.suggestedPlan.displayName} is ready, so it is offered first.
+                    </p>
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="primary"
+                      data-use-suggested-plan
+                      loading={busyKeys.has('model-effort')}
+                      onClick={() => {
+                        const plan = settings.suggestedPlan!;
+                        handleModelEffortSelect({ providerId: plan.provider, model: plan.model, effort: plan.effort });
+                      }}
+                    >
+                      Use {settings.suggestedPlan.displayName}
+                    </Button>
+                  </div>
+                )}
                 {savedModelRetired && (
                   <p
                     data-retired-model-notice

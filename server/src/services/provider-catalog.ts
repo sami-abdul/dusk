@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
+import { t3ProfileProblem } from '../config.js';
 import type { RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { T3McpClient } from './t3-mcp.js';
 
@@ -37,7 +38,7 @@ export interface ProviderHome {
   binaryPath: string | null;
 }
 
-type Config = Pick<RuntimeConfig, 't3DataDir'>;
+type Config = Pick<RuntimeConfig, 't3DataDir'> & Partial<Pick<RuntimeConfig, 't3BoundEnvironmentId'>>;
 type Json = Record<string, unknown>;
 type StatusReader = { listSubscriptions(): Pick<SubscriptionStatus, 'providerId' | 'state'>[] };
 
@@ -564,8 +565,13 @@ function within(candidate: string, root: string): boolean {
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
-/** Server-only. Resolve one enabled instance. A missing or unsafe profile must not select a fallback account. */
+/**
+ * Server-only. Resolve one enabled instance. A missing or unsafe profile must not select a fallback account,
+ * and nothing resolves while the T3 data folder is another profile than the one this inbox is bound to, so
+ * one profile's conversations never run through another profile's account.
+ */
 export function resolveProviderHomePath(config: Config, providerInstanceId: string): ProviderHome | null {
+  if (t3ProfileProblem(config)) return null;
   const directory = dataDir(config);
   if (!directory || !identifier(providerInstanceId)) return null;
   const matches = instances(readJson(directory, 'settings.json')).filter(([id]) => id === providerInstanceId);

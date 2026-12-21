@@ -325,6 +325,10 @@ export function ImportPreviewStep({
                 conversations got a reply, and clears alerts that recovered. Fixed rules handle the clear
                 cases. The subscription you pick handles the unclear ones.
               </p>
+              <p className="onb-note mb-2" data-onb-tidy-sends>
+                Tidying sends the text of waiting messages to the plan you pick, and to another of your plans
+                when that one has no room.
+              </p>
               {shown.length > 0 && (
                 <div className="onb-models" role="radiogroup" aria-labelledby="onb-model-label" onKeyDown={onRadioKey}>
                   {shown.map((candidate, i) => {

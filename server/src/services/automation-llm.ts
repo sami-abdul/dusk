@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import type { AutomationSettingsState, RuntimeConfig } from '../types.js';
+import { t3ProfileProblem } from '../config.js';
 import { resolveProviderHomePath } from './provider-catalog.js';
 
 export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
@@ -24,7 +25,7 @@ function execute(binary: string, args: string[], env: NodeJS.ProcessEnv, prompt:
 // The caller supplies both the CLI's JSON schema and a validator bound to this batch of IDs.
 // Never return raw stdout, stderr, arguments, profile paths or exception text to the client.
 export async function runStructuredLlm<T>(
-  config: Pick<RuntimeConfig, 't3DataDir'>,
+  config: Pick<RuntimeConfig, 't3DataDir'> & Partial<Pick<RuntimeConfig, 't3BoundEnvironmentId'>>,
   settings: Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>,
   prompt: string,
   schema: Record<string, unknown>,
@@ -35,6 +36,10 @@ export async function runStructuredLlm<T>(
   if (!isValidProviderOrModel(model) || (effort && !EFFORT_PATTERN.test(effort))) {
     return { ok: false, error: 'Invalid model or effort setting.' };
   }
+  // Checked again here, at the moment of running: the T3 folder may have moved to another profile
+  // since the plan was picked, and that profile's account must not read this inbox's conversations.
+  const refused = t3ProfileProblem(config);
+  if (refused) return { ok: false, error: refused };
   const profile = resolveProviderHomePath(config, provider);
   if (!profile?.binaryPath || !['claudeAgent', 'claude', 'codex'].includes(profile.driver)) {
     return { ok: false, error: 'The selected automation provider is unavailable or unsupported.' };

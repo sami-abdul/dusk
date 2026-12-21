@@ -1,0 +1,178 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { loadConfig, t3ProfileMismatch } from '../config.js';
+import { Store } from '../db.js';
+import * as llm from '../services/automation-llm.js';
+import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID } from '../services/automation.js';
+import { MaintenancePlanner } from '../services/maintenance-plans.js';
+import { resolveProviderHomePath, type ProviderCatalogEntry } from '../services/provider-catalog.js';
+import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import type { RuntimeConfig } from '../types.js';
+
+let directory: string;
+const file = (name: string) => path.join(directory, name);
+
+beforeEach(() => {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-consent-'));
+  fs.writeFileSync(file('fixture.json'), JSON.stringify({ t3EnvironmentId: 'fixture' }));
+  vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+function config(extra: Partial<RuntimeConfig> = {}): RuntimeConfig {
+  return { ...loadConfig(), t3DataDir: directory, t3HistoryBin: file('missing-reader'), t3CliBin: file('missing-cli'), ...extra };
+}
+
+function entry(id: string, driver: string, model: string): ProviderCatalogEntry {
+  return {
+    providerInstanceId: id, driver, displayName: id === 'claude-main' ? 'Claude' : 'Codex', shortBadge: id.slice(0, 2),
+    accentColor: null, enabled: true, status: 'unknown', models: [{ id: model, label: model, options: [] }],
+  };
+}
+
+function limits(id: string, usedPercent: number): T3ProviderLimits {
+  return {
+    instanceId: id, driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated',
+    limits: { windows: [{ kind: 'weekly', label: 'Week', usedPercent, resetsAt: null }], needsUsageAccess: false, unavailable: null },
+  };
+}
+
+/** A fake provider CLI that records each start in `invocation` and answers with an empty result. */
+function fakeProvider() {
+  const binaryPath = file('provider.cjs');
+  fs.mkdirSync(file('profile'), { recursive: true });
+  fs.writeFileSync(file('settings.json'), JSON.stringify({ providerInstances: {
+    'claude-main': { driver: 'claudeAgent', config: { homePath: file('profile'), binaryPath } },
+  } }));
+  fs.writeFileSync(binaryPath, [
+    '#!/usr/bin/env node',
+    "const fs = require('node:fs');",
+    "fs.readFileSync(0, 'utf8');",
+    "fs.writeFileSync(__dirname + '/invocation', 'started');",
+    "process.stdout.write(JSON.stringify({ structured_output: { ids: [] } }));",
+  ].join('\n'), { mode: 0o700 });
+}
+
+const profile = (id: string) => fs.writeFileSync(file('environment-id'), id);
+
+describe('tidying waits for the person to pick a plan', () => {
+  function setup() {
+    const store = new Store(':memory:');
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')],
+      t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
+      listSubscriptions: () => [],
+      canRun: () => true,
+      t3TtlMs: 0,
+    });
+    const automation = new AutomationService(store, config(), () => ({}) as never, planner);
+    return { store, automation };
+  }
+
+  it('saves nothing, asks no model, and raises one card naming the roomiest plan', async () => {
+    const { store, automation } = setup();
+    const assist = vi.spyOn(llm, 'runStructuredLlm');
+    expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
+    expect(automation.settings).toMatchObject({ provider: '', model: '' });
+    expect(automation.settings.suggestedPlan).toMatchObject({ provider: 'codex-main', model: 'gpt-mini', displayName: 'Codex' });
+    const card = store.getCardById(PICK_CARD_ID);
+    expect(card?.status).toBe('open');
+    expect(card?.body).toMatch(/Codex/);
+    expect(card?.body).toMatch(/sends the text of waiting conversations/);
+    expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
+    await automation.run();
+    expect(assist).not.toHaveBeenCalled();
+    expect(automation.settings.provider).toBe('');
+    // A second pass keeps one card.
+    await automation.choosePlan();
+    expect(store.listCards().filter((c) => c.id === PICK_CARD_ID)).toHaveLength(1);
+  });
+
+  it('closes the card and clears the suggestion once the person picks', async () => {
+    const { store, automation } = setup();
+    await automation.choosePlan();
+    automation.update({ provider: 'codex-main', model: 'gpt-mini' });
+    expect(store.getCardById(PICK_CARD_ID)?.status).toBe('done');
+    expect(automation.settings.suggestedPlan).toBeNull();
+    expect(await automation.choosePlan()).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null });
+  });
+});
+
+describe('tidying keeps to the bound T3 profile', () => {
+  const settings = { provider: 'claude-main', model: 'small-haiku', effort: null };
+  const run = (cfg: RuntimeConfig) => llm.runStructuredLlm(cfg, settings, 'private message text', { type: 'object' },
+    z.object({ ids: z.array(z.string()) }).strict());
+
+  it('resolves no provider home or executable for another profile', () => {
+    fakeProvider();
+    const cfg = config({ t3BoundEnvironmentId: 'profile-a' });
+    profile('profile-a');
+    expect(resolveProviderHomePath(cfg, 'claude-main')?.binaryPath).toBe(file('provider.cjs'));
+    profile('profile-b');
+    expect(resolveProviderHomePath(cfg, 'claude-main')).toBeNull();
+    fs.rmSync(file('environment-id'));
+    expect(resolveProviderHomePath(cfg, 'claude-main')).toBeNull();
+  });
+
+  it('checks again when the model is about to run, and starts no provider', async () => {
+    fakeProvider();
+    const cfg = config({ t3BoundEnvironmentId: 'profile-a' });
+    profile('profile-a');
+    expect(await run(cfg)).toEqual({ ok: true, data: { ids: [] } });
+    fs.rmSync(file('invocation'));
+    profile('profile-b');
+    const refused = await run(cfg);
+    expect(refused).toEqual({ ok: false, error: t3ProfileMismatch('profile-a') });
+    expect(fs.existsSync(file('invocation'))).toBe(false);
+  });
+
+  it('pauses tidying with the profile message, offers no plan and raises no card', async () => {
+    fakeProvider();
+    const cfg = config({ t3BoundEnvironmentId: 'profile-a' });
+    profile('profile-b');
+    const store = new Store(':memory:');
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku')],
+      t3Limits: async () => [limits('claude-main', 10)],
+      listSubscriptions: () => [],
+      canRun: (id) => Boolean(resolveProviderHomePath(cfg, id)?.binaryPath),
+      profileProblem: () => null,
+      t3TtlMs: 0,
+    });
+    // The planner's own guard, even when canRun would still say yes.
+    const guarded = new MaintenancePlanner({
+      getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku')],
+      t3Limits: async () => [limits('claude-main', 10)],
+      listSubscriptions: () => [],
+      canRun: () => true,
+      profileProblem: () => t3ProfileMismatch('profile-a'),
+      t3TtlMs: 0,
+    });
+    expect((await guarded.candidates()).candidates).toEqual([]);
+    expect((await planner.candidates()).candidates.every((c) => !c.quota.healthy)).toBe(true);
+
+    const automation = new AutomationService(store, cfg, () => ({}) as never, guarded);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    const assist = vi.spyOn(llm, 'runStructuredLlm');
+    expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
+    expect(automation.settings.provider).toBe('claude-main');
+    expect(automation.settings.providerNote).toBe(`Tidying is paused. ${t3ProfileMismatch('profile-a')}`);
+    // Settings shows the pause before any pass, and offers no plan while paused.
+    expect(new AutomationService(store, cfg, () => ({}) as never, guarded).settings).toMatchObject({
+      providerNote: `Tidying is paused. ${t3ProfileMismatch('profile-a')}`, suggestedPlan: null,
+    });
+    expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
+    expect(store.getCardById(PICK_CARD_ID)).toBeFalsy();
+    await automation.run();
+    expect(assist).not.toHaveBeenCalled();
+    expect(fs.existsSync(file('invocation'))).toBe(false);
+  });
+});

@@ -27,11 +27,15 @@ Dusk SHALL read each subscription's quota and health from the paired local T3: t
 - **THEN** setup still picks a plan and never says no subscription has room
 
 ### Requirement: Pick, Move On, Then Ask
-Dusk SHALL preselect the subscription with the most room. When the chosen subscription cannot serve, tidying SHALL use the next one with room for that pass. When none can serve, the fixed rules SHALL still run and Dusk SHALL raise one Needs You card, which closes once a subscription can serve again. An install with no subscription set SHALL get the preselected one on upgrade, and Settings SHALL say which one was picked and why.
+Dusk SHALL preselect the subscription with the most room, and SHALL send no stored conversation to any subscription until the person has picked one. When the chosen subscription cannot serve, tidying SHALL use the next one with room for that pass. When none can serve, the fixed rules SHALL still run and Dusk SHALL raise one Needs You card, which closes once a subscription can serve again. An install with no subscription set SHALL NOT get one saved for it: Dusk SHALL raise one Needs You card that names the preselected subscription and says tidying sends the text of waiting conversations to it, Settings SHALL offer that subscription for one tap, and until the person picks only the fixed rules SHALL run.
 
 #### Scenario: Upgrade with no plan
 - **WHEN** an install upgrades with no tidying subscription saved
-- **THEN** Dusk saves the one with the most room and Settings says it was picked for that reason
+- **THEN** nothing is saved, no model is asked, and one Needs You card names the subscription with the most room and says what tidying sends to it
+
+#### Scenario: The person picks
+- **WHEN** the person picks a subscription in Settings or setup
+- **THEN** the pick card closes and the next pass may ask that subscription
 
 #### Scenario: Chosen plan runs out
 - **WHEN** the chosen subscription's window reaches 100%
@@ -40,3 +44,10 @@ Dusk SHALL preselect the subscription with the most room. When the chosen subscr
 #### Scenario: Nothing can serve
 - **WHEN** every subscription is out of room or signed out
 - **THEN** one Needs You card says tidying has no subscription, and it closes when one can serve again
+
+### Requirement: Tidying Keeps to the Bound T3 Profile
+While the T3 data folder belongs to another profile than the one this Dusk is bound to, or its profile cannot be read, the planner SHALL offer no subscription, no subscription's home or executable SHALL resolve for running, and a tidying pass SHALL ask no model. The check SHALL run again when the model is about to run, not only when the plan is picked. Settings SHALL show that tidying is paused with the same profile message Dusk shows elsewhere.
+
+#### Scenario: Profile switched after the pick
+- **WHEN** Dusk is bound to profile A, a plan is saved, and the T3 data folder now names profile B
+- **THEN** a tidying pass runs only the fixed rules, no provider command starts, and Settings shows the profile message
