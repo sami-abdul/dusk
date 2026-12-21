@@ -68,6 +68,7 @@
 - [x] 8.8a Send confirmed Slack and Missive replies and save confirmed Outlook drafts through the linked account behind the send guard
 - [x] 8.9 Read GitHub, GitLab, Linear, Plane and Jira items through linked accounts into Needs You, keep the settings-file and GitHub CLI paths working, and raise every linked account's sign-in alert in Needs You
 - [x] 8.10 Read Slack, Missive and Outlook into Needs You and Comms and raise sign-in alerts through the linked account feed
+- [x] 8.11 Make linked accounts work on an install with no settings files: a linked Plane key finds its user through the key, Workstreams reads linked Linear and Plane keys, a signed-out GitHub CLI asks for a new sign-in, and an account with more than 30 waiting items still closes cards whose items are gone
 
 ## 9. Joining the phases
 

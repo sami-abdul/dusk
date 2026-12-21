@@ -4,6 +4,7 @@ import type { RuntimeConfig } from '../types.js';
 import {
   connectorName,
   linkedHealthCheck,
+  linkedItemFingerprint,
   linkedItemCard,
   linkedItemWorkspace,
   signInAlertCard,
@@ -29,6 +30,8 @@ export interface LinkedFeedResult {
   scanned?: Map<string, string[]>;
   health: HealthCheck[];
   alertCards: NewCard[];
+  /** Every item read this pass, shown as a card or not. A card whose item is here stays open. */
+  seenFingerprints: Set<string>;
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
   settledConnectorIds: Set<string>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
@@ -87,6 +90,7 @@ export async function collectLinkedAccounts(
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
   const scanned = new Map<string, string[]>();
+  const seen = new Set<string>();
   const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -138,6 +142,7 @@ export async function collectLinkedAccounts(
         const team = config.workspaces.find(ws => ws.id === workspace)?.teamMemberNames;
         const row = { ...item.comms, workspace };
         if (classifyStoredCommsItem(row, config.operatorNames, team).state !== 'needs_reply') continue;
+        seen.add(card.fingerprint);
         comms.push(row);
         card.metadata.commsId = item.comms.id;
         card.body += '\n\n' + item.comms.preview;
@@ -146,9 +151,13 @@ export async function collectLinkedAccounts(
       cards.push(card);
       count++;
     }
-    // A list cut short at the service or here is not proof that a missing item cleared.
+    // Every tracker or code-host item read counts as still open, shown as a card or not. A message
+    // counts only while it still waits on a reply. A list the service cut short is no proof that a
+    // missing item cleared.
+    for (const item of res.items) if (!item.comms) seen.add(linkedItemFingerprint(item));
+    count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;
     if (res.scanned) scanned.set(id, res.scanned);
-    else if (!res.truncated && res.items.length <= MAX_ITEMS_PER_ACCOUNT) settled.add(id);
+    else if (!res.truncated) settled.add(id);
     health.push(
       linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)
     );
@@ -161,5 +170,7 @@ export async function collectLinkedAccounts(
     if (deps.readers[id] && !linkedIds.has(id) && !waiting.has(id)) settled.add(id);
   }
 
-  return { cards, comms, scanned, health, alertCards, settledConnectorIds: settled, signInConnectorIds: signIn };
+  return {
+    cards, comms, scanned, health, alertCards, settledConnectorIds: settled, seenFingerprints: seen, signInConnectorIds: signIn,
+  };
 }

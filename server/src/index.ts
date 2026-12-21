@@ -1581,6 +1581,8 @@ export async function createApp(opts?: {
 
   registerTrackerWorkstreamsRoutes(app, {
     config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
+    // Set once the connector store is up, further down. Settings files still win.
+    linkedAccess: () => sync.linkedAccounts?.trackerAccess() ?? null,
     broadcast: (event) => {
       for (const client of Array.from(sseClients)) client.sendEvent('workstreams_updated', event);
     },

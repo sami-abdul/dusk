@@ -35,7 +35,9 @@ function failed(res: LinkedHttpResponse): LinkedReadResult | null {
 /** A success whose body is not the expected list, such as a cut-off answer, is a failed read, never an empty one. */
 const UNREADABLE: LinkedReadResult = { items: [], error: 'sent an answer that could not be read' };
 
-const PAGE_SIZE = 30;
+/** Each read asks for up to three pages of 100. Every item read counts when cards close, shown or not. */
+const PAGE_SIZE = 100;
+const MAX_PAGES = 3;
 
 /** A GitHub search: review requests and open issues or pull requests assigned to the user. */
 const GITHUB_QUERIES = [
@@ -47,46 +49,53 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
   const items = new Map<string, LinkedItem>();
   let truncated = false;
   for (const { reason, q } of GITHUB_QUERIES) {
-    const path = `search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${PAGE_SIZE}`;
-    let res: LinkedHttpResponse | null;
-    if (cred.via === 'gh_cli') {
-      res = await ctx.ghApi(path);
-      if (!res) return { items: [], unavailable: true };
-    } else {
-      res = await ctx.http({
-        url: `https://api.github.com/${path}`,
-        method: 'GET',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${cred.token ?? ''}`,
-          'User-Agent': USER_AGENT,
-        },
-      });
-    }
-    const bad = failed(res);
-    if (bad) return bad;
-    const body = rec(res.body);
-    if (!Array.isArray(body.items)) return UNREADABLE;
-    const total = typeof body.total_count === 'number' ? body.total_count : body.items.length;
-    if (body.incomplete_results === true || total > body.items.length) truncated = true;
-    for (const raw of body.items) {
-      const row = rec(raw);
-      const url = str(row.html_url);
-      const title = str(row.title);
-      if (!url || !title) continue;
-      // The review request wins when both searches find one pull request.
-      if (items.has(url)) continue;
-      const repo = /github\.com\/([^/]+\/[^/]+)\//.exec(url)?.[1] ?? null;
-      items.set(url, {
-        connectorId: 'github',
-        externalId: url.replace(/^https:\/\/github\.com\//, ''),
-        reason,
-        title,
-        where: repo,
-        url,
-        from: str(rec(row.user).login),
-        updatedAt: str(row.updated_at),
-      });
+    let read = 0;
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const path = `search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${PAGE_SIZE}&page=${page}`;
+      let res: LinkedHttpResponse | null;
+      if (cred.via === 'gh_cli') {
+        res = await ctx.ghApi(path);
+        if (!res) return { items: [], unavailable: true };
+      } else {
+        res = await ctx.http({
+          url: `https://api.github.com/${path}`,
+          method: 'GET',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${cred.token ?? ''}`,
+            'User-Agent': USER_AGENT,
+          },
+        });
+      }
+      const bad = failed(res);
+      if (bad) return bad;
+      const body = rec(res.body);
+      if (!Array.isArray(body.items)) return UNREADABLE;
+      const total = typeof body.total_count === 'number' ? body.total_count : body.items.length;
+      read += body.items.length;
+      if (body.incomplete_results === true) truncated = true;
+      for (const raw of body.items) {
+        const row = rec(raw);
+        const url = str(row.html_url);
+        const title = str(row.title);
+        if (!url || !title) continue;
+        // The review request wins when both searches find one pull request.
+        if (items.has(url)) continue;
+        const repo = /github\.com\/([^/]+\/[^/]+)\//.exec(url)?.[1] ?? null;
+        items.set(url, {
+          connectorId: 'github',
+          externalId: url.replace(/^https:\/\/github\.com\//, ''),
+          reason,
+          title,
+          where: repo,
+          url,
+          from: str(rec(row.user).login),
+          updatedAt: str(row.updated_at),
+        });
+      }
+      const more = body.items.length >= PAGE_SIZE && total > read;
+      if (!more) break;
+      if (page === MAX_PAGES) truncated = true;
     }
   }
   return { items: [...items.values()], truncated };
@@ -108,32 +117,41 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
   const base = (cred.settings.baseUrl ?? 'https://gitlab.com').replace(/\/+$/, '');
   const headers: Record<string, string> =
     cred.via === 'oauth' ? { Authorization: `Bearer ${cred.token ?? ''}` } : { 'PRIVATE-TOKEN': cred.token ?? '' };
-  const res = await ctx.http({ url: `${base}/api/v4/todos?state=pending&per_page=${PAGE_SIZE}`, method: 'GET', headers });
-  const bad = failed(res);
-  if (bad) return bad;
-  if (!Array.isArray(res.body)) return UNREADABLE;
   const items: LinkedItem[] = [];
-  for (const raw of res.body) {
-    const row = rec(raw);
-    const id = row.id;
-    const target = rec(row.target);
-    const title = str(target.title) ?? str(row.body);
-    if ((typeof id !== 'number' && typeof id !== 'string') || !title) continue;
-    const action = str(row.action_name) ?? 'marked';
-    items.push({
-      connectorId: 'gitlab',
-      externalId: `todo-${id}`,
-      reason: GITLAB_ACTIONS[action] ?? 'To do',
-      title,
-      where: str(rec(row.project).path_with_namespace),
-      url: str(row.target_url),
-      from: str(rec(row.author).name),
-      updatedAt: str(row.updated_at) ?? str(row.created_at),
-      urgent: action === 'build_failed' || action === 'unmergeable',
+  let truncated = false;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const res = await ctx.http({
+      url: `${base}/api/v4/todos?state=pending&per_page=${PAGE_SIZE}&page=${page}`,
+      method: 'GET',
+      headers,
     });
+    const bad = failed(res);
+    if (bad) return bad;
+    if (!Array.isArray(res.body)) return UNREADABLE;
+    for (const raw of res.body) {
+      const row = rec(raw);
+      const id = row.id;
+      const target = rec(row.target);
+      const title = str(target.title) ?? str(row.body);
+      if ((typeof id !== 'number' && typeof id !== 'string') || !title) continue;
+      const action = str(row.action_name) ?? 'marked';
+      items.push({
+        connectorId: 'gitlab',
+        externalId: `todo-${id}`,
+        reason: GITLAB_ACTIONS[action] ?? 'To do',
+        title,
+        where: str(rec(row.project).path_with_namespace),
+        url: str(row.target_url),
+        from: str(rec(row.author).name),
+        updatedAt: str(row.updated_at) ?? str(row.created_at),
+        urgent: action === 'build_failed' || action === 'unmergeable',
+      });
+    }
+    // A full page may have more behind it.
+    if (res.body.length < PAGE_SIZE) break;
+    if (page === MAX_PAGES) truncated = true;
   }
-  // A full page may have more behind it.
-  return { items, truncated: res.body.length >= PAGE_SIZE };
+  return { items, truncated };
 };
 
 /** The end of a due day in Pakistan time, in UTC, or null for a date that does not parse. */
@@ -172,42 +190,56 @@ export const readJira: LinkedReader = async (cred, ctx) => {
     site = base;
     auth = `Basic ${Buffer.from(`${cred.settings.email}:${cred.token ?? ''}`).toString('base64')}`;
   }
-  const query = new URLSearchParams({ jql: JIRA_JQL, fields: 'summary,duedate,priority,updated,reporter,project', maxResults: String(PAGE_SIZE) });
-  const res = await ctx.http({
-    url: `${base}/rest/api/3/search/jql?${query}`,
-    method: 'GET',
-    headers: { Accept: 'application/json', Authorization: auth },
-  });
-  const bad = failed(res);
-  if (bad) return bad;
-  const body = rec(res.body);
-  if (!Array.isArray(body.issues)) return UNREADABLE;
   // Due dates are days. They are read in Pakistan time, as the tracker collectors read them.
   const today = getTodayPkt();
   const items: LinkedItem[] = [];
-  for (const raw of body.issues) {
-    const row = rec(raw);
-    const key = str(row.key);
-    const fields = rec(row.fields);
-    const title = str(fields.summary);
-    if (!key || !title) continue;
-    const due = str(fields.duedate);
-    const overdue = Boolean(due && due < today);
-    items.push({
-      connectorId: 'jira',
-      externalId: key,
-      reason: overdue ? 'Overdue' : due ? 'Due' : 'High priority',
-      title: `${key} ${title}`,
-      where: str(rec(fields.project).name),
-      url: `${site.replace(/\/+$/, '')}/browse/${encodeURIComponent(key)}`,
-      from: str(rec(fields.reporter).displayName),
-      updatedAt: str(fields.updated),
-      dueAt: due ? endOfDayPkt(due) : null,
-      urgent: overdue,
+  let truncated = false;
+  let pageToken: string | null = null;
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const query = new URLSearchParams({
+      jql: JIRA_JQL,
+      fields: 'summary,duedate,priority,updated,reporter,project',
+      maxResults: String(PAGE_SIZE),
     });
+    if (pageToken) query.set('nextPageToken', pageToken);
+    const res = await ctx.http({
+      url: `${base}/rest/api/3/search/jql?${query}`,
+      method: 'GET',
+      headers: { Accept: 'application/json', Authorization: auth },
+    });
+    const bad = failed(res);
+    if (bad) return bad;
+    const body = rec(res.body);
+    if (!Array.isArray(body.issues)) return UNREADABLE;
+    for (const raw of body.issues) {
+      const row = rec(raw);
+      const key = str(row.key);
+      const fields = rec(row.fields);
+      const title = str(fields.summary);
+      if (!key || !title) continue;
+      const due = str(fields.duedate);
+      const overdue = Boolean(due && due < today);
+      items.push({
+        connectorId: 'jira',
+        externalId: key,
+        reason: overdue ? 'Overdue' : due ? 'Due' : 'High priority',
+        title: `${key} ${title}`,
+        where: str(rec(fields.project).name),
+        url: `${site.replace(/\/+$/, '')}/browse/${encodeURIComponent(key)}`,
+        from: str(rec(fields.reporter).displayName),
+        updatedAt: str(fields.updated),
+        dueAt: due ? endOfDayPkt(due) : null,
+        urgent: overdue,
+      });
+    }
+    // The search answers a next page token while more issues match.
+    pageToken = str(body.nextPageToken);
+    if (!pageToken) {
+      if (body.isLast === false) truncated = true;
+      break;
+    }
+    if (page === MAX_PAGES) truncated = true;
   }
-  // The search answers `isLast: false` or a next page token while more issues match.
-  const truncated = body.isLast === false || Boolean(str(body.nextPageToken));
   return { items, truncated };
 };
 

@@ -115,6 +115,22 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 - **WHEN** the host has a Linear key in its settings file and Linear is also linked in Connectors
 - **THEN** the tracker collector reads with the settings-file key, and Linear's items are not read twice
 
+#### Scenario: Plane linked on a new install
+- **WHEN** a Plane key is linked in Connectors and no operator name or email is set
+- **THEN** Dusk finds the user as the key's owner and reads that user's work items, while a key from a settings file keeps matching the configured operator
+
+#### Scenario: Workstreams on a new install
+- **WHEN** Linear or Plane is linked in Connectors and no settings file holds a key
+- **THEN** Workstreams reads with the linked key, and a settings-file key still wins where one exists
+
+#### Scenario: More items than one card list
+- **WHEN** a linked account has more waiting items than Needs You shows
+- **THEN** Dusk reads up to 300 of them, and a card closes only when its item is missing from that whole read
+
+#### Scenario: GitHub CLI signed out
+- **WHEN** the GitHub CLI behind a linked GitHub account is installed but signed out
+- **THEN** the account asks for a new sign-in, not a repair of a server error
+
 #### Scenario: Read fails
 - **WHEN** a linked service cannot be reached or answers with an error other than 401 or 403
 - **THEN** its cards stay as they were and Health shows the account as degraded
