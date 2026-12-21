@@ -840,7 +840,7 @@ export function AutomationSettingsView({
                   <div data-suggested-plan className="mt-2 flex flex-wrap items-center gap-2">
                     <p className="text-[11.5px] leading-[16px] text-[var(--ink-secondary)]">
                       Tidying sends the text of waiting messages to the plan you pick, and to another of your plans
-                      when that one has no room. {settings.suggestedPlan.displayName} has the most room.
+                      when that one has no room. {settings.suggestedPlan.displayName} is ready, so it is offered first.
                     </p>
                     <Button
                       type="button"

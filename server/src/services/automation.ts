@@ -15,6 +15,11 @@ import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from '
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
 
 const SETTINGS_KEY = 'automation_settings';
+/**
+ * The plan the person picked, through Settings or setup. A saved plan that does not match it was
+ * saved by an earlier build on its own and loads as no plan, so the person is asked.
+ */
+const CHOSEN_KEY = 'automation_plan_chosen';
 /** The Needs You card raised when no subscription can run tidying. */
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
 /** The Needs You card that asks the person to pick a plan while none is saved. */
@@ -79,9 +84,17 @@ function initialSettings(store: Store): AutomationSettingsState {
     effort: saved.effort, intervalMinutes: saved.intervalMinutes,
   });
   const options = parsed.success ? parsed.data : {};
-  // An earlier build saved a plan by itself on upgrade, and its note still says so. The person never
-  // picked it, so it loads as no plan and they are asked.
-  const autoPicked = typeof saved.providerNote === 'string' && saved.providerNote.startsWith(`${BRAND.name} picked `);
+  // Only a plan the person picked is kept. An earlier build saved one by itself on upgrade, and its
+  // note may since have changed, so the record of the person's own pick decides. A plan saved before
+  // that record existed is asked about once.
+  let chosen: { provider?: unknown; model?: unknown } = {};
+  try {
+    chosen = JSON.parse(store.getMeta(CHOSEN_KEY) ?? '{}') ?? {};
+  } catch {
+    // An unreadable record proves no pick.
+  }
+  const autoPicked = Boolean(options.provider || options.model) &&
+    (chosen.provider !== options.provider || chosen.model !== options.model);
   if (autoPicked) Object.assign(options, { provider: '', model: '', effort: null });
   return {
     enabled: options.enabled ?? true, provider: options.provider ?? '', model: options.model ?? '',
@@ -124,7 +137,11 @@ export class AutomationService {
   }
 
   get settings(): AutomationSettingsState {
-    return structuredClone(this.state);
+    const settings = structuredClone(this.state);
+    // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
+    const refused = t3ProfileProblem(this.config);
+    if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
+    return settings;
   }
 
   close() {
@@ -144,7 +161,8 @@ export class AutomationService {
     // The operator picked a plan: the note about Dusk's own pick no longer applies, and nothing
     // waits for a pick.
     if (changedProvider) this.state.providerNote = null;
-    if (changedProvider && this.state.provider && this.state.model) {
+    if ((options.provider !== undefined || options.model !== undefined) && this.state.provider && this.state.model) {
+      this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: this.state.provider, model: this.state.model }));
       this.state.suggestedPlan = null;
       this.closeCard(PICK_CARD_ID);
     }
@@ -180,6 +198,9 @@ export class AutomationService {
     const rulesOnly = { provider: '', model: '', effort: null };
     const refused = t3ProfileProblem(this.config);
     if (refused) {
+      // Nothing is offered while paused: the plan offered before came from the bound profile's T3.
+      this.suggest(null);
+      this.closeCard(PICK_CARD_ID);
       this.note(PAUSED + refused);
       return rulesOnly;
     }
@@ -203,6 +224,7 @@ export class AutomationService {
         this.note(WAITING_NOTE);
       } else if (candidates.length) {
         this.suggest(null);
+        this.closeCard(PICK_CARD_ID);
         this.raisePlanCard(ranked);
         this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
       }
@@ -239,7 +261,7 @@ export class AutomationService {
     this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
       summary + `\n\nTidying sends the text of waiting conversations, with sender names, to the plan you pick, ` +
       `and to another of your plans when that one has no room. ${best.displayName} ${room}, so Settings offers it first. ` +
-      'Open Settings, then Automation, to pick it or another plan.');
+      'Open Settings, then General, to pick it or another plan.');
   }
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {

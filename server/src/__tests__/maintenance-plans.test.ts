@@ -78,9 +78,12 @@ describe('tidying plan at run time', () => {
     }));
     const automation = new AutomationService(store, config(), () => ({}) as never);
     expect(automation.settings).toMatchObject({ provider: '', model: '', providerNote: WAITING_NOTE });
-    // A plan the operator picked loads as it is.
+    // The same plan after a failover and recovery cleared the note: still not the person's pick.
     store.setMeta('automation_settings', JSON.stringify({ provider: 'codex-main', model: 'gpt-mini', providerNote: null }));
-    expect(new AutomationService(store, config(), () => ({}) as never).settings).toMatchObject({ provider: 'codex-main' });
+    expect(new AutomationService(store, config(), () => ({}) as never).settings).toMatchObject({ provider: '' });
+    // A plan the person picked loads as it is, after a restart too.
+    new AutomationService(store, config(), () => ({}) as never).update({ provider: 'codex-main', model: 'gpt-mini' });
+    expect(new AutomationService(store, config(), () => ({}) as never).settings).toMatchObject({ provider: 'codex-main', model: 'gpt-mini' });
   });
 
   it('moves to another plan when the saved one runs out, and goes back when it has room', async () => {

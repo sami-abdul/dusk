@@ -165,6 +165,10 @@ describe('tidying keeps to the bound T3 profile', () => {
     expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
     expect(automation.settings.provider).toBe('claude-main');
     expect(automation.settings.providerNote).toBe(`Tidying is paused. ${t3ProfileMismatch('profile-a')}`);
+    // Settings shows the pause before any pass, and offers no plan while paused.
+    expect(new AutomationService(store, cfg, () => ({}) as never, guarded).settings).toMatchObject({
+      providerNote: `Tidying is paused. ${t3ProfileMismatch('profile-a')}`, suggestedPlan: null,
+    });
     expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
     expect(store.getCardById(PICK_CARD_ID)).toBeFalsy();
     await automation.run();
