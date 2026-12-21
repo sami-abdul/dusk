@@ -107,11 +107,21 @@ Dusk's data folder, `data/` in the checkout, is bound to the T3 profile it first
 
 ## Update Dusk
 
-On macOS or Linux, save the new archive as `~/Downloads/dusk.tar.gz`. These steps assume you installed Dusk in `~/dusk`. Adjust the paths if yours differ. **Unpack into a new folder.** Extracting over the old one can leave files that break the build.
+On macOS or Linux, save the new archive as `~/Downloads/dusk-update.tar.gz`. Check the download date and filename first. If your browser added a number, rename the new download or use its actual name below. **Unpack into a new folder.** Extracting over the old one can leave files that break the build.
+
+These steps assume you installed Dusk in `~/dusk`. Adjust the paths if yours differ. If you installed pnpm under `~/.local`, run `export PATH="$HOME/.local/bin:$PATH"` in each terminal you use. Check the tools and archive before stopping Dusk.
+
+```bash
+node --version
+pnpm --version
+tar -tzf "$HOME/Downloads/dusk-update.tar.gz" > /dev/null
+```
+
+If a check fails, fix it first. See [Quick start](#quick-start) for the required versions. If Dusk listens beyond this machine, make sure its startup settings include an [access token](#where-dusk-looks-for-t3). The new version refuses to start without one on those addresses. The default local address needs none.
 
 ### Stop the old copy
 
-If you run `pnpm start`, press Ctrl+C in its terminal. If you installed the login service, run this instead. If you chose a custom service name, add the same `--name` to both service commands.
+If you run `pnpm start`, press Ctrl+C in its terminal. If you installed the login service, run this instead. If you chose a custom service name, add the same `--name` and its value to both service commands.
 
 ```bash
 cd "$HOME/dusk" && scripts/keep-running.sh uninstall
@@ -121,14 +131,14 @@ Check that the old address has stopped answering before you copy the database.
 
 ### Keep the old folder and copy your data
 
-If `~/dusk-previous` already exists, give it another name first. Run the block below. If any command fails, stop there.
+If `~/dusk-previous` already exists, give it another name first. Run the block below. If it fails after the move, [restore the old copy](#restore-the-old-copy) before trying again.
 
 ```bash
 cd "$HOME" &&
   test ! -e dusk-previous &&
   mv dusk dusk-previous &&
   mkdir dusk &&
-  tar -xzf Downloads/dusk.tar.gz -C dusk &&
+  tar -xzf Downloads/dusk-update.tar.gz -C dusk &&
   cp -Rp dusk-previous/data dusk/ &&
   cd dusk &&
   pnpm install &&
@@ -137,23 +147,35 @@ cd "$HOME" &&
 
 The whole `data/` folder goes across, including the database and connector keys. Keep both copies private. Leave `workspaces.json`, `linear.env` and `plane.env` in their usual [settings folders](#settings). Your T3 files stay where they are.
 
-### Start and check the update
-
-If you used the login service, reinstall it from the new folder.
+If you use dictation, rebuild its Python environment before starting Dusk.
 
 ```bash
-scripts/keep-running.sh install
+cd "$HOME/dusk/voice" && uv sync
+```
+
+### Start and check the update
+
+If you used the login service, reinstall it from the new folder. On macOS, if launchd has a job with the same name loaded from another path, the installer leaves it alone and stops. Check the service name and use an unused name with `--name` if the other job is unrelated.
+
+```bash
+cd "$HOME/dusk" && scripts/keep-running.sh install
 ```
 
 If you run Dusk in Terminal, use this instead and leave the terminal open.
 
 ```bash
-pnpm start
+cd "$HOME/dusk" && pnpm start
 ```
 
 Open <http://127.0.0.1:8470> or your usual address. Check that setup stays complete and your cards, conversations and settings are still there. You can delete `~/dusk-previous` once those checks pass and you have saved any other files you kept there.
 
-To go back, stop the new copy the same way. Move the new folder aside, rename `~/dusk-previous` to `~/dusk` and start the old copy from that folder as above. It has your data from before the update.
+### Restore the old copy
+
+If the update failed after the move, or you want to go back, check that `~/dusk-previous` holds your old installation. Stop the new copy as above if it started. Move any new or partly built `~/dusk` folder aside under an unused name. Then run this command and [start Dusk](#start-and-check-the-update) as before. The old copy has your data from before the update.
+
+```bash
+cd "$HOME" && test ! -e dusk && mv dusk-previous dusk
+```
 
 ## Stack
 
