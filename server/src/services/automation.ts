@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
+import { t3ProfileProblem } from '../config.js';
 import { classifyStoredCommsItem } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
@@ -8,14 +9,24 @@ import type {
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
 import { BRAND } from '@dusk/shared/brand';
-import type { MaintenanceModelCandidate } from '@dusk/shared/types';
+import type { AutomationSuggestedPlan, MaintenanceModelCandidate } from '@dusk/shared/types';
 import { EFFORT_PATTERN, runStructuredLlm } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
 import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
 
 const SETTINGS_KEY = 'automation_settings';
+/**
+ * The plan the person picked, through Settings or setup. A saved plan that does not match it was
+ * saved by an earlier build on its own and loads as no plan, so the person is asked.
+ */
+const CHOSEN_KEY = 'automation_plan_chosen';
 /** The Needs You card raised when no subscription can run tidying. */
 export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
+/** The Needs You card that asks the person to pick a plan while none is saved. */
+export const PICK_CARD_ID = 'auto-health:pick-tidying-plan';
+/** Settings' note while tidying waits for the person's pick. */
+export const WAITING_NOTE = 'Tidying waits for you to pick a plan. Until then only the fixed rules run, and nothing is sent to a model.';
+const PAUSED = 'Tidying is paused. ';
 
 interface TaskContext {
   store: Store;
@@ -73,13 +84,36 @@ function initialSettings(store: Store): AutomationSettingsState {
     effort: saved.effort, intervalMinutes: saved.intervalMinutes,
   });
   const options = parsed.success ? parsed.data : {};
+  // Only a plan the person picked is kept. An earlier build saved one by itself on upgrade, and its
+  // note may since have changed, so the record of the person's own pick decides. A plan saved before
+  // that record existed is asked about once.
+  let chosen: { provider?: unknown; model?: unknown } = {};
+  try {
+    chosen = JSON.parse(store.getMeta(CHOSEN_KEY) ?? '{}') ?? {};
+  } catch {
+    // An unreadable record proves no pick.
+  }
+  const autoPicked = Boolean(options.provider || options.model) &&
+    (chosen.provider !== options.provider || chosen.model !== options.model);
+  if (autoPicked) Object.assign(options, { provider: '', model: '', effort: null });
   return {
     enabled: options.enabled ?? true, provider: options.provider ?? '', model: options.model ?? '',
     effort: options.effort || null, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
     recentRuns: Array.isArray(saved.recentRuns) ? saved.recentRuns.slice(0, 20) : [],
     updatedAt: saved.updatedAt ?? null,
-    providerNote: typeof saved.providerNote === 'string' ? saved.providerNote.slice(0, 400) : null,
+    providerNote: autoPicked ? WAITING_NOTE : typeof saved.providerNote === 'string' ? saved.providerNote.slice(0, 400) : null,
+    suggestedPlan: suggestedFrom(saved.suggestedPlan),
   };
+}
+
+function suggestedFrom(value: unknown): AutomationSuggestedPlan | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  const text = (x: unknown) => typeof x === 'string' && x.length > 0 && x.length <= 200;
+  if (!text(v.provider) || !text(v.model) || !text(v.displayName)) return null;
+  if (!isValidProviderOrModel(v.provider as string) || !isValidProviderOrModel(v.model as string)) return null;
+  const effort = typeof v.effort === 'string' && EFFORT_PATTERN.test(v.effort) ? v.effort : null;
+  return { provider: v.provider as string, model: v.model as string, effort, displayName: v.displayName as string };
 }
 
 export class AutomationService {
@@ -103,7 +137,11 @@ export class AutomationService {
   }
 
   get settings(): AutomationSettingsState {
-    return structuredClone(this.state);
+    const settings = structuredClone(this.state);
+    // Settings shows the pause as soon as the T3 folder changes profile, not only after a pass.
+    const refused = t3ProfileProblem(this.config);
+    if (refused) Object.assign(settings, { providerNote: PAUSED + refused, suggestedPlan: null });
+    return settings;
   }
 
   close() {
@@ -120,8 +158,14 @@ export class AutomationService {
     }
     Object.assign(this.state, options);
     this.state.effort ||= null;
-    // The operator picked a plan: the note about Dusk's own pick no longer applies.
+    // The operator picked a plan: the note about Dusk's own pick no longer applies, and nothing
+    // waits for a pick.
     if (changedProvider) this.state.providerNote = null;
+    if ((options.provider !== undefined || options.model !== undefined) && this.state.provider && this.state.model) {
+      this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider: this.state.provider, model: this.state.model }));
+      this.state.suggestedPlan = null;
+      this.closeCard(PICK_CARD_ID);
+    }
     for (const task of this.state.tasks) {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
@@ -130,58 +174,94 @@ export class AutomationService {
     return this.settings;
   }
 
+  private note(text: string | null) {
+    if (this.state.providerNote === text) return;
+    this.state.providerNote = text;
+    this.state.updatedAt = new Date().toISOString();
+    this.save();
+  }
+
+  private suggest(plan: AutomationSuggestedPlan | null) {
+    if (JSON.stringify(this.state.suggestedPlan) === JSON.stringify(plan)) return;
+    this.state.suggestedPlan = plan;
+    this.save();
+  }
+
   /**
-   * The subscription this run uses. With none saved, the plan with the most room is saved and
-   * Settings says so. When the saved plan cannot serve, the next plan with room serves this run
-   * only. When none can, the run keeps to the fixed rules and one Needs You card says why; the card
-   * closes once a plan can serve again.
+   * The subscription this run uses, or an empty plan when only the fixed rules may run. Nothing goes
+   * to a model until the person has picked a plan: with none saved, one Needs You card names the plan
+   * with the most room and Settings offers it for one tap. When the saved plan cannot serve, the next
+   * plan with room serves this run only. When none can, one Needs You card says why and closes once a
+   * plan can serve. While the T3 folder is another profile than this inbox's, tidying is paused.
    */
   async choosePlan(): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
-    if (!this.planner) return { provider: this.state.provider, model: this.state.model, effort: this.state.effort };
+    const rulesOnly = { provider: '', model: '', effort: null };
+    const refused = t3ProfileProblem(this.config);
+    if (refused) {
+      // Nothing is offered while paused: the plan offered before came from the bound profile's T3.
+      this.suggest(null);
+      this.closeCard(PICK_CARD_ID);
+      this.note(PAUSED + refused);
+      return rulesOnly;
+    }
+    if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
+    if (!this.planner) {
+      return this.state.provider && this.state.model
+        ? { provider: this.state.provider, model: this.state.model, effort: this.state.effort }
+        : rulesOnly;
+    }
     const { candidates } = await this.planner.candidates();
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = { provider: this.state.provider, model: this.state.model, effort: this.state.effort };
+    const ranked = rankPlans(candidates);
+    const best = ranked.find((c) => c.quota.healthy);
+    if (!saved.provider || !saved.model) {
+      if (best) {
+        const pick = candidateChoice(best);
+        this.suggest({ provider: pick.providerInstanceId, model: pick.model, effort: pick.effort, displayName: best.displayName });
+        this.closeCard(PLAN_CARD_ID);
+        this.raisePickCard(best);
+        this.note(WAITING_NOTE);
+      } else if (candidates.length) {
+        this.suggest(null);
+        this.closeCard(PICK_CARD_ID);
+        this.raisePlanCard(ranked);
+        this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
+      }
+      return rulesOnly;
+    }
+    this.suggest(null);
+    this.closeCard(PICK_CARD_ID);
     // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
     // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy.
     if (candidates.length === 0) return saved;
-    const ranked = rankPlans(candidates);
-    const usable = ranked.filter((c) => c.quota.healthy);
     const current = candidates.find((c) => c.providerInstanceId === saved.provider && c.models.some((m) => m.id === saved.model));
-    const note = (text: string | null) => {
-      if (this.state.providerNote === text) return;
-      this.state.providerNote = text;
-      this.state.updatedAt = new Date().toISOString();
-      this.save();
-    };
-    const best = usable[0];
     if (!best) {
       this.raisePlanCard(ranked);
-      note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
-      return { provider: '', model: '', effort: null };
+      this.note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
+      return rulesOnly;
     }
-    this.closePlanCard();
-    if (!saved.provider || !saved.model) {
-      const pick = candidateChoice(best);
-      Object.assign(this.state, { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort });
-      this.state.updatedAt = new Date().toISOString();
-      this.save();
-      note(
-        best.quota.headroomPct === null
-          ? `${BRAND.name} picked ${best.displayName} for tidying because it is signed in and ready. Pick another plan here at any time.`
-          : `${BRAND.name} picked ${best.displayName} for tidying because it had the most room left (${best.quota.headroomPct}%). Pick another plan here at any time.`
-      );
-      return { provider: this.state.provider, model: this.state.model, effort: this.state.effort };
-    }
+    this.closeCard(PLAN_CARD_ID);
     if (current?.quota.healthy) {
       // Back on the saved plan: a note about moving to another one is out of date.
-      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith('No T3 subscription')) note(null);
+      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith('No T3 subscription')) this.note(null);
       return saved;
     }
     const savedProvider = candidates.find((c) => c.providerInstanceId === saved.provider);
     const why = current ? planProblem(current) : savedProvider ? 'no longer offers the saved model' : 'is no longer in T3';
-    note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
+    this.note(`${current?.displayName ?? savedProvider?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
     const pick = candidateChoice(best);
     return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
+  }
+
+  private raisePickCard(best: MaintenanceModelCandidate) {
+    const title = 'Pick a plan for tidying';
+    const summary = 'Tidying waits for you to pick a T3 plan. Until you do, only the fixed rules run and nothing is sent to a model.';
+    const room = best.quota.headroomPct === null ? 'is signed in and ready' : `has the most room (${best.quota.headroomPct}% left)`;
+    this.upsertHealthCard(PICK_CARD_ID, 'health:pick-tidying-plan', 'pick-tidying-plan', title, summary,
+      summary + `\n\nTidying sends the text of waiting conversations, with sender names, to the plan you pick, ` +
+      `and to another of your plans when that one has no room. ${best.displayName} ${room}, so Settings offers it first. ` +
+      'Open Settings, then General, to pick it or another plan.');
   }
 
   private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
@@ -189,23 +269,26 @@ export class AutomationService {
     const summary = ranked.length
       ? `No T3 subscription can run background tidying: ${reasons.join('; ')}. The fixed rules still run.`
       : 'No T3 subscription on this machine can run background tidying. The fixed rules still run.';
-    const title = 'Give tidying a subscription';
+    this.upsertHealthCard(PLAN_CARD_ID, 'health:maintenance-plan', 'maintenance-plan', 'Give tidying a subscription', summary,
+      summary + `\n\nSign in to a subscription in T3 or wait for its room to come back. Settings shows the plan ${BRAND.name} uses.`);
+  }
+
+  private upsertHealthCard(id: string, sourceRef: string, checkId: string, title: string, summary: string, body: string) {
     this.store.upsertCard({
-      id: PLAN_CARD_ID, fingerprint: PLAN_CARD_ID, source: 'health', sourceRef: 'health:maintenance-plan',
+      id, fingerprint: id, source: 'health', sourceRef,
       workspace: this.config.workspaces[1]?.id ?? this.config.workspaces[0]?.id ?? 'workspace-b',
       kind: 'connector_alert', priority: 'high', basePriority: 'high', score: 90,
-      title, summary,
-      body: summary + `\n\nSign in to a subscription in T3 or wait for its room to come back. Settings shows the plan ${BRAND.name} uses.`,
+      title, summary, body,
       status: 'open', askCreatedAt: new Date().toISOString(), threadId: null, threadLink: null, threadTitle: null,
       sender: BRAND.name, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null,
       reversibleDefault: false, items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
-      appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId: 'maintenance-plan' },
+      appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId },
     });
   }
 
-  private closePlanCard() {
-    const card = this.store.getCardById(PLAN_CARD_ID);
-    if (card && card.status !== 'done') this.store.updateCardStatus(PLAN_CARD_ID, 'done', { resolutionNote: 'recovered_automatically' });
+  private closeCard(id: string) {
+    const card = this.store.getCardById(id);
+    if (card && card.status !== 'done') this.store.updateCardStatus(id, 'done', { resolutionNote: 'recovered_automatically' });
   }
 
   async run(taskId?: string, scheduled = false) {

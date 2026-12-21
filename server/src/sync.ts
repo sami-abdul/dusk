@@ -38,6 +38,7 @@ import {
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse } from './collectors/trackers.js';
 import type { LinkedAccountsProvider } from './linked-accounts/index.js';
+import { connectorName, dropChangedAccounts, linkedHealthCheck, refusedSummary, signInAlertCard } from './linked-accounts/index.js';
 import { classifyWorkspace, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
@@ -1303,7 +1304,10 @@ export class SyncEngine {
   ): void {
     this.store.transaction(() => {
       for (const [source, res] of reads) {
-        if (!res.error) this.store.replaceTrackerItems(source, res.items);
+        // A tracker the person disconnected takes its items with it, so its cards close below. A read
+        // that failed keeps what it had.
+        if (res.disconnected) this.store.replaceTrackerItems(source, []);
+        else if (!res.error) this.store.replaceTrackerItems(source, res.items);
       }
 
       // One card a workspace for the overdue and due-today items assigned to the operator.
@@ -1436,21 +1440,28 @@ export class SyncEngine {
     } catch {
       // Keep the settings files only.
     }
-    const [linearRes, planeRes, linkedRes] = await Promise.all([
+    let [linearRes, planeRes, linkedRes] = await Promise.all([
       collectLinearTrackers(this.config, linkedTrackers.linear),
       collectPlaneTrackers(this.config, linkedTrackers.plane),
       this.linkedAccounts?.collect(this.config).catch(() => null) ?? Promise.resolve(null),
     ]);
     // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
-    // accounts do, so the dead key is not sent again on every pass.
+    // accounts do, so the dead key is not sent again on every pass. Its one sign-in card is the
+    // linked account's, so the tracker's own health stays quiet. A refusal of a key the user replaced
+    // during the read files nothing.
+    const refusedLinked = new Set<'linear' | 'plane'>();
     for (const [source, res] of [['linear', linearRes], ['plane', planeRes]] as const) {
       if (!res.error || !/\bHTTP 40[13]\b/.test(res.error)) continue;
       try {
-        if (linkedTrackerKeyInUse(this.config, source, linkedTrackers[source])) this.linkedAccounts?.reportRefused(source);
+        if (linkedTrackerKeyInUse(this.config, source, linkedTrackers[source]) &&
+            this.linkedAccounts?.reportRefused(source, linkedTrackers[source]?.generation)) {
+          refusedLinked.add(source);
+        }
       } catch {
         // The alert waits for the next pass.
       }
     }
+    const linkedGeneration = (id: string) => this.linkedAccounts?.generation(id) ?? 0;
 
     const extraHealth: HealthCheck[] = [];
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
@@ -1575,6 +1586,14 @@ export class SyncEngine {
       okSummary: string,
       repairHint: string
     ) => {
+      // A refused linked key already has its sign-in card. A second alert would only repeat it. A
+      // read for an account that changed says nothing about the tracker, so its row stays as it was.
+      const source = id.replace(/^connector:/, '') as 'linear' | 'plane';
+      if (changedTrackers.has(source)) return;
+      if (error && refusedLinked.has(source)) {
+        this.trackerFailureSince.delete(id);
+        return;
+      }
       if (!error) {
         this.trackerFailureSince.delete(id);
         extraHealth.push({
@@ -1625,6 +1644,33 @@ export class SyncEngine {
         );
       }
     };
+
+    // An account disconnected or linked again since its read started: nothing it read is kept.
+    if (linkedRes) dropChangedAccounts(linkedRes, linkedGeneration);
+    const trackerReads = { linear: linearRes, plane: planeRes };
+    const changedTrackers = new Set<'linear' | 'plane'>();
+    for (const source of ['linear', 'plane'] as const) {
+      const access = linkedTrackers[source];
+      if (access?.generation === undefined || linkedGeneration(source) === access.generation) continue;
+      if (!linkedTrackerKeyInUse(this.config, source, access)) continue;
+      refusedLinked.delete(source);
+      changedTrackers.add(source);
+      // An error keeps the tracker's cards as they were. Its Health row stays as it was too.
+      trackerReads[source] = {
+        items: [],
+        error: `${connectorName(source)} changed accounts during the read. The next pass reads the new one.`,
+      };
+    }
+    [linearRes, planeRes] = [trackerReads.linear, trackerReads.plane];
+    for (const source of refusedLinked) {
+      const summary = refusedSummary(source);
+      extraHealth.push(linkedHealthCheck(source, 'broken', summary, nowIso));
+      extraAlertCards.push(signInAlertCard(source, summary, defaultAlertWs, nowIso));
+      linkedRes?.signInConnectorIds.add(source);
+      // The check after the last wait drops this card too if the account changes by then.
+      const generation = linkedTrackers[source]?.generation;
+      if (generation !== undefined) linkedRes?.generations.set(source, generation);
+    }
 
     if (linkedRes) {
       extraHealth.push(...linkedRes.health);
@@ -1868,6 +1914,9 @@ export class SyncEngine {
     const preservedHealth = storedHealth.filter((h) => {
       if (freshHealthIds.has(h.id)) return false;
       if (!linkedRes && this.linkedAccounts && h.id.startsWith('linked:')) return true;
+      // An account that changed during the read keeps its row until a read of the new one.
+      if (linkedRes?.changedConnectorIds.has(h.id.replace(/^linked:/, ''))) return true;
+      if (changedTrackers.has(h.id.replace(/^connector:/, '') as 'linear' | 'plane')) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;
@@ -1879,6 +1928,15 @@ export class SyncEngine {
     this.store.replaceHealthChecks(mergedHealth);
     this.store.replaceSubscriptions(mergedSubs);
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
+    // Checked again after the last wait: an account changed during it keeps its cards as they were.
+    if (linkedRes) {
+      const changed = dropChangedAccounts(linkedRes, linkedGeneration);
+      for (let i = extraAlertCards.length - 1; i >= 0; i--) {
+        if (changed.has(String(extraAlertCards[i].metadata.checkId ?? '').replace(/^linked:/, ''))) extraAlertCards.splice(i, 1);
+      }
+      // Cards an earlier version kept under ids without the site become these items' cards first.
+      this.store.adoptLegacyLinkedCards(linkedRes.legacyFingerprints);
+    }
 
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
     // WhatsApp was read before the waits above: keep only chats the user still allows now.
@@ -2008,7 +2066,7 @@ export class SyncEngine {
       // A sign-in card closes once its account works again or is disconnected.
       for (const card of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
         const id = /^auto-health:linked:(.+)$/.exec(card.id)?.[1];
-        if (id && !linkedRes.signInConnectorIds.has(id)) {
+        if (id && !linkedRes.signInConnectorIds.has(id) && !linkedRes.changedConnectorIds.has(id)) {
           this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'recovered_automatically' });
         }
       }
