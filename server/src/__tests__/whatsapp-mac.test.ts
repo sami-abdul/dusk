@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWhatsAppMacAdapter, type WhatsAppMacPaths } from '../adapters/whatsapp-mac.js';
+import { classifyStoredCommsItem } from '../collectors/comms.js';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { createApp } from '../index.js';
@@ -387,6 +388,11 @@ describe('WhatsApp intake', () => {
     const [item] = mac.collect(NOW).items;
     expect(item.messages?.at(-1)?.text).toBe('[Voice note]');
     expect(item).toMatchObject({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+
+    // The tidy-up reads the stored item with the same rule, while a vault log's stub still waits on nobody.
+    expect(classifyStoredCommsItem(item)).toMatchObject({ state: 'needs_reply', waitReason: null });
+    const fromVault = { ...item, conversationKey: 'whatsapp:2026-12-20-jordan-lee', sourceFile: '2026-12-20-jordan-lee-whatsapp.md' };
+    expect(classifyStoredCommsItem(fromVault)).toMatchObject({ state: 'waiting', waitReason: 'bridge_stub' });
   });
 
   it('drops conversations read before a Disconnect or a changed choice', () => {
@@ -475,5 +481,36 @@ describe('WhatsApp routes', () => {
     expect(off.json()).toMatchObject({ state: 'not_connected' });
     const after = (await app.inject({ method: 'GET', url: '/api/snapshot' })).json() as { comms: CommsItem[] };
     expect(after.comms.filter((item) => item.conversationKey?.startsWith('whatsapp-mac:'))).toEqual([]);
+  });
+
+  it('keeps a voice note waiting on the user through the tidy-up and the next read', async () => {
+    buildFixture();
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(31, 2, 0, null, minutesAgo(1), 3, null, 'S31');
+    db.close();
+    const app = await start('darwin');
+    await app.inject({ method: 'POST', url: '/api/whatsapp/connect' });
+    await app.inject({ method: 'PUT', url: '/api/whatsapp/selection', payload: { allChats: false, chatIds: [OTHER] } });
+    const voiceNote = async () => {
+      const snapshot = (await app.inject({ method: 'GET', url: '/api/snapshot' })).json() as { comms: CommsItem[] };
+      return snapshot.comms.find((item) => item.conversationKey === `whatsapp-mac:${OTHER}`);
+    };
+    const sync = async () => {
+      vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+      try {
+        await (await app.inject({ method: 'POST', url: '/api/sync' })).json();
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    await sync();
+    expect(await voiceNote()).toMatchObject({ state: 'needs_reply', preview: expect.stringContaining('[Voice note]') });
+
+    const tidy = await app.inject({ method: 'POST', url: '/api/automation/run', payload: { taskId: 'reconcile_comms' } });
+    expect(tidy.statusCode).toBe(200);
+    expect(await voiceNote()).toMatchObject({ state: 'needs_reply', waitReason: null });
+
+    await sync();
+    expect(await voiceNote()).toMatchObject({ state: 'needs_reply', waitReason: null });
   });
 });

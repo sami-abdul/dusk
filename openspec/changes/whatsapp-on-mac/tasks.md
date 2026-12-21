@@ -8,6 +8,7 @@
 - [x] 2.2 Add the read-only reader with the schema check, Full Disk Access detection and change detection in `server/src/adapters/whatsapp-mac.ts`, with tests on synthetic fixture databases
 - [x] 2.3 Add the settings and intake in `server/src/whatsapp/`, feed chosen chats into Comms from `server/src/sync.ts`, and remove deselected chats' rows through `server/src/db.ts`, with tests
 - [x] 2.4 Add the `/api/whatsapp` routes and wire them in `server/src/index.ts`, with route tests on Linux and on a simulated Mac
+- [x] 2.5 Give the first read and the scheduled tidy-up one rule for media labels, so a WhatsApp photo or voice note from the Mac app keeps waiting on a reply while a vault log's bridge stub is still cleared, with a test through the tidy-up and a second read
 
 ## 3. Catalog
 
