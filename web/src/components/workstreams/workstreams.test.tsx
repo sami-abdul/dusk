@@ -144,7 +144,7 @@ describe('tracker tab', () => {
     expect(empty).not.toMatch(/Payments|Tickets|Morgan|Connectors/);
     const first = render(<WorkstreamsBoard {...board} data={{ ...data, configured: [], workstreams: [] }} />);
     expect(first).toContain('No issue tracker set up');
-    expect(first).toContain('Items from accounts linked in Connectors show up in Needs You instead.');
+    expect(first).toContain('Connect Linear or Plane in Settings, Connectors to see your issues and pull requests here.');
     const partial = render(<WorkstreamsBoard {...board} data={{ ...data, unavailable: ['github'] }} />);
     expect(partial).toContain('Could not refresh GitHub');
     expect(partial).toContain('Payments');

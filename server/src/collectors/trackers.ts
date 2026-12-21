@@ -381,7 +381,7 @@ interface PlaneMemberRaw {
 function resolvePlaneAccess(
   config: RuntimeConfig,
   linked?: LinkedTrackerAccess | null
-): { baseUrl: string; workspace: string; headers: Record<string, string> } | { error: string } {
+): { baseUrl: string; workspace: string; headers: Record<string, string>; linkedKey: boolean } | { error: string } {
   const fileKey = readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']);
   const useLinked = !fileKey && Boolean(linked?.headers);
   const baseUrl = (useLinked ? linked?.baseUrl : null) || config.planeBaseUrl || (useLinked ? 'https://api.plane.so' : '');
@@ -389,7 +389,7 @@ function resolvePlaneAccess(
   if (!baseUrl || !workspace) return { error: 'Plane workspace not configured' };
   if (!fileKey && !useLinked) return { error: 'Plane API key file not configured' };
   const headers: Record<string, string> = fileKey ? { 'X-API-Key': fileKey } : { ...linked!.headers };
-  return { baseUrl, workspace, headers };
+  return { baseUrl, workspace, headers, linkedKey: useLinked };
 }
 
 export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<{
@@ -398,7 +398,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
 }> {
   const access = resolvePlaneAccess(config, linked);
   if ('error' in access) return { items: [], error: access.error };
-  const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders } = access;
+  const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders, linkedKey } = access;
 
   const todayPkt = getTodayPkt();
   // Module membership is read only when a workspace claims work items by module.
@@ -545,6 +545,27 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
     let myMemberId: string | null = null;
     let myMemberMatchRank: 0 | 1 | 2 = 0;
     let myMemberCandidates: string[] = [];
+    // A key linked in Connectors belongs to one Plane user, so it names the user itself. A host set
+    // up with a settings file keeps matching the config's operator email or names.
+    let keyOwnerId: string | null = null;
+    let keyOwnerError: string | null = null;
+    if (linkedKey) {
+      try {
+        const meRes = await fetch(`${planeBaseUrl.replace(/\/$/, '')}/api/v1/users/me/`, {
+          headers, redirect: 'error', signal: AbortSignal.timeout(10000),
+        });
+        if (meRes.status === 401 || meRes.status === 403) return { items: [], error: `Plane HTTP ${meRes.status}` };
+        if (meRes.ok) {
+          const me = (await meRes.json()) as { id?: unknown } | null;
+          if (typeof me?.id === 'string' && me.id) keyOwnerId = me.id;
+        } else {
+          keyOwnerError = `HTTP ${meRes.status}`;
+        }
+      } catch (err) {
+        // Fall back to the config's operator email or names below.
+        keyOwnerError = (err as Error).message;
+      }
+    }
     try {
       let memUrl: string | null = `${base}/members/`;
       let memPages = 0;
@@ -628,11 +649,16 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
       if (membersMap.size === 0) {
         return { items: [], error: 'Plane members list empty' };
       }
+      if (keyOwnerId && membersMap.has(keyOwnerId)) {
+        myMemberCandidates = [keyOwnerId];
+      }
       if (myMemberCandidates.length > 1) {
         return { items: [], error: 'Plane operator match is ambiguous across multiple members' };
       }
       myMemberId = myMemberCandidates[0] ?? null;
       if (!myMemberId) {
+        // On a new install the key's owner is the only match, so say why it could not be read.
+        if (keyOwnerError) return { items: [], error: `Plane users/me unavailable (${keyOwnerError})` };
         return { items: [], error: 'Plane operator could not be matched in members' };
       }
     } catch (err) {

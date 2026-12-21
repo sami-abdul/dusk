@@ -10,20 +10,32 @@ export const runGhApi: GhApi = (path) =>
       'gh',
       ['api', '--include', path],
       { timeout: READ_TIMEOUT_MS, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' } },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
         if (err && err.code === 'ENOENT') return resolve(null);
-        const text = String(stdout);
-        const status = Number(/^HTTP\/[\d.]+ (\d{3})/.exec(text)?.[1] ?? (err ? 500 : 200));
-        const split = text.search(/\r?\n\r?\n/);
-        let body: unknown = null;
-        try {
-          body = JSON.parse(split >= 0 ? text.slice(split).trim() : text);
-        } catch {
-          body = null;
-        }
-        resolve({ status, body });
+        resolve(parseGhApiOutput(String(stdout), String(stderr), err ? (typeof err.code === 'number' ? err.code : 1) : 0));
       }
     );
   });
 
+/**
+ * Reads what `gh api --include` printed. A CLI that is installed but signed out prints no answer,
+ * exits with 4 and asks for `gh auth login`: that reads as 401, so the account asks for a new
+ * sign-in rather than reporting a server error.
+ */
+export function parseGhApiOutput(stdout: string, stderr: string, exitCode: number): { status: number; body: unknown } {
+  const text = stdout;
+  const statusLine = /^HTTP\/[\d.]+ (\d{3})/.exec(text)?.[1];
+  if (!statusLine && exitCode !== 0 && (exitCode === 4 || /gh auth login|not logged in|authentication required/i.test(stderr))) {
+    return { status: 401, body: null };
+  }
+  const status = Number(statusLine ?? (exitCode !== 0 ? 500 : 200));
+  const split = text.search(/\r?\n\r?\n/);
+  let body: unknown = null;
+  try {
+    body = JSON.parse(split >= 0 ? text.slice(split).trim() : text);
+  } catch {
+    body = null;
+  }
+  return { status, body };
+}

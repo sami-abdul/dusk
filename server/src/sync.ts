@@ -2002,7 +2002,7 @@ export class SyncEngine {
     }
     if (linkedRes) {
       this.store.resolveStaleLinkedItems(
-        new Set(linkedRes.cards.map((c) => c.fingerprint)),
+        linkedRes.seenFingerprints,
         linkedRes.settledConnectorIds
       );
       // A sign-in card closes once its account works again or is disconnected.
