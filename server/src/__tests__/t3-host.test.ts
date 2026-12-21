@@ -2190,6 +2190,7 @@ describe('This device joins Connections on its own', () => {
     vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
       ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
     const notify = vi.spyOn(SyncEngine.prototype, 'notifyCards');
+    const recorded = vi.spyOn(EnvironmentAskStore.prototype, 'record');
     for (const reads of [true, false]) {
       const host = await mockServer('dev-laptop');
       const t3 = localT3(host);
@@ -2202,12 +2203,14 @@ describe('This device joins Connections on its own', () => {
       writeFileSync(t3.reader, gated(gate, reads), { mode: 0o755 });
       writeFileSync(path.join(t3.dir, 'statev2.sqlite'), '');
       notify.mockClear();
+      recorded.mockClear();
       const second = await boot(dbPath, t3, { t3EnvironmentId: host.id });
       const cards = async () => (await second.call('GET', '/feed')).body.cards as InboxCard[];
       const streamed = () => notify.mock.calls.flatMap(([sent]) => sent).filter((card) => card.id.startsWith('@' + host.id + '/'));
-      // The stream has sent its ask, and the reader has not answered yet.
-      await vi.waitFor(() => expect(second.store.db.prepare('SELECT COUNT(*) AS n FROM environment_asks').get()).toEqual({ n: 1 }),
+      // The first boot can leave the row behind. Wait for this boot to process the stream.
+      await vi.waitFor(() => expect(recorded.mock.calls.some(([ask]) => ask.environmentId === host.id)).toBe(true),
         { timeout: 5000 });
+      expect(second.store.db.prepare('SELECT COUNT(*) AS n FROM environment_asks').get()).toEqual({ n: 1 });
       expect(localHistoryState({ t3HistoryBin: t3.reader, t3DataDir: t3.dir })).toBe('unknown');
       expect(await cards()).toEqual([]);
       expect(streamed()).toEqual([]);
