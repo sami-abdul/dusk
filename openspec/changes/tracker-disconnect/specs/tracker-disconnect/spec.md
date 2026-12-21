@@ -2,15 +2,19 @@
 
 ### Requirement: Disconnect stops a tracker's settings-file key everywhere
 
-When the person disconnects Linear or Plane, the system SHALL stop reading that tracker's settings-file key in every reader and writer until the person connects it again, and SHALL keep that choice across a restart. The system MUST NOT edit or delete the settings file.
+When the person disconnects Linear or Plane, the system SHALL stop reading that tracker's settings-file key in every reader and writer until the person connects it again with that file, and SHALL keep that choice across a restart. The system MUST NOT edit or delete the settings file.
 
 #### Scenario: Disconnect after reading a settings file
 - **WHEN** Linear is read through `linear.env` and the person presses Disconnect
 - **THEN** the next sync, Workstreams read and tracker change send no request with the file's key
 
-#### Scenario: Connect again
-- **WHEN** the person connects the tracker again in any way
+#### Scenario: Connect again with the settings file
+- **WHEN** the person connects the tracker again with its settings file
 - **THEN** the settings-file key is read again
+
+#### Scenario: Connect again with a key or sign-in
+- **WHEN** the person connects the tracker again with a pasted key or a sign-in
+- **THEN** that key or sign-in is used and the settings-file key stays ignored
 
 #### Scenario: Never disconnected
 - **WHEN** an install reads a settings file and the person never pressed Disconnect

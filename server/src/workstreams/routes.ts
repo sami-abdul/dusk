@@ -53,7 +53,7 @@ export function registerTrackerWorkstreamsRoutes(
   }
   /** Reads the trackers now and tells open windows, as after a Disconnect. */
   const refreshNow = async (): Promise<void> => {
-    const snapshot = await read(true);
+    const snapshot = await tracker.reload();
     broadcast?.({ changed: [], syncedAt: snapshot.syncedAt });
   };
   app.get(url, (_req, reply) => respond(reply, read()));

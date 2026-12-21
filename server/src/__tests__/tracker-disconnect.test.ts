@@ -176,6 +176,21 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     expect(trackerCards(fx.store)).toEqual([]);
   });
 
+  it('a key pasted after a Disconnect is used, and the old file key stays ignored', async () => {
+    const fx = fixture();
+    const linear = fakeLinear();
+    await fx.runtime.oauthManager.revoke('linear');
+    fx.runtime.tokenStore.setToken({
+      connectorId: 'linear', accessToken: 'pasted-linear-key', tokenType: 'api_key', scope: '', scopes: [], expiresAt: null,
+      obtainedAt: new Date().toISOString(), accountLabel: 'Operator', authMode: 'api_key',
+    });
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    expect(fx.runtime.connectorStore.isFileKeyIgnored('linear')).toBe(true);
+    await fx.engine.syncNow(false);
+    expect(linear.keys).toContain('pasted-linear-key');
+    expect(linear.keys).not.toContain('file-linear-key');
+  });
+
   it('an install that never pressed Disconnect keeps reading its settings files', async () => {
     const fx = fixture();
     const linear = fakeLinear();
@@ -223,6 +238,33 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     expect(linear.keys.every((k) => k === 'Bearer linked')).toBe(true);
     expect(linkedTrackerKeyInUse(ignored, 'linear', { authorization: 'Bearer linked' })).toBe(true);
     expect(linkedTrackerKeyInUse(ignored, 'plane', { headers: { 'X-API-Key': 'k' } })).toBe(true);
+  });
+
+  it('Workstreams keeps nothing from a read that started before the Disconnect', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let ignored = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const request = vi.fn(async () => {
+      await gate;
+      return Response.json({ data: { viewer: { id: 'v' }, issues: { nodes: [], pageInfo: { hasNextPage: false } } } });
+    }) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: '', planeWorkspaceSlug: '', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const] }],
+      trackerFileKeyIgnored: () => ignored,
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: (_f, names) => (names.includes('LINEAR_API_KEY') ? 'file-key' : null),
+      linkedAccess: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+    });
+    const before = service.get();
+    ignored = true;
+    const after = service.reload();
+    release();
+    expect((await before).configured).toEqual(['linear']);
+    expect((await after).configured).toEqual([]);
+    expect((await service.get()).configured).toEqual([]);
   });
 
   it('Workstreams skips the ignored file key', async () => {

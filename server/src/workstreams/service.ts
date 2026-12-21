@@ -147,10 +147,15 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     };
   }
 
+  /** Bumped when the keys change, so a read that started before keeps none of its result. */
+  let generation = 0;
+
   function get(force = false) {
     if (pending) return pending;
     if (!force && snapshot && now() < expiresAt) return Promise.resolve(snapshot);
+    const startedIn = generation;
     pending = refresh().then(({ result, cold, retryMs }) => {
+      if (startedIn !== generation) return result;
       snapshot = result;
       expiresAt = now() + retryMs;
       coolUntil = cold ? expiresAt : 0;
@@ -160,8 +165,20 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     return pending;
   }
 
+  /**
+   * Reads again with the keys as they are now, as after a Disconnect. A read already running started
+   * with the old keys, so its result is not kept; this waits for it and then reads afresh.
+   */
+  function reload(): Promise<SourceSnapshot> {
+    generation++;
+    expiresAt = 0;
+    const running = pending;
+    return (running ? running.then(() => undefined, () => undefined) : Promise.resolve()).then(() => get(true));
+  }
+
   return {
     get,
+    reload,
     /** The last read, however old. Asks the trackers only when there has been none. */
     latest: () => snapshot ? Promise.resolve(snapshot) : get(),
     /**

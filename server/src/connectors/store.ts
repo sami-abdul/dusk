@@ -207,8 +207,9 @@ export class ConnectorStore {
   }): ConnectorStateRow {
     const existing = this.getConnector(input.id);
     const now = input.updatedAt ?? new Date().toISOString();
-    // Connecting again, in any way, lifts a Disconnect's hold on the settings-file key.
-    if (input.status === 'connected') this.clearFileKeyIgnored(input.id);
+    // Only connecting with the settings file again lifts a Disconnect's hold on that file's key. A
+    // key or sign-in connected instead is used on its own, so the old file key cannot win over it.
+    if (input.status === 'connected' && input.authMode === 'settings_file') this.clearFileKeyIgnored(input.id);
     const next: ConnectorStateRow = {
       id: input.id,
       tier: input.tier,
@@ -285,10 +286,6 @@ export class ConnectorStore {
   // ---- connector_generations table ----
 
   /**
-   * Each disconnect starts a new generation. Work that began under an older one, such as a token
-   * exchange, a refresh or a health check still in flight, must not write its result.
-   */
-  /**
    * Whether the person pressed Disconnect on this connector and has not connected it since. While it
    * holds, Dusk reads no key from the connector's settings file, which it never edits. An install
    * that never pressed Disconnect has no row and keeps reading the file.
@@ -307,6 +304,10 @@ export class ConnectorStore {
     this.db.prepare('DELETE FROM connector_file_key_ignored WHERE connector_id = ?').run(connectorId);
   }
 
+  /**
+   * Each disconnect starts a new generation. Work that began under an older one, such as a token
+   * exchange, a refresh or a health check still in flight, must not write its result.
+   */
   getGeneration(connectorId: string): number {
     const row = this.db
       .prepare('SELECT generation FROM connector_generations WHERE connector_id = ?')

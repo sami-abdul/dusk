@@ -4,10 +4,10 @@ Pressing Disconnect on Linear or Plane showed the tracker as disconnected in Set
 
 ## What Changes
 
-- Disconnect on any connector records that the person disconnected it, in the connector store, so it survives a restart. Connecting again in any way clears it.
+- Disconnect on any connector records that the person disconnected it, in the connector store, so it survives a restart. Connecting again with the settings file clears it; a key or sign-in connected instead is used while the file key stays ignored.
 - While that holds for Linear or Plane, no reader or writer uses its settings-file key: Needs You sync, Workstreams, tracker changes from a card, and the linked-key check. The settings file is never edited or deleted.
 - A tracker read with no key on a disconnected tracker removes that tracker's stored items, so its triage cards close. A failed or timed-out read still keeps them.
-- Disconnect on Linear or Plane starts a sync and a Workstreams read at once.
+- Disconnect on Linear or Plane starts a sync and a Workstreams read at once, and a Workstreams read that started before the Disconnect keeps nothing.
 - An install that reads a settings file and never pressed Disconnect works as before.
 
 ## Impact
