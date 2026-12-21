@@ -103,7 +103,7 @@ export class SyncEngine {
   /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
   environmentThreadWorkspace?: (key: string) => string | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
-  whatsapp?: Pick<WhatsAppIntake, 'collect'>;
+  whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -1847,7 +1847,9 @@ export class SyncEngine {
     const refreshedEvalByThread = await this.reconcileT3AnsweredAndDrafts(t3Res, initialDispatchIds);
 
     // Upsert comms (vault inbound + T3 outbound drafts) and retire superseded hourly snapshots & drafts
-    for (const c of [...vaultComms, ...whatsappComms, ...t3Res.draftComms]) {
+    // WhatsApp was read before the waits above: keep only chats the user still allows now.
+    const allowedWhatsappComms = this.whatsapp?.keepChosen(whatsappComms) ?? [];
+    for (const c of [...vaultComms, ...allowedWhatsappComms, ...t3Res.draftComms]) {
       this.store.upsertCommsItem(c);
     }
     if (vaultCommsRes.scannedOk) {

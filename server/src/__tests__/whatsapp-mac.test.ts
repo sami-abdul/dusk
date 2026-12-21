@@ -254,6 +254,9 @@ describe('Full Disk Access help', () => {
     expect(help.steps.join(' ')).toMatch(/Full Disk Access/);
     expect(help.steps.join(' ')).toMatch(/Quit Terminal and open it again/);
     expect(fullDiskAccessHelp({ __CFBundleIdentifier: 'com.googlecode.iterm2' }, '/x').appName).toBe('iTerm');
+    // A multiplexer or an unknown app cannot be granted by name.
+    expect(fullDiskAccessHelp({ TERM_PROGRAM: 'tmux' }, '/x').appName).toBe('Node.js');
+    expect(fullDiskAccessHelp({ __CFBundleIdentifier: 'com.example.unknown' }, '/x').appName).toBe('Node.js');
   });
 
   it('names the Node.js program for a background service', () => {
@@ -351,6 +354,34 @@ describe('WhatsApp intake', () => {
     expect(after).toMatchObject({ state: 'not_connected', connected: false, selection: { allChats: false, chatIds: [] } });
     expect(stored()).toEqual([]);
     expect(mac.collect(NOW).items).toEqual([]);
+  });
+
+  it('waits on the user when the person last sent a voice note or a photo', () => {
+    buildFixture();
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWAMESSAGE VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(31, 2, 0, null, minutesAgo(1), 3, null, 'S31');
+    db.close();
+    const mac = intake();
+    mac.connect();
+    mac.setSelection({ allChats: false, chatIds: [OTHER] });
+    const [item] = mac.collect(NOW).items;
+    expect(item.messages?.at(-1)?.text).toBe('[Voice note]');
+    expect(item).toMatchObject({ direction: 'inbound', state: 'needs_reply', waitReason: null });
+  });
+
+  it('drops conversations read before a Disconnect or a changed choice', () => {
+    buildFixture();
+    const mac = intake();
+    mac.connect();
+    mac.setSelection({ allChats: false, chatIds: [PERSON, GROUP] });
+    const read = mac.collect(NOW).items;
+    expect(read).toHaveLength(2);
+    mac.setSelection({ allChats: false, chatIds: [GROUP] });
+    expect(mac.keepChosen(read).map((item) => item.conversationKey)).toEqual([`whatsapp-mac:${GROUP}`]);
+    mac.setSelection({ allChats: true, chatIds: [] });
+    expect(mac.keepChosen(read)).toHaveLength(2);
+    mac.disconnect();
+    expect(mac.keepChosen(read)).toEqual([]);
   });
 
   it('keeps stored chats and reads nothing when the schema differs', () => {

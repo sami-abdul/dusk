@@ -42,6 +42,8 @@ const MEDIA_LABELS: Record<number, string> = {
   11: '[Video]',
   15: '[Sticker]',
 };
+/** The labels a media message with no text gets, so a reader can tell them from typed text. */
+export const MEDIA_LABEL_TEXTS: ReadonlySet<string> = new Set(Object.values(MEDIA_LABELS));
 
 export interface WhatsAppMacPaths {
   dbPath: string;

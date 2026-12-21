@@ -53,6 +53,8 @@ describe('WhatsAppConnectPanel', () => {
     expect(html).toContain('href="x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"');
     expect(html).toContain('<li>Turn on Terminal.</li>');
     expect(html).toContain('Try again');
+    // The user already connected, so they can withdraw it before the read ever works.
+    expect(html).toContain('Disconnect WhatsApp');
   });
 
   it('shows the chat picker with select all, groups and archived chats', () => {

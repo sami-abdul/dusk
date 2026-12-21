@@ -137,6 +137,19 @@ export function WhatsAppConnectPanel({
     </Button>
   );
 
+  const disconnectButton = (
+    <Button
+      type="button"
+      size="compact"
+      variant="ghost"
+      loading={busy === 'disconnect'}
+      disabled={busy !== null}
+      onClick={() => void disconnect()}
+    >
+      Disconnect WhatsApp
+    </Button>
+  );
+
   return (
     <section
       data-whatsapp-panel
@@ -178,7 +191,12 @@ export function WhatsAppConnectPanel({
         </div>
       )}
 
-      {status?.state === 'not_installed' && <div className="flex gap-2">{tryAgain}</div>}
+      {status?.state === 'not_installed' && (
+        <div className="flex gap-2">
+          {tryAgain}
+          {status.connected && disconnectButton}
+        </div>
+      )}
 
       {status?.state === 'needs_full_disk_access' && status.fullDiskAccess && (
         <div data-whatsapp-fda className="space-y-2.5">
@@ -192,6 +210,7 @@ export function WhatsAppConnectPanel({
               <a href={status.fullDiskAccess.settingsUrl}>Open Full Disk Access settings</a>
             </Button>
             {tryAgain}
+            {status.connected && disconnectButton}
           </div>
         </div>
       )}
@@ -199,16 +218,7 @@ export function WhatsAppConnectPanel({
       {(status?.state === 'schema_mismatch' || status?.state === 'unreadable') && (
         <div className="flex flex-wrap gap-2">
           {tryAgain}
-          <Button
-            type="button"
-            size="compact"
-            variant="ghost"
-            disabled={busy !== null}
-            loading={busy === 'disconnect'}
-            onClick={() => void disconnect()}
-          >
-            Disconnect WhatsApp
-          </Button>
+          {disconnectButton}
         </div>
       )}
 
@@ -282,16 +292,7 @@ export function WhatsAppConnectPanel({
             >
               Save choice
             </Button>
-            <Button
-              type="button"
-              size="compact"
-              variant="ghost"
-              loading={busy === 'disconnect'}
-              disabled={busy !== null}
-              onClick={() => void disconnect()}
-            >
-              Disconnect WhatsApp
-            </Button>
+            {disconnectButton}
           </div>
         </div>
       )}

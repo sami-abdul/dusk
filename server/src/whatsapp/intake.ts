@@ -4,7 +4,9 @@ import {
   FULL_DISK_ACCESS_SETTINGS_URL, WHATSAPP_MAC_KEY_PREFIX, whatsappMacConversationKey,
   type FullDiskAccessHelp, type WhatsAppChatsResponse, type WhatsAppSelection, type WhatsAppStatusResponse,
 } from '@dusk/shared/whatsapp';
-import type { WhatsAppConversation, WhatsAppMacAdapter, WhatsAppReadFailure } from '../adapters/whatsapp-mac.js';
+import {
+  MEDIA_LABEL_TEXTS, type WhatsAppConversation, type WhatsAppMacAdapter, type WhatsAppReadFailure,
+} from '../adapters/whatsapp-mac.js';
 import { classifyCommsAttention } from '../collectors/comms.js';
 import { classifyWorkspace } from '../config.js';
 import type { Store } from '../db.js';
@@ -43,7 +45,9 @@ const KNOWN_APPS: Record<string, string> = {
 export function fullDiskAccessHelp(env: NodeJS.ProcessEnv, executablePath: string): FullDiskAccessHelp {
   const bundle = env.__CFBundleIdentifier?.trim();
   const term = env.TERM_PROGRAM?.trim();
-  const fromApp = (bundle && KNOWN_APPS[bundle]) || (term && KNOWN_APPS[term]) || bundle || term || '';
+  // Only an app people can find in Applications is named. Anything else, such as tmux or an unknown
+  // bundle ID, falls back to the Node.js program, which can always be added by its path.
+  const fromApp = (bundle && KNOWN_APPS[bundle]) || (term && KNOWN_APPS[term]) || '';
   const name = BRAND.name;
   if (fromApp) {
     return {
@@ -225,6 +229,18 @@ export class WhatsAppIntake {
     return { items: result.value.map((conversation) => this.toItem(conversation)), ok: true };
   }
 
+  /**
+   * The items still allowed now. A sync pass reads early and stores late, so a Disconnect or a
+   * changed choice in between must not bring back conversations the user just took out.
+   */
+  keepChosen(items: readonly CommsItem[]): CommsItem[] {
+    const settings = this.settings();
+    if (!this.adapter.isMac() || settings.connectedAt === null) return [];
+    if (settings.allChats) return [...items];
+    const chosen = new Set(settings.chatIds.map(whatsappMacConversationKey));
+    return items.filter((item) => typeof item.conversationKey === 'string' && chosen.has(item.conversationKey));
+  }
+
   private toItem({ chat, messages }: WhatsAppConversation): CommsItem {
     const commsMessages: CommsMessage[] = messages.map((message) => ({
       id: message.id,
@@ -234,14 +250,20 @@ export class WhatsAppIntake {
       text: message.text,
     }));
     const last = commsMessages.at(-1)!;
+    // The vault rules read a bracketed note such as `[Photo]` as a bridge stub that waits on nobody.
+    // Here it is a real photo or voice note the person sent, so the rules see it without brackets.
+    const forAttention = commsMessages.map((message) =>
+      MEDIA_LABEL_TEXTS.has(message.text) ? { ...message, text: message.text.slice(1, -1) } : message
+    );
+    const attentionLast = forAttention.at(-1)!;
     const attention = classifyCommsAttention({
       channel: 'WhatsApp',
       parsed: {
-        lastSender: last.sender,
-        lastLine: last.text,
+        lastSender: attentionLast.sender,
+        lastLine: attentionLast.text,
         tailBlock: '',
-        isOperatorLast: last.isOperator,
-        messages: commsMessages,
+        isOperatorLast: attentionLast.isOperator,
+        messages: forAttention,
       },
       operatorNames: [],
     });
