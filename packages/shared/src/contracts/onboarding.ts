@@ -276,6 +276,52 @@ export function machineClusterId(id: string): string {
   return `${id}:machine`;
 }
 
+/** True for a paired machine's workspace ID, as `machineClusterId` makes it. */
+export function isMachineClusterId(id: string): boolean {
+  return id.endsWith(':machine');
+}
+
+/**
+ * Saved choices as they apply to these clusters. A machine's workspace once had its name's plain ID,
+ * and now has `machineClusterId` of it. A choice saved under the plain ID is moved to the machine's
+ * ID when this scan has the machine and no workspace with the plain ID, unless a choice was already
+ * saved under the machine's ID, which wins. Choices for workspaces this scan lacks are kept as they
+ * are. Showing and editing both go through this.
+ */
+export function resolveClusterOverrides(
+  clusters: readonly Pick<WorkspaceCluster, 'id'>[],
+  overrides: readonly WorkspaceClusterOverride[]
+): WorkspaceClusterOverride[] {
+  const ids = new Set(clusters.map((c) => c.id));
+  const saved = new Set(overrides.map((o) => o.clusterId));
+  const translate = (id: string): string => (!ids.has(id) && ids.has(machineClusterId(id)) ? machineClusterId(id) : id);
+  const out: WorkspaceClusterOverride[] = [];
+  // Merges kept so far. A translated merge can close a loop with one saved under a machine's own ID,
+  // which would hide both workspaces and which the server refuses, so such a merge is dropped.
+  const edges = new Map<string, string>();
+  const loops = (from: string, into: string): boolean => {
+    const seen = new Set<string>();
+    for (let cursor: string | undefined = into; cursor !== undefined && !seen.has(cursor); cursor = edges.get(cursor)) {
+      if (cursor === from) return true;
+      seen.add(cursor);
+    }
+    return false;
+  };
+  for (const o of overrides) {
+    const clusterId = translate(o.clusterId);
+    if (clusterId !== o.clusterId && saved.has(clusterId)) continue;
+    const next: WorkspaceClusterOverride = { clusterId };
+    if (o.label) next.label = o.label;
+    const into = o.mergeInto ? translate(o.mergeInto) : undefined;
+    if (into && into !== clusterId && !loops(clusterId, into)) {
+      next.mergeInto = into;
+      edges.set(clusterId, into);
+    }
+    if (next.label || next.mergeInto) out.push(next);
+  }
+  return out;
+}
+
 /**
  * Renames clusters, then folds merged clusters into their targets. A merge whose target no longer
  * exists is ignored rather than hiding threads. The browser applies it so a change shows at once;
@@ -286,20 +332,12 @@ export function applyClusterOverrides(
   overrides: readonly WorkspaceClusterOverride[]
 ): WorkspaceCluster[] {
   const byId = new Map(clusters.map((c) => [c.id, { ...c, mergedFrom: [...c.mergedFrom] }]));
-  // A machine's workspace once had its name's plain ID. A choice saved under that ID still finds the
-  // machine, unless a project now has the ID or a choice was saved under the machine's own ID.
-  const direct = new Set(overrides.map((o) => o.clusterId));
-  const resolve = (id: string): string => {
-    const machine = machineClusterId(id);
-    return !byId.has(id) && byId.has(machine) && !direct.has(machine) ? machine : id;
-  };
   const mergeInto = new Map<string, string>();
-  for (const o of overrides) {
-    const id = resolve(o.clusterId);
-    const cluster = byId.get(id);
+  for (const o of resolveClusterOverrides(clusters, overrides)) {
+    const cluster = byId.get(o.clusterId);
     if (!cluster) continue;
     if (o.label) cluster.label = o.label;
-    if (o.mergeInto) mergeInto.set(id, byId.has(o.mergeInto) ? o.mergeInto : byId.has(machineClusterId(o.mergeInto)) ? machineClusterId(o.mergeInto) : o.mergeInto);
+    if (o.mergeInto) mergeInto.set(o.clusterId, o.mergeInto);
   }
   const finalTarget = (id: string): string | null => {
     const seen = new Set<string>([id]);
