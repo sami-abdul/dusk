@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
 import { loadConfig } from '../config.js';
 import { Store } from '../db.js';
 import { OnboardingStore } from '../onboarding/store.js';
-import { AutomationService, PLAN_CARD_ID } from '../services/automation.js';
+import { AutomationService, PICK_CARD_ID, PLAN_CARD_ID, WAITING_NOTE } from '../services/automation.js';
 import { MaintenancePlanner } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
@@ -58,16 +59,28 @@ function setup(t3: () => T3ProviderLimits[] | null) {
 }
 
 describe('tidying plan at run time', () => {
-  it('picks the plan with the most room on upgrade and says so in Settings', async () => {
-    const { automation } = setup(() => [limits('claude-main', 70), limits('codex-main', 20)]);
+  it('offers the plan with the most room on upgrade, and saves only the operator\'s pick', async () => {
+    const { automation, store } = setup(() => [limits('claude-main', 70), limits('codex-main', 20)]);
     expect(automation.settings).toMatchObject({ provider: '', providerNote: null });
-    const plan = await automation.choosePlan();
-    expect(plan).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null });
-    expect(automation.settings).toMatchObject({ provider: 'codex-main', model: 'gpt-mini' });
-    expect(automation.settings.providerNote).toMatch(/picked Codex for tidying because it had the most room left \(80%\)/);
+    expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
+    expect(automation.settings).toMatchObject({ provider: '', suggestedPlan: { provider: 'codex-main', model: 'gpt-mini' } });
+    expect(automation.settings.providerNote).toBe(WAITING_NOTE);
+    expect(store.getCardById(PICK_CARD_ID)?.body).toMatch(/Codex has the most room \(80% left\)/);
     // The operator's own pick clears the note.
     automation.update({ provider: 'claude-main', model: 'small-haiku' });
     expect(automation.settings.providerNote).toBeNull();
+  });
+
+  it('loads a plan an earlier build saved by itself as no plan', () => {
+    const store = new Store(':memory:');
+    store.setMeta('automation_settings', JSON.stringify({
+      provider: 'codex-main', model: 'gpt-mini', providerNote: `${BRAND.name} picked Codex for tidying because it had the most room left (80%). Pick another plan here at any time.`,
+    }));
+    const automation = new AutomationService(store, config(), () => ({}) as never);
+    expect(automation.settings).toMatchObject({ provider: '', model: '', providerNote: WAITING_NOTE });
+    // A plan the operator picked loads as it is.
+    store.setMeta('automation_settings', JSON.stringify({ provider: 'codex-main', model: 'gpt-mini', providerNote: null }));
+    expect(new AutomationService(store, config(), () => ({}) as never).settings).toMatchObject({ provider: 'codex-main' });
   });
 
   it('moves to another plan when the saved one runs out, and goes back when it has room', async () => {
@@ -128,15 +141,15 @@ describe('tidying plan at run time', () => {
 
   it('never raises the card when it simply cannot see the numbers', async () => {
     const { automation, store } = setup(() => null);
-    const plan = await automation.choosePlan();
-    expect(plan.provider).toBe('claude-main');
-    expect(automation.settings.providerNote).toMatch(/because it is signed in and ready/);
+    expect((await automation.choosePlan()).provider).toBe('');
+    expect(automation.settings.providerNote).toBe(WAITING_NOTE);
+    expect(store.getCardById(PICK_CARD_ID)?.body).toMatch(/Claude is signed in and ready/);
     expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
   });
 });
 
 describe('a rules-only record from an earlier build', () => {
-  it('loads with no maintenance choice so a plan is picked', () => {
+  it('loads with no maintenance choice, so the person is asked', () => {
     const store = new Store(':memory:');
     const onboarding = new OnboardingStore(store);
     const draft = onboarding.patch({ currentStep: 3 });

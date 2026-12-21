@@ -30,7 +30,7 @@ const providerCatalog: ProviderCatalogEntry[] = [{
   providerId: 'slot', provider: 'other', label: 'Slot', status: 'ok', accentColor: '#aaaaaa', models: [],
 }];
 const initial: AutomationSettingsState = {
-  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null,
+  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null, suggestedPlan: null,
   tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
     id, label: id, enabled: true, description: 'Maintenance task', lastStatus: 'idle',
     lastRunAt: null, lastSummary: null, lastError: null, lastDurationMs: null,
@@ -551,5 +551,26 @@ describe('PR #12 Round 5 — Settings late-pause notice race, unmount/remount, a
     // Finally settling obsolete GET #1 must not revert Paused@60
     await releaseSlowInitialGet({ settings: initial });
     expectSettings(false, 60);
+  });
+});
+
+describe('tidying plan offered while none is picked', () => {
+  const suggested = {
+    ...initial, providerNote: 'Tidying waits for you to pick a plan.',
+    suggestedPlan: { provider: 'codex-main', model: 'gpt-mini', effort: null, displayName: 'Codex' },
+  };
+
+  it('says what tidying sends and saves the offered plan only when the person taps it', async () => {
+    await mount(Response.json({ settings: suggested }));
+    const html = markup();
+    expect(html).toContain('Tidying sends the text of waiting messages to the plan you pick');
+    expect(html).toContain('Use Codex');
+    expect(http.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET']);
+    http.mockResolvedValueOnce(Response.json(saved({ ...initial, provider: 'codex-main', model: 'gpt-mini' })));
+    await press('data-use-suggested-plan', true);
+    const [, init] = http.mock.calls[1];
+    expect(init?.method).toBe('PATCH');
+    expect(JSON.parse(String(init?.body))).toMatchObject({ provider: 'codex-main', model: 'gpt-mini', effort: null });
+    expect(markup()).not.toContain('Use Codex');
   });
 });

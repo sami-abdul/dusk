@@ -137,6 +137,14 @@ function isRun(value: unknown): value is AutomationRunRecord {
 
 // HTTP responses must contain the full server state. The legacy normalizer below
 // fills missing fields, which would otherwise turn a broken response into a pause.
+function suggestedPlanFrom(value: unknown): AutomationSettingsState['suggestedPlan'] {
+  if (!isRecord(value) || !isNonemptyString(value.provider) || !isNonemptyString(value.model) || !isNonemptyString(value.displayName)) return null;
+  return {
+    provider: value.provider, model: value.model, displayName: value.displayName,
+    effort: typeof value.effort === 'string' && value.effort.trim() ? value.effort : null,
+  };
+}
+
 function readSettingsResponse(raw: unknown, mutation = false): AutomationSettingsState {
   const settings = isRecord(raw) ? raw.settings : null;
   if (
@@ -358,6 +366,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     effort: typeof src.effort === 'string' && src.effort.trim() ? src.effort.trim() : null,
     intervalMinutes,
     providerNote: typeof src.providerNote === 'string' && src.providerNote.trim() ? src.providerNote : null,
+    suggestedPlan: suggestedPlanFrom(src.suggestedPlan),
     tasks,
     recentRuns,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
