@@ -631,3 +631,87 @@ describe('nothing from an account that was swapped out is kept or returned', () 
     expect(trackerCards(fx.store)).toHaveLength(0);
   });
 });
+
+describe('Workstreams sends nothing with an account that was disconnected during its read', () => {
+  const wsConfig = (tracker: 'linear' | 'plane', extra: Record<string, unknown> = {}) => ({
+    planeBaseUrl: 'https://plane.example.test', planeWorkspaceSlug: 'demo', planeEnvFile: 'plane', linearEnvVar: 'LINEAR_API_KEY',
+    linearEnvFile: 'linear', operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: [tracker] }],
+    ...extra,
+  });
+  const keyOf = (init?: RequestInit) => Object.values((init?.headers ?? {}) as Record<string, string>);
+  const firstPage = (tracker: 'linear' | 'plane') =>
+    tracker === 'plane'
+      ? Response.json([{ id: 'p', name: 'demo' }])
+      : Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'cursor' } } } });
+
+  for (const tracker of ['linear', 'plane'] as const) {
+    it(`${tracker}: a settings-file key is not sent again after a Disconnect mid-read`, async () => {
+      const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+      let revoked = false;
+      let after = 0;
+      let arrived!: () => void;
+      let resume!: () => void;
+      const seen = new Promise<void>((r) => (arrived = r));
+      const gate = new Promise<void>((r) => (resume = r));
+      const service = createTrackerWorkstreamsService({
+        config: wsConfig(tracker, { trackerFileKeyIgnored: () => revoked }),
+        readKey: (file) => (file === tracker ? 'file-key' : null), runGh: async () => '[]', warn: () => undefined, plane: { paceMs: 0 },
+        request: (async (_input: unknown, init?: RequestInit) => {
+          if (!revoked) {
+            arrived();
+            await gate;
+            return firstPage(tracker);
+          }
+          if (keyOf(init).includes('file-key')) after++;
+          return new Response(null, { status: 403 });
+        }) as typeof fetch,
+      });
+      const before = service.get();
+      await seen;
+      revoked = true;
+      const reload = service.reload();
+      resume();
+      expect((await before).configured).toEqual([]);
+      expect((await reload).configured).toEqual([]);
+      expect(after).toBe(0);
+    });
+
+    it(`${tracker}: a linked key is not sent again once its account was disconnected or replaced`, async () => {
+      const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+      let generation = 3;
+      const sent: string[] = [];
+      const linked = tracker === 'linear'
+        ? { linear: { authorization: 'Bearer linked', generation: 3 }, plane: null }
+        : { linear: null, plane: { headers: { 'X-API-Key': 'linked-plane' }, generation: 3, workspace: 'demo', baseUrl: 'https://plane.example.test' } };
+      const service = createTrackerWorkstreamsService({
+        config: wsConfig(tracker, { trackerAccessGeneration: () => generation }),
+        readKey: () => null, linkedAccess: () => linked, runGh: async () => '[]', warn: () => undefined, plane: { paceMs: 0 },
+        request: (async (_input: unknown, init?: RequestInit) => {
+          sent.push(...keyOf(init).filter((v) => /linked/.test(v)));
+          generation = 4;
+          return firstPage(tracker);
+        }) as typeof fetch,
+      });
+      await service.get();
+      expect(sent).toHaveLength(1);
+    });
+  }
+
+  it('plane: a rate-limit retry is not sent after a Disconnect during the wait', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let revoked = false;
+    let calls = 0;
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig('plane', { trackerFileKeyIgnored: () => revoked }),
+      readKey: (file) => (file === 'plane' ? 'file-key' : null), runGh: async () => '[]', warn: () => undefined,
+      plane: { paceMs: 0, sleep: async () => { revoked = true; } },
+      request: (async () => {
+        calls++;
+        return new Response(null, { status: 429, headers: { 'retry-after': '1' } });
+      }) as typeof fetch,
+    });
+    await service.get();
+    expect(calls).toBe(1);
+  });
+});
+

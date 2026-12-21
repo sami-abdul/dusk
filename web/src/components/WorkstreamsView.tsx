@@ -46,14 +46,15 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     const sync = () => { if (!document.hidden) void load(); };
     void load();
     document.addEventListener('visibilitychange', sync);
-    const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read }) => {
+    const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload }) => {
       if (changed.length) {
         const moved = new Map(changed.map(row => [row.id, row]));
         setData(shown => shown && {
           ...shown, workstreams: shown.workstreams.map(w => moved.has(w.id) ? { ...w, ...moved.get(w.id) } : w),
         });
       }
-      if (read !== syncedAt.current && !document.hidden) void load();
+      // A Disconnect can leave the read time as it was, so it asks for a read of its own.
+      if ((reload || read !== syncedAt.current) && !document.hidden) void load();
     });
     return () => {
       stop();
