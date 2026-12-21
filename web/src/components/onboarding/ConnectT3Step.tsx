@@ -438,6 +438,26 @@ export function ConnectT3Step({
             refreshKey={[thisDevice?.status ?? 'none', ...(environments ?? []).map((env) => `${env.id}:${env.online}`)].join('|')}
           />
         )}
+        {profileMessage && (
+          <p className="onb-status mt-1" data-tone="warn" role="alert" data-onb-profile-mismatch>
+            <CircleAlert aria-hidden="true" />
+            <span>{profileMessage}</span>
+          </p>
+        )}
+        {t3Missing && !connecting && (
+          <div className="mt-1 flex flex-col items-start gap-2" data-onb-no-local={t3State}>
+            <p className="onb-status" data-tone="warn" role="status">
+              <CircleAlert aria-hidden="true" />
+              <span>{T3_SETUP_GUIDANCE[t3State as Exclude<T3InstallState, 'ready'>]}</span>
+            </p>
+            {onRetryConnect && (
+              <button type="button" className="onb-btn" data-size="xs" data-onb-local-retry onClick={onRetryConnect}>
+                <RefreshCw aria-hidden="true" /> Try again
+              </button>
+            )}
+          </div>
+        )}
+        {!unpaired && !environment.localT3Detected && !thisDevice && (
           <p className="onb-status mt-1" data-tone="warn" data-onb-no-local>
             <CircleAlert aria-hidden="true" /> No T3 server answered on this device. The next screen shows a sample.
           </p>
