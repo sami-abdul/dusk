@@ -47,6 +47,11 @@ export function clusterIdFor(name: string): string {
 
 const UNSORTED_LABEL = 'Unsorted';
 
+/** The ID of a machine's workspace when a project already has its plain ID. A slug holds no colon, so no project has it. */
+export function machineClusterId(id: string): string {
+  return `${id}:machine`;
+}
+
 // The browser applies the same rule, so it lives in @dusk/shared.
 export { applyClusterOverrides };
 
@@ -348,9 +353,12 @@ export class OnboardingScanner {
     const machineClusters = this.machineClusters(others);
     filtered += machineClusters.filtered;
     for (const cluster of machineClusters.clusters) {
-      const same = clusters.get(cluster.id);
-      if (same) same.threadCount += cluster.threadCount;
-      else clusters.set(cluster.id, { ...cluster, projects: new Set<string>() });
+      // A machine named like a project on this device is its own workspace. Only it takes a new ID,
+      // which no project can have, so every other workspace keeps the ID its saved choices use.
+      const own = clusters.has(cluster.id)
+        ? { ...cluster, id: machineClusterId(cluster.id), label: `${cluster.label} machine`, suggestedLabel: `${cluster.suggestedLabel} machine` }
+        : cluster;
+      clusters.set(own.id, { ...own, projects: new Set<string>() });
     }
     if (machineClusters.clusters.length) {
       const shown = new Set(machineClusters.clusters.map((c) => c.id));

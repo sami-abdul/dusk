@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, CircleAlert, Link2, LoaderCircle, Radar } from 'lucide-react';
 import type { PairRequest, SetupMap, SetupMapMachine } from '@dusk/shared';
 import { environmentsApi } from '@/lib/environments-api';
-import { ROUTE_LABELS } from './environments';
+import { chooseRoute, emptyMapSelection, ROUTE_LABELS, routeFor, toggleEnvironment, type MapSelection, type RouteId } from './environments';
+import type { OnboardingEnvironment } from './onboarding-types';
+
+/** Short route names for the buttons on a paired machine. */
+const ROUTE_PILLS: Record<RouteId, string> = { local: 'Local', lan: 'LAN', tailscale: 'Tailscale', t3_connect: 'Connect' };
 
 /** What the map needs from the server. Tests pass their own. */
 export interface SetupMapApi {
@@ -54,15 +58,34 @@ function pairingAddress(machine: SetupMapMachine): string | null {
 }
 
 /**
- * Every T3 machine Dusk can see: this device, machines paired here, machines T3 links to, and T3
- * servers on the tailnet once the user asks Dusk to look. A machine this device's T3 links to pairs
- * with one press; any other pairs with a code from its own T3. With `readOnly` it only shows.
+ * Step 2's one list of T3 machines. It starts with the machines the step has, this device and the
+ * paired machines or a replay's samples, each paired machine with its route choice and an include
+ * toggle. The setup map adds what else Dusk can see: machines T3 links to, and T3 servers on the
+ * tailnet once the user asks Dusk to look. A machine this device's T3 links to pairs with one press;
+ * any other pairs with a code from its own T3. With `readOnly` it pairs and scans nothing.
  */
-export function T3SetupMap({ api = environmentsApi, readOnly = false, refreshKey = '' }: {
+export function T3SetupMap({
+  api = environmentsApi,
+  readOnly = false,
+  refreshKey = '',
+  discover = true,
+  envs = [],
+  selection = emptyMapSelection,
+  onSelect,
+  live = null,
+}: {
   api?: SetupMapApi;
   readOnly?: boolean;
   /** Changes when the machine list changes, such as when this device finishes pairing, so the map reads again. */
   refreshKey?: string;
+  /** False to show only the step's machines, such as while T3 is missing on this device. */
+  discover?: boolean;
+  /** The step's machines, this device first. */
+  envs?: readonly OnboardingEnvironment[];
+  selection?: MapSelection;
+  onSelect?: (next: MapSelection) => void;
+  /** The head's live count, such as "2 live". */
+  live?: { text: string; ok: boolean } | null;
 }) {
   const [map, setMap] = useState<SetupMap | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -81,6 +104,7 @@ export function T3SetupMap({ api = environmentsApi, readOnly = false, refreshKey
   const apiRef = useRef(api);
   apiRef.current = api;
   useEffect(() => {
+    if (!discover) return;
     const read = () => apiRef.current.setupMap().then((next) => alive.current && setMap(next), () => {
       // The map is a guide. Without it, setup still pairs this device and moves on.
     });
@@ -89,7 +113,7 @@ export function T3SetupMap({ api = environmentsApi, readOnly = false, refreshKey
     // connects, so the map is read again every few seconds while the screen is open.
     const timer = setInterval(() => void read(), MAP_RECHECK_MS);
     return () => clearInterval(timer);
-  }, [refreshKey]);
+  }, [refreshKey, discover]);
 
   const paired = (next: SetupMap | null, label: string) => {
     if (!alive.current) return;
@@ -147,19 +171,83 @@ export function T3SetupMap({ api = environmentsApi, readOnly = false, refreshKey
     }
   };
 
-  if (!map) return null;
+  // Machines the setup map adds below the step's own: anything not already a row, and never this device twice.
+  const known = new Set(envs.map((env) => env.id));
+  const thisDevice = map?.machines.find((m) => m.source === 'this_device');
+  const extras = (map?.machines ?? []).filter((m) => !known.has(m.environmentId) && !(m.source === 'this_device' && known.has('local')));
+  if (envs.length === 0 && !map) return null;
   return (
     <div className="onb-machines" data-onb-machines>
       <div className="onb-machines-head">
         <span className="onb-float-title">Your T3 machines</span>
-        {!readOnly && (
-          <button type="button" className="onb-btn" data-size="xs" data-onb-scan-tailnet disabled={scanning} onClick={() => void scan()}>
-            {scanning ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Radar aria-hidden="true" />}
-            {scanning ? 'Looking…' : 'Look on my tailnet'}
-          </button>
-        )}
+        <span className="onb-machines-tools">
+          {live && (
+            <span className="onb-pill" data-tone={live.ok ? 'ok' : undefined} data-onb-live>
+              {live.text}
+            </span>
+          )}
+          {!readOnly && discover && (
+            <button type="button" className="onb-btn" data-size="xs" data-onb-scan-tailnet disabled={scanning} onClick={() => void scan()}>
+              {scanning ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <Radar aria-hidden="true" />}
+              {scanning ? 'Looking…' : 'Look on my tailnet'}
+            </button>
+          )}
+        </span>
       </div>
-      {map.machines.map((machine) => {
+      {envs.map((env) => {
+        const included = !selection.excluded.includes(env.id);
+        const body = (
+          <>
+            <span className="min-w-0">
+              <strong>
+                <span className="onb-live-dot" data-off={!env.online || undefined} aria-hidden="true" />
+                <span className="truncate">{env.label}</span>
+              </strong>
+              <span className="onb-machine-sub">{env.detail}</span>
+            </span>
+            {included && env.online && <Check aria-hidden="true" />}
+          </>
+        );
+        const id = env.id === 'local' ? thisDevice?.environmentId ?? env.id : env.id;
+        return (
+          <div key={env.id} className="onb-machine" data-onb-machine={id}>
+            {env.id === 'local' ? (
+              <div className="onb-machine-row" data-onb-env={env.id}>
+                {body}
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="onb-machine-row onb-machine-toggle"
+                data-onb-env={env.id}
+                aria-pressed={included}
+                aria-label={`${env.label}, ${included ? 'included' : 'left out'}`}
+                onClick={() => onSelect?.(toggleEnvironment(selection, env.id))}
+              >
+                {body}
+              </button>
+            )}
+            {env.routes.length > 0 && (
+              <span className="onb-machine-routes" role="group" aria-label={`Route to ${env.label}`}>
+                {env.routes.map((route) => (
+                  <button
+                    key={route}
+                    type="button"
+                    className="onb-route"
+                    data-onb-route={`${env.id}:${route}`}
+                    aria-pressed={routeFor(selection, env) === route}
+                    aria-label={`${env.label} over ${ROUTE_LABELS[route]}`}
+                    onClick={() => onSelect?.(chooseRoute(selection, env, route))}
+                  >
+                    {ROUTE_PILLS[route]}
+                  </button>
+                ))}
+              </span>
+            )}
+          </div>
+        );
+      })}
+      {extras.map((machine) => {
         const address = pairingAddress(machine);
         const canPair = !readOnly && !machine.paired && machine.source !== 'this_device';
         return (

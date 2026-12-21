@@ -17,6 +17,7 @@ import {
   type OnboardingPreferencesPatch,
 } from '../onboarding-types';
 import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
+import { T3SetupMap } from '../T3SetupMap';
 import { candidates, pairSession, scanResult } from './fixtures';
 import {
   byAttr,
@@ -453,15 +454,20 @@ describe('screen 2: connect T3', () => {
     expect(replay.markup()).not.toContain('Continue without pairing');
   });
 
-  it('switches routes and machines on the map in a replay', async () => {
+  it('switches routes and machines in the list in a replay', async () => {
     const onEnvironmentsChange = vi.fn();
     const screen = await mountConnect({ mode: 'preview', onEnvironmentsChange });
     expect(screen.markup()).toContain('2 live');
-    await click(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan'));
-    expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(true);
-    expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:tailscale')['aria-pressed']).toBe(false);
-    await click(byAttr(screen.view(), 'data-onb-env', 'sample-lab'));
+    // One list: the old map and its hub are gone, and the samples sit in the machine list with their routes.
+    expect(hasAttr(screen.view(), 'data-onb-map')).toBe(true);
+    expect(screen.markup()).not.toContain('onb-hub');
+    expect(screen.markup()).toMatch(/data-onb-route="sample-build:tailscale" aria-pressed="true"/);
+    const list = byType(screen.view(), T3SetupMap);
+    expect(list.readOnly).toBe(true);
+    await call(list.onSelect, { routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
     expect(screen.markup()).toContain('1 live');
+    expect(screen.markup()).toMatch(/data-onb-route="sample-build:lan" aria-pressed="true"/);
+    expect(screen.markup()).toMatch(/data-onb-env="sample-lab" aria-pressed="false"/);
     expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
   });
 
@@ -470,11 +476,11 @@ describe('screen 2: connect T3', () => {
     const kept = { routes: {}, excluded: ['sample-lab'] };
     const screen = await mountConnect({ mode: 'preview', selection: kept, onEnvironmentsChange });
     expect(screen.markup()).toContain('1 live');
-    expect(byAttr(screen.view(), 'data-onb-env', 'sample-lab')['aria-pressed']).toBe(false);
-    await click(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan'));
+    expect(screen.markup()).toMatch(/data-onb-env="sample-lab" aria-pressed="false"/);
+    await call(byType(screen.view(), T3SetupMap).onSelect, { routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
     expect(onEnvironmentsChange).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: ['sample-lab'] });
-    // The caller has not passed the change back, so the map still shows what it holds.
-    expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(false);
+    // The caller has not passed the change back, so the list still shows what it holds.
+    expect(screen.markup()).toMatch(/data-onb-route="sample-build:lan" aria-pressed="false"/);
   });
 
   it('shows the server\'s message when the T3 on this computer is another profile', async () => {

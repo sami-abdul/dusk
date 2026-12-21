@@ -10,16 +10,6 @@ export const ROUTE_LABELS: Record<RouteId, string> = {
   t3_connect: 'T3 Connect',
 };
 
-/** Line colors on the map, one per kind of route. */
-export const ROUTE_COLORS: Record<RouteId, string> = {
-  local: '#2E8540',
-  lan: '#3F5F9A',
-  tailscale: '#6B5BB5',
-  t3_connect: '#C2410C',
-};
-
-export const MAP_MAX_ENVIRONMENTS = 4;
-
 /**
  * The T3 server on the machine Dusk runs on. It is always on the map, found or not. Once this device
  * is paired, the map shows how Connections reaches it instead of whether T3 was found.
@@ -80,7 +70,7 @@ export function mapEnvironments(
   mode: OnboardingMode
 ): OnboardingEnvironment[] {
   const others = (supplied ?? (mode === 'preview' ? SAMPLE_ENVIRONMENTS : [])).filter((e) => e.id !== local.id);
-  return [local, ...others].slice(0, MAP_MAX_ENVIRONMENTS);
+  return [local, ...others];
 }
 
 export interface MapSelection {
@@ -112,21 +102,4 @@ export function toggleEnvironment(selection: MapSelection, envId: string): MapSe
 
 export function liveCount(envs: readonly OnboardingEnvironment[], selection: MapSelection): number {
   return envs.filter((e) => e.online && !selection.excluded.includes(e.id)).length;
-}
-
-const ROW = 47;
-const CARD = 40;
-
-/** Curves from the hub to each machine row, in the map's own 340-wide box. */
-export function mapLines(count: number): { height: number; paths: string[] } {
-  const rows = Math.max(1, count);
-  const height = rows * ROW - (ROW - CARD);
-  const hub = height / 2;
-  const paths = Array.from({ length: rows }, (_, i) => {
-    const y = i * ROW + CARD / 2;
-    return Math.abs(y - hub) < 1
-      ? `M 74 ${hub} L 210 ${y}`
-      : `M 74 ${hub} C 110 ${hub}, 110 ${y}, 145 ${y} L 210 ${y}`;
-  });
-  return { height, paths };
 }

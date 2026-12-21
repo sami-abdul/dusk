@@ -719,6 +719,32 @@ describe('onboarding scan preview', () => {
     expect(preview.notes).toContain('Includes the threads of Build server, one workspace per machine.');
   });
 
+  it('keeps a machine named like a project on this device as its own workspace', async () => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      now: () => NOW,
+      machineThreads: () => [
+        { environmentId: 'env-alpha', label: 'Alpha', connected: true, threads: [{ id: 'x', title: 'Fix login' }, { id: 'y', title: 'Ship docs' }] },
+        { environmentId: 'env-build', label: 'Build server', connected: true, threads: [{ id: 'z', title: 'Tune backups' }] },
+      ],
+      runSql: async <T>(query: string) =>
+        query.includes('GROUP BY bucket')
+          ? { rows: [{ bucket: 'active', n: 1 }] as T[], error: null }
+          : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha' }] as T[], error: null },
+    });
+    // A name saved for the project still lands on the project, and the other machine keeps its plain ID.
+    const preview = await scanner.preview({ overrides: [{ clusterId: 'ws:alpha', label: 'Alpha app' }, { clusterId: 'ws:build-server', label: 'Builds' }] });
+    expect(preview.clusters.map(({ id, label, threadCount }) => ({ id, label, threadCount }))).toEqual([
+      { id: 'ws:alpha:machine', label: 'Alpha machine', threadCount: 2 },
+      { id: 'ws:alpha', label: 'Alpha app', threadCount: 1 },
+      { id: 'ws:build-server', label: 'Builds', threadCount: 1 },
+    ]);
+    expect(preview.totals.userThreads).toBe(4);
+    expect(preview.notes).toContain('Includes the threads of Alpha, Build server, one workspace per machine.');
+  });
+
   it('falls back to a plain thread list on an older T3, and to a sample without T3', async () => {
     const seen: string[] = [];
     const older = new OnboardingScanner({

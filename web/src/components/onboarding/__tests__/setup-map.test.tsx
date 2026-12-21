@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SetupMap, SetupMapMachine } from '@dusk/shared';
 import { byAttr, click, hasAttr, mount, stubWindow, type, unmountAll } from './harness';
 import { machineSource, T3SetupMap, type SetupMapApi } from '../T3SetupMap';
+import { localEnvironment, SAMPLE_ENVIRONMENTS, type MapSelection } from '../environments';
 
 const here: SetupMapMachine = { environmentId: 'env-here', label: 'Laptop', source: 'this_device', paired: true, online: true,
   routes: [{ kind: 'local', origin: null }] };
@@ -57,6 +58,34 @@ describe('Setup map', () => {
     expect(hasAttr(screen.view(), 'data-onb-pair-linked')).toBe(false);
     // The rest of setup reads the machine list again.
     expect(changed).toBe(1);
+  });
+
+  it('shows the step\'s machines and the map\'s other machines in one list', async () => {
+    const server = api({ setupMap: vi.fn(async () => map(here, { ...linked, environmentId: 'sample-build', source: 'paired', paired: true }, found)) });
+    const onSelect = vi.fn();
+    const selection: MapSelection = { routes: {}, excluded: [] };
+    const envs = [localEnvironment({ localT3Detected: true, hostLabel: 'laptop' }, { name: 'laptop', status: 'online' }), ...SAMPLE_ENVIRONMENTS];
+    const screen = await mount(() => T3SetupMap({ api: server, envs, selection, onSelect, live: { text: '3 live', ok: true } }));
+    const rows = screen.markup().match(/data-onb-machine="[^"]+"/g);
+    // This device once, as the map's ID, then the samples, then the found machine; the paired one is not listed twice.
+    expect(rows).toEqual(['data-onb-machine="env-here"', 'data-onb-machine="sample-build"', 'data-onb-machine="sample-lab"', 'data-onb-machine="env-lab"']);
+    expect(screen.markup()).toContain('3 live');
+    expect(screen.markup()).toContain('Connected · laptop');
+    expect(hasAttr(screen.view(), 'data-onb-pair-code', 'env-lab')).toBe(true);
+    expect(hasAttr(screen.view(), 'data-onb-env', 'local')).toBe(true);
+    await click(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan'));
+    expect(onSelect).toHaveBeenLastCalledWith({ routes: { 'sample-build': 'lan' }, excluded: [] });
+    await click(byAttr(screen.view(), 'data-onb-env', 'sample-lab'));
+    // The caller keeps the choice: until it passes one back, each press starts from what it holds.
+    expect(onSelect).toHaveBeenLastCalledWith({ routes: {}, excluded: ['sample-lab'] });
+  });
+
+  it('shows the step\'s machines without asking the server when told not to look', async () => {
+    const server = api();
+    const screen = await mount(() => T3SetupMap({ api: server, discover: false, envs: [localEnvironment({ localT3Detected: false, hostLabel: 'x' })] }));
+    expect(server.setupMap).not.toHaveBeenCalled();
+    expect(screen.markup()).toContain('No T3 server found');
+    expect(hasAttr(screen.view(), 'data-onb-scan-tailnet')).toBe(false);
   });
 
   it('looks on the tailnet when asked, and pairs a found machine with its own code', async () => {
