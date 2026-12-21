@@ -52,7 +52,7 @@ On an existing install, or once setup is completed, the server SHALL add this de
 - **THEN** the server does not pair it again until the operator does
 
 #### Scenario: Restart onto another T3 profile
-- **WHEN** the server restarts reading another T3 profile, with another environment ID, while the earlier profile's pairing is stored
+- **WHEN** the server restarts reading another T3 profile, with another environment ID that the server reads at startup, while the earlier profile's pairing is stored
 - **THEN** Connections lists the earlier pairing as another machine, and this device pairs again under the new profile's ID
 
 #### Scenario: T3 on another port
@@ -76,7 +76,7 @@ On an existing install, or once setup is completed, the server SHALL add this de
 - **THEN** the server adopts T3's ID for this device, and the queue shows one card and one thread per ask
 
 ### Requirement: One Card per Ask on a Self-Paired Host
-An ask the paired stream of this device reports SHALL wait for the local history reader to file it only while the reader has not failed its check. It SHALL NOT wait longer than 15 seconds from when the inbox first stored it, whatever the reader does: answering slowly, hanging, ignoring `SIGTERM`, exiting with an error, answering no rows or the wrong rows, failing on one thread among good ones, or being replaced during its check. While an ask waits, the stream SHALL add no card, push alert or reply target for it. Once the reader files it, the store's card SHALL be its only copy. A reader run that passes its bound SHALL be killed together with every process it started, and treated as unreadable for that cycle. Each ask SHALL be alerted once. A card of this device's store SHALL NOT show as this device's when its thread link names another machine paired here, so one ask never shows twice under two machines. A card whose link names a T3 no machine here has SHALL show as this device's. Live run state and the reply route SHALL still come from the stream. Without the reader, the stream SHALL remain the only source of this device's asks. A rejected or expiring session of this device SHALL be renewed through the local `t3` command. The automatic check SHALL mint a code through the command no more than once every five minutes, whether or not the pairing worked; a try that could not run the command, because it is missing, cannot start, or cannot name T3's folder, SHALL NOT start the five minutes. A restart or a completed setup SHALL check at once. A pairing for local history SHALL NOT delay the move to T3's interface.
+An ask the paired stream of this device reports SHALL wait for the local history reader to file it only while the reader has not failed its check. It SHALL NOT wait longer than 15 seconds from when the inbox first stored it, whatever the reader does: answering slowly, hanging, ignoring `SIGTERM`, exiting with an error, answering no rows or the wrong rows, failing on one thread among good ones, or being replaced during its check. While an ask waits, the stream SHALL add no card, push alert or reply target for it. Once the reader files it, the store's card SHALL be its only copy. A failed run's placeholder SHALL also be held by a stored card for the FAILED report it names when T3 gives nothing to tie that report to the run: the report names no run, the run has no start, and nothing was written after the report, by a person or the agent. A read whose rows the sync cannot use SHALL make the sync report the reader as broken, and SHALL NOT stop the sync. A reader run that passes its bound SHALL be killed together with every process it started, and treated as unreadable for that cycle. Each ask SHALL be alerted once. A card of this device's store SHALL NOT show as this device's when its thread link names another machine paired here, so one ask never shows twice under two machines. A card whose link names a T3 no machine here has SHALL show as this device's. Live run state and the reply route SHALL still come from the stream. Without the reader, the stream SHALL remain the only source of this device's asks. A rejected or expiring session of this device SHALL be renewed through the local `t3` command. The automatic check SHALL mint a code through the command no more than once every five minutes, whether or not the pairing worked; a try that could not run the command, because it is missing, cannot start, or cannot name T3's folder, SHALL NOT start the five minutes. A restart or a completed setup SHALL check at once. A pairing for local history SHALL NOT delay the move to T3's interface.
 
 #### Scenario: Ask seen by both sources
 - **WHEN** this device is paired and the local reader and the stream both see the same open ask
@@ -113,6 +113,14 @@ An ask the paired stream of this device reports SHALL wait for the local history
 #### Scenario: Upgrade with an open ask
 - **WHEN** an install that `main` ran, with an open ask its reader filed, starts this version and the stream reports the same ask, then restarts
 - **THEN** this device is paired once with one code and one session, and the ask stays one card with no new alert
+
+#### Scenario: Upgrade with an old failed run
+- **WHEN** an install that `main` ran, with a FAILED report its reader filed and alerted, starts this version, and the stream reports the failed run with no start and the report with no run, then restarts
+- **THEN** the failure stays one card with no new alert
+
+#### Scenario: Reader whose rows the sync cannot use
+- **WHEN** the history reader answers every query with the same row, which has none of the fields the sync reads
+- **THEN** the sync reports the reader as broken and goes on, and the stream's ask shows
 
 #### Scenario: Closing during a setup preview
 - **WHEN** the server closes while a setup preview is reading T3's threads through a slow reader
@@ -178,12 +186,19 @@ For each paired machine that advertises peer links, the server SHALL read the en
 - **THEN** the machine shows no linked environments, its connection stays open, and it keeps syncing
 
 ### Requirement: Actions Reach the Card's Own Machine
-A reply, change of model or lane, settlement or new thread SHALL go to the machine whose environment ID is stored on the card, over that machine's own route, or SHALL be refused with the real reason. A configured environment ID that disagrees with the T3 the server reads SHALL NOT route an action.
+A reply, change of model or lane, settlement or new thread SHALL go to the machine whose environment ID is stored on the card, over that machine's own route, or SHALL be refused with the real reason. A configured environment ID that disagrees with the ID written in the data folder the server reads at startup SHALL NOT route an action.
 
 #### Scenario: Configured ID of an earlier profile
-- **WHEN** profile A was paired, the server restarts reading profile B with A's ID still configured, both profiles hold a thread with the same ID and different asks, and the operator replies to B's card
+- **WHEN** profile A was paired, the server restarts reading profile B, whose ID is written in its data folder, with A's ID still configured, both profiles hold a thread with the same ID and different asks, and the operator replies to B's card
 - **THEN** the reply reaches B and A receives nothing
 
 #### Scenario: Data folder with another name, paired by link
 - **WHEN** the data folder is not named `userdata`, this device is paired with a link, and the operator settles a thread, changes its model or reads a pending request through T3's MCP
 - **THEN** the refusal says the `t3` command cannot reach that folder and to do it in T3 itself, and no command runs
+
+### Requirement: One T3 Profile per Inbox
+A Dusk data folder SHALL serve one T3 profile, and the requirements of this capability SHALL hold for an inbox bound to that profile. The README SHALL say that switching T3 profiles on the same computer means starting Dusk with a fresh data folder. The design's Known limits SHALL list the cases where one data folder used against a second profile breaks them: a profile whose ID is missing at startup and comes back, two profiles that hold the same thread and message IDs, a removed profile restored through a stored placeholder, and a deleted profile whose hidden card shows under the next one.
+
+#### Scenario: Switching T3 profiles
+- **WHEN** the operator wants this computer's Dusk to serve another T3 profile
+- **THEN** the README says to start Dusk with a fresh data folder

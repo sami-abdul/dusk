@@ -75,3 +75,11 @@
 - [x] 8.8 Say in the README when `npm install -g pnpm` needs `sudo` and that npm's install-scripts warning is safe to ignore, and deny `@ui-sdk/core` its agent skills in `pnpm-workspace.yaml` so pnpm 12 lists nothing awaiting approval, checked with pnpm 10, 11 and 12
 - [x] 8.9 Lay out a failed pairing in `web/src/components/onboarding/ConnectT3Step.tsx` as one message with Try again and a note under it; hide the subagent count while connecting; follow the server's `thisDevice` flag in the route badge; count only a paired, online device as live on the setup map; read the machine list again while a machine connects; and pair from the step markers too, with tests
 - [x] 8.10 Test the upgrade from `main` through a restart: one pairing, one code, one session, one card for an open ask and no new alert
+
+## 9. After round 3
+
+- [x] 9.1 Hold a failed run's placeholder with a stored card for the FAILED report it names when T3 gives nothing to tie that report to the run, so the upgrade from `main` keeps an old failed run one card with no new alert, with a test that restarts
+- [x] 9.2 Key each setup scan by the machines paired, and whether each is off, so a read after a pairing or a change in Connections never joins or reuses an older scan, with a test
+- [x] 9.3 List a machine turned off in Connections as paired and off, so setup says it is off and never shows the sample for it, with a test
+- [x] 9.4 Catch a read whose rows the sync cannot use in `collectFromT3`, so the sync reports the reader as broken and never throws, with a test
+- [x] 9.5 Say in the README that one Dusk data folder serves one T3 profile, scope the five rules to that in the design and specs, and list the four profile-switch cases as known limits

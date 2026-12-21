@@ -28,6 +28,12 @@ export interface AskContent {
   runId?: string | null;
   /** When that run started, as T3's thread list or run list said, so a report written before it is never taken for its own. */
   runStartedAt?: string | null;
+  /**
+   * For a run's placeholder, the agent's FAILED report that T3 gives nothing to tie to the run: the
+   * report names no run, T3 gives the run no start, and nothing was written after the report. A card
+   * this device's store holds for that report is the failure's one copy.
+   */
+  untiedReport?: string | null;
 }
 
 /**

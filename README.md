@@ -49,6 +49,8 @@ The app finds T3 in fixed places and never searches the disk:
 
 `t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses. Dictation needs `uv sync` in `voice/` and `ffmpeg`.
 
+Dusk's data folder, `data/` in the checkout, serves one T3 profile. To switch T3 profiles, stop Dusk, move `data/` aside and start Dusk again with a fresh data folder.
+
 ## Stack
 
 - **Shared (`packages/shared/`):** `@dusk/shared` holds the brand, the API types and their Zod schemas, queue ordering, badge counts and decision hashing. The server and the web app both use it.

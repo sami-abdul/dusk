@@ -364,7 +364,7 @@ function foreignDatabase(file: string) {
   db.close();
 }
 
-async function fixture() {
+async function fixture(overrides: Partial<RuntimeConfig> = {}) {
   const host = await mockServer('dev-laptop');
   const dir = temporary();
   writeFileSync(path.join(dir, 'environment-id'), host.id);
@@ -372,7 +372,7 @@ async function fixture() {
   // The reader is configured but not installed. A test that needs it writes this file.
   const reader = path.join(dir, 'bin', 't3-history');
   const { app, store, sync, config, environments } = await createApp({ dbPath: ':memory:', disableTimer: true,
-    configOverride: { t3EnvironmentId: host.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: reader, apiToken: null } });
+    configOverride: { t3EnvironmentId: host.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: reader, apiToken: null, ...overrides } });
   cleanup.push(async () => { await app.close(); });
   const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url = '', payload?: object) => {
     const res = await app.inject({ method, url: '/api/environments' + url, payload });
@@ -414,6 +414,24 @@ describe('Setup preview right after pairing', () => {
     // Nothing kept that answer: once the list arrives, a read that takes a cached answer shows the thread.
     await vi.waitFor(async () => expect(await scan(false)).toMatchObject({ source: 'live', totals: { userThreads: 1 } }), { timeout: 5000 });
     expect((await scan(false)).connecting).toBeUndefined();
+  });
+
+  it('says a paired machine turned off in Connections is off, and never shows the sample for it', async () => {
+    const f = await fixture();
+    await f.pair();
+    const scan = async (refresh: boolean) =>
+      (await f.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh } })).json().preview;
+    expect(await scan(false)).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    expect((await f.call('PATCH', '/' + f.host.id, { enabled: false })).status).toBe(200);
+    // An ordinary read first, which must not reuse the scan taken while the machine was on, then a fresh one.
+    for (const refresh of [false, true]) {
+      const preview = await scan(refresh);
+      expect(preview.source, 'refresh ' + refresh).not.toBe('synthetic');
+      expect(preview, 'refresh ' + refresh).toMatchObject({ t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+      expect(preview.notes).toContain('dev-laptop is turned off in Connections. Turn it on to include its threads.');
+    }
+    // The pairing stays stored.
+    expect((await f.call('GET')).body.environments).toMatchObject([{ id: f.host.id, enabled: false }]);
   });
 });
 
@@ -2950,6 +2968,27 @@ describe('Rule 1: the history reader never hides a live ask', () => {
       await c.finally?.(f);
     }, 15_000);
   }
+
+  it('reports a reader whose rows the sync cannot read, and the sync goes on', async () => {
+    // The sync reads no tracker, vault or kit file of this computer.
+    const none = path.join(temporary(), 'none');
+    const f = await fixture({ vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none });
+    writeFileSync(path.join(f.dir, 'statev2.sqlite'), '');
+    mkdirSync(path.dirname(f.reader), { recursive: true });
+    // It answers every query with the same row, which has none of the fields a thread row has.
+    writeFileSync(f.reader, `#!/bin/sh\nprintf '[{"reader":"ok"}]'\n`, { mode: 0o755 });
+    expect((await f.call('POST', '/pair', { mode: 'direct', url: f.host.origin, code: f.host.code })).status).toBe(200);
+    await vi.waitFor(async () => expect((await f.call('GET', '/feed')).body.cards).toHaveLength(1),
+      { timeout: bound.askWaitMs + 3_000, interval: 50 });
+    const snapshot = await f.sync.syncNow(false);
+    expect(snapshot.health.find((check) => check.id === 't3:history-reader')).toMatchObject({
+      state: 'broken', summary: expect.stringMatching(/^T3 read failed: the reader answered rows the sync cannot read/),
+    });
+    expect(snapshot.cards.filter((card) => card.kind === 'connector_alert').map((card) => card.id))
+      .toEqual(['auto-health:t3:history-reader']);
+    // The stream's ask still shows.
+    expect((await f.call('GET', '/feed')).body.cards).toHaveLength(1);
+  }, 15_000);
 });
 
 describe('Closing the server', () => {
@@ -3100,6 +3139,60 @@ describe('Upgrade from main', () => {
     expect(exchange).toHaveBeenCalledTimes(1);
     expect(notify.mock.calls.flatMap(([cards]) => cards).filter((c) => c.threadId === row.id || c.threadId?.endsWith('/' + row.id)))
       .toEqual([]);
+  }, 20_000);
+
+  it('keeps an old failed run one card with no new alert when T3 cannot tie its report to the run, through a restart', async () => {
+    Object.assign(READER_BOUNDS, { askWaitMs: 400 });
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    // T3 names the failed run by its ID alone, with no start, and the agent's FAILED report names no run.
+    const reportAt = new Date(Date.parse(date) + 3 * 60_000).toISOString();
+    const report = { id: 'failed-report', role: 'assistant' as const, updatedAt: reportAt,
+      text: 'FAILED\nNeeds operator: Check the build\nDefault: retry' };
+    host.state.lastMessage = report;
+    host.state.shell = { status: 'failed', latestRunId: 'run-1', latestVisibleMessage: report, updatedAt: reportAt };
+    // main's reader filed that report, and main alerted it.
+    const dbPath = existingDatabase(t3.root);
+    const seed = new Store(dbPath);
+    const { card } = seed.upsertCard({ ...localCard(host.id), fingerprint: 'local-failed-report', kind: 'failed_run',
+      askMessageId: 'failed-report', title: 'Build a layout: Check the build', summary: 'Check the build', body: report.text,
+      askCreatedAt: reportAt, metadata: { closingState: 'FAILED' } } as never);
+    seed.close();
+    const real = transport.exchange;
+    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof real>) =>
+      ({ ...(await real(...args)), expiresAt: Date.now() + 60 * 60_000 }));
+    const notify = vi.spyOn(SyncEngine.prototype, 'notifyCards');
+    const onThread = (c: InboxCard) => c.threadId === row.id || Boolean(c.threadId?.endsWith('/' + row.id));
+    for (const start of ['upgrade', 'restart']) {
+      const app = await boot(dbPath, t3);
+      await vi.waitFor(async () => expect(await app.machines()).toMatchObject([{ id: host.id, status: 'online', thisDevice: true }]),
+        { timeout: 5000 });
+      await vi.waitFor(() => expect(app.store.db.prepare("SELECT ask_id FROM environment_asks WHERE status = 'open'").all())
+        .toEqual([{ ask_id: 'failed:run-1' }]));
+      // Past the stream ask's wait: a second copy would show by now.
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const shown = app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && onThread(c));
+      expect(shown.map((c) => c.id), start).toEqual([card.id]);
+      expect((app.sync.environmentPushCards?.() ?? []).filter(onThread), start).toEqual([]);
+      await app.close();
+    }
+    expect(notify.mock.calls.flatMap(([cards]) => cards).filter(onThread)).toEqual([]);
+
+    // The agent then writes after the report, and a later run fails without one: a new failure, which shows.
+    const app = await boot(dbPath, t3);
+    await vi.waitFor(async () => expect(await app.machines()).toMatchObject([{ id: host.id, status: 'online', thisDevice: true }]),
+      { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const later = { id: 'later-note', role: 'assistant' as const, updatedAt: new Date(Date.parse(reportAt) + 60_000).toISOString(),
+      text: 'Trying the build again.' };
+    host.state.messages = [report, later];
+    host.state.lastMessage = later;
+    host.state.shell = { status: 'failed', latestRunId: 'run-2', latestVisibleMessage: later, updatedAt: later.updatedAt };
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, ...host.state.shell } });
+    await vi.waitFor(() => expect(app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && onThread(c)).map((c) => c.id))
+      .toContain('@' + host.id + '/' + row.id + '/failed:run-2'), { timeout: 5000 });
+    await app.close();
   }, 20_000);
 });
 

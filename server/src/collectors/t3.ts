@@ -6494,7 +6494,41 @@ async function filterInactiveAndQueuedT3Messages(
   };
 }
 
-export async function collectFromT3(
+/**
+ * Reads T3's history through the reader. A reader whose rows lack the columns a query asked for,
+ * such as one that answers every query with a row of its own, fails the read: the sync reports the
+ * reader as broken and keeps every stored card, and never throws.
+ */
+export async function collectFromT3(...args: Parameters<typeof readT3History>): Promise<T3CollectionResult> {
+  try {
+    return await readT3History(...args);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return failedRead({ incomplete: true, threadsScanned: 0, threadsOmitted: 0, messageWindowsTruncated: 0, asksOmitted: 0 },
+      new Map(), 'the reader answered rows the sync cannot read (' + reason + ')');
+  }
+}
+
+function failedRead(coverage: T3Coverage, pullRequestsByThread: Map<string, PullRequestState[]>, t3Error: string): T3CollectionResult {
+  return {
+    cards: [],
+    workstreams: [],
+    projects: [],
+    projectsOk: false,
+    draftComms: [],
+    providerRuns24h: new Map(),
+    activeRunsByThread: new Map(),
+    threadVersions: new Map(),
+    latestHumanReplyByThread: new Map(),
+    latestHumanMessageByThread: new Map(),
+    latestAuthConfirmByThread: new Map(),
+    latestProgressAfterReplyByThread: new Map(),
+    latestDoneAtByThread: new Map(),
+    coverage, pullRequestsByThread, t3Error,
+  };
+}
+
+async function readT3History(
   config: RuntimeConfig,
   dispatchedRepliesByThread: DispatchedRepliesByThread = new Map(),
   runtimeThreadIds: ReadonlySet<string> = new Set(),
@@ -6579,24 +6613,7 @@ export async function collectFromT3(
     if (page.rows.length < pageSize || offset + pageSize >= page.rows[0].total_threads) break;
   }
 
-  if (threadError) {
-    return {
-      cards: [],
-      workstreams: [],
-      projects: [],
-      projectsOk: false,
-      draftComms: [],
-      providerRuns24h: new Map(),
-      activeRunsByThread: new Map(),
-      threadVersions: new Map(),
-      latestHumanReplyByThread: new Map(),
-      latestHumanMessageByThread: new Map(),
-      latestAuthConfirmByThread: new Map(),
-      latestProgressAfterReplyByThread: new Map(),
-      latestDoneAtByThread: new Map(),
-      coverage, pullRequestsByThread, t3Error: threadError,
-    };
-  }
+  if (threadError) return failedRead(coverage, pullRequestsByThread, threadError);
 
   // 1b-3. Fetch projects, recent subagent workers, provider 24h runs & active/queued runs in parallel.
   const projectTitleExclSql = buildSqlExclusionClauses(config, 'p.title');

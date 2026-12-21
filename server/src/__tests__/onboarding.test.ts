@@ -871,6 +871,39 @@ describe('onboarding scan preview', () => {
     expect(await scanner.preview()).toMatchObject({ source: 'cached', totals: { userThreads: 1 } });
   });
 
+  it('never lets an ordinary read join or reuse a scan from before a pairing or a change in Connections', async () => {
+    let lists: MachineThreadList[] = [];
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    let catalogs = 0;
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      // The scan that starts before the pairing waits on the model list, as a slow `t3 mcp url` makes it.
+      getCatalog: async () => { if (catalogs++ === 0) await slow; return []; },
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 60_000,
+    });
+    const before = scanner.preview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: true,
+      threads: [{ id: 'a', title: 'Fix login' }] }];
+    // An ordinary read after the pairing, as a screen that opened before it makes, scans again.
+    const after = scanner.preview();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    expect(await after).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+    expect((await before).source).toBe('synthetic');
+    expect(await scanner.preview()).toMatchObject({ source: 'cached', totals: { userThreads: 1 } });
+
+    // Turned off in Connections: the kept scan, which listed its thread, is not reused.
+    lists = [{ environmentId: 'env-new', label: 'Build server', connected: false, off: true, threads: [] }];
+    const off = await scanner.preview();
+    expect(off).toMatchObject({ source: 'live', t3Connected: false, clusters: [], totals: { userThreads: 0 } });
+    expect(off.notes).toContain('Build server is turned off in Connections. Turn it on to include its threads.');
+  });
+
   it('refuses any statement that could write', () => {
     for (const sql of [
       'UPDATE orchestration_v2_projection_threads SET title = 1',

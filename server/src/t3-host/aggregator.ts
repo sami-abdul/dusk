@@ -61,6 +61,8 @@ export interface MachineThreadList {
   label: string;
   /** The machine's stream is up, so an empty list means it has no threads. Otherwise they are on the way. */
   connected: boolean;
+  /** The operator turned the machine off in Connections, so none of its threads are listed. */
+  off?: boolean;
   threads: { id: string; title: string }[];
 }
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
@@ -206,12 +208,19 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     const own = report?.runId
       ? { id: report.runId, startedAt: run.startedAt ?? resolveRun({ id: report.runId, startedAt: null }, runList(state)).startedAt }
       : run;
+    // A FAILED report that names no run, on a run T3 gives no start, may be this run's or an earlier
+    // one's. While it is still the thread's latest word, the placeholder names it, so a card this
+    // device's store holds for it, such as one an earlier build's reader filed, stays the failure's
+    // one copy. Anything written after it, by a person or the agent, makes the failure a new one.
+    const latestWord = (at: number) => state.evidence.humanAt <= at && state.evidence.marks.every((m) => m.at <= at);
+    const untied = !report && last?.closing?.state === 'FAILED' && !last.runId && run.id && !run.startedAt && latestWord(last.at)
+      ? last.id : null;
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
       report ? report.updatedAt : row.updatedAt, {
         cardKind: 'failed_run', summary, body: report?.text ?? row.latestVisibleMessage?.text ?? summary, items: [],
-        priority: 'urgent', runId: own.id, runStartedAt: own.startedAt,
+        priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
       }));
   }
   return asks;
@@ -462,12 +471,15 @@ export class EnvironmentAggregator {
    * Once the reader filed an ask, in any state, the store's card is its one copy. Until then the
    * stream's ask waits while a reader is present and has not failed its check, and never past the
    * fixed bound from when this inbox first saw it: no reader, slow, hung, failing or answering wrong
-   * rows, hides a live ask for longer.
+   * rows, hides a live ask for longer. A run's placeholder is held, too, by a card for the FAILED
+   * report it names, which T3 gave nothing to tie to the run.
    */
-  private wait(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId' | 'createdAt'>,
+  private wait(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId' | 'createdAt' | 'content'>,
     reader: LocalHistoryState = localHistoryState(this.config)): number | null {
     if (ask.environmentId !== this.config.t3EnvironmentId) return 0;
     if (this.asks.heldLocally(ask.nativeThreadId, ask.askId)) return null;
+    const untied = ask.content.untiedReport;
+    if (untied && this.asks.heldLocally(ask.nativeThreadId, untied)) return null;
     if (reader === 'unreadable') return 0;
     return Math.max(0, time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now());
   }
@@ -594,18 +606,18 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * Each enabled machine's live thread list, read from memory. The wire filter has already kept only
-   * threads a person started that are not archived, settled or deleted.
+   * Each paired machine's live thread list, read from memory. The wire filter has already kept only
+   * threads a person started that are not archived, settled or deleted. A machine turned off in
+   * Connections is listed with none, so setup can say it is off.
    */
   threadLists(): MachineThreadList[] {
     return [...this.hosts.values()]
-      .filter(({ adapter }) => adapter.host.enabled)
-      .map(({ adapter, threads }) => ({
+      .map(({ adapter, threads }) => adapter.host.enabled ? {
         environmentId: adapter.host.id,
         label: adapter.host.name,
         connected: adapter.status === 'online',
         threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),
-      }));
+      } : { environmentId: adapter.host.id, label: adapter.host.name, connected: false, off: true, threads: [] });
   }
 
   feed() {
