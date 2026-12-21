@@ -98,8 +98,8 @@ The app finds T3 in fixed places and never searches the disk:
 | `T3CODE_HOME` | T3's home folder, as T3 reads it | `~/.t3` |
 | `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then the one T3 writes to `~/.t3/bin` (as T3 on macOS does), the launchers T3 lists in `~/.t3/runtime/launchers`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, T3's data `bin` folder, and on Linux the binary of the T3 server that is running |
 | `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect inside Dusk | No sign-in inside Dusk. Pairing with a link or code works the same way |
-| `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens | `127.0.0.1` and `8470` |
-| `COMMAND_INBOX_API_TOKEN` | An access token, for anything beyond this machine | No token |
+| `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens. Any address other than loopback needs an access token, or the app will not start | `127.0.0.1` and `8470` |
+| `COMMAND_INBOX_API_TOKEN` | An access token, needed to listen on anything beyond this machine | No token, which works only on loopback |
 
 `t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses. Dictation needs `uv sync` in `voice/` and `ffmpeg`.
 
