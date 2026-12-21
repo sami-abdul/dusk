@@ -74,3 +74,16 @@ describe('settings folder', () => {
     expect(String(warn.mock.calls[0][0])).toContain(broken);
   });
 });
+
+describe('quiet hours before setup', () => {
+  it('reads setup\'s default night in the host\'s own zone, and keeps hours the settings file names', () => {
+    // Tokyo keeps no daylight saving: 22:00 to 08:00 there is 18:00 to 04:00 in Karachi.
+    vi.stubEnv('TZ', 'Asia/Tokyo');
+    expect(loadConfig(home).quietHoursPkt).toEqual({ start: 18, end: 4 });
+    vi.stubEnv('TZ', 'Asia/Karachi');
+    expect(loadConfig(home).quietHoursPkt).toEqual({ start: 22, end: 8 });
+    settings('command-inbox', 'workspaces.json', '{"quietHoursPkt": {"start": 23, "end": 6}}');
+    vi.stubEnv('TZ', 'Asia/Tokyo');
+    expect(loadConfig(home).quietHoursPkt).toEqual({ start: 23, end: 6 });
+  });
+});

@@ -196,7 +196,6 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     }));
   } else if (row.status === 'failed') {
     const last = latestClosing(state.evidence);
-    const summary = last?.closing?.items[0]?.ask ?? 'Run failed';
     // The agent's own FAILED report on this run is the card this device's reader files, under the
     // message's ID. Using that ID here lets this device's store recognise the same ask in any state.
     // A report is on the run when both name it, or else when it was written since the run started,
@@ -215,11 +214,18 @@ function liveAsks(adapter: T3HostAdapter, state: Thread): AskInput[] {
     const latestWord = (at: number) => state.evidence.humanAt <= at && state.evidence.marks.every((m) => m.at <= at);
     const untied = !report && last?.closing?.state === 'FAILED' && !last.runId && run.id && !run.startedAt && latestWord(last.at)
       ? last.id : null;
+    // The card's words come from a report that may be this run's: its own, or the untied one, which
+    // the store sets aside when another run holds it. A FAILED report of another run gives none, nor
+    // its text, even while it is the thread's latest message.
+    const words = report ?? (untied ? last : null);
+    const summary = words?.closing?.items[0]?.ask ?? FAILED_RUN;
+    const latest = row.latestVisibleMessage;
+    const otherReport = !words && last?.closing?.state === 'FAILED' && latest?.id === last.id;
     // A placeholder's ID keeps what the thread list named, so it stays one card while T3's run list
     // fills in the rest. Only its content names the run, and no code reads a run out of the ID.
     asks.push(make('failed', report ? report.id : 'failed:' + (row.latestRunId || row.latestRunStartedAt || 'run'),
       report ? report.updatedAt : row.updatedAt, {
-        cardKind: 'failed_run', summary, body: report?.text ?? row.latestVisibleMessage?.text ?? summary, items: [],
+        cardKind: 'failed_run', summary, body: words?.text ?? (otherReport ? null : latest?.text) ?? summary, items: [],
         priority: 'urgent', runId: own.id, runStartedAt: own.startedAt, ...(untied ? { untiedReport: untied } : {}),
       }));
   }
@@ -239,6 +245,9 @@ function signInCard(config: RuntimeConfig, adapter: T3HostAdapter): InboxCard {
     metadata: { environment: { ...tags(adapter), request: false, signIn: true } },
   };
 }
+
+/** What a failed run's card says when T3 gives it no words of its own. */
+const FAILED_RUN = 'Run failed';
 
 function askCard(config: RuntimeConfig, adapter: T3HostAdapter, ask: StoredAsk, state?: Thread): InboxCard {
   const { content } = ask;
@@ -428,7 +437,7 @@ export class EnvironmentAggregator {
         // An ask that waits for the reader shows and alerts when its wait ends, after a restart too.
         const left = this.wait(saved);
         if (left) this.watch(saved, left);
-        else if (left === 0 && recorded === 'created' && !snoozed(state)) this.onOpened?.(askCard(this.config, host.adapter, saved, state));
+        else if (left === 0 && recorded === 'created' && !snoozed(state)) this.onOpened?.(askCard(this.config, host.adapter, this.worded(saved), state));
       }
       const current = new Set(live.map((ask) => ask.id));
       const failing = live.filter((ask) => ask.kind === 'failed');
@@ -486,6 +495,19 @@ export class EnvironmentAggregator {
     return Math.max(0, time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now());
   }
 
+  /**
+   * The ask as its card words it. A run's placeholder took its words from the untied FAILED report it
+   * names, which may be its own run's. Once the store shows another run holds that report, they are
+   * that run's, and the placeholder says only that its run failed.
+   */
+  private worded<T extends Pick<StoredAsk, 'id' | 'environmentId' | 'nativeThreadId' | 'content'>>(ask: T): T {
+    const untied = ask.content.untiedReport;
+    if (!untied || !this.asks.reportOfAnotherRun(ask.environmentId, ask.nativeThreadId, untied, ask.id, ask.content.runId || null)) {
+      return ask;
+    }
+    return { ...ask, content: { ...ask.content, summary: FAILED_RUN, body: FAILED_RUN } };
+  }
+
   /** Shows and alerts a waiting ask when its wait ends, unless the reader filed it first. */
   private watch(ask: StoredAsk, left: number) {
     if (this.waiting.has(ask.id)) return;
@@ -508,7 +530,7 @@ export class EnvironmentAggregator {
       return;
     }
     const state = host.threads.get(ask.nativeThreadId);
-    if (!snoozed(state)) this.onOpened?.(askCard(this.config, host.adapter, ask, state));
+    if (!snoozed(state)) this.onOpened?.(askCard(this.config, host.adapter, this.worded(ask), state));
     this.onShown?.(ask.environmentId);
   }
 
@@ -642,7 +664,7 @@ export class EnvironmentAggregator {
       // A stored ask keeps its card while its machine is unreachable or before the thread list arrives.
       for (const [threadId, asks] of byThread) {
         const state = threads.get(threadId);
-        if (!snoozed(state)) cards.push(...asks.map((ask) => askCard(this.config, adapter, ask, state)));
+        if (!snoozed(state)) cards.push(...asks.map((ask) => askCard(this.config, adapter, this.worded(ask), state)));
       }
       return [...threads.values()].map((state) => {
         const row = state.row;
@@ -662,7 +684,7 @@ export class EnvironmentAggregator {
           status: open.length ? 'needs_you' : activeRun || state.queue.size || row.status === 'queued' ? 'running'
             : row.status === 'failed' ? 'failed' : 'idle',
           activeProvider: row.providerInstanceId, activeModel: row.modelSelection.model, lane: 'unknown',
-          blockedOnMeCount: open.length, blockedOnMeSummary: open.map((ask) => ask.content.summary),
+          blockedOnMeCount: open.length, blockedOnMeSummary: open.map((ask) => this.worded(ask).content.summary),
           waitingOnOthersCount: 0, waitingOnOthersSummary: [], runningSummary: state.queue.size ? [state.queue.size + ' queued'] : [],
           runningWorkersCount: row.runningSubagentCount ?? 0, activeRun, hasActiveRun: Boolean(activeRun),
           itemCount: row.itemCount ?? 0, compactionRisk: false, openPrs: [], lastActivityAt: row.updatedAt,
@@ -678,13 +700,12 @@ export class EnvironmentAggregator {
   }
 
   /**
-   * Whether a card of this device's store is this device's: one ask, one copy, one machine. Its thread
-   * link names the T3 it was filed from, so a card filed while the server read another T3 profile that
-   * is paired here is that machine's, and one filed from this device's own T3 is this device's,
-   * whatever another machine's IDs are. A card filed under an ID no machine here has, such as one an
-   * earlier build took from the settings, has nowhere else to show. A card filed while T3's identity
-   * could not be read names no T3: when another paired machine holds its ask open, that machine's
-   * copy is the one that shows.
+   * Whether a card of this device's store shows as this device's. This inbox reads only the T3 profile
+   * it is bound to, so a card filed under that profile does. A card an earlier build filed under another
+   * machine stored here, such as a profile an install of `main` switched away from, is that machine's,
+   * and one filed under an ID no machine here has has nowhere else to show. A card filed through the placeholder of an install
+   * not bound yet names none: when another paired machine holds its ask open, such as this device's own
+   * T3 paired by a network link, that machine's copy is the one that shows.
    */
   private ownCard(card: InboxCard, localId: string): boolean {
     const filed = /^t3-thread:\/\/v2\/([^/]+)\//.exec(card.threadLink ?? '')?.[1];

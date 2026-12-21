@@ -385,6 +385,15 @@ describe('screen 2: connect T3', () => {
     expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(false);
   });
 
+  it('shows the server\'s message when the T3 on this computer is another profile', async () => {
+    const message = 'This data folder belongs to the T3 profile dev-laptop. The T3 on this computer is a different profile.';
+    const refused = await mountConnect({ profileMessage: message });
+    expect(hasAttr(refused.view(), 'data-onb-profile-mismatch')).toBe(true);
+    expect(refused.markup()).toContain(message);
+    const usual = await mountConnect({ profileMessage: null });
+    expect(hasAttr(usual.view(), 'data-onb-profile-mismatch')).toBe(false);
+  });
+
   it('offers direct pairing calmly when this server has no T3 Connect client ID', async () => {
     const screen = await mountConnect({ connectAvailable: false });
     expect(hasAttr(screen.view(), 'data-onb-signin')).toBe(false);

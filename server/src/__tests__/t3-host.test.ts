@@ -7,7 +7,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { T3_FOLDER_ACTION } from '../adapters/t3-cli.js';
+import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
+import { T3_FOLDER_ACTION, t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
+import { T3_PROFILE_UNREADABLE, t3ProfileMismatch } from '../config.js';
 import { localHistoryState, READER_BOUNDS } from '../adapters/t3-history.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { Store } from '../db.js';
@@ -16,6 +18,7 @@ import { SyncEngine } from '../sync.js';
 import { ConnectLogin } from '../t3-host/connect.js';
 import { PAIRING_MS } from '../t3-host/routes.js';
 import { linkedEnvironment } from '../t3-host/adapter.js';
+import { EnvironmentAskStore } from '../t3-host/asks.js';
 import { EnvironmentStore } from '../t3-host/store.js';
 import { RouteManager, selectRoute } from '../t3-host/route-manager.js';
 import { reconnectDelay, RpcClient } from '../t3-host/rpc-client.js';
@@ -2162,46 +2165,6 @@ describe('This device joins Connections on its own', () => {
     expect(await third.machines()).toHaveLength(1);
   });
 
-  it('pairs the T3 it reads after a restart on another profile, and never takes the earlier one for this device', async () => {
-    const a = await mockServer('profile-a');
-    const b = await mockServer('profile-b');
-    const ta = localT3(a);
-    const tb = localT3(b);
-    const dbPath = existingDatabase(ta.root);
-    // Sessions last an hour, so A's still holds after the restart and nothing renews it.
-    const exchange = transport.exchange;
-    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
-      ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
-    const first = await boot(dbPath, ta, { t3EnvironmentId: a.id });
-    await vi.waitFor(async () => expect((await first.machines())[0]).toMatchObject({ id: a.id, status: 'online', thisDevice: true }),
-      { timeout: 5000 });
-    await first.close();
-
-    // Profile A keeps running while the server starts again on profile B with the same inbox database.
-    const second = await boot(dbPath, tb, { t3EnvironmentId: b.id });
-    await vi.waitFor(async () => expect((await second.machines()).find((m) => m.id === b.id))
-      .toMatchObject({ status: 'online', thisDevice: true, routes: [{ kind: 'local', mode: 'rpc', origin: b.origin }] }), { timeout: 5000 });
-    expect(tb.args().slice(0, 5)).toEqual(['auth', 'pairing', 'create', '--base-dir', tb.root]);
-    expect(b.state.calls).toContain('orchestration.subscribeShell');
-    // A is still listed, as the machine it is: its history is not read here and it cannot read local history.
-    expect((await second.machines()).find((m) => m.id === a.id)).toMatchObject({ thisDevice: false });
-    expect((await second.call('PATCH', '/' + a.id, { localFallback: true })).status).toBe(400);
-    await second.close();
-
-    // After another restart, removing A is not removing this device: no removal mark is written.
-    const third = await boot(dbPath, tb, { t3EnvironmentId: b.id });
-    await vi.waitFor(async () => expect((await third.machines()).find((m) => m.id === b.id)?.status).toBe('online'),
-      { timeout: 5000 });
-    expect((await third.call('DELETE', '/' + a.id)).status).toBe(200);
-    // A cannot come back over a local address either: only the T3 this server reads pairs there.
-    expect(await third.call('POST', '/pair', { mode: 'direct', url: a.origin, code: a.code }))
-      .toEqual({ status: 400, body: { error: 'Use the T3 address detected on this device.' } });
-    expect((await third.machines()).map((m) => m.id)).toEqual([b.id]);
-    // The operator's disconnect is remembered for A alone: B, this device, stays free to pair on its own.
-    expect(third.store.db.prepare("SELECT key FROM t3_environment_settings WHERE key LIKE 'removed:%'").all())
-      .toEqual([{ key: 'removed:' + a.id }]);
-  });
-
   it('turns the local fallback on when the operator pairs this device in setup and the history reader reads', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);
@@ -2555,6 +2518,35 @@ describe('This device joins Connections on its own', () => {
     expect((await second.machines()).map((m) => m.id)).toEqual([host.id]);
   });
 
+  it('keeps this device out after the operator deletes the placeholder, when T3 writes its identity later, until the operator pairs it', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host, { identity: false });
+    t3.readable();
+    const dbPath = existingDatabase(t3.root);
+    const first = await boot(dbPath, t3);
+    expect((await first.call('POST', '/pair', { mode: 'local', compatibility: true })).status).toBe(200);
+    // The operator deletes the placeholder, the only record of this device on an install not bound yet.
+    expect((await first.call('DELETE', '/local')).status).toBe(200);
+    expect(await first.machines()).toEqual([]);
+    // T3 writes its identity while the server runs, and again before the next start.
+    writeFileSync(path.join(t3.dir, 'environment-id'), host.id);
+    await first.environments.registerLocal();
+    await first.call('POST', '/probe-all');
+    expect(await first.machines()).toEqual([]);
+    await first.close();
+    const second = await boot(dbPath, t3);
+    await second.environments.registerLocal();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([await second.machines(), second.config.t3BoundEnvironmentId, host.state.sockets]).toEqual([[], undefined, 0]);
+    expect(t3.args().filter((arg) => arg === 'pairing')).toEqual([]);
+    // Only the operator's own pairing brings it back, and binds the install.
+    const paired = await second.call('POST', '/pair', { mode: 'local' });
+    expect(paired.status, JSON.stringify(paired.body)).toBe(200);
+    expect((await second.machines()).map((m) => m.id)).toEqual([host.id]);
+    expect(second.config.t3BoundEnvironmentId).toBe(host.id);
+    expect(second.store.db.prepare("SELECT key FROM t3_environment_settings WHERE key LIKE 'removed:%'").all()).toEqual([]);
+  }, 15_000);
+
   it('drops a stored placeholder when this device is also stored under T3\'s identity', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);
@@ -2879,6 +2871,11 @@ describe('A fresh machine', () => {
     await vi.waitFor(async () => expect((await get('/api/environments')).environments[0]).toMatchObject({ id: host.id, status: 'online' }),
       { timeout: 5000 });
     expect(readFileSync(args, 'utf8').split('\n').slice(0, 5)).toEqual(['auth', 'pairing', 'create', '--base-dir', path.join(home, '.t3')]);
+    // The first local pairing binds the inbox to the profile it paired, and that machine's threads show.
+    expect(config.t3BoundEnvironmentId).toBe(host.id);
+    expect((await get('/api/environments')).profile).toEqual({ state: 'bound', boundEnvironmentId: host.id, message: null });
+    await vi.waitFor(async () => expect((await get('/api/environments/feed')).threads)
+      .toEqual([expect.objectContaining({ environmentId: host.id, threadId: row.id })]));
     expect(errors).not.toHaveBeenCalled();
     expect(warnings).not.toHaveBeenCalled();
   });
@@ -3051,10 +3048,10 @@ const localCard = (environmentId: string): Omit<InboxCard, 'id' | 'createdAt' | 
 } as never);
 
 describe('Rule 4: an action goes to the card\'s own machine or it is refused', () => {
-  it('routes a reply to the T3 the server reads, never to a configured ID that names another machine', async () => {
+  it('refuses a reply on another profile than the inbox\'s, whatever the settings name, and sends nothing', async () => {
     const a = await mockServer('dev-laptop');
     const b = await mockServer('workstation-alpha');
-    // The server reads B's folder. Its settings still name A, which was paired before.
+    // The server reads B's folder. Its settings still name A, which an earlier build paired here.
     const t3 = localT3(b);
     t3.readable();
     const dbPath = existingDatabase(t3.root);
@@ -3064,17 +3061,16 @@ describe('Rule 4: an action goes to the card\'s own machine or it is refused', (
     paired.routes = [{ ...routes()[0], origin: a.origin }];
     saved.pair(paired, 'local', a.auth);
     db.close();
-    const { app, store, config, machines } = await boot(dbPath, t3, { t3EnvironmentId: a.id, excludeThreadTitlePatterns: [] });
-    expect(config.t3EnvironmentId).toBe(b.id);
-    // Both machines are online, each with a thread of the same ID.
-    await vi.waitFor(async () => expect((await machines()).map((m) => [m.id, m.status]).sort())
-      .toEqual([[a.id, 'online'], [b.id, 'online']]), { timeout: 8000 });
+    const { app, store, config, machines, environments } = await boot(dbPath, t3, { t3EnvironmentId: a.id, excludeThreadTitlePatterns: [] });
+    // The inbox was A's, so it stays A's: B is neither paired nor reached, and A is not reached here.
+    expect([config.t3BoundEnvironmentId, config.t3EnvironmentId]).toEqual([a.id, a.id]);
+    await environments.registerLocal();
+    expect((await machines()).map((m) => [m.id, m.status])).toEqual([[a.id, 'degraded']]);
     const { card } = store.upsertCard(localCard(b.id) as never);
     const res = await app.inject({ method: 'POST', url: '/api/cards/' + card.id + '/reply',
       payload: { message: 'Use blue', expectedAskMessageId: 'ask-id' } });
-    expect(res.statusCode, res.body).toBe(200);
-    expect(a.state.sent).toEqual([]);
-    expect(b.state.sent).toHaveLength(1);
+    expect(res.statusCode, res.body).not.toBe(200);
+    expect([a.state.sent, b.state.sent, a.state.sockets, b.state.sockets]).toEqual([[], [], 0, 0]);
   }, 15_000);
 
   it('says the real reason when the t3 command cannot be pointed at the T3 folder, and runs no command', async () => {
@@ -3124,22 +3120,130 @@ describe('Upgrade from main', () => {
     const exchange = vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof real>) =>
       ({ ...(await real(...args)), expiresAt: Date.now() + 60 * 60_000 }));
     const notify = vi.spyOn(SyncEngine.prototype, 'notifyCards');
+    const later = new Date(Date.parse(date) + 60_000).toISOString();
+    const size = { ...ask, id: 'ask-2', updatedAt: later, text: 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: wait' };
     for (const start of ['upgrade', 'restart']) {
       const app = await boot(dbPath, t3);
       await vi.waitFor(async () => expect(await app.machines()).toMatchObject([{ id: host.id, status: 'online', thisDevice: true }]),
         { timeout: 5000 });
+      // The upgrade binds the inbox to the profile main paired.
+      expect((await app.call('GET')).body.profile, start).toEqual({ state: 'bound', boundEnvironmentId: host.id, message: null });
       // Past the stream ask's wait: a second copy would show by now.
       await new Promise((resolve) => setTimeout(resolve, 900));
       const shown = app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && c.threadId === row.id);
       expect(shown.map((c) => c.id), start).toEqual([card.id]);
       expect(app.store.db.prepare('SELECT COUNT(*) AS n FROM t3_route_sessions').get(), start).toEqual({ n: 1 });
+      if (start === 'restart') {
+        // A new ask after the upgrade shows as one card.
+        host.state.lastMessage = size;
+        host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, latestVisibleMessage: size, updatedAt: later } });
+        const asked = () => app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && c.askMessageId === 'ask-2');
+        await vi.waitFor(() => expect(asked()).toHaveLength(1), { timeout: 5000 });
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        expect(asked()).toHaveLength(1);
+      }
       await app.close();
     }
     expect(t3.args().filter((arg) => arg === 'pairing')).toHaveLength(1);
     expect(exchange).toHaveBeenCalledTimes(1);
-    expect(notify.mock.calls.flatMap(([cards]) => cards).filter((c) => c.threadId === row.id || c.threadId?.endsWith('/' + row.id)))
-      .toEqual([]);
+    // One alert, for the new ask alone.
+    expect(notify.mock.calls.flatMap(([cards]) => cards).filter((c) => c.threadId === row.id || c.threadId?.endsWith('/' + row.id))
+      .map((c) => c.askMessageId)).toEqual(['ask-2']);
   }, 20_000);
+
+  it('keeps the operator\'s settings and drafts through the upgrade and a restart, and adds only the binding', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const dbPath = existingDatabase(t3.root);
+    const online = async (app: Awaited<ReturnType<typeof boot>>) => vi.waitFor(async () =>
+      expect(await app.machines()).toMatchObject([{ id: host.id, status: 'online', thisDevice: true }]), { timeout: 5000 });
+    const first = await boot(dbPath, t3);
+    await online(first);
+    const inject = async (method: 'PATCH', url: string, payload: object) => {
+      const res = await first.app.inject({ method, url, payload });
+      expect(res.statusCode, res.body).toBe(200);
+    };
+    // The operator's settings: this device's, another machine they disconnected, upkeep, and setup.
+    await inject('PATCH', '/api/environments/' + host.id, { name: 'Studio desk', preferredRoute: 'local', localFallback: false });
+    first.store.db.prepare('INSERT INTO t3_environment_settings VALUES (?, ?)').run('removed:old-laptop', date);
+    await inject('PATCH', '/api/automation/settings', { enabled: false, intervalMinutes: 45 });
+    await inject('PATCH', '/api/onboarding/state', { currentStep: 2, expectedVersion: 0, quietHours: { start: '21:30', end: '06:15' } });
+    // A draft reply to a person, waiting for the operator to approve it.
+    const { card } = first.store.upsertCard({ ...localCard(host.id), fingerprint: 'draft-to-a-person', kind: 'outbound_draft',
+      title: 'Reply to the studio', summary: 'Reply to the studio', body: 'Thanks, Tuesday works.' } as never);
+    await first.close();
+    // main kept no binding: the rest of its database is what this build wrote.
+    const db = new DatabaseSync(dbPath);
+    db.prepare("DELETE FROM t3_environment_settings WHERE key = 'profile'").run();
+    const kept = () => ({
+      settings: db.prepare("SELECT key FROM t3_environment_settings WHERE key != 'profile' ORDER BY key").all(),
+      machine: (() => {
+        const { name, enabled, preferredRoute, localFallback, linkOut, addedAt } = JSON.parse(String(
+          (db.prepare('SELECT data FROM t3_environments WHERE id = ?').get(host.id) as { data: string }).data));
+        return { name, enabled, preferredRoute, localFallback, linkOut, addedAt };
+      })(),
+      automation: db.prepare("SELECT key, value FROM kv_meta WHERE key LIKE '%automation%' ORDER BY key").all(),
+      onboarding: db.prepare('SELECT current_step, draft_json, committed_json, status FROM onboarding_state').all(),
+      draft: db.prepare('SELECT kind, status, title, body FROM cards WHERE id = ?').get(card.id),
+    });
+    const before = kept();
+    expect(before.machine).toMatchObject({ name: 'Studio desk', preferredRoute: 'local', localFallback: false });
+    expect(before.settings).toEqual([{ key: 'removed:old-laptop' }]);
+    expect(before.onboarding).toHaveLength(1);
+    expect(before.draft).toMatchObject({ kind: 'outbound_draft', status: 'open' });
+    for (const start of ['upgrade', 'restart']) {
+      const app = await boot(dbPath, t3);
+      await online(app);
+      expect((await app.call('GET')).body.profile, start).toEqual({ state: 'bound', boundEnvironmentId: host.id, message: null });
+      expect((await app.machines())[0], start).toMatchObject({ name: 'Studio desk', preferredRoute: 'local', localFallback: false });
+      expect((await app.app.inject({ method: 'GET', url: '/api/automation/settings' })).json().settings, start)
+        .toMatchObject({ enabled: false, intervalMinutes: 45 });
+      expect((await app.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json().state, start)
+        .toMatchObject({ currentStep: 2, preferences: { quietHours: { start: '21:30', end: '06:15' } } });
+      await app.close();
+      expect(kept(), start).toEqual(before);
+      expect(db.prepare("SELECT value FROM t3_environment_settings WHERE key = 'profile'").get(), start).toEqual({ value: host.id });
+    }
+    db.close();
+  }, 20_000);
+
+  it('binds nothing to a compatibility record main kept under a configured ID, and binds T3\'s own ID at its first pairing', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    const dbPath = existingDatabase(t3.root);
+    // main stored this device in compatibility mode under the ID the settings named.
+    const db = new DatabaseSync(dbPath);
+    const earlier = { ...machine('configured-earlier'), localFallback: true,
+      routes: [{ ...routes()[0], kind: 'local' as const, mode: 'compatibility' as const }] };
+    new EnvironmentStore(db, dbPath).pair(earlier, 'local', null);
+    db.close();
+    const app = await boot(dbPath, t3);
+    expect(app.config.t3BoundEnvironmentId).not.toBe('configured-earlier');
+    expect((await app.call('GET')).body.profile.state).not.toBe('mismatch');
+    const paired = await app.call('POST', '/pair', { mode: 'local' });
+    expect(paired.status, JSON.stringify(paired.body)).toBe(200);
+    expect((await app.call('GET')).body.profile).toEqual({ state: 'bound', boundEnvironmentId: host.id, message: null });
+  }, 15_000);
+
+  it('shows a card main filed under a profile it switched away from as that machine\'s, not this device\'s', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const dbPath = existingDatabase(t3.root);
+    const db = new DatabaseSync(dbPath);
+    // main paired profile A over T3's interface, then switched to this profile and paired it too.
+    const store = new EnvironmentStore(db, dbPath);
+    store.pair({ ...machine('profile-a'), routes: [{ ...routes()[0], kind: 'local' as const, origin: 'http://127.0.0.1:1' }] }, 'local', null);
+    store.pair({ ...machine(host.id), routes: [{ ...routes()[0], kind: 'local' as const, origin: host.origin }] }, 'local', null);
+    db.close();
+    const seed = new Store(dbPath);
+    const { card } = seed.upsertCard(localCard('profile-a') as never);
+    seed.close();
+    const app = await boot(dbPath, t3);
+    expect(app.config.t3BoundEnvironmentId).toBe(host.id);
+    const shown = app.sync.buildSnapshot().cards.filter((c) => c.id === card.id) as Array<InboxCard & { environmentId?: string }>;
+    expect(shown.map((c) => c.environmentId)).not.toContain(host.id);
+  }, 15_000);
 
   it('keeps an old failed run one card with no new alert when T3 cannot tie its report to the run, through a restart', async () => {
     Object.assign(READER_BOUNDS, { askWaitMs: 400 });
@@ -3192,6 +3296,9 @@ describe('Upgrade from main', () => {
     host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, ...host.state.shell } });
     await vi.waitFor(() => expect(app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && onThread(c)).map((c) => c.id))
       .toContain('@' + host.id + '/' + row.id + '/failed:run-2'), { timeout: 5000 });
+    // run-2 wrote no report: its card takes no words from run-1's.
+    const run2 = app.sync.buildSnapshot().cards.find((c) => c.id === '@' + host.id + '/' + row.id + '/failed:run-2');
+    expect([run2?.summary, run2?.body]).toEqual(['Run failed', 'Trying the build again.']);
     await app.close();
   }, 20_000);
 
@@ -3249,38 +3356,215 @@ describe('Upgrade from main', () => {
       await new Promise((resolve) => setTimeout(resolve, 900));
       expect(shown(app)).toEqual([card.id, second].sort());
       expect(alerted()).toEqual([second]);
+      // run-1's report is run-1's: run-2's card and its alert say only that run-2 failed.
+      const words = (c?: InboxCard) => [c?.summary, c?.body];
+      expect(words(app.sync.buildSnapshot().cards.find((c) => c.id === second))).toEqual(['Run failed', 'Run failed']);
+      expect(words(notify.mock.calls.flatMap(([cards]) => cards).find((c) => c.id === second))).toEqual(['Run failed', 'Run failed']);
       await app.close();
     }, 20_000);
   }
 });
 
-describe('Rule 5: one machine, one identity, one copy of each ask', () => {
+describe('Rule 5: one inbox, one T3 profile', () => {
   const asksOn = (snapshot: DashboardSnapshot) => snapshot.cards
     .filter((c) => c.status === 'open' && (c.threadId === row.id || Boolean(c.threadId?.endsWith('/' + row.id))))
     .map((c) => c as InboxCard & { environmentId?: string });
+  /** Paths that hold nothing, so a sync reads no vault and calls no tracker. */
+  const none = (root: string) => {
+    const missing = path.join(root, 'none');
+    return { vaultDir: missing, wattsonDir: missing, linearEnvFile: missing, planeEnvFile: missing };
+  };
+  const mismatch = (bound: string) => ({ state: 'mismatch', boundEnvironmentId: bound, message: t3ProfileMismatch(bound) });
+  const openAsks = (store: Store) => store.db.prepare("SELECT environment_id AS id FROM environment_asks WHERE status = 'open'").all();
+  const shape = { ...ask, text: 'NEEDS YOU\nNeeds operator: Pick a shape\nDefault: wait' };
 
-  it('shows an ask of the profile the server read before once, from that machine, after a restart onto another profile', async () => {
+  /** An inbox whose first local pairing was profile A, so it is bound to A. */
+  async function boundToA(options: { readable?: boolean } = {}) {
     const a = await mockServer('profile-a');
-    const b = await mockServer('profile-b');
     const ta = localT3(a);
-    const tb = localT3(b);
-    ta.readable();
-    tb.readable();
+    if (options.readable) ta.readable();
     const dbPath = existingDatabase(ta.root);
     const first = await boot(dbPath, ta);
-    await vi.waitFor(async () => expect((await first.machines())[0]).toMatchObject({ id: a.id, status: 'online' }), { timeout: 5000 });
-    // A's reader filed its open ask, as a sync does.
-    const { card: stale } = first.store.upsertCard(localCard(a.id) as never);
-    await first.close();
+    await vi.waitFor(async () => expect((await first.machines())[0]).toMatchObject({ id: a.id, status: 'online', thisDevice: true }),
+      { timeout: 5000 });
+    expect(first.config.t3BoundEnvironmentId).toBe(a.id);
+    expect((await first.call('GET')).body.profile).toEqual({ state: 'bound', boundEnvironmentId: a.id, message: null });
+    return { a, ta, dbPath, first };
+  }
 
-    // A keeps running while the server starts again on B, an empty profile, with the same inbox.
+  it('known limit 1: refuses B started with A\'s configured ID, so a reply to B\'s card reaches no T3', async () => {
+    const { a, dbPath, first } = await boundToA({ readable: true });
+    await first.close();
+    // B holds a thread of the same ID with another ask, and the settings still name A.
+    const b = await mockServer('profile-b');
+    b.state.lastMessage = shape;
+    const tb = localT3(b);
+    tb.readable();
+    // B's reader notes each run.
+    const runs = path.join(tb.root, 'reader-runs');
+    writeFileSync(tb.reader, WORKING_READER.replace('#!/bin/sh\n', `#!/bin/sh\necho run >> '${runs}'\n`), { mode: 0o755 });
+    const second = await boot(dbPath, tb, { t3EnvironmentId: a.id, ...none(tb.root) });
+    expect(second.config.t3EnvironmentId).toBe(a.id);
+    expect((await second.call('GET')).body.profile).toEqual(mismatch(a.id));
+    await second.environments.registerLocal();
+    // B is not paired or read. A is offline: this device's route now reaches B's T3.
+    expect((await second.machines()).map((m) => [m.id, m.status, m.thisDevice])).toEqual([[a.id, 'degraded', true]]);
+    expect(localHistoryState(second.config)).toBe('unreadable');
+    expect(await second.call('POST', '/discover-local')).toEqual({ status: 409, body: { error: t3ProfileMismatch(a.id) } });
+    expect(await second.call('POST', '/pair', { mode: 'local' })).toEqual({ status: 409, body: { error: t3ProfileMismatch(a.id) } });
+    // B's card, as B's reader would have filed it: the reply and the other local actions run nothing.
+    const { card } = second.store.upsertCard(localCard(b.id) as never);
+    const reply = await second.app.inject({ method: 'POST', url: '/api/cards/' + card.id + '/reply',
+      payload: { message: 'Use blue', expectedAskMessageId: 'ask-id' } });
+    expect(reply.statusCode, reply.body).not.toBe(200);
+    const settle = await second.app.inject({ method: 'POST', url: '/api/threads/' + row.id + '/settle' });
+    expect(settle.json()).toMatchObject({ error: t3ProfileMismatch(a.id) });
+    // A sync reads none of B's history, and says why in Health.
+    const synced = await second.sync.syncNow(false);
+    expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: t3ProfileMismatch(a.id) });
+    expect(existsSync(runs)).toBe(false);
+    expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
+  }, 20_000);
+
+  it('known limit 1, B\'s ID missing at the start and written later: no placeholder, then the same refusal', async () => {
+    const { a, dbPath, first } = await boundToA({ readable: true });
+    await first.close();
+    const b = await mockServer('profile-b');
+    b.state.lastMessage = shape;
+    const tb = localT3(b, { identity: false });
+    tb.readable();
+    const second = await boot(dbPath, tb, { t3EnvironmentId: a.id });
+    // B names no profile: the inbox stays A's, A is offline, and nothing local runs.
+    expect(second.config.t3EnvironmentId).toBe(a.id);
+    expect((await second.call('GET')).body.profile).toEqual({ state: 'unreadable', boundEnvironmentId: a.id, message: null });
+    expect(await second.call('POST', '/pair', { mode: 'local', compatibility: true }))
+      .toEqual({ status: 409, body: { error: T3_PROFILE_UNREADABLE } });
+    await second.environments.registerLocal();
+    expect((await second.machines()).map((m) => [m.id, m.status])).toEqual([[a.id, 'degraded']]);
+    expect(localHistoryState(second.config)).toBe('unreadable');
+    const { card } = second.store.upsertCard(localCard(a.id) as never);
+    const reply = await second.app.inject({ method: 'POST', url: '/api/cards/' + card.id + '/reply',
+      payload: { message: 'Use blue', expectedAskMessageId: 'ask-id' } });
+    expect(reply.statusCode, reply.body).not.toBe(200);
+    // B's identity is written: it is another profile, and the inbox says so.
+    writeFileSync(path.join(tb.dir, 'environment-id'), b.id);
+    await second.environments.registerLocal();
+    expect((await second.call('GET')).body.profile).toEqual(mismatch(a.id));
+    expect((await second.machines()).map((m) => m.id)).toEqual([a.id]);
+    expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
+  }, 20_000);
+
+  it('known limit 2: keeps A\'s synced ask on A after a restart onto readerless B with the same IDs, while A runs', async () => {
+    const { a, dbPath, first } = await boundToA();
+    await vi.waitFor(() => expect(openAsks(first.store)).toEqual([{ id: a.id }]));
+    await first.close();
+    const sockets = a.state.sockets;
+    // A keeps running. B has the same thread and message IDs with other text, and no history reader.
+    const b = await mockServer('profile-b');
+    b.state.lastMessage = shape;
+    b.state.shell = { latestVisibleMessage: shape };
+    const tb = localT3(b);
     const second = await boot(dbPath, tb);
-    await vi.waitFor(async () => expect((await second.machines()).map((m) => [m.id, m.status]).sort())
-      .toEqual([[a.id, 'online'], [b.id, 'online']]), { timeout: 8000 });
-    const shown = asksOn(second.sync.buildSnapshot());
-    expect(shown.map((c) => c.environmentId)).toEqual([a.id]);
-    expect(shown.map((c) => c.id)).not.toContain(stale.id);
-  }, 15_000);
+    await second.environments.registerLocal();
+    expect((await second.call('GET')).body.profile).toEqual(mismatch(a.id));
+    expect((await second.machines()).map((m) => [m.id, m.status, m.thisDevice])).toEqual([[a.id, 'degraded', true]]);
+    // A's ask shows once, as A's, with A's text. Nothing of B's is read.
+    expect(asksOn(second.sync.buildSnapshot()).map((c) => [c.environmentId, c.summary])).toEqual([[a.id, 'Pick a colour']]);
+    expect(openAsks(second.store)).toEqual([{ id: a.id }]);
+    // A is not reached over this device's route while the T3 here is B, so its ask takes no reply here.
+    const reply = await second.call('POST', '/' + a.id + '/reply', {
+      environmentId: a.id, cardId: '@' + a.id + '/' + row.id + '/ask-id', threadId: row.id, requestId: randomUUID(),
+      text: 'Use blue', confirmed: true,
+    });
+    expect(reply.status).not.toBe(200);
+    expect([a.state.sockets, a.state.sent, b.state.sockets, tb.args()]).toEqual([sockets, [], 0, []]);
+  }, 20_000);
+
+  it('known limit 3: adds no placeholder or copy while T3 cannot be identified, and keeps the operator\'s disconnect after', async () => {
+    const { a, ta, dbPath, first } = await boundToA({ readable: true });
+    await vi.waitFor(() => expect(openAsks(first.store)).toEqual([{ id: a.id }]));
+    await first.close();
+    // A stops, and its identity and runtime files go. The history reader is still there.
+    await a.close();
+    rmSync(path.join(ta.dir, 'environment-id'));
+    rmSync(path.join(ta.dir, 'server-runtime.json'));
+    const second = await boot(dbPath, ta);
+    expect(second.config.t3EnvironmentId).toBe(a.id);
+    expect((await second.call('GET')).body.profile).toEqual({ state: 'unreadable', boundEnvironmentId: a.id, message: null });
+    expect(await second.call('POST', '/pair', { mode: 'local', compatibility: true }))
+      .toEqual({ status: 409, body: { error: T3_PROFILE_UNREADABLE } });
+    await second.environments.registerLocal();
+    expect((await second.machines()).map((m) => [m.id, m.status])).toEqual([[a.id, 'degraded']]);
+    expect(asksOn(second.sync.buildSnapshot()).map((c) => c.environmentId)).toEqual([a.id]);
+    // The operator disconnects A.
+    expect((await second.call('DELETE', '/' + a.id)).status).toBe(200);
+    await second.close();
+
+    // A comes back as the same profile: the server leaves it disconnected and adds nothing in its place.
+    const again = await mockServer(a.id);
+    writeFileSync(path.join(ta.dir, 'environment-id'), again.id);
+    writeFileSync(path.join(ta.dir, 'server-runtime.json'), JSON.stringify({ port: again.port }));
+    writeFileSync(ta.cli, `#!/bin/sh\nprintf '{"credential":"${again.code}"}'\n`, { mode: 0o755 });
+    const third = await boot(dbPath, ta);
+    await third.environments.registerLocal();
+    expect((await third.call('GET')).body.profile).toEqual({ state: 'bound', boundEnvironmentId: a.id, message: null });
+    expect([await third.machines(), again.state.sockets]).toEqual([[], 0]);
+    // Only the operator's own pairing takes the disconnect back.
+    const repaired = await third.call('POST', '/pair', { mode: 'local' });
+    expect(repaired.status, JSON.stringify(repaired.body)).toBe(200);
+    expect((await third.machines()).map((m) => m.id)).toEqual([a.id]);
+  }, 20_000);
+
+  it('known limit 4: refuses empty B after a switch from A, and registers nothing when the operator deletes A', async () => {
+    const { a, dbPath, first } = await boundToA();
+    // A's reader filed its open ask, as a sync does.
+    const { card } = first.store.upsertCard(localCard(a.id) as never);
+    await first.close();
+    const b = await mockServer('profile-b');
+    const tb = localT3(b);
+    const second = await boot(dbPath, tb, none(tb.root));
+    await second.environments.registerLocal();
+    expect((await second.call('GET')).body.profile).toEqual(mismatch(a.id));
+    expect((await second.call('DELETE', '/' + a.id)).status).toBe(200);
+    await second.environments.registerLocal();
+    expect(await second.machines()).toEqual([]);
+    // A's card stays A's, and nothing acts on it while the T3 here is B.
+    expect(asksOn(second.sync.buildSnapshot()).map((c) => [c.id, c.threadLink])).toEqual([[card.id, 't3-thread://v2/' + a.id + '/' + row.id]]);
+    const reply = await second.app.inject({ method: 'POST', url: '/api/cards/' + card.id + '/reply',
+      payload: { message: 'Use blue', expectedAskMessageId: 'ask-id' } });
+    expect(reply.statusCode, reply.body).not.toBe(200);
+    await second.close();
+    // After a restart B is still another profile: nothing pairs it, and the inbox still says why.
+    const third = await boot(dbPath, tb, none(tb.root));
+    await third.environments.registerLocal();
+    expect(await third.machines()).toEqual([]);
+    expect((await third.call('GET')).body.profile).toEqual(mismatch(a.id));
+    const synced = await third.sync.syncNow(false);
+    expect(synced.health.find((check) => check.id === 't3:profile')).toMatchObject({ state: 'broken', summary: t3ProfileMismatch(a.id) });
+    expect(third.store.db.prepare("SELECT key FROM t3_environment_settings WHERE key LIKE 'removed:%'").all())
+      .toEqual([{ key: 'removed:' + a.id }]);
+    expect([a.state.sent, b.state.sent, b.state.sockets, tb.args()]).toEqual([[], [], 0, []]);
+  }, 20_000);
+
+  it('runs no t3 command on another profile or one that cannot be identified, and says why', async () => {
+    const root = temporary();
+    const dir = path.join(root, 'userdata');
+    mkdirSync(dir, { recursive: true });
+    const calls = path.join(root, 'calls');
+    const cli = path.join(root, 't3');
+    writeFileSync(cli, `#!/bin/sh\necho "$@" >> '${calls}'\n`, { mode: 0o755 });
+    const config = { t3DataDir: dir, t3CliBin: cli, t3BoundEnvironmentId: 'profile-a' } as RuntimeConfig;
+    for (const [id, problem] of [['profile-b', t3ProfileMismatch('profile-a')], [null, T3_PROFILE_UNREADABLE]] as const) {
+      if (id) writeFileSync(path.join(dir, 'environment-id'), id);
+      expect([t3CliBaseArgs(config), t3CliProblem(config, true)]).toEqual([null, problem]);
+      expect(await dispatchToT3Thread(config, row.id, 'Use blue')).toMatchObject({ ok: false, stderr: problem, failedBeforeDelivery: true });
+      rmSync(path.join(dir, 'environment-id'), { force: true });
+    }
+    // The profile the inbox is bound to runs as before.
+    writeFileSync(path.join(dir, 'environment-id'), 'profile-a');
+    expect(t3CliBaseArgs(config)).not.toBeNull();
+    expect(existsSync(calls)).toBe(false);
+  });
 
   it('keeps a card filed under an ID no machine here has as this device\'s, as an earlier build filed it under a configured ID', async () => {
     const host = await mockServer('dev-laptop');
@@ -3296,57 +3580,51 @@ describe('Rule 5: one machine, one identity, one copy of each ask', () => {
     expect(shown.map((c) => [c.id, c.environmentId])).toEqual([[card.id, host.id]]);
   });
 
-  it('adds no second copy of a stored machine while T3\'s identity cannot be read, and shows its ask once', async () => {
+  it('shows an ask once on an install not bound yet, where this device is the placeholder and a machine paired by a link', async () => {
     const a = await mockServer('dev-laptop');
-    const t3 = localT3(a);
+    // T3 has written no identity, so the install is not bound yet, and the reader reads T3's history.
+    const t3 = localT3(a, { identity: false });
     t3.readable();
     const dbPath = existingDatabase(t3.root);
-    const first = await boot(dbPath, t3);
-    await vi.waitFor(async () => expect((await first.machines())[0]).toMatchObject({ id: a.id, status: 'online' }), { timeout: 5000 });
-    await vi.waitFor(() => expect(first.store.db.prepare("SELECT COUNT(*) AS n FROM environment_asks WHERE status = 'open'").get())
-      .toEqual({ n: 1 }));
-    await first.close();
-
-    // T3 stops, and its runtime and identity files go. The reader still reads its history.
-    await a.close();
-    rmSync(path.join(t3.dir, 'environment-id'));
-    rmSync(path.join(t3.dir, 'server-runtime.json'));
-    const second = await boot(dbPath, t3);
-    expect(second.config.t3EnvironmentId).toBe('local');
-    // The reader files the ask with no identity to name.
-    second.store.upsertCard(localCard('local') as never);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    expect((await second.machines()).map((m) => m.id)).toEqual([a.id]);
-    expect(asksOn(second.sync.buildSnapshot()).map((c) => c.environmentId)).toEqual([a.id]);
+    const db = new DatabaseSync(dbPath);
+    // The operator paired this device's T3 by a network link, and its stream filed the ask.
+    const linked = machine(a.id);
+    linked.routes = [{ ...routes()[1], origin: 'https://dev-laptop.local:3773' }];
+    new EnvironmentStore(db, dbPath).pair(linked, 'lan', a.auth);
+    new EnvironmentAskStore(db).record({ id: '@' + a.id + '/' + row.id + '/ask-id', environmentId: a.id, nativeThreadId: row.id,
+      askId: 'ask-id', kind: 'closing', askAt: date, content: { cardKind: 'decision', title: 'Pick a colour',
+        threadTitle: row.title, summary: 'Pick a colour', body: 'Pick a colour', items: [], priority: 'high' } });
+    db.close();
+    const { call, config, machines, store, sync } = await boot(dbPath, t3);
+    expect([config.t3BoundEnvironmentId, config.t3EnvironmentId]).toEqual([undefined, 'local']);
+    // The operator also pairs this device in compatibility mode, as the placeholder.
+    expect((await call('POST', '/pair', { mode: 'local', compatibility: true })).status).toBe(200);
+    expect((await machines()).map((m) => m.id).sort()).toEqual([a.id, 'local']);
+    // The reader files the same ask with no identity to name.
+    store.upsertCard(localCard('local') as never);
+    expect(asksOn(sync.buildSnapshot()).map((c) => c.environmentId)).toEqual([a.id]);
   }, 15_000);
 
-  it('never takes back a disconnect the operator made, whatever T3\'s identity reads when it is made', async () => {
-    const a = await mockServer('dev-laptop');
-    const t3 = localT3(a);
+  it('takes this device offline when T3 stops and back when it starts again on the same profile, with nothing twice', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
     const dbPath = existingDatabase(t3.root);
-    const first = await boot(dbPath, t3);
-    await vi.waitFor(async () => expect((await first.machines())[0]?.status).toBe('online'), { timeout: 5000 });
-    await first.close();
-
-    // With T3 stopped and its identity unreadable, the operator disconnects A.
-    await a.close();
-    rmSync(path.join(t3.dir, 'environment-id'));
-    const second = await boot(dbPath, t3);
-    expect((await second.call('DELETE', '/' + a.id)).status).toBe(200);
-    await second.close();
-
-    // T3 runs again under the same identity: the server leaves A disconnected.
-    const again = await mockServer('dev-laptop');
-    writeFileSync(path.join(t3.dir, 'environment-id'), again.id);
+    const app = await boot(dbPath, t3);
+    await vi.waitFor(async () => expect((await app.machines())[0]).toMatchObject({ id: host.id, status: 'online' }), { timeout: 5000 });
+    await vi.waitFor(() => expect(openAsks(app.store)).toEqual([{ id: host.id }]));
+    await host.close();
+    await app.call('POST', '/probe-all');
+    expect((await app.machines()).map((m) => m.status)).not.toContain('online');
+    // T3 starts again on the same profile, on another port.
+    const again = await mockServer(host.id);
     writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: again.port }));
     writeFileSync(t3.cli, `#!/bin/sh\nprintf '{"credential":"${again.code}"}'\n`, { mode: 0o755 });
-    const third = await boot(dbPath, t3);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    expect(await third.machines()).toEqual([]);
-    expect(again.state.sockets).toBe(0);
-    // Only the operator's own pairing takes the disconnect back.
-    const repaired = await third.call('POST', '/pair', { mode: 'local' });
-    expect(repaired.status, JSON.stringify(repaired.body)).toBe(200);
-    expect((await third.machines()).map((m) => m.id)).toEqual([again.id]);
+    await app.environments.registerLocal();
+    await vi.waitFor(async () => expect((await app.machines()).map((m) => [m.id, m.status])).toEqual([[host.id, 'online']]),
+      { timeout: 5000 });
+    expect((await app.call('GET')).body.profile).toEqual({ state: 'bound', boundEnvironmentId: host.id, message: null });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(app.store.db.prepare('SELECT environment_id AS id, status FROM environment_asks').all()).toEqual([{ id: host.id, status: 'open' }]);
+    expect(asksOn(app.sync.buildSnapshot())).toHaveLength(1);
   }, 15_000);
 });

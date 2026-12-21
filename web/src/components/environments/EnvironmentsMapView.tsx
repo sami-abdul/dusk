@@ -150,6 +150,9 @@ export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
       </label>
     </div>
     {(error || loadError) && <p role="alert" className="mb-4 text-[var(--u-urgent-ink)]">{error || loadError}</p>}
+    {/* The server says when the T3 on this computer is another profile than this inbox's. */}
+    {data?.profile?.message && <p role="alert" className="mb-4 text-[var(--u-urgent-ink)]" data-profile-mismatch>
+      {data.profile.message}</p>}
     {!data && !loadError && <p role="status">Loading machines…</p>}
     {data && <>
       <TabsPanel index={0} selectedIndex={mode} idPrefix="env-mode">

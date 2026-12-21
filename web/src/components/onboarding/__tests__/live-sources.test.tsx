@@ -30,7 +30,7 @@ const machine = (patch: Partial<EnvironmentView> = {}): EnvironmentView => ({
 });
 
 const list = (environments: EnvironmentView[], connectAvailable = true): EnvironmentList => ({
-  environments, links: [], connectAvailable,
+  environments, links: [], connectAvailable, profile: { state: 'bound', boundEnvironmentId: 'dev-laptop', message: null },
   summary: { total: environments.length, links: 0, online: 0, degraded: 0, disabled: 0, discovered: 0 },
 });
 

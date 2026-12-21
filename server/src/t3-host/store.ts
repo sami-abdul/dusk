@@ -31,6 +31,17 @@ export class EnvironmentStore {
     );
   }
 
+  /** The T3 profile this inbox is bound to: the environment ID of this device's first local pairing. */
+  profile(): string | null {
+    const row = this.db.prepare('SELECT value FROM t3_environment_settings WHERE key = ?').get('profile') as { value?: unknown } | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  }
+
+  /** Binds this inbox to a T3 profile. The first binding stands: only a fresh data folder starts over. */
+  bind(id: string) {
+    this.db.prepare('INSERT OR IGNORE INTO t3_environment_settings VALUES (?, ?)').run('profile', id);
+  }
+
   /** The operator disconnected this machine, so the server never adds it back on its own. */
   removed(id: string): boolean {
     return Boolean(this.db.prepare('SELECT 1 AS removed FROM t3_environment_settings WHERE key = ?').get('removed:' + id));
@@ -75,6 +86,8 @@ export class EnvironmentStore {
       if (sealed) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, kind, sealed);
       // Pairing a machine again is the operator taking back a disconnect of it. The server's own checks never are.
       if (operator) this.db.prepare('DELETE FROM t3_environment_settings WHERE key = ?').run('removed:' + host.id);
+      // Pairing this device takes back a disconnect of its placeholder too, which stood for this device.
+      if (operator && kind === 'local') this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'removed:local'").run();
       this.db.exec('RELEASE pair_environment');
     } catch (error) {
       this.db.exec('ROLLBACK TO pair_environment; RELEASE pair_environment');

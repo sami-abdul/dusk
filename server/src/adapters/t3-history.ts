@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultT3Home } from '../config.js';
+import { defaultT3Home, t3ProfileProblem } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { isFile } from './files.js';
 
@@ -30,15 +30,22 @@ export const READER_BOUNDS = {
 /**
  * The kit's `t3-history` reader, which only some hosts have. Without it the server reads T3 through
  * T3's own interface (Phase 2), so its absence is a normal setup, not a fault: callers report
- * nothing. Looks only at the configured path.
+ * nothing. Looks only at the configured path. It counts as absent while the T3 on this computer is
+ * another profile than this inbox's, or one whose profile cannot be read: that history is not read.
  */
-export function t3HistoryAvailable(config: Pick<RuntimeConfig, 't3HistoryBin'>): boolean {
-  return isFile(config.t3HistoryBin);
+export function t3HistoryAvailable(config: ReaderConfig): boolean {
+  return isFile(config.t3HistoryBin) && !t3ProfileProblem(config);
 }
 
-/** The database the reader reads in the T3 data folder this server uses, or null without a folder. */
-function readerDatabase(config: Pick<RuntimeConfig, 't3DataDir'>): string | null {
-  return config.t3DataDir ? path.resolve(config.t3DataDir, READER_DATABASE) : null;
+/** The reader's settings, and the profile this inbox is bound to, whose history alone it reads. */
+type ReaderConfig = Pick<RuntimeConfig, 't3HistoryBin'> & Partial<Pick<RuntimeConfig, 't3DataDir' | 't3BoundEnvironmentId'>>;
+
+/**
+ * The database the reader reads in the T3 data folder this server uses, or null without a folder or
+ * while that folder is another profile than this inbox's, or one whose profile cannot be read.
+ */
+function readerDatabase(config: Partial<Pick<RuntimeConfig, 't3DataDir' | 't3BoundEnvironmentId'>>): string | null {
+  return config.t3DataDir && !t3ProfileProblem(config) ? path.resolve(config.t3DataDir, READER_DATABASE) : null;
 }
 
 /** A file as it is on disk now. A file replaced or rewritten is another file. */
@@ -57,7 +64,7 @@ function fileIdentity(file: string, content: boolean): string | null {
  * as it is on disk, so a reader replaced or changed while a check runs is a new reader with no
  * answer yet. The database counts by the file alone, since T3 writes to it all the time.
  */
-function checkKey(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): string | null {
+function checkKey(config: ReaderConfig): string | null {
   const reader = config.t3HistoryBin ? fileIdentity(config.t3HistoryBin, true) : null;
   const database = readerDatabase(config);
   const db = database ? fileIdentity(database, false) : null;
@@ -70,7 +77,7 @@ const checks = new Map<string, boolean>();
 const running = new Map<string, Promise<boolean>>();
 
 /** Whether the reader is installed and the database it reads is in the configured data folder. */
-export function localHistoryPresent(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): boolean {
+export function localHistoryPresent(config: ReaderConfig): boolean {
   return checkKey(config) !== null;
 }
 
@@ -81,7 +88,7 @@ export function localHistoryPresent(config: Pick<RuntimeConfig, 't3HistoryBin' |
  * reader the check ran, so a reader replaced meanwhile is unknown until its own first check.
  */
 export function recordLocalHistoryCheck(
-  config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>,
+  config: ReaderConfig,
   read: () => Promise<boolean>
 ): Promise<boolean> {
   const key = checkKey(config);
@@ -106,7 +113,7 @@ export function recordLocalHistoryCheck(
  * which lasts one check's bound at most.
  */
 export type LocalHistoryState = 'readable' | 'unreadable' | 'unknown';
-export function localHistoryState(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): LocalHistoryState {
+export function localHistoryState(config: ReaderConfig): LocalHistoryState {
   const key = checkKey(config);
   if (!key) return 'unreadable';
   const last = checks.get(key);
@@ -118,7 +125,7 @@ export function localHistoryState(config: Pick<RuntimeConfig, 't3HistoryBin' | '
  * are present and the last check of this reader read through them. Compatibility mode needs this. A
  * reader that fails gives neither.
  */
-export function localHistoryReadable(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): boolean {
+export function localHistoryReadable(config: ReaderConfig): boolean {
   return localHistoryState(config) === 'readable';
 }
 

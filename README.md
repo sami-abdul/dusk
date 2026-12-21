@@ -49,7 +49,7 @@ The app finds T3 in fixed places and never searches the disk:
 
 `t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses. Dictation needs `uv sync` in `voice/` and `ffmpeg`.
 
-Dusk's data folder, `data/` in the checkout, serves one T3 profile. To switch T3 profiles, stop Dusk, move `data/` aside and start Dusk again with a fresh data folder.
+Dusk's data folder, `data/` in the checkout, is bound to the T3 profile it first pairs with on this computer. If the T3 on this computer later turns out to be another profile, Dusk refuses it: it reads, pairs and runs nothing there, and Connections and setup say which profile the folder belongs to. To use the other profile, stop Dusk, move `data/` aside and start Dusk again with a fresh data folder.
 
 ## Stack
 

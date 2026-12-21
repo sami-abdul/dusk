@@ -1486,6 +1486,7 @@ export function App() {
                     onDirectPair={onboardingSources.onDirectPair}
                     connectAvailable={onboardingSources.connectAvailable}
                     thisDevice={onboardingSources.thisDevice}
+                    profileMessage={onboardingSources.profileMessage}
                     onConnectLocal={onboardingSources.onConnectLocal}
                     t3Mcps={onboardingSources.t3Mcps}
                   />
