@@ -36,9 +36,21 @@ function onlineText(online: boolean | null): string {
   return online === null ? 'Not checked' : online ? 'Online' : 'Offline';
 }
 
-/** The address a pairing code is used on: the first route that is not this device. */
+/** Which route a pairing code is tried on first: Tailscale, then LAN, then T3 Connect, as the server orders them. */
+const PAIR_RANK = { tailscale: 0, lan: 1, t3_connect: 2 } as const;
+
+/**
+ * The address a pairing code is used on: the best route that is not this device. A tailnet scan's
+ * address, which answered as T3, comes ahead of a T3 Connect hint listed before it.
+ */
 function pairingAddress(machine: SetupMapMachine): string | null {
-  return machine.routes.find((route) => route.kind !== 'local' && route.origin)?.origin ?? null;
+  let best: { origin: string; rank: number } | null = null;
+  for (const route of machine.routes) {
+    if (route.kind === 'local' || !route.origin) continue;
+    const rank = PAIR_RANK[route.kind];
+    if (!best || rank < best.rank) best = { origin: route.origin, rank };
+  }
+  return best?.origin ?? null;
 }
 
 /**

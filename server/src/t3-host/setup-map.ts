@@ -3,7 +3,7 @@ import WebSocket from 'ws';
 import { z } from 'zod';
 import type { EnvironmentView, SetupMap, SetupMapMachine, SetupMapRoute } from '@dusk/shared/types';
 import type { TailnetPeer } from '../adapters/tailscale.js';
-import { describe, safeLookup, socketUrl, type Target } from './transport.js';
+import { authorization, describe, requestJson, safeLookup, socketUrl, type Target } from './transport.js';
 import { HostError, pairingCredential, type AuthSession, type RouteKind } from './types.js';
 
 /*
@@ -15,6 +15,9 @@ import { HostError, pairingCredential, type AuthSession, type RouteKind } from '
 
 /** T3's own port. */
 export const T3_PORT = 3773;
+
+/** How long a tailnet scan waits for one address to answer. */
+export const TAILNET_PROBE_MS = 2500;
 
 const tailnet = new BlockList();
 tailnet.addSubnet('100.64.0.0', 10);
@@ -81,7 +84,7 @@ export async function scanTailnet(
       for (const origin of tailnetOrigins(peer, options.allowInsecureLan)) {
         if (signal.aborted) return;
         try {
-          const abort = AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? 2500)]);
+          const abort = AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs ?? TAILNET_PROBE_MS)]);
           const info = await probe({ origin, kind: 'tailscale' }, abort);
           if (!found.has(info.environmentId)) {
             found.set(info.environmentId, { environmentId: info.environmentId, label: info.label || peer.hostName, origin, kind: 'tailscale', order });
@@ -177,7 +180,10 @@ export async function callOnce(
   to: Target, session: AuthSession, environmentId: string, tag: string, payload: object, signal: AbortSignal,
 ): Promise<unknown> {
   const url = await socketUrl(to, session, signal, environmentId);
+  // A T3 that does not know the method answers with a frame that closes the socket, or a defect.
+  const unknown = () => new HostError('T3 on this device cannot pair machines this way. Update T3, or pair with a code from that machine instead.', 409);
   return new Promise((resolve, reject) => {
+    let opened = false;
     const socket = new WebSocket(url, {
       handshakeTimeout: 6000, maxPayload: 1024 * 1024, perMessageDeflate: false,
       followRedirects: false, lookup: safeLookup(to.kind), family: 4,
@@ -191,12 +197,16 @@ export async function callOnce(
     const onAbort = () => done(new HostError('T3 did not answer in time.', 504));
     signal.addEventListener('abort', onAbort, { once: true });
     socket.on('error', () => done(new HostError('Could not reach T3 on this device.', 502)));
-    socket.on('close', () => done(new HostError('Could not reach T3 on this device.', 502)));
-    socket.on('open', () => socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] })));
+    socket.on('close', () => done(opened ? unknown() : new HostError('Could not reach T3 on this device.', 502)));
+    socket.on('open', () => {
+      opened = true;
+      socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] }));
+    });
     socket.on('message', (data) => {
       const frame = exit.safeParse((() => { try { return JSON.parse(data.toString()); } catch { return null; } })());
       if (!frame.success) return;
       if (frame.data._tag === 'Ping') { socket.send(JSON.stringify({ _tag: 'Pong' })); return; }
+      if (frame.data._tag === 'Defect') { done(unknown()); return; }
       if (frame.data._tag !== 'Exit' || frame.data.requestId !== '1') return;
       if (frame.data.exit?._tag === 'Success') done(null, frame.data.exit.value);
       else done(null, { refused: true, cause: frame.data.exit?.value });
@@ -235,19 +245,44 @@ export function readPairClient(raw: unknown, environmentId: string): { credentia
   return { credential: answer.data.credential, urls: answer.data.urls };
 }
 
-/** The order a linked machine's addresses are tried in: Tailscale and LAN before T3 Connect. */
-export function pairingOrigins(urls: readonly string[]): string[] {
+/**
+ * The order a linked machine's addresses are tried in: Tailscale and LAN before T3 Connect. Plain
+ * http is left out unless insecure LAN is allowed, since pairing refuses it anyway.
+ */
+export function pairingOrigins(urls: readonly string[], allowInsecureLan = false): string[] {
   const rank: Record<RouteKind, number> = { local: 9, tailscale: 0, lan: 1, t3_connect: 2 };
   const seen = new Set<string>();
   return urls.flatMap((url) => {
     try {
-      const origin = new URL(url).origin;
+      const parsed = new URL(url);
+      const origin = parsed.origin;
       const kind = routeKindOf(origin);
       if (!kind || kind === 'local' || seen.has(origin)) return [];
+      if (parsed.protocol === 'http:' && !allowInsecureLan) return [];
       seen.add(origin);
       return [{ origin, rank: rank[kind] }];
     } catch {
       return [];
     }
   }).sort((a, b) => a.rank - b.rank).map((x) => x.origin);
+}
+
+/**
+ * Ends a session Dusk does not keep, so it leaves no client that may manage access in T3's Sharing &
+ * access list. Best effort: a T3 that refuses or lacks the endpoint keeps it until it expires.
+ */
+export async function revokeSession(to: Target, session: AuthSession, signal: AbortSignal): Promise<boolean> {
+  try {
+    const path = '/api/auth/session';
+    const status = await requestJson(to, path, signal, { headers: authorization(session, 'GET', to.origin + path) });
+    const parsed = z.object({ sessionId: z.string().min(1).max(512) }).safeParse(status.data);
+    if (status.status !== 200 || !parsed.success) return false;
+    const revoke = '/api/auth/clients/revoke';
+    const result = await requestJson(to, revoke, signal, {
+      method: 'POST', headers: authorization(session, 'POST', to.origin + revoke), body: { sessionId: parsed.data.sessionId },
+    });
+    return result.status === 200;
+  } catch {
+    return false;
+  }
 }

@@ -23,7 +23,7 @@ The server SHALL look for T3 servers on the tailnet only when the user asks, by 
 - **THEN** the scan finds nothing and the map still shows the other machines
 
 ### Requirement: Pairing Through T3's Links
-The server SHALL pair a machine this device's T3 links to without a pairing code, by asking this device's T3 for a pairing credential through `peerLinks.pairClient` on a one-time session, and SHALL NOT keep that session.
+The server SHALL pair a machine this device's T3 links to without a pairing code, by asking this device's T3 for a pairing credential through `peerLinks.pairClient` on a one-time session, and SHALL end that session in T3 once the call is answered.
 
 #### Scenario: Pair a linked machine
 - **WHEN** the user presses Pair on a linked machine and T3 returns a credential

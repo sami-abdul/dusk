@@ -220,6 +220,8 @@ async function mockServer(id: string) {
     grantable: ['orchestration:read', 'orchestration:operate', 'access:read'],
     /** What `peerLinks.pairClient` answers, and the payloads it was asked with. */
     pairClient: null as object | null, pairClientAsked: [] as object[],
+    /** Sessions ended through `/api/auth/clients/revoke`. */
+    revoked: [] as string[],
     /** Every RPC request's tag, in order. */
     calls: [] as string[] };
   const server = createServer(async (req, res) => {
@@ -243,7 +245,13 @@ async function mockServer(id: string) {
       }
     }
     if (!state.reject && req.headers.authorization === 'Bearer ' + auth.token) {
-      if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: auth.scopes, token: auth.token });
+      if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: auth.scopes, token: auth.token, sessionId: 'session-' + auth.scopes.length });
+      if (req.url === '/api/auth/clients/revoke' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        state.revoked.push(JSON.parse(body).sessionId);
+        return respond({ revoked: true });
+      }
       if (req.url === '/api/auth/websocket-ticket/rpc' && req.method === 'POST') {
         const ticket = randomUUID();
         tickets.add(ticket);
@@ -3692,6 +3700,8 @@ describe('Setup map of T3 machines', () => {
     expect(refused.status).toBe(409);
     expect(refused.body.error).toMatch(/^T3 links to this machine with access too narrow to pair it from here\. Pair it with a code/);
     expect(host.state.pairClientAsked).toEqual([{ environmentId: 'build-box' }]);
+    // The one-time session is ended in T3 as soon as its one call is answered.
+    expect(host.state.revoked).toEqual(['session-2']);
     // The one-time code asked for access management, and nothing about it was stored.
     const args = t3.args().join(' ');
     expect(args).toContain('--scope orchestration:read --scope access:write');

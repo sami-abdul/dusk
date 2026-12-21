@@ -14,7 +14,7 @@ So linked machines still need their own pairing, but `pairClient` lets Dusk pair
 
 ## Decisions
 
-- Pairing through T3 mints a one-time local session with `access:write` only, makes one `peerLinks.pairClient` call over its own socket and drops the session. Rejected: adding `access:write` to this device's standing session, because Dusk would hold the right to link, unlink and pair clients for as long as it runs.
+- Pairing through T3 mints a one-time local session with `access:write` only, makes one `peerLinks.pairClient` call over its own socket, then ends the session in T3 through `/api/auth/clients/revoke`. Rejected: adding `access:write` to this device's standing session, because Dusk would hold the right to link, unlink and pair clients for as long as it runs.
 - Route kinds come from each address: a `*.ts.net` host or a 100.64.0.0/10 address is Tailscale, a `*.t3.codes` host is T3 Connect, a private address or `.local` host is LAN.
 - The tailnet scan asks each online peer at `https://<magic DNS name>` and `https://<magic DNS name>:3773`, with a short timeout and at most eight at once. It runs only when the user presses the button. Rejected: probing plain http on the tailnet, because Dusk pairs only over https off this device unless `allowInsecureLan` is set; with it set, `http://<tailnet IP>:3773` is asked too.
 - The LAN scan is left for a follow-up: HQ ranked it last against the 02:45 PKT deadline.

@@ -17,7 +17,7 @@ import { EnvironmentAggregator, scoped } from './aggregator.js';
 import { EnvironmentAskStore } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
-import { buildSetupMap, callOnce, pairingOrigins, readPairClient, scanTailnet, type FoundServer } from './setup-map.js';
+import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
 import { tailnetPeers } from '../adapters/tailscale.js';
 import { describe, directTarget, exchange, verifySession } from './transport.js';
 import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, dispatchPayload, environment, environmentId, pairRequest, patchRequest,
@@ -384,19 +384,25 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const local = await discover(abort);
     if (!local) throw new HostError('Start T3 on this device and try again.', 503);
     const scopes = ['orchestration:read', 'access:write'] as const;
-    // The operator's press is not the server's own check: it leaves that check's five-minute wait as it was.
-    const before = mintedAt;
-    let code: string;
-    try {
-      code = await mint(scopes, abort);
-    } finally {
-      mintedAt = before;
-    }
+    // The operator's press is not the server's own check: it mints without touching that check's
+    // five-minute wait, so a check that mints at the same moment keeps its own time.
+    const problem = localCredentialProblem(config);
+    if (problem) throw problem;
+    const code = await localCredential(config, abort, scopes);
     const session = await exchange(local.target, code, abort, undefined, scopes);
-    const answer = await callOnce(local.target, session, local.info.environmentId, 'peerLinks.pairClient', { environmentId: id }, abort);
+    if (!session.scopes.includes('access:write')) {
+      throw new HostError('T3 on this device did not let this app manage access. Pair it with a code from its T3 instead.', 409);
+    }
+    let answer: unknown;
+    try {
+      answer = await callOnce(local.target, session, local.info.environmentId, 'peerLinks.pairClient', { environmentId: id }, abort);
+    } finally {
+      // The session was only for this one call: it is ended in T3, not just forgotten here.
+      await revokeSession(local.target, session, signal(3000));
+    }
     const { credential, urls } = readPairClient(answer, id);
     let last: unknown = new HostError('T3 gave no address to pair over. Pair it with a code from its T3 instead.', 409);
-    for (const url of pairingOrigins(urls)) {
+    for (const url of pairingOrigins(urls, config.allowInsecureLan)) {
       try {
         return await pair({ mode: 'direct', url, code: credential, environmentId: id });
       } catch (error) {
@@ -528,8 +534,12 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     api.post('/scan-tailnet', async () => {
       scanning ??= (async () => {
         try {
-          const abort = signal(20_000);
-          found = (await scanTailnet(await tailnetPeers(abort), abort, { allowInsecureLan: config.allowInsecureLan }))
+          const peers = await tailnetPeers(signal(10_000));
+          // Enough time for every peer to be asked on every address, eight at a time, so a tailnet of
+          // silent peers never cuts the scan short before the last ones are asked.
+          const origins = config.allowInsecureLan ? 3 : 2;
+          const abort = signal(Math.ceil(peers.length / 8) * origins * TAILNET_PROBE_MS + 2_000);
+          found = (await scanTailnet(peers, abort, { allowInsecureLan: config.allowInsecureLan, timeoutMs: TAILNET_PROBE_MS }))
             .filter((server) => server.environmentId !== config.t3EnvironmentId);
           scannedAt = new Date().toISOString();
         } finally {
@@ -542,6 +552,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     api.post('/pair-linked', async (req) => {
       const { environmentId: id } = z.object({ environmentId }).parse(req.body);
       if (id === config.t3EnvironmentId) throw new HostError('This device pairs on its own.', 409);
+      // A second press, such as one on a map read before the first pairing finished, adds no client.
+      if (hosts.has(id)) throw new HostError('That machine is already paired.', 409);
       const result = await pairLinked(id);
       return { ...result, map: setupMap() };
     });

@@ -18,6 +18,10 @@ describe('Route kinds read from an address', () => {
   it('tries Tailscale and LAN before T3 Connect, and never the linked machine\'s loopback', () => {
     expect(pairingOrigins(['https://relay.t3.codes/x', 'http://127.0.0.1:3773', 'https://box.local:3773', 'https://box.example.ts.net/pair']))
       .toEqual(['https://box.example.ts.net', 'https://box.local:3773', 'https://relay.t3.codes']);
+    // Plain http is tried only when insecure LAN is allowed, since pairing refuses it otherwise.
+    expect(pairingOrigins(['http://192.168.1.20:3773', 'https://box.example.ts.net'])).toEqual(['https://box.example.ts.net']);
+    expect(pairingOrigins(['http://192.168.1.20:3773', 'https://box.example.ts.net'], true))
+      .toEqual(['https://box.example.ts.net', 'http://192.168.1.20:3773']);
   });
 });
 
