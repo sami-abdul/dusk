@@ -343,6 +343,21 @@ describe('contexts in the Workstreams tab', () => {
     expect(shown()).toEqual(['Tickets in Care']);
   });
 
+  it('reads again after a load that was out when the tracker was disconnected', async () => {
+    await open();
+    let release!: () => void;
+    http.mockImplementationOnce(async (...args) => { await new Promise<void>((r) => (release = r)); return respond(...args); });
+    await poll();
+    await act(async () => {
+      notifyWorkstreamsUpdated({ changed: [], syncedAt: readAt, reload: true });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    saved = [sibling];
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(requests()).toEqual(Array(3).fill('GET ' + url));
+    expect(shown()).toEqual(['Tickets in Care']);
+  });
+
   it('hides and shows a moved workstream with its new context', async () => {
     await open();
     await move('care');

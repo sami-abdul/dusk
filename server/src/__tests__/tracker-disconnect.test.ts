@@ -398,15 +398,44 @@ describe('a task stops when the account changes between its requests', () => {
     });
   }
 
-  it('a key pasted over the old one between requests stops the change too', async () => {
+  it('a new account linked between requests stops a change made with the old linked key', async () => {
     const fx = fixture();
+    fs.writeFileSync(fx.config.linearEnvFile, '');
     let calls = 0;
     vi.stubGlobal('fetch', vi.fn(async () => {
       calls++;
       fx.runtime.connectorStore.bumpGeneration('linear');
       return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } } });
     }));
+    const linked = { authorization: 'Bearer old', generation: fx.runtime.connectorStore.getGeneration('linear') };
+    const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, linked);
+    expect([res.ok, calls]).toEqual([false, 1]);
+  });
+
+  it('a sign-in linked while a settings-file key is in use does not stop that read', async () => {
+    const fx = fixture();
+    const linear = fakeLinear();
+    let bumped = false;
+    linear.fetchMock.mockImplementation(async (url: string | URL | Request, init?: RequestInit) => {
+      if (!bumped) { bumped = true; fx.runtime.connectorStore.bumpGeneration('linear'); }
+      linear.keys.push(String(((init?.headers ?? {}) as Record<string, string>).Authorization));
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } }, issueUpdate: { success: true } } });
+    });
     const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null);
+    expect(res.ok).toBe(true);
+    expect(linear.keys).toEqual(['file-linear-key', 'file-linear-key']);
+  });
+
+  it('a settings-file key that appears during a linked read stops it', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.linearEnvFile, '');
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      fs.writeFileSync(fx.config.linearEnvFile, 'LINEAR_API_KEY=new-file-key\n');
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } } });
+    }));
+    const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, { authorization: 'Bearer linked' });
     expect([res.ok, calls]).toEqual([false, 1]);
   });
 
@@ -713,5 +742,22 @@ describe('Workstreams sends nothing with an account that was disconnected during
     await service.get();
     expect(calls).toBe(1);
   });
-});
 
+  it('linear: a sign-in linked while the settings-file key is in use lets the read finish', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    let calls = 0;
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig('linear', { trackerAccessGeneration: () => generation }),
+      readKey: (file) => (file === 'linear' ? 'file-key' : null), runGh: async () => '[]', warn: () => undefined,
+      request: (async () => {
+        calls++;
+        generation++;
+        return Response.json({ data: { issues: { nodes: [], pageInfo: { hasNextPage: calls < 2, endCursor: 'next' } } } });
+      }) as typeof fetch,
+    });
+    const snapshot = await service.get();
+    expect(snapshot.unavailable).toEqual([]);
+    expect(calls).toBe(2);
+  });
+});

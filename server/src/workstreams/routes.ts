@@ -53,8 +53,13 @@ export function registerTrackerWorkstreamsRoutes(
   }
   /** Reads the trackers now and tells open windows, as after a Disconnect. */
   const refreshNow = async (): Promise<void> => {
-    const snapshot = await tracker.reload();
-    broadcast?.({ changed: [], syncedAt: snapshot.syncedAt, reload: true });
+    let syncedAt: string | null = null;
+    try {
+      syncedAt = (await tracker.reload()).syncedAt;
+    } finally {
+      // Windows read again even when the read failed, so the old account's rows never stay.
+      broadcast?.({ changed: [], syncedAt, reload: true });
+    }
   };
   app.get(url, (_req, reply) => respond(reply, read()));
   app.post(url + '/refresh', (_req, reply) => respond(reply, read(true)));
