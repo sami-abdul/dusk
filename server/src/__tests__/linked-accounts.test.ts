@@ -241,6 +241,35 @@ describe('linked-account feed', () => {
     }
   });
 
+  it('drops a timed-out read if Slack changed accounts while the history was pending', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ items: [], authFailed: boolean }>();
+    try {
+      let generation = 1;
+      const started = Promise.withResolvers<void>();
+      const feed = collectLinkedAccounts({ workspaces: [] }, {
+        credentials: { list: () => [cred('slack', { generation })] },
+        readers: { slack: async () => { started.resolve(); return slow.promise; } },
+        knownConnectorIds: ['slack'], signInAlerts: () => [], route, generation: () => generation,
+      });
+      await started.promise;
+      generation++;
+      await vi.advanceTimersByTimeAsync(4100);
+      const result = await feed;
+      expect(result.changedConnectorIds.has('slack')).toBe(true);
+      expect(result.generations.has('slack')).toBe(false);
+      expect(result.health).toEqual([]);
+      expect(result.settledConnectorIds.has('slack')).toBe(false);
+      expect(result.scanned?.has('slack')).toBe(false);
+      slow.resolve({ items: [], authFailed: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result.alertCards).toEqual([]);
+      expect(result.cards).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives the whole account one deadline, keeps its cards and lets another account succeed', async () => {
     vi.useFakeTimers();
     try {
