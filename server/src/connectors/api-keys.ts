@@ -234,8 +234,8 @@ export function apiKeyVerdict(
 // ---- Setup list ----
 
 /**
- * Services on setup's tools screen, in order. Gmail is deferred. `whatsapp` keeps its place for the
- * Mac WhatsApp work, which adds its own row; until then nothing is shown there.
+ * Services on setup's tools screen, in order. Gmail is deferred. `whatsapp` marks where the web app draws
+ * its own WhatsApp row. WhatsApp on the Mac has no sign-in, so the server lists no service for it.
  */
 export const SETUP_SERVICE_ORDER = ['github', 'linear', 'plane', 'gitlab', 'jira', 'slack', 'whatsapp', 'missive', 'outlook-zoho'] as const;
 

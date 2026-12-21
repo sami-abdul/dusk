@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, Check, ScanSearch } from 'lucide-react';
 import {
   BRAND,
@@ -12,8 +12,12 @@ import {
 import { connectorsApi } from '@/lib/connectors-api';
 import { ConnectPanel, type ConnectValues } from '../connectors/ConnectPanel';
 import { ServiceLogo } from '../connectors/service-logos';
+import { WhatsAppSetupRow } from '../whatsapp/WhatsAppSetupRow';
 import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
+
+/** The services listed after WhatsApp in setup's tools list, as in SETUP_SERVICE_ORDER on the server. */
+const WHATSAPP_GOES_BEFORE: ReadonlySet<string> = new Set(['missive', 'outlook-zoho']);
 
 /** The calls this screen makes. Tests pass their own. */
 /** Shown when Connect is pressed in a replay of setup. */
@@ -152,7 +156,17 @@ export function ConnectorsStep({
   };
 
   const services = setup?.services ?? [];
-  const connected = services.filter((s) => s.status === 'connected').length;
+  const [whatsappConnected, setWhatsappConnected] = useState(false);
+  const connected = services.filter((s) => s.status === 'connected').length + (whatsappConnected ? 1 : 0);
+  // WhatsApp has no sign-in, so it has its own row. It sits after Slack, as in SETUP_SERVICE_ORDER.
+  const whatsappBefore = services.find((s) => WHATSAPP_GOES_BEFORE.has(s.id))?.id ?? null;
+  const whatsappRow = setup ? (
+    <WhatsAppSetupRow
+      key="whatsapp"
+      previewText={mode === 'preview' ? PREVIEW_TEXT : null}
+      onConnectedChange={setWhatsappConnected}
+    />
+  ) : null;
   const check = setup?.lastCheck ?? null;
 
   const checkPanel = (
@@ -247,7 +261,9 @@ export function ConnectorsStep({
               const isConnected = service.status === 'connected';
               const panelId = `onb-svc-panel-${service.id}`;
               return (
-                <li key={service.id} className="onb-svc" data-onb-service={service.id} data-status={service.status}>
+                <Fragment key={service.id}>
+                {service.id === whatsappBefore && whatsappRow}
+                <li className="onb-svc" data-onb-service={service.id} data-status={service.status}>
                   <div className="onb-svc-row">
                     <ServiceLogo id={service.id} name={service.name} />
                     <span className="onb-svc-text">
@@ -290,8 +306,10 @@ export function ConnectorsStep({
                     />
                   )}
                 </li>
+                </Fragment>
               );
             })}
+            {whatsappBefore === null && whatsappRow}
           </ul>
         </div>
 

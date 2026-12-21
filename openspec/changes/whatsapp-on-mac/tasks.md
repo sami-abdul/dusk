@@ -17,4 +17,4 @@
 
 - [x] 4.1 Add `web/src/components/whatsapp/WhatsAppConnectPanel.tsx` with the status, the Full Disk Access steps and the chat picker, and show it in Settings, Connectors, with render tests
 - [x] 4.2 Offer Open in WhatsApp for WhatsApp desktop conversations in `web/src/components/CommsView.tsx`, with tests
-- [ ] 4.3 Wire the panel into setup's step 4 once its per-integration Connect action has merged
+- [x] 4.3 Wire the panel into setup's step 4 once its per-integration Connect action has merged

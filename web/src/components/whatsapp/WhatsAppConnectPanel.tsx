@@ -12,6 +12,8 @@ export interface WhatsAppConnectPanelProps {
   api?: WhatsAppApi;
   /** Runs after the user saved a choice of chats, for a setup screen that moves on. */
   onSaved?: (status: WhatsAppStatusResponse) => void;
+  /** Called with every status the panel shows, after Connect, Try again, Save or Disconnect. */
+  onStatus?: (status: WhatsAppStatusResponse) => void;
   /** A state already known, such as in a render test. The panel then does not ask the server first. */
   initialStatus?: WhatsAppStatusResponse | null;
   initialChats?: WhatsAppChat[] | null;
@@ -39,6 +41,7 @@ function lastActive(chat: WhatsAppChat): string | null {
 export function WhatsAppConnectPanel({
   api = whatsappApi,
   onSaved,
+  onStatus,
   initialStatus = null,
   initialChats = null,
   className,
@@ -79,6 +82,10 @@ export function WhatsAppConnectPanel({
     },
     [apply]
   );
+
+  useEffect(() => {
+    if (status) onStatus?.(status);
+  }, [status, onStatus]);
 
   const known = initialStatus !== null;
   useEffect(() => {
