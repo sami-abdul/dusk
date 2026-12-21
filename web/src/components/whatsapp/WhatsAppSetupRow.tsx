@@ -93,6 +93,8 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
               api={api}
               onStatus={onStatus}
               onSaved={(status) => {
+                // Saving closes the panel before it shows the saved status, so take it from here.
+                onStatus(status);
                 if (hasChoice(status)) setOpen(false);
               }}
             />
