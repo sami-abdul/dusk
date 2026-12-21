@@ -331,6 +331,11 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     const nodes = Array.from(mergedMap.values());
     const items: OwnedTrackerItem[] = [];
     for (const n of nodes) {
+      // An issue missing a field the store needs is skipped, so one odd answer never stops the sync.
+      if (typeof n.id !== 'string' || typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
+          typeof n.state?.name !== 'string' || typeof n.state?.type !== 'string' || typeof n.updatedAt !== 'string') {
+        continue;
+      }
       // The same groups and rule as the Workstreams view decide which workspace files the issue.
       const ownerScopes: TrackerGroup[] = [];
       if (n.team?.id) ownerScopes.push({ scope: 'linearTeams', entity: n.team });

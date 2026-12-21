@@ -478,3 +478,26 @@ describe('nothing from an account that was swapped out is kept or returned', () 
     expect(trackerCards(fx.store)).toHaveLength(0);
   });
 });
+
+describe('a malformed Linear issue', () => {
+  it('an issue without updatedAt is skipped and the rest are kept', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.planeEnvFile, '');
+    const issue = (id: string, extra: Record<string, unknown> = {}) => ({
+      id, identifier: id.toUpperCase(), title: 'Issue ' + id, dueDate: today, priority: 2,
+      url: `https://linear.example.test/${id}`, updatedAt: '2026-12-01T00:00:00.000Z',
+      state: { name: 'Todo', type: 'unstarted' }, assignee: { id: 'v1', name: 'Operator' },
+      team: { id: 't1', key: 'APP', name: 'Platform' }, project: null, ...extra,
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: [issue('good-1'), issue('bad-1', { updatedAt: undefined })], pageInfo: { hasNextPage: false, endCursor: null } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    await expect(fx.engine.syncNow(false)).resolves.toBeTruthy();
+    expect(fx.store.listTrackerItems().map((t) => t.id)).toEqual(['linear:good-1']);
+  });
+});
