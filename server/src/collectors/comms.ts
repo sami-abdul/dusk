@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
@@ -523,12 +523,23 @@ function isBridgeStubText(text: string): boolean {
  * without brackets and it keeps waiting on a reply. The first read and the scheduled tidy-up both
  * come through here, so they agree.
  */
-export function messagesForAttention<T extends { text: string }>(
+export function messagesForAttention<T extends { text: string; isOperator?: boolean }>(
   conversationKey: string | null | undefined,
   messages: readonly T[]
 ): T[] {
   if (!isWhatsAppMacConversation(conversationKey)) return [...messages];
-  return messages.map((message) => (isWhatsAppMediaLabel(message.text) ? { ...message, text: message.text.slice(1, -1) } : message));
+  return messages
+    .filter((message) => !message.isOperator || countsAsUserAnswer({ isOperator: true, text: message.text }))
+    .map((message) => (isWhatsAppMediaLabel(message.text) ? { ...message, text: message.text.slice(1, -1) } : message));
+}
+
+/**
+ * Whether a message from the user can answer anything. A sticker or a vault log's stub says
+ * nothing, so the rules here and the tidy-up's model gate both look past it.
+ */
+export function countsAsUserAnswer(message: { isOperator: boolean; text: string }): boolean {
+  // A voice note or photo the user sends is an answer; a sticker or a vault log's stub is not.
+  return message.isOperator && (hasWhatsAppMedia(message.text) || !isBridgeStubText(message.text));
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {
@@ -1090,8 +1101,12 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
           const withdrawn = new Set(matches);
           pending = pending.filter((ask) => !withdrawn.has(ask));
         }
-        if (lastExternal && senderIdentity(lastExternal.sender) === senderIdentity(sender)) lastExternal = undefined;
-        resolution = 'acknowledged';
+        // A withdrawal only takes back what its sender said. Someone else's message still waits.
+        const othersWaiting = Boolean(lastExternal && senderIdentity(lastExternal.sender) !== senderIdentity(sender));
+        if (!othersWaiting) {
+          lastExternal = undefined;
+          resolution = 'acknowledged';
+        }
         continue;
       }
       // Teammates can ask questions as well as answer them. A request for
@@ -1223,7 +1238,11 @@ function conversationReplies(messages: CommsMessage[], team: string[], operatorN
       );
     }
   }
-  return { pending, resolution, hasUnansweredExternal: Boolean(lastExternal), lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1 };
+  return {
+    pending, resolution, hasUnansweredExternal: Boolean(lastExternal),
+    lastExternalIndex: lastExternal ? messages.indexOf(lastExternal) : -1,
+    lastExternalSender: lastExternal?.sender ?? null,
+  };
 }
 
 interface CommsAttentionInput {
@@ -1263,7 +1282,7 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     .filter((m) => !(hasExternalMessages && m.isOperator && m.external === false));
   const substantiveRun = inboundRun.filter((m) => !isBridgeStubText(m.text));
 
-  const { pending, resolution, hasUnansweredExternal, lastExternalIndex } = conversationReplies(
+  const { pending, resolution, hasUnansweredExternal, lastExternalIndex, lastExternalSender } = conversationReplies(
     parsed.messages, input.teamMemberNames ?? [], input.operatorNames ?? []
   );
   const unanswered = pending.length > 0;
@@ -1305,7 +1324,9 @@ function classifyConversation(input: CommsAttentionInput): CommsAttention & { pe
     if (resolution) {
       return { direction: 'inbound', state: 'waiting', waitReason: resolution };
     }
-    if (withdrawalScope(newest)) {
+    const othersWaiting =
+      lastExternalSender !== null && senderIdentity(lastExternalSender) !== senderIdentity(effectiveLastSender);
+    if (withdrawalScope(newest) && !othersWaiting) {
       return { direction: 'inbound', state: 'waiting', waitReason: 'acknowledged' };
     }
   }

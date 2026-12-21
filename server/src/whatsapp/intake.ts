@@ -251,7 +251,9 @@ export class WhatsAppIntake {
     }));
     const last = commsMessages.at(-1)!;
     // A photo or voice note is a real message here, not a bridge stub: the same rule as the tidy-up.
-    const forAttention = messagesForAttention(whatsappMacConversationKey(chat.id), commsMessages);
+    const attentionView = messagesForAttention(whatsappMacConversationKey(chat.id), commsMessages);
+    // A chat holding only the user's stickers still gets an item: the rules then see the sticker.
+    const forAttention = attentionView.length > 0 ? attentionView : commsMessages;
     const attentionLast = forAttention.at(-1)!;
     const workspace = classifyWorkspace(this.config, chat.name, 'comms');
     // The tidy-up reads the stored full text as its tail block, so the first read does too.
