@@ -124,6 +124,13 @@ export class ConnectorStore {
         reason TEXT
       );
 
+      -- How many times the person pressed Disconnect on each connector. A task that reads with a
+      -- settings-file key stops when this moves, even if the same file is connected again.
+      CREATE TABLE IF NOT EXISTS connector_disconnect_counts (
+        connector_id TEXT PRIMARY KEY,
+        count INTEGER NOT NULL DEFAULT 0
+      );
+
       CREATE TABLE IF NOT EXISTS connector_generations (
         connector_id TEXT PRIMARY KEY,
         generation INTEGER NOT NULL DEFAULT 0,
@@ -305,6 +312,18 @@ export class ConnectorStore {
    * holds, Dusk reads no key from the connector's settings file, which it never edits. An install
    * that never pressed Disconnect has no row and keeps reading the file.
    */
+  /** How many times the person disconnected this connector. Only Disconnect moves it. */
+  getDisconnectCount(connectorId: string): number {
+    const row = this.db.prepare('SELECT count FROM connector_disconnect_counts WHERE connector_id = ?').get(connectorId) as { count?: number } | undefined;
+    return Number(row?.count ?? 0);
+  }
+
+  recordDisconnect(connectorId: string): void {
+    this.db
+      .prepare('INSERT INTO connector_disconnect_counts (connector_id, count) VALUES (?, 1) ON CONFLICT(connector_id) DO UPDATE SET count = count + 1')
+      .run(connectorId);
+  }
+
   isFileKeyIgnored(connectorId: string): boolean {
     return Boolean(this.db.prepare('SELECT 1 FROM connector_file_key_ignored WHERE connector_id = ?').get(connectorId));
   }

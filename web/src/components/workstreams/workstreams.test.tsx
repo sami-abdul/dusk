@@ -358,6 +358,26 @@ describe('contexts in the Workstreams tab', () => {
     expect(shown()).toEqual(['Tickets in Care']);
   });
 
+  it('a hidden window keeps a Disconnect for when it shows, and drops the answer it was waiting for', async () => {
+    await open();
+    let release!: () => void;
+    http.mockImplementationOnce(async (...args) => { const old = await respond(...args); await new Promise<void>((r) => (release = r)); return old; });
+    await poll();
+    vi.stubGlobal('document', Object.assign(document, { hidden: true }));
+    await act(async () => {
+      notifyWorkstreamsUpdated({ changed: [], syncedAt: readAt, reload: true });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    saved = [sibling];
+    await act(async () => {
+      Object.assign(document, { hidden: false });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => { release(); await vi.advanceTimersByTimeAsync(0); });
+    expect(shown()).toEqual(['Tickets in Care']);
+  });
+
   it('hides and shows a moved workstream with its new context', async () => {
     await open();
     await move('care');

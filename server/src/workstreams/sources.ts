@@ -20,7 +20,7 @@ export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'labe
 
 export interface TrackerConfig extends Pick<RuntimeConfig,
   'linearEnvFile' | 'linearEnvVar' | 'planeBaseUrl' | 'planeWorkspaceSlug' | 'planeEnvFile' |
-  'operatorNames' | 'prReviewerRules' | 'trackerFileKeyIgnored' | 'trackerAccessGeneration'> {
+  'operatorNames' | 'prReviewerRules' | 'trackerFileKeyIgnored' | 'trackerAccessGeneration' | 'trackerDisconnects'> {
   workspaces: TrackerWorkspace[];
 }
 
