@@ -161,6 +161,40 @@ export function readEnvironmentId(dataDir: string): string {
 }
 
 /**
+ * How the T3 on this computer stands against the profile this inbox is bound to: `unbound` until
+ * this device's first local pairing, `bound` while T3's folder names that profile, `mismatch` when it
+ * names another, and `unreadable` when it names none, such as when its identity files are gone.
+ */
+export type T3ProfileState = 'unbound' | 'bound' | 'mismatch' | 'unreadable';
+type ProfileConfig = Partial<Pick<RuntimeConfig, 't3DataDir' | 't3BoundEnvironmentId'>>;
+
+export function t3ProfileState(config: ProfileConfig): T3ProfileState {
+  const bound = config.t3BoundEnvironmentId;
+  if (!bound) return 'unbound';
+  const found = config.t3DataDir ? readEnvironmentId(config.t3DataDir) : 'local';
+  return found === 'local' ? 'unreadable' : found === bound ? 'bound' : 'mismatch';
+}
+
+/** What setup and Connections say when the T3 on this computer is another profile than the inbox's. */
+export function t3ProfileMismatch(bound: string): string {
+  return `This ${BRAND.name} data folder belongs to the T3 profile ${bound}. The T3 on this computer is a different profile. ` +
+    `To use it, start ${BRAND.name} with a fresh data folder.`;
+}
+
+/** Why nothing runs on this device's T3 while its profile cannot be read. */
+export const T3_PROFILE_UNREADABLE = 'T3 on this computer cannot be identified, so this device is offline. Start T3 and try again.';
+
+/**
+ * Why nothing may read, pair or act on the T3 on this computer, or null when it may: it is another
+ * profile than the one this inbox is bound to, or its profile cannot be read.
+ */
+export function t3ProfileProblem(config: ProfileConfig): string | null {
+  const state = t3ProfileState(config);
+  if (state === 'mismatch') return t3ProfileMismatch(config.t3BoundEnvironmentId!);
+  return state === 'unreadable' ? T3_PROFILE_UNREADABLE : null;
+}
+
+/**
  * Finds one settings file. The brand's folders under `~/.config` are tried in order and the first one
  * that has the file wins, so a host keeps its settings when a second folder appears. When no folder
  * has it, this is its place in the first folder.

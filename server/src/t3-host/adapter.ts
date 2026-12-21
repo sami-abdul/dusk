@@ -8,7 +8,7 @@ import { isFile } from '../adapters/files.js';
 import { t3BaseDir } from '../adapters/t3-cli.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
-import { isExcludedThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
+import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { failedRunOf, runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
 import { RouteManager } from './route-manager.js';
@@ -30,6 +30,8 @@ function asMessage(m: { id: string; role: string; text: string; createdAt: strin
 export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) {
   const directory = config.t3DataDir;
   if (!directory) throw new HostError('Local T3 data is not configured.', 404);
+  // A T3 that is another profile than this inbox's is never found as this device.
+  if (t3ProfileState(config) === 'mismatch') throw new HostError(t3ProfileProblem(config)!, 409);
   const id = environmentId.parse((await readFile(path.join(directory, 'environment-id'), 'utf8')).trim());
   if (config.t3EnvironmentId !== 'local' && config.t3EnvironmentId !== id) {
     throw new HostError('The local T3 identity changed. Check the configured data directory.', 409);
@@ -45,10 +47,13 @@ export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) 
 export { t3BaseDir } from '../adapters/t3-cli.js';
 
 /**
- * Why this device's `t3` command cannot mint a pairing code, before anything runs: a data folder not
- * named `userdata` cannot be named to it, or the command is missing. Null when it can run.
+ * Why this device's `t3` command cannot mint a pairing code, before anything runs: the T3 on this
+ * computer is another profile than this inbox's or cannot be identified, a data folder not named
+ * `userdata` cannot be named to the command, or the command is missing. Null when it can run.
  */
 export function localCredentialProblem(config: RuntimeConfig): HostError | null {
+  const refused = t3ProfileProblem(config);
+  if (refused) return new HostError(refused, 409);
   if (!t3BaseDir(config.t3DataDir)) {
     return new HostError('This T3 folder cannot be paired from here. In T3, open Settings, Sharing & access, and pair with a link.');
   }
@@ -127,6 +132,10 @@ export class T3HostAdapter {
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void) {
     this.manager = new RouteManager(host, async (route, signal) => {
+      // A route to this device reaches the T3 on this computer. It is not used while that T3 is another
+      // profile than this inbox's, or one whose profile cannot be read: the machine is offline.
+      const refused = route.kind === 'local' ? t3ProfileProblem(config) : null;
+      if (refused) throw new HostError(refused, 503);
       if (route.mode === 'compatibility') {
         if (!this.compatible()) throw new HostError('Local history is unavailable.', 503);
         return;

@@ -158,12 +158,30 @@ export interface EnvironmentLink {
   health: RouteHealth;
 }
 
+/**
+ * `unbound` until this device's first local pairing, `bound` while the T3 on this computer is the
+ * inbox's profile, `mismatch` when it is another, and `unreadable` when its profile cannot be read.
+ */
+export const T3_PROFILE_STATES = ['unbound', 'bound', 'mismatch', 'unreadable'] as const;
+export type T3ProfileState = (typeof T3_PROFILE_STATES)[number];
+
+/** The profile this inbox serves. Setup and Connections show `message` as the server wrote it. */
+export interface T3Profile {
+  state: T3ProfileState;
+  /** The environment ID of this device's first local pairing, or null before it. */
+  boundEnvironmentId: string | null;
+  /** What to tell the operator on a mismatch, and what to do about it. Null otherwise. */
+  message: string | null;
+}
+
 /** `GET /api/environments`. */
 export interface EnvironmentList {
   environments: EnvironmentView[];
   links: EnvironmentLink[];
   /** False when this server has no T3 Connect client ID, so only direct pairing works. */
   connectAvailable: boolean;
+  /** How the T3 on this computer stands against the profile this inbox is bound to. */
+  profile: T3Profile;
   /** `discovered` counts distinct linked environments that are not paired here. */
   summary: { total: number; links: number; online: number; degraded: number; disabled: number; discovered: number };
 }

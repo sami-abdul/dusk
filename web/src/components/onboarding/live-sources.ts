@@ -157,6 +157,8 @@ export interface OnboardingSources {
   connectAvailable?: boolean;
   /** This device in Connections, null when it is not paired, undefined while loading. */
   thisDevice?: LocalMachine | null;
+  /** The server's word that the T3 on this computer is another profile than this inbox's. */
+  profileMessage?: string | null;
   /** Pairs this device with its own T3. Only a first run has it. */
   onConnectLocal?: () => Promise<string>;
   /** Applies the map's choices after a first run is committed. Resolves with a problem, or null. */
@@ -285,6 +287,7 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
     onDirectPair: firstRun ? onDirectPair : undefined,
     connectAvailable: list?.connectAvailable,
     thisDevice: list ? toLocalMachine(list) : undefined,
+    profileMessage: list?.profile?.message ?? null,
     onConnectLocal: firstRun ? onConnectLocal : undefined,
     applyChoices,
   };

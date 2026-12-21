@@ -66,7 +66,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { isExcludedThreadTitle, loadConfig, matchWorkspace } from './config.js';
+import { isExcludedThreadTitle, loadConfig, matchWorkspace, t3ProfileProblem } from './config.js';
 import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { normalizeCommsChannel, Store } from './db.js';
@@ -3087,7 +3087,9 @@ export async function createApp(opts?: {
     try {
       const policy = await checkThreadExclusionStatus(config, threadId);
       if (policy === 'excluded') return reply.code(403).send({ error: 'Thread is excluded by policy' });
-      if (policy === 'unavailable') return reply.code(503).send({ error: 'Cannot verify thread policy with T3.' });
+      if (policy === 'unavailable') {
+        return reply.code(503).send({ error: t3ProfileProblem(config) ?? 'Cannot verify thread policy with T3.' });
+      }
       try {
         store.assertWritable();
       } catch {

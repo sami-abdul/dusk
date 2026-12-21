@@ -6,7 +6,7 @@ import type { EnvironmentView } from '@dusk/shared/types';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkLocalHistory } from '../collectors/t3.js';
-import { readEnvironmentId } from '../config.js';
+import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
 import type { SyncEngine } from '../sync.js';
 import type { RuntimeConfig } from '../types.js';
@@ -60,6 +60,19 @@ export const PAIRING_MS = 15_000;
 export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependencies) {
   const { config, sync } = deps;
   const sessions = new EnvironmentStore(deps.store.db, deps.dbPath);
+  // This inbox serves one T3 profile: the one this device was first paired with locally. An install
+  // with no binding yet, such as one upgraded from an earlier build, takes it from the machine stored
+  // for this device, the one reached over the loopback, once T3's folder names a profile: the one it
+  // names when that machine is stored, else the first stored, so a switch made before the upgrade is
+  // refused like one made after it.
+  const named = config.t3DataDir ? readEnvironmentId(config.t3DataDir) : 'local';
+  if (!sessions.profile() && named !== 'local') {
+    const stored = sessions.list().filter((h) => h.id !== 'local' && h.routes.some((r) => r.kind === 'local'));
+    const mine = stored.find((h) => h.id === named) ?? stored[0];
+    if (mine) sessions.bind(mine.id);
+  }
+  const profile = sessions.profile();
+  if (profile) config.t3BoundEnvironmentId = config.t3EnvironmentId = profile;
   const hosts = new Map<string, T3HostAdapter>();
   const asks = new EnvironmentAskStore(deps.store.db);
   const aggregate = new EnvironmentAggregator(config, asks);
@@ -123,8 +136,13 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       environmentId: host.id, route: route.kind, active: route.kind === host.activeRoute, health: route.health,
     })));
     const discovered = new Set(environments.flatMap((e) => e.linkedEnvironments.map((link) => link.environmentId)));
+    const state = t3ProfileState(config);
     return {
       environments, links, connectAvailable: login.available,
+      profile: {
+        state, boundEnvironmentId: config.t3BoundEnvironmentId ?? null,
+        message: state === 'mismatch' ? t3ProfileMismatch(config.t3BoundEnvironmentId!) : null,
+      },
       summary: {
         total: hosts.size, links: links.length,
         online: environments.filter((e) => e.status === 'online' || e.status === 'compatibility').length,
@@ -149,24 +167,46 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * an earlier one. The ID becomes this device's everywhere, so the local reader and the paired
    * stream agree on one identity, and a machine stored under the placeholder moves to it. Only a
    * placeholder that reads local history can exist: a pairing over T3's interface always carries
-   * T3's own ID.
+   * T3's own ID. Only an install with no binding yet does this, and the ID it takes binds it.
    */
   function adoptIdentity(id: string) {
+    // A bound inbox names this device by its profile alone.
+    if (config.t3BoundEnvironmentId) return;
     if (id === 'local' || !environmentId.safeParse(id).success) return;
     if (config.t3EnvironmentId !== 'local' && config.t3EnvironmentId !== id) return;
     config.t3EnvironmentId = id;
-    const placeholder = hosts.get('local');
+    const placeholder = dropPlaceholder();
     if (!placeholder) return;
     const host = environment.parse({ ...placeholder.host, id });
+    // A machine already stored under the real ID is this device: the placeholder only goes away.
+    if (!hosts.has(id)) {
+      sessions.pair(host, 'local', null);
+      attach(host).manager.select(true);
+    }
+    bindLocal(id);
+  }
+
+  /** Takes the placeholder out of Connections, and returns it. */
+  function dropPlaceholder() {
+    const placeholder = hosts.get('local');
+    if (!placeholder) return undefined;
     sessions.forget('local');
     placeholder.stop();
     hosts.delete('local');
     aggregate.remove('local');
     publish('local');
-    // A machine already stored under the real ID is this device: the placeholder only goes away.
-    if (hosts.has(id)) return;
-    sessions.pair(host, 'local', null);
-    attach(host).manager.select(true);
+    return placeholder;
+  }
+
+  /**
+   * Binds this inbox to this device's T3 profile at its first local pairing: once this device is
+   * stored under the ID T3's own folder names. A configured ID never binds, nor does the placeholder.
+   */
+  function bindLocal(id: string) {
+    if (config.t3BoundEnvironmentId || id === 'local' || !config.t3DataDir || readEnvironmentId(config.t3DataDir) !== id) return;
+    if (!hosts.get(id)?.host.routes.some((r) => r.kind === 'local')) return;
+    sessions.bind(id);
+    config.t3BoundEnvironmentId = config.t3EnvironmentId = sessions.profile() ?? id;
   }
 
   /**
@@ -224,6 +264,9 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     // A new record of this device turns the local fallback on when the reader reads, so a pairing
     // that may be this device reads through the reader while it finds T3, and uses that answer.
     const here = input.mode === 'local' || (input.mode === 'direct' && directTarget(input, config.allowInsecureLan).target.kind === 'local');
+    // Another profile than this inbox's, or one that cannot be identified, is never paired as this device.
+    const refused = here ? t3ProfileProblem(config) : null;
+    if (refused) throw new HostError(refused, 409);
     const reading = here ? checkReader() : undefined;
     reading?.catch(() => undefined);
     const local = input.mode === 'local' ? await discover(abort) : undefined;
@@ -296,6 +339,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const adapter = attach(host);
     if (info) adapter.described(info);
     adapter.manager.select(true);
+    if (kind === 'local') bindLocal(id);
     return { environment: view(adapter) };
   }
 
@@ -335,6 +379,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   function registerLocal(force = false): Promise<void> {
     if (registering) return registering;
     if (!deps.autoRegister?.() || (!force && Date.now() < nextAttempt)) return Promise.resolve();
+    // Nothing is registered, paired or renewed on a T3 that is another profile or cannot be identified.
+    if (t3ProfileProblem(config)) return Promise.resolve();
     if (config.t3EnvironmentId === 'local' && config.t3DataDir) adoptIdentity(readEnvironmentId(config.t3DataDir));
     if (config.t3EnvironmentId === 'local' || sessions.removed(config.t3EnvironmentId)) return Promise.resolve();
     const cancel = new AbortController();
@@ -370,8 +416,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     for (const route of host.routes) { route.health = 'unknown'; route.successes = 0; }
     attach(host);
   }
-  // A placeholder an earlier run stored is this device, and moves to the ID T3 has written since.
-  adoptIdentity(config.t3EnvironmentId);
+  // A placeholder an earlier run stored is this device, and moves to the ID T3 has written since. A
+  // bound inbox keeps none: there it would be a second copy of this device.
+  if (config.t3BoundEnvironmentId) dropPlaceholder();
+  else adoptIdentity(config.t3EnvironmentId);
 
   /**
    * One pass of the server's own check. The history reader is read first, so compatibility mode and
@@ -519,6 +567,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */
     checkLocal: () => checkPass(false),
     async localReply(id: string, text: string): ReturnType<typeof dispatchToT3Thread> {
+      const refused = t3ProfileProblem(config);
+      if (refused) return { ok: false, stdout: '', stderr: refused, failedBeforeDelivery: true };
       const adapter = hosts.get(config.t3EnvironmentId);
       if (!adapter || adapter.status === 'compatibility') return dispatchToT3Thread(config, id, text);
       if (adapter.status !== 'online' || !aggregate.lookup(adapter.host.id, id)) {

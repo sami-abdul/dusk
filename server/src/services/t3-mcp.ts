@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RuntimeConfig } from '../types.js';
-import { T3_FOLDER_ACTION, t3CliBaseArgs } from '../adapters/t3-cli.js';
+import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
+import { t3ProfileProblem } from '../config.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -737,10 +738,13 @@ export class T3McpClient {
     toolName: string, args: Record<string, unknown>,
     { timeoutMs = DEFAULT_CALL_TIMEOUT_MS, rawResult, expectedQuestionsHash, expectedTurnItemId }: CallOptions
   ): Promise<T3McpCallResult<T>> {
+    // An endpoint found before T3 turned out to be another profile, or became unidentifiable, is not used.
+    const refused = t3ProfileProblem(this.config);
+    if (refused) return { ok: false, error: refused, unavailable: true, unreachable: true };
     const url = await this.resolveUrl(false);
     if (!url) {
       // The `t3` command cannot be pointed at the T3 folder this server reads, so it gives no endpoint.
-      if (!t3CliBaseArgs(this.config)) return { ok: false, error: T3_FOLDER_ACTION, unavailable: true, unreachable: true };
+      if (!t3CliBaseArgs(this.config)) return { ok: false, error: t3CliProblem(this.config), unavailable: true, unreachable: true };
       return { ok: false, error: 'T3 MCP endpoint unavailable', unavailable: true };
     }
 

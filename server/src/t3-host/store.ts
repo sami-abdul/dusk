@@ -31,6 +31,17 @@ export class EnvironmentStore {
     );
   }
 
+  /** The T3 profile this inbox is bound to: the environment ID of this device's first local pairing. */
+  profile(): string | null {
+    const row = this.db.prepare('SELECT value FROM t3_environment_settings WHERE key = ?').get('profile') as { value?: unknown } | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  }
+
+  /** Binds this inbox to a T3 profile. The first binding stands: only a fresh data folder starts over. */
+  bind(id: string) {
+    this.db.prepare('INSERT OR IGNORE INTO t3_environment_settings VALUES (?, ?)').run('profile', id);
+  }
+
   /** The operator disconnected this machine, so the server never adds it back on its own. */
   removed(id: string): boolean {
     return Boolean(this.db.prepare('SELECT 1 AS removed FROM t3_environment_settings WHERE key = ?').get('removed:' + id));

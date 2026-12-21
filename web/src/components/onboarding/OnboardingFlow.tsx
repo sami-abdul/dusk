@@ -80,6 +80,8 @@ export interface OnboardingFlowProps {
   connectAvailable?: boolean;
   /** This device in Connections, null when it is not paired yet, undefined while loading. */
   thisDevice?: LocalMachine | null;
+  /** The server's word that the T3 on this computer is another profile than this inbox's. */
+  profileMessage?: string | null;
   /**
    * Pairs this device with its T3. A first run calls it when the operator continues from the connect
    * screen and T3 was found here; a failure keeps the screen open once, with the reason.
@@ -113,6 +115,7 @@ export function OnboardingFlow({
   onDirectPair,
   connectAvailable,
   thisDevice,
+  profileMessage,
   onConnectLocal,
   t3Mcps,
 }: OnboardingFlowProps) {
@@ -449,6 +452,7 @@ export function OnboardingFlow({
           onEnvironmentsChange={onEnvironmentsChange}
           connectAvailable={connectAvailable}
           thisDevice={thisDevice}
+          profileMessage={profileMessage}
           localConnect={localConnect}
           touch={touch}
           onContinue={() => void leaveConnect()}

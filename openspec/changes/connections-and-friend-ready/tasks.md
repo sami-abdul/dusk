@@ -84,3 +84,13 @@
 - [x] 9.4 Catch a read whose rows the sync cannot use in `collectFromT3`, so the sync reports the reader as broken and never throws, with a test
 - [x] 9.5 Say in the README that one Dusk data folder serves one T3 profile, scope the five rules to that in the design and specs, and list the four profile-switch cases as known limits
 - [x] 9.6 Hold a report's card only for the run it was first held for, so a later run that fails before it starts gets its own card and one alert, with tests with and without the first run's start known
+
+## 10. One T3 profile per data folder
+
+- [x] 10.1 Bind the inbox to the T3 profile of this device's first local pairing, kept as `profile` in `t3_environment_settings`, only to an ID T3's folder names, and take it at startup from the machine stored with a local route on an install that has none
+- [x] 10.2 Refuse another profile, and a bound one whose ID cannot be read: no reader, no `t3` command, no MCP call, no local discovery, pairing or renewal, and no loopback route, with the bound machine offline and its cards its own
+- [x] 10.3 Carry the state on `GET /api/environments` and in Health as `t3:profile`, and show the server's message in Connections and on setup's connect screen
+- [x] 10.4 Keep the `local` placeholder and runtime ID adoption for an install with no binding only, and drop a stored placeholder on a bound one
+- [x] 10.5 Remove the branch of `ownCard()` the refusal makes unreachable, for a card filed under another paired machine's ID, keep its check for a card filed through the placeholder, and turn the profile-switch tests into refusal tests
+- [x] 10.6 Run the four former known limits to the refusal, and keep a fresh install, the upgrade from `main`, a T3 restart on the same profile and the operator's disconnect working, with tests
+- [x] 10.7 Replace the README's profile line with the refusal and what to do, state the binding as a requirement, and move the four cases from Known limits to scenarios

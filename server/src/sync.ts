@@ -37,7 +37,7 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
-import { classifyWorkspace } from './config.js';
+import { classifyWorkspace, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
 import { reconcileCards } from './services/card-dedup.js';
@@ -1532,6 +1532,15 @@ export class SyncEngine {
     } else if (!t3Res.t3Error) {
       reportRecovery('t3:history-reader', 'T3 History Connector', 'connector');
     }
+    // The T3 on this computer is another profile than this inbox's: nothing local is read or done.
+    if (t3ProfileState(this.config) === 'mismatch') {
+      extraHealth.push({
+        id: 't3:profile', category: 't3', name: 'T3 profile', state: 'broken',
+        summary: t3ProfileMismatch(this.config.t3BoundEnvironmentId!), detail: null,
+        repairHint: 'Start T3 on the profile this data folder belongs to, or start with a fresh data folder.',
+        lastCheckedAt: nowIso, lastSuccessAt: null,
+      });
+    } else reportRecovery('t3:profile', 'T3 profile', 't3');
 
     const evaluateTrackerHealth = (
       id: string,

@@ -20,6 +20,11 @@ export interface RuntimeConfig {
    */
   allowInsecureLan?: boolean;
   t3DataDir?: string;
+  /**
+   * The T3 profile this inbox's data folder is bound to: the environment ID of this device's first
+   * local pairing. Unset until then. A T3 folder that names another profile is refused.
+   */
+  t3BoundEnvironmentId?: string;
   t3HistoryBin: string;
   t3CliBin: string;
   t3WatchEntry: string;

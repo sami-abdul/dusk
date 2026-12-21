@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { T3_FOLDER_ACTION, T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
+import { t3CliBaseArgs, t3CliProblem } from '../adapters/t3-cli.js';
 import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -114,7 +114,7 @@ export async function dispatchToT3Thread(
     };
   }
   const base = t3CliBaseArgs(config);
-  if (!base) return { ok: false, stdout: '', stderr: T3_FOLDER_UNREACHABLE, failedBeforeDelivery: true };
+  if (!base) return { ok: false, stdout: '', stderr: t3CliProblem(config, true), failedBeforeDelivery: true };
 
   return new Promise((resolve) => {
     const child = spawn(config.t3CliBin, ['thread', 'send', ...base, '--json', threadId, '-'], {
@@ -229,7 +229,7 @@ export async function configureT3Thread(
     return { ok: false, stdout: '', stderr: 'Invalid thread, provider, or model identifier' };
   }
   const base = t3CliBaseArgs(config);
-  if (!base) return { ok: false, stdout: '', stderr: T3_FOLDER_ACTION };
+  if (!base) return { ok: false, stdout: '', stderr: t3CliProblem(config) };
 
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -456,7 +456,7 @@ export async function startT3Thread(
   }
 
   const base = t3CliBaseArgs(config);
-  if (!base) return { ok: false, threadId: null, stdout: '', stderr: T3_FOLDER_ACTION, failedBeforeDelivery: true };
+  if (!base) return { ok: false, threadId: null, stdout: '', stderr: t3CliProblem(config), failedBeforeDelivery: true };
   const args: string[] = ['thread', 'start', ...base, '--json'];
   const cleanTitle = opts.title?.replace(/[\r\n\0\t]+/g, ' ').trim();
   if (cleanTitle) {
@@ -609,7 +609,7 @@ export async function getT3ThreadMessages(
   }
   const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
   const base = t3CliBaseArgs(config);
-  if (!base) return { ok: false, data: null, error: T3_FOLDER_ACTION };
+  if (!base) return { ok: false, data: null, error: t3CliProblem(config) };
   try {
     const { stdout } = await execFileAsync(
       config.t3CliBin,

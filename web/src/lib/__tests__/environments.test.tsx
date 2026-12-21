@@ -19,7 +19,7 @@ const host: Machine = {
   ],
 };
 const initialData: MachineList = {
-  environments: [host], connectAvailable: true, links: [
+  environments: [host], connectAvailable: true, profile: { state: 'bound', boundEnvironmentId: host.id, message: null }, links: [
     { environmentId: host.id, route: 'lan', active: false, health: 'offline' },
     { environmentId: host.id, route: 'tailscale', active: true, health: 'healthy' },
   ],
@@ -93,6 +93,14 @@ describe('Connections', () => {
     expect(expectedMachine(2, undefined, discovered)).toBe('build-box');
     expect(expectedMachine(1, host)).toBe(host.id);
     expect(expectedMachine(1)).toBeUndefined();
+  });
+
+  it('shows the server\'s message when the T3 on this computer is another profile, and nothing otherwise', () => {
+    const message = 'This data folder belongs to the T3 profile dev-laptop. The T3 on this computer is a different profile.';
+    const refused = render(<EnvironmentsMapView initialData={{ ...initialData,
+      profile: { state: 'mismatch', boundEnvironmentId: host.id, message } }} />);
+    expect(refused).toMatch(/role="alert"[^>]*data-profile-mismatch[^>]*>[^<]*This data folder belongs to the T3 profile dev-laptop/);
+    expect(render(<EnvironmentsMapView initialData={initialData} />)).not.toContain('data-profile-mismatch');
   });
 
   it('shows the actual links in the map, highlights only active routes and names the machine controls', () => {

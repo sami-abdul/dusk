@@ -72,6 +72,7 @@ export function ConnectT3Step({
   onEnvironmentsChange,
   connectAvailable,
   thisDevice,
+  profileMessage,
   localConnect = { status: 'idle' },
   touch,
   onContinue,
@@ -93,6 +94,8 @@ export function ConnectT3Step({
   connectAvailable?: boolean;
   /** This device in Connections, null when it is not paired yet. */
   thisDevice?: LocalMachine | null;
+  /** The server's word that the T3 on this computer is another profile than this inbox's, shown as it is. */
+  profileMessage?: string | null;
   localConnect?: LocalConnectState;
   touch: boolean;
   onContinue: () => void;
@@ -416,6 +419,12 @@ export function ConnectT3Step({
             </div>
           </div>
         </div>
+        {profileMessage && (
+          <p className="onb-status mt-1" data-tone="warn" role="alert" data-onb-profile-mismatch>
+            <CircleAlert aria-hidden="true" />
+            <span>{profileMessage}</span>
+          </p>
+        )}
         {!environment.localT3Detected && !thisDevice && (
           <p className="onb-status mt-1" data-tone="warn" data-onb-no-local>
             <CircleAlert aria-hidden="true" /> No T3 server answered on this device. The next screen shows a sample.
