@@ -35,6 +35,9 @@ const PICK_PLAN = `Then pick the T3 subscription ${BRAND.name} uses to tidy up i
 function editorialCopy(scan: ScanState): string {
   if (scan.status === 'error') return 'No threads were read. Nothing is changed.';
   if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return 'Reading your T3 threads. Nothing is changed.';
+  if (scan.result.source === 'synthetic') {
+    return `Nothing to import yet: ${BRAND.name} cannot reach a T3 on this machine. Below is a sample of what it would find. Set up T3, then scan again.`;
+  }
   const buried = scan.result.totals.buriedAsks;
   if (buried === 0) return `Nothing is buried right now. Check how your threads are grouped. ${PICK_PLAN}`;
   return `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under later agent turns. ${BRAND.name} brings ${buried === 1 ? 'it' : 'them'} back to you. ${PICK_PLAN}`;
@@ -42,8 +45,8 @@ function editorialCopy(scan: ScanState): string {
 
 /** The left-out count: threads an agent started rather than the operator. */
 function leftOutLabel(excluded: { subagents: number; total: number }): string | null {
-  if (excluded.subagents > 0) return `Leaves out ${excluded.subagents} ${excluded.subagents === 1 ? 'thread' : 'threads'} agents started`;
-  if (excluded.total > 0) return `Leaves out ${excluded.total} ${excluded.total === 1 ? 'thread' : 'threads'}`;
+  if (excluded.subagents > 0) return `${excluded.subagents} agent ${excluded.subagents === 1 ? 'thread' : 'threads'} left out`;
+  if (excluded.total > 0) return `${excluded.total} ${excluded.total === 1 ? 'thread' : 'threads'} left out`;
   return null;
 }
 
@@ -166,7 +169,7 @@ export function ImportPreviewStep({
             <span
               className="onb-note"
               data-onb-left-out
-              title={`Also leaves out ${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived and ${result.totals.excluded.filtered} filtered threads.`}
+              title={`Threads an agent started rather than you. Also left out: ${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived and ${result.totals.excluded.filtered} filtered threads.`}
             >
               {leftOut}
             </span>
@@ -415,7 +418,7 @@ export function ImportPreviewStep({
         <div className="onb-float-foot">
           <span className="onb-note">Zero extra API keys</span>
           <button type="button" className="onb-btn" data-variant="glow" data-onb-continue aria-keyshortcuts="Enter" onClick={onContinue}>
-            {scan.status === 'error' ? 'Continue' : 'Import'} {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
+            {scan.status === 'error' || result?.source === 'synthetic' ? 'Continue' : 'Import'} {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>
         </div>
       </div>

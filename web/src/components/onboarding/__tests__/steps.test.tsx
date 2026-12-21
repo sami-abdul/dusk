@@ -87,7 +87,7 @@ describe('screen 3: import preview', () => {
     expect(html).toContain('4 asks were buried under later agent turns.');
     expect(html).toContain('Then pick the T3 subscription');
     expect(html).not.toContain('keep things tidy');
-    expect(html).toContain('Leaves out 38 threads agents started');
+    expect(html).toContain('38 agent threads left out');
     expect(html).not.toContain('subagents');
     expect(html).not.toContain('Read-only until you send');
     expect(html).toContain('Rename or merge below');
@@ -158,6 +158,16 @@ describe('screen 3: import preview', () => {
     const group = findAll(screen.view(), (el) => el.props.role === 'radiogroup')[0].props;
     expect(await key(group, 'ArrowDown')).toMatchObject({ prevented: true });
     expect(box.prefs.maintenanceModel).toMatchObject({ providerInstanceId: 'claude-side' });
+  });
+
+  it('says there is nothing to import when it can only show the sample', async () => {
+    const sample = scanResult({ source: 'synthetic', t3Connected: false });
+    const { screen } = await mountImport({ status: 'ready', result: sample, error: null });
+    const html = screen.markup();
+    expect(html).toContain('Nothing to import yet');
+    expect(html).not.toContain('asks were buried');
+    expect(html).toMatch(/data-onb-continue[^>]*>Continue/);
+    expect(html).not.toMatch(/data-onb-continue[^>]*>Import/);
   });
 
   it('says plainly when no subscription can run tidying', async () => {
