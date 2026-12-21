@@ -73,7 +73,7 @@ The workspaces Primary Client, Agency & Products and Personal are defaults. You 
 
 ### Keep Dusk running
 
-`pnpm start` stops when the terminal or agent that started it closes. To keep Dusk running and start it when you log in, stop any `pnpm start` you ran, then install Dusk as a service for your user, after `pnpm build`:
+`pnpm start` stops when the terminal or agent that started it closes. If you use Dusk from another machine, [save the service access token](#access-from-another-machine) first. After `pnpm build`, stop any `pnpm start` you ran and install the login service.
 
 ```bash
 scripts/keep-running.sh install
@@ -99,7 +99,7 @@ The app finds T3 in fixed places and never searches the disk:
 | `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then the one T3 writes to `~/.t3/bin` (as T3 on macOS does), the launchers T3 lists in `~/.t3/runtime/launchers`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, T3's data `bin` folder, and on Linux the binary of the T3 server that is running |
 | `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect inside Dusk | No sign-in inside Dusk. Pairing with a link or code works the same way |
 | `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens. Any address other than loopback needs an access token, or the app will not start | `127.0.0.1` and `8470` |
-| `COMMAND_INBOX_API_TOKEN` | An access token, needed to listen on anything beyond this machine | No token, which works only on loopback |
+| `COMMAND_INBOX_API_TOKEN` | Access token for `pnpm start`. The login service does not inherit Terminal exports. [Set `apiToken` in its settings file](#access-from-another-machine) | No token, which works only on loopback |
 
 `t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses. Dictation needs `uv sync` in `voice/` and `ffmpeg`.
 
@@ -117,7 +117,9 @@ pnpm --version
 tar -tzf "$HOME/Downloads/dusk-update.tar.gz" > /dev/null
 ```
 
-If a check fails, fix it first. See [Quick start](#quick-start) for the required versions. If Dusk listens beyond this machine, make sure its startup settings include an [access token](#where-dusk-looks-for-t3). The new version refuses to start without one on those addresses. The default local address needs none.
+If a check fails, fix it first. See [Quick start](#quick-start) for the required versions.
+
+If Dusk listens beyond this machine, it needs an access token. For the login service, [save `apiToken` in your private `workspaces.json`](#access-from-another-machine) **before stopping the old copy**. The service cannot see `COMMAND_INBOX_API_TOKEN` exported in Terminal. The default local address needs no token.
 
 ### Stop the old copy
 
@@ -208,6 +210,30 @@ Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each
 2. `~/.config/dusk/`
 
 The first folder that has the file wins, so adding the second folder never changes a host that already works. `COMMAND_INBOX_CONFIG` names a settings file directly and overrides both.
+
+### Access from another machine
+
+Skip this section if you use the default `127.0.0.1`. Dusk requires an access token to listen beyond this machine.
+
+For `pnpm start`, you can export `COMMAND_INBOX_API_TOKEN` in the same terminal. On macOS and Linux, the login service saves only `PATH` from that terminal. Put `apiToken` in `~/.config/command-inbox/workspaces.json` before you install or update the service.
+
+Create the file if needed and make it private before adding the token. If your only `workspaces.json` is in `~/.config/dusk/`, use that folder in all three commands instead. Creating a second file in `command-inbox` would hide your existing settings.
+
+```bash
+mkdir -p "$HOME/.config/command-inbox"
+touch "$HOME/.config/command-inbox/workspaces.json"
+chmod 600 "$HOME/.config/command-inbox/workspaces.json"
+```
+
+If you export `COMMAND_INBOX_CONFIG` in Terminal, the service will not see that path either. Merge your custom settings into the private file above. Keep any existing settings.
+
+Add `apiToken` at the top level in an editor. Put your own long, random token between the empty quotes. Dusk refuses to listen beyond this machine if you leave them empty.
+
+```json
+{ "apiToken": "" }
+```
+
+Keep your listening address and port in `host` and `port` if you set them in Terminal. If the address you open in a browser differs from the listening address, set `tailscaleUrl` to the browser address, including the scheme and port. For example, if Dusk listens on `0.0.0.0` and you open `https://dusk.example.test`, use that URL for `tailscaleUrl`. Otherwise Dusk can reject the browser with “Host not allowed”.
 
 ### Contexts
 
