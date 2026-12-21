@@ -59,6 +59,8 @@ export interface LinkedItem {
    * link is this item's link becomes this item's card, so a card the user closed stays closed.
    */
   legacyExternalId?: string;
+  /** Other ids earlier versions gave this item, tried after `legacyExternalId`, in order. */
+  legacyExternalIds?: string[];
   /** What kind of ask it is, in a word the card shows: `Review`, `Assigned`, `Mentioned`, `Due`. */
   reason: string;
   title: string;

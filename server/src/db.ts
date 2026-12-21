@@ -2145,14 +2145,19 @@ export class Store {
    * item's link, so a card from another site with the same key never does, and never when the
    * current id already has a card. `legacy` maps each current fingerprint to its old one.
    */
-  adoptLegacyLinkedCards(legacy: ReadonlyMap<string, { fingerprint: string; url: string }>): number {
+  adoptLegacyLinkedCards(legacy: ReadonlyMap<string, { fingerprint: string; fingerprints?: string[]; url: string }>): number {
     const move = this.db.prepare(
       `UPDATE cards SET fingerprint = ?, source_ref = ? WHERE kind = 'linked_item' AND fingerprint = ? AND thread_link = ?
          AND NOT EXISTS (SELECT 1 FROM cards WHERE fingerprint = ?)`
     );
     let moved = 0;
     for (const [current, old] of legacy) {
-      moved += Number(move.run(current, current, old.fingerprint, old.url, current).changes);
+      // The first old id that has a card with this item's link becomes the item's card.
+      for (const fingerprint of old.fingerprints ?? [old.fingerprint]) {
+        const changes = Number(move.run(current, current, fingerprint, old.url, current).changes);
+        moved += changes;
+        if (changes) break;
+      }
     }
     return moved;
   }
@@ -2190,7 +2195,7 @@ export class Store {
         // site has no slash, and goes as before.
         const scope = scopes.get(connectorId);
         const rest = row.fingerprint.slice(`linked:${connectorId}:`.length);
-        if (scope && rest.includes('/') && !rest.startsWith(scope)) continue;
+        if (scope && rest.includes('/') && rest.slice(0, rest.lastIndexOf('/') + 1) !== scope) continue;
         if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
         continue;
       }

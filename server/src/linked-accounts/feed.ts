@@ -47,7 +47,7 @@ export interface LinkedFeedResult {
    */
   changedConnectorIds: Set<string>;
   /** Fingerprints an earlier version gave items read this pass, by the fingerprint they have now. */
-  legacyFingerprints: Map<string, { fingerprint: string; url: string }>;
+  legacyFingerprints: Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>;
 }
 
 export interface LinkedFeedDeps {
@@ -146,7 +146,7 @@ export async function collectLinkedAccounts(
   const seen = new Set<string>();
   const generations = new Map<string, number>();
   const changed = new Set<string>();
-  const legacy = new Map<string, { fingerprint: string; url: string }>();
+  const legacy = new Map<string, { fingerprint: string; fingerprints?: string[]; url: string }>();
   const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -227,8 +227,12 @@ export async function collectLinkedAccounts(
       if (item.comms) continue;
       const fingerprint = linkedItemFingerprint(item);
       seen.add(fingerprint);
-      if (item.legacyExternalId && item.url) {
-        legacy.set(fingerprint, { fingerprint: linkedItemFingerprint({ ...item, externalId: item.legacyExternalId }), url: item.url });
+      if (item.url) {
+        const olds = [item.legacyExternalId, ...(item.legacyExternalIds ?? [])]
+          .filter((old): old is string => Boolean(old))
+          .map((old) => linkedItemFingerprint({ ...item, externalId: old }))
+          .filter((old) => old !== fingerprint);
+        if (olds.length) legacy.set(fingerprint, { fingerprint: olds[0], fingerprints: olds, url: item.url });
       }
     }
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;

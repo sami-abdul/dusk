@@ -129,8 +129,13 @@ function siteOf(address: string): string {
     const url = new URL(address);
     return url.host.toLowerCase() + url.pathname.replace(/\/+$/, '');
   } catch {
-    return address;
+    return address.toLowerCase();
   }
+}
+
+/** The site as the version before this one named it, all lower case, so its cards carry over. */
+function lowerSiteOf(address: string): string {
+  return siteOf(address).toLowerCase();
 }
 
 /** GitLab's to-do list is exactly what waits on the user there. */
@@ -163,6 +168,7 @@ export const readGitLab: LinkedReader = async (cred, ctx) => {
         connectorId: 'gitlab',
         externalId: `${server}/todo-${id}`,
         legacyExternalId: `todo-${id}`,
+        legacyExternalIds: [`${lowerSiteOf(base)}/todo-${id}`],
         reason: GITLAB_ACTIONS[action] ?? 'To do',
         title,
         where: str(rec(row.project).path_with_namespace),

@@ -333,7 +333,8 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
     for (const n of nodes) {
       // An issue missing a field the store needs is skipped, so one odd answer never stops the sync.
       if (typeof n.id !== 'string' || typeof n.identifier !== 'string' || typeof n.title !== 'string' ||
-          typeof n.state?.name !== 'string' || typeof n.state?.type !== 'string' || typeof n.updatedAt !== 'string') {
+          typeof n.state?.name !== 'string' || typeof n.state?.type !== 'string' || typeof n.updatedAt !== 'string' ||
+          (n.dueDate != null && typeof n.dueDate !== 'string')) {
         continue;
       }
       // The same groups and rule as the Workstreams view decide which workspace files the issue.
@@ -371,7 +372,7 @@ export async function collectLinearTrackers(config: RuntimeConfig, linked?: Link
         dueDate: due,
         isOverdue,
         isDueToday,
-        url: n.url,
+        url: typeof n.url === 'string' ? n.url : null,
         projectName: n.project?.name ?? null,
         updatedAt: n.updatedAt,
         ownerScopes,

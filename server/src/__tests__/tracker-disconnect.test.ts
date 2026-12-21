@@ -493,11 +493,11 @@ describe('a malformed Linear issue', () => {
       if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
       return Response.json({ data: {
         viewer: { id: 'v1', name: 'Operator' },
-        myIssues: { nodes: [issue('good-1'), issue('bad-1', { updatedAt: undefined })], pageInfo: { hasNextPage: false, endCursor: null } },
+        myIssues: { nodes: [issue('good-1'), issue('bad-1', { updatedAt: undefined }), issue('no-url', { url: undefined }), issue('bad-due', { dueDate: 5 })], pageInfo: { hasNextPage: false, endCursor: null } },
         teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
       } });
     }));
     await expect(fx.engine.syncNow(false)).resolves.toBeTruthy();
-    expect(fx.store.listTrackerItems().map((t) => t.id)).toEqual(['linear:good-1']);
+    expect(fx.store.listTrackerItems().map((t) => t.id).sort()).toEqual(['linear:good-1', 'linear:no-url']);
   });
 });
