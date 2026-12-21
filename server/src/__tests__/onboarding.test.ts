@@ -692,6 +692,33 @@ describe('onboarding scan preview', () => {
     expect(preview.clusters[0]).toMatchObject({ id: 'ws:alpha', threadCount: 2, buriedAskCount: 2 });
   });
 
+  it('adds every other paired machine to what the history reader reads on this device', async () => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      now: () => NOW,
+      machineThreads: () => [
+        // This device's own stream: the reader already counts its threads.
+        { environmentId: 'env-here', label: 'This laptop', connected: true, thisDevice: true, threads: [{ id: 'a', title: 'A' }] },
+        { environmentId: 'env-build', label: 'Build server', connected: true, threads: [{ id: 'x', title: 'Fix login' }, { id: 'y', title: 'Ship docs' }] },
+        { environmentId: 'env-off', label: 'Old box', connected: false, off: true, threads: [] },
+      ],
+      runSql: async <T>(query: string) =>
+        query.includes('GROUP BY bucket')
+          ? { rows: [{ bucket: 'active', n: 1 }] as T[], error: null }
+          : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha' }] as T[], error: null },
+    });
+    const preview = await scanner.preview();
+    expect(preview.source).toBe('live');
+    expect(preview.clusters.map(({ id, threadCount }) => ({ id, threadCount }))).toEqual([
+      { id: 'ws:build-server', threadCount: 2 },
+      { id: 'ws:alpha', threadCount: 1 },
+    ]);
+    expect(preview.totals.userThreads).toBe(3);
+    expect(preview.notes).toContain('Includes the threads of Build server, one workspace per machine.');
+  });
+
   it('falls back to a plain thread list on an older T3, and to a sample without T3', async () => {
     const seen: string[] = [];
     const older = new OnboardingScanner({
