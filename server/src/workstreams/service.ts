@@ -104,13 +104,17 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     const linear = enabled('linear') && (linearFileKey || linked?.linear?.authorization || null);
     const accounts = new Map<Tracker, string>();
     const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
+    // A linked account is its generation, so a refreshed sign-in token is still the same account.
+    const linkedId = (generation: number | undefined, key: unknown) =>
+      generation === undefined ? 'linked:' + hash(key) : `linked:${generation}`;
     if (plane) {
+      const where = [plane.config.planeBaseUrl, plane.config.planeWorkspaceSlug];
       accounts.set('plane', planeFileKey
-        ? 'file:' + hash([plane.key, plane.config.planeBaseUrl, plane.config.planeWorkspaceSlug])
-        : `linked:${linked?.plane?.generation ?? ''}:` + hash([plane.key, plane.config.planeBaseUrl, plane.config.planeWorkspaceSlug]));
+        ? 'file:' + hash([plane.key, ...where])
+        : linkedId(linked?.plane?.generation, plane.key) + ':' + hash(where));
     }
     if (linear) {
-      accounts.set('linear', linearFileKey ? 'file:' + hash(linear) : `linked:${linked?.linear?.generation ?? ''}:` + hash(linear));
+      accounts.set('linear', linearFileKey ? 'file:' + hash(linear) : linkedId(linked?.linear?.generation, linear));
     }
     return { plane, linear, accounts };
   }
@@ -183,24 +187,36 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
 
   /** Bumped when the keys change, so a read that started before keeps none of its result. */
   let generation = 0;
+  /** The accounts the snapshot was read with, and the reload it belongs to. */
+  let snapshotAccounts = '';
+  let snapshotGeneration = -1;
+  const accountsKey = () => JSON.stringify([...chooseKeys().accounts].sort());
+  /** A snapshot read with accounts that are no longer the ones in use is never served. */
+  const snapshotCurrent = () => Boolean(snapshot) && snapshotGeneration === generation && snapshotAccounts === accountsKey();
 
   function get(force = false) {
     if (pending) return pending;
-    if (!force && snapshot && now() < expiresAt) return Promise.resolve(snapshot);
+    if (!force && snapshot && now() < expiresAt && snapshotCurrent()) return Promise.resolve(snapshot);
     pending = (async () => {
       // A read whose keys changed before it finished is thrown away and read again, so neither the
       // cache nor anyone waiting on this read gets the old account's rows. After a few changes in a
       // row it answers with nothing rather than keep reading.
       for (let attempt = 0; attempt < MAX_READS_PER_GET; attempt++) {
         const startedIn = generation;
+        const startedWith = accountsKey();
         const { result, cold, retryMs, stale } = await refresh();
         if (stale || startedIn !== generation) continue;
         snapshot = result;
+        snapshotAccounts = startedWith;
+        snapshotGeneration = startedIn;
         expiresAt = now() + retryMs;
         coolUntil = cold ? expiresAt : 0;
         if (cold) deps.retrySoon?.(retryMs);
         return result;
       }
+      // Whatever was kept belongs to accounts that changed since, so it goes too.
+      snapshot = undefined;
+      expiresAt = 0;
       const configured = [...chooseKeys().accounts.keys()];
       return { configured, workstreams: [], syncedAt: null, unavailable: configured };
     })().finally(() => { pending = undefined; });
@@ -215,14 +231,20 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     generation++;
     expiresAt = 0;
     const running = pending;
-    return (running ? running.then(() => undefined, () => undefined) : Promise.resolve()).then(() => get(true));
+    if (!running) return get(true);
+    // The running read sees the new generation and reads again itself, so its answer is used as it is
+    // unless it finished before the bump.
+    return running.then(
+      (result) => (snapshotGeneration === generation && snapshotCurrent() ? result : get(true)),
+      () => get(true)
+    );
   }
 
   return {
     get,
     reload,
     /** The last read, however old. Asks the trackers only when there has been none. */
-    latest: () => snapshot ? Promise.resolve(snapshot) : get(),
+    latest: () => snapshot && snapshotCurrent() ? Promise.resolve(snapshot) : get(),
     /**
      * Whether a source that failed with nothing cached is still waiting out its retry. Only a
      * person's refresh asks the trackers before then; the server's own schedule waits.

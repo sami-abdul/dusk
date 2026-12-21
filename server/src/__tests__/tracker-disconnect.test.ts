@@ -399,6 +399,27 @@ describe('nothing from an account that was swapped out is kept or returned', () 
     expect((await service.get()).workstreams.map((w) => w.title)).toEqual(['TeamB']);
   });
 
+  it('Workstreams never serves a cached read of account A once B is linked without a reload', async () => {
+    const { createTrackerWorkstreamsService } = await import('../workstreams/service.js');
+    let generation = 1;
+    const request = vi.fn(async () => Response.json({ data: { issues: { nodes: [{
+      id: 'i1', identifier: 'ISS-1', title: 'A', state: { name: 'Open', type: 'started' },
+      team: { id: 't1', name: generation === 1 ? 'TeamA' : 'TeamB' },
+    }], pageInfo: { hasNextPage: false } } } })) as unknown as typeof fetch;
+    const wsConfig = {
+      planeBaseUrl: '', planeWorkspaceSlug: '', planeEnvFile: 'plane.env', linearEnvVar: 'LINEAR_API_KEY', linearEnvFile: 'linear.env',
+      operatorNames: [], prReviewerRules: [], workspaces: [{ id: 'b', label: 'Tools', trackerSources: ['linear' as const] }],
+    };
+    const service = createTrackerWorkstreamsService({
+      config: wsConfig, request, readKey: () => null, runGh: vi.fn(async () => '[]'), warn: () => undefined,
+      linkedAccess: () => ({ linear: { authorization: `fake-${generation}`, generation }, plane: null }),
+    });
+    expect((await service.get()).workstreams.map((w) => w.title)).toEqual(['TeamA']);
+    generation = 2;
+    expect((await service.get()).workstreams.map((w) => w.title)).toEqual(['TeamB']);
+    expect((await service.latest()).workstreams.map((w) => w.title)).toEqual(['TeamB']);
+  });
+
   it('a key check that finishes after Disconnect and a new account never replaces the new account', async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });
