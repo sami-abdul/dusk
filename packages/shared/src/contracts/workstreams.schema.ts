@@ -67,4 +67,5 @@ export const workstreamContextUpdateSchema = z.object(
 export const workstreamsUpdatedEventSchema = z.object({
   changed: z.array(z.object({ id: z.string(), contextId: z.string(), contextLabel: z.string() })),
   syncedAt: z.string().nullable(),
+  reload: z.boolean().optional(),
 }) satisfies z.ZodType<WorkstreamsUpdatedEvent>;

@@ -56,3 +56,7 @@ A tracker read or change that sends more than one request SHALL check, before ea
 - **WHEN** the person disconnects while a read is between pages
 - **THEN** no further page is requested and the read reports the same message
 
+#### Scenario: Disconnect during a Workstreams read
+- **WHEN** the person disconnects Linear or Plane while Workstreams is reading it, including while it waits out a rate limit
+- **THEN** no further page, related-item read or retry is sent with the old key, and open Workstreams windows read again
+

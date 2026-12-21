@@ -17,9 +17,14 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(true);
   const current = useRef<AbortController | null>(null);
+  /** A load that started before a Disconnect may hold the old rows: this starts a fresh one after it. */
+  const again = useRef(false);
 
-  const load = useCallback(async (force = false) => {
-    if (current.current) return;
+  const load = useCallback(async (force = false, fresh = false) => {
+    if (current.current) {
+      if (fresh) again.current = true;
+      return;
+    }
     const controller = new AbortController();
     current.current = controller;
     setBusy(true);
@@ -34,6 +39,10 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
       if (current.current === controller) {
         current.current = null;
         setBusy(false);
+        if (again.current) {
+          again.current = false;
+          void load(false, true);
+        }
       }
     }
   }, []);
@@ -46,14 +55,16 @@ export function WorkstreamsView(props: WorkstreamsViewProps) {
     const sync = () => { if (!document.hidden) void load(); };
     void load();
     document.addEventListener('visibilitychange', sync);
-    const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read }) => {
+    const stop = subscribeWorkstreamsUpdated(({ changed, syncedAt: read, reload }) => {
       if (changed.length) {
         const moved = new Map(changed.map(row => [row.id, row]));
         setData(shown => shown && {
           ...shown, workstreams: shown.workstreams.map(w => moved.has(w.id) ? { ...w, ...moved.get(w.id) } : w),
         });
       }
-      if (read !== syncedAt.current && !document.hidden) void load();
+      // A Disconnect can leave the read time as it was, so it asks for a read of its own.
+      if (reload && !document.hidden) void load(false, true);
+      else if (read !== syncedAt.current && !document.hidden) void load();
     });
     return () => {
       stop();
