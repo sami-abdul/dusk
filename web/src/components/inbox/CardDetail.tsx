@@ -184,6 +184,7 @@ export interface CardDetailProps {
   onRetryConnection?: () => void;
   /** Suggests connecting a tool the card mentions, once, until it is connected or dismissed. */
   connectorNudges?: ConnectorNudges | null;
+  onOpenComms?: (id: string) => void;
   onOpenConnectors?: () => void;
 }
 
@@ -241,6 +242,7 @@ export function CardDetail({
   onRefreshCatalog,
   onRetryConnection,
   connectorNudges = null,
+  onOpenComms,
   onOpenConnectors,
 }: CardDetailProps) {
   const open = card.status === 'open';
@@ -1443,6 +1445,14 @@ export function CardDetail({
                       })}
                     </ul>
                   </div>
+                );
+              }
+              const commsId = card.metadata.commsId;
+              if (card.kind === 'linked_item' && typeof commsId === 'string' && onOpenComms) {
+                blocks.push(
+                  <Button key="reply" className="mt-3" size="compact" variant="secondary" onClick={() => onOpenComms(commsId)}>
+                    Reply in Comms
+                  </Button>
                 );
               }
               if (card.kind === 'connector_alert') {

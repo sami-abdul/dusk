@@ -1,0 +1,372 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../index.js';
+import type { LinkedHttpRequest, LinkedHttpResponse } from '../linked-accounts/index.js';
+
+const missing = '/nonexistent/dusk-messaging-test';
+const at = '2026-11-01T12:30:00Z';
+const text = 'Could you confirm the date for the review?';
+const address = 'sender@example.test';
+const subject = 'Review date';
+const ids = ['slack', 'missive', 'outlook-zoho'] as const;
+const reply = '  Thursday <3 & Friday.\nPlease confirm.  ';
+function fakeRead(url: string): LinkedHttpResponse {
+  if (url.includes('users.info')) return { status: 200, body: { ok: true, user: { profile: { display_name: 'Teammate' } } } };
+  if (url.endsWith('auth.test')) return { status: 200, body: { ok: true, user_id: 'U1' } };
+  if (url.includes('conversations.list')) return { status: 200, body: { ok: true, channels: [
+    { id: 'D1', is_im: true }, { id: 'C2', name: 'team', is_member: true }, { id: 'C3', is_member: false },
+  ] } };
+  if (url.includes('conversations.history')) return { status: 200, body: { ok: true, messages: [
+    { user: 'U2', text: url.includes('D1') ? text : 'Nothing for you here', ts: '1793536200.000001' },
+  ] } };
+  if (url.includes('conversations?inbox')) return { status: 200, body: { conversations: [{ id: 'thread' }] } };
+  if (url.includes('thread/messages')) return { status: 200, body: { messages: [
+    { id: 'email', type: 'email', from_field: { address }, subject, to_fields: [{ address: 'team@example.test' }],
+      reply_to_fields: [{ address: 'reply@example.test' }], preview: text, delivered_at: Date.parse(at) / 1000 },
+  ] } };
+  if (url.includes('mailFolders/inbox/messages')) return { status: 200, body: { value: [
+    { id: 'msg/1=', conversationId: 'mail', from: { emailAddress: { address } }, isDraft: false, isRead: false,
+      subject, receivedDateTime: at, bodyPreview: text },
+  ] } };
+  throw new Error('Unexpected read');
+}
+
+let instance: Awaited<ReturnType<typeof createApp>>;
+afterEach(async () => { await instance?.app.close(); vi.unstubAllGlobals(); });
+
+async function fixture(refreshable = false) {
+  const postForm = vi.fn(async () => ({ status: 200, body: JSON.stringify({
+    access_token: 'fake-credential', expires_in: 3600, refresh_token: refreshable ? 'fake-refresh' : undefined,
+  }) }));
+  let clock = Date.now();
+  const posts: LinkedHttpRequest[] = [];
+  const read = vi.fn(fakeRead);
+  const post = vi.fn(async (url: string): Promise<LinkedHttpResponse> => url.endsWith('createReply')
+    ? { status: 201, body: { isDraft: true } }
+    : url.endsWith('drafts') ? { status: 201, body: null } : { status: 200, body: { ok: true } });
+  vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected network request'); }));
+  instance = await createApp({
+    dbPath: ':memory:', disableTimer: true, onboardingAutoStart: false,
+    configOverride: {
+      operatorNames: ['Avery'], port: 18939, t3DataDir: missing, t3CliBin: missing, t3HistoryBin: missing, t3WatchEntry: missing,
+      vaultDir: missing, wattsonDir: missing, linearEnvFile: missing, planeEnvFile: missing,
+    },
+    connectors: {
+      now: () => clock,
+      probeTransport: { probe: async () => ({ status: 200, ok: true, body: JSON.stringify({ ok: true, users: [] }) }) },
+      setup: { ghSignIn: async () => ({ installed: false, login: null }), readAgentFiles: () => [] },
+      env: Object.fromEntries(ids.map(id => ['DUSK_OAUTH_' + id.toUpperCase().replace('-', '_') + '_CLIENT_ID', 'fake'])),
+      oauthTransport: { postForm },
+    },
+    linkedAccounts: { http: async req => {
+      if (req.method === 'GET' || req.url.endsWith('auth.test')) return read(req.url);
+      posts.push(req);
+      return post(req.url);
+    } },
+  });
+  const { app, store, sync } = instance;
+  const submit = (id: string, path: string, payload: Record<string, unknown>) =>
+    app.inject({ method: 'POST', url: `/api/connectors/${id}/${path}`, payload });
+  const connect = async (id: string) => {
+    const started = await submit(id, 'oauth/start', {});
+    expect(started.statusCode).toBe(200);
+    const result = await app.inject({ method: 'GET',
+      url: `/api/connectors/${id}/oauth/callback?code=test&state=${started.json().state}&format=json` });
+    expect(result.statusCode).toBe(200);
+  };
+  const review = async (id: string) => {
+    const item = store.listComms().find(c => c.linkedReply?.connectorId === id && c.state === 'needs_reply')!;
+    const { recipient, subject } = item.linkedReply!;
+    const payload = { commsId: item.id, recipient, subject, body: reply };
+    const issued = await submit(id, 'send/confirm-token', payload);
+    expect(issued.statusCode).toBe(200);
+    return { ...payload, confirmationToken: issued.json().confirmationToken, humanConfirmed: true, initiator: 'human' };
+  };
+  return { store, sync, submit, connect, review, posts, read, post, postForm, expire: () => { clock += 3_601_000; } };
+}
+
+describe('linked mail and chat', () => {
+  it('collects one card and Comms row per inbound event, sends confirmed replies and only drafts in Outlook', async () => {
+    const { store, sync, submit, connect, review, posts, read } = await fixture();
+    await sync.syncNow(false);
+    expect(read).not.toHaveBeenCalled();
+    for (const id of ids) await connect(id);
+    await sync.syncNow(false);
+    const snapshot = await sync.syncNow(false);
+    expect(snapshot.comms.map(c => c.channel).sort()).toEqual(['Missive', 'Outlook', 'Slack']);
+    expect(snapshot.cards.filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId).sort())
+      .toEqual(snapshot.comms.map(c => c.id).sort());
+    expect(JSON.stringify(snapshot)).not.toContain('fake-credential');
+    for (const id of ids) {
+      const payload = await review(id);
+      const count = posts.length;
+      for (const change of [{ automated: true }, { humanConfirmed: false }, { body: reply.trim() }]) {
+        expect((await submit(id, 'send', { ...payload, ...change })).statusCode).toBe(403);
+      }
+      const swapped = { ...await review(id), commsId: 'another' };
+      expect((await submit(id, 'send', swapped)).statusCode).toBe(403);
+      expect(posts).toHaveLength(count);
+      const exact = await review(id);
+      const res = await submit(id, 'send', exact);
+      expect(res.json()).toMatchObject({ sent: id !== 'outlook-zoho', draftSaved: id === 'outlook-zoho' });
+      expect((await submit(id, 'send', exact)).statusCode).toBe(403);
+      expect(posts).toHaveLength(count + 1);
+    }
+    expect(posts.map(p => p.url)).toEqual([
+      'https://slack.com/api/chat.postMessage', 'https://public.missiveapp.com/v1/drafts',
+      'https://graph.microsoft.com/v1.0/me/messages/msg%2F1%3D/createReply',
+    ]);
+    expect(JSON.parse(posts[0].body!)).toMatchObject({ channel: 'D1', thread_ts: '1793536200.000001',
+      text: '  Thursday &lt;3 &amp; Friday.\nPlease confirm.  ', mrkdwn: false });
+    expect(JSON.parse(posts[1].body!).drafts).toMatchObject({ conversation: 'thread', send: true, subject: 'Re: Review date',
+      from_field: { address: 'team@example.test' }, to_fields: [{ address: 'reply@example.test' }],
+      body: expect.stringContaining('  Thursday &lt;3 &amp; Friday.<br>Please confirm.  ') });
+    expect(JSON.parse(posts[2].body!).message.body.content).toBe(reply);
+    // A new sign-in invalidates old confirmation tokens, but does not recreate the same event.
+    for (const id of ids) await connect(id);
+    await sync.syncNow(false);
+    expect(store.listComms()).toHaveLength(3);
+    const open = store.listComms().filter(c => c.state === 'needs_reply');
+    expect(open.map(c => c.channel)).toEqual(['Outlook']);
+    expect(open[0].linkedReply?.draftSaved).toBe(true);
+    expect(store.listCards('open').filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId)).toEqual([open[0].id]);
+    expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).statusCode).toBe(409);
+    expect(posts).toHaveLength(3);
+  });
+
+  it('follows Slack cursors and looks up the sender of a DM on a later page', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('slack');
+    read.mockImplementation(url => url.includes('conversations.list') && !url.includes('cursor=page%2B2')
+      ? { status: 200, body: { ok: true, channels: [], response_metadata: { next_cursor: 'page+2' } } } : fakeRead(url));
+    await sync.syncNow(false);
+    expect(store.listComms()).toHaveLength(0);
+    await sync.syncNow(false);
+    expect(store.listComms()[0].contact).toBe('Teammate');
+    expect(store.listCards('open').find(c => c.kind === 'linked_item')?.sender).toBe('Teammate');
+    await sync.syncNow(false);
+    expect(store.listComms()[0].state).toBe('needs_reply');
+  });
+
+  it('uses the operator name to classify an acknowledgment and keeps reading after a forbidden send', async () => {
+    const { store, sync, connect, read, post, submit, review } = await fixture();
+    await connect('missive');
+    await sync.syncNow(false);
+    post.mockResolvedValueOnce({ status: 403, body: null });
+    expect((await submit('missive', 'send', await review('missive'))).statusCode).toBe(403);
+    read.mockImplementation(url => {
+      const response = fakeRead(url);
+      if (url.includes('thread/messages')) (response.body as { messages: { preview: string }[] }).messages[0].preview = 'Thanks Avery!';
+      return response;
+    });
+    await sync.syncNow(false);
+    expect(store.listComms()[0].state).toBe('waiting');
+    expect(store.listCards('open').some(c => c.metadata.checkId === 'linked:missive')).toBe(false);
+  });
+
+  it('keeps new Outlook mail despite malformed senders and failed older-item lookups, and accepts lowercase grants', async () => {
+    const { store, sync, connect, read, postForm, submit, review } = await fixture();
+    postForm.mockResolvedValueOnce({ status: 200, body: JSON.stringify({ access_token: 'fake', scope: 'mail.readwrite mail.read' }) });
+    await connect('outlook-zoho');
+    await sync.syncNow(false);
+    const [item] = (fakeRead('mailFolders/inbox/messages').body as { value: Record<string, unknown>[] }).value;
+    read.mockReturnValueOnce({ status: 200, body: { value: [
+      { ...item, id: 'bad', from: { emailAddress: { address: '/O=EXCHANGE' } } },
+      { ...item, id: 'next', conversationId: 'next-conversation' },
+    ] } }).mockReturnValueOnce({ status: 500, body: null });
+    await sync.syncNow(false);
+    expect(store.listComms().map(c => c.sourceMessageId).sort()).toEqual(['msg/1=', 'next']);
+    expect((await submit('outlook-zoho', 'send', await review('outlook-zoho'))).json()).toMatchObject({ draftSaved: true });
+  });
+
+  it('recovers automatically after an offline refresh and reports a broken feed without dropping its health', async () => {
+    const { store, sync, connect, expire, postForm } = await fixture(true);
+    await connect('outlook-zoho');
+    expire();
+    postForm.mockRejectedValueOnce(new Error('offline'));
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(postForm).toHaveBeenCalledTimes(3);
+    expect(store.listComms()[0].channel).toBe('Outlook');
+    vi.spyOn(sync.linkedAccounts!, 'collect').mockRejectedValueOnce(new Error('store unavailable'));
+    await sync.syncNow(false);
+    const health = store.listHealthChecks();
+    expect(health.find(h => h.id === 'linked:collection')?.state).toBe('degraded');
+    expect(health.some(h => h.id === 'linked:outlook-zoho')).toBe(true);
+    await sync.syncNow(false);
+    expect(store.listHealthChecks().some(h => h.id === 'linked:collection')).toBe(false);
+  });
+
+  it('keeps a failed read, raises one sign-in alert per rejected account and refuses stale replies', async () => {
+    const { store, sync, submit, connect, review, posts, read } = await fixture();
+    for (const id of ids) await connect(id);
+    await sync.syncNow(false);
+    const before = await review('slack');
+    read.mockReturnValue({ status: 503, body: null });
+    await sync.syncNow(false);
+    expect(store.listComms().filter(c => c.state === 'needs_reply')).toHaveLength(3);
+    read.mockImplementation(url => url.includes('slack.com')
+      ? { status: 200, body: { ok: false, error: 'token_revoked' } } : { status: 401, body: null });
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    for (const id of ids) expect(store.listCards('open').filter(c => c.metadata.checkId === 'linked:' + id)).toHaveLength(1);
+    expect((await submit('slack', 'send', before)).statusCode).toBe(409);
+    await connect('slack');
+    const stale = await review('slack');
+    expect((await submit('slack', 'send', stale)).statusCode).toBe(409);
+    expect(posts).toHaveLength(0);
+    read.mockImplementation(fakeRead);
+    await sync.syncNow(false);
+    expect(store.listCards('open').filter(c => c.metadata.checkId === 'linked:slack')).toHaveLength(0);
+    expect(store.listComms().filter(c => c.channel === 'Slack' && c.state === 'needs_reply')).toHaveLength(1);
+  });
+
+  it('allows only one pending post for the same Slack mention, even with two valid confirmations', async () => {
+    const { sync, submit, connect, review, read, post, posts } = await fixture();
+    await connect('slack');
+    read.mockImplementation(url => url.includes('conversations.history')
+      ? { status: 200, body: { ok: true, messages: url.includes('channel=C2')
+        ? [{ user: 'U3', text: '<@U1> ' + text, ts: '1793536203.000001' }] : [] } } : fakeRead(url));
+    await sync.syncNow(false);
+    const first = await review('slack');
+    const second = await review('slack');
+    const pending = Promise.withResolvers<LinkedHttpResponse>();
+    const started = Promise.withResolvers<void>();
+    post.mockImplementationOnce(() => { started.resolve(); return pending.promise; });
+    const sending = submit('slack', 'send', first).then(res => res.statusCode);
+    await started.promise;
+    expect((await submit('slack', 'send', second)).statusCode).toBe(409);
+    pending.resolve({ status: 200, body: { ok: true } });
+    expect(await sending).toBe(200);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0].body!)).toMatchObject({ channel: 'C2', thread_ts: '1793536203.000001' });
+  });
+
+  it('uses keys from setup for confirmed Slack and Missive replies only', async () => {
+    const { submit, sync, review, posts } = await fixture();
+    for (const id of ['slack', 'missive']) {
+      const result = await submit(id, 'connect', { method: 'api_key', values: { apiKey: 'fake-credential' } });
+      expect(result.statusCode).toBe(200);
+      expect((await submit(id, 'send/confirm-token', { recipient: 'other', body: reply })).statusCode).toBe(409);
+    }
+    await sync.syncNow(false);
+    for (const id of ['slack', 'missive']) {
+      const exact = await review(id);
+      expect((await submit(id, 'send', exact)).json()).toMatchObject({ sent: true });
+    }
+    expect(posts).toHaveLength(2);
+  });
+
+  it('refreshes an expired Outlook grant once, and alerts only when renewal fails', async () => {
+    const { store, sync, connect, read, expire, postForm } = await fixture(true);
+    await connect('outlook-zoho');
+    expire();
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(postForm).toHaveBeenCalledTimes(2);
+    expect(postForm).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ grant_type: 'refresh_token' }));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(store.listCards('open').some(c => c.metadata.checkId === 'linked:outlook-zoho')).toBe(false);
+    expire();
+    postForm.mockResolvedValueOnce({ status: 400, body: '{"error":"invalid_grant"}' });
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(postForm).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(store.listCards('open').some(c => c.metadata.checkId === 'linked:outlook-zoho')).toBe(true);
+  });
+
+  it('checks the linked Missive user before clearing an older conversation off the first page', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('missive');
+    await sync.syncNow(false);
+    const item = store.listComms()[0];
+    let archived = false;
+    read.mockImplementation(url => {
+      if (url.includes('conversations?inbox')) return { status: 200, body: {
+        conversations: Array.from({ length: 10 }, (_, i) => ({ id: 'other-' + i, messages_count: 0 })),
+      } };
+      if (url.endsWith('/users')) return { status: 200, body: { users: [{ id: 'owner', me: true }] } };
+      if (url.endsWith('/conversations/thread')) return { status: 200, body: {
+        conversations: [{ users: ['teammate', 'owner'].map(id => ({
+          id, archived: id === 'teammate' || archived, closed: false, trashed: false, junked: false,
+        })) }],
+      } };
+      throw new Error('Unexpected read');
+    });
+    await sync.syncNow(false);
+    expect(store.getCommsById(item.id)?.state).toBe('needs_reply');
+    archived = true;
+    await sync.syncNow(false);
+    expect(store.getCommsById(item.id)?.state).toBe('waiting');
+    expect(store.getCardByFingerprint(item.id)?.status).toBe('done');
+  });
+
+  it('closes a reconciled card even when the reader sees only a partial page', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('outlook-zoho');
+    await sync.syncNow(false);
+    const item = store.listComms()[0];
+    expect(store.resolveCommsEvent(item, 'resolved_by_reconciler')).toBe(true);
+    expect(store.getCardByFingerprint(item.id)?.status).toBe('done');
+    read.mockReturnValueOnce({ status: 200, body: { value: [], '@odata.nextLink': 'https://example.invalid/page' } });
+    await sync.syncNow(false);
+    expect(store.getCardByFingerprint(item.id)?.status).toBe('done');
+  });
+
+  it('raises one alert for expired access without calling the provider', async () => {
+    const { store, sync, connect, read, expire } = await fixture();
+    await connect('outlook-zoho');
+    expire();
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(read).not.toHaveBeenCalled();
+    expect(store.listCards('open').filter(c => c.metadata.checkId === 'linked:outlook-zoho')).toHaveLength(1);
+  });
+
+  it('preserves a row outside the current page, clears it when answered and rejects its old token', async () => {
+    const { sync, store, submit, connect, read, review, posts } = await fixture();
+    await connect('outlook-zoho');
+    await sync.syncNow(false);
+    const first = await review('outlook-zoho');
+    const partial = { status: 200, body: { value: [], '@odata.nextLink': 'https://example.invalid/page' } };
+    read.mockReturnValueOnce(partial).mockReturnValueOnce({ status: 200, body: { isRead: false } });
+    await sync.syncNow(false);
+    expect(read).toHaveBeenLastCalledWith('https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/msg%2F1%3D?$select=isRead');
+    expect(store.getCommsById(first.commsId)?.state).toBe('needs_reply');
+    expect(store.getCardByFingerprint(first.commsId)?.status).toBe('open');
+    read.mockReturnValueOnce(partial).mockReturnValueOnce({ status: 404, body: null });
+    await sync.syncNow(false);
+    expect(store.getCommsById(first.commsId)?.state).toBe('waiting');
+    expect(store.getCardByFingerprint(first.commsId)?.status).toBe('done');
+    expect((await submit('outlook-zoho', 'send', first)).statusCode).toBe(409);
+    expect(posts).toHaveLength(0);
+  });
+
+  it('keeps a message open if Slack refuses the write, including an HTTP 200 rejection', async () => {
+    const { sync, store, submit, connect, review, post } = await fixture();
+    await connect('slack');
+    await sync.syncNow(false);
+    const first = await review('slack');
+    post.mockResolvedValueOnce({ status: 200, body: { ok: false, error: 'invalid_auth' } });
+    expect((await submit('slack', 'send', first)).statusCode).toBe(409);
+    await sync.syncNow(false);
+    expect(store.getCommsById(first.commsId)?.state).toBe('needs_reply');
+    expect(store.listCards('open').filter(c => c.metadata.checkId === 'linked:slack')).toHaveLength(1);
+  });
+
+  it('does not retry or expose provider failures, and a newer message invalidates an old confirmation', async () => {
+    const { sync, submit, connect, review, read, post, posts } = await fixture();
+    await connect('slack');
+    await sync.syncNow(false);
+    const first = await review('slack');
+    read.mockImplementation(url => url.includes('channel=D1')
+      ? { status: 200, body: { ok: true, messages: [{ user: 'U2', text, ts: '1793536201.000001' }] } } : fakeRead(url));
+    await sync.syncNow(false);
+    expect((await submit('slack', 'send', first)).statusCode).toBe(409);
+    post.mockRejectedValueOnce(new Error('fake-credential'));
+    const result = await submit('slack', 'send', await review('slack'));
+    expect(result.statusCode).toBe(502);
+    expect(result.body).not.toContain('fake-credential');
+    expect(posts).toHaveLength(1);
+  });
+});

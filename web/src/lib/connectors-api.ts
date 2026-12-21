@@ -44,7 +44,24 @@ async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+interface ReplyPayload {
+  commsId: string;
+  recipient: string;
+  subject: string;
+  body: string;
+}
+
 export const connectorsApi = {
+  reviewReply: (id: string, payload: ReplyPayload) =>
+    connectorFetch<{ confirmationToken: string }>(`/api/connectors/${encodeURIComponent(id)}/send/confirm-token`, {
+      method: 'POST', body: JSON.stringify(payload),
+    }),
+
+  confirmReply: (id: string, payload: ReplyPayload, confirmationToken: string) =>
+    connectorFetch<{ sent: boolean; draftSaved: boolean }>(`/api/connectors/${encodeURIComponent(id)}/send`, {
+      method: 'POST', body: JSON.stringify({ ...payload, confirmationToken, initiator: 'human', humanConfirmed: true }),
+    }),
+
   getOverview: () => connectorFetch<ConnectorsOverviewResponse>('/api/connectors'),
   /** Setup's tools list, the machine check's plan and its last result. */
   getSetup: () => connectorFetch<ConnectorSetupResponse>('/api/connectors/setup'),

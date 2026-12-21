@@ -110,8 +110,8 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     });
   const t3McpReuse = new T3McpReuseService(connectorStore, t3Provider);
 
-  /** A real OAuth account that has not expired and that the provider still accepts. A local demo connection never counts. */
-  const linkedAccount = (connectorId: string): LinkedAccountState => {
+  /** An account that has not expired and that the provider still accepts. A local demo connection never counts. */
+  const linkedAccount = (connectorId: string, commsId?: string): LinkedAccountState => {
     const name = getConnectorCatalogEntry(connectorId)?.name ?? connectorId;
     const generation = connectorStore.getGeneration(connectorId);
     const meta = tokenStore.getTokenMetadata(connectorId, now());
@@ -123,10 +123,14 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
       }
       return { linked: false, account: null, generation, reason: `${name} is not connected, so nothing can be sent through it.` };
     }
-    if (meta.authMode === 'api_key') {
+    if (meta.authMode === 'api_key' && (connectorId === 'slack' || connectorId === 'missive')) {
+      // The delivery step also checks the stored conversation, destination and account generation.
+      if (!commsId?.startsWith(`linked:${connectorId}:`)) {
+        return { linked: false, account: null, generation, reason: `${name} is connected with a key. Open a message in Comms to reply.` };
+      }
+    } else if (meta.authMode === 'api_key') {
       return { linked: false, account: null, generation, reason: `${name} is connected with a key, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
-    }
-    if (meta.authMode !== 'oauth_pkce') {
+    } else if (meta.authMode !== 'oauth_pkce') {
       return {
         linked: false,
         account: null,

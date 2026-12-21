@@ -2257,6 +2257,7 @@ function lastActivityIso(messages: CommsMessage[], fallbackMs: number): string {
 export function classifyStoredCommsItem(
   item: CommsItem, operatorNames: string[] = [], teamMemberNames: string[] = []
 ): CommsAttention {
+  if (item.linkedReply?.connectorId === 'outlook-zoho') item = { ...item, channel: 'Email' };
   const messages: StoredMessage[] = item.messages ?? [];
   // A clipped preview may omit the question or its answer. Only a fresh
   // source scan can safely replace the full conversation's verdict.

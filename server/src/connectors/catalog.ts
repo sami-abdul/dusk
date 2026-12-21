@@ -248,11 +248,11 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     id: 'missive',
     name: 'Missive',
     category: 'client_and_team_comms',
-    description: 'Shared client inbox conversations and draft replies gated by human confirmation.',
+    description: 'Read inbox email and send only the replies you confirm.',
     scopes: ['conversations:read', 'drafts:write'],
     scopeDetails: [
       { scope: 'conversations:read', label: 'Read shared inbox threads and teammate comments', access: 'read' },
-      { scope: 'drafts:write', label: 'Save reviewable draft replies (never auto-sent)', access: 'draft' },
+      { scope: 'drafts:write', label: 'Send email replies you confirm', access: 'send' },
     ],
     sendPolicy: 'confirm_before_send',
     oauth: {
@@ -273,7 +273,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     },
     nudge: {
       mentionLabel: 'Missive',
-      ctaLabel: 'Connect Missive (draft-only)',
+      ctaLabel: 'Connect Missive',
       keywords: ['missive'],
       regexSources: ['\\bmissive\\b', '\\bmissiveapp\\.com\\b'],
     },
@@ -284,14 +284,15 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     category: 'client_and_team_comms',
     // These are bot scopes: the app reads only conversations it was added to, never all of yours.
     description:
-      `Reads the full message history of public channels ${BRAND.name} is added to, and of direct messages with ${BRAND.name}, to find what waits on you; draft responses require human confirmation.`,
-    scopes: ['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read'],
+      `Reads the full message history of public channels ${BRAND.name} is added to, and of direct messages with ${BRAND.name}, to find what waits on you. Send only the replies you confirm.`,
+    scopes: ['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read', 'chat:write'],
     scopeDetails: [
       { scope: 'channels:read', label: "List the workspace's public channels", access: 'read' },
       { scope: 'channels:history', label: `Read the full message history of public channels ${BRAND.name} is added to`, access: 'read' },
       { scope: 'im:read', label: `List direct messages with ${BRAND.name}`, access: 'read' },
       { scope: 'im:history', label: `Read the full history of direct messages with ${BRAND.name}`, access: 'read' },
       { scope: 'users:read', label: 'Resolve sender names', access: 'read' },
+      { scope: 'chat:write', label: 'Post replies you confirm', access: 'send' },
     ],
     sendPolicy: 'confirm_before_send',
     oauth: {
@@ -303,7 +304,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
       clientIdEnvVar: 'DUSK_OAUTH_SLACK_CLIENT_ID',
       clientSecretEnvVar: 'DUSK_OAUTH_SLACK_CLIENT_SECRET',
       supportsRefresh: true,
-      defaultScopes: ['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read'],
+      defaultScopes: ['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read', 'chat:write'],
     },
     healthProbe: {
       url: 'https://slack.com/api/auth.test',
@@ -314,7 +315,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
     },
     nudge: {
       mentionLabel: 'Slack',
-      ctaLabel: 'Connect Slack (read-only)',
+      ctaLabel: 'Connect Slack',
       keywords: ['slack'],
       regexSources: ['\\bslack\\b', '\\bslack\\.com\\b'],
     },

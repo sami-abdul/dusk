@@ -51,13 +51,14 @@ export function commsPreviewLine(item: Pick<CommsItem, 'preview'>): string {
   return item.preview.replace(/\s*<[^<>\s]+@[^<>\s]+>/g, '').trim();
 }
 
-export type CommsChannelGroup = 'WhatsApp' | 'Missive' | 'Email' | 'Calls' | 'Other';
+export type CommsChannelGroup = 'WhatsApp' | 'Missive' | 'Email' | 'Slack' | 'Calls' | 'Other';
 
 export function normalizeChannelGroup(channel: string): CommsChannelGroup {
   const low = channel.toLowerCase();
+  if (low === 'slack') return 'Slack';
   if (low.includes('whatsapp')) return 'WhatsApp';
   if (low.includes('missive')) return 'Missive';
-  if (low.includes('mail') || low.includes('zoho') || low.includes('gmail')) return 'Email';
+  if (low.includes('outlook') || low.includes('mail') || low.includes('zoho') || low.includes('gmail')) return 'Email';
   if (low.includes('call') || low.includes('fathom')) return 'Calls';
   return 'Other';
 }

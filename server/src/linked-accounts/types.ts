@@ -43,6 +43,7 @@ export type GhApi = (path: string) => Promise<LinkedHttpResponse | null>;
 
 /** One thing at a service that needs the user. */
 export interface LinkedItem {
+  comms?: import('../types.js').CommsItem;
   connectorId: string;
   /** Stable at the service, so the same item keeps one card across syncs. */
   externalId: string;
@@ -60,6 +61,8 @@ export interface LinkedItem {
 }
 
 export interface LinkedReadResult {
+  /** A partial mailbox read can only resolve these conversations. */
+  scanned?: string[];
   items: LinkedItem[];
   /** Set when the service refused the credential, so the user must sign in again. */
   authFailed?: boolean;

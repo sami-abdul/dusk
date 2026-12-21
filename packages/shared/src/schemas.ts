@@ -207,6 +207,14 @@ export const commsMessageSchema = z.object({
 }) satisfies z.ZodType<CommsMessage>;
 
 export const commsItemSchema = z.object({
+  linkedReply: z.object({
+    connectorId: z.enum(['slack', 'missive', 'outlook-zoho']),
+    generation: z.number().int(),
+    draftSaved: z.boolean().optional(),
+    recipient: z.string(),
+    subject: z.string(),
+    from: z.string().optional(),
+  }).optional(),
   id: z.string(),
   workspace: z.string(),
   channel: z.string(),

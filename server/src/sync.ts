@@ -1431,6 +1431,7 @@ export class SyncEngine {
     // A token vault that cannot be read leaves the trackers on their settings files, not the sync stopped.
     let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> = { linear: null, plane: null };
     try {
+      await this.linkedAccounts?.refreshExpired?.();
       linkedTrackers = this.linkedAccounts?.trackerAccess() ?? linkedTrackers;
     } catch {
       // Keep the settings files only.
@@ -1628,6 +1629,12 @@ export class SyncEngine {
     if (linkedRes) {
       extraHealth.push(...linkedRes.health);
       extraAlertCards.push(...linkedRes.alertCards);
+    } else if (this.linkedAccounts) {
+      extraHealth.push({
+        id: 'linked:collection', category: 'connector', name: 'Linked accounts', state: 'degraded',
+        summary: 'Could not read linked accounts. Existing cards stay open.', detail: null,
+        repairHint: 'Check your connections in Settings.', lastCheckedAt: nowIso, lastSuccessAt: null,
+      });
     }
 
     this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
@@ -1860,6 +1867,7 @@ export class SyncEngine {
     const preservePrefixes = healthRes.preserveHealthPrefixes ?? [];
     const preservedHealth = storedHealth.filter((h) => {
       if (freshHealthIds.has(h.id)) return false;
+      if (!linkedRes && this.linkedAccounts && h.id.startsWith('linked:')) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;
@@ -1957,6 +1965,24 @@ export class SyncEngine {
     this.liveRequests = new Map(activeRequests
       .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
       .map((card) => [card.fingerprint, card]));
+    if (linkedRes?.comms) {
+      const current = new Set(linkedRes.comms.map(item => item.id));
+      for (const item of this.store.listComms()) {
+        if (!item.linkedReply || item.state !== 'needs_reply' || current.has(item.id)) continue;
+        const id = item.linkedReply.connectorId;
+        if (linkedRes.settledConnectorIds.has(id) || linkedRes.scanned?.get(id)?.includes(item.conversationKey ?? '')) {
+          const card = this.store.getCardByFingerprint(item.id);
+          if (card && (card.status === 'open' || card.status === 'snoozed')) {
+            this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'cleared_at_source' });
+          }
+          this.store.updateCommsState(item.id, 'waiting');
+        }
+      }
+      for (const item of linkedRes.comms) this.store.upsertCommsItem(item);
+      // An archived message, or a reply sent during this read, stays closed on the next poll.
+      linkedRes.cards = linkedRes.cards.filter(card => typeof card.metadata.commsId !== 'string' ||
+        this.store.getCommsById(card.metadata.commsId)?.state === 'needs_reply');
+    }
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
       ...activeRequests.map(runtimeCardForStorage), ...allAlertCards, ...(linkedRes?.cards ?? []),

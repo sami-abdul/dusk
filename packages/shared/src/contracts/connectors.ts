@@ -44,7 +44,7 @@ export interface WorkspaceRoute {
 export interface ConnectorScopeDetail {
   scope: string;
   label: string;
-  access: 'read' | 'draft';
+  access: 'read' | 'draft' | 'send';
 }
 
 /** When a card mentions a connector that is not connected, the inbox may offer it once. */

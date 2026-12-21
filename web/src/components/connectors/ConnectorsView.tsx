@@ -658,7 +658,7 @@ export function ConnectorsView({
                     title={sd.label}
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-tertiary)]"
                   >
-                    <span>{sd.access === 'draft' ? 'draft:' : 'read:'}</span>
+                    <span>{sd.access}:</span>
                     <span className="text-[var(--ink-secondary)]">{sd.scope}</span>
                   </span>
                 ))}

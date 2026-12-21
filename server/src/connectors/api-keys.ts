@@ -134,7 +134,7 @@ export const API_KEY_SERVICES: Readonly<Record<string, ApiKeyService>> = {
     form: {
       fields: [KEY('Bot or user token', 'xoxb-…')],
       helpUrl: 'https://api.slack.com/apps',
-      helpText: 'Make a Slack app in your workspace, give it read scopes for channels and messages, install it, and copy its token.',
+      helpText: 'Give your Slack app channels:read, channels:history, im:read, im:history and users:read. Add chat:write to reply. Install the app and copy its token.',
     },
     request: (key) => ({
       url: 'https://slack.com/api/auth.test',
