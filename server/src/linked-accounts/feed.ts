@@ -24,6 +24,8 @@ export { runGhApi };
 
 export interface LinkedFeedResult {
   cards: NewCard[];
+  comms?: import('../types.js').CommsItem[];
+  scanned?: Map<string, string[]>;
   health: HealthCheck[];
   alertCards: NewCard[];
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
@@ -79,9 +81,11 @@ export async function collectLinkedAccounts(
   nowIso = new Date().toISOString()
 ): Promise<LinkedFeedResult> {
   const cards: NewCard[] = [];
+  const comms: import('../types.js').CommsItem[] = [];
   const health: HealthCheck[] = [];
   const alertCards: NewCard[] = [];
   const settled = new Set<string>();
+  const scanned = new Map<string, string[]>();
   const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -122,9 +126,23 @@ export async function collectLinkedAccounts(
     }
     const route = deps.route(id);
     const items = res.items.slice(0, MAX_ITEMS_PER_ACCOUNT);
-    for (const item of items) cards.push(linkedItemCard(item, linkedItemWorkspace(config, route, item), nowIso));
+    for (const item of items) {
+      // Only the account route may place mail in an isolated workspace. Ignore sender-controlled text.
+      const workspace = item.comms
+        ? (route.mode === 'selected' ? route.workspaceIds[0] : undefined) ?? alertWorkspace
+        : linkedItemWorkspace(config, route, item);
+      const card = linkedItemCard(item, workspace, nowIso);
+      if (item.comms) {
+        comms.push({ ...item.comms, workspace });
+        card.metadata.commsId = item.comms.id;
+        card.body += '\n\n' + item.comms.preview;
+        card.items = [];
+      }
+      cards.push(card);
+    }
     // A list cut short at the service or here is not proof that a missing item cleared.
-    if (!res.truncated && res.items.length <= MAX_ITEMS_PER_ACCOUNT) settled.add(id);
+    if (res.scanned) scanned.set(id, res.scanned);
+    else if (!res.truncated && res.items.length <= MAX_ITEMS_PER_ACCOUNT) settled.add(id);
     const count = items.length;
     health.push(
       linkedHealthCheck(id, 'ok', count === 1 ? '1 item needs you.' : `${count} items need you.`, nowIso)
@@ -138,5 +156,5 @@ export async function collectLinkedAccounts(
     if (deps.readers[id] && !linkedIds.has(id) && !waiting.has(id)) settled.add(id);
   }
 
-  return { cards, health, alertCards, settledConnectorIds: settled, signInConnectorIds: signIn };
+  return { cards, comms, scanned, health, alertCards, settledConnectorIds: settled, signInConnectorIds: signIn };
 }

@@ -412,10 +412,11 @@ describe('Slack consent describes what a bot token reads', () => {
   it('names only the channels and direct messages the app is added to, never all of the person\'s', () => {
     const slack = getConnectorCatalogEntry('slack')!;
     // Slack's `scope` parameter asks for bot scopes, which reach only conversations the app is in.
-    expect(slack.oauth?.defaultScopes).toEqual(['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read']);
+    expect(slack.oauth?.defaultScopes).toEqual(['channels:read', 'channels:history', 'im:read', 'im:history', 'users:read', 'chat:write']);
     const label = (scope: string) => slack.scopeDetails.find((d) => d.scope === scope)!.label;
     expect(slack.description).toBe(`Reads the full message history of public channels ${BRAND.name} is added to, and of direct `
-      + `messages with ${BRAND.name}, to find what waits on you; draft responses require human confirmation.`);
+      + `messages with ${BRAND.name}, to find what waits on you. Send only the replies you confirm.`);
+    expect(label('chat:write')).toBe('Post replies you confirm');
     expect(label('channels:history')).toBe(`Read the full message history of public channels ${BRAND.name} is added to`);
     expect(label('im:read')).toBe(`List direct messages with ${BRAND.name}`);
     expect(label('im:history')).toBe(`Read the full history of direct messages with ${BRAND.name}`);

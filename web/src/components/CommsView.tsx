@@ -17,6 +17,7 @@ import { ChatThread } from '@/components/chat/ChatThread';
 import { DraftEditor } from '@/components/chat/DraftEditor';
 import type { ChatMessage } from '@/components/chat/grouping';
 import { JumpToLatest } from '@/components/chat/JumpToLatest';
+import { LinkedReply } from '@/components/composer/LinkedReply';
 import { DraftConfirmBar } from '@/components/composer/DraftConfirmBar';
 import { WhatsAppReplyBox } from '@/components/whatsapp/WhatsAppReplyBox';
 import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
@@ -408,7 +409,7 @@ type CommsTab = 'waiting_on_you' | 'drafts' | 'all';
 const TAB_ORDER: CommsTab[] = ['waiting_on_you', 'drafts', 'all'];
 const TAB_LABELS: Record<CommsTab, string> = { waiting_on_you: 'Waiting on you', drafts: 'Drafts', all: 'All' };
 type ChannelFilter = 'all' | Exclude<CommsChannelGroup, 'Other'>;
-const CHANNEL_FILTERS: ChannelFilter[] = ['all', 'WhatsApp', 'Missive', 'Email', 'Calls'];
+const CHANNEL_FILTERS: ChannelFilter[] = ['all', 'WhatsApp', 'Missive', 'Email', 'Slack', 'Calls'];
 
 const EMPTY_COPY: Record<CommsTab, { title: string; line: string }> = {
   waiting_on_you: {
@@ -656,7 +657,7 @@ export function CommsView({
   }, [scoped, tab, isHandledInInbox]);
 
   const channelCounts = useMemo(() => {
-    const counts: Record<ChannelFilter, number> = { all: tabScopedItems.length, WhatsApp: 0, Missive: 0, Email: 0, Calls: 0 };
+    const counts: Record<ChannelFilter, number> = { all: tabScopedItems.length, WhatsApp: 0, Missive: 0, Email: 0, Slack: 0, Calls: 0 };
     for (const c of tabScopedItems) {
       const group = normalizeChannelGroup(c.channel);
       if (group !== 'Other') counts[group]++;
@@ -1368,6 +1369,8 @@ export function CommsView({
                       />
                     )}
                   </>
+                ) : active.linkedReply && isWaitingOnOperator(active) ? (
+                  <LinkedReply key={active.id} item={active} onSnapshot={onSnapshot} />
                 ) : (
                   <>
                     <p data-comms-next className="px-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">

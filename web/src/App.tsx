@@ -1248,6 +1248,7 @@ export function App() {
                 onRefreshCatalog={refreshProviderCatalog}
                 onRetryConnection={() => void handleSync()}
                 connectorNudges={connectorNudges}
+                onOpenComms={handleJumpToComms}
                 onOpenConnectors={openConnectors}
               />
             ) : view === 'workstreams' ? (

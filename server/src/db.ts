@@ -417,7 +417,7 @@ export class Store {
       this.db.exec('ALTER TABLE cards ADD COLUMN ask_message_id TEXT');
     }
     const commsCols = this.db.prepare('PRAGMA table_info(comms_items)').all() as { name: string }[];
-    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'event_key']) {
+    for (const column of ['source_message_id', 'last_inbound_at', 'last_activity_at', 'event_key', 'linked_reply_json']) {
       if (!commsCols.some((c) => c.name === column)) {
         this.db.exec('ALTER TABLE comms_items ADD COLUMN ' + column + ' TEXT');
       }
@@ -2712,8 +2712,8 @@ export class Store {
         `INSERT INTO comms_items (
           id, workspace, channel, direction, state, contact, subject, preview, full_text, messages_json,
           source_file, thread_id, thread_link, created_at, updated_at, conversation_key, wait_reason,
-          source_message_id, last_inbound_at, last_activity_at, event_key
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          source_message_id, last_inbound_at, last_activity_at, event_key, linked_reply_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           workspace = excluded.workspace,
           channel = excluded.channel,
@@ -2730,6 +2730,7 @@ export class Store {
           updated_at = excluded.updated_at,
           conversation_key = excluded.conversation_key,
           event_key = excluded.event_key,
+          linked_reply_json = excluded.linked_reply_json,
           source_message_id = excluded.source_message_id,
           last_inbound_at = excluded.last_inbound_at,
           last_activity_at = excluded.last_activity_at,
@@ -2756,7 +2757,8 @@ export class Store {
         item.sourceMessageId ?? null,
         item.lastInboundAt ?? null,
         item.lastActivityAt ?? null,
-        eventKey
+        eventKey,
+        item.linkedReply ? JSON.stringify(item.linkedReply) : null
       );
   }
 
@@ -2980,6 +2982,7 @@ export class Store {
       preview: String(r.preview),
       fullText: String(r.full_text),
       messages: parsedMessages,
+      ...(r.linked_reply_json ? { linkedReply: JSON.parse(String(r.linked_reply_json)) } : {}),
       sourceMessageId: r.source_message_id ? String(r.source_message_id) : null,
       lastInboundAt: r.last_inbound_at ? String(r.last_inbound_at) : null,
       lastActivityAt: r.last_activity_at ? String(r.last_activity_at) : null,

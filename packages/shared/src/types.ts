@@ -183,6 +183,14 @@ export type CommsWaitReason =
   | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
 
 export interface CommsItem {
+  /** Set only for messages read from a linked account. The server owns the reply destination. */
+  linkedReply?: {
+    connectorId: 'slack' | 'missive' | 'outlook-zoho';
+    generation: number;
+    recipient: string;
+    subject: string;
+    from?: string;
+  };
   id: string;
   workspace: string;
   channel: string;

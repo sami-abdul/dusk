@@ -661,7 +661,7 @@ async function main() {
       check(askText.includes('Here is the message for you to send'), 'the ask keeps its own words');
       check(!askText.includes('confirming Thursday at 15:00'), 'the ask does not repeat the draft');
       check((await js(`document.querySelector('[data-card-detail] [data-chat-variant="draft"] textarea')?.value ?? ''`)).includes('confirming Thursday at 15:00'), 'the draft is editable in its own bubble');
-      check((await text('[data-draft-confirm]')).includes('never messages people'), 'the bar says the app does not send');
+      check((await text('[data-draft-confirm]')).includes('cannot send this draft'), 'the bar says the app cannot send this agent draft');
       equal(sentToPeople().length, 0, 'nothing was marked sent on the operator\'s behalf');
       equal(synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-2').length, 0, 'opening the draft sent nothing to its thread');
     });

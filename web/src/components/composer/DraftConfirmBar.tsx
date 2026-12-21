@@ -63,7 +63,7 @@ export function DraftConfirmBar({
           <span className="text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 600' }}>
             {contact ? `Draft for ${contact}, not sent.` : 'Draft, not sent.'}
           </span>{' '}
-          {BRAND.name} never messages people. Copy it, send it yourself, then slide to confirm.
+          {BRAND.name} cannot send this draft. Copy it, send it yourself, then slide to confirm.
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">

@@ -39,6 +39,7 @@ interface InboxViewProps {
   onRetryConnection?: () => void;
   /** In-card suggestions to connect a tool a card mentions. */
   connectorNudges?: ConnectorNudges | null;
+  onOpenComms?: (id: string) => void;
   onOpenConnectors?: () => void;
 }
 
@@ -453,6 +454,7 @@ export function InboxView({
   onRefreshCatalog,
   onRetryConnection,
   connectorNudges = null,
+  onOpenComms,
   onOpenConnectors,
 }: InboxViewProps) {
   const [restoredReloadCardId, setRestoredReloadCardId] = useState<string | null>(() =>
@@ -969,6 +971,7 @@ export function InboxView({
             onRefreshCatalog={onRefreshCatalog}
             onRetryConnection={onRetryConnection}
             connectorNudges={connectorNudges}
+            onOpenComms={onOpenComms}
             onOpenConnectors={onOpenConnectors}
           />
         ) : (

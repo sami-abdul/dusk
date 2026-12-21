@@ -4,6 +4,7 @@ import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { RuntimeConfig } from '../types.js';
 import { connectorCredentialSource } from './credentials.js';
 import { collectLinkedAccounts, refusedSummary, type LinkedFeedResult } from './feed.js';
+import { messageReaders } from './messages.js';
 import { CODE_HOST_READERS, linearAuthorization } from './readers.js';
 import type { GhApi, LinkedCredentialSource, LinkedHttp, LinkedReader } from './types.js';
 
@@ -37,7 +38,7 @@ export function createLinkedAccountsProvider(
 ): LinkedAccountsProvider {
   const credentials =
     opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore });
-  const readers = { ...CODE_HOST_READERS, ...opts.readers };
+  const readers = { ...CODE_HOST_READERS, ...messageReaders(id => runtime.connectorStore.getGeneration(id)), ...opts.readers };
   return {
     trackerAccess() {
       const all = credentials.list();

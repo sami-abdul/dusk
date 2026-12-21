@@ -119,6 +119,7 @@ import {
 import {
   createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
+import { createReplyDelivery, closeLinkedCard } from './linked-accounts/reply.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
@@ -4014,6 +4015,7 @@ export async function createApp(opts?: {
       try {
         store.transaction(() => {
           store.updateCommsState(item.id, nextState);
+          if (item.linkedReply) closeLinkedCard(store, item.id);
           if (body.action === 'approved_sent' && item.threadId) {
             store.resolveConfirmedDraft(item);
           }
@@ -4336,6 +4338,7 @@ export async function createApp(opts?: {
   });
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
+  connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
   sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, opts?.linkedAccounts);

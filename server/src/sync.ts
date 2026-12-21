@@ -1957,6 +1957,24 @@ export class SyncEngine {
     this.liveRequests = new Map(activeRequests
       .filter((card) => card.metadata.t3RuntimeRequest.type === 'secret_request')
       .map((card) => [card.fingerprint, card]));
+    if (linkedRes?.comms) {
+      const current = new Set(linkedRes.comms.map(item => item.id));
+      for (const item of this.store.listComms()) {
+        if (!item.linkedReply || item.state !== 'needs_reply' || current.has(item.id)) continue;
+        const id = item.linkedReply.connectorId;
+        if (linkedRes.settledConnectorIds.has(id) || linkedRes.scanned?.get(id)?.includes(item.conversationKey ?? '')) {
+          const card = this.store.getCardByFingerprint(item.id);
+          if (card && (card.status === 'open' || card.status === 'snoozed')) {
+            this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'cleared_at_source' });
+          }
+          this.store.updateCommsState(item.id, 'waiting');
+        }
+      }
+      for (const item of linkedRes.comms) this.store.upsertCommsItem(item);
+      // An archived message, or a reply sent during this read, stays closed on the next poll.
+      linkedRes.cards = linkedRes.cards.filter(card => typeof card.metadata.commsId !== 'string' ||
+        this.store.getCommsById(card.metadata.commsId)?.state === 'needs_reply');
+    }
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
       ...activeRequests.map(runtimeCardForStorage), ...allAlertCards, ...(linkedRes?.cards ?? []),

@@ -69,7 +69,8 @@ function oauthFor(transport: OAuthHttpTransport) {
     tokenStore, connectorStore, allowedOrigins: new Set([ORIGIN]), env: SLACK_ENV, transport,
   });
   const connect = async () => {
-    const started = oauth.startAuthorization({ connectorId: 'slack', redirectUri: `${ORIGIN}/api/connectors/slack/oauth/callback` });
+    // A read-only consent still refuses chat:write, even though the catalog now offers it.
+    const started = oauth.startAuthorization({ connectorId: 'slack', scopes: SLACK_SCOPES, redirectUri: `${ORIGIN}/api/connectors/slack/oauth/callback` });
     return oauth.handleCallback({ connectorId: 'slack', code: 'code-' + crypto.randomUUID(), state: started.state });
   };
   return { oauth, connectorStore, tokenStore, connect };

@@ -58,6 +58,8 @@ export interface LinkedAccountState {
 }
 
 export interface OutboundSendPayload {
+  /** Identifies a single inbound event, including its account and thread. */
+  commsId?: string;
   connectorId: string;
   recipient: string;
   subject?: string;
@@ -104,6 +106,7 @@ export function computeOutboundPayloadHash(payload: OutboundSendPayload): string
         payload.recipient,
         payload.subject ?? null,
         payload.body,
+        payload.commsId ?? null,
       ])
     )
     .digest('hex');

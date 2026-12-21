@@ -54,6 +54,7 @@ export interface ConnectorRouteDeps {
   t3McpReuse: T3McpReuseService;
   healthMonitor: ConnectorHealthMonitor;
   sendGuard: OutboundSendGuard;
+  deliverReply?: ReturnType<typeof import('../linked-accounts/reply.js').createReplyDelivery>;
   defaultOrigin: string;
 }
 
@@ -144,6 +145,7 @@ const dismissNudgeSchema = z
 
 const confirmSendTokenSchema = z
   .object({
+    commsId: z.string().min(1).max(160).optional(),
     recipient: z.string().min(1).max(320),
     subject: z.string().max(300).optional(),
     body: z.string().min(1).max(50_000),
@@ -152,6 +154,7 @@ const confirmSendTokenSchema = z
 
 const guardedSendSchema = z
   .object({
+    commsId: z.string().min(1).max(160).optional(),
     recipient: z.string().min(1).max(320),
     subject: z.string().max(300).optional(),
     body: z.string().min(1).max(50_000),
@@ -574,6 +577,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     try {
       const issued = deps.sendGuard.issueConfirmationToken({
         connectorId: id,
+        commsId: body.commsId,
         recipient: body.recipient,
         subject: body.subject,
         body: body.body,
@@ -592,6 +596,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     try {
       const verified = deps.sendGuard.assertHumanConfirmedSend({
         connectorId: id,
+        commsId: body.commsId,
         recipient: body.recipient,
         subject: body.subject,
         body: body.body,
@@ -601,8 +606,12 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
         background: body.background,
         initiator: body.initiator,
       });
-      // The guard passed, but no linked account can deliver yet. Saying so beats reporting a send
-      // that never happens; the used confirmation cannot be replayed later.
+      if (body.commsId && deps.deliverReply) {
+        const result = await deps.deliverReply({ ...body, connectorId: id, commsId: body.commsId });
+        if ('error' in result) return reply.code(result.status).send({ error: result.error });
+        return { ...verified, ...result };
+      }
+      // This endpoint never sends to an arbitrary destination.
       return reply.code(501).send({
         error: 'Sending through a linked account is not available yet. Nothing was sent.',
         code: 'DELIVERY_NOT_AVAILABLE',

@@ -58,6 +58,22 @@ A fixed catalog SHALL state each connector's scopes and send policy, and the ser
 - **WHEN** the operator approves an email reply
 - **THEN** it is saved as a draft in Gmail and Dusk does not send it
 
+### Requirement: Linked chat and mail
+Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email and unread Outlook mail that need a reply in Comms and Needs You. Both views SHALL point to the same inbound event. An incomplete read SHALL leave unseen conversations alone.
+
+#### Scenario: An unanswered message appears twice
+- **WHEN** two reads return the same message
+- **THEN** one Comms row and one Needs You card point to it and the card opens that conversation
+
+#### Scenario: Confirmed reply
+- **WHEN** the user reviews a linked reply and completes the confirmation gesture
+- **THEN** Slack posts a thread reply, Missive sends an email reply or Outlook saves a draft without sending it
+- **AND** a successful write clears the ask in both views
+
+#### Scenario: The linked account or the message changes
+- **WHEN** a user confirms a reply to a superseded message or a previous sign-in
+- **THEN** Dusk refuses delivery and the user must review the current message again
+
 ### Requirement: Confirmation Bound to the Exact Message
 An outbound send SHALL be accepted only from an explicit human action, never from an agent, a schedule or a background job. It SHALL carry a single-use confirmation issued for that exact recipient, subject and body, which expires after five minutes.
 
