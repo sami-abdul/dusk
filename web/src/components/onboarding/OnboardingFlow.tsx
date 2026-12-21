@@ -238,6 +238,22 @@ export function OnboardingFlow({
     [queue]
   );
   const next = useCallback(() => go(flowRef.current.step + 1), [go]);
+  // Leaving the import step by its button or Enter is the person's pick only while the plan's name and
+  // the sentence on what tidying sends are on screen: a finished scan, not still reading, with the
+  // chosen plan among those listed. A plan that arrives later, or a scan still loading, records
+  // nothing, and Needs You asks after setup instead.
+  const leaveImport = useCallback(() => {
+    const { scan, prefs } = flowRef.current;
+    const result = scan.status === 'ready' ? scan.result : null;
+    const choice = prefs.maintenanceModel;
+    const shown = Boolean(
+      result && !result.connecting && choice &&
+        result.maintenance.candidates.some((c) => c.providerInstanceId === choice.providerInstanceId)
+    );
+    // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
+    if (shown !== prefs.maintenanceConsent) updatePrefs({ maintenanceConsent: shown });
+    go(4);
+  }, [go, updatePrefs]);
   const back = useCallback(() => go(flowRef.current.step - 1), [go]);
 
   const loadScanRef = useRef<(refresh?: boolean, quiet?: boolean) => Promise<void>>(async () => undefined);
@@ -250,8 +266,8 @@ export function OnboardingFlow({
         const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-done', result });
-        // Tidying always has a plan: preselect the one with the most room when none is picked, or
-        // when the one picked is no longer offered.
+        // Preselect the plan with the most room when none is picked, or when the one picked is no
+        // longer offered. A preselection is not agreed to: the edit clears any earlier consent.
         const picked = flowRef.current.prefs.maintenanceModel;
         const { candidates, smartDefault } = result.maintenance;
         if (smartDefault && (picked === null || !candidates.some((c) => c.providerInstanceId === picked.providerInstanceId))) {
@@ -439,6 +455,7 @@ export function OnboardingFlow({
       } else if (intent === 'next') {
         event.preventDefault();
         if (step === 2) void leaveConnect();
+        else if (step === 3) leaveImport();
         else if (step < ONBOARDING_STEP_COUNT) go(step + 1);
         else void finish();
       }
@@ -455,7 +472,7 @@ export function OnboardingFlow({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [go, skip, finish, leaveConnect]);
+  }, [go, skip, finish, leaveConnect, leaveImport]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   // After the connect screen, a first run that went on without this device says so on every screen.
@@ -495,7 +512,7 @@ export function OnboardingFlow({
           onPrefsChange={updatePrefs}
           onRescan={() => void loadScan(true)}
           touch={touch}
-          onContinue={next}
+          onContinue={leaveImport}
           onBack={back}
         />
       );

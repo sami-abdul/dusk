@@ -52,6 +52,12 @@ export interface WorkspaceClusterOverride {
 
 export interface OnboardingPreferences {
   maintenanceModel: MaintenanceModelConfig | null;
+  /**
+   * True only when the person left the import step by pressing its button while this plan's name and
+   * the sentence on what tidying sends were on screen. A preselected plan alone is not agreed to, and
+   * finishing setup records a plan only with this set. Any later change of plan clears it.
+   */
+  maintenanceConsent: boolean;
   quietHours: QuietHoursConfig;
   alerts: AlertPreferences;
   workspaceOverrides: WorkspaceClusterOverride[];
@@ -59,6 +65,7 @@ export interface OnboardingPreferences {
 
 export interface OnboardingPreferencesPatch {
   maintenanceModel?: MaintenanceModelConfig | null;
+  maintenanceConsent?: boolean;
   quietHours?: Partial<QuietHoursConfig>;
   alerts?: Partial<AlertPreferences>;
   workspaceOverrides?: WorkspaceClusterOverride[];
@@ -219,10 +226,15 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 
 // ---- Rules both sides apply ----
 
+/** What tidying sends, in the same words wherever a plan is picked or offered. */
+export const TIDYING_DISCLOSURE =
+  "Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run.";
+
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {
   return {
     maintenanceModel: null,
+    maintenanceConsent: false,
     quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: null },
     alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
     workspaceOverrides: [],
@@ -233,6 +245,8 @@ export function defaultOnboardingPreferences(): OnboardingPreferences {
 export function mergePreferences(base: OnboardingPreferences, patch: OnboardingPreferencesPatch): OnboardingPreferences {
   return {
     maintenanceModel: patch.maintenanceModel !== undefined ? patch.maintenanceModel : base.maintenanceModel,
+    // A new plan without consent in the same edit is not agreed to, whatever was agreed before.
+    maintenanceConsent: patch.maintenanceConsent ?? (patch.maintenanceModel !== undefined ? false : base.maintenanceConsent),
     quietHours: { ...base.quietHours, ...patch.quietHours },
     alerts: { ...base.alerts, ...patch.alerts },
     workspaceOverrides: patch.workspaceOverrides ?? base.workspaceOverrides,
@@ -244,6 +258,8 @@ export function combinePatches<T extends OnboardingPreferencesPatch>(a: T, b: T)
   const out: T = { ...a, ...b };
   if (a.quietHours || b.quietHours) out.quietHours = { ...a.quietHours, ...b.quietHours };
   if (a.alerts || b.alerts) out.alerts = { ...a.alerts, ...b.alerts };
+  // Consent belongs to the plan it came with: a later plan without it drops it.
+  if (b.maintenanceModel !== undefined && b.maintenanceConsent === undefined) out.maintenanceConsent = false;
   return out;
 }
 
@@ -276,6 +292,52 @@ export function machineClusterId(id: string): string {
   return `${id}:machine`;
 }
 
+/** True for a paired machine's workspace ID, as `machineClusterId` makes it. */
+export function isMachineClusterId(id: string): boolean {
+  return id.endsWith(':machine');
+}
+
+/**
+ * Saved choices as they apply to these clusters. A machine's workspace once had its name's plain ID,
+ * and now has `machineClusterId` of it. A choice saved under the plain ID is moved to the machine's
+ * ID when this scan has the machine and no workspace with the plain ID, unless a choice was already
+ * saved under the machine's ID, which wins. Choices for workspaces this scan lacks are kept as they
+ * are. Showing and editing both go through this.
+ */
+export function resolveClusterOverrides(
+  clusters: readonly Pick<WorkspaceCluster, 'id'>[],
+  overrides: readonly WorkspaceClusterOverride[]
+): WorkspaceClusterOverride[] {
+  const ids = new Set(clusters.map((c) => c.id));
+  const saved = new Set(overrides.map((o) => o.clusterId));
+  const translate = (id: string): string => (!ids.has(id) && ids.has(machineClusterId(id)) ? machineClusterId(id) : id);
+  const out: WorkspaceClusterOverride[] = [];
+  // Merges kept so far. A translated merge can close a loop with one saved under a machine's own ID,
+  // which would hide both workspaces and which the server refuses, so such a merge is dropped.
+  const edges = new Map<string, string>();
+  const loops = (from: string, into: string): boolean => {
+    const seen = new Set<string>();
+    for (let cursor: string | undefined = into; cursor !== undefined && !seen.has(cursor); cursor = edges.get(cursor)) {
+      if (cursor === from) return true;
+      seen.add(cursor);
+    }
+    return false;
+  };
+  for (const o of overrides) {
+    const clusterId = translate(o.clusterId);
+    if (clusterId !== o.clusterId && saved.has(clusterId)) continue;
+    const next: WorkspaceClusterOverride = { clusterId };
+    if (o.label) next.label = o.label;
+    const into = o.mergeInto ? translate(o.mergeInto) : undefined;
+    if (into && into !== clusterId && !loops(clusterId, into)) {
+      next.mergeInto = into;
+      edges.set(clusterId, into);
+    }
+    if (next.label || next.mergeInto) out.push(next);
+  }
+  return out;
+}
+
 /**
  * Renames clusters, then folds merged clusters into their targets. A merge whose target no longer
  * exists is ignored rather than hiding threads. The browser applies it so a change shows at once;
@@ -286,20 +348,12 @@ export function applyClusterOverrides(
   overrides: readonly WorkspaceClusterOverride[]
 ): WorkspaceCluster[] {
   const byId = new Map(clusters.map((c) => [c.id, { ...c, mergedFrom: [...c.mergedFrom] }]));
-  // A machine's workspace once had its name's plain ID. A choice saved under that ID still finds the
-  // machine, unless a project now has the ID or a choice was saved under the machine's own ID.
-  const direct = new Set(overrides.map((o) => o.clusterId));
-  const resolve = (id: string): string => {
-    const machine = machineClusterId(id);
-    return !byId.has(id) && byId.has(machine) && !direct.has(machine) ? machine : id;
-  };
   const mergeInto = new Map<string, string>();
-  for (const o of overrides) {
-    const id = resolve(o.clusterId);
-    const cluster = byId.get(id);
+  for (const o of resolveClusterOverrides(clusters, overrides)) {
+    const cluster = byId.get(o.clusterId);
     if (!cluster) continue;
     if (o.label) cluster.label = o.label;
-    if (o.mergeInto) mergeInto.set(id, byId.has(o.mergeInto) ? o.mergeInto : byId.has(machineClusterId(o.mergeInto)) ? machineClusterId(o.mergeInto) : o.mergeInto);
+    if (o.mergeInto) mergeInto.set(o.clusterId, o.mergeInto);
   }
   const finalTarget = (id: string): string | null => {
     const seen = new Set<string>([id]);

@@ -29,3 +29,11 @@
 - [x] 5.2 Setup step 3 says tidying sends message text to the chosen plan, and to another plan when it has no room
 - [x] 5.3 Profile guard in the planner, in `resolveProviderHomePath` and in the runner at run time; Settings shows the paused message
 - [x] 5.4 Failing tests first for both, then the gate
+
+## 6. One send check (re-check of main at 697d725)
+
+- [x] 6.1 Send check in `runStructuredLlm` after preparation and before each batch: current pick or a move from it, profile read again, not stopped, items still waiting
+- [x] 6.2 Record the T3 profile with each pick; a pick counts only on that profile
+- [x] 6.3 Setup consent only when the plan and the sentence were on screen as the person left the import step
+- [x] 6.4 The same sentence on what tidying sends beside the Settings picker, on step 3 and on the card
+- [x] 6.5 Failing tests first for each case, then the gate

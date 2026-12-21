@@ -574,3 +574,11 @@ describe('tidying plan offered while none is picked', () => {
     expect(markup()).not.toContain('Use Codex');
   });
 });
+
+describe('what tidying sends, beside the plan picker', () => {
+  it('says it with a plan picked too, including the move to another plan', async () => {
+    await mount(Response.json({ settings: { ...initial, provider: 'slot', model: 'm' } }));
+    expect(markup()).toContain("Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.");
+    expect(markup()).not.toContain('One subscription powers every task below');
+  });
+});

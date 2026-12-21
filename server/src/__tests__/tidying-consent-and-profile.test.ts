@@ -86,7 +86,7 @@ describe('tidying waits for the person to pick a plan', () => {
     const card = store.getCardById(PICK_CARD_ID);
     expect(card?.status).toBe('open');
     expect(card?.body).toMatch(/Codex/);
-    expect(card?.body).toMatch(/sends the text of waiting conversations/);
+    expect(card?.body).toMatch(/sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run/);
     expect(store.getCardById(PLAN_CARD_ID)).toBeFalsy();
     await automation.run();
     expect(assist).not.toHaveBeenCalled();
@@ -130,7 +130,7 @@ describe('tidying keeps to the bound T3 profile', () => {
     fs.rmSync(file('invocation'));
     profile('profile-b');
     const refused = await run(cfg);
-    expect(refused).toEqual({ ok: false, error: t3ProfileMismatch('profile-a') });
+    expect(refused).toEqual({ ok: false, error: t3ProfileMismatch('profile-a'), refused: true });
     expect(fs.existsSync(file('invocation'))).toBe(false);
   });
 

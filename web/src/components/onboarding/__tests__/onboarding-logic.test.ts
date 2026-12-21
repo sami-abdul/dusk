@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { machineClusterId, resolveClusterOverrides, type WorkspaceCluster } from '@dusk/shared';
 import {
   chooseRoute,
   emptyMapSelection,
@@ -107,6 +108,25 @@ describe('workspace renames and merges', () => {
     expect(clusterSummary(clusters)).toBe('Rename or merge below');
     expect(clusterSummary(clusters.slice(0, 1))).toBe('Rename it below');
     expect(clusterSummary([])).toBe('None yet');
+  });
+});
+
+describe('machine workspace choices saved before the upgrade', () => {
+  const row = (id: string): WorkspaceCluster => ({ id, label: id, suggestedLabel: id, threadCount: 1, buriedAskCount: 0, projectCount: 0, mergedFrom: [] });
+  const lab = machineClusterId('ws:lab');
+  const build = machineClusterId('ws:build');
+  const rows = [row(lab), row(build)];
+  // Saved at f656823 by a scan without the history reader, under the machines' plain IDs.
+  const saved = [{ clusterId: 'ws:build', mergeInto: 'ws:lab' }, { clusterId: 'ws:lab', label: 'Old' }];
+
+  it('splits a merge and restores a suggested name, read through the same translation as the list', () => {
+    const read = resolveClusterOverrides(rows, saved);
+    expect(applyClusterOverrides(rows, read)).toHaveLength(1);
+    const split = splitCluster(read, lab);
+    expect(applyClusterOverrides(rows, split)).toHaveLength(2);
+    const restored = renameCluster(split, { id: lab, suggestedLabel: lab }, lab);
+    expect(restored).toEqual([]);
+    expect(applyClusterOverrides(rows, restored).map((c) => c.label)).toEqual([lab, build].sort());
   });
 });
 
@@ -237,7 +257,7 @@ describe('flow state', () => {
     expect(withTimeZone({ ...prefs, quietHours: { ...prefs.quietHours, timezone: 'UTC' } }, 'Asia/Karachi').quietHours.timezone).toBe('UTC');
     expect(withTimeZone(defaultOnboardingPreferences(), null).quietHours.timezone).toBeNull();
     const patch = preferencesPatch(prefs);
-    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
+    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceConsent', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
     expect(mergePreferences(defaultOnboardingPreferences(), patch)).toEqual(prefs);
   });
 

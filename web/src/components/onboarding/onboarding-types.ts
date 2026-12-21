@@ -12,8 +12,10 @@ export {
   applyClusterOverrides,
   combinePatches,
   defaultOnboardingPreferences,
+  isMachineClusterId,
   mergePreferences,
   normalizeClusterLabel,
+  resolveClusterOverrides,
 } from '@dusk/shared';
 export type {
   AlertPreferences,

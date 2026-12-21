@@ -144,6 +144,7 @@ export const workspaceOverridesSchema = z
 export const onboardingPreferencesSchema = z
   .object({
     maintenanceModel: maintenanceModelConfigSchema.nullable(),
+    maintenanceConsent: z.boolean(),
     quietHours: quietHoursConfigSchema,
     alerts: alertPreferencesSchema,
     workspaceOverrides: workspaceOverridesSchema,
@@ -157,6 +158,7 @@ export const onboardingPreferencesPatchSchema = z
     maintenanceModel: (z.preprocess(upgradeStoredMaintenance, maintenanceModelConfigSchema.nullable()) as unknown as z.ZodType<
       MaintenanceModelConfig | null
     >).optional(),
+    maintenanceConsent: z.boolean().optional(),
     quietHours: quietHoursConfigSchema.partial().strict().optional(),
     alerts: alertPreferencesSchema.partial().strict().optional(),
     workspaceOverrides: workspaceOverridesSchema.optional(),
