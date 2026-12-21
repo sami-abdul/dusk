@@ -21,6 +21,7 @@ interface Inbound {
   id: string;
   sender: string;
   senderId?: string;
+  slackThreadTs?: string;
   recipient: string;
   from?: string;
   subject: string;
@@ -51,6 +52,8 @@ interface SlackPage {
   names: Map<string, string>;
   retryAt: number;
   olderOffsets: Map<string, number>;
+  joined: Set<string>;
+  threadCursors: Map<string, string>;
 }
 
 async function forReadBatch<T>(batch: T[], visit: (item: T) => Promise<void>) {
@@ -72,6 +75,7 @@ async function slack(read: Read, state: SlackPage, pending: CommsItem[], signal?
   const items: Inbound[] = [];
   const scanned: string[] = [];
   const joined = channels.filter(c => c.is_im || c.is_member).sort((a,b) => Number(!!b.is_im) - Number(!!a.is_im));
+  for (const channel of joined) state.joined.add(channel.id);
   const page = joined.slice(state.offset, state.offset + 10);
   await forReadBatch(page, async channel => {
     const history = slackHistory.parse(await read(`conversations.history?channel=${channel.id}&limit=15`));
@@ -79,17 +83,38 @@ async function slack(read: Read, state: SlackPage, pending: CommsItem[], signal?
     const partial = history.has_more || history.response_metadata?.next_cursor || messages.length >= 15;
     // Slack history is newest first. Only an unthreaded DM can answer earlier asks
     // across the conversation. A channel post never answers another thread.
-    const own = messages.filter(m => m.user === me && m.text && (!m.subtype || m.subtype === 'thread_broadcast'));
+    const fromMe = (m: z.infer<typeof slackMessage>) => m.user === me && !m.bot_id &&
+      (m.subtype === 'file_share' || (m.text && (!m.subtype || m.subtype === 'thread_broadcast' || m.subtype === 'me_message')));
+    const own = messages.filter(fromMe);
     const direct = channel.is_im && own.find(m => !m.thread_ts || m.thread_ts === m.ts);
     const earlier = pending.filter(c => c.conversationKey === channel.id);
     const replies = own.filter(m => m.thread_ts && m.thread_ts !== m.ts);
+    const missing = new Set<string>();
+    const checked = new Set<string>();
     const answered = (ts: string, root = ts) => (direct && direct.ts > ts) ||
       replies.some(r => r.thread_ts === root && r.ts > ts);
-    // A count includes teammates. Only a reply from this account can settle the ask.
+    // Check at most two pages per thread per pass. Keep the cursor for busy threads.
     const checkThread = async (root: string) => {
-      const thread = await read(`conversations.replies?channel=${channel.id}&ts=${root}&limit=15`).catch(() => null);
-      for (const r of slackHistory.safeParse(thread).data?.messages ?? []) {
-        if (r.user === me && r.thread_ts === root && r.ts !== root) replies.push(r);
+      if (checked.has(root)) return;
+      checked.add(root);
+      const key = channel.id + ':' + root;
+      for (let page = 0; page < 2; page++) {
+        const cursor = state.threadCursors.get(key);
+        const result = await read(`conversations.replies?channel=${channel.id}&ts=${root}&limit=15` +
+          (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), true).catch(() => null);
+        signal?.throwIfAborted();
+        // Only thread_not_found means the ask is gone. A missing scope leaves it open.
+        if (result === undefined) missing.add(root);
+        const history = slackHistory.safeParse(result).data;
+        const next = history?.response_metadata?.next_cursor;
+        for (const r of history?.messages ?? []) {
+          if (fromMe(r) && r.thread_ts === root && r.ts !== root) replies.push(r);
+        }
+        if (!next || next === cursor) {
+          state.threadCursors.delete(key);
+          return;
+        }
+        state.threadCursors.set(key, next);
       }
     };
     if (channel.is_im && !partial) scanned.push(channel.id);
@@ -97,18 +122,21 @@ async function slack(read: Read, state: SlackPage, pending: CommsItem[], signal?
       if (m.user === me || !m.user || !m.text || m.bot_id || (m.subtype && m.subtype !== 'thread_broadcast')) continue;
       if (!channel.is_im && !m.text.includes(`<@${me}>`)) continue;
       const root = m.thread_ts ?? m.ts;
-      if (m.reply_count && !answered(m.ts, root)) await checkThread(root);
+      if ((m.reply_count || root !== m.ts) && !answered(m.ts, root)) await checkThread(root);
       if (answered(m.ts, root)) continue;
       items.push({
         thread: channel.id, id: m.ts, sender: m.user, senderId: m.user, recipient: channel.id,
+        slackThreadTs: root !== m.ts ? root : undefined,
         subject: channel.is_im ? 'Direct message' : '#' + (channel.name ?? channel.id),
         at: new Date(Number(m.ts) * 1000).toISOString(), text: m.text,
       });
     }
     // Rotate through one off-page thread per channel. A missing or unreadable
     // thread stays open until we actually see our reply.
-    const older = earlier.flatMap(({ sourceMessageId: ts }) =>
-      ts && !messages.some(m => m.ts === ts) && !answered(ts) ? [ts] : []);
+    const older = earlier.flatMap(({ sourceMessageId: ts, linkedReply }) => {
+      const root = linkedReply?.slackThreadTs ?? ts;
+      return ts && root && !messages.some(m => m.ts === ts) && !answered(ts, root) ? [root] : [];
+    });
     if (older.length && (!channel.is_im || partial)) {
       const index = (state.olderOffsets.get(channel.id) ?? 0) % older.length;
       await checkThread(older[index]);
@@ -117,7 +145,8 @@ async function slack(read: Read, state: SlackPage, pending: CommsItem[], signal?
     }
     for (const old of earlier) {
       const ts = old.sourceMessageId;
-      if (ts && (answered(ts) || messages.some(m => m.ts === ts))) scanned.push(old.id);
+      const root = old.linkedReply?.slackThreadTs ?? ts;
+      if (ts && root && (answered(ts, root) || missing.has(root) || messages.some(m => m.ts === ts))) scanned.push(old.id);
     }
   });
   const missing = [...new Set(items.map(m => m.sender))].filter(id => !state.names.has(id));
@@ -137,6 +166,13 @@ async function slack(read: Read, state: SlackPage, pending: CommsItem[], signal?
   if (state.offset >= joined.length) {
     state.cursor = response_metadata?.next_cursor ?? '';
     state.offset = 0;
+    // Membership is authoritative only after a complete walk of the channel list.
+    if (!state.cursor) {
+      for (const row of pending) {
+        if (row.conversationKey && !state.joined.has(row.conversationKey)) scanned.push(row.id);
+      }
+      state.joined.clear();
+    }
   }
   return { items, scanned };
 }
@@ -205,7 +241,7 @@ async function outlook(read: Read): Promise<Page> {
 function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem | null {
   if (!m.text.trim() || m.subject.length > 296 || /[\r\n]/.test(m.subject)) return null;
   const reply: Reply = {
-    connectorId: id, generation, recipient: m.recipient, from: m.from,
+    connectorId: id, generation, recipient: m.recipient, from: m.from, slackThreadTs: m.slackThreadTs,
     subject: id === 'slack' ? m.subject : /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject,
   };
   // Reconnecting cannot turn an answered message into a new ask. Session checks live on the
@@ -283,7 +319,9 @@ export function messageReaders(
           slackPage.retryAt = Math.max(slackPage.retryAt, Date.now() + (res.retryAfterMs || 60_000));
           throw new Error();
         }
-        if (allowMissing && res.status === 404) return undefined;
+        if (allowMissing && id === 'slack' && res.status === 200 &&
+            (res.body as { error?: string } | null)?.error === 'thread_not_found') return undefined;
+        if (allowMissing && id !== 'slack' && res.status === 404) return undefined;
         authFailed ||= refused(id, res);
         if (res.status !== 200 || (id === 'slack' && slackProbeVerdict(JSON.stringify(res.body)).kind !== 'ok')) {
           throw new Error();
@@ -319,7 +357,10 @@ export function messageReaders(
     slack: reader('slack', async (read, signal) => {
       const generation = generationOf('slack');
       if (slackPage?.generation !== generation) {
-        slackPage = { generation, cursor: '', offset: 0, names: new Map(), retryAt: 0, olderOffsets: new Map() };
+        slackPage = {
+          generation, cursor: '', offset: 0, names: new Map(), retryAt: 0,
+          olderOffsets: new Map(), joined: new Set(), threadCursors: new Map(),
+        };
       }
       const page = slackPage;
       try {

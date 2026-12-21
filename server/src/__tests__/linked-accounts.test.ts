@@ -222,6 +222,25 @@ describe('linked-account readers', () => {
 describe('linked-account feed', () => {
   const route = () => ({ mode: 'all' as const, workspaceIds: [], updatedAt: null });
 
+  it('allows a paged code host to finish several reads under its total deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const feed = collectLinkedAccounts({ workspaces: [] }, {
+        credentials: { list: () => [cred('github')] },
+        readers: { github: async (_, ctx) => {
+          for (let i = 0; i < 7; i++) await ctx.ghApi('fake');
+          return { items: [] };
+        } },
+        knownConnectorIds: ['github'], signInAlerts: () => [], route,
+        ghApi: async () => { await new Promise(resolve => setTimeout(resolve, 800)); return null; },
+      });
+      await vi.advanceTimersByTimeAsync(6000);
+      expect([...(await feed).settledConnectorIds]).toEqual(['github']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives the whole account one deadline, keeps its cards and lets another account succeed', async () => {
     vi.useFakeTimers();
     try {

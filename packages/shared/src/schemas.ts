@@ -211,6 +211,7 @@ export const commsItemSchema = z.object({
     connectorId: z.enum(['slack', 'missive', 'outlook-zoho']),
     generation: z.number().int(),
     draftSaved: z.boolean().optional(),
+    slackThreadTs: z.string().regex(/^\d+\.\d+$/).optional(),
     recipient: z.string(),
     subject: z.string(),
     from: z.string().optional(),

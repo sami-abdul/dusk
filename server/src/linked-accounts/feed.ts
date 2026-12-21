@@ -22,7 +22,7 @@ import { runGhApi } from '../adapters/gh-api.js';
 
 const MAX_ITEMS_PER_ACCOUNT = 30;
 const READ_TIMEOUT_MS = 10_000;
-const ACCOUNT_BUDGET_MS = 4_000;
+const SLACK_BUDGET_MS = 4_000;
 export { runGhApi };
 
 export interface LinkedFeedResult {
@@ -85,7 +85,7 @@ async function readAccount(reader: LinkedReader, cred: LinkedCredential, ctx: Pa
       const error = new DOMException('Account read timed out', 'TimeoutError');
       reject(error);
       controller.abort(error);
-    }, ACCOUNT_BUDGET_MS);
+    }, cred.connectorId === 'slack' ? SLACK_BUDGET_MS : READ_TIMEOUT_MS);
   });
   try {
     return await Promise.race([deadline, reader(cred, {

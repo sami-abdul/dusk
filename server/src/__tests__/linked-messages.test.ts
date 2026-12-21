@@ -220,12 +220,13 @@ describe('linked mail and chat', () => {
     expect(store.listComms().filter(c => c.channel === 'Slack' && c.state === 'needs_reply')).toHaveLength(1);
   });
 
-  it('allows only one pending post for the same Slack mention, even with two valid confirmations', async () => {
+  it.each([false, true])('allows only one confirmed Slack post to the original thread, broadcast %s', async broadcast => {
     const { sync, submit, connect, review, read, post, posts } = await fixture();
     await connect('slack');
     read.mockImplementation(url => url.includes('conversations.history')
       ? { status: 200, body: { ok: true, messages: url.includes('channel=C2')
-        ? [{ user: 'U3', text: '<@U1> ' + text, ts: '1793536203.000001' }] : [] } } : fakeRead(url));
+        ? [{ user: 'U3', text: '<@U1> ' + text, ts: '1793536203.000001',
+          ...(broadcast ? { subtype: 'thread_broadcast', thread_ts: '1793536200.000001' } : {}) }] : [] } } : fakeRead(url));
     await sync.syncNow(false);
     const first = await review('slack');
     const second = await review('slack');
@@ -238,7 +239,7 @@ describe('linked mail and chat', () => {
     pending.resolve({ status: 200, body: { ok: true } });
     expect(await sending).toBe(200);
     expect(posts).toHaveLength(1);
-    expect(JSON.parse(posts[0].body!)).toMatchObject({ channel: 'C2', thread_ts: '1793536203.000001' });
+    expect(JSON.parse(posts[0].body!)).toMatchObject({ channel: 'C2', thread_ts: broadcast ? '1793536200.000001' : '1793536203.000001' });
   });
 
   it('uses keys from setup for confirmed Slack and Missive replies only', async () => {
@@ -430,6 +431,68 @@ describe('linked mail and chat', () => {
     expect(open.filter(c => c.conversationKey === 'D1')).toHaveLength(2);
     expect(open.filter(c => c.conversationKey === 'D2')).toHaveLength(8);
     expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toHaveLength(34);
+  });
+
+  it('only settles a departed channel after reading the entire channel list', async () => {
+    const { sync, store, connect, read } = await fixture();
+    await connect('slack');
+    await sync.syncNow(false);
+    const id = store.listComms()[0].id;
+    read.mockImplementation(url => url.includes('conversations.list') ? { status: 200, body: {
+      ok: true, channels: [], response_metadata: { next_cursor: url.includes('cursor=') ? '' : 'next' },
+    } } : fakeRead(url));
+    await sync.syncNow(false);
+    expect(store.getCardByFingerprint(id)?.status).toBe('open');
+    await sync.syncNow(false);
+    expect(store.getCardByFingerprint(id)?.status).toBe('done');
+  });
+
+  it.each(['long', 'broadcast', 'deleted'])('checks a %s Slack thread before clearing its mention', async kind => {
+    const { sync, store, connect, read } = await fixture();
+    await connect('slack');
+    const root = '1793536200.000001';
+    const ask = { user: 'U2', text: '<@U1> Can you review the plan?', ...(kind === 'broadcast'
+      ? { ts: '1793536202.000001', thread_ts: root, subtype: 'thread_broadcast' }
+      : { ts: root, reply_count: 17 }) };
+    const reply = { user: 'U1', thread_ts: root, text: 'Yes', ts: '1793536203.000001' };
+    let stage = 0;
+    read.mockImplementation(url => {
+      if (url.includes('conversations.history')) return { status: 200, body: { ok: true, has_more: true,
+        messages: url.includes('channel=C2') && (!stage || kind === 'long') ? [ask] : [] } };
+      if (!url.includes('conversations.replies')) return fakeRead(url);
+      if (!url.includes('ts=' + root)) throw new Error('Wrong thread');
+      if (kind === 'deleted') return { status: 200, body: {
+        ok: false, error: stage < 2 ? 'missing_scope' : 'thread_not_found',
+      } };
+      if (kind === 'long' && !url.includes('cursor=more%2B')) return { status: 200, body: {
+        ok: true, messages: [ask], has_more: true, response_metadata: { next_cursor: 'more+' },
+      } };
+      return { status: 200, body: { ok: true, messages: stage === 2 ? [reply] : [] } };
+    });
+    await sync.syncNow(false);
+    const id = store.listComms()[0].id;
+    if (kind === 'broadcast') expect(store.getCommsById(id)?.linkedReply).toMatchObject({ slackThreadTs: root });
+    stage = 1;
+    await sync.syncNow(false);
+    expect(store.getCardByFingerprint(id)?.status).toBe('open');
+    stage = 2;
+    await sync.syncNow(false);
+    expect(store.getCardByFingerprint(id)?.status).toBe('done');
+  });
+
+  it('counts a later file upload in the same DM but ignores system events', async () => {
+    const { sync, store, connect, read } = await fixture();
+    await connect('slack');
+    let subtype = 'channel_join';
+    read.mockImplementation(url => url.includes('channel=D1') ? { status: 200, body: { ok: true, messages: [
+      { user: 'U1', ts: '1793536201.000001', text: '', subtype },
+      { user: 'U2', ts: '1793536200.000001', text },
+    ] } } : fakeRead(url));
+    await sync.syncNow(false);
+    const id = store.listComms()[0].id;
+    subtype = 'file_share';
+    await sync.syncNow(false);
+    expect(store.getCardByFingerprint(id)?.status).toBe('done');
   });
 
   it('keeps a timed-out Slack card when the late history arrives and still imports Missive', async () => {

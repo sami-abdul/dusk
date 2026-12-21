@@ -188,6 +188,7 @@ export interface CommsItem {
     connectorId: 'slack' | 'missive' | 'outlook-zoho';
     generation: number;
     draftSaved?: boolean;
+    slackThreadTs?: string;
     recipient: string;
     subject: string;
     from?: string;
