@@ -66,13 +66,16 @@ export interface TrackerAccessGuard {
 export function trackerAccessGuard(
   config: TrackerKeyConfig,
   tracker: 'linear' | 'plane',
-  keyInUse: { fromFile: boolean; key: string | null },
+  keyInUse: { fromFile: boolean; key: string | null; generation?: number },
   read: typeof readEnvValue = readEnvValue,
   send: typeof fetch = (...args) => fetch(...args)
 ): TrackerAccessGuard {
-  const generation = config.trackerAccessGeneration?.(tracker) ?? 0;
+  // A linked key brings the generation it was taken in, so a gap before this call cannot hide a
+  // Disconnect. Without a generation source there is nothing to pin.
+  const current = config.trackerAccessGeneration;
+  const pinned = current ? (keyInUse.generation ?? current(tracker)) : null;
   const check = () => {
-    if ((config.trackerAccessGeneration?.(tracker) ?? 0) !== generation) throw new TrackerAccessChangedError(tracker);
+    if (current && current(tracker) !== pinned) throw new TrackerAccessChangedError(tracker);
     if (keyInUse.fromFile && readTrackerFileKey(config, tracker, read) !== keyInUse.key) throw new TrackerAccessChangedError(tracker);
   };
   return {

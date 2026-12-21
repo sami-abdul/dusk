@@ -358,6 +358,16 @@ describe('upgrading keeps an earlier Disconnect', () => {
     expect(new ConnectorStore(file).isFileKeyIgnored('linear')).toBe(false);
   });
 
+  it('a fill that fails leaves no empty table, so the next start fills it', () => {
+    const file = oldDatabase((old) => disconnectAt(old, 'linear', '2026-12-20T10:00:00.000Z'));
+    const fill = vi
+      .spyOn(ConnectorStore.prototype as unknown as { fillFileKeyIgnoredFromOldBuild: () => void }, 'fillFileKeyIgnoredFromOldBuild')
+      .mockImplementationOnce(() => { throw new Error('database is locked'); });
+    expect(() => new ConnectorStore(file)).toThrow('database is locked');
+    fill.mockRestore();
+    expect(new ConnectorStore(file).isFileKeyIgnored('linear')).toBe(true);
+  });
+
   it('fills the table once: a database that already has it is left as it is', () => {
     const { root } = testConfig();
     const file = path.join(root, 'new.sqlite');
@@ -397,6 +407,17 @@ describe('a task stops when the account changes between its requests', () => {
     }));
     const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null);
     expect([res.ok, calls]).toEqual([false, 1]);
+  });
+
+  it('a blank key line in linear.env falls back to the linked account for reads and changes', async () => {
+    const fx = fixture();
+    fs.writeFileSync(fx.config.linearEnvFile, 'LINEAR_API_KEY=\n');
+    const linear = fakeLinear();
+    const res = await collectLinearTrackers(fx.config, { authorization: 'Bearer linked' });
+    expect(res.error).toBeNull();
+    await mutateLinearIssue(fx.config, 'linear:lin-1', { dueDate: '2026-12-30' }, { authorization: 'Bearer linked' });
+    expect(linear.keys.length).toBeGreaterThan(0);
+    expect(linear.keys.every((k) => k === 'Bearer linked')).toBe(true);
   });
 
   it('a Linear read asks for no further page after a Disconnect', async () => {

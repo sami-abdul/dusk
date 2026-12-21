@@ -124,12 +124,6 @@ export class ConnectorStore {
         reason TEXT
       );
 
-      -- A tracker the person disconnected: its settings-file key is ignored until it is connected again.
-      CREATE TABLE IF NOT EXISTS connector_file_key_ignored (
-        connector_id TEXT PRIMARY KEY,
-        since TEXT NOT NULL
-      );
-
       CREATE TABLE IF NOT EXISTS connector_generations (
         connector_id TEXT PRIMARY KEY,
         generation INTEGER NOT NULL DEFAULT 0,
@@ -154,7 +148,20 @@ export class ConnectorStore {
         updated_at TEXT NOT NULL
       );
     `);
-    if (!hadFileKeyTable && hadConnectors) this.fillFileKeyIgnoredFromOldBuild();
+    // The Disconnect table is created and, on an upgrade, filled in one step: if the fill fails, the
+    // table is not left behind empty, so the next start fills it again.
+    if (!hadFileKeyTable) {
+      this.transaction(() => {
+        this.db.exec(`
+          -- A tracker the person disconnected: its settings-file key is ignored until it is connected again.
+          CREATE TABLE IF NOT EXISTS connector_file_key_ignored (
+            connector_id TEXT PRIMARY KEY,
+            since TEXT NOT NULL
+          );
+        `);
+        if (hadConnectors) this.fillFileKeyIgnoredFromOldBuild();
+      });
+    }
   }
 
   // ---- connectors table ----
@@ -294,6 +301,15 @@ export class ConnectorStore {
   // ---- connector_generations table ----
 
   /**
+   * Whether the person pressed Disconnect on this connector and has not connected it since. While it
+   * holds, Dusk reads no key from the connector's settings file, which it never edits. An install
+   * that never pressed Disconnect has no row and keeps reading the file.
+   */
+  isFileKeyIgnored(connectorId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM connector_file_key_ignored WHERE connector_id = ?').get(connectorId));
+  }
+
+  /**
    * Once, when a database from an older build gains the Disconnect table: a connector the person
    * disconnected there is held as disconnected here too. The old build left two marks of a
    * Disconnect: the connector's `disconnected` status and a `token_revoked` health event with status
@@ -315,19 +331,9 @@ export class ConnectorStore {
              WHERE x.connector_id = c.id
                AND ((x.event_type = 'token_revoked' AND x.status = 'ok' AND x.alert_fingerprint IS NULL)
                     OR x.event_type IN ('reauthenticated', 'probe_ok'))
-           )
-           AND e.event_type = 'token_revoked'`
+           )`
       )
       .run();
-  }
-
-  /**
-   * Whether the person pressed Disconnect on this connector and has not connected it since. While it
-   * holds, Dusk reads no key from the connector's settings file, which it never edits. An install
-   * that never pressed Disconnect has no row and keeps reading the file.
-   */
-  isFileKeyIgnored(connectorId: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM connector_file_key_ignored WHERE connector_id = ?').get(connectorId));
   }
 
   setFileKeyIgnored(connectorId: string, since = new Date().toISOString()): void {
