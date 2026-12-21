@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { EnvironmentView } from '@dusk/shared/types';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
+import { t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId, t3ProfileMismatch, t3ProfileProblem, t3ProfileState } from '../config.js';
 import type { Store } from '../db.js';
@@ -232,7 +233,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     } catch (error) {
       if (error instanceof HostError && (error.status === 409 || error.status === 403)) throw error;
       if (await checkReader()) return null;
-      throw new HostError('Start T3 on this device and try again.', 404);
+      throw new HostError(t3NotAnsweringMessage(t3InstallState(config)), 404);
     }
   }
 

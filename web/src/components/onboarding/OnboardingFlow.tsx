@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { Moon, Sun, X } from 'lucide-react';
+import { CircleAlert, Moon, Sun, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
@@ -61,6 +61,15 @@ export const CONNECTING_RESCAN_MS = 1_000;
 export const CONNECTING_RESCAN_FOR_MS = 60_000;
 /** What the import screen says when that time is up. */
 export const CONNECTING_GAVE_UP = 'T3 is paired, and its threads have not arrived yet. Scan again in a moment.';
+
+/** What screens 3 to 5 say while this device is not paired. */
+export const UNPAIRED_NOTE =
+  'This device is not paired, so replies cannot reach its T3. You can pair it later in Settings, Connections.';
+
+/** Whether T3 has run on this device, so pairing can work. An older server only says whether it found T3. */
+function t3Ready(environment: OnboardingStateDto['environment']): boolean {
+  return (environment.t3 ?? (environment.localT3Detected ? 'ready' : 'not_installed')) === 'ready';
+}
 
 export interface OnboardingFlowProps {
   mode: OnboardingMode;
@@ -276,31 +285,44 @@ export function OnboardingFlow({
     return () => clearTimeout(timer);
   }, [waitingScan, flow.scan]);
 
-  // Leaving the connect screen in a first run pairs this device first, when T3 was found here and
-  // Connections does not list it yet. Pressing on after a failure goes on without it.
+  // Leaving the connect screen in a first run pairs this device first, when T3 is ready here and
+  // Connections does not list it yet. When T3 is not ready or pairing failed, the button says it goes
+  // on without pairing, and does. Try again reads T3's state again, then pairs.
   const [localConnect, setLocalConnectState] = useState<LocalConnectState>({ status: 'idle' });
+  // T3's state as Try again last read it, ahead of the one setup opened with.
+  const [checkedEnvironment, setCheckedEnvironment] = useState<OnboardingStateDto['environment'] | null>(null);
+  const environment = checkedEnvironment ?? state?.environment ?? { localT3Detected: false, hostLabel: 'This device' };
   const localConnectRef = useRef<LocalConnectState>(localConnect);
   const setLocalConnect = useCallback((next: LocalConnectState) => {
     localConnectRef.current = next;
     setLocalConnectState(next);
   }, []);
-  const connectInputs = useRef({ onConnectLocal, thisDevice, detected: false });
-  connectInputs.current = {
-    onConnectLocal,
-    thisDevice,
-    detected: state?.environment.localT3Detected ?? false,
-  };
+  const connectInputs = useRef({ onConnectLocal, thisDevice, ready: false });
+  connectInputs.current = { onConnectLocal, thisDevice, ready: t3Ready(environment) };
   const leaveConnect = useCallback(async (retry = false) => {
     const current = localConnectRef.current;
     if (current.status === 'connecting') return;
-    const { onConnectLocal: connect, thisDevice: device, detected } = connectInputs.current;
-    if (!firstRun || !connect || !detected || device || (current.status === 'failed' && !retry)) {
+    const { onConnectLocal: connect, thisDevice: device, ready } = connectInputs.current;
+    if (!firstRun || !connect || device || (!retry && (!ready || current.status === 'failed'))) {
       // Going on without this device. A later visit to this screen tries to pair it again.
       if (current.status === 'failed') setLocalConnect({ status: 'idle' });
       go(3);
       return;
     }
     setLocalConnect({ status: 'connecting' });
+    if (retry) {
+      // T3 may have been installed, opened or started since setup read its state.
+      try {
+        const fresh = (await onboardingApi.getState()).environment;
+        if (mounted.current) setCheckedEnvironment(fresh);
+        if (!t3Ready(fresh)) {
+          setLocalConnect({ status: 'idle' });
+          return;
+        }
+      } catch {
+        // The pairing below says what is wrong.
+      }
+    }
     try {
       await connect();
       setLocalConnect({ status: 'idle' });
@@ -433,7 +455,8 @@ export function OnboardingFlow({
   }, [go, skip, finish, leaveConnect]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
-  const environment = state?.environment ?? { localT3Detected: false, hostLabel: 'This device' };
+  // After the connect screen, a first run that went on without this device says so on every screen.
+  const unpairedNote = firstRun && thisDevice === null && flow.step >= 3;
 
   let screen: ReactNode;
   switch (flow.step) {
@@ -580,6 +603,12 @@ export function OnboardingFlow({
               )}
             </div>
           </header>
+          {unpairedNote && (
+            <p className="onb-status onb-unpaired" data-tone="warn" role="status" data-onb-unpaired>
+              <CircleAlert aria-hidden="true" />
+              <span>{UNPAIRED_NOTE}</span>
+            </p>
+          )}
           <div className="onb-stage-wrap">
             <AnimatePresence mode="wait" custom={flow.direction} initial={false}>
               <motion.div

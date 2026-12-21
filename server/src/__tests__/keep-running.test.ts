@@ -1,0 +1,122 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/keep-running.sh');
+
+const cleanup: string[] = [];
+afterEach(() => {
+  for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/**
+ * A scratch checkout and HOME, with fake `systemctl` and `launchctl` that only log their arguments,
+ * so no real service manager is ever reached.
+ */
+function scratch(built = true) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'keep-running-'));
+  cleanup.push(dir);
+  const checkout = path.join(dir, 'check out');
+  mkdirSync(path.join(checkout, 'scripts'), { recursive: true });
+  copyFileSync(SCRIPT, path.join(checkout, 'scripts', 'keep-running.sh'));
+  if (built) {
+    mkdirSync(path.join(checkout, 'server', 'dist'), { recursive: true });
+    writeFileSync(path.join(checkout, 'server', 'dist', 'start.js'), '');
+  }
+  const home = path.join(dir, 'home');
+  mkdirSync(home);
+  const bin = path.join(dir, 'bin');
+  mkdirSync(bin);
+  const log = path.join(dir, 'calls.log');
+  for (const name of ['systemctl', 'launchctl']) {
+    const fake = path.join(bin, name);
+    writeFileSync(fake, `#!/bin/sh\necho "${name} $*" >> '${log}'\n`);
+    chmodSync(fake, 0o755);
+  }
+  const run = (os: 'Linux' | 'Darwin', ...args: string[]) => {
+    try {
+      const out = execFileSync('bash', [path.join(checkout, 'scripts', 'keep-running.sh'), ...args], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          HOME: home,
+          PATH: [path.dirname(process.execPath), bin, '/usr/bin', '/bin'].join(':'),
+          KEEP_RUNNING_OS: os,
+          KEEP_RUNNING_SYSTEMCTL: path.join(bin, 'systemctl'),
+          KEEP_RUNNING_LAUNCHCTL: path.join(bin, 'launchctl'),
+        },
+      });
+      return { code: 0, out };
+    } catch (err) {
+      const e = err as { status: number; stdout: string; stderr: string };
+      return { code: e.status, out: e.stdout + e.stderr };
+    }
+  };
+  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
+  return { checkout, home, run, calls };
+}
+
+describe('Keeping Dusk running', () => {
+  it('installs, reports and removes a systemd user unit on Linux', () => {
+    const s = scratch();
+    const installed = s.run('Linux', 'install');
+    expect(installed.code).toBe(0);
+    const unit = path.join(s.home, '.config', 'systemd', 'user', 'command-inbox.service');
+    const body = readFileSync(unit, 'utf8');
+    expect(body).toContain('Written by scripts/keep-running.sh');
+    expect(body).toContain(`ExecStart="${process.execPath}" "${path.join(s.checkout, 'server', 'dist', 'start.js')}"`);
+    expect(body).toContain(`WorkingDirectory=${s.checkout}\n`);
+    expect(body).toContain('Restart=always');
+    expect(body).toContain('WantedBy=default.target');
+    expect(s.calls()).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable --now command-inbox.service']);
+    expect(installed.out).toContain('loginctl enable-linger');
+
+    s.run('Linux', 'status');
+    expect(s.calls().at(-1)).toBe('systemctl --user --no-pager status command-inbox.service');
+
+    expect(s.run('Linux', 'uninstall').code).toBe(0);
+    expect(existsSync(unit)).toBe(false);
+    expect(s.calls().slice(-2)).toEqual(['systemctl --user disable --now command-inbox.service', 'systemctl --user daemon-reload']);
+  });
+
+  it('installs and removes a launchd agent on macOS', () => {
+    const s = scratch();
+    expect(s.run('Darwin', 'install', '--name', 'dusk-test').code).toBe(0);
+    const plist = path.join(s.home, 'Library', 'LaunchAgents', 'dusk-test.plist');
+    const body = readFileSync(plist, 'utf8');
+    // An XML comment may not hold `--`, or launchd cannot read the file.
+    for (const comment of body.match(/<!--[\s\S]*?-->/g) ?? []) expect(comment.slice(4, -3)).not.toContain('--');
+    expect(body).toContain('<key>RunAtLoad</key>\n  <true/>');
+    expect(body).toContain('<key>KeepAlive</key>\n  <true/>');
+    expect(body).toContain(`<string>${path.join(s.checkout, 'server', 'dist', 'start.js')}</string>`);
+    expect(s.calls().at(-1)).toMatch(/^launchctl bootstrap gui\/\d+ .*dusk-test\.plist$/);
+    expect(s.run('Darwin', 'uninstall', '--name', 'dusk-test').code).toBe(0);
+    expect(existsSync(plist)).toBe(false);
+  });
+
+  it('never replaces a service file it did not write', () => {
+    const s = scratch();
+    const unit = path.join(s.home, '.config', 'systemd', 'user', 'command-inbox.service');
+    mkdirSync(path.dirname(unit), { recursive: true });
+    writeFileSync(unit, '[Service]\nExecStart=/somewhere/else\n');
+    for (const action of ['install', 'uninstall']) {
+      const result = s.run('Linux', action);
+      expect(result.code).toBe(1);
+      expect(result.out).toContain('was not written by this script');
+    }
+    expect(readFileSync(unit, 'utf8')).toBe('[Service]\nExecStart=/somewhere/else\n');
+    expect(s.calls()).toEqual([]);
+  });
+
+  it('asks for a build first, and refuses a name that is not plain', () => {
+    const s = scratch(false);
+    const result = s.run('Linux', 'install');
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('Run pnpm install and pnpm build');
+    expect(s.run('Linux', 'install', '--name', '../evil').code).toBe(2);
+    expect(s.calls()).toEqual([]);
+  });
+});

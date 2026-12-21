@@ -6,9 +6,10 @@ import { BRAND } from '@dusk/shared/brand';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configureT3Thread, dispatchToT3Thread, getT3ThreadMessages, startT3Thread } from '../actions/t3-dispatch.js';
 import { T3_FOLDER_ACTION, T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
+import { T3_COMMAND_MISSING, T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { localHistoryPresent, localHistoryReadable, localHistoryState, recordLocalHistoryCheck, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { checkLocalHistory, runT3Sql } from '../collectors/t3.js';
-import { isExecutableFile, loadConfig, readEnvironmentId, resolveT3Cli, resolveT3DataDir } from '../config.js';
+import { findT3Cli, isExecutableFile, loadConfig, readEnvironmentId, resolveT3Cli, resolveT3DataDir } from '../config.js';
 import { detectLocalT3 } from '../onboarding/routes.js';
 import { createDefaultT3McpTransport } from '../services/t3-mcp.js';
 import { MIN_NODE_MAJOR, nodeVersionProblem } from '../start.js';
@@ -62,6 +63,9 @@ describe('Finding T3 without searching', () => {
     put(mac, 'environment-id', 'mac-env');
     expect(resolveT3DataDir(home, undefined, {}, 'darwin')).toBe(mac);
     expect(resolveT3DataDir(home, undefined, {}, 'linux')).toBe(path.join(home, '.t3', 'userdata'));
+    // An old Electron profile of T3 is never taken for its data folder.
+    put(path.join(home, 'Library', 'Application Support', 't3code', 'userdata'), 'environment-id', 'old-profile');
+    expect(resolveT3DataDir(home, undefined, {}, 'darwin')).toBe(mac);
     // T3's default folder comes first when both hold T3's files.
     put(path.join(home, '.t3', 'userdata'), 'server-runtime.json', '{}');
     expect(resolveT3DataDir(home, undefined, {}, 'darwin')).toBe(path.join(home, '.t3', 'userdata'));
@@ -109,6 +113,49 @@ describe('Finding T3 without searching', () => {
     expect(resolveT3Cli(home, undefined, data, { PATH: path.dirname(onPath) })).toBe(onPath);
   });
 
+  it('finds the shim T3 writes to its own bin folder, as T3 on macOS does', () => {
+    const home = temporary();
+    const data = path.join(home, '.t3', 'userdata');
+    const shim = executable(path.join(home, '.t3', 'bin'));
+    expect(findT3Cli(home, data, { PATH: '' })).toBe(shim);
+    // T3CODE_HOME moves the folder the way T3 does.
+    const moved = executable(path.join(home, 't3-home', 'bin'));
+    expect(findT3Cli(home, path.join(home, 'elsewhere', 'state'), { PATH: '', T3CODE_HOME: path.join(home, 't3-home') })).toBe(moved);
+    // A data folder named userdata brings its own T3 home along.
+    const beside = executable(path.join(home, 'other', 'bin'));
+    expect(findT3Cli(home, path.join(home, 'other', 'userdata'), { PATH: '' })).toBe(beside);
+    // PATH still wins.
+    const onPath = executable(path.join(home, 'on-path'));
+    expect(findT3Cli(home, data, { PATH: path.dirname(onPath) })).toBe(onPath);
+  });
+
+  it('runs a launcher T3 lists in runtime/launchers, and only one named t3 at an absolute path', () => {
+    const home = temporary();
+    const data = path.join(home, '.t3', 'userdata');
+    const launcher = executable(path.join(home, 'tools'), 't3');
+    const other = executable(path.join(home, 'tools'), 'evil');
+    put(path.join(home, '.t3', 'runtime'), 'launchers', `relative/t3\n${other}\n\n  ${launcher}  \n`);
+    expect(findT3Cli(home, data, { PATH: '' })).toBe(systemT3() ?? launcher);
+    if (!systemT3()) {
+      rmSync(launcher);
+      expect(findT3Cli(home, data, { PATH: '' })).toBeNull();
+    }
+  });
+
+  it('falls back to the binary of the running T3 server, from the version T3 names', () => {
+    const home = temporary();
+    const data = path.join(home, '.t3', 'userdata');
+    put(data, 'server-runtime.json', JSON.stringify({ pid: 1, port: 3773, serverVersion: '0.1.17-nightly.20261217.6373' }));
+    const binary = executable(path.join(home, '.t3', 'runtime', 'versions', '0.1.17-nightly.20261217.6373'));
+    // A newer version on disk is not the one that runs.
+    executable(path.join(home, '.t3', 'runtime', 'versions', '0.1.18-nightly.20261221.6587'));
+    expect(findT3Cli(home, data, { PATH: '' })).toBe(systemT3() ?? binary);
+    // A version that would leave the versions folder is ignored.
+    put(data, 'server-runtime.json', JSON.stringify({ serverVersion: '../../../bin' }));
+    executable(path.join(home, 'bin'));
+    expect(findT3Cli(home, data, { PATH: '' })).toBe(systemT3() ?? null);
+  });
+
   it('finds a t3 command installed on PATH after the server started, without a restart', () => {
     const home = temporary();
     const bin = path.join(home, 'bin');
@@ -149,6 +196,35 @@ describe('Finding T3 without searching', () => {
   });
 });
 
+describe('How far T3 is set up here', () => {
+  it('tells not installed, installed but never opened, and ready apart from fixed paths', () => {
+    const home = temporary();
+    const data = path.join(home, '.t3', 'userdata');
+    const config = { t3DataDir: data, t3CliBin: path.join(home, 'none') };
+    expect(t3InstallState(config, {}, home, 'linux')).toBe('not_installed');
+    // A T3 Code app in the user's Applications folder counts on macOS only.
+    mkdirSync(path.join(home, 'Applications', 'T3 Code (Nightly).app'), { recursive: true });
+    expect(t3InstallState(config, {}, home, 'linux')).toBe('not_installed');
+    expect(t3InstallState(config, {}, home, 'darwin')).toBe('not_opened');
+    const linux = temporary();
+    const linuxData = path.join(linux, '.t3', 'userdata');
+    executable(path.join(linux, '.t3', 'bin'));
+    expect(t3InstallState({ t3DataDir: linuxData, t3CliBin: '' }, {}, linux, 'linux')).toBe('not_opened');
+    put(linuxData, 'environment-id', 'env-1');
+    expect(t3InstallState({ t3DataDir: linuxData, t3CliBin: '' }, {}, linux, 'linux')).toBe('ready');
+  });
+
+  it('says what to do for each, in words a newcomer can act on', () => {
+    expect(t3NotAnsweringMessage('not_installed')).toBe(T3_NOT_INSTALLED);
+    expect(t3NotAnsweringMessage('not_opened')).toBe(T3_NOT_OPENED);
+    expect(t3NotAnsweringMessage('ready')).toBe(T3_NOT_RUNNING);
+    for (const text of [T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, T3_COMMAND_MISSING]) {
+      expect(text).toContain('Try again');
+      expect(text).not.toMatch(/T3_|\u2014/);
+    }
+  });
+});
+
 describe('Pairing this device with its own t3 command', () => {
   const base = (overrides: Partial<RuntimeConfig>) => ({ ...loadConfig(temporary(), { PATH: '' }, 'linux'), ...overrides });
 
@@ -173,8 +249,16 @@ describe('Pairing this device with its own t3 command', () => {
       .catch((e: unknown) => e);
     expect(command).toBeInstanceOf(HostError);
     expect((command as HostError).status).toBe(404);
-    expect((command as HostError).message).toContain('T3_CLI_BIN');
+    // A newcomer is told what to do in T3, never which variable to set.
+    expect((command as HostError).message).not.toContain('T3_CLI_BIN');
+    expect((command as HostError).message).toContain('press Try again');
     expect(() => readFileSync(calls)).toThrow();
+
+    // T3 has run here, so only its command is missing.
+    put(path.join(home, 'userdata'), 'environment-id', 'env-1');
+    const missing = await localCredential(base({ t3DataDir: path.join(home, 'userdata'), t3CliBin: path.join(home, 'none') }), signal)
+      .catch((e: unknown) => e);
+    expect((missing as HostError).message).toBe(T3_COMMAND_MISSING);
   });
 });
 

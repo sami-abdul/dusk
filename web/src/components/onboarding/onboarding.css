@@ -736,6 +736,15 @@
 .onb-status[data-tone="ok"] { color: var(--ok-ink); }
 .onb-status[data-tone="warn"] { color: var(--u-high-ink); }
 
+/* Screens 3 to 5: this device went on without pairing */
+.onb-unpaired {
+  display: flex;
+  margin: 0 20px 4px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--u-high-ink) 8%, transparent);
+}
+
 /* Screen 2: pairing a machine directly */
 .onb-pair-panel {
   display: flex;

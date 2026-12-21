@@ -1,0 +1,61 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { BRAND } from '@dusk/shared/brand';
+import { T3_SETUP_GUIDANCE, type T3InstallState } from '@dusk/shared/types';
+import { defaultT3Home, hasT3Marker, isExecutableFile } from '../config.js';
+import type { RuntimeConfig } from '../types.js';
+import { isDirectory } from './files.js';
+
+export type { T3InstallState };
+
+/** What a newcomer reads when this machine has no T3 at all. */
+export const T3_NOT_INSTALLED = T3_SETUP_GUIDANCE.not_installed;
+/** T3 is on the machine but has never run, so it has no data folder yet. */
+export const T3_NOT_OPENED = T3_SETUP_GUIDANCE.not_opened;
+/** T3 has run here before but no T3 server answers now. */
+export const T3_NOT_RUNNING = 'T3 Code is not running on this machine. Open T3 Code, then press Try again.';
+/** T3 has run here, and the `t3` command it sets up is not where T3 puts it. */
+export const T3_COMMAND_MISSING =
+  `${BRAND.name} could not find T3's t3 command. Open T3 Code once so it sets the command up, then press Try again. ` +
+  'Or pair with a link from T3: Settings, Sharing & access.';
+
+/** Folders a macOS user installs apps into. Only their top level is read, for a T3 Code app. */
+const MAC_APP_FOLDERS = (homeDir: string) => ['/Applications', path.join(homeDir, 'Applications')];
+
+/** Whether a T3 Code app, any channel such as `T3 Code (Nightly).app`, sits in one of the app folders. */
+function macAppInstalled(homeDir: string): boolean {
+  return MAC_APP_FOLDERS(homeDir).some((dir) => {
+    try {
+      return fs.readdirSync(dir).some((name) => /^T3 Code\b.*\.app$/i.test(name));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * How far T3 is set up on this machine, judged from fixed paths only: `ready` once its data folder
+ * holds T3's own files, `not_opened` when only its command, its `bin` shim, its runtime folder or
+ * its macOS app is there, and `not_installed` when none is.
+ */
+export function t3InstallState(
+  config: Pick<RuntimeConfig, 't3DataDir' | 't3CliBin'>,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = os.homedir(),
+  platform: NodeJS.Platform = process.platform
+): T3InstallState {
+  if (config.t3DataDir && hasT3Marker(config.t3DataDir)) return 'ready';
+  const homes = new Set([defaultT3Home(env, homeDir)]);
+  if (config.t3DataDir && path.basename(config.t3DataDir) === 'userdata') homes.add(path.dirname(config.t3DataDir));
+  const installed =
+    (Boolean(config.t3CliBin) && isExecutableFile(config.t3CliBin)) ||
+    [...homes].some((home) => isExecutableFile(path.join(home, 'bin', 't3')) || isDirectory(path.join(home, 'runtime', 'versions'))) ||
+    (platform === 'darwin' && macAppInstalled(homeDir));
+  return installed ? 'not_opened' : 'not_installed';
+}
+
+/** What to tell a newcomer when this device's T3 did not answer, by how far T3 is set up. */
+export function t3NotAnsweringMessage(state: T3InstallState): string {
+  return state === 'not_installed' ? T3_NOT_INSTALLED : state === 'not_opened' ? T3_NOT_OPENED : T3_NOT_RUNNING;
+}

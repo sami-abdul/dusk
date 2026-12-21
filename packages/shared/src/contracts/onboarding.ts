@@ -211,8 +211,19 @@ export interface OnboardingStateDto {
   environment: {
     localT3Detected: boolean;
     hostLabel: string;
+    /** How far T3 is set up here. Absent from an older server. */
+    t3?: T3InstallState;
   };
 }
+
+/** `ready` once T3 has run here, `not_opened` when it is installed but never opened, `not_installed` otherwise. */
+export type T3InstallState = 'ready' | 'not_opened' | 'not_installed';
+
+/** What setup tells a newcomer whose T3 is not ready yet. The server's pairing errors say the same. */
+export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>, string>> = {
+  not_installed: 'T3 Code is not installed on this machine. Install T3 Code, open it once, then press Try again.',
+  not_opened: 'T3 Code has not been opened on this machine yet. Open T3 Code once, then press Try again.',
+};
 
 // ---- Rules both sides apply ----
 

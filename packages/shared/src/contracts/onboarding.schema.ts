@@ -65,5 +65,6 @@ export const onboardingStateSchema = z.object({
   environment: z.object({
     localT3Detected: z.boolean(),
     hostLabel: z.string(),
+    t3: z.enum(['ready', 'not_opened', 'not_installed']).optional(),
   }),
 }) satisfies z.ZodType<OnboardingStateDto>;

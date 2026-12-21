@@ -1,8 +1,8 @@
-import { BRAND } from '@dusk/shared';
+import { BRAND, T3_SETUP_GUIDANCE } from '@dusk/shared';
 import { act, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConnectorsStep } from '../ConnectorsStep';
-import { ConnectT3Step } from '../ConnectT3Step';
+import { CONNECT_COPY, ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
 import { idleScan, candidateChoice, type ScanState } from '../import-plan';
 import { MobilePairDialog, MobilePairPill } from '../MobilePairPill';
@@ -349,16 +349,40 @@ describe('screen 2: connect T3', () => {
     const screen = await mountConnect();
     const html = screen.markup();
     expect(html).toContain('build-host');
-    // Found is not live until a pairing says T3 answers.
-    expect(html).toContain('0 live');
+    // Found is not live, and until this device is paired the card says so.
+    expect(html).toContain('Not paired yet');
+    expect(html).not.toContain('0 live');
+    expect(html).toContain('Press Scan T3 to pair this machine');
+    expect(html).toContain(CONNECT_COPY);
+    expect(byAttr(screen.view(), 'data-onb-continue', true)['data-onb-continue-kind']).toBe('scan');
+    expect(html).toContain('Scan T3');
     expect(html).not.toContain('Build server');
     expect(hasAttr(screen.view(), 'data-onb-no-local')).toBe(false);
+    const touch = await mountConnect({ touch: true });
+    expect(touch.markup()).toContain('Tap Scan T3 to pair this machine');
   });
 
-  it('says so when no local T3 answers', async () => {
-    const screen = await mountConnect({ environment: { localT3Detected: false, hostLabel: 'x' } });
-    expect(hasAttr(screen.view(), 'data-onb-no-local', true)).toBe(true);
-    expect(screen.markup()).toContain('0 live');
+  it('says plainly to install T3 or open it once, and the button goes on without pairing', async () => {
+    const onRetryConnect = vi.fn();
+    const missing = await mountConnect({ environment: { localT3Detected: false, hostLabel: 'x', t3: 'not_installed' }, onRetryConnect });
+    expect(hasAttr(missing.view(), 'data-onb-no-local', 'not_installed')).toBe(true);
+    expect(missing.markup()).toContain(T3_SETUP_GUIDANCE.not_installed);
+    expect(missing.markup()).toContain('Continue without pairing');
+    expect(missing.markup()).toContain('You can pair this machine later in Settings, Connections.');
+    expect(byAttr(missing.view(), 'data-onb-continue', true)['data-onb-continue-kind']).toBe('skip');
+    await click(byAttr(missing.view(), 'data-onb-local-retry', true));
+    expect(onRetryConnect).toHaveBeenCalledTimes(1);
+    // Installed but never opened: the command is there, its data folder is not.
+    const unopened = await mountConnect({ environment: { localT3Detected: true, hostLabel: 'x', t3: 'not_opened' } });
+    expect(unopened.markup()).toContain(T3_SETUP_GUIDANCE.not_opened);
+    expect(unopened.markup()).toContain('Continue without pairing');
+    // An older server says only whether it found T3.
+    const older = await mountConnect({ environment: { localT3Detected: false, hostLabel: 'x' } });
+    expect(older.markup()).toContain(T3_SETUP_GUIDANCE.not_installed);
+    // A replay keeps the sample note: it pairs nothing.
+    const replay = await mountConnect({ mode: 'preview', environment: { localT3Detected: false, hostLabel: 'x' } });
+    expect(hasAttr(replay.view(), 'data-onb-no-local', true)).toBe(true);
+    expect(replay.markup()).not.toContain('Continue without pairing');
   });
 
   it('switches routes and machines on the map in a replay', async () => {
@@ -394,10 +418,11 @@ describe('screen 2: connect T3', () => {
     expect(hasAttr(usual.view(), 'data-onb-profile-mismatch')).toBe(false);
   });
 
-  it('offers direct pairing calmly when this server has no T3 Connect client ID', async () => {
+  it('offers direct pairing with no note about sign-in when this server has no T3 Connect client ID', async () => {
     const screen = await mountConnect({ connectAvailable: false });
     expect(hasAttr(screen.view(), 'data-onb-signin')).toBe(false);
-    expect(screen.markup()).toContain('T3 Connect sign-in is off on this server.');
+    expect(screen.markup()).not.toContain('sign-in is off');
+    expect(hasAttr(screen.view(), 'data-onb-connect-off')).toBe(false);
     expect(hasAttr(screen.view(), 'data-onb-pair-toggle', true)).toBe(true);
   });
 
@@ -416,17 +441,20 @@ describe('screen 2: connect T3', () => {
     expect(byAttr(connecting.view(), 'data-onb-continue', true).disabled).toBe(true);
     const failed = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' } });
     expect(failed.markup()).toContain('<span>T3 did not answer.</span>');
-    expect(failed.markup()).toContain('Press Scan T3 again to go on without this device.');
+    // After a failure the main button says what it does: it goes on without pairing.
+    expect(failed.markup()).toContain('Continue without pairing');
+    expect(failed.markup()).not.toContain('Scan T3 again');
+    expect(byAttr(failed.view(), 'data-onb-continue', true)['data-onb-continue-kind']).toBe('skip');
     expect(byAttr(failed.view(), 'data-onb-continue', true).disabled).toBe(false);
     expect(hasAttr(failed.view(), 'data-onb-local-retry')).toBe(false);
-    // With a way to pair again, the reason keeps its own line, and the button and the way on sit below it.
+    // With a way to pair again, the reason keeps its own line, and Try again sits below it.
     const onRetryConnect = vi.fn();
     const retry = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' }, onRetryConnect });
     const reason = /<p class="onb-status"[^>]*role="status"[^>]*>(.*?)<\/p>/.exec(retry.markup());
     expect(reason?.[1]).toContain('<span>T3 did not answer.</span>');
     expect(reason?.[1]).not.toContain('data-onb-local-retry');
-    expect(retry.markup()).toMatch(/<\/p><div[^>]*><button[^>]*data-onb-local-retry[^>]*>.*Try again<\/button><span class="onb-note">Or press Scan T3 to go on without this device\.<\/span>/);
-    expect(retry.markup()).not.toMatch(/[Cc]ontinue (again )?to go on/);
+    expect(retry.markup()).toMatch(/<\/p><button[^>]*data-onb-local-retry[^>]*>.*?Try again<\/button>/);
+    expect(retry.markup()).not.toContain('to go on without this device');
     await click(byAttr(retry.view(), 'data-onb-local-retry', true));
     expect(onRetryConnect).toHaveBeenCalledTimes(1);
   });

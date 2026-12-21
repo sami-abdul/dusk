@@ -4,7 +4,7 @@ import { toast } from '@/components/liquid-glass/glass-toast';
 import { ConnectorsStep } from '../ConnectorsStep';
 import { ConnectT3Step } from '../ConnectT3Step';
 import { ImportPreviewStep } from '../ImportPreviewStep';
-import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS } from '../OnboardingFlow';
+import { CONNECTING_GAVE_UP, CONNECTING_RESCAN_FOR_MS, CONNECTING_RESCAN_MS, OnboardingFlow, SAVE_DELAY_MS, UNPAIRED_NOTE } from '../OnboardingFlow';
 import { onboardingApi } from '../onboarding-api';
 import {
   defaultOnboardingPreferences,
@@ -420,11 +420,48 @@ describe('the setup flow', () => {
     expect(onConnectLocal).toHaveBeenCalledTimes(1);
     expect(step(flow)).toBe(2);
     expect(flow.markup()).toContain('<span>The t3 command was not found.</span>');
-    expect(flow.markup()).toContain('Or press Scan T3 to go on without this device.');
+    expect(flow.markup()).toContain('Continue without pairing');
     await call(byType(flow.view(), ConnectT3Step).onContinue);
     await settle();
     expect(step(flow)).toBe(3);
     expect(onConnectLocal).toHaveBeenCalledTimes(1);
+    // The screens after it say plainly that this device is not paired.
+    expect(flow.markup()).toContain(UNPAIRED_NOTE);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    expect(flow.markup()).toContain(UNPAIRED_NOTE);
+  });
+
+  it('goes on without pairing when T3 is not set up, and Try again checks T3 before pairing', async () => {
+    const missing = { localT3Detected: false, hostLabel: 'build-host', t3: 'not_installed' as const };
+    let environment: ReturnType<typeof stateDto>['environment'] = missing;
+    route({
+      'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress', currentStep: 2, environment }) }),
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult() }),
+    });
+    const onConnectLocal = vi.fn(async () => 'Connected build-host.');
+    const state = stateDto({ status: 'in_progress', currentStep: 2, environment: missing });
+    const flow = await atConnect({ onConnectLocal, state });
+    await settle();
+    expect(flow.markup()).toContain('Continue without pairing');
+    // Try again reads T3's state: still missing, so nothing pairs and the screen stays.
+    await call(byType(flow.view(), ConnectT3Step).onRetryConnect);
+    await settle();
+    expect(onConnectLocal).not.toHaveBeenCalled();
+    expect(step(flow)).toBe(2);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await settle();
+    expect(onConnectLocal).not.toHaveBeenCalled();
+    expect(step(flow)).toBe(3);
+    expect(flow.markup()).toContain(UNPAIRED_NOTE);
+    // The newcomer opens T3, comes back and presses Try again: this time it pairs.
+    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    environment = { localT3Detected: true, hostLabel: 'build-host', t3: 'ready' };
+    await call(byType(flow.view(), ConnectT3Step).onRetryConnect);
+    await settle();
+    expect(onConnectLocal).toHaveBeenCalledTimes(1);
+    expect(step(flow)).toBe(3);
   });
 
   it('pairs again from Try again once T3 is started, after a pairing failed', async () => {

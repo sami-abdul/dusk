@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { isFile } from '../adapters/files.js';
 import { t3BaseDir } from '../adapters/t3-cli.js';
+import { T3_COMMAND_MISSING, t3InstallState, t3NotAnsweringMessage } from '../adapters/t3-install.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3ProfileState, type ThreadOrigin } from '../config.js';
@@ -58,7 +59,8 @@ export function localCredentialProblem(config: RuntimeConfig): HostError | null 
     return new HostError('This T3 folder cannot be paired from here. In T3, open Settings, Sharing & access, and pair with a link.');
   }
   if (!isFile(config.t3CliBin)) {
-    return new HostError('The t3 command was not found. Set T3_CLI_BIN, or pair with a link from T3: Settings, Sharing & access.', 404);
+    const state = t3InstallState(config);
+    return new HostError(state === 'ready' ? T3_COMMAND_MISSING : t3NotAnsweringMessage(state), 404);
   }
   return null;
 }
