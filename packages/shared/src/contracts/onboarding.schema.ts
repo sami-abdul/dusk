@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  INSTALL_KINDS, OAUTH_CONNECTOR_IDS, ONBOARDING_STATUSES,
+  INSTALL_KINDS, ONBOARDING_STATUSES,
   type MaintenanceModelConfig, type OnboardingPreferences, type OnboardingStateDto,
 } from './onboarding.js';
 
@@ -39,11 +39,6 @@ export const onboardingPreferencesRecordSchema = z.object({
     label: z.string().optional(),
     mergeInto: z.string().optional(),
   })),
-  connectorIntents: z.object({
-    reuseT3: z.array(z.string()),
-    oauth: z.array(z.enum(OAUTH_CONNECTOR_IDS)),
-    mcpFileImportRequested: z.boolean(),
-  }),
 }) satisfies z.ZodType<OnboardingPreferences>;
 
 export const onboardingStateSchema = z.object({

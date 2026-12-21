@@ -159,8 +159,7 @@ describe('onboarding', () => {
 
   it('refuses a status or a connector it does not know', () => {
     expect(schemas.onboardingStateSchema.safeParse(onboardingState({ status: 'paid' as never })).success).toBe(false);
-    const preferences = defaultOnboardingPreferences();
-    preferences.connectorIntents.oauth = ['jira' as never];
+    const preferences = { ...defaultOnboardingPreferences(), alerts: { humanBlockingAsks: 'yes' } };
     expect(schemas.onboardingPreferencesRecordSchema.safeParse(preferences).success).toBe(false);
   });
 

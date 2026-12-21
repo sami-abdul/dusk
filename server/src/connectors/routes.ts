@@ -16,6 +16,7 @@ import {
   registerRemoteMcpServer,
 } from './mcp-import.js';
 import { OAuthPkceError, type OAuthPkceManager } from './oauth-pkce.js';
+import { ConnectorSetupError, TOKENLESS_AUTH_MODES, type ConnectorSetup } from './machine-check.js';
 import {
   ConfirmationRequiredError,
   ConnectorNotLinkedError,
@@ -30,6 +31,8 @@ import type {
   ConnectorProbeResponse,
   ConnectorPublicItem,
   ConnectorsOverviewResponse,
+  ConnectorSetupResponse,
+  ConnectResponse,
   DismissNudgeResponse,
   McpImportPreviewResponse,
   OAuthStartResponse,
@@ -44,6 +47,7 @@ export const CONNECTOR_PRIVACY_POLICY: ConnectorPrivacyPolicy = {
 };
 
 export interface ConnectorRouteDeps {
+  setup: ConnectorSetup;
   connectorStore: ConnectorStore;
   tokenStore: EncryptedTokenStore;
   oauthManager: OAuthPkceManager;
@@ -116,6 +120,20 @@ const importConfirmSchema = z
       .max(64),
   })
   .strict();
+
+const machineCheckSchema = z.object({ consent: z.literal(true) }).strict();
+
+const apiKeyValue = z.string().max(2048).optional();
+const connectSchema = z.discriminatedUnion('method', [
+  z.object({ method: z.literal('gh_cli') }).strict(),
+  z.object({ method: z.literal('settings_file') }).strict(),
+  z.object({
+    method: z.literal('api_key'),
+    values: z.object({
+      apiKey: apiKeyValue, baseUrl: apiKeyValue, workspace: apiKeyValue, site: apiKeyValue, email: apiKeyValue,
+    }).strict(),
+  }).strict(),
+]);
 
 const dismissNudgeSchema = z
   .object({
@@ -192,6 +210,9 @@ function sendConnectorError(reply: FastifyReply, err: unknown) {
   if (err instanceof McpImportError) {
     return reply.code(err.statusCode).send({ error: err.message, code: err.code });
   }
+  if (err instanceof ConnectorSetupError) {
+    return reply.code(err.statusCode).send({ error: err.message });
+  }
   if (err instanceof ConfirmationRequiredError) {
     return reply.code(403).send(err.toResponseBody());
   }
@@ -205,9 +226,10 @@ function buildPublicConnectorItems(deps: ConnectorRouteDeps): ConnectorPublicIte
     const routing = deps.connectorStore.getWorkspaceRoute(entry.id);
 
     let status = state?.status ?? 'disconnected';
+    const tokenless = !tokenMeta.hasToken && state?.authMode != null && TOKENLESS_AUTH_MODES.has(state.authMode);
     if (tokenMeta.hasToken && tokenMeta.isExpired) {
       status = 'expired';
-    } else if (!tokenMeta.hasToken && status === 'connected') {
+    } else if (!tokenMeta.hasToken && !tokenless && status === 'connected') {
       status = 'expired';
     }
 
@@ -261,6 +283,38 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
       healthAlerts: deps.healthMonitor.listRecoveryAlertCards(),
     };
     return overview;
+  });
+
+  // GET /api/connectors/setup — setup's tools list, the machine check's plan and its last result
+  app.get('/api/connectors/setup', async (_req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    return deps.setup.overview() satisfies ConnectorSetupResponse;
+  });
+
+  // POST /api/connectors/machine-check — runs the check, only with the user's consent in the body
+  app.post('/api/connectors/machine-check', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const parsed = machineCheckSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'The check runs only when you agree to it.', code: 'CONSENT_REQUIRED' });
+    }
+    await deps.setup.runCheck();
+    return deps.setup.overview() satisfies ConnectorSetupResponse;
+  });
+
+  // POST /api/connectors/:id/connect — connects through the GitHub CLI, a settings file or a pasted key
+  app.post('/api/connectors/:id/connect', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { id } = req.params as { id: string };
+    const parsed = connectSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'Choose how to connect.' });
+    try {
+      const service = await deps.setup.connect(id, parsed.data);
+      deps.healthMonitor.clearRecoveryAlert(id, false);
+      return { ok: true, service } satisfies ConnectResponse;
+    } catch (err) {
+      return sendConnectorError(reply, err);
+    }
   });
 
   // POST /api/connectors/:id/oauth/start — starts RFC 7636 PKCE OAuth flow

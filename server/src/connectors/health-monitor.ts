@@ -3,6 +3,9 @@ import type { ConnectorStore } from './store.js';
 import type { EncryptedTokenStore } from './token-store.js';
 import type { ConnectorHealthEventRow, ConnectorProbeResult, ConnectorRecoveryAlertCard } from './types.js';
 
+import { ghSignIn, type GhSignIn } from '../adapters/gh-cli.js';
+import { apiKeyService, apiKeyVerdict } from './api-keys.js';
+
 const DEFAULT_PROBE_TIMEOUT_MS = 6_000;
 const MAX_PROBE_BODY_BYTES = 64 * 1024;
 
@@ -116,6 +119,10 @@ export interface ConnectorHealthMonitorOptions {
   onRecoveryAlertUpsert?: (card: ConnectorRecoveryAlertCard) => void;
   /** Optional hook so the host Inbox store automatically clears the alert card on re-auth. */
   onRecoveryAlertResolved?: (fingerprint: string, connectorId: string) => void;
+  /** The GitHub CLI's sign-in, for GitHub connected through it. */
+  ghSignIn?: () => Promise<GhSignIn>;
+  /** Whether Dusk's own settings file still holds a key, for a service connected through it. */
+  settingsFileHasKey?: (serviceId: 'linear' | 'plane') => boolean;
 }
 
 export function recoveryAlertFingerprint(connectorId: string): string {
@@ -137,6 +144,25 @@ export class ConnectorHealthMonitor {
     this.now = opts.now ?? (() => Date.now());
     this.onRecoveryAlertUpsert = opts.onRecoveryAlertUpsert;
     this.onRecoveryAlertResolved = opts.onRecoveryAlertResolved;
+    this.ghSignIn = opts.ghSignIn ?? (() => ghSignIn());
+    this.settingsFileHasKey = opts.settingsFileHasKey ?? (() => false);
+  }
+
+  private readonly ghSignIn: () => Promise<GhSignIn>;
+  private readonly settingsFileHasKey: (serviceId: 'linear' | 'plane') => boolean;
+
+  /** A connection that keeps no token: through the GitHub CLI, or a key in Dusk's own settings file. */
+  private tokenlessMode(connectorId: string): 'gh_cli' | 'settings_file' | null {
+    const mode = this.connectorStore.getConnector(connectorId)?.authMode;
+    return mode === 'gh_cli' || mode === 'settings_file' ? mode : null;
+  }
+
+  private settingsKeyPresent(connectorId: string) {
+    try {
+      return (connectorId === 'linear' || connectorId === 'plane') && this.settingsFileHasKey(connectorId);
+    } catch {
+      return false;
+    }
   }
 
   private toAlertCard(event: ConnectorHealthEventRow): ConnectorRecoveryAlertCard {
@@ -239,6 +265,22 @@ export class ConnectorHealthMonitor {
     const state = this.connectorStore.getConnector(connectorId);
     const meta = this.tokenStore.getTokenMetadata(connectorId, this.now());
 
+    const tokenless = this.tokenlessMode(connectorId);
+    if (!meta.hasToken && tokenless) {
+      if (state?.status === 'disconnected' || state?.status === 'disabled') return { status: 'disconnected', alertCard: null };
+      // The GitHub CLI is asked in the live check. A settings file is read here: a key that went
+      // missing raises the sign-in alert.
+      if (tokenless === 'settings_file' && !this.settingsKeyPresent(connectorId)) {
+        const { card } = this.fileRecoveryAlert(
+          connectorId,
+          'token_revoked',
+          `The ${getConnectorCatalogEntry(connectorId)?.name ?? connectorId} key is no longer in ${connectorId}.env. Add it again, or connect with a key.`
+        );
+        return { status: 'expired', alertCard: card };
+      }
+      return { status: state?.status === 'expired' ? 'expired' : 'connected', alertCard: null };
+    }
+
     if (!meta.hasToken) {
       if (state && (state.status === 'connected' || state.status === 'expired')) {
         const { card } = this.fileRecoveryAlert(
@@ -287,6 +329,66 @@ export class ConnectorHealthMonitor {
     };
   }
 
+  /** Checks a connection that keeps no token: the GitHub CLI's sign-in, or the settings file's key. */
+  private async probeTokenless(
+    connectorId: string,
+    mode: 'gh_cli' | 'settings_file',
+    startMs: number,
+    checkedAt: string,
+    generation: number
+  ): Promise<ConnectorProbeResult> {
+    const entry = getConnectorCatalogEntry(connectorId)!;
+    let ok: boolean;
+    let account: string | null = null;
+    if (mode === 'gh_cli') {
+      const gh = await this.ghSignIn().catch(() => ({ installed: true, login: null, unknown: true }));
+      // Without the gh command, or without a clear answer from it, nothing is concluded: no alert.
+      if (!gh.installed || ('unknown' in gh && gh.unknown)) {
+        const current = this.connectorStore.getConnector(connectorId)?.status;
+        const status = current && current !== 'disabled' ? current : 'connected';
+        return {
+          connectorId, ok: false, status, latencyMs: Math.max(0, this.now() - startMs), checkedAt,
+          summary: 'The GitHub CLI could not be checked right now.', needsReconnect: false, alertCard: null,
+        };
+      }
+      ok = Boolean(gh.login);
+      account = gh.login;
+    } else {
+      ok = this.settingsKeyPresent(connectorId);
+    }
+    const latencyMs = Math.max(0, this.now() - startMs);
+    if (this.connectorStore.getGeneration(connectorId) !== generation || this.tokenlessMode(connectorId) !== mode) {
+      return {
+        connectorId, ok: false, status: 'disconnected', latencyMs, checkedAt,
+        summary: `${entry.name} was disconnected while it was being checked.`, needsReconnect: false, alertCard: null,
+      };
+    }
+    if (!ok) {
+      const { card } = this.fileRecoveryAlert(
+        connectorId,
+        'token_revoked',
+        mode === 'gh_cli'
+          ? `The GitHub CLI is no longer signed in. Run gh auth login, or connect ${entry.name} with a token.`
+          : `The ${entry.name} key is no longer in ${connectorId}.env. Add it again, or connect with a key.`
+      );
+      return { connectorId, ok: false, status: 'expired', latencyMs, checkedAt, summary: card.summary, needsReconnect: true, alertCard: card };
+    }
+    this.connectorStore.upsertConnector({
+      id: connectorId,
+      tier: 'tier_b',
+      status: 'connected',
+      ...(account ? { accountLabel: account } : {}),
+      lastProbeAt: checkedAt,
+      lastProbeOk: true,
+      lastProbeLatencyMs: latencyMs,
+      lastProbeError: null,
+      updatedAt: checkedAt,
+    });
+    this.clearRecoveryAlert(connectorId, false);
+    const summary = mode === 'gh_cli' ? `GitHub CLI signed in as ${account}.` : `Key found in ${connectorId}.env.`;
+    return { connectorId, ok: true, status: 'connected', latencyMs, checkedAt, summary, needsReconnect: false, alertCard: null };
+  }
+
   /**
    * Runs a live health probe against the connector's configured probe endpoint.
    * Never leaks access tokens in logs, errors, or probe summaries.
@@ -315,6 +417,9 @@ export class ConnectorHealthMonitor {
             alertCard: null,
           }
         : null;
+
+    const tokenless = token ? null : this.tokenlessMode(entry.id);
+    if (tokenless) return this.probeTokenless(entry.id, tokenless, startMs, checkedAt, generation);
 
     if (!token) {
       return {
@@ -378,17 +483,20 @@ export class ConnectorHealthMonitor {
     }
 
     try {
-      const headers: Record<string, string> = {
+      const keyService = token.authMode === 'api_key' ? apiKeyService(entry.id) : undefined;
+      const keyRequest = keyService?.request(token.accessToken, token.settings ?? {});
+      const headers: Record<string, string> = keyRequest?.headers ?? {
         ...(entry.healthProbe.headers ?? {}),
         Authorization: `${token.tokenType} ${token.accessToken}`,
       };
-      const body =
-        entry.id === 'linear'
+      const body = keyRequest
+        ? keyRequest.body
+        : entry.id === 'linear'
           ? JSON.stringify({ query: '{ viewer { id } }' })
           : undefined;
       const response = await this.probeTransport.probe({
-        url: entry.healthProbe.url,
-        method: entry.healthProbe.method,
+        url: keyRequest?.url ?? entry.healthProbe.url,
+        method: keyRequest?.method ?? entry.healthProbe.method,
         headers,
         body,
         timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
@@ -397,16 +505,25 @@ export class ConnectorHealthMonitor {
       const stale = disconnectedMeanwhile(latencyMs);
       if (stale) return stale;
 
+      const keyVerdict = keyService ? apiKeyVerdict(entry.id, response, token.settings ?? {}) : null;
       const verdict =
-        entry.healthProbe.bodyCheck === 'slack_ok' && entry.healthProbe.expectedStatuses.includes(response.status)
-          ? slackProbeVerdict(response.body)
-          : ({ kind: 'ok' } as const);
+        keyVerdict
+          ? keyVerdict.ok
+            ? ({ kind: 'ok' } as const)
+            : keyVerdict.refused
+              ? ({ kind: 'auth', code: 'key_refused' } as const)
+              : ({ kind: 'error', code: `http_${response.status}` } as const)
+          : entry.healthProbe.bodyCheck === 'slack_ok' && entry.healthProbe.expectedStatuses.includes(response.status)
+            ? slackProbeVerdict(response.body)
+            : ({ kind: 'ok' } as const);
 
       if (verdict.kind === 'auth') {
         const { card } = this.fileRecoveryAlert(
           entry.id,
           verdict.code === 'token_expired' ? 'token_expired' : 'token_revoked',
-          `${entry.name} refused the session (${verdict.code}). Sign in again to resume sync.`
+          keyVerdict
+            ? `${entry.name} no longer accepts the key. Connect it again with a new key.`
+            : `${entry.name} refused the session (${verdict.code}). Sign in again to resume sync.`
         );
         return {
           connectorId: entry.id,
@@ -438,7 +555,7 @@ export class ConnectorHealthMonitor {
         };
       }
 
-      const ok = entry.healthProbe.expectedStatuses.includes(response.status) && verdict.kind === 'ok';
+      const ok = (keyVerdict ? keyVerdict.ok : entry.healthProbe.expectedStatuses.includes(response.status)) && verdict.kind === 'ok';
       if (ok) {
         this.connectorStore.upsertConnector({
           id: entry.id,

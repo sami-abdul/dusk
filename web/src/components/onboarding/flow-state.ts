@@ -82,11 +82,6 @@ export function preferencesPatch(prefs: OnboardingPreferences): OnboardingPrefer
     quietHours: { ...prefs.quietHours },
     alerts: { ...prefs.alerts },
     workspaceOverrides: prefs.workspaceOverrides.map((o) => ({ ...o })),
-    connectorIntents: {
-      reuseT3: [...prefs.connectorIntents.reuseT3],
-      oauth: [...prefs.connectorIntents.oauth],
-      mcpFileImportRequested: prefs.connectorIntents.mcpFileImportRequested,
-    },
   };
 }
 
@@ -117,9 +112,9 @@ export function errorMessage(err: unknown, fallback: string): string {
 }
 
 /** Choices kept as objects, which another window can change one key at a time. */
-const NESTED_CHOICES = new Set<string>(['quietHours', 'alerts', 'connectorIntents']);
+const NESTED_CHOICES = new Set<string>(['quietHours', 'alerts']);
 const PREFERENCE_KEYS: readonly (keyof OnboardingPreferences)[] = [
-  'maintenanceModel', 'quietHours', 'alerts', 'workspaceOverrides', 'connectorIntents',
+  'maintenanceModel', 'quietHours', 'alerts', 'workspaceOverrides',
 ];
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);

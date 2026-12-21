@@ -920,64 +920,48 @@
 }
 
 /* Screen 4: connectors */
-.onb-privacy {
-  display: inline-flex;
-  align-items: flex-start;
-  gap: 7px;
-  font-size: 12px;
-  line-height: 1.45;
-  padding: 7px 10px;
-  border-radius: 12px;
-  background: var(--ok-soft);
-  color: var(--ok-ink);
-  font-weight: 560;
-  max-width: 300px;
-}
-.onb-privacy svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 1px; }
-.onb-conn-group { margin-top: 10px; }
-.onb-conn-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-.onb-tile {
-  appearance: none;
-  position: relative;
-  text-align: left;
+.onb-check {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 380px;
+  padding: 12px 13px;
+  border-radius: 14px;
   border: 1px solid var(--hairline);
   background: var(--surface-raised);
-  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.onb-check-head { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
+.onb-check-head svg { width: 15px; height: 15px; color: var(--brand-ink); }
+.onb-check-intro { color: var(--ink-secondary); margin: 0; }
+.onb-check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.onb-check-list li { display: grid; gap: 1px; color: var(--ink-secondary); }
+.onb-check-list li[data-state="found"] { color: var(--ok-ink); }
+.onb-check-label { font-weight: 620; color: var(--ink); }
+.onb-check-note { margin: 0; padding: 7px 9px; border-radius: 10px; background: var(--u-high-soft); color: var(--u-high-ink); }
+.onb-check .onb-btn { align-self: flex-start; }
+.onb-svc-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.onb-svc {
+  border: 1px solid var(--hairline);
+  background: var(--surface-raised);
   border-radius: 12px;
   padding: 8px 9px;
-  cursor: pointer;
-  font: inherit;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  transition: transform 120ms ease, border-color 140ms ease, background-color 140ms ease;
 }
-.onb-tile:hover { transform: translateY(-1px); border-color: color-mix(in oklab, var(--brand) 55%, transparent); }
-.onb-tile[aria-pressed="true"] {
-  border-color: var(--ok-edge);
-  background: linear-gradient(145deg, var(--ok-soft), var(--surface-raised) 65%);
-}
-.onb-tile-badge {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 2px 6px rgb(18 24 42 / 0.14);
-}
-.onb-tile strong { display: block; font-size: 12px; line-height: 1.2; }
-.onb-tile-sub { display: block; font-size: 10.5px; color: var(--ink-tertiary); margin-top: 1px; }
-.onb-tile[aria-pressed="true"] .onb-tile-sub { color: var(--ok-ink); font-weight: 600; }
-.onb-tile .onb-scope { display: inline-block; margin: 3px 0 0; }
-.onb-tile-check { position: absolute; top: 6px; right: 6px; width: 13px; height: 13px; color: var(--ok-ink); }
-.onb-scope { margin-left: auto; font-size: 9.5px; font-weight: 650; padding: 1px 6px; border-radius: 99px; background: var(--brand-soft); color: var(--brand-ink); white-space: nowrap; }
-.onb-empty { font-size: 12px; color: var(--ink-tertiary); padding: 8px 10px; border-radius: 11px; border: 1px dashed var(--hairline-strong); }
+.onb-svc[data-status="connected"] { border-color: var(--ok-edge); }
+.onb-svc-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.onb-svc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.onb-svc-text strong { font-size: 12.5px; line-height: 1.2; }
+.onb-svc-sub { font-size: 11px; color: var(--ink-tertiary); margin: 1px 0 0; }
+.onb-svc-hint { font-size: 10.5px; color: var(--brand-ink); margin-top: 1px; }
+.onb-svc-panel { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hairline); }
+.onb-svc-form { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.onb-svc-field { display: grid; gap: 3px; font-size: 11px; font-weight: 600; color: var(--ink-secondary); }
+.onb-svc-help { font-size: 11px; color: var(--ink-tertiary); margin: 0; line-height: 1.4; }
+.onb-svc-help a { color: var(--brand-ink); font-weight: 600; display: inline-flex; align-items: center; gap: 2px; }
+.onb-svc-help a svg { width: 11px; height: 11px; }
+.onb-svc-form .onb-btn { align-self: flex-start; }
+.onb-foot-note { font-size: 11px; color: var(--ink-tertiary); }
 
 /* Screen 5: alerts, the phone and the QR dock */
 .onb-quiet {

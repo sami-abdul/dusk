@@ -38,7 +38,6 @@ import {
   type OnboardingPreferencesPatch,
   type OnboardingStateDto,
   type OnboardingStatePatch,
-  type T3McpSummary,
 } from './onboarding-types';
 import { QuietHoursMobileStep } from './QuietHoursMobileStep';
 import { completedCount } from './sample-inbox';
@@ -96,8 +95,6 @@ export interface OnboardingFlowProps {
    * screen and T3 was found here; a failure keeps the screen open once, with the reason.
    */
   onConnectLocal?: () => Promise<string | void>;
-  /** MCP servers already paired in T3, from the connectors work. */
-  t3Mcps?: readonly T3McpSummary[];
 }
 
 const STAGE_VARIANTS = {
@@ -126,7 +123,6 @@ export function OnboardingFlow({
   thisDevice,
   profileMessage,
   onConnectLocal,
-  t3Mcps,
 }: OnboardingFlowProps) {
   const firstRun = mode === 'first-run';
   const touch = useTouchPrimary();
@@ -504,9 +500,6 @@ export function OnboardingFlow({
       screen = (
         <ConnectorsStep
           mode={mode}
-          intents={flow.prefs.connectorIntents}
-          t3Mcps={t3Mcps}
-          onPrefsChange={updatePrefs}
           touch={touch}
           onContinue={next}
           onBack={back}

@@ -325,16 +325,21 @@ describe('ConnectorsView', () => {
     await act(async () => root!.render(<Capture />));
   }
 
-  it('marks the accounts picked in setup until they are connected', () => {
+  it('shows each service logo and how a connected account was connected', () => {
+    const overview = {
+      ...SAMPLE_OVERVIEW,
+      connectors: SAMPLE_OVERVIEW.connectors.map((c) =>
+        c.id === 'github' ? { ...c, authMode: 'gh_cli' as const, accountLabel: 'octocat' } : c
+      ),
+    };
     const html = renderToStaticMarkup(
       <FluidProvider>
-        <ConnectorsView workspaces={WORKSPACES} initialOverview={SAMPLE_OVERVIEW} setupPicks={['linear', 'github']} />
+        <ConnectorsView workspaces={WORKSPACES} initialOverview={overview} />
       </FluidProvider>
     );
-    // Linear is still disconnected; GitHub is already connected, so it needs no reminder.
-    expect(html).toContain('data-setup-pick="linear"');
-    expect(html).not.toContain('data-setup-pick="github"');
-    expect(html.match(/Picked in setup/g)).toHaveLength(1);
+    expect(html).toContain('data-service-logo="github"');
+    expect(html).toContain('through the GitHub CLI');
+    expect(html).not.toContain('Picked in setup');
   });
 
   it('labels a local demo connection so it never passes for a linked account', () => {

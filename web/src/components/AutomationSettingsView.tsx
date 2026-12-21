@@ -465,8 +465,6 @@ export interface AutomationSettingsViewProps {
   intro?: ReactNode;
   /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
   initialSection?: SettingsSectionId;
-  /** Accounts picked on setup's tools screen, marked in Connectors until they are connected. */
-  connectorSetupPicks?: readonly string[];
 }
 
 /**
@@ -485,7 +483,6 @@ export function AutomationSettingsView({
   onOpenHealth,
   intro,
   initialSection,
-  connectorSetupPicks,
 }: AutomationSettingsViewProps) {
   // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
@@ -689,7 +686,6 @@ export function AutomationSettingsView({
               workspaces={snapshot.workspaces}
               hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
               onOpenHealth={onOpenHealth}
-              setupPicks={connectorSetupPicks}
             />
           </Suspense>
         </TabsPanel>

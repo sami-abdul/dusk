@@ -79,49 +79,25 @@ describe('a fresh host', () => {
   });
 });
 
-describe('setup choices on the tools screen', () => {
-  const listed = ['linear', '@team/docs', 'already-on'];
-
-  it('turn on the picked T3 servers and leave OAuth accounts to their consent screen', async () => {
+describe('setup on the tools screen', () => {
+  it('turns on no T3 server and links no account when setup is committed', async () => {
     const provider: T3McpProvider = {
-      listRegisteredServers: async () => ({ available: true, servers: listed.map(server) }),
+      listRegisteredServers: async () => ({ available: true, servers: ['linear'].map(server) }),
     };
     const { app } = await start({ t3McpProvider: provider });
-    await app.inject({ method: 'POST', url: '/api/connectors/t3-mcp/already-on/toggle', payload: { enabled: true } });
-
-    const done = await app.inject({
-      method: 'POST', url: '/api/onboarding/complete',
-      payload: { preferences: { connectorIntents: { reuseT3: ['linear', '@team/docs', 'already-on', 'gone'], oauth: ['github'] } } },
-    });
+    const done = await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: {} });
     expect(done.statusCode).toBe(200);
     expect(done.json()).toMatchObject({ applied: true, applyError: null });
-
     const overview = (await app.inject({ method: 'GET', url: '/api/connectors' })).json() as ConnectorsOverviewResponse;
-    const enabled = Object.fromEntries(overview.t3Bridge.servers.map((entry) => [entry.name, entry.enabled]));
-    expect(enabled).toEqual({ linear: true, '@team/docs': true, 'already-on': true });
-    expect(overview.connectors.find((item) => item.id === 'github')?.status).toBe('disconnected');
+    expect(overview.t3Bridge.servers.map((entry) => entry.enabled)).toEqual([false]);
+    expect(overview.connectors.every((item) => item.status === 'disconnected')).toBe(true);
   });
 
-  it('say which server could not be turned on, and keep the saved choices', async () => {
-    let calls = 0;
-    const provider: T3McpProvider = {
-      listRegisteredServers: async () => {
-        calls += 1;
-        if (calls > 1) throw new Error('T3 went away');
-        return { available: true, servers: listed.map(server) };
-      },
-    };
-    const { app } = await start({ t3McpProvider: provider });
-    const done = await app.inject({
-      method: 'POST', url: '/api/onboarding/complete',
-      payload: { preferences: { connectorIntents: { reuseT3: ['linear'] } } },
-    });
-    expect(done.statusCode).toBe(200);
-    expect(done.json()).toMatchObject({
-      applied: false,
-      applyError: expect.stringContaining('linear could not be turned on'),
-      state: { status: 'completed', committedPreferences: { connectorIntents: { reuseT3: ['linear'] } } },
-    });
+  it('loads preferences an earlier build saved with connector picks', async () => {
+    const { coercePreferences } = await import('../onboarding/store.js');
+    const loaded = coercePreferences({ alerts: { urgentFailures: false }, connectorIntents: { reuseT3: ['linear'], oauth: ['github'] } });
+    expect(loaded).not.toHaveProperty('connectorIntents');
+    expect(loaded.alerts.urgentFailures).toBe(false);
   });
 });
 

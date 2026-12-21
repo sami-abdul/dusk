@@ -1294,7 +1294,6 @@ export function App() {
                   <AutomationSettingsView
                     key={settingsSection}
                     initialSection={settingsSection}
-                    connectorSetupPicks={onboarding.state?.committedPreferences?.connectorIntents.oauth}
                     snapshot={snapshot}
                     providerCatalog={providerCatalog}
                     onRefreshCatalog={refreshProviderCatalog}
@@ -1488,7 +1487,6 @@ export function App() {
                     thisDevice={onboardingSources.thisDevice}
                     profileMessage={onboardingSources.profileMessage}
                     onConnectLocal={onboardingSources.onConnectLocal}
-                    t3Mcps={onboardingSources.t3Mcps}
                   />
                 </Suspense>
               </ChunkErrorBoundary>

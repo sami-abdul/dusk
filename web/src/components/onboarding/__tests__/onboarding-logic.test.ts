@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { chosenCount, monogram, NO_CONNECTORS, OAUTH_CONNECTORS, toggleOAuth, toggleReuse } from '../connectors';
 import {
   chooseRoute,
   emptyMapSelection,
@@ -207,28 +206,6 @@ describe('environments map', () => {
   });
 });
 
-describe('connectors', () => {
-  it('toggles intents without touching the others', () => {
-    let intents = { ...NO_CONNECTORS };
-    intents = { ...intents, ...toggleOAuth(intents, 'github') };
-    intents = { ...intents, ...toggleReuse(intents, 'tracker') };
-    expect(intents).toEqual({ reuseT3: ['tracker'], oauth: ['github'], mcpFileImportRequested: false });
-    expect(chosenCount({ ...intents, mcpFileImportRequested: true })).toBe(3);
-    expect(toggleOAuth(intents, 'github')).toEqual({ oauth: [] });
-  });
-
-  it('offers GitHub, Linear, Gmail and Slack with read-only or draft-only scopes', () => {
-    expect(OAUTH_CONNECTORS.map((c) => [c.id, c.scope])).toEqual([
-      ['github', 'Read-only'],
-      ['linear', 'Read-only'],
-      ['gmail', 'Draft-only'],
-      ['slack', 'Draft-only'],
-    ]);
-    expect(monogram('Issue tracker')).toBe('IT');
-    expect(monogram('docs')).toBe('Do');
-  });
-});
-
 describe('pairing helpers', () => {
   it('draws runs of dark modules inside the quiet zone', () => {
     expect(qrPath(['0110', '1000'])).toBe('M5 4h2v1h-2zM4 5h1v1h-1z');
@@ -290,7 +267,7 @@ describe('flow state', () => {
     expect(withTimeZone({ ...prefs, quietHours: { ...prefs.quietHours, timezone: 'UTC' } }, 'Asia/Karachi').quietHours.timezone).toBe('UTC');
     expect(withTimeZone(defaultOnboardingPreferences(), null).quietHours.timezone).toBeNull();
     const patch = preferencesPatch(prefs);
-    expect(Object.keys(patch).sort()).toEqual(['alerts', 'connectorIntents', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
+    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
     expect(mergePreferences(defaultOnboardingPreferences(), patch)).toEqual(prefs);
   });
 

@@ -134,7 +134,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   });
 
   app.patch('/api/onboarding/state', async (req, reply) => {
-    const body = onboardingStatePatchSchema.parse(req.body ?? {});
+    // A tab still running the build before tool intents were removed sends `connectorIntents`.
+    // It is dropped here so that tab keeps saving until it reloads.
+    const raw = (req.body ?? {}) as Record<string, unknown>;
+    const { connectorIntents: _gone, ...rest } = raw && typeof raw === 'object' ? raw : {};
+    const body = onboardingStatePatchSchema.parse(rest);
     try {
       return { ok: true, state: dto(deps.store.patch(body)) };
     } catch (err) {
@@ -154,7 +158,12 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   });
 
   app.post('/api/onboarding/complete', async (req, reply) => {
-    const body = onboardingCompleteSchema.parse(req.body ?? {});
+    const rawComplete = (req.body ?? {}) as { preferences?: Record<string, unknown> };
+    if (rawComplete.preferences && typeof rawComplete.preferences === 'object') {
+      const { connectorIntents: _old, ...prefs } = rawComplete.preferences;
+      rawComplete.preferences = prefs;
+    }
+    const body = onboardingCompleteSchema.parse(rawComplete);
     let result: ReturnType<OnboardingStore['complete']>;
     try {
       result = deps.store.complete(body);

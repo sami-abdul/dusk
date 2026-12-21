@@ -41,6 +41,9 @@ import {
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import type { WorkspaceDefinition } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import type { ConnectorSetupService, ConnectRequest } from '@dusk/shared';
+import { ConnectPanel, type ConnectValues } from './ConnectPanel';
+import { ServiceLogo } from './service-logos';
 
 export interface ConnectorsViewProps {
   workspaces: WorkspaceDefinition[];
@@ -49,8 +52,22 @@ export interface ConnectorsViewProps {
   /** Optional preloaded state (primarily for deterministic testing or SSR hydration). */
   initialOverview?: ConnectorsOverviewResponse | null;
   onOpenHealth?: () => void;
-  /** Accounts the operator picked in setup. Each still waits for its own consent here. */
-  setupPicks?: readonly string[];
+}
+
+/** How a connected account was connected, in words. */
+export function connectedVia(authMode: ConnectorPublicItem['authMode'], id: string): string | null {
+  switch (authMode) {
+    case 'gh_cli':
+      return 'through the GitHub CLI';
+    case 'settings_file':
+      return `with the key in ${id}.env`;
+    case 'api_key':
+      return 'with a key';
+    case 'oauth_pkce':
+      return 'with sign-in';
+    default:
+      return null;
+  }
 }
 
 function statusMeta(status: ConnectorPublicItem['status']): { label: string; tone: Tone } {
@@ -66,13 +83,6 @@ function statusMeta(status: ConnectorPublicItem['status']): { label: string; ton
     default:
       return { label: 'Not connected', tone: 'neutral' };
   }
-}
-
-function connectorIcon(id: string, category: ConnectorPublicItem['category']) {
-  if (id === 'gmail' || id === 'missive' || id === 'outlook-zoho') return Mail;
-  if (id === 'slack' || id === 'whatsapp-bridge') return MessageSquare;
-  if (id === 'github' || id === 'gitlab') return GitBranch;
-  return category === 'client_and_team_comms' ? MessageSquare : Plug;
 }
 
 function formatWorkspaceSummary(
@@ -190,7 +200,6 @@ export function ConnectorsView({
   hiddenWorkspaceIds = [],
   initialOverview = null,
   onOpenHealth,
-  setupPicks = [],
 }: ConnectorsViewProps) {
   const [overview, setOverview] = useState<ConnectorsOverviewResponse | null>(initialOverview);
   const [loading, setLoading] = useState(initialOverview === null);
@@ -247,11 +256,21 @@ export function ConnectorsView({
     });
   }, []);
 
+  const [setupServices, setSetupServices] = useState<Record<string, ConnectorSetupService>>({});
+  const [connectOpen, setConnectOpen] = useState<string | null>(null);
+  const [connectValues, setConnectValues] = useState<Record<string, ConnectValues>>({});
+  const [connectError, setConnectError] = useState<Record<string, string>>({});
+
   const refreshOverview = useCallback(async () => {
     try {
       setError(null);
       const data = await connectorsApi.getOverview();
       setOverview(data);
+      // The ways each service can be connected here. Without them, Connect starts OAuth as before.
+      connectorsApi.getSetup().then(
+        (setup) => Array.isArray(setup?.services) && setSetupServices(Object.fromEntries(setup.services.map((s) => [s.id, s]))),
+        () => undefined
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load connectors');
     } finally {
@@ -333,6 +352,26 @@ export function ConnectorsView({
         toast.error(`Could not start ${connector.name} sign-in`, {
           description: err instanceof Error ? err.message : 'OAuth error',
         });
+      } finally {
+        setBusy(connector.id, false);
+      }
+    },
+    [refreshOverview, setBusy]
+  );
+
+  const handleConnectWith = useCallback(
+    async (connector: Pick<ConnectorPublicItem, 'id' | 'name'>, request: ConnectRequest) => {
+      setBusy(connector.id, true);
+      setConnectError(({ [connector.id]: _drop, ...rest }) => rest);
+      try {
+        const { service } = await connectorsApi.connect(connector.id, request);
+        setSetupServices((prev) => ({ ...prev, [service.id]: service }));
+        setConnectOpen(null);
+        setConnectValues(({ [connector.id]: _done, ...rest }) => rest);
+        toast.success(`${connector.name} connected`);
+        await refreshOverview();
+      } catch (err) {
+        setConnectError((prev) => ({ ...prev, [connector.id]: err instanceof Error ? err.message : 'Could not connect.' }));
       } finally {
         setBusy(connector.id, false);
       }
@@ -546,7 +585,6 @@ export function ConnectorsView({
   };
 
   const renderTierBRow = (connector: ConnectorPublicItem) => {
-    const Icon = connectorIcon(connector.id, connector.category);
     const status = statusMeta(connector.status);
     const isConnected = connector.status === 'connected';
     const isExpired = connector.status === 'expired';
@@ -562,8 +600,8 @@ export function ConnectorsView({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 flex-1 items-start gap-3">
-            <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--hairline)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]">
-              <Icon className="size-4" aria-hidden />
+            <div className="mt-0.5">
+              <ServiceLogo id={connector.id} name={connector.name} />
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -571,11 +609,6 @@ export function ConnectorsView({
                   {connector.name}
                 </span>
                 <ToneBadge tone={status.tone}>{status.label}</ToneBadge>
-                {connector.status === 'disconnected' && setupPicks.includes(connector.id) && (
-                  <ToneBadge tone="brand" data-setup-pick={connector.id}>
-                    Picked in setup
-                  </ToneBadge>
-                )}
                 {/* Without an OAuth client ID the server links a local stand-in that reaches no provider. */}
                 {connector.status !== 'disconnected' && connector.authMode === 'local_demo' && (
                   <ToneBadge tone="neutral" data-local-demo={connector.id}>
@@ -631,8 +664,26 @@ export function ConnectorsView({
               </div>
               {connector.accountLabel && (isConnected || isExpired) && (
                 <div className="mt-1.5 text-[11.5px] text-[var(--ink-tertiary)]">
-                  Session: <span className="text-[var(--ink-secondary)]">{connector.accountLabel}</span>
+                  {connector.authMode === 'settings_file' ? 'Connected' : 'Session:'}{' '}
+                  {connector.authMode !== 'settings_file' && (
+                    <span className="text-[var(--ink-secondary)]">{connector.accountLabel}</span>
+                  )}
+                  {connectedVia(connector.authMode, connector.id) && (
+                    <span data-connected-via={connector.authMode}> {connectedVia(connector.authMode, connector.id)}</span>
+                  )}
                 </div>
+              )}
+              {connectOpen === connector.id && setupServices[connector.id] && (
+                <ConnectPanel
+                  id={`connect-panel-${connector.id}`}
+                  service={setupServices[connector.id]}
+                  values={connectValues[connector.id] ?? {}}
+                  onValues={(next) => setConnectValues((prev) => ({ ...prev, [connector.id]: next }))}
+                  busy={rowBusy}
+                  error={connectError[connector.id] ?? null}
+                  onConnect={(request) => void handleConnectWith(connector, request)}
+                  onSignIn={() => void handleConnect(connector)}
+                />
               )}
               {connector.probe.error && (
                 <p className="mt-1.5 text-[11.5px] text-[var(--u-urgent-ink)]">
@@ -685,9 +736,14 @@ export function ConnectorsView({
                 leadingIcon={KeyRound}
                 loading={rowBusy}
                 data-connect-connector={connector.id}
-                onClick={() => void handleConnect(connector)}
+                aria-expanded={setupServices[connector.id] ? connectOpen === connector.id : undefined}
+                onClick={() =>
+                  setupServices[connector.id]
+                    ? setConnectOpen(connectOpen === connector.id ? null : connector.id)
+                    : void handleConnect(connector)
+                }
               >
-                {isExpired ? 'Reconnect' : 'Connect'}
+                {connectOpen === connector.id ? 'Close' : isExpired ? 'Reconnect' : 'Connect'}
               </Button>
             )}
           </div>

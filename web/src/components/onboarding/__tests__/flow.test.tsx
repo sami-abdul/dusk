@@ -113,7 +113,6 @@ describe('the setup flow', () => {
     expect(importStep.scan).toMatchObject({ status: 'ready' });
     await call(importStep.onPrefsChange, { workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }] });
     await call(byType(flow.view(), ImportPreviewStep).onContinue);
-    await call(byType(flow.view(), ConnectorsStep).onPrefsChange, { connectorIntents: { oauth: ['github'] } });
     await call(byType(flow.view(), ConnectorsStep).onContinue);
     expect(flow.markup()).toContain('5 of 5');
 
@@ -126,7 +125,6 @@ describe('the setup flow', () => {
         quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
         alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
         workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
-        connectorIntents: { reuseT3: [], oauth: ['github'], mcpFileImportRequested: false },
       },
       expectedVersion: 1,
     });

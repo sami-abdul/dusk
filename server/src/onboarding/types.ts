@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import {
-  INSTALL_KINDS, OAUTH_CONNECTOR_IDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT, findMergeCycle,
-  normalizeClusterLabel, T3_MCP_SERVER_NAME_PATTERN,
-  type AlertPreferences, type ConnectorIntents, type MaintenanceModelConfig, type OnboardingCompleteInput,
+  INSTALL_KINDS, ONBOARDING_STATUSES, ONBOARDING_STEP_COUNT, findMergeCycle,
+  normalizeClusterLabel,
+  type AlertPreferences, type MaintenanceModelConfig, type OnboardingCompleteInput,
   type OnboardingPreferences, type OnboardingPreferencesPatch, type OnboardingStatePatch, type QuietHoursConfig,
   type MobilePairRedeemRequest, type ScanPreviewRequest, type WorkspaceClusterOverride,
 } from '@dusk/shared/types';
@@ -14,11 +14,11 @@ import { EFFORT_PATTERN } from '../services/automation-llm.js';
  * file holds the server's request validation, and `satisfies` keeps each schema equal to its type.
  */
 export {
-  ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, OAUTH_CONNECTOR_IDS, defaultOnboardingPreferences, findMergeCycle,
+  ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, defaultOnboardingPreferences, findMergeCycle,
 } from '@dusk/shared/types';
 export type {
-  AlertPreferences, ConnectorIntents, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
-  MobilePairRedeemRequest, MobilePairSession, OAuthConnectorId, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
+  AlertPreferences, InstallKind, MaintenanceModelCandidate, MaintenanceModelConfig,
+  MobilePairRedeemRequest, MobilePairSession, OnboardingCompleteInput, OnboardingPreferences, OnboardingPreferencesPatch,
   OnboardingStateDto, OnboardingStatePatch, OnboardingStatus, OnboardingStepId, QuietHoursConfig,
   ScanPreviewRequest, ScanPreviewResult, WorkspaceCluster, WorkspaceClusterOverride,
 } from '@dusk/shared/types';
@@ -134,30 +134,12 @@ export const workspaceOverridesSchema = z
     }
   });
 
-const uniqueStrings = <T extends string>(values: T[]) => Array.from(new Set(values));
-
-/**
- * What the operator asked for on the connectors screen. Recording intent only: the connectors
- * platform performs any OAuth or MCP import, each behind its own consent step.
- */
-export const connectorIntentsSchema = z
-  .object({
-    reuseT3: z
-      .array(z.string().regex(T3_MCP_SERVER_NAME_PATTERN, 'Invalid MCP id'))
-      .max(50)
-      .transform(uniqueStrings),
-    oauth: z.array(z.enum(OAUTH_CONNECTOR_IDS)).max(OAUTH_CONNECTOR_IDS.length).transform(uniqueStrings),
-    mcpFileImportRequested: z.boolean(),
-  })
-  .strict() satisfies z.ZodType<ConnectorIntents>;
-
 export const onboardingPreferencesSchema = z
   .object({
     maintenanceModel: maintenanceModelConfigSchema.nullable(),
     quietHours: quietHoursConfigSchema,
     alerts: alertPreferencesSchema,
     workspaceOverrides: workspaceOverridesSchema,
-    connectorIntents: connectorIntentsSchema,
   })
   .strict() satisfies z.ZodType<OnboardingPreferences>;
 
@@ -167,14 +149,6 @@ export const onboardingPreferencesPatchSchema = z
     quietHours: quietHoursConfigSchema.partial().strict().optional(),
     alerts: alertPreferencesSchema.partial().strict().optional(),
     workspaceOverrides: workspaceOverridesSchema.optional(),
-    connectorIntents: z
-      .object({
-        reuseT3: connectorIntentsSchema.shape.reuseT3.optional(),
-        oauth: connectorIntentsSchema.shape.oauth.optional(),
-        mcpFileImportRequested: z.boolean().optional(),
-      })
-      .strict()
-      .optional(),
   })
   .strict() satisfies z.ZodType<OnboardingPreferencesPatch>;
 
