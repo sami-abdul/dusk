@@ -1,7 +1,7 @@
 import { CONNECTOR_CATALOG } from '../connectors/catalog.js';
 import type { ConnectorRouteDeps } from '../connectors/routes.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
-import type { RuntimeConfig } from '../types.js';
+import type { CommsItem, RuntimeConfig } from '../types.js';
 import { connectorCredentialSource } from './credentials.js';
 import { collectLinkedAccounts, refusedSummary, type LinkedFeedResult } from './feed.js';
 import { messageReaders } from './messages.js';
@@ -16,6 +16,8 @@ export * from './readers.js';
 
 /** What the sync pass asks of linked accounts. */
 export interface LinkedAccountsProvider {
+  /** Renew expired grants before the readers take their credential snapshots. */
+  refreshExpired?(): Promise<void>;
   /** Linear and Plane keys from linked accounts, for the tracker collectors. */
   trackerAccess(): { linear: LinkedTrackerAccess | null; plane: LinkedTrackerAccess | null };
   /** Reads every other linked account and returns its cards, health and sign-in alerts. */
@@ -25,6 +27,8 @@ export interface LinkedAccountsProvider {
 }
 
 export interface LinkedAccountsOptions {
+  openMessages?: () => CommsItem[];
+  now?: () => number;
   http?: LinkedHttp;
   ghApi?: GhApi;
   /** More readers by connector id, such as chat and mail. They join the code-host readers. */
@@ -33,13 +37,36 @@ export interface LinkedAccountsOptions {
 }
 
 export function createLinkedAccountsProvider(
-  runtime: Pick<ConnectorRouteDeps, 'connectorStore' | 'tokenStore' | 'healthMonitor'>,
+  runtime: Pick<ConnectorRouteDeps, 'connectorStore' | 'tokenStore' | 'healthMonitor' | 'oauthManager'>,
   opts: LinkedAccountsOptions = {}
 ): LinkedAccountsProvider {
   const credentials =
-    opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore });
-  const readers = { ...CODE_HOST_READERS, ...messageReaders(id => runtime.connectorStore.getGeneration(id)), ...opts.readers };
+    opts.credentials ?? connectorCredentialSource({ connectorStore: runtime.connectorStore, tokenStore: runtime.tokenStore, now: opts.now });
+  const readers: Record<string, LinkedReader> = {
+    ...CODE_HOST_READERS,
+    ...messageReaders(id => runtime.connectorStore.getGeneration(id), opts.openMessages),
+    ...opts.readers,
+  };
+  const attempted = new Map<string, string>();
   return {
+    async refreshExpired() {
+      // Refresh before the tracker and messaging readers take their credential snapshots.
+      // A missing or rejected refresh token still goes through the sign-in alert path.
+      await Promise.all(CONNECTOR_CATALOG.map(async entry => {
+        if (!readers[entry.id] && entry.id !== 'linear' && entry.id !== 'plane') return;
+        const state = runtime.connectorStore.getConnector(entry.id);
+        if (!entry.oauth?.supportsRefresh || state?.authMode !== 'oauth_pkce' ||
+            (state.status !== 'connected' && state.status !== 'expired')) return;
+        const token = runtime.tokenStore.getToken(entry.id);
+        if (token?.refreshToken && token.expiresAt && Date.parse(token.expiresAt) <= (opts.now ?? Date.now)()) {
+          // Do not retry a refused grant on every poll. A new sign-in or expiry permits renewal.
+          const grant = runtime.connectorStore.getGeneration(entry.id) + ':' + token.expiresAt;
+          if (attempted.get(entry.id) === grant) return;
+          attempted.set(entry.id, grant);
+          await runtime.oauthManager.refreshToken(entry.id).catch(() => undefined);
+        }
+      }));
+    },
     trackerAccess() {
       const all = credentials.list();
       const linear = all.find((c) => c.connectorId === 'linear');

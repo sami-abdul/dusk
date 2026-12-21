@@ -32,7 +32,10 @@ function fakeRead(url: string): LinkedHttpResponse {
 let instance: Awaited<ReturnType<typeof createApp>>;
 afterEach(async () => { await instance?.app.close(); vi.unstubAllGlobals(); });
 
-async function fixture() {
+async function fixture(refreshable = false) {
+  const postForm = vi.fn(async () => ({ status: 200, body: JSON.stringify({
+    access_token: 'fake-credential', expires_in: 3600, refresh_token: refreshable ? 'fake-refresh' : undefined,
+  }) }));
   let clock = Date.now();
   const posts: LinkedHttpRequest[] = [];
   const read = vi.fn(fakeRead);
@@ -51,7 +54,7 @@ async function fixture() {
       probeTransport: { probe: async () => ({ status: 200, ok: true, body: JSON.stringify({ ok: true, users: [] }) }) },
       setup: { ghSignIn: async () => ({ installed: false, login: null }), readAgentFiles: () => [] },
       env: Object.fromEntries(ids.map(id => ['DUSK_OAUTH_' + id.toUpperCase().replace('-', '_') + '_CLIENT_ID', 'fake'])),
-      oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'fake-credential', expires_in: 3600 }) }) },
+      oauthTransport: { postForm },
     },
     linkedAccounts: { http: async req => {
       if (req.method === 'GET' || req.url.endsWith('auth.test')) return read(req.url);
@@ -77,7 +80,7 @@ async function fixture() {
     expect(issued.statusCode).toBe(200);
     return { ...payload, confirmationToken: issued.json().confirmationToken, humanConfirmed: true, initiator: 'human' };
   };
-  return { store, sync, submit, connect, review, posts, read, post, expire: () => { clock += 3_601_000; } };
+  return { store, sync, submit, connect, review, posts, read, post, postForm, expire: () => { clock += 3_601_000; } };
 }
 
 describe('linked mail and chat', () => {
@@ -117,7 +120,10 @@ describe('linked mail and chat', () => {
       from_field: { address: 'team@example.test' }, to_fields: [{ address: 'reply@example.test' }],
       body: expect.stringContaining('  Thursday &lt;3 &amp; Friday.<br>Please confirm.  ') });
     expect(JSON.parse(posts[2].body!).message.body.content).toBe(reply);
+    // A new sign-in invalidates old confirmation tokens, but does not recreate the same event.
+    for (const id of ids) await connect(id);
     await sync.syncNow(false);
+    expect(store.listComms()).toHaveLength(3);
     expect(store.listComms().filter(c => c.state === 'needs_reply')).toEqual([]);
     expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toEqual([]);
   });
@@ -182,6 +188,63 @@ describe('linked mail and chat', () => {
     expect(posts).toHaveLength(2);
   });
 
+  it('refreshes an expired Outlook grant once, and alerts only when renewal fails', async () => {
+    const { store, sync, connect, read, expire, postForm } = await fixture(true);
+    await connect('outlook-zoho');
+    expire();
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(postForm).toHaveBeenCalledTimes(2);
+    expect(postForm).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ grant_type: 'refresh_token' }));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(store.listCards('open').some(c => c.metadata.checkId === 'linked:outlook-zoho')).toBe(false);
+    expire();
+    postForm.mockResolvedValueOnce({ status: 400, body: '{"error":"invalid_grant"}' });
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(postForm).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(store.listCards('open').some(c => c.metadata.checkId === 'linked:outlook-zoho')).toBe(true);
+  });
+
+  it('checks the linked Missive user before clearing an older conversation off the first page', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('missive');
+    await sync.syncNow(false);
+    const item = store.listComms()[0];
+    let archived = false;
+    read.mockImplementation(url => {
+      if (url.includes('conversations?inbox')) return { status: 200, body: {
+        conversations: Array.from({ length: 10 }, (_, i) => ({ id: 'other-' + i, messages_count: 0 })),
+      } };
+      if (url.endsWith('/users')) return { status: 200, body: { users: [{ id: 'owner', me: true }] } };
+      if (url.endsWith('/conversations/thread')) return { status: 200, body: {
+        conversations: [{ users: ['teammate', 'owner'].map(id => ({
+          id, archived: id === 'teammate' || archived, closed: false, trashed: false, junked: false,
+        })) }],
+      } };
+      throw new Error('Unexpected read');
+    });
+    await sync.syncNow(false);
+    expect(store.getCommsById(item.id)?.state).toBe('needs_reply');
+    archived = true;
+    await sync.syncNow(false);
+    expect(store.getCommsById(item.id)?.state).toBe('waiting');
+    expect(store.getCardByFingerprint(item.id)?.status).toBe('done');
+  });
+
+  it('closes a reconciled card even when the reader sees only a partial page', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('outlook-zoho');
+    await sync.syncNow(false);
+    const item = store.listComms()[0];
+    expect(store.resolveCommsEvent(item, 'resolved_by_reconciler')).toBe(true);
+    expect(store.getCardByFingerprint(item.id)?.status).toBe('done');
+    read.mockReturnValueOnce({ status: 200, body: { value: [], '@odata.nextLink': 'https://example.invalid/page' } });
+    await sync.syncNow(false);
+    expect(store.getCardByFingerprint(item.id)?.status).toBe('done');
+  });
+
   it('raises one alert for expired access without calling the provider', async () => {
     const { store, sync, connect, read, expire } = await fixture();
     await connect('outlook-zoho');
@@ -197,11 +260,13 @@ describe('linked mail and chat', () => {
     await connect('outlook-zoho');
     await sync.syncNow(false);
     const first = await review('outlook-zoho');
-    read.mockReturnValueOnce({ status: 200, body: { value: [], '@odata.nextLink': 'https://example.invalid/page' } });
+    const partial = { status: 200, body: { value: [], '@odata.nextLink': 'https://example.invalid/page' } };
+    read.mockReturnValueOnce(partial).mockReturnValueOnce({ status: 200, body: { isRead: false } });
     await sync.syncNow(false);
+    expect(read).toHaveBeenLastCalledWith('https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/msg%2F1%3D?$select=isRead');
     expect(store.getCommsById(first.commsId)?.state).toBe('needs_reply');
     expect(store.getCardByFingerprint(first.commsId)?.status).toBe('open');
-    read.mockReturnValueOnce({ status: 200, body: { value: [] } });
+    read.mockReturnValueOnce(partial).mockReturnValueOnce({ status: 404, body: null });
     await sync.syncNow(false);
     expect(store.getCommsById(first.commsId)?.state).toBe('waiting');
     expect(store.getCardByFingerprint(first.commsId)?.status).toBe('done');

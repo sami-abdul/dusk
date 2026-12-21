@@ -119,7 +119,7 @@ import {
 import {
   createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
 } from './linked-accounts/index.js';
-import { createReplyDelivery, closeLinkedCard } from './linked-accounts/reply.js';
+import { createReplyDelivery } from './linked-accounts/reply.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
@@ -4015,7 +4015,6 @@ export async function createApp(opts?: {
       try {
         store.transaction(() => {
           store.updateCommsState(item.id, nextState);
-          if (item.linkedReply) closeLinkedCard(store, item.id);
           if (body.action === 'approved_sent' && item.threadId) {
             store.resolveConfirmedDraft(item);
           }
@@ -4341,7 +4340,9 @@ export async function createApp(opts?: {
   connectorRuntime.deliverReply = createReplyDelivery(store, connectorRuntime, opts?.linkedAccounts?.http);
   registerConnectorRoutes(app, connectorRuntime);
   // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
-  sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, opts?.linkedAccounts);
+  sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, {
+    ...opts?.linkedAccounts, openMessages: () => store.listComms(), now: opts?.connectors?.now,
+  });
 
   // Serve built frontend when web/dist exists
   const webDist = path.resolve(opts?.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'));

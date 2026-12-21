@@ -5,13 +5,6 @@ import { fetchLinkedHttp } from './feed.js';
 import { messageServices, refused } from './messages.js';
 import type { LinkedHttp } from './types.js';
 
-export function closeLinkedCard(store: Store, id: string) {
-  const card = store.getCardByFingerprint(id);
-  if (card && (card.status === 'open' || card.status === 'snoozed')) {
-    store.updateCardStatus(card.id, 'done', { resolutionNote: 'comms_closed' });
-  }
-}
-
 const changed = { status: 409, error: 'This conversation changed. Open the latest message and review your reply again.' };
 const unknown = { status: 502, error: 'Could not confirm delivery. Check the conversation before trying again.' };
 const escapeText = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
@@ -74,7 +67,6 @@ export function createReplyDelivery(
           (id === 'slack' && answer?.ok !== true) || (id === 'outlook-zoho' && answer?.isDraft !== true)) return unknown;
       store.transaction(() => {
         store.updateCommsState(item.id, 'archived');
-        closeLinkedCard(store, item.id);
       });
       return { sent: id !== 'outlook-zoho', draftSaved: id === 'outlook-zoho' };
     } catch {

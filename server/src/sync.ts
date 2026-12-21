@@ -1431,6 +1431,7 @@ export class SyncEngine {
     // A token vault that cannot be read leaves the trackers on their settings files, not the sync stopped.
     let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> = { linear: null, plane: null };
     try {
+      await this.linkedAccounts?.refreshExpired?.();
       linkedTrackers = this.linkedAccounts?.trackerAccess() ?? linkedTrackers;
     } catch {
       // Keep the settings files only.

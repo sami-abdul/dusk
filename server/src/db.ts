@@ -2780,6 +2780,13 @@ export class Store {
     return removed;
   }
 
+  private closeLinkedCommsCard(id: string): void {
+    const card = this.getCardByFingerprint(id);
+    if (card?.kind === 'linked_item' && (card.status === 'open' || card.status === 'snoozed')) {
+      this.updateCardStatus(card.id, 'done', { resolutionNote: 'comms_closed' });
+    }
+  }
+
   resolveCommsEvent(item: CommsItem, reason: CommsWaitReason): boolean {
     const current = this.getCommsById(item.id);
     if (!current || current.direction !== 'inbound' || current.state !== 'needs_reply' ||
@@ -2790,6 +2797,7 @@ export class Store {
       }
       this.db.prepare("UPDATE comms_items SET state = 'waiting', wait_reason = ? WHERE id = ?")
         .run(reason, item.id);
+      if (current.linkedReply) this.closeLinkedCommsCard(item.id);
     });
     return true;
   }
@@ -2805,7 +2813,9 @@ export class Store {
          WHERE id = ?`
       )
       .run(state, state, state, now, id);
-    return this.getCommsById(id);
+    const updated = this.getCommsById(id);
+    if (updated?.linkedReply && state !== 'needs_reply') this.closeLinkedCommsCard(id);
+    return updated;
   }
 
   /**

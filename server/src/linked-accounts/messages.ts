@@ -27,7 +27,7 @@ interface Inbound {
   text: string;
   at: string;
 }
-type Read = (path: string) => Promise<unknown>;
+type Read = (path: string, allowMissing?: boolean) => Promise<unknown>;
 interface Page {
   items: Inbound[];
   /** An incomplete list only settles the conversations we actually inspected. */
@@ -128,8 +128,11 @@ function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem |
     connectorId: id, generation, recipient: m.recipient, from: m.from,
     subject: id === 'slack' ? m.subject : /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject,
   };
-  // The immutable event identity pins the destination and the version the user saw.
-  const externalId = createHash('sha256').update(JSON.stringify([reply, m.thread, m.id, m.text])).digest('hex');
+  // Reconnecting cannot turn an answered message into a new ask. Session checks live on the
+  // stored reply target and confirmation token, separate from the source event's identity.
+  const externalId = createHash('sha256').update(JSON.stringify([
+    id, m.thread, m.id, m.sender, m.recipient, m.from, m.subject, m.text,
+  ])).digest('hex');
   const comms: CommsItem = {
     id: `linked:${id}:${externalId}`, conversationKey: m.thread, sourceMessageId: m.id, linkedReply: reply,
     workspace: '', channel: id === 'slack' ? 'Slack' : id === 'missive' ? 'Missive' : 'Outlook',
@@ -147,23 +150,70 @@ function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem |
   };
 }
 
-export function messageReaders(generationOf: (id: string) => number): Record<Provider, LinkedReader> {
+// A full first page says nothing about an older ask. Rotate through those still open and
+// settle only a message explicitly gone from the inbox or marked handled by this account.
+async function checkOlderMail(id: Provider, read: Read, rows: CommsItem[], scanned: string[], offset: number) {
+  const older = rows.filter(row => row.sourceMessageId && row.conversationKey && !scanned.includes(row.conversationKey));
+  if (!older.length) return 0;
+  const start = offset % older.length;
+  const batch = older.slice(start).concat(older.slice(0, start)).slice(0, 4);
+  const me = id === 'missive' ? z.object({
+    users: z.array(z.object({ id: z.string(), me: z.boolean().optional() })),
+  }).parse(await read('users')).users.find(user => user.me)?.id : undefined;
+  for (const row of batch) {
+    const thread = row.conversationKey!;
+    if (id === 'outlook-zoho') {
+      const result = await read(`mailFolders/inbox/messages/${encodeURIComponent(row.sourceMessageId!)}?$select=isRead`, true);
+      if (result === undefined || z.object({ isRead: z.boolean() }).parse(result).isRead) scanned.push(thread);
+    } else if (me) {
+      const result = await read(`conversations/${encodeURIComponent(thread)}`, true);
+      if (result === undefined) {
+        scanned.push(thread);
+        continue;
+      }
+      const { conversations } = z.object({ conversations: z.array(z.object({
+        users: z.array(z.object({
+          id: z.string(), archived: z.boolean(), closed: z.boolean(), trashed: z.boolean(), junked: z.boolean(),
+        })),
+      })) }).parse(result);
+      const owner = conversations[0]?.users.find(user => user.id === me);
+      if (owner && (owner.archived || owner.closed || owner.trashed || owner.junked)) scanned.push(thread);
+    }
+  }
+  return start + batch.length;
+}
+
+export function messageReaders(
+  generationOf: (id: string) => number,
+  openMessages: () => CommsItem[] = () => []
+): Record<Provider, LinkedReader> {
   let slackOffset = 0;
+  const offsets = { missive: 0, 'outlook-zoho': 0 };
   const reader = (id: Provider, collect: (read: Read) => Promise<Page>): LinkedReader => async (cred, ctx) => {
     const generation = generationOf(id);
     let authFailed = false;
     try {
-      const { items, scanned } = await collect(async path => {
+      const read: Read = async (path, allowMissing) => {
         if (!cred.token || generation !== generationOf(id)) throw new Error();
         const res = await ctx.http({
           url: messageServices[id] + path, method: path === 'auth.test' ? 'POST' : 'GET', headers: { Authorization: `Bearer ${cred.token}` },
         });
+        if (allowMissing && res.status === 404) return undefined;
         authFailed = refused(id, res);
         if (res.status !== 200 || (id === 'slack' && slackProbeVerdict(JSON.stringify(res.body)).kind !== 'ok')) {
           throw new Error();
         }
         return res.body;
-      });
+      };
+      const { items, scanned } = await collect(read);
+      if (scanned) {
+        const pending = openMessages().filter(row => row.linkedReply?.connectorId === id && row.state === 'needs_reply');
+        // Never query a previous account's message IDs with a replacement account's credentials.
+        for (const row of pending) {
+          if (row.linkedReply?.generation !== generation && row.conversationKey) scanned.push(row.conversationKey);
+        }
+        if (id !== 'slack') offsets[id] = await checkOlderMail(id, read, pending, scanned, offsets[id]);
+      }
       if (generation !== generationOf(id)) throw new Error();
       return { items: items.map(m => messageItem(id, generation, m)).filter(m => m !== null), scanned };
     } catch {
