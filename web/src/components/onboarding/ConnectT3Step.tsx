@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { ArrowLeft, Check, CircleAlert, ExternalLink, Link2, LoaderCircle, Plus, RefreshCw, Sparkles } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { BRAND, T3_SETUP_GUIDANCE, type T3InstallState } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import {
   chooseRoute,
@@ -57,6 +57,10 @@ function safeLink(url: string): string | null {
   }
 }
 
+/** The line under the title: what pairing does, in the operator's own words. */
+export const CONNECT_COPY =
+  `${BRAND.name} pairs with the T3 on this machine so it can read your threads and send your replies. Machines your T3 links to show up here too.`;
+
 /**
  * Screen 2: where T3 runs. This device is found on its own; other machines, T3 Connect sign-in
  * and direct pairing come from Connections through the optional props. A preview pairs nothing,
@@ -80,7 +84,7 @@ export function ConnectT3Step({
   onBack,
 }: {
   mode: OnboardingMode;
-  environment: { localT3Detected: boolean; hostLabel: string };
+  environment: { localT3Detected: boolean; hostLabel: string; t3?: T3InstallState };
   environments?: readonly OnboardingEnvironment[];
   onSignInT3Connect?: ConnectSignInHandler;
   onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
@@ -99,7 +103,10 @@ export function ConnectT3Step({
   localConnect?: LocalConnectState;
   touch: boolean;
   onContinue: () => void;
-  /** Pairs this device again after a pairing failed, such as once T3 was started. */
+  /**
+   * Checks T3 again and pairs this device, after a pairing failed or T3 was not ready, such as once
+   * T3 was installed, opened or started.
+   */
   onRetryConnect?: () => void;
   onBack: () => void;
 }) {
@@ -122,6 +129,13 @@ export function ConnectT3Step({
   const connectOff = connectAvailable === false;
   const lines = mapLines(envs.length);
   const live = liveCount(envs, selection);
+  // In a first run this device is paired from here. Until then the card says so, and when T3 is not
+  // ready or pairing failed, the main button says it goes on without pairing, because that is what
+  // it does.
+  const unpaired = mode === 'first-run' && !thisDevice;
+  const t3State: T3InstallState = environment.t3 ?? (environment.localT3Detected ? 'ready' : 'not_installed');
+  const t3Missing = unpaired && t3State !== 'ready' && localConnect.status !== 'failed';
+  const skip = unpaired && (t3State !== 'ready' || localConnect.status === 'failed');
 
   const update = (next: MapSelection) => {
     if (next === selection) return;
@@ -218,14 +232,12 @@ export function ConnectT3Step({
     <StepLayout
       step={2}
       title="Connect your T3"
-      copy="Local, LAN, Tailscale and T3 Connect, failing over across every machine."
+      copy={CONNECT_COPY}
       extra={
         <>
-          {connectOff ? (
-            <p className="onb-status" data-onb-connect-off>
-              <Link2 aria-hidden="true" /> T3 Connect sign-in is off on this server. Pair other machines with a link or code from T3.
-            </p>
-          ) : (
+          {/* Without a client ID there is no sign-in to offer, and nothing to say about it: the
+              operator's own T3 may have T3 Connect on, and direct pairing works the same way. */}
+          {!connectOff && (
             <button type="button" className="onb-btn" data-variant="ink" data-onb-signin disabled={busy} onClick={() => void signIn()}>
               <Sparkles aria-hidden="true" /> Sign in with T3 Connect
             </button>
@@ -326,8 +338,8 @@ export function ConnectT3Step({
       <div className="onb-float" data-onb-map>
         <div className="onb-float-head">
           <span className="onb-float-title">Environments</span>
-          <span className="onb-pill" data-tone={live > 0 ? 'ok' : undefined}>
-            {live} live
+          <span className="onb-pill" data-tone={live > 0 ? 'ok' : undefined} data-onb-live>
+            {unpaired && live === 0 ? 'Not paired yet' : `${live} live`}
           </span>
         </div>
         <div className="onb-map">
@@ -425,7 +437,20 @@ export function ConnectT3Step({
             <span>{profileMessage}</span>
           </p>
         )}
-        {!environment.localT3Detected && !thisDevice && (
+        {t3Missing && !connecting && (
+          <div className="mt-1 flex flex-col items-start gap-2" data-onb-no-local={t3State}>
+            <p className="onb-status" data-tone="warn" role="status">
+              <CircleAlert aria-hidden="true" />
+              <span>{T3_SETUP_GUIDANCE[t3State as Exclude<T3InstallState, 'ready'>]}</span>
+            </p>
+            {onRetryConnect && (
+              <button type="button" className="onb-btn" data-size="xs" data-onb-local-retry onClick={onRetryConnect}>
+                <RefreshCw aria-hidden="true" /> Try again
+              </button>
+            )}
+          </div>
+        )}
+        {!unpaired && !environment.localT3Detected && !thisDevice && (
           <p className="onb-status mt-1" data-tone="warn" data-onb-no-local>
             <CircleAlert aria-hidden="true" /> No T3 server answered on this device. The next screen shows a sample.
           </p>
@@ -442,30 +467,34 @@ export function ConnectT3Step({
               <CircleAlert aria-hidden="true" />
               <span>{localConnect.message}</span>
             </p>
-            <div className="flex flex-wrap items-center gap-2">
-              {onRetryConnect && (
-                <button type="button" className="onb-btn" data-size="xs" data-onb-local-retry onClick={onRetryConnect}>
-                  <RefreshCw aria-hidden="true" /> Try again
-                </button>
-              )}
-              <span className="onb-note">
-                {onRetryConnect ? 'Or press Scan T3 to go on without this device.' : 'Press Scan T3 again to go on without this device.'}
-              </span>
-            </div>
+            {onRetryConnect && (
+              <button type="button" className="onb-btn" data-size="xs" data-onb-local-retry onClick={onRetryConnect}>
+                <RefreshCw aria-hidden="true" /> Try again
+              </button>
+            )}
           </div>
         )}
         <div className="onb-float-foot">
-          <span className="onb-note">{touch ? 'Tap a route or a machine' : 'Pick a route for each machine'}</span>
+          <span className="onb-note" data-onb-hint>
+            {skip
+              ? 'You can pair this machine later in Settings, Connections.'
+              : unpaired
+                ? `${touch ? 'Tap' : 'Press'} Scan T3 to pair this machine`
+                : touch
+                  ? 'Tap a route or a machine'
+                  : 'Pick a route for each machine'}
+          </span>
           <button
             type="button"
             className="onb-btn"
             data-variant="glow"
             data-onb-continue
+            data-onb-continue-kind={skip ? 'skip' : 'scan'}
             disabled={connecting}
             aria-busy={connecting || undefined}
             onClick={onContinue}
           >
-            Scan T3 {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
+            {skip ? 'Continue without pairing' : 'Scan T3'} {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>
         </div>
       </div>

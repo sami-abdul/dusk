@@ -180,10 +180,15 @@ describe('Connections', () => {
     expect(local).toContain('Auto-detect');
     expect(local).not.toContain('type="submit"');
     expect(render(<AddEnvironmentModal {...props} initialTab={1} />)).toContain('Sign in with T3 Connect');
+    // Without a client ID the sign-in tab is left out, with no note that sign-in is off, and the
+    // dialog opens on direct pairing instead.
     const off = render(<AddEnvironmentModal {...props} initialTab={1} connectAvailable={false} />);
-    expect(off).toContain('Use direct pairing');
-    expect(off).toContain('T3 Connect sign-in is off on this server.');
+    expect(off).not.toContain('sign-in is off');
     expect(off).not.toContain('Sign in with T3 Connect');
+    expect(off).not.toContain('id="pair-tab-2"');
+    expect(off).toContain('aria-selected="true" aria-controls="pair-panel-1"');
+    expect(off).toContain('Use a code instead');
+    expect(render(<AddEnvironmentModal {...props} connectAvailable={false} />)).toContain('Auto-detect');
   });
   it('masks direct credentials, supports per-machine route suggestions and multiple links', () => {
     const link = render(<AddEnvironmentModal {...props} initialTab={2} />);

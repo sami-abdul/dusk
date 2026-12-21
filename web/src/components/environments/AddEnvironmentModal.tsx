@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ExternalLink, Laptop, Link2, ScanSearch, X } from 'lucide-react';
+import { ExternalLink, Laptop, ScanSearch, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import {
@@ -32,7 +32,14 @@ export function AddEnvironmentModal({
 }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const hint = suggestion ?? discovered?.link.routeHints[0];
-  const [tab, setTab] = useState(initialTab ?? (hint || machine || several || discovered ? 2 : 0));
+  // Without a T3 Connect client ID the sign-in tab is left out, not shown as switched off: the
+  // operator's own T3 may well have T3 Connect on. Tabs keep their meaning, 0 to 2, either way.
+  const shown = connectAvailable ? [0, 1, 2] : [0, 2];
+  const at = (logical: number) => shown.indexOf(logical);
+  const [chosen, setTab] = useState(initialTab ?? (hint || machine || several || discovered ? 2 : 0));
+  // Whether sign-in is set up may only be known after the dialog opens, so the tab is kept within
+  // the ones shown on every render.
+  const tab = shown.includes(chosen) ? chosen : 2;
   const [local, setLocal] = useState<Discovery>();
   const [flow, setFlow] = useState<SignIn>();
   const [choices, setChoices] = useState<ConnectedMachine[]>();
@@ -124,13 +131,13 @@ export function AddEnvironmentModal({
         </h2>
         <button className="env-icon" type="button" aria-label="Close" disabled={busy} onClick={onClose}><X /></button>
       </header>
-      {!several && <Tabs idPrefix="pair" className="env-tabs" size="compact" selectedIndex={tab}
-        onSelect={(i) => { if (!busy) { setTab(i); setError(''); } }}>
-        {tabs.map((label, index) => <TabsItem key={label} index={index} label={label} />)}
+      {!several && <Tabs idPrefix="pair" className="env-tabs" size="compact" selectedIndex={at(tab)}
+        onSelect={(i) => { if (!busy) { setTab(shown[i] ?? 0); setError(''); } }}>
+        {shown.map((logical, index) => <TabsItem key={tabs[logical]} index={index} label={tabs[logical]} />)}
       </Tabs>}
       <form onSubmit={submit} autoComplete="off">
         <fieldset disabled={busy} className="min-w-0 space-y-4">
-          <TabsPanel index={0} selectedIndex={tab} idPrefix="pair">
+          <TabsPanel index={at(0)} selectedIndex={at(tab)} idPrefix="pair">
             <p>Auto-detect the T3 server running beside this app. This checks only the configured T3 folder.</p>
             {local && <div className="env-detected"><Laptop size={19} /><strong>{local.name}</strong>
               <span>{local.mode === 'rpc' ? 'T3 server' : 'Local history and CLI'}</span></div>}
@@ -139,11 +146,8 @@ export function AddEnvironmentModal({
               {local ? 'Check again' : 'Auto-detect'}
             </Button>
           </TabsPanel>
-          <TabsPanel index={1} selectedIndex={tab} idPrefix="pair">
-            {!connectAvailable ? <>
-              <p>T3 Connect sign-in is off on this server. Pair with a link or code from T3 instead: it works the same way.</p>
-              <Button type="button" variant="secondary" leadingIcon={Link2} onClick={() => setTab(2)}>Use direct pairing</Button>
-            </> : !flow ? <>
+          {connectAvailable && <TabsPanel index={at(1)} selectedIndex={at(tab)} idPrefix="pair">
+            {!flow ? <>
               <p>Sign in to choose a machine from your T3 account.</p>
               <Button type="button" variant="secondary" onClick={() => void act(async () => setFlow(await api.start()))}>
                 Sign in with T3 Connect
@@ -155,8 +159,8 @@ export function AddEnvironmentModal({
             </> : choices.length ? <label>Machine<select name="machine">{choices.map((m) =>
               <option key={m.environmentId} value={m.environmentId}>{m.label}</option>)}</select></label>
               : <p>No matching machines. Turn on T3 Connect on the host and try again.</p>}
-          </TabsPanel>
-          <TabsPanel index={2} selectedIndex={tab} idPrefix="pair">
+          </TabsPanel>}
+          <TabsPanel index={at(2)} selectedIndex={at(tab)} idPrefix="pair">
             {several ? <label>Paste one T3 pairing link per line<textarea name="links" rows={5} spellCheck={false} required /></label>
               : <>
                 <p>{discovered

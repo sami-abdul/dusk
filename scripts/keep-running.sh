@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# Keeps the app running after the terminal or agent that started it closes, and starts it at login.
+# It installs a per-user service: a launchd agent on macOS, a systemd user unit on Linux. No sudo.
+#
+#   scripts/keep-running.sh install [--name <name>]   write the service and start it
+#   scripts/keep-running.sh uninstall [--name <name>] stop the service and remove its file
+#   scripts/keep-running.sh status [--name <name>]    say whether it is installed and running
+#
+# Run `pnpm build` first. The service runs `server/dist/start.js` from this checkout with the `node`
+# found now, and keeps the PATH of this shell so the app finds the same tools. After changing Node.js
+# or moving the checkout, run install again. It never touches a service file it did not write.
+set -euo pipefail
+
+NAME="command-inbox"
+ACTION="${1:-}"
+shift || true
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name)
+      NAME="${2:-}"
+      shift 2 || { echo "--name needs a value." >&2; exit 2; }
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$NAME" in
+  '' | -* | .* | *[!A-Za-z0-9._-]*)
+    echo "The name may use only letters, digits, dots, dashes and underscores, and must start with a letter or digit." >&2
+    exit 2
+    ;;
+esac
+
+# Overridable so tests can run in a scratch HOME without reaching a real service manager.
+OS="${KEEP_RUNNING_OS:-$(uname -s)}"
+SYSTEMCTL="${KEEP_RUNNING_SYSTEMCTL:-systemctl}"
+LAUNCHCTL="${KEEP_RUNNING_LAUNCHCTL:-launchctl}"
+MARK="Written by scripts/keep-running.sh"
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ENTRY="$ROOT/server/dist/start.js"
+
+# The product name, from the built brand file, so a rename reaches this script too.
+APP="$(node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.stdout.write(m.BRAND.name))' \
+  "$ROOT/packages/shared/dist/brand.js" 2>/dev/null || true)"
+[ -n "$APP" ] || APP="The app"
+
+usage() {
+  sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+# Refuses to replace a file this script did not write, such as a service set up by hand.
+check_ours() {
+  local file="$1"
+  if [ -e "$file" ] && ! grep -q "$MARK" "$file"; then
+    echo "$file already exists and was not written by this script, so it is left alone." >&2
+    echo "Pick another name with --name, or remove that service yourself first." >&2
+    exit 1
+  fi
+}
+
+find_node() {
+  local node
+  node="$(command -v node || true)"
+  if [ -z "$node" ]; then
+    echo "Node.js was not found on PATH. Install Node.js 24 or newer, then run this again." >&2
+    exit 1
+  fi
+  printf '%s\n' "$node"
+}
+
+need_build() {
+  if [ ! -f "$ENTRY" ]; then
+    echo "$APP is not built yet. Run pnpm install and pnpm build in $ROOT, then run this again." >&2
+    exit 1
+  fi
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+# systemd expands % specifiers everywhere.
+systemd_path() { printf '%s' "$1" | sed -e 's/%/%%/g'; }
+
+# A command or environment word in quotes, with C-style escapes. systemd also expands $VAR there.
+systemd_quote() {
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g')"
+}
+
+linux_unit() { printf '%s/systemd/user/%s.service\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$NAME"; }
+mac_plist() { printf '%s/Library/LaunchAgents/%s.plist\n' "$HOME" "$NAME"; }
+mac_log() { printf '%s/Library/Logs/%s.log\n' "$HOME" "$NAME"; }
+
+install_linux() {
+  local unit node
+  unit="$(linux_unit)"
+  check_ours "$unit"
+  need_build
+  node="$(find_node)"
+  mkdir -p "$(dirname "$unit")"
+  cat >"$unit" <<EOF
+# $MARK. Remove it with: scripts/keep-running.sh uninstall --name $NAME
+[Unit]
+Description=$APP for T3 Code ($NAME)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$(systemd_path "$ROOT")
+ExecStart=$(systemd_quote "$node") $(systemd_quote "$ENTRY")
+Environment=$(systemd_quote "PATH=$PATH")
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+  "$SYSTEMCTL" --user daemon-reload
+  "$SYSTEMCTL" --user enable "$NAME.service"
+  # A restart, not a start: a running copy would otherwise keep the old command after a reinstall.
+  "$SYSTEMCTL" --user restart "$NAME.service"
+  echo "$APP now runs as the systemd user service $NAME and starts when you log in."
+  echo "Logs: journalctl --user -u $NAME -f"
+  echo "To keep it running after you log out too, run: loginctl enable-linger $(id -un)"
+}
+
+uninstall_linux() {
+  local unit
+  unit="$(linux_unit)"
+  if [ ! -e "$unit" ]; then
+    echo "No $NAME service is installed."
+    return 0
+  fi
+  check_ours "$unit"
+  "$SYSTEMCTL" --user disable --now "$NAME.service" || true
+  rm -f "$unit"
+  "$SYSTEMCTL" --user daemon-reload
+  echo "Removed the $NAME service. $APP no longer starts on its own."
+}
+
+status_linux() {
+  local unit
+  unit="$(linux_unit)"
+  if [ ! -e "$unit" ]; then
+    echo "No $NAME service is installed. Run: scripts/keep-running.sh install"
+    return 0
+  fi
+  "$SYSTEMCTL" --user --no-pager status "$NAME.service" || true
+}
+
+install_mac() {
+  local plist node log uid
+  plist="$(mac_plist)"
+  check_ours "$plist"
+  need_build
+  node="$(find_node)"
+  log="$(mac_log)"
+  uid="$(id -u)"
+  mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
+  # A loaded copy of an older file would keep running the old command. bootout returns before
+  # launchd has let the job go, and loading it again before then fails, so wait for that.
+  "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1 || true
+  local tries=0
+  while "$LAUNCHCTL" print "gui/$uid/$NAME" >/dev/null 2>&1 && [ "$tries" -lt 50 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+  cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- $MARK. Remove it with the script's uninstall action. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$(xml_escape "$NAME")</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml_escape "$node")</string>
+    <string>$(xml_escape "$ENTRY")</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>$(xml_escape "$ROOT")</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>$(xml_escape "$PATH")</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>StandardOutPath</key>
+  <string>$(xml_escape "$log")</string>
+  <key>StandardErrorPath</key>
+  <string>$(xml_escape "$log")</string>
+</dict>
+</plist>
+EOF
+  "$LAUNCHCTL" bootstrap "gui/$uid" "$plist"
+  echo "$APP now runs as the launchd agent $NAME and starts when you log in."
+  echo "Logs: $log"
+}
+
+uninstall_mac() {
+  local plist
+  plist="$(mac_plist)"
+  if [ ! -e "$plist" ]; then
+    echo "No $NAME service is installed."
+    return 0
+  fi
+  check_ours "$plist"
+  "$LAUNCHCTL" bootout "gui/$(id -u)/$NAME" >/dev/null 2>&1 || true
+  rm -f "$plist"
+  echo "Removed the $NAME service. $APP no longer starts on its own."
+}
+
+status_mac() {
+  local plist
+  plist="$(mac_plist)"
+  if [ ! -e "$plist" ]; then
+    echo "No $NAME service is installed. Run: scripts/keep-running.sh install"
+    return 0
+  fi
+  if "$LAUNCHCTL" print "gui/$(id -u)/$NAME" >/dev/null 2>&1; then
+    echo "The $NAME service is loaded. Logs: $(mac_log)"
+  else
+    echo "The $NAME service is installed but not loaded. Run: scripts/keep-running.sh install"
+  fi
+}
+
+case "$OS" in
+  Darwin) PLATFORM=mac ;;
+  Linux) PLATFORM=linux ;;
+  *)
+    echo "This script supports macOS and Linux. On $OS, start $APP with pnpm start under your own service manager." >&2
+    exit 1
+    ;;
+esac
+
+case "$ACTION" in
+  install) "install_$PLATFORM" ;;
+  uninstall) "uninstall_$PLATFORM" ;;
+  status) "status_$PLATFORM" ;;
+  -h | --help | help) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

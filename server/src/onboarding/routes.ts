@@ -2,6 +2,7 @@ import os from 'node:os';
 import { onboardingStateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance } from 'fastify';
 import { getT3DbChangeSignature } from '../collectors/t3.js';
+import { t3InstallState } from '../adapters/t3-install.js';
 import { hasT3Marker, isExecutableFile } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { encodeQr, qrRows, qrToSvg, svgDataUri } from './qr.js';
@@ -28,10 +29,7 @@ const PAIR_CODES_PER_MINUTE = 6;
  */
 export const PAIR_REDEEMS_PER_MINUTE = 10;
 
-export interface OnboardingEnvironment {
-  localT3Detected: boolean;
-  hostLabel: string;
-}
+export type OnboardingEnvironment = OnboardingStateDto['environment'];
 
 export interface OnboardingRouteDeps {
   store: OnboardingStore;
@@ -118,7 +116,11 @@ export function registerOnboardingRoutes(app: FastifyInstance, deps: OnboardingR
   const now = deps.now ?? (() => new Date());
   const environment =
     deps.environment ??
-    (() => ({ localT3Detected: detectLocalT3(deps.config), hostLabel: os.hostname().slice(0, 64) || 'This device' }));
+    (() => ({
+      localT3Detected: detectLocalT3(deps.config),
+      hostLabel: os.hostname().slice(0, 64) || 'This device',
+      t3: t3InstallState(deps.config),
+    }));
   const installLinks = deps.installLinks ?? installLinksFromEnv();
   const ttl = deps.pairTtlSeconds ?? PAIR_CODE_TTL_SECONDS;
   const pairIssuedAt: number[] = [];

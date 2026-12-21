@@ -93,7 +93,8 @@ export function resolveT3DataDir(
   const candidates = [
     fallback,
     ...(platform === 'darwin'
-      ? ['T3 Code', 't3-code', 't3code'].map((name) => path.join(homeDir, 'Library', 'Application Support', name, 'userdata'))
+      ? // `t3code` and `t3code-v2` there are T3's Electron profiles, not its data folder.
+        ['T3 Code', 't3-code'].map((name) => path.join(homeDir, 'Library', 'Application Support', name, 'userdata'))
       : []),
   ];
   return candidates.find(hasT3Marker) ?? fallback;
@@ -109,10 +110,47 @@ export function isExecutableFile(file: string): boolean {
   }
 }
 
+/** The folder T3 keeps `userdata`, `bin` and `runtime` in, for the data folder this server reads. */
+function t3HomeFor(dataDir: string, env: NodeJS.ProcessEnv, homeDir: string): string {
+  return path.basename(dataDir) === 'userdata' ? path.dirname(dataDir) : defaultT3Home(env, homeDir);
+}
+
+/** The `t3` launchers T3 lists in `runtime/launchers`, one absolute path per line. */
+function listedLaunchers(t3Home: string): string[] {
+  try {
+    return fs.readFileSync(path.join(t3Home, 'runtime', 'launchers'), 'utf8')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => path.isAbsolute(line) && path.basename(line) === 't3')
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The binary of the T3 server that runs from this data folder, as T3 installs it on Linux:
+ * `runtime/versions/<serverVersion>/t3`. Null when T3 has not named its version.
+ */
+function runningServerBinary(dataDir: string, t3Home: string): string | null {
+  try {
+    const runtime = JSON.parse(fs.readFileSync(path.join(dataDir, 'server-runtime.json'), 'utf8')) as unknown;
+    const version = runtime && typeof runtime === 'object' ? (runtime as { serverVersion?: unknown }).serverVersion : undefined;
+    // A version that could climb out of the versions folder is not one.
+    if (typeof version !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$/.test(version) || version.includes('..')) return null;
+    return path.join(t3Home, 'runtime', 'versions', version, 't3');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The `t3` command. `T3_CLI_BIN` or the settings file name it outright. Otherwise it is the first
- * executable `t3` in an absolute folder on `PATH`, then in the folders T3's installers use. With no
- * match the usual install path is kept, and pairing explains that the command is missing.
+ * executable `t3` in an absolute folder on `PATH`, then where T3 itself puts it: its `bin` folder
+ * (`~/.t3/bin`, where T3 on macOS writes its shim) and the launchers it lists in `runtime/launchers`;
+ * then the folders T3's installers use, then the binary of the running T3 server. Each path is fixed
+ * or written by T3, never a search. With no match the usual install path is kept, and pairing says
+ * that the command is missing.
  */
 export function resolveT3Cli(
   homeDir: string,
@@ -122,22 +160,30 @@ export function resolveT3Cli(
 ): string {
   const explicit = env.T3_CLI_BIN?.trim() || (typeof configured === 'string' ? configured.trim() : '');
   if (explicit) return expandHome(explicit, homeDir);
-  const fallback = path.join(homeDir, '.local', 'bin', 't3');
+  return findT3Cli(homeDir, dataDir, env) ?? path.join(homeDir, '.local', 'bin', 't3');
+}
+
+/** The `t3` command found in the places `resolveT3Cli` names, or null when none is there. */
+export function findT3Cli(homeDir: string, dataDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const t3Home = t3HomeFor(dataDir, env, homeDir);
   // A relative entry such as `.` would run whatever `t3` sits in the working directory.
   const onPath = (env.PATH ?? '').split(path.delimiter).filter((dir) => path.isAbsolute(dir));
-  const folders = [
-    ...onPath,
-    path.dirname(fallback),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    path.join(homeDir, '.t3', 'userdata', 'bin'),
-    path.join(dataDir, 'bin'),
+  const files = [
+    ...[...onPath, path.join(t3Home, 'bin'), path.join(defaultT3Home(env, homeDir), 'bin')].map((dir) => path.join(dir, 't3')),
+    ...listedLaunchers(t3Home),
+    ...[
+      path.join(homeDir, '.local', 'bin'),
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      path.join(homeDir, '.t3', 'userdata', 'bin'),
+      path.join(dataDir, 'bin'),
+    ].map((dir) => path.join(dir, 't3')),
   ];
-  for (const dir of new Set(folders)) {
-    const file = path.join(dir, 't3');
+  for (const file of new Set(files)) {
     if (isExecutableFile(file)) return file;
   }
-  return fallback;
+  const server = runningServerBinary(dataDir, t3Home);
+  return server && isExecutableFile(server) ? server : null;
 }
 
 /**
@@ -259,6 +305,7 @@ export function loadConfig(
       userOverrides.t3HistoryBin ??
       path.join(homeDir, '.config', 'wattson-t3', 'global', 'bin', 't3-history'),
     t3CliBin: resolveT3Cli(homeDir, t3Cli, t3DataDir, env),
+    t3CliConfigured: Boolean(t3Cli),
     t3WatchEntry:
       userOverrides.t3WatchEntry ?? path.join(homeDir, 'Projects', 't3-watch', 'bin', 't3-watch.js'),
     wattsonDir: userOverrides.wattsonDir ?? path.join(homeDir, '.config', 'wattson-t3'),

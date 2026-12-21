@@ -27,6 +27,8 @@ export interface RuntimeConfig {
   t3BoundEnvironmentId?: string;
   t3HistoryBin: string;
   t3CliBin: string;
+  /** True when `T3_CLI_BIN` or the settings file named the `t3` command, so it is never looked up. */
+  t3CliConfigured?: boolean;
   t3WatchEntry: string;
   wattsonDir: string;
   vaultDir: string;
