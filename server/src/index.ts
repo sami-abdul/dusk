@@ -71,6 +71,7 @@ import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
 import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask } from './services/automation.js';
+import { MaintenancePlanner } from './services/maintenance-plans.js';
 import {
   extractDecisionProgress,
   extractValidAnsweredDecisions,
@@ -91,6 +92,7 @@ import { needsReplyContext, withReplyContext } from './services/reply-context.js
 import { ruleMatchesCard } from './services/preferences.js';
 import {
   ProviderCatalogService,
+  resolveProviderHomePath,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
 import { isValidPushEndpoint } from './services/push.js';
@@ -547,6 +549,8 @@ function buildCommsConfirmReceiptKeys(
 
 /** The longest a setup preview waits for a machine paired a moment ago to send its first thread list. */
 const MACHINE_SETTLE_MS = 4_000;
+/** How long after startup an install with no tidying plan waits before picking one. */
+const UPGRADE_PICK_DELAY_MS = 30_000;
 
 export async function createApp(opts?: {
   dbPath?: string;
@@ -1575,7 +1579,27 @@ export async function createApp(opts?: {
 
   registerContextRoutes(app, { contexts, sync });
 
-  const automation = new AutomationService(store, config, () => sync.emitSnapshot());
+  // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
+  const maintenancePlanner = new MaintenancePlanner({
+    getCatalog: async () => {
+      const { providers, changed } = await catalogService.getCatalog(store);
+      if (changed) broadcastCatalog(providers);
+      return providers;
+    },
+    t3Limits: () => environments.localProviderLimits(),
+    listSubscriptions: () => store.listSubscriptions(),
+    canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
+  });
+  const automation = new AutomationService(store, config, () => sync.emitSnapshot(), maintenancePlanner);
+  // An install with no tidying plan, such as one upgraded from the rules-only choice, gets the plan
+  // with the most room once this device's T3 has had time to connect and report its quota. A new
+  // install waits for setup.
+  if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
+    setTimeout(() => {
+      if (automation.settings.provider) return;
+      void automation.choosePlan().then(() => sync.emitSnapshot()).catch(() => {});
+    }, UPGRADE_PICK_DELAY_MS).unref();
+  }
   let automationInterval: NodeJS.Timeout | undefined;
   let scheduledRun: Promise<void> | undefined;
   function configureAutomationTimer() {
@@ -1621,6 +1645,7 @@ export async function createApp(opts?: {
         if (changed) broadcastCatalog(providers);
         return providers;
       },
+      planner: maintenancePlanner,
       currentMaintenance: () => {
         const { provider, model, effort } = automation.settings;
         return { provider, model, effort };

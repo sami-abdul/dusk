@@ -13,6 +13,7 @@ import { isExcludedThreadTitle, isOperatorRootThread, t3ProfileProblem, t3Profil
 import type { RuntimeConfig } from '../types.js';
 import { failedRunOf, runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
 import { RouteManager } from './route-manager.js';
+import type { T3ProviderLimits } from './provider-limits.js';
 import { RpcClient, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { describe, target, verifySession, type Target } from './transport.js';
@@ -305,6 +306,12 @@ export class T3HostAdapter {
   async agentMcpServers() {
     if (!this.client?.ready || !this.connected) throw new HostError('Wait for the machine to connect.', 503);
     return this.client.agentMcpServers();
+  }
+
+  /** The providers' health and quota from this machine's T3, or null while it is not connected over RPC. */
+  async providerLimits(): Promise<T3ProviderLimits[] | null> {
+    if (!this.client?.ready || !this.connected) return null;
+    return this.client.providerLimits();
   }
 
   async timeline(id: string) {

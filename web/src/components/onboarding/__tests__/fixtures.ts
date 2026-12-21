@@ -14,7 +14,7 @@ export const candidates: MaintenanceModelCandidate[] = [
     accentColor: '#3F5F9A',
     driver: 'codex',
     status: 'ok',
-    quota: { headroomPct: 82, fiveHourUsedPct: 18, sevenDayUsedPct: 10, exhausted: false, healthy: true },
+    quota: { headroomPct: 82, fiveHourUsedPct: 18, sevenDayUsedPct: 10, exhausted: false, healthy: true, source: 't3', note: null },
     models: [
       { id: 'model-mini', label: 'Model Mini' },
       { id: 'model-large', label: 'Model Large' },
@@ -33,8 +33,9 @@ export const candidates: MaintenanceModelCandidate[] = [
     shortBadge: 'CL',
     accentColor: '#6B5BB5',
     driver: 'claudeAgent',
-    status: 'limited',
-    quota: { headroomPct: 12, fiveHourUsedPct: 88, sevenDayUsedPct: 40, exhausted: false, healthy: false },
+    status: 'ok',
+    // Low on room still serves; it only ranks lower.
+    quota: { headroomPct: 12, fiveHourUsedPct: 88, sevenDayUsedPct: 40, exhausted: false, healthy: true, source: 't3', note: null },
     models: [{ id: 'small-model', label: 'Small Model' }],
     recommendedModel: 'small-model',
     effortOptionId: null,
@@ -57,8 +58,8 @@ export function scanResult(overrides: Partial<ScanPreviewResult> = {}): ScanPrev
     ],
     maintenance: {
       candidates,
-      smartDefault: { rulesOnly: false, providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' },
-      reason: 'Codex has the most quota left.',
+      smartDefault: { providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' },
+      reason: 'Picked Codex: it has the most room left (82%).',
     },
     notes: [],
     ...overrides,

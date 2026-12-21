@@ -11,15 +11,11 @@ import {
  * mistake loses it before it is sent.
  */
 
-const maintenanceModelRecord = z.discriminatedUnion('rulesOnly', [
-  z.object({ rulesOnly: z.literal(true) }),
-  z.object({
-    rulesOnly: z.literal(false),
-    providerInstanceId: z.string(),
-    model: z.string(),
-    effort: z.string().nullable(),
-  }),
-]) satisfies z.ZodType<MaintenanceModelConfig>;
+const maintenanceModelRecord = z.object({
+  providerInstanceId: z.string(),
+  model: z.string(),
+  effort: z.string().nullable(),
+}) satisfies z.ZodType<MaintenanceModelConfig>;
 
 export const onboardingPreferencesRecordSchema = z.object({
   maintenanceModel: maintenanceModelRecord.nullable(),

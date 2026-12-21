@@ -595,6 +595,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     },
     /** Whether this device is paired and online, so its T3 can be asked. */
     localOnline: () => hosts.get(config.t3EnvironmentId)?.status === 'online',
+    /** This device's T3 providers with their health and quota, or null when it is not paired over RPC. */
+    async localProviderLimits() {
+      try {
+        return (await hosts.get(config.t3EnvironmentId)?.providerLimits()) ?? null;
+      } catch {
+        return null;
+      }
+    },
     /** Adds this device now if this install may, such as right after setup is completed. */
     registerLocal: () => checkPass(true),
     /** The check the 15-second refresh runs for this device, which keeps to the waits between tries. */

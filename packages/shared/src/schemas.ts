@@ -346,6 +346,7 @@ export const automationSettingsStateSchema = z.object({
   tasks: z.array(automationTaskConfigSchema),
   recentRuns: z.array(automationRunRecordSchema),
   updatedAt: nullableText,
+  providerNote: nullableText,
 }) satisfies z.ZodType<AutomationSettingsState>;
 
 // ---- Snapshot and live events ----

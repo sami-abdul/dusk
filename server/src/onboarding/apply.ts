@@ -8,14 +8,13 @@ import { quietHoursToPkt } from './quiet-hours.js';
 export { quietHoursToPkt, serverTimeZone, timeZoneOffsetMinutes } from './quiet-hours.js';
 
 /**
- * The automation settings patch for a maintenance model choice. Rules-only clears the provider
- * and model, which keeps every maintenance task deterministic and spends no tokens.
+ * The automation settings patch for a maintenance choice. No choice leaves the settings alone, and
+ * the planner picks a subscription on the next run.
  */
 export function maintenanceToAutomationPatch(
   choice: MaintenanceModelConfig | null
 ): { provider: string; model: string; effort: string | null } | null {
   if (!choice) return null;
-  if (choice.rulesOnly) return { provider: '', model: '', effort: null };
   return { provider: choice.providerInstanceId, model: choice.model, effort: choice.effort };
 }
 

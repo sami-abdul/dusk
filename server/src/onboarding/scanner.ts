@@ -4,11 +4,11 @@ import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t
 import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import { resolveProviderHomePath } from '../services/provider-catalog.js';
+import { chooseSmartDefault, MaintenancePlanner, rankPlans } from '../services/maintenance-plans.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
+import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
 import type {
-  MaintenanceModelCandidate,
-  MaintenanceModelConfig,
   ScanPreviewResult,
   WorkspaceCluster,
   WorkspaceClusterOverride,
@@ -16,9 +16,6 @@ import type {
 
 type SqlRunner = <T>(query: string, maxRows?: number) => Promise<{ rows: T[]; error: string | null }>;
 
-/** Drivers the maintenance runner can call (see services/automation-llm.ts). */
-const MAINTENANCE_DRIVERS = new Set(['claudeAgent', 'claude', 'codex']);
-const HEALTHY_HEADROOM_PCT = 25;
 const MAX_ROWS = 1000;
 const BURIED_WINDOW_DAYS = 30;
 
@@ -57,115 +54,8 @@ function sortClusters(clusters: WorkspaceCluster[]): WorkspaceCluster[] {
   return clusters.sort((a, b) => b.threadCount - a.threadCount || a.label.localeCompare(b.label));
 }
 
-function pickModel(models: ProviderCatalogEntry['models']): ProviderCatalogEntry['models'][number] | undefined {
-  const text = (m: { id: string; label: string }) => `${m.id} ${m.label}`;
-  return (
-    models.find((m) => /haiku|mini|flash|lite|small|nano|fast/i.test(text(m))) ??
-    models.find((m) => /sonnet|medium/i.test(text(m))) ??
-    models[0]
-  );
-}
-
-/** Maintenance is a small, frequent job: the lightest model at low effort is the sensible default. */
-export function buildMaintenanceCandidates(
-  providers: readonly ProviderCatalogEntry[],
-  subscriptions: readonly SubscriptionStatus[],
-  canRun: (providerInstanceId: string, driver: string) => boolean
-): MaintenanceModelCandidate[] {
-  const subs = new Map(subscriptions.map((s) => [s.providerId, s]));
-  const out: MaintenanceModelCandidate[] = [];
-  for (const entry of providers) {
-    if (!entry.enabled || entry.status === 'signed_out' || !entry.models.length) continue;
-    if (!MAINTENANCE_DRIVERS.has(entry.driver) || !canRun(entry.providerInstanceId, entry.driver)) continue;
-    const sub = subs.get(entry.providerInstanceId);
-    const used = [sub?.fiveHourPct, sub?.sevenDayPct].filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-    const headroomPct = used.length ? Math.max(0, Math.min(100, Math.round(100 - Math.max(...used)))) : null;
-    const exhausted = sub?.quotaExhausted === true || headroomPct === 0;
-    const healthy =
-      entry.status === 'ok' &&
-      (sub ? sub.canServe : true) &&
-      !exhausted &&
-      (headroomPct === null || headroomPct >= HEALTHY_HEADROOM_PCT);
-    const model = pickModel(entry.models)!;
-    const effortOption =
-      model.options.find((o) => /effort|reasoning|thinking|thought/i.test(`${o.id} ${o.label}`)) ?? null;
-    const values = effortOption?.values ?? [];
-    const recommendedEffort =
-      values.find((v) => v.value === 'low')?.value ??
-      values.find((v) => v.value === 'medium')?.value ??
-      effortOption?.defaultValue ??
-      null;
-    out.push({
-      providerInstanceId: entry.providerInstanceId,
-      displayName: entry.displayName,
-      shortBadge: entry.shortBadge,
-      accentColor: entry.accentColor,
-      driver: entry.driver,
-      status: entry.status,
-      quota: {
-        headroomPct,
-        fiveHourUsedPct: sub?.fiveHourPct ?? null,
-        sevenDayUsedPct: sub?.sevenDayPct ?? null,
-        exhausted,
-        healthy,
-      },
-      models: entry.models.map((m) => ({ id: m.id, label: m.label })),
-      recommendedModel: model.id,
-      effortOptionId: effortOption?.id ?? null,
-      effortChoices: values.map((v) => ({ value: v.value, label: v.label })),
-      recommendedEffort,
-    });
-  }
-  return out;
-}
-
-export function chooseSmartDefault(
-  candidates: readonly MaintenanceModelCandidate[],
-  current?: { provider: string; model: string; effort: string | null } | null
-): { smartDefault: MaintenanceModelConfig; reason: string } {
-  if (current?.provider && current.model) {
-    const existing = candidates.find((c) => c.providerInstanceId === current.provider);
-    if (existing && existing.models.some((m) => m.id === current.model)) {
-      return {
-        smartDefault: {
-          rulesOnly: false,
-          providerInstanceId: current.provider,
-          model: current.model,
-          effort: current.effort,
-        },
-        reason: 'Keeps the maintenance model you already use.',
-      };
-    }
-  }
-  const healthy = candidates
-    .map((candidate, index) => ({ candidate, index }))
-    .filter(({ candidate }) => candidate.quota.healthy)
-    .sort(
-      (a, b) =>
-        (b.candidate.quota.headroomPct ?? -1) - (a.candidate.quota.headroomPct ?? -1) || a.index - b.index
-    );
-  const best = healthy[0]?.candidate;
-  if (!best) {
-    return {
-      smartDefault: { rulesOnly: true },
-      reason: candidates.length
-        ? 'No subscription has healthy quota right now, so maintenance runs on rules and spends no tokens.'
-        : 'No subscription on this host can run maintenance, so it runs on rules and spends no tokens.',
-    };
-  }
-  return {
-    smartDefault: {
-      rulesOnly: false,
-      providerInstanceId: best.providerInstanceId,
-      model: best.recommendedModel,
-      effort: best.recommendedEffort,
-    },
-    reason:
-      best.quota.headroomPct === null
-        ? `${best.displayName} is signed in and serving.`
-        : `${best.displayName} has the most quota left (${best.quota.headroomPct}%).`,
-  };
-}
+// The plan rules live with the automation service's planner, so setup and runtime agree.
+export { buildMaintenanceCandidates, chooseSmartDefault } from '../services/maintenance-plans.js';
 
 /** A sample for a host without T3, built from generic engineering examples. */
 export function syntheticClusters(): WorkspaceCluster[] {
@@ -236,6 +126,10 @@ export interface OnboardingScannerDeps {
    */
   machinesSettled?: () => Promise<void>;
   canRunMaintenance?: (providerInstanceId: string, driver: string) => boolean;
+  /** This device's T3 providers with their health and quota, read over its paired session. */
+  t3Limits?: () => Promise<readonly T3ProviderLimits[] | null>;
+  /** The planner the automation service uses. Built from the fields above when not given. */
+  planner?: MaintenancePlanner;
   now?: () => Date;
   cacheTtlMs?: number;
 }
@@ -254,8 +148,19 @@ export class OnboardingScanner {
   private readonly readerReads: () => Promise<boolean>;
   private readonly now: () => Date;
   private readonly ttl: number;
+  private readonly planner: MaintenancePlanner;
 
   constructor(private readonly deps: OnboardingScannerDeps) {
+    this.planner =
+      deps.planner ??
+      new MaintenancePlanner({
+        getCatalog: deps.getCatalog,
+        t3Limits: deps.t3Limits,
+        listSubscriptions: () => deps.store.listSubscriptions(),
+        canRun:
+          deps.canRunMaintenance ??
+          ((id: string) => Boolean(resolveProviderHomePath(deps.config, id)?.binaryPath)),
+      });
     const sql: SqlRunner = deps.runSql ?? ((query, maxRows) => runT3Sql(deps.config, query, maxRows));
     this.runSql = async <T>(query: string, maxRows?: number) => {
       assertReadOnlySql(query);
@@ -566,29 +471,7 @@ export class OnboardingScanner {
   }
 
   private async scanMaintenance(): Promise<ScanPreviewResult['maintenance'] & { notes: string[] }> {
-    const notes: string[] = [];
-    let providers: ProviderCatalogEntry[] = [];
-    try {
-      providers = await this.deps.getCatalog();
-    } catch {
-      notes.push('Could not read the T3 model list, so only rules-only maintenance is offered.');
-    }
-    let subscriptions: SubscriptionStatus[] = [];
-    try {
-      subscriptions = this.deps.store.listSubscriptions();
-    } catch {
-      // Quota is a hint. Without it, candidates show no headroom.
-    }
-    const canRun =
-      this.deps.canRunMaintenance ??
-      ((id: string) => {
-        try {
-          return Boolean(resolveProviderHomePath(this.deps.config, id)?.binaryPath);
-        } catch {
-          return false;
-        }
-      });
-    const candidates = buildMaintenanceCandidates(providers, subscriptions, canRun);
+    const { candidates, notes } = await this.planner.candidates();
     let current: { provider: string; model: string; effort: string | null } | null = null;
     try {
       current = this.deps.currentMaintenance?.() ?? null;
@@ -596,6 +479,7 @@ export class OnboardingScanner {
       current = null;
     }
     const { smartDefault, reason } = chooseSmartDefault(candidates, current);
-    return { candidates, smartDefault, reason, notes };
+    // Listed in the order tidying would try them.
+    return { candidates: rankPlans(candidates), smartDefault, reason, notes };
   }
 }

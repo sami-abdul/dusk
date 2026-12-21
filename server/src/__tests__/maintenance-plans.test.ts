@@ -1,0 +1,151 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../config.js';
+import { Store } from '../db.js';
+import { OnboardingStore } from '../onboarding/store.js';
+import { AutomationService, PLAN_CARD_ID } from '../services/automation.js';
+import { MaintenancePlanner } from '../services/maintenance-plans.js';
+import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
+import type { T3ProviderLimits } from '../t3-host/provider-limits.js';
+import type { RuntimeConfig } from '../types.js';
+
+let directory: string;
+const file = (name: string) => path.join(directory, name);
+
+beforeEach(() => {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-plans-'));
+  fs.writeFileSync(file('fixture.json'), JSON.stringify({ t3EnvironmentId: 'fixture' }));
+  vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+function config(): RuntimeConfig {
+  return { ...loadConfig(), t3DataDir: directory, t3HistoryBin: file('missing-reader'), t3CliBin: file('missing-cli') };
+}
+
+function entry(id: string, driver: string, model: string): ProviderCatalogEntry {
+  return {
+    providerInstanceId: id, driver, displayName: id === 'claude-main' ? 'Claude' : 'Codex', shortBadge: id.slice(0, 2),
+    accentColor: null, enabled: true, status: 'unknown', models: [{ id: model, label: model, options: [] }],
+  };
+}
+
+function limits(id: string, usedPercent: number | null, extra: Partial<T3ProviderLimits> = {}): T3ProviderLimits {
+  return {
+    instanceId: id, driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated',
+    limits: { windows: usedPercent === null ? [] : [{ kind: 'weekly', label: 'Week', usedPercent, resetsAt: null }], needsUsageAccess: false, unavailable: null },
+    ...extra,
+  };
+}
+
+function setup(t3: () => T3ProviderLimits[] | null) {
+  const store = new Store(':memory:');
+  const planner = new MaintenancePlanner({
+    getCatalog: async () => [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')],
+    t3Limits: async () => t3(),
+    listSubscriptions: () => [],
+    canRun: () => true,
+    t3TtlMs: 0,
+  });
+  const automation = new AutomationService(store, config(), () => ({}) as never, planner);
+  return { store, automation };
+}
+
+describe('tidying plan at run time', () => {
+  it('picks the plan with the most room on upgrade and says so in Settings', async () => {
+    const { automation } = setup(() => [limits('claude-main', 70), limits('codex-main', 20)]);
+    expect(automation.settings).toMatchObject({ provider: '', providerNote: null });
+    const plan = await automation.choosePlan();
+    expect(plan).toEqual({ provider: 'codex-main', model: 'gpt-mini', effort: null });
+    expect(automation.settings).toMatchObject({ provider: 'codex-main', model: 'gpt-mini' });
+    expect(automation.settings.providerNote).toMatch(/picked Codex for tidying because it had the most room left \(80%\)/);
+    // The operator's own pick clears the note.
+    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    expect(automation.settings.providerNote).toBeNull();
+  });
+
+  it('moves to another plan when the saved one runs out, and goes back when it has room', async () => {
+    let claude = 100;
+    const { automation } = setup(() => [limits('claude-main', claude), limits('codex-main', 50)]);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'codex-main' });
+    // The saved plan stays the operator's; only this run moves.
+    expect(automation.settings.provider).toBe('claude-main');
+    expect(automation.settings.providerNote).toMatch(/Claude is out of room, so tidying used Codex this time/);
+    claude = 30;
+    expect(await automation.choosePlan()).toMatchObject({ provider: 'claude-main' });
+    expect(automation.settings.providerNote).toBeNull();
+  });
+
+  it('runs the fixed rules only and raises one Needs You card when no plan can serve', async () => {
+    let state: T3ProviderLimits[] = [
+      limits('claude-main', 100),
+      limits('codex-main', 10, { auth: 'unauthenticated' }),
+    ];
+    const { automation, store } = setup(() => state);
+    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    expect(await automation.choosePlan()).toEqual({ provider: '', model: '', effort: null });
+    const card = store.getCardById(PLAN_CARD_ID);
+    expect(card).toMatchObject({ status: 'open', title: 'Give tidying a subscription' });
+    expect(card?.summary).toMatch(/Codex is signed out in T3; Claude is out of room/);
+    await automation.choosePlan();
+    expect(store.listCards('open').filter((c) => c.id === PLAN_CARD_ID)).toHaveLength(1);
+    const run = await automation.run('reconcile_cards');
+    expect(run.run).toMatchObject({ status: 'ok', provider: null });
+
+    state = [limits('claude-main', 40), limits('codex-main', 10)];
+    await automation.choosePlan();
+    expect(store.getCardById(PLAN_CARD_ID)).toMatchObject({ status: 'done', resolutionNote: 'recovered_automatically' });
+  });
+
+  it('keeps a plan the operator picks while T3 is still answering', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const store = new Store(':memory:');
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => {
+        await gate;
+        return [entry('claude-main', 'claudeAgent', 'small-haiku'), entry('codex-main', 'codex', 'gpt-mini')];
+      },
+      t3Limits: async () => [limits('claude-main', 70), limits('codex-main', 20)],
+      listSubscriptions: () => [],
+      canRun: () => true,
+      t3TtlMs: 0,
+    });
+    const automation = new AutomationService(store, config(), () => ({}) as never, planner);
+    const pending = automation.choosePlan();
+    automation.update({ provider: 'claude-main', model: 'small-haiku' });
+    release();
+    expect(await pending).toMatchObject({ provider: 'claude-main' });
+    expect(automation.settings).toMatchObject({ provider: 'claude-main', model: 'small-haiku', providerNote: null });
+  });
+
+  it('never raises the card when it simply cannot see the numbers', async () => {
+    const { automation, store } = setup(() => null);
+    const plan = await automation.choosePlan();
+    expect(plan.provider).toBe('claude-main');
+    expect(automation.settings.providerNote).toMatch(/because it is signed in and ready/);
+    expect(store.getCardById(PLAN_CARD_ID)).toBeNull();
+  });
+});
+
+describe('a rules-only record from an earlier build', () => {
+  it('loads with no maintenance choice so a plan is picked', () => {
+    const store = new Store(':memory:');
+    const onboarding = new OnboardingStore(store);
+    const draft = onboarding.patch({ currentStep: 3 });
+    // An earlier build saved the rules-only choice straight into the record.
+    const old = { ...draft.preferences, maintenanceModel: { rulesOnly: true } };
+    const kept = { ...draft.preferences, maintenanceModel: { rulesOnly: false, providerInstanceId: 'slot', model: 'm', effort: null } };
+    store.db.prepare('UPDATE onboarding_state SET draft_json = ?, committed_json = ?').run(JSON.stringify(old), JSON.stringify(kept));
+    const record = onboarding.read();
+    expect(record.preferences.maintenanceModel).toBeNull();
+    expect(record.committedPreferences?.maintenanceModel).toEqual({ providerInstanceId: 'slot', model: 'm', effort: null });
+  });
+});

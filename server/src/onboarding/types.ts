@@ -39,20 +39,27 @@ const effort = z
   .regex(EFFORT_PATTERN, 'Use up to 32 letters, numbers, underscores or hyphens.');
 
 /**
- * The model that runs background cleanup (card reconciliation, comms triage, health triage).
- * `rulesOnly` keeps maintenance deterministic and spends no tokens.
+ * The subscription that runs background tidying (card reconciliation, comms triage, health triage).
+ * There is no rules-only choice: the fixed rules always run first, and the subscription takes the
+ * unclear cases.
  */
-export const maintenanceModelConfigSchema = z.discriminatedUnion('rulesOnly', [
-  z.object({ rulesOnly: z.literal(true) }).strict(),
-  z
-    .object({
-      rulesOnly: z.literal(false),
-      providerInstanceId: identifier,
-      model: identifier,
-      effort: effort.nullable(),
-    })
-    .strict(),
-]) satisfies z.ZodType<MaintenanceModelConfig>;
+export const maintenanceModelConfigSchema = z
+  .object({
+    providerInstanceId: identifier,
+    model: identifier,
+    effort: effort.nullable(),
+  })
+  .strict() satisfies z.ZodType<MaintenanceModelConfig>;
+
+/**
+ * A maintenance choice as an earlier build stored it. `{rulesOnly: true}` reads as no choice, so the
+ * planner picks a subscription; `rulesOnly: false` is dropped and the choice kept.
+ */
+export function upgradeStoredMaintenance(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || !('rulesOnly' in value)) return value;
+  const { rulesOnly, ...rest } = value as Record<string, unknown>;
+  return rulesOnly === false ? rest : null;
+}
 
 export function isValidTimeZone(value: string): boolean {
   try {
@@ -145,7 +152,11 @@ export const onboardingPreferencesSchema = z
 
 export const onboardingPreferencesPatchSchema = z
   .object({
-    maintenanceModel: maintenanceModelConfigSchema.nullable().optional(),
+    // A page an earlier build left open or cached still sends `rulesOnly`: read it as a stored record is.
+    // The cast keeps the declared input type; the preprocess only reshapes that older form.
+    maintenanceModel: (z.preprocess(upgradeStoredMaintenance, maintenanceModelConfigSchema.nullable()) as unknown as z.ZodType<
+      MaintenanceModelConfig | null
+    >).optional(),
     quietHours: quietHoursConfigSchema.partial().strict().optional(),
     alerts: alertPreferencesSchema.partial().strict().optional(),
     workspaceOverrides: workspaceOverridesSchema.optional(),

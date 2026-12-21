@@ -341,6 +341,11 @@ export interface AutomationSettingsState {
   tasks: AutomationTaskConfig[];
   recentRuns: AutomationRunRecord[];
   updatedAt: string | null;
+  /**
+   * Why tidying uses the subscription it does, in plain words, when Dusk chose it rather than the
+   * operator: picked on upgrade, moved to another plan, or no plan can serve. Null after the operator picks.
+   */
+  providerNote: string | null;
 }
 
 export interface T3Coverage {

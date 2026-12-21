@@ -99,7 +99,6 @@ export function splitCluster(overrides: readonly WorkspaceClusterOverride[], tar
 
 export function candidateChoice(candidate: MaintenanceModelCandidate): MaintenanceModelConfig {
   return {
-    rulesOnly: false,
     providerInstanceId: candidate.providerInstanceId,
     model: candidate.recommendedModel,
     effort: candidate.recommendedEffort,
@@ -108,7 +107,6 @@ export function candidateChoice(candidate: MaintenanceModelCandidate): Maintenan
 
 export function sameChoice(a: MaintenanceModelConfig | null, b: MaintenanceModelConfig | null): boolean {
   if (!a || !b) return a === b;
-  if (a.rulesOnly || b.rulesOnly) return a.rulesOnly === b.rulesOnly;
   return a.providerInstanceId === b.providerInstanceId && a.model === b.model && a.effort === b.effort;
 }
 
@@ -116,76 +114,52 @@ export function chosenCandidate(
   choice: MaintenanceModelConfig | null,
   candidates: readonly MaintenanceModelCandidate[]
 ): MaintenanceModelCandidate | null {
-  if (!choice || choice.rulesOnly) return null;
+  if (!choice) return null;
   return candidates.find((c) => c.providerInstanceId === choice.providerInstanceId) ?? null;
 }
 
-/** Subscriptions the picker shows before "more plans". */
-export const MODEL_ROWS = 3;
-
 /**
- * The order the picker lists subscriptions in: the smart default first, then healthy ones by
- * quota left, then the rest by quota left. Ties keep T3's own order.
+ * The order the picker lists every subscription in: the smart default first, then the server's own
+ * order, which is the order tidying would try them.
  */
 export function rankCandidates(
   candidates: readonly MaintenanceModelCandidate[],
-  smartDefault: MaintenanceModelConfig
+  smartDefault: MaintenanceModelConfig | null
 ): MaintenanceModelCandidate[] {
-  const preferred = smartDefault.rulesOnly ? null : smartDefault.providerInstanceId;
-  const score = (c: MaintenanceModelCandidate) =>
-    (c.providerInstanceId === preferred ? 2_000 : 0) + (c.quota.healthy ? 1_000 : 0) + (c.quota.headroomPct ?? -1);
-  return candidates
-    .map((candidate, index) => ({ candidate, index }))
-    .sort((a, b) => score(b.candidate) - score(a.candidate) || a.index - b.index)
-    .map(({ candidate }) => candidate);
+  const preferred = smartDefault?.providerInstanceId;
+  const first = candidates.filter((c) => c.providerInstanceId === preferred);
+  return [...first, ...candidates.filter((c) => c.providerInstanceId !== preferred)];
 }
 
-/** The rows on show: the first few, plus the chosen one when it sits further down. */
-export function visibleCandidates(
-  ranked: readonly MaintenanceModelCandidate[],
-  chosen: MaintenanceModelCandidate | null,
-  showAll: boolean
-): MaintenanceModelCandidate[] {
-  if (showAll) return [...ranked];
-  return ranked.filter((c, i) => i < MODEL_ROWS || c === chosen);
-}
-
-/** The pill beside each subscription: headroom left in its tightest quota window. */
-export function quotaBadge(candidate: MaintenanceModelCandidate): { tone: 'ok' | 'high' | 'urgent' | undefined; text: string } {
-  const { quota } = candidate;
-  if (quota.exhausted) return { tone: 'urgent', text: 'Out of quota' };
-  if (quota.headroomPct === null) return { tone: quota.healthy ? 'ok' : undefined, text: quota.healthy ? 'Healthy' : 'Quota unknown' };
-  const pct = `${Math.round(quota.headroomPct)}%`;
-  return quota.healthy ? { tone: 'ok', text: `Healthy · ${pct}` } : { tone: 'high', text: `Low · ${pct}` };
-}
+/** Below this much room a plan still serves, but shows as low. Matches the server's planner. */
+export const LOW_ROOM_PCT = 25;
 
 /**
- * Turning rules-only off goes back to the last model picked here, then the smart default, then
- * the healthiest subscription. With no subscription able to run it, rules-only stays on.
+ * The pill beside each subscription: the room left in its tightest window, or, when there are no
+ * numbers, the plain reason T3 or the planner gave. A plan with no numbers is never called out of room.
  */
-export function leaveRulesOnly(
-  remembered: MaintenanceModelConfig | null,
-  smartDefault: MaintenanceModelConfig,
-  candidates: readonly MaintenanceModelCandidate[]
-): MaintenanceModelConfig {
-  for (const option of [remembered, smartDefault]) {
-    if (option && !option.rulesOnly && chosenCandidate(option, candidates)) return option;
-  }
-  const pick = candidates.find((c) => c.quota.healthy) ?? candidates[0];
-  return pick ? candidateChoice(pick) : { rulesOnly: true };
+export function quotaBadge(candidate: MaintenanceModelCandidate): { tone: 'ok' | 'high' | 'urgent' | undefined; text: string } {
+  const { quota } = candidate;
+  if (quota.exhausted) return { tone: 'urgent', text: 'Out of room' };
+  if (!quota.healthy) return { tone: 'urgent', text: quota.note ?? 'Cannot tidy now' };
+  if (quota.headroomPct === null) return { tone: undefined, text: quota.note ?? 'Room not shown' };
+  const pct = `${Math.round(quota.headroomPct)}% left`;
+  return quota.headroomPct >= LOW_ROOM_PCT ? { tone: 'ok', text: pct } : { tone: 'high', text: pct };
 }
 
 export function withModel(choice: MaintenanceModelConfig, model: string): MaintenanceModelConfig {
-  return choice.rulesOnly ? choice : { ...choice, model };
+  return { ...choice, model };
 }
 
 export function withEffort(choice: MaintenanceModelConfig, effort: string | null): MaintenanceModelConfig {
-  return choice.rulesOnly ? choice : { ...choice, effort };
+  return { ...choice, effort };
 }
 
-/** "Payments API +2" for the workspaces tile, which has room for one name. */
+/**
+ * The workspaces tile's subtitle. The names are listed below the tiles, so the tile says what the
+ * groups are rather than squeezing one name in.
+ */
 export function clusterSummary(clusters: readonly WorkspaceCluster[]): string {
   if (clusters.length === 0) return 'None yet';
-  const more = clusters.length - 1;
-  return more > 0 ? `${clusters[0].label} +${more}` : clusters[0].label;
+  return clusters.length === 1 ? 'Rename it below' : 'Rename or merge below';
 }

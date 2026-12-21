@@ -84,14 +84,23 @@ describe('screen 3: import preview', () => {
   it('shows what the read-only scan found and the smart default', async () => {
     const { screen } = await mountImport();
     const html = screen.markup();
-    expect(html).toContain('4 asks were buried under worker turns.');
-    expect(html).toContain('38 subagents excluded');
-    expect(html).toContain('Read-only until you send');
-    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', 'Healthy · 82%', 'Low · 12%', 'Recommended']) {
+    expect(html).toContain('4 asks were buried under later agent turns.');
+    expect(html).toContain('Then pick the T3 subscription');
+    expect(html).not.toContain('keep things tidy');
+    expect(html).toContain('38 agent threads left out');
+    expect(html).not.toContain('subagents');
+    expect(html).not.toContain('Read-only until you send');
+    expect(html).toContain('Rename or merge below');
+    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', '82% left', '12% left', 'Recommended', 'Background tidying']) {
       expect(html).toContain(label);
     }
-    expect(html).toContain('Codex has the most quota left.');
+    expect(html).toContain('closes reviews of pull requests that merged or closed');
+    expect(html).toContain('Picked Codex: it has the most room left (82%).');
     expect(html).toContain('data-onb-model="codex-main" aria-checked="true"');
+    // Real provider logos in place of the letter circles.
+    expect(html).toContain('data-provider-logo="codex"');
+    expect(html).toContain('data-provider-logo="claudeAgent"');
+    expect(html).not.toContain('data-onb-rules-only');
   });
 
   it('renames a workspace inline, and Escape cancels without leaving setup', async () => {
@@ -131,7 +140,7 @@ describe('screen 3: import preview', () => {
     expect(findAll(screen.view(), (el) => el.props.role === 'menu')).toHaveLength(0);
   });
 
-  it('picks a maintenance model, its model and effort, and toggles rules-only', async () => {
+  it('picks a maintenance model, its model and effort, with no rules-only switch', async () => {
     const { screen, box } = await mountImport();
     await type(byAttr(screen.view(), 'data-onb-effort-select', true), 'medium');
     expect(box.prefs.maintenanceModel).toEqual({ ...smart, effort: 'medium' });
@@ -140,17 +149,8 @@ describe('screen 3: import preview', () => {
 
     await click(byAttr(screen.view(), 'data-onb-model', 'claude-side'));
     expect(box.prefs.maintenanceModel).toEqual(candidateChoice(candidates[1]));
-    expect(screen.markup()).not.toContain('Codex has the most quota left.');
-
-    await click(byAttr(screen.view(), 'data-onb-rules-only', true));
-    expect(box.prefs.maintenanceModel).toEqual({ rulesOnly: true });
-    // Rules-only folds the subscription list away; the switch stays where it was.
-    expect(hasAttr(screen.view(), 'data-onb-model')).toBe(false);
-    expect(screen.markup()).toMatch(/data-onb-rules-only="true" aria-checked="true"/);
-
-    // Turning rules-only off returns to the model picked before it.
-    await click(byAttr(screen.view(), 'data-onb-rules-only', true));
-    expect(box.prefs.maintenanceModel).toEqual(candidateChoice(candidates[1]));
+    expect(screen.markup()).not.toContain('Picked Codex');
+    expect(hasAttr(screen.view(), 'data-onb-rules-only')).toBe(false);
   });
 
   it('moves between subscriptions with the arrow keys', async () => {
@@ -160,45 +160,46 @@ describe('screen 3: import preview', () => {
     expect(box.prefs.maintenanceModel).toMatchObject({ providerInstanceId: 'claude-side' });
   });
 
-  it('falls back to rules-only when no subscription can run cleanup', async () => {
-    const none = scanResult({
-      maintenance: { candidates: [], smartDefault: { rulesOnly: true }, reason: 'No subscription on this host can run maintenance.' },
-    });
-    const { screen } = await mountImport({ status: 'ready', result: none, error: null }, { rulesOnly: true });
-    expect(screen.markup()).toContain('No subscription on this host can run maintenance.');
-    expect(byAttr(screen.view(), 'data-onb-rules-only', true).disabled).toBe(true);
+  it('says there is nothing to import when it can only show the sample', async () => {
+    const sample = scanResult({ source: 'synthetic', t3Connected: false });
+    const { screen } = await mountImport({ status: 'ready', result: sample, error: null });
+    const html = screen.markup();
+    expect(html).toContain('Nothing to import yet');
+    expect(html).not.toContain('asks were buried');
+    expect(html).toMatch(/data-onb-continue[^>]*>Continue/);
+    expect(html).not.toMatch(/data-onb-continue[^>]*>Import/);
+  });
+
+  it('says plainly when no subscription can run tidying', async () => {
+    const reason = 'No T3 subscription on this machine can tidy yet. The fixed rules still run.';
+    const none = scanResult({ maintenance: { candidates: [], smartDefault: null, reason } });
+    const { screen } = await mountImport({ status: 'ready', result: none, error: null }, null);
+    expect(screen.markup()).toContain(reason);
     expect(findAll(screen.view(), (el) => el.props.role === 'radiogroup')).toHaveLength(0);
   });
 
-  it('lists three subscriptions, healthiest first, and shows the rest on request', async () => {
-    const extra = (id: string, headroomPct: number, healthy: boolean) => ({
+  it('lists every subscription with no fold, in the order the server ranked them', async () => {
+    const extra = (id: string, headroomPct: number | null, driver: string) => ({
       ...candidates[1],
       providerInstanceId: id,
       displayName: id,
-      quota: { ...candidates[1].quota, headroomPct, healthy },
+      driver,
+      quota: { ...candidates[1].quota, headroomPct },
     });
     const many = scanResult({
       maintenance: {
         ...scanResult().maintenance,
-        candidates: [extra('spare-a', 30, false), ...candidates, extra('spare-b', 64, true), extra('spare-c', 5, false)],
+        candidates: [...candidates, extra('spare-b', 64, 'codex'), extra('spare-a', 30, 'claudeAgent'), extra('spare-c', null, 'mystery')],
       },
     });
     const { screen, box } = await mountImport({ status: 'ready', result: many, error: null });
     const order = () => findAll(screen.view(), (el) => typeof el.props['data-onb-model'] === 'string').map((el) => el.props['data-onb-model']);
-    expect(order()).toEqual(['codex-main', 'spare-b', 'spare-a']);
-    const more = byAttr(screen.view(), 'data-onb-more-models', true);
-    expect(more.children).toContain('2 more plans');
-    expect(more['aria-expanded']).toBe(false);
-
-    await click(more);
-    expect(order()).toEqual(['codex-main', 'spare-b', 'spare-a', 'claude-side', 'spare-c']);
+    expect(order()).toEqual(['codex-main', 'claude-side', 'spare-b', 'spare-a', 'spare-c']);
+    expect(hasAttr(screen.view(), 'data-onb-more-models')).toBe(false);
+    // A driver with no known mark keeps its letter circle.
+    expect(screen.markup()).not.toContain('data-provider-logo="mystery"');
     await click(byAttr(screen.view(), 'data-onb-model', 'spare-c'));
     expect(box.prefs.maintenanceModel).toMatchObject({ providerInstanceId: 'spare-c' });
-
-    // Folding the list back keeps the chosen subscription on show.
-    await click(byAttr(screen.view(), 'data-onb-more-models', true));
-    expect(order()).toEqual(['codex-main', 'spare-b', 'spare-a', 'spare-c']);
-    expect(byAttr(screen.view(), 'data-onb-more-models', true).children).toContain('1 more plan');
   });
 
   it('shows loading, a failed scan with retry, and a sample', async () => {

@@ -31,9 +31,11 @@ import {
   OnboardingConflictError,
   OnboardingStore,
 } from '../onboarding/store.js';
-import { defaultOnboardingPreferences, onboardingStatePatchSchema, type WorkspaceCluster } from '../onboarding/types.js';
+import { defaultOnboardingPreferences, onboardingStatePatchSchema, upgradeStoredMaintenance, type WorkspaceCluster } from '../onboarding/types.js';
+import { rankPlans } from '../services/maintenance-plans.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import type { MachineThreadList } from '../t3-host/aggregator.js';
+import { parseProviderLimits, type T3ProviderLimits } from '../t3-host/provider-limits.js';
 import { PushService } from '../services/push.js';
 import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
 
@@ -249,11 +251,12 @@ describe('onboarding store: draft, commit, replay', () => {
 
   it('commits the draft on completion and keeps the earlier commit on skip', () => {
     const { store, onboarding } = clockStore();
-    const draft = onboarding.patch({ maintenanceModel: { rulesOnly: true } });
+    const plan = { providerInstanceId: 'slot', model: 'small-model', effort: 'low' };
+    const draft = onboarding.patch({ maintenanceModel: plan });
     const done = onboarding.complete({ preferences: { alerts: { humanBlockingAsks: false } }, expectedVersion: draft.version });
     expect(done.committedChanged).toBe(true);
     expect(done.record).toMatchObject({ status: 'completed', autoStart: false, currentStep: 5 });
-    expect(done.committed?.maintenanceModel).toEqual({ rulesOnly: true });
+    expect(done.committed?.maintenanceModel).toEqual(plan);
     expect(done.committed?.alerts.humanBlockingAsks).toBe(false);
     expect(done.record.completedAt).toBe(NOW.toISOString());
 
@@ -327,11 +330,15 @@ describe('onboarding store: draft, commit, replay', () => {
           { clusterId: 'ws:b', mergeInto: 'ws:a' },
         ],
       },
-      { maintenanceModel: { rulesOnly: false, providerInstanceId: 'x y', model: 'm', effort: null } },
+      { maintenanceModel: { providerInstanceId: 'x y', model: 'm', effort: null } },
       { connectorIntents: { oauth: ['github'] } },
       { unknownField: true },
     ];
     for (const body of bad) expect(onboardingStatePatchSchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    // A page from an earlier build still sends rulesOnly: rules-only reads as no choice, a plan is kept.
+    expect(onboardingStatePatchSchema.parse({ maintenanceModel: { rulesOnly: true } }).maintenanceModel).toBeNull();
+    expect(onboardingStatePatchSchema.parse({ maintenanceModel: { rulesOnly: false, providerInstanceId: 'slot', model: 'm', effort: null } }).maintenanceModel)
+      .toEqual({ providerInstanceId: 'slot', model: 'm', effort: null });
     const good = onboardingStatePatchSchema.parse({
       quietHours: { timezone: 'Europe/London' },
       workspaceOverrides: [{ clusterId: 'ws:a', label: '  Payments   API ' }],
@@ -477,11 +484,10 @@ describe('committed preferences in the running inbox', () => {
     );
   });
 
-  it('maps the maintenance choice to automation settings, with rules-only clearing the model', () => {
+  it('maps the maintenance choice to automation settings, and no choice leaves them alone', () => {
     expect(maintenanceToAutomationPatch(null)).toBeNull();
-    expect(maintenanceToAutomationPatch({ rulesOnly: true })).toEqual({ provider: '', model: '', effort: null });
     expect(
-      maintenanceToAutomationPatch({ rulesOnly: false, providerInstanceId: 'slot', model: 'small-model', effort: 'low' })
+      maintenanceToAutomationPatch({ providerInstanceId: 'slot', model: 'small-model', effort: 'low' })
     ).toEqual({ provider: 'slot', model: 'small-model', effort: 'low' });
   });
 
@@ -717,7 +723,8 @@ describe('onboarding scan preview', () => {
     expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true });
     expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
     expect(sample.totals.userThreads).toBe(15);
-    expect(sample.maintenance.smartDefault).toEqual({ rulesOnly: true });
+    expect(sample.maintenance.smartDefault).toBeNull();
+    expect(sample.maintenance.reason).toMatch(/No T3 subscription on this machine can tidy yet/);
     expect(sample.notes.join(' ')).toMatch(/sample/);
   });
 
@@ -1003,35 +1010,133 @@ describe('maintenance model smart default', () => {
   ];
   const subs = [subscription('busy', 80, 40), subscription('roomy', 10, 30), subscription('empty', 20, 20, { quotaExhausted: true })];
   const canRun = (id: string) => id !== 'nobin';
+  const build = (t3: T3ProviderLimits[] | null = null, subscriptions = subs) =>
+    buildMaintenanceCandidates({ providers, t3, subscriptions, canRun });
 
-  it('offers only providers that can run maintenance, with quota headroom and light defaults', () => {
-    const candidates = buildMaintenanceCandidates(providers, subs, canRun);
-    expect(candidates.map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty']);
+  it('offers every provider that can run maintenance, with the kit as the fallback for quota', () => {
+    const candidates = build();
+    expect(candidates.map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty', 'gone']);
     expect(candidates[0]).toMatchObject({
       recommendedModel: 'small-haiku',
       recommendedEffort: 'low',
       effortOptionId: 'effort',
-      quota: { headroomPct: 20, healthy: false, exhausted: false },
+      // Low on room still serves; it only ranks lower.
+      quota: { headroomPct: 20, healthy: true, exhausted: false, source: 'kit' },
     });
     expect(candidates[1]).toMatchObject({ recommendedModel: 'gpt-mini', quota: { headroomPct: 70, healthy: true } });
     expect(candidates[2].quota).toMatchObject({ exhausted: true, healthy: false });
+    expect(candidates[3].quota).toMatchObject({ healthy: false, note: 'Signed out in T3', headroomPct: null });
   });
 
-  it('picks the healthy provider with the most headroom, keeps a working current choice, else rules-only', () => {
-    const candidates = buildMaintenanceCandidates(providers, subs, canRun);
+  it('reads quota and health from T3 first', () => {
+    const t3: T3ProviderLimits[] = [
+      { instanceId: 'busy', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated', limits: {
+        windows: [
+          { kind: 'session', label: '5h', usedPercent: 12, resetsAt: null },
+          { kind: 'weekly', label: 'Week', usedPercent: 40, resetsAt: null },
+        ], needsUsageAccess: false, unavailable: null } },
+      { instanceId: 'roomy', driver: 'codex', enabled: true, status: 'ready', auth: 'authenticated', limits: {
+        windows: [], needsUsageAccess: true, unavailable: null } },
+      { instanceId: 'empty', driver: 'claude', enabled: true, status: 'error', auth: 'authenticated', limits: null },
+      // T3 says this one is signed in, whatever the catalog last thought.
+      { instanceId: 'gone', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated', limits: {
+        windows: [], needsUsageAccess: false, unavailable: 'unsupported' } },
+    ];
+    const [busy, roomy, empty, gone] = build(t3, []);
+    expect(busy.quota).toMatchObject({ source: 't3', headroomPct: 60, fiveHourUsedPct: 12, sevenDayUsedPct: 40, healthy: true, note: null });
+    expect(roomy.quota).toMatchObject({ source: null, headroomPct: null, healthy: true, note: 'T3 needs usage access' });
+    expect(empty.quota).toMatchObject({ healthy: false, note: 'T3 reports an error' });
+    expect(gone.quota).toMatchObject({ healthy: true, note: 'T3 has no usage for it' });
+    // The kit fills in only where T3 has no windows.
+    expect(build(t3)[1].quota).toMatchObject({ source: 'kit', headroomPct: 70 });
+    // A window at 100% is out of room, and T3's signed-out state stops a plan.
+    const full = build([{ ...t3[0], limits: { ...t3[0].limits!, windows: [{ kind: 'weekly', label: 'Week', usedPercent: 100, resetsAt: null }] } }], []);
+    expect(full[0].quota).toMatchObject({ exhausted: true, healthy: false, headroomPct: 0 });
+    expect(build([{ ...t3[0], auth: 'unauthenticated' }], [])[0].quota).toMatchObject({ healthy: false, note: 'Signed out in T3' });
+  });
+
+  it('never calls a plan out of room when nobody has its numbers', () => {
+    const candidates = build(null, []);
+    expect(candidates.filter((c) => c.quota.healthy).map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty']);
+    expect(candidates[0].quota.note).toBe('Pair T3 to see room');
+    const { smartDefault, reason } = chooseSmartDefault(candidates);
+    expect(smartDefault).toEqual({ providerInstanceId: 'busy', model: 'small-haiku', effort: 'low' });
+    expect(reason).not.toMatch(/no subscription|healthy quota/i);
+    expect(reason).toMatch(/cannot see its room yet/);
+    expect(build([], [])[0].quota.note).toBe('No usage reading yet');
+  });
+
+  it('ranks known room first, then unknown room, then low room, then plans that cannot serve', () => {
+    const t3: T3ProviderLimits[] = [
+      { instanceId: 'roomy', driver: 'codex', enabled: true, status: 'ready', auth: 'authenticated', limits: null },
+    ];
+    const ranked = rankPlans(build(t3, [subscription('busy', 80, 40), subscription('empty', 5, 5)]));
+    expect(ranked.map((c) => c.providerInstanceId)).toEqual(['empty', 'roomy', 'busy', 'gone']);
+  });
+
+  it('picks the plan with the most room, keeps a working current choice, and always picks one', () => {
+    const candidates = build();
     expect(chooseSmartDefault(candidates).smartDefault).toEqual({
-      rulesOnly: false,
       providerInstanceId: 'roomy',
       model: 'gpt-mini',
       effort: 'low',
     });
-    expect(chooseSmartDefault(candidates, { provider: 'busy', model: 'big-model', effort: 'high' })).toEqual({
-      smartDefault: { rulesOnly: false, providerInstanceId: 'busy', model: 'big-model', effort: 'high' },
-      reason: 'Keeps the maintenance model you already use.',
+    expect(chooseSmartDefault(candidates).reason).toMatch(/most room left \(70%\)/);
+    expect(chooseSmartDefault(candidates, { provider: 'busy', model: 'big-model', effort: 'high' })).toMatchObject({
+      smartDefault: { providerInstanceId: 'busy', model: 'big-model', effort: 'high' },
+      reason: expect.stringMatching(/plan you already use/),
     });
+    // A current choice that cannot serve is not kept.
+    expect(chooseSmartDefault(candidates, { provider: 'empty', model: 'x-model', effort: null }).smartDefault?.providerInstanceId).toBe('roomy');
     const unhealthy = candidates.filter((c) => !c.quota.healthy);
-    expect(chooseSmartDefault(unhealthy).smartDefault).toEqual({ rulesOnly: true });
-    expect(chooseSmartDefault([]).reason).toMatch(/No subscription on this host/);
+    expect(chooseSmartDefault(unhealthy).smartDefault?.providerInstanceId).toBe('empty');
+    expect(chooseSmartDefault(unhealthy).reason).toMatch(/No plan can tidy right now/);
+    expect(chooseSmartDefault([])).toMatchObject({ smartDefault: null, reason: expect.stringMatching(/No T3 subscription on this machine/) });
+  });
+});
+
+describe('reading provider limits from T3', () => {
+  it('keeps only status, sign-in and usage windows from server.getConfig', () => {
+    const parsed = parseProviderLimits({
+      environment: { environmentId: 'env' },
+      providers: [
+        {
+          instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, status: 'ready',
+          auth: { status: 'authenticated', email: 'someone@example.invalid' },
+          usageLimits: {
+            checkedAt: '2026-12-22T00:00:00.000Z', credentialFingerprint: 'fingerprint-value',
+            windows: [
+              { id: 'w1', kind: 'session', label: 'Session', usedPercent: 33.4 },
+              { id: 'w2', kind: 'odd', label: 'Odd', usedPercent: 140, resetsAt: '2026-12-23T00:00:00.000Z' },
+              { id: 'bad', kind: 'weekly', label: 'Bad' },
+            ],
+          },
+        },
+        { instanceId: 'codex', driver: 'codex', enabled: true, status: 'warning', auth: { status: 'unknown' },
+          usageLimits: { checkedAt: 'x', windows: [], unavailable: { reason: 'probeFailed', message: 'detail' } } },
+        { driver: 'missing-id' },
+      ],
+    });
+    expect(parsed).toEqual([
+      { instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, status: 'ready', auth: 'authenticated', limits: {
+        windows: [
+          { kind: 'session', label: 'Session', usedPercent: 33.4, resetsAt: null },
+          { kind: 'other', label: 'Odd', usedPercent: 100, resetsAt: '2026-12-23T00:00:00.000Z' },
+        ], needsUsageAccess: false, unavailable: null } },
+      { instanceId: 'codex', driver: 'codex', enabled: true, status: 'warning', auth: 'unknown', limits: {
+        windows: [], needsUsageAccess: false, unavailable: 'probeFailed' } },
+    ]);
+    expect(JSON.stringify(parsed)).not.toMatch(/fingerprint|example\.invalid/);
+    expect(parseProviderLimits({ nope: true })).toEqual([]);
+  });
+});
+
+describe('stored maintenance choices from earlier builds', () => {
+  it('reads rules-only as no choice and keeps a subscription choice', () => {
+    expect(upgradeStoredMaintenance({ rulesOnly: true })).toBeNull();
+    expect(upgradeStoredMaintenance({ rulesOnly: false, providerInstanceId: 'slot', model: 'm', effort: null }))
+      .toEqual({ providerInstanceId: 'slot', model: 'm', effort: null });
+    expect(upgradeStoredMaintenance(null)).toBeNull();
   });
 });
 
@@ -1246,7 +1351,7 @@ describe('onboarding API', () => {
     server = await start();
     const done = await inject('POST', '/api/onboarding/complete', {
       preferences: {
-        maintenanceModel: { rulesOnly: false, providerInstanceId: 'slot', model: 'small-model', effort: 'low' },
+        maintenanceModel: { providerInstanceId: 'slot', model: 'small-model', effort: 'low' },
         quietHours: { enabled: true, start: '23:00', end: '06:00', timezone: 'Asia/Karachi' },
       },
     });
@@ -1263,10 +1368,10 @@ describe('onboarding API', () => {
     expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
 
     const finished = await inject('POST', '/api/onboarding/complete', {
-      preferences: { maintenanceModel: { rulesOnly: true } }, expectedVersion: replay.version,
+      preferences: { maintenanceModel: { providerInstanceId: 'other', model: 'other-model', effort: null } }, expectedVersion: replay.version,
     });
     expect(finished.statusCode).toBe(200);
-    expect((await inject('GET', '/api/automation/settings')).json().settings).toMatchObject({ provider: '', model: '' });
+    expect((await inject('GET', '/api/automation/settings')).json().settings).toMatchObject({ provider: 'other', model: 'other-model', providerNote: null });
   });
 
   it('a skipped run changes nothing in the inbox', async () => {
@@ -1274,7 +1379,7 @@ describe('onboarding API', () => {
     const before = (await inject('GET', '/api/automation/settings')).json().settings;
     const res = await inject('POST', '/api/onboarding/complete', {
       skipped: true,
-      preferences: { maintenanceModel: { rulesOnly: true }, quietHours: { enabled: false } },
+      preferences: { maintenanceModel: { providerInstanceId: 'other', model: 'other-model', effort: null }, quietHours: { enabled: false } },
     });
     expect(res.json().state).toMatchObject({ status: 'skipped', committedPreferences: null });
     expect((await inject('GET', '/api/automation/settings')).json().settings.provider).toBe(before.provider);

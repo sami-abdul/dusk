@@ -9,6 +9,7 @@ import {
   defaultOnboardingPreferences,
   installKindSchema,
   maintenanceModelConfigSchema,
+  upgradeStoredMaintenance,
   onboardingPreferencesSchema,
   onboardingStatusSchema,
   quietHoursConfigSchema,
@@ -116,7 +117,7 @@ function record(value: unknown): Record<string, unknown> {
 export function coercePreferences(raw: unknown): OnboardingPreferences {
   const defaults = defaultOnboardingPreferences();
   const source = record(raw);
-  const maintenance = maintenanceModelConfigSchema.nullable().safeParse(source.maintenanceModel ?? null);
+  const maintenance = maintenanceModelConfigSchema.nullable().safeParse(upgradeStoredMaintenance(source.maintenanceModel ?? null));
   const quiet = quietHoursConfigSchema.safeParse({ ...defaults.quietHours, ...record(source.quietHours) });
   const alerts = alertPreferencesSchema.safeParse({ ...defaults.alerts, ...record(source.alerts) });
   const overrides = workspaceOverridesSchema.safeParse(source.workspaceOverrides ?? []);

@@ -30,7 +30,7 @@ const providerCatalog: ProviderCatalogEntry[] = [{
   providerId: 'slot', provider: 'other', label: 'Slot', status: 'ok', accentColor: '#aaaaaa', models: [],
 }];
 const initial: AutomationSettingsState = {
-  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null,
+  enabled: true, intervalMinutes: 30, provider: '', model: '', effort: null, updatedAt: null, providerNote: null,
   tasks: ['reconcile_cards', 'reconcile_comms', 'triage_degraded_health'].map((id) => ({
     id, label: id, enabled: true, description: 'Maintenance task', lastStatus: 'idle',
     lastRunAt: null, lastSummary: null, lastError: null, lastDurationMs: null,

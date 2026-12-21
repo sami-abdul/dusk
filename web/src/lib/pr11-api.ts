@@ -357,6 +357,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
     model: typeof src.model === 'string' ? src.model : '',
     effort: typeof src.effort === 'string' && src.effort.trim() ? src.effort.trim() : null,
     intervalMinutes,
+    providerNote: typeof src.providerNote === 'string' && src.providerNote.trim() ? src.providerNote : null,
     tasks,
     recentRuns,
     updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : null,
