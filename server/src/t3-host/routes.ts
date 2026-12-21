@@ -4,7 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { EnvironmentView } from '@dusk/shared/types';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
-import { localHistoryReadable, localHistoryState } from '../adapters/t3-history.js';
+import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkLocalHistory } from '../collectors/t3.js';
 import { readEnvironmentId } from '../config.js';
 import type { Store } from '../db.js';
@@ -54,6 +54,9 @@ function deviceName() {
   return name || 'This device';
 }
 
+/** How long a pairing may take. The history reader's check inside it is bounded well below this. */
+export const PAIRING_MS = 15_000;
+
 export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependencies) {
   const { config, sync } = deps;
   const sessions = new EnvironmentStore(deps.store.db, deps.dbPath);
@@ -69,6 +72,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   sync.environmentPushCards = () => aggregate.pushable();
   sync.environmentThreadWorkspace = (key) => aggregate.workspaceOf(key);
   aggregate.onOpened = (card) => sync.notifyCards([card]);
+  aggregate.onShown = (id) => publish(id);
 
   let flush: NodeJS.Timeout | undefined;
   const changed = new Set<string>();
@@ -166,17 +170,14 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   }
 
   /**
-   * Reads once through the history reader. This device's stream asks wait for the first answer, so
-   * the answer reaches the inbox at once, and asks a reader that does not read leaves to the stream
-   * alert then. Push sends each ask once, so asks already sent stay quiet.
+   * Reads once through the history reader, within the check's bound. An ask of this device's stream
+   * that waited for a reader that does not read shows and alerts now, before its own wait ends.
    */
   async function checkReader() {
-    const before = localHistoryState(config);
     const readable = await checkLocalHistory(config);
     if (closing.signal.aborted) return readable;
     aggregate.readerChecked();
     publish(config.t3EnvironmentId);
-    if (!readable && before !== 'unreadable') sync.notifyCards(aggregate.pushable());
     return readable;
   }
 
@@ -197,8 +198,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
 
   /**
    * A pairing code from this device's `t3` command. The server's own check mints one at most every
-   * five minutes. A command that cannot run mints nothing, so it starts no wait: once it is back,
-   * the next check pairs.
+   * five minutes, counted from a run of the command. A command that is missing or cannot start
+   * mints nothing, so it starts no wait: once it is back, the next check pairs.
    */
   async function mint(scopes: readonly string[], abort: AbortSignal, auto?: Automatic) {
     if (auto && !auto.force && Date.now() - mintedAt < PAIR_EVERY_MS) {
@@ -206,12 +207,19 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     }
     const problem = localCredentialProblem(config);
     if (problem) throw problem;
-    mintedAt = Date.now();
-    return localCredential(config, abort, scopes);
+    try {
+      const credential = await localCredential(config, abort, scopes);
+      mintedAt = Date.now();
+      return credential;
+    } catch (error) {
+      const syscall = (error as { syscall?: unknown }).syscall;
+      if (!(typeof syscall === 'string' && syscall.startsWith('spawn'))) mintedAt = Date.now();
+      throw error;
+    }
   }
 
   async function pair(input: PairRequest, auto?: Automatic) {
-    const abort = auto ? AbortSignal.any([signal(15_000), auto.signal]) : signal(15_000);
+    const abort = auto ? AbortSignal.any([signal(PAIRING_MS), auto.signal]) : signal(PAIRING_MS);
     const start = performance.now();
     // A new record of this device turns the local fallback on when the reader reads, so a pairing
     // that may be this device reads through the reader while it finds T3, and uses that answer.
@@ -261,7 +269,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     await reading;
     abort.throwIfAborted();
     // A disconnect the operator made while the check ran stands: the check adds nothing back.
-    if (auto && sessions.localRemoved()) throw new HostError('This device was disconnected.', 409);
+    if (auto && sessions.removed(id)) throw new HostError('This device was disconnected.', 409);
     // Read after I/O so simultaneous pairings of the same host cannot lose each other's routes.
     const prior = hosts.get(id)?.host;
     const now = new Date().toISOString();
@@ -320,17 +328,20 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   /**
    * Adds this device on an install that may have it on its own, and keeps it paired: over T3's
    * interface when T3 answers, else reading local history when that works. A disconnect the operator
-   * made is never undone here, even one made while a check runs. Failed tries wait longer each time.
+   * made is never undone here, even one made while a check runs. Nothing is added while T3's identity
+   * cannot be read, so a machine already stored never gets a second copy under a placeholder. Failed
+   * tries wait longer each time.
    */
   function registerLocal(force = false): Promise<void> {
     if (registering) return registering;
-    if (!deps.autoRegister?.() || sessions.localRemoved() || (!force && Date.now() < nextAttempt)) return Promise.resolve();
+    if (!deps.autoRegister?.() || (!force && Date.now() < nextAttempt)) return Promise.resolve();
+    if (config.t3EnvironmentId === 'local' && config.t3DataDir) adoptIdentity(readEnvironmentId(config.t3DataDir));
+    if (config.t3EnvironmentId === 'local' || sessions.removed(config.t3EnvironmentId)) return Promise.resolve();
     const cancel = new AbortController();
     registration = cancel;
     const auto: Automatic = { force, signal: cancel.signal };
     registering = (async () => {
       try {
-        if (config.t3EnvironmentId === 'local' && config.t3DataDir) adoptIdentity(readEnvironmentId(config.t3DataDir));
         const existing = localAdapter();
         if (existing && !(await needsPairing(existing, force))) return;
         try {
@@ -368,7 +379,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * added. A pass that ends after the server began closing does nothing more.
    */
   async function checkPass(force: boolean) {
-    const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !sessions.localRemoved());
+    const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !sessions.removed(config.t3EnvironmentId));
     await Promise.all([refresh(), readerMatters && checkReader()]);
     if (closing.signal.aborted) return;
     if (!force) void refreshLinks();
@@ -383,6 +394,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   const pruning = deps.disableTimer ? undefined : setInterval(() => asks.prune(), 3_600_000).unref();
   app.addHook('preClose', async () => {
     closing.abort();
+    aggregate.stop();
     clearTimeout(flush);
     clearInterval(interval);
     clearInterval(pruning);
@@ -430,11 +442,10 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     api.delete('/:id', async (req) => {
       const adapter = get(req.params);
       const id = adapter.host.id;
-      // Removing this device is remembered, so it is not added back on its own at the next start, and
-      // a check of it that is running stops.
-      const thisDevice = id === config.t3EnvironmentId;
-      sessions.forget(id, thisDevice);
-      if (thisDevice) registration?.abort();
+      // A disconnect is remembered by the machine's ID, so the server never adds it back on its own,
+      // whatever identity this device reads at the next start, and a check of it that is running stops.
+      sessions.forget(id, true);
+      if (id === config.t3EnvironmentId) registration?.abort();
       adapter.stop();
       hosts.delete(id);
       aggregate.remove(id);
@@ -499,7 +510,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     /** Waits up to `ms` while an enabled machine is still connecting, such as one paired a moment ago. */
     async settled(ms: number) {
       const until = Date.now() + ms;
-      while (Date.now() < until && [...hosts.values()].some((a) => a.status === 'connecting')) {
+      while (Date.now() < until && !closing.signal.aborted && [...hosts.values()].some((a) => a.status === 'connecting')) {
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
     },

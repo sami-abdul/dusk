@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: This Device Joins on Its Own
-On an existing install, or once setup is completed, the server SHALL add this device to Connections at startup when no stored environment has a local route. It SHALL pair over T3's own interface when the local T3 server answers, and SHALL fall back to compatibility mode only when local history can be read. A fresh install SHALL NOT pair this device, and SHALL NOT open a T3 session for the provider catalog, before the operator finishes setup. Disconnecting this device SHALL be remembered across restarts until the operator pairs it again; the server's own check SHALL NOT clear that mark, and a disconnect SHALL cancel a check that is pairing this device. Compatibility mode SHALL require the local history reader, T3's database in the folder the server found, and a check through the reader that read T3's own tables and returned the row it asked for. Pairing this device SHALL run that check first, so the pairing starts with local history on whenever the reader works. This device SHALL be the stored environment whose ID is the T3 environment ID the server reads. A stored environment with a local route and another ID SHALL be listed like any other machine, and this device SHALL be paired again.
+On an existing install, or once setup is completed, the server SHALL add this device to Connections at startup when no stored environment has a local route. It SHALL pair over T3's own interface when the local T3 server answers, and SHALL fall back to compatibility mode only when local history can be read. A fresh install SHALL NOT pair this device, and SHALL NOT open a T3 session for the provider catalog, before the operator finishes setup. Disconnecting a machine SHALL be remembered under its environment ID across restarts until the operator pairs it again, also when T3 is stopped and its ID cannot be read. The server's own check SHALL NOT clear that mark or pair that machine again, and a disconnect SHALL cancel a check that is pairing this device. The server SHALL NOT pair this device on its own while its identity is the `local` placeholder. Compatibility mode SHALL require the local history reader, T3's database in the folder the server found, and a check through the reader that read T3's own tables and returned the row it asked for. Pairing this device SHALL run that check first, so the pairing starts with local history on whenever the reader works. That check SHALL end within a bound below the pairing's own deadline. When it fails or times out, a pairing over T3's interface SHALL be stored with local history off: the reader SHALL NOT fail such a pairing. This device SHALL be the stored environment whose ID is the T3 environment ID the server reads, which is the ID written in the data folder it reads. A configured environment ID SHALL stand in only while that folder holds none. Connections SHALL call a machine this device only when the server marks it so. A stored environment with a local route and another ID SHALL be listed like any other machine, and this device SHALL be paired again.
 
 #### Scenario: Existing install starts
 - **WHEN** an existing install starts with no environments stored and the local T3 server answers
@@ -31,6 +31,26 @@ On an existing install, or once setup is completed, the server SHALL add this de
 - **WHEN** the operator pairs this device in setup and the history reader works
 - **THEN** the pairing starts with local history on
 
+#### Scenario: Reader that hangs during a pairing
+- **WHEN** the operator pairs this device, on this device or with a link, and the history reader hangs or fails
+- **THEN** the pairing is stored before its deadline, with local history off
+
+#### Scenario: Configured ID of another T3
+- **WHEN** the settings name an environment ID that differs from the one in the data folder the server reads
+- **THEN** this device is the T3 of that folder, and Connections marks no other machine as this device
+
+#### Scenario: Earlier profile with a local route
+- **WHEN** Connections lists a machine with a local route that the server does not mark as this device
+- **THEN** its route reads as a local address, not as this device
+
+#### Scenario: Identity that cannot be read
+- **WHEN** T3 is stopped and its environment ID cannot be read while a machine is stored
+- **THEN** the server pairs no placeholder on its own, and each open ask shows once
+
+#### Scenario: Disconnected machine answers again
+- **WHEN** the operator disconnects a machine, its identity comes back, and the server restarts
+- **THEN** the server does not pair it again until the operator does
+
 #### Scenario: Restart onto another T3 profile
 - **WHEN** the server restarts reading another T3 profile, with another environment ID, while the earlier profile's pairing is stored
 - **THEN** Connections lists the earlier pairing as another machine, and this device pairs again under the new profile's ID
@@ -56,7 +76,7 @@ On an existing install, or once setup is completed, the server SHALL add this de
 - **THEN** the server adopts T3's ID for this device, and the queue shows one card and one thread per ask
 
 ### Requirement: One Card per Ask on a Self-Paired Host
-While the local history reader works, or has not answered its first check yet, the paired stream of this device SHALL add no ask, push alert or reply target of its own, so the local store is the only source of this device's cards. When the first check finds the reader unusable, the asks held until then SHALL be filed and alerted once. Live run state and the reply route SHALL still come from the stream. Without the reader, the stream SHALL remain the only source of this device's asks. A rejected or expiring session of this device SHALL be renewed through the local `t3` command. The automatic check SHALL mint a code through the command no more than once every five minutes, whether or not the pairing worked; a try that could not run the command, because it is missing or cannot name T3's folder, SHALL NOT start the five minutes. A restart or a completed setup SHALL check at once. A pairing for local history SHALL NOT delay the move to T3's interface.
+An ask the paired stream of this device reports SHALL wait for the local history reader to file it only while the reader has not failed its check. It SHALL NOT wait longer than 15 seconds from when the inbox first stored it, whatever the reader does: answering slowly, hanging, ignoring `SIGTERM`, exiting with an error, answering no rows or the wrong rows, failing on one thread among good ones, or being replaced during its check. While an ask waits, the stream SHALL add no card, push alert or reply target for it. Once the reader files it, the store's card SHALL be its only copy. A reader run that passes its bound SHALL be killed together with every process it started, and treated as unreadable for that cycle. Each ask SHALL be alerted once. A card of this device's store SHALL NOT show as this device's when its thread link names another machine paired here, so one ask never shows twice under two machines. A card whose link names a T3 no machine here has SHALL show as this device's. Live run state and the reply route SHALL still come from the stream. Without the reader, the stream SHALL remain the only source of this device's asks. A rejected or expiring session of this device SHALL be renewed through the local `t3` command. The automatic check SHALL mint a code through the command no more than once every five minutes, whether or not the pairing worked; a try that could not run the command, because it is missing, cannot start, or cannot name T3's folder, SHALL NOT start the five minutes. A restart or a completed setup SHALL check at once. A pairing for local history SHALL NOT delay the move to T3's interface.
 
 #### Scenario: Ask seen by both sources
 - **WHEN** this device is paired and the local reader and the stream both see the same open ask
@@ -72,11 +92,39 @@ While the local history reader works, or has not answered its first check yet, t
 
 #### Scenario: Restart with a slow reader
 - **WHEN** the server restarts and the stream reports an open ask before the reader's first check answers
-- **THEN** no card and no alert come from the stream, and once the check answers the reader's card is the only card
+- **THEN** no card and no alert come from the stream while the ask waits, the reader's card is the only card once the reader files the ask, and the stream's card shows within 15 seconds when it does not
 
 #### Scenario: Reader found unusable
-- **WHEN** the reader's first check finds it unusable while the stream holds an open ask
-- **THEN** the stream's card is filed and alerted once
+- **WHEN** the reader's check finds it unusable while the stream holds an open ask
+- **THEN** the stream's card shows at once and is alerted once
+
+#### Scenario: Reader that hangs
+- **WHEN** the history reader ignores `SIGTERM` and never answers while the stream holds an open ask
+- **THEN** the reader and the processes it started are killed at its bound, and the ask shows and is alerted once within 15 seconds
+
+#### Scenario: Reader that fails on one thread
+- **WHEN** the reader passes its check but cannot read one thread among good ones while the stream holds an open ask
+- **THEN** the stream's card shows within 15 seconds and is alerted once
+
+#### Scenario: Card filed under an earlier configured ID
+- **WHEN** an earlier build filed a card under an environment ID from the settings that no machine here has
+- **THEN** the card shows once, as this device's
+
+#### Scenario: Upgrade with an open ask
+- **WHEN** an install that `main` ran, with an open ask its reader filed, starts this version and the stream reports the same ask, then restarts
+- **THEN** this device is paired once with one code and one session, and the ask stays one card with no new alert
+
+#### Scenario: Closing during a setup preview
+- **WHEN** the server closes while a setup preview is reading T3's threads through a slow reader
+- **THEN** the reader is stopped, the preview answers, and the process holds nothing open
+
+#### Scenario: Ask filed under another profile
+- **WHEN** an ask was filed while the server read one T3 profile, and the server restarts onto another profile while the first is still paired and running
+- **THEN** the ask shows once, under the profile it was filed from
+
+#### Scenario: Command that cannot start
+- **WHEN** a try to pair this device found the `t3` command but could not start it, and the operator then fixes it
+- **THEN** the next check runs the command without waiting five minutes
 
 #### Scenario: Command installed after a failed try
 - **WHEN** a try to pair this device found no `t3` command, and the operator then installs it
@@ -91,7 +139,7 @@ While the local history reader works, or has not answered its first check yet, t
 - **THEN** the next check pairs this device over T3's interface
 
 ### Requirement: Machines Linked in T3
-For each paired machine that advertises peer links, the server SHALL read the environments that machine links to in T3. Only this device's own pairing SHALL ask for the `access:read` scope that addresses need, and SHALL pair with the usual scopes and a new code when T3 refuses it; remote pairings SHALL keep their scopes. A machine that does not advertise peer links SHALL NOT be asked. `GET /api/environments` SHALL list, under the machine that reported them, the linked environments that are not paired here and are not this device, with their label, status and route hints reduced to origins. Settings SHALL show them on the Map and in the List with a Pair action that opens direct pairing for that environment, show an environment several machines report once, with one Pair, from the report that has an address or a known status, and find it on the Map and in the List by its name or the reporting machine's name alike. A linked-machine answer that arrives after T3 stopped offering peer links SHALL be dropped. Direct pairing SHALL fill in a reported address with its route, and a pairing link SHALL start on the Automatic route, which reads the route from the link. A machine with no links SHALL look as it does today.
+For each paired machine that advertises peer links, the server SHALL read the environments that machine links to in T3. Only this device's own pairing SHALL ask for the `access:read` scope that addresses need, and SHALL pair with the usual scopes and a new code when T3 refuses it; remote pairings SHALL keep their scopes. A machine that does not advertise peer links SHALL NOT be asked. `GET /api/environments` SHALL list, under the machine that reported them, the linked environments that are not paired here and are not this device, with their label, status and route hints reduced to origins. Settings SHALL show them on the Map and in the List with a Pair action that opens direct pairing for that environment, show an environment several machines report once, with one Pair, from the report that has an address or a known status, and find it on the Map and in the List by its name or the reporting machine's name alike. A linked-machine answer that arrives after T3 stopped offering peer links SHALL be dropped, and a refused address list SHALL NOT be followed by a request for names once T3 stopped offering them. A linked environment with no label SHALL be named by its ID, cut to the name limit. Direct pairing SHALL fill in a reported address with its route, and a pairing link SHALL start on the Automatic route, which reads the route from the link. A machine with no links SHALL look as it does today.
 
 #### Scenario: Paired machine links to another
 - **WHEN** a paired machine reports a linked environment that is not paired here
@@ -121,6 +169,21 @@ For each paired machine that advertises peer links, the server SHALL read the en
 - **WHEN** T3 stops offering peer links while a request for them is still out
 - **THEN** its late answer is dropped and the machine shows no linked environments
 
+#### Scenario: Peer links and access withdrawn while a request is out
+- **WHEN** T3 stops offering peer links and withdraws access while a request for addresses is out, and then refuses that request
+- **THEN** no request for names follows, the machine stays online, and its connection stays open
+
 #### Scenario: Server without peer links
 - **WHEN** a paired T3 server does not advertise peer links, or refuses the request
 - **THEN** the machine shows no linked environments, its connection stays open, and it keeps syncing
+
+### Requirement: Actions Reach the Card's Own Machine
+A reply, change of model or lane, settlement or new thread SHALL go to the machine whose environment ID is stored on the card, over that machine's own route, or SHALL be refused with the real reason. A configured environment ID that disagrees with the T3 the server reads SHALL NOT route an action.
+
+#### Scenario: Configured ID of an earlier profile
+- **WHEN** profile A was paired, the server restarts reading profile B with A's ID still configured, both profiles hold a thread with the same ID and different asks, and the operator replies to B's card
+- **THEN** the reply reaches B and A receives nothing
+
+#### Scenario: Data folder with another name, paired by link
+- **WHEN** the data folder is not named `userdata`, this device is paired with a link, and the operator settles a thread, changes its model or reads a pending request through T3's MCP
+- **THEN** the refusal says the `t3` command cannot reach that folder and to do it in T3 itself, and no command runs

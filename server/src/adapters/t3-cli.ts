@@ -8,10 +8,17 @@ export function t3BaseDir(dataDir: string | undefined): string | null {
   return dataDir && path.basename(dataDir) === 'userdata' ? path.dirname(dataDir) : null;
 }
 
-/** Why a `t3` command was not run: it would have acted on another T3 than the one this server reads. */
+const UNREACHABLE = 'The t3 command cannot reach the T3 folder this server reads, because only a folder named userdata can be named to it.';
+
+/** Why a reply was not sent through the `t3` command: it would have reached another T3 than the one this server reads. */
 export const T3_FOLDER_UNREACHABLE =
-  'The t3 command cannot reach the T3 folder this server reads, because only a folder named userdata can be named to it. ' +
-  'Pair this device with a link from T3: Settings, Sharing & access.';
+  UNREACHABLE + ' Reply in T3, or pair this device with a link from T3, under Settings, Sharing & access, so replies go over its interface.';
+
+/**
+ * Why a settlement, a change of model, a new thread or a read through the `t3` command or T3's MCP
+ * endpoint was not made. Only replies have another way in, so these are done in T3 itself.
+ */
+export const T3_FOLDER_ACTION = UNREACHABLE + ' Do this in T3 itself.';
 
 /**
  * The flag that points a `t3` command at the T3 this server reads. Left to itself the command uses

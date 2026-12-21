@@ -31,9 +31,9 @@ export class EnvironmentStore {
     );
   }
 
-  /** The operator disconnected this device, so it is not added again on its own. */
-  localRemoved(): boolean {
-    return Boolean(this.db.prepare("SELECT 1 AS removed FROM t3_environment_settings WHERE key = 'local_removed'").get());
+  /** The operator disconnected this machine, so the server never adds it back on its own. */
+  removed(id: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 AS removed FROM t3_environment_settings WHERE key = ?').get('removed:' + id));
   }
 
   private encryptionKey() {
@@ -64,7 +64,7 @@ export class EnvironmentStore {
       .run(host.id, JSON.stringify(environment.parse(host)));
   }
 
-  /** `operator` marks a pairing the operator asked for, which alone takes back a disconnect of this device. */
+  /** `operator` marks a pairing the operator asked for, which alone takes back a disconnect of the machine. */
   pair(host: Environment, kind: RouteKind, session: AuthSession | null, operator = false) {
     const label = this.label(host, kind);
     const sealed = session && this.seal(label, authSession.parse(session));
@@ -73,8 +73,8 @@ export class EnvironmentStore {
       this.save(host);
       this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=? AND kind=?').run(host.id, kind);
       if (sealed) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, kind, sealed);
-      // Pairing this device again is the operator taking back a disconnect. The server's own checks never are.
-      if (kind === 'local' && operator) this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'local_removed'").run();
+      // Pairing a machine again is the operator taking back a disconnect of it. The server's own checks never are.
+      if (operator) this.db.prepare('DELETE FROM t3_environment_settings WHERE key = ?').run('removed:' + host.id);
       this.db.exec('RELEASE pair_environment');
     } catch (error) {
       this.db.exec('ROLLBACK TO pair_environment; RELEASE pair_environment');
@@ -96,14 +96,14 @@ export class EnvironmentStore {
     throw new AuthError();
   }
 
-  /** Deletes a machine and its sessions. `thisDevice` also remembers that the operator removed it. */
-  forget(id: string, thisDevice = false) {
+  /** Deletes a machine and its sessions. `operator` also remembers that the operator removed it, by its ID. */
+  forget(id: string, operator = false) {
     this.db.exec('SAVEPOINT forget_environment');
     try {
       this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=?').run(id);
       this.db.prepare('DELETE FROM t3_environments WHERE id=?').run(id);
-      if (thisDevice) {
-        this.db.prepare("INSERT OR REPLACE INTO t3_environment_settings VALUES ('local_removed', ?)").run(new Date().toISOString());
+      if (operator) {
+        this.db.prepare('INSERT OR REPLACE INTO t3_environment_settings VALUES (?, ?)').run('removed:' + id, new Date().toISOString());
       }
       this.db.exec('RELEASE forget_environment');
     } catch (error) {

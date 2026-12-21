@@ -333,9 +333,10 @@ export class RpcClient {
   /**
    * The environments this server links to in T3. `peerLinks.list` needs `access:read`, so a session
    * without it asks only for names, and a refusal is remembered until the socket reconnects. Call
-   * it only on a server that advertises peer links.
+   * it only on a server that advertises peer links. `offered` says whether it still does: after a
+   * refused list, names are asked for only while it does.
    */
-  async peerLinks(): Promise<PeerLink[]> {
+  async peerLinks(offered: () => boolean = () => true): Promise<PeerLink[]> {
     let raw: unknown;
     if (!this.linkListRefused && this.options.session.scopes.includes('access:read')) {
       try {
@@ -343,6 +344,7 @@ export class RpcClient {
       } catch (error) {
         if (!(error instanceof HostError) || error.status !== 502) throw error;
         this.linkListRefused = true;
+        if (!offered()) return [];
       }
     }
     raw ??= await this.call('peerLinks.names', {});

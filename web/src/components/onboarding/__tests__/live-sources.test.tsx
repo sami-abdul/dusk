@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EnvironmentList, EnvironmentView, T3McpBridge, T3McpReuseEntry } from '@dusk/shared';
 import {
   directPairRequest,
+  LIST_RECHECK_MS,
   runConnectSignIn,
   selectionPatches,
   SIGN_IN_TIMEOUT_MS,
@@ -253,6 +254,52 @@ describe('setup with live sources', () => {
     expect(message).toBe('Connected This laptop.');
     expect(sent.filter(({ name }) => name === 'POST /api/environments/pair')).toEqual([]);
     expect(box.sources!.thisDevice).toEqual({ name: 'This laptop', status: 'online' });
+  });
+
+  it('reads the machine list again while a machine is still connecting, and stops once none is or setup closes', async () => {
+    vi.useFakeTimers();
+    try {
+      const here = (status: EnvironmentView['status']) =>
+        machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local', thisDevice: true, status });
+      const answers = [here('connecting'), here('connecting'), here('online')];
+      const answer = http.getMockImplementation()!;
+      http.mockImplementation(async (url, init) => {
+        if (`${init?.method ?? 'GET'} ${String(url)}` === 'GET /api/environments') {
+          sent.push({ name: 'GET /api/environments', body: undefined });
+          return json(list([answers.length > 1 ? answers.shift()! : answers[0]]));
+        }
+        return answer(url, init);
+      });
+      const reads = () => sent.filter(({ name }) => name === 'GET /api/environments').length;
+      const box: { sources: OnboardingSources | null; setMode: (mode: OnboardingMode | null) => void } = {
+        sources: null,
+        setMode: () => undefined,
+      };
+      await mount(() => {
+        const [mode, setMode] = useState<OnboardingMode | null>('first-run');
+        box.setMode = setMode;
+        box.sources = useOnboardingSources(mode);
+        return null;
+      });
+      await settle();
+      expect(box.sources!.thisDevice).toEqual({ name: 'This laptop', status: 'connecting' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(LIST_RECHECK_MS * 2); });
+      expect(box.sources!.thisDevice).toEqual({ name: 'This laptop', status: 'online' });
+      const settled = reads();
+      await act(async () => { await vi.advanceTimersByTimeAsync(LIST_RECHECK_MS * 5); });
+      expect(reads()).toBe(settled);
+
+      // Setup closed while a machine connects: nothing more is read.
+      answers.splice(0, answers.length, here('connecting'));
+      await call(async () => { await box.sources!.onDirectPair!({ kind: 'link', value: 'https://t3.example/pair#token=x' }); });
+      expect(box.sources!.thisDevice).toEqual({ name: 'This laptop', status: 'connecting' });
+      await call(() => box.setMode(null));
+      const closed = reads();
+      await act(async () => { await vi.advanceTimersByTimeAsync(LIST_RECHECK_MS * 5); });
+      expect(reads()).toBe(closed);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('lets a preview read but never pair or change a machine', async () => {

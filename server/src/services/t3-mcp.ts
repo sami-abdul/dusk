@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RuntimeConfig } from '../types.js';
-import { t3CliBaseArgs } from '../adapters/t3-cli.js';
+import { T3_FOLDER_ACTION, t3CliBaseArgs } from '../adapters/t3-cli.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -47,6 +47,8 @@ type McpFailure = {
   runtimeModeEscalationDenied?: boolean;
   definitiveRefusal?: boolean;
   timedOut?: boolean;
+  /** Nothing was sent: the `t3` command cannot name the T3 folder this server reads, so it has no endpoint to give. */
+  unreachable?: boolean;
 };
 
 type InitResult = { ok: true } | McpFailure;
@@ -737,6 +739,8 @@ export class T3McpClient {
   ): Promise<T3McpCallResult<T>> {
     const url = await this.resolveUrl(false);
     if (!url) {
+      // The `t3` command cannot be pointed at the T3 folder this server reads, so it gives no endpoint.
+      if (!t3CliBaseArgs(this.config)) return { ok: false, error: T3_FOLDER_ACTION, unavailable: true, unreachable: true };
       return { ok: false, error: 'T3 MCP endpoint unavailable', unavailable: true };
     }
 

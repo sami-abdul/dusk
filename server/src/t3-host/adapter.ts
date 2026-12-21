@@ -92,7 +92,8 @@ export function linkedEnvironment(link: PeerLink, allowInsecureLan = false): Lin
     }
     if (routeHints.length === 8) break;
   }
-  return { environmentId: id.data, label: label.success ? label.data : id.data, status: link.status, routeHints };
+  // A blank label falls back to the ID, cut to the label's own limit.
+  return { environmentId: id.data, label: label.success ? label.data : id.data.slice(0, 80), status: link.status, routeHints };
 }
 
 /**
@@ -161,7 +162,7 @@ export class T3HostAdapter {
     if (this.linksLoading?.generation === generation) return this.linksLoading.done;
     if (!force && Date.now() - this.linksAt < 60_000) return Promise.resolve();
     this.linksAt = Date.now();
-    const done: Promise<void> = client.peerLinks().then((links) => {
+    const done: Promise<void> = client.peerLinks(() => this.peerLinks).then((links) => {
       if (client !== this.client || this.stopped || generation !== this.linksGeneration || !this.peerLinks) return;
       this.links = links.slice(0, 50).flatMap((link) => linkedEnvironment(link, this.config.allowInsecureLan) ?? []);
       this.event();

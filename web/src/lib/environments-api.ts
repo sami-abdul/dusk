@@ -1,5 +1,5 @@
 import {
-  ROUTE_LABELS,
+  ROUTE_LABELS, routeLabel,
   type ConnectedMachine, type ConnectPoll, type ConnectSignIn, type EnvironmentList, type EnvironmentPatch,
   type EnvironmentSource, type EnvironmentView, type HostStatus, type LinkedEnvironment, type LinkedEnvironmentStatus,
   type LocalDiscovery, type PairRequest, type RouteKind, type RouteSuggestion,
@@ -17,6 +17,7 @@ export type Discovery = LocalDiscovery;
 export type SignIn = ConnectSignIn;
 export type Source = EnvironmentSource;
 export const routeLabels = ROUTE_LABELS;
+export { routeLabel };
 export const statusLabel: Record<HostStatus, string> = {
   online: 'Online', connecting: 'Connecting', degraded: 'Offline', disabled: 'Off',
   sign_in: 'Pair again', compatibility: 'Local history',

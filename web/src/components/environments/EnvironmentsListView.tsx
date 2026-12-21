@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Cloud, Laptop, Link2, Plus, Server } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  environmentsApi as api, linkStatusLabel, routeLabels, statusLabel, type Machine, type Patch, type RouteKind,
+  environmentsApi as api, linkStatusLabel, routeLabel, routeLabels, statusLabel, type Machine, type Patch, type RouteKind,
 } from '@/lib/environments-api';
 import type { PairOptions } from './AddEnvironmentModal';
 
@@ -20,7 +20,7 @@ export function MachineName({ machine }: { machine: Machine }) {
     <span className="min-w-0 text-left">
       <strong className="block truncate text-sm font-semibold" title={machine.name}>{machine.name}</strong>
       <span className="block truncate text-xs text-ink-secondary">
-        {status === 'online' && activeRoute ? routeLabels[activeRoute] : statusLabel[status]}
+        {status === 'online' && activeRoute ? routeLabel(activeRoute, machine.thisDevice) : statusLabel[status]}
         {' · '}{count} {count === 1 ? 'link' : 'links'}
       </span>
     </span>
@@ -51,7 +51,7 @@ function MachineRow({ machine, controls }: { machine: Machine; controls: Control
     <div className="flex flex-wrap items-center gap-2">
       {routes.map((r) => <span key={r.kind} data-active={r.kind === activeRoute} className="env-route-badge"
         title={r.origin ?? 'Uses local T3 history'}>
-        {routeLabels[r.kind]} · {r.kind === activeRoute && 'Active · '}
+        {routeLabel(r.kind, machine.thisDevice)} · {r.kind === activeRoute && 'Active · '}
         {r.health === 'healthy' && r.latencyMs !== null ? r.latencyMs + ' ms' :
           r.health === 'unauthorized' ? 'Pair again' : r.health}
       </span>)}
@@ -61,7 +61,7 @@ function MachineRow({ machine, controls }: { machine: Machine; controls: Control
     </div>
     <LinkedList machine={machine} controls={controls} />
     {activeRoute && preferred && activeRoute !== preferred &&
-      <p>Using {routeLabels[activeRoute]} until {routeLabels[preferred]} is stable.</p>}
+      <p>Using {routeLabel(activeRoute, machine.thisDevice)} until {routeLabel(preferred, machine.thisDevice)} is stable.</p>}
     {status === 'degraded' && <p>Offline. Open requests stay in the inbox until the machine reconnects.</p>}
     {status === 'sign_in' && <p>Session expired. <button className="env-link" type="button"
       onClick={() => controls.add({ machine })}>Pair again</button></p>}
@@ -78,7 +78,7 @@ function MachineRow({ machine, controls }: { machine: Machine; controls: Control
       <label>Preferred route
         <select value={preferredRoute ?? ''} onChange={(e) => patch({ preferredRoute: e.target.value as RouteKind || null })}>
           <option value="">Automatic</option>
-          {routes.map((r) => <option key={r.kind} value={r.kind}>{routeLabels[r.kind]}</option>)}
+          {routes.map((r) => <option key={r.kind} value={r.kind}>{routeLabel(r.kind, machine.thisDevice)}</option>)}
         </select>
       </label>
       <label>Open threads in

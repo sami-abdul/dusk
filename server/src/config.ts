@@ -139,6 +139,16 @@ export function resolveT3Cli(
   return fallback;
 }
 
+/**
+ * This device's identity: the ID of the T3 whose data folder the server reads. A configured ID stands
+ * in only while that folder holds none, and one that disagrees with the folder never stands, so it
+ * never routes an action to another T3.
+ */
+export function thisDeviceIdentity(dataDir: string | undefined, configured: string | undefined): string {
+  const written = dataDir ? readEnvironmentId(dataDir) : 'local';
+  return written !== 'local' ? written : configured?.trim() || 'local';
+}
+
 /** The ID T3 wrote into its data folder, or `local` until it has written one. */
 export function readEnvironmentId(dataDir: string): string {
   try {
@@ -171,10 +181,15 @@ export function resolveVaultDir(homeDir: string, configured?: string | null): st
   return fs.existsSync(path.join(fallback, VAULT_MARKER)) ? fallback : '';
 }
 
+/**
+ * The server's settings: the environment, then the settings file, then defaults. Fields in `given`
+ * win over all three. This device's identity is settled last, from the folder the result reads.
+ */
 export function loadConfig(
   homeDir: string = os.homedir(),
   env: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  given: Partial<RuntimeConfig> = {}
 ): RuntimeConfig {
   const configPath =
     env.COMMAND_INBOX_CONFIG ?? settingsFile(homeDir, 'workspaces.json');
@@ -192,8 +207,9 @@ export function loadConfig(
   const port = Number(env.COMMAND_INBOX_PORT ?? userOverrides.port ?? 8470);
   const host = env.COMMAND_INBOX_HOST ?? userOverrides.host ?? '127.0.0.1';
   const t3DataDir = resolveT3DataDir(homeDir, userOverrides.t3DataDir, env, platform);
+  const t3Cli = env.T3_CLI_BIN?.trim() || (typeof userOverrides.t3CliBin === 'string' ? userOverrides.t3CliBin.trim() : '');
 
-  return {
+  const config: RuntimeConfig = {
     port,
     host,
     tailscaleUrl:
@@ -202,12 +218,12 @@ export function loadConfig(
       `http://${host}:${port}`,
     apiToken: env.COMMAND_INBOX_API_TOKEN ?? userOverrides.apiToken ?? null,
     allowInsecureLan: env.COMMAND_INBOX_ALLOW_INSECURE_LAN === '1' || userOverrides.allowInsecureLan === true,
-    t3EnvironmentId: userOverrides.t3EnvironmentId ?? readEnvironmentId(t3DataDir),
+    t3EnvironmentId: 'local',
     t3DataDir,
     t3HistoryBin:
       userOverrides.t3HistoryBin ??
       path.join(homeDir, '.config', 'wattson-t3', 'global', 'bin', 't3-history'),
-    t3CliBin: resolveT3Cli(homeDir, userOverrides.t3CliBin, t3DataDir, env),
+    t3CliBin: resolveT3Cli(homeDir, t3Cli, t3DataDir, env),
     t3WatchEntry:
       userOverrides.t3WatchEntry ?? path.join(homeDir, 'Projects', 't3-watch', 'bin', 't3-watch.js'),
     wattsonDir: userOverrides.wattsonDir ?? path.join(homeDir, '.config', 'wattson-t3'),
@@ -241,6 +257,29 @@ export function loadConfig(
         ? userOverrides.workspaces
         : DEFAULT_WORKSPACES,
   };
+  if (!t3Cli) lookUpOnUse(config, () => resolveT3Cli(homeDir, undefined, config.t3DataDir || t3DataDir, env));
+  // Assigned, not spread, so a `t3` command looked up on use stays looked up on use.
+  Object.assign(config, given);
+  // The T3 whose folder this server reads names this device. A configured ID stands in only while
+  // that folder holds none, so a folder given here is read for its own ID.
+  config.t3EnvironmentId = thisDeviceIdentity(config.t3DataDir, given.t3EnvironmentId ?? userOverrides.t3EnvironmentId);
+  return config;
+}
+
+/**
+ * Makes `t3CliBin` a lookup done each time it is read, so a `t3` installed after the server started,
+ * in a folder on `PATH`, is found without a restart. Setting the field names the command outright.
+ */
+function lookUpOnUse(config: RuntimeConfig, find: () => string) {
+  let named: string | null = null;
+  Object.defineProperty(config, 't3CliBin', {
+    enumerable: true,
+    configurable: true,
+    get: () => named ?? find(),
+    set: (value: string) => {
+      named = value;
+    },
+  });
 }
 
 /** The context a workspace names in workspaces.json, or null when it stands on its own. */

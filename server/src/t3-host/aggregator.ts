@@ -1,4 +1,4 @@
-import { localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
+import { READER_BOUNDS, localHistoryState, type LocalHistoryState } from '../adapters/t3-history.js';
 import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
@@ -59,10 +59,8 @@ type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: P
 export interface MachineThreadList {
   environmentId: string;
   label: string;
-  /** The machine's stream is up, so an empty list means it has no threads, not that none arrived. */
+  /** The machine's stream is up, so an empty list means it has no threads. Otherwise they are on the way. */
   connected: boolean;
-  /** The machine is paired and its stream is not up yet, so its threads are still on the way. */
-  connecting: boolean;
   threads: { id: string; title: string }[];
 }
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
@@ -415,9 +413,13 @@ export class EnvironmentAggregator {
         // again only when all the answer was is a message of the ask's own moment that reached this
         // inbox after the ask, and the read lists that very message before it.
         const reopen = fresh && (ask.kind === 'closing' || (ask.kind === 'failed' && !isPlaceholder(ask)));
-        if (this.asks.record(ask, reopen, first(ask.askId)) !== 'created' || !this.onOpened) continue;
+        const recorded = this.asks.record(ask, reopen, first(ask.askId));
         const saved = this.asks.get(ask.id);
-        if (saved && !snoozed(state) && !this.heldLocally(saved)) this.onOpened(askCard(this.config, host.adapter, saved, state));
+        if (!saved || saved.status !== 'open') continue;
+        // An ask that waits for the reader shows and alerts when its wait ends, after a restart too.
+        const left = this.wait(saved);
+        if (left) this.watch(saved, left);
+        else if (left === 0 && recorded === 'created' && !snoozed(state)) this.onOpened?.(askCard(this.config, host.adapter, saved, state));
       }
       const current = new Set(live.map((ask) => ask.id));
       const failing = live.filter((ask) => ask.kind === 'failed');
@@ -449,31 +451,62 @@ export class EnvironmentAggregator {
     }
   }
 
-  private readable: { value: LocalHistoryState; at: number } = { value: 'unreadable', at: -Infinity };
-
-  /** What is known about the local reader reading this device's history. Looked up at most once a second. */
-  private localReader() {
-    const now = Date.now();
-    if (now - this.readable.at >= 1000) this.readable = { value: localHistoryState(this.config), at: now };
-    return this.readable.value;
-  }
-
-  /** The reader was just checked: the next look reads the answer, not one kept from before it. */
-  readerChecked() {
-    this.readable.at = -Infinity;
-  }
+  /** This device's stream asks that wait for the reader to file them, each with the timer that ends its wait. */
+  private waiting = new Map<string, NodeJS.Timeout>();
+  /** Called when an ask that waited shows, so the inbox is sent again. */
+  onShown?: (environmentId: string) => void;
 
   /**
-   * This device's own store holds the ask. While the local reader reads this device's history, the
-   * store is the only source of this device's asks, so its paired stream adds none: an ask the
-   * reader has not filed yet, or a failed run it files under another name, cannot show twice. Until
-   * the reader's first check answers, as in the first moments after a start, the stream's asks wait
-   * for it too, so none shows or alerts and then goes. Without the reader, the store holds only
-   * cards it already has for the same ask, in any state.
+   * How much longer a stream ask waits before it shows, in milliseconds: 0 when it shows, null when
+   * it never shows from the stream. Only this device's asks wait, and only for this device's reader.
+   * Once the reader filed an ask, in any state, the store's card is its one copy. Until then the
+   * stream's ask waits while a reader is present and has not failed its check, and never past the
+   * fixed bound from when this inbox first saw it: no reader, slow, hung, failing or answering wrong
+   * rows, hides a live ask for longer.
    */
-  private heldLocally(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId'>) {
-    if (ask.environmentId !== this.config.t3EnvironmentId) return false;
-    return this.localReader() !== 'unreadable' || this.asks.heldLocally(ask.nativeThreadId, ask.askId);
+  private wait(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId' | 'createdAt'>,
+    reader: LocalHistoryState = localHistoryState(this.config)): number | null {
+    if (ask.environmentId !== this.config.t3EnvironmentId) return 0;
+    if (this.asks.heldLocally(ask.nativeThreadId, ask.askId)) return null;
+    if (reader === 'unreadable') return 0;
+    return Math.max(0, time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now());
+  }
+
+  /** Shows and alerts a waiting ask when its wait ends, unless the reader filed it first. */
+  private watch(ask: StoredAsk, left: number) {
+    if (this.waiting.has(ask.id)) return;
+    const timer = setTimeout(() => this.release(ask.id), left);
+    timer.unref?.();
+    this.waiting.set(ask.id, timer);
+  }
+
+  /** Looks at a waiting ask again: it shows and alerts once, waits on, or gives way to the store's card. */
+  private release(id: string) {
+    clearTimeout(this.waiting.get(id));
+    this.waiting.delete(id);
+    const ask = this.asks.get(id);
+    const host = ask ? this.hosts.get(ask.environmentId) : undefined;
+    if (!ask || ask.status !== 'open' || !host) return;
+    const left = this.wait(ask);
+    if (left === null) return;
+    if (left > 0) {
+      this.watch(ask, left);
+      return;
+    }
+    const state = host.threads.get(ask.nativeThreadId);
+    if (!snoozed(state)) this.onOpened?.(askCard(this.config, host.adapter, ask, state));
+    this.onShown?.(ask.environmentId);
+  }
+
+  /** The reader was just checked: an ask that waited for a reader that does not read shows now. */
+  readerChecked() {
+    for (const id of [...this.waiting.keys()]) this.release(id);
+  }
+
+  /** Stops every wait, as the server closes. */
+  stop() {
+    for (const timer of this.waiting.values()) clearTimeout(timer);
+    this.waiting.clear();
   }
 
   /**
@@ -486,7 +519,7 @@ export class EnvironmentAggregator {
     if (!host?.adapter.host.enabled || !ask || ask.status !== 'open' || ask.kind === 'request') return null;
     if (ask.environmentId !== environmentId || ask.nativeThreadId !== threadId) return null;
     const state = host.threads.get(threadId);
-    if (!state || snoozed(state) || this.heldLocally(ask)) return null;
+    if (!state || snoozed(state) || this.wait(ask) !== 0) return null;
     return ask;
   }
 
@@ -517,14 +550,9 @@ export class EnvironmentAggregator {
     for (const other of same) this.asks.answer(other.id, { answered: true, report: isPlaceholder(other) ? report : other.askId });
   }
 
-  /** Open asks of enabled machines that may alert the operator: not snoozed in T3 and not held locally. */
+  /** Open asks of enabled machines that may alert the operator: shown, so not snoozed in T3 and not waiting. */
   pushable(): InboxCard[] {
-    return this.feed().cards.filter((card) => !isHostAlert(card) && !this.heldLocally(this.source(card)));
-  }
-
-  private source(card: InboxCard) {
-    const env = card.metadata.environment as EnvironmentSource | undefined;
-    return { environmentId: env?.environmentId ?? '', nativeThreadId: env?.threadId ?? '', askId: env?.askId ?? '' };
+    return this.feed().cards.filter((card) => !isHostAlert(card));
   }
 
   /**
@@ -552,7 +580,7 @@ export class EnvironmentAggregator {
       .filter((w) => isWorkspaceHidden(w.workspace, hiddenWorkspaceIds)).map((w) => w.threadId));
     const shown = (environmentId: string, threadId: string) => !hiddenKeys.has(scoped(environmentId, threadId));
     const visibleWorkspace = this.config.workspaces.find((ws) => !hiddenWorkspaceIds.has(ws.id))?.id;
-    const asks = feed.cards.filter((card) => isHostAlert(card) || !this.heldLocally(this.source(card)));
+    const asks = feed.cards;
     const activeRunsByThread = Object.fromEntries(Object.entries(feed.activeRunsByThread).filter(([key]) => !hiddenKeys.has(key)));
     return {
       ...feed,
@@ -576,7 +604,6 @@ export class EnvironmentAggregator {
         environmentId: adapter.host.id,
         label: adapter.host.name,
         connected: adapter.status === 'online',
-        connecting: adapter.status === 'connecting',
         threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),
       }));
   }
@@ -586,15 +613,16 @@ export class EnvironmentAggregator {
     const workstreams: Workstream[] = [];
     const activeRunsByThread: Record<string, ActiveRunInfo> = {};
     const enabled = [...this.hosts.values()].filter(({ adapter }) => adapter.host.enabled);
+    const reader = localHistoryState(this.config);
     const providers = enabled.flatMap(({ adapter, providers }) => providers.map((p) => ({ ...p, ...tags(adapter) })));
     const threads = enabled.flatMap(({ adapter, threads }) => {
       const info = tags(adapter);
       if (adapter.status === 'sign_in') cards.push(signInCard(this.config, adapter));
       const byThread = new Map<string, StoredAsk[]>();
       for (const ask of this.asks.open(adapter.host.id)) {
-        // This device's own store holds the card for it, so it is neither shown nor counted here:
-        // not as a card, and not in the thread's status, count or summaries either.
-        if (this.heldLocally(ask)) continue;
+        // An ask that waits for this device's reader, or that the store already holds, is neither
+        // shown nor counted here: not as a card, and not in the thread's status, count or summaries.
+        if (this.wait(ask, reader) !== 0) continue;
         byThread.set(ask.nativeThreadId, [...(byThread.get(ask.nativeThreadId) ?? []), ask]);
       }
       // A stored ask keeps its card while its machine is unreachable or before the thread list arrives.
@@ -636,6 +664,25 @@ export class EnvironmentAggregator {
   }
 
   /**
+   * Whether a card of this device's store is this device's: one ask, one copy, one machine. Its thread
+   * link names the T3 it was filed from, so a card filed while the server read another T3 profile that
+   * is paired here is that machine's, and one filed from this device's own T3 is this device's,
+   * whatever another machine's IDs are. A card filed under an ID no machine here has, such as one an
+   * earlier build took from the settings, has nowhere else to show. A card filed while T3's identity
+   * could not be read names no T3: when another paired machine holds its ask open, that machine's
+   * copy is the one that shows.
+   */
+  private ownCard(card: InboxCard, localId: string): boolean {
+    const filed = /^t3-thread:\/\/v2\/([^/]+)\//.exec(card.threadLink ?? '')?.[1];
+    if (filed && filed !== 'local') return filed === localId || !this.hosts.has(filed);
+    const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
+    const askId = card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
+    if (!card.threadId || !askId) return true;
+    return !this.asks.openHolders(card.threadId, askId)
+      .some((id) => id !== localId && this.hosts.get(id)?.adapter.host.enabled);
+  }
+
+  /**
    * Adds what every machine reports to a snapshot of the local store. `base` already leaves hidden
    * workspaces out, so the live rows leave them out too. Otherwise a hidden thread would pass for one
    * the store has not read yet, and come straight back.
@@ -650,11 +697,10 @@ export class EnvironmentAggregator {
     };
     const localMeta = (id: string) => ({ ...localTags, threadLink: link(localId, id) });
     const cards = base.cards.flatMap((c) => c.threadId && c.source !== 'health'
-      ? active ? [{ ...c, ...localMeta(c.threadId) }] : [] : [c]);
+      ? active && this.ownCard(c, localId) ? [{ ...c, ...localMeta(c.threadId) }] : [] : [c]);
     const feed = this.feed();
-    // This device's asks reach the inbox twice when it is paired with itself. Its own store wins,
-    // matched ask by ask across every state, so a newer ask on the same thread still shows.
-    const asks = feed.cards.filter((c) => isHostAlert(c) || !this.heldLocally(this.source(c)));
+    // This device's own stream gave way to the store above, ask by ask, so its asks show once.
+    const asks = feed.cards;
     const added = filterCardsForView(asks, hiddenWorkspaceIds, base.workspaces[0]?.id);
     const liveStreams = filterItemsByVisibleWorkspaces(feed.workstreams, hiddenWorkspaceIds);
     const byId = new Map(liveStreams.map((w) => [w.threadId, w]));

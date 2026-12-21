@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { ArrowLeft, Check, CircleAlert, ExternalLink, Link2, LoaderCircle, Plus, Sparkles } from 'lucide-react';
+import { ArrowLeft, Check, CircleAlert, ExternalLink, Link2, LoaderCircle, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
 import { DuskLogo } from '@/components/DuskLogo';
 import {
@@ -427,18 +427,23 @@ export function ConnectT3Step({
           </p>
         )}
         {localConnect.status === 'failed' && (
-          <p className="onb-status mt-1" data-tone="warn" role="status" data-onb-local-connect="failed">
-            <CircleAlert aria-hidden="true" /> {localConnect.message}{' '}
-            {onRetryConnect && (
-              <>
-                <button type="button" className="onb-link" data-onb-local-retry onClick={onRetryConnect}>
-                  Try again
+          // The reason on its own line, then what to do: the status row lays its children side by side.
+          <div className="mt-1 flex flex-col items-start gap-2" data-onb-local-connect="failed">
+            <p className="onb-status" data-tone="warn" role="status">
+              <CircleAlert aria-hidden="true" />
+              <span>{localConnect.message}</span>
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRetryConnect && (
+                <button type="button" className="onb-btn" data-size="xs" data-onb-local-retry onClick={onRetryConnect}>
+                  <RefreshCw aria-hidden="true" /> Try again
                 </button>
-                , or{' '}
-              </>
-            )}
-            {onRetryConnect ? 'continue' : 'Continue again'} to go on without it.
-          </p>
+              )}
+              <span className="onb-note">
+                {onRetryConnect ? 'Or press Scan T3 to go on without this device.' : 'Press Scan T3 again to go on without this device.'}
+              </span>
+            </div>
+          </div>
         )}
         <div className="onb-float-foot">
           <span className="onb-note">{touch ? 'Tap a route or a machine' : 'Pick a route for each machine'}</span>

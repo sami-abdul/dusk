@@ -34,6 +34,7 @@ function bars(count: number): number {
 }
 
 function editorialCopy(scan: ScanState): string {
+  if (scan.status === 'error') return 'No threads were read. Nothing is changed.';
   if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return 'Reading your T3 threads. Nothing is changed.';
   const buried = scan.result.totals.buriedAsks;
   if (buried === 0) return 'Nothing is buried right now. Pick one T3 plan to keep things tidy.';
@@ -172,7 +173,7 @@ export function ImportPreviewStep({
               </span>
             )}
           </span>
-          {result && (
+          {result && !result.connecting && (
             <span
               className="onb-note"
               title={`${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived, ${result.totals.excluded.filtered} filtered`}
@@ -197,7 +198,7 @@ export function ImportPreviewStep({
                 <CircleAlert aria-hidden="true" /> {scan.error ?? 'The scan did not finish.'}
               </p>
               <button type="button" className="onb-btn" data-size="xs" data-onb-retry onClick={onRescan}>
-                <RefreshCw aria-hidden="true" /> Try again
+                <RefreshCw aria-hidden="true" /> Scan again
               </button>
             </div>
           )}

@@ -163,6 +163,9 @@ export interface OnboardingSources {
   applyChoices: () => Promise<string | null>;
 }
 
+/** How soon setup reads the machine list again while a machine is still connecting. */
+export const LIST_RECHECK_MS = 2_000;
+
 /** Loads the live sources while setup is open, and keeps the map's choices until setup ends. */
 export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSources {
   const [list, setList] = useState<EnvironmentList | null>(null);
@@ -198,6 +201,15 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
       cancelled = true;
     };
   }, [mode]);
+
+  // A machine still connecting changes on its own: read the list again until none is, so the map
+  // and this device's state keep up with the import screen.
+  const connecting = Boolean(mode && list?.environments.some((machine) => machine.enabled && machine.status === 'connecting'));
+  useEffect(() => {
+    if (!connecting) return;
+    const timer = setInterval(() => void refresh(), LIST_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [connecting, refresh]);
 
   const machines = useMemo(() => (list ? toOnboardingEnvironments(list) : null), [list]);
   machinesRef.current = machines ?? [];

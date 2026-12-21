@@ -39,13 +39,14 @@ export function localEnvironment(
       online: live,
     };
   }
+  // Found is not live: T3 may be stopped, and nothing reaches it until this device is paired.
   return {
     id: 'local',
     label: 'This device',
     detail: env.localT3Detected ? env.hostLabel : 'No T3 server found',
     routes: ['local'],
     activeRoute: 'local',
-    online: env.localT3Detected,
+    online: false,
   };
 }
 

@@ -16,6 +16,15 @@ export const ROUTE_LABELS: Readonly<Record<RouteKind, string>> = {
   t3_connect: 'T3 Connect',
 };
 
+/**
+ * A route's name on one machine. The loopback route is "This device" only on the machine the server
+ * marks as this device. Another T3 reached over the loopback, such as a profile the server read
+ * before, is on a local address.
+ */
+export function routeLabel(kind: RouteKind, thisDevice: boolean): string {
+  return kind === 'local' && !thisDevice ? 'Local address' : ROUTE_LABELS[kind];
+}
+
 export const ROUTE_HEALTHS = ['unknown', 'healthy', 'offline', 'unauthorized'] as const;
 export type RouteHealth = (typeof ROUTE_HEALTHS)[number];
 

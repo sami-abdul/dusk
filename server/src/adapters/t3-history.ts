@@ -1,3 +1,5 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defaultT3Home } from '../config.js';
@@ -6,6 +8,24 @@ import { isFile } from './files.js';
 
 /** The database file the reader reads inside T3's data folder. */
 const READER_DATABASE = 'statev2.sqlite';
+/** The most a reader may print before its run fails. */
+const MAX_OUTPUT = 32 * 1024 * 1024;
+
+/**
+ * The fixed bounds on the history reader, in milliseconds. A reader that runs past its bound is
+ * killed with everything it started, and its run or check fails for that cycle. Tests shorten them.
+ */
+export const READER_BOUNDS = {
+  /** One read of T3's history, such as a sync's query or setup's preview. */
+  runMs: 15_000,
+  /** The check that the reader reads T3's own tables. It stays below the 15 seconds a pairing may take. */
+  checkMs: 5_000,
+  /**
+   * How long an ask this device's paired stream reports waits for the reader to file it. Past this
+   * the stream's copy shows and alerts, whatever the reader does.
+   */
+  askWaitMs: 15_000,
+};
 
 /**
  * The kit's `t3-history` reader, which only some hosts have. Without it the server reads T3 through
@@ -21,40 +41,58 @@ function readerDatabase(config: Pick<RuntimeConfig, 't3DataDir'>): string | null
   return config.t3DataDir ? path.resolve(config.t3DataDir, READER_DATABASE) : null;
 }
 
+/** A file as it is on disk now. A file replaced or rewritten is another file. */
+function fileIdentity(file: string, content: boolean): string | null {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) return null;
+    return `${file}\0${stat.dev}:${stat.ino}` + (content ? `:${stat.size}:${stat.mtimeMs}` : '');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The reader and database a check answers for, or null when either is missing. The reader counts
+ * as it is on disk, so a reader replaced or changed while a check runs is a new reader with no
+ * answer yet. The database counts by the file alone, since T3 writes to it all the time.
+ */
+function checkKey(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): string | null {
+  const reader = config.t3HistoryBin ? fileIdentity(config.t3HistoryBin, true) : null;
+  const database = readerDatabase(config);
+  const db = database ? fileIdentity(database, false) : null;
+  return reader && db ? `${reader}\0${db}` : null;
+}
+
 /** How the last check of each reader and database went: a read that worked, or one that failed. */
 const checks = new Map<string, boolean>();
 /** The check of each reader and database that is running, which a second caller shares. */
 const running = new Map<string, Promise<boolean>>();
-const checkKey = (config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>) =>
-  `${config.t3HistoryBin}\0${readerDatabase(config) ?? ''}`;
 
 /** Whether the reader is installed and the database it reads is in the configured data folder. */
 export function localHistoryPresent(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): boolean {
-  const database = readerDatabase(config);
-  return t3HistoryAvailable(config) && database !== null && isFile(database);
+  return checkKey(config) !== null;
 }
 
 /**
  * Runs `read` as the check of this reader and database and records its answer, so only a reader
- * that read counts as working. A check asked for while one runs shares that one's answer. Without
- * the reader or its database there is nothing to check: an earlier answer is dropped, so a reader
- * installed later is unknown until its own first check.
+ * that read counts as working. A check asked for while one runs on the same reader shares that one's
+ * answer. Without the reader or its database there is nothing to check. The answer is kept for the
+ * reader the check ran, so a reader replaced meanwhile is unknown until its own first check.
  */
 export function recordLocalHistoryCheck(
   config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>,
   read: () => Promise<boolean>
 ): Promise<boolean> {
   const key = checkKey(config);
-  if (!localHistoryPresent(config)) {
-    checks.delete(key);
-    return Promise.resolve(false);
-  }
+  if (!key) return Promise.resolve(false);
   const current = running.get(key);
   if (current) return current;
   const check = read().catch(() => false).then((worked) => {
-    // A reader or database removed while the check ran leaves no answer behind for a later one.
-    if (localHistoryPresent(config)) checks.set(key, worked);
-    else checks.delete(key);
+    checks.delete(key);
+    checks.set(key, worked);
+    // Readers replaced long ago keep no answer.
+    while (checks.size > 32) checks.delete(checks.keys().next().value!);
     return worked;
   }).finally(() => running.delete(key));
   running.set(key, check);
@@ -64,23 +102,99 @@ export function recordLocalHistoryCheck(
 /**
  * What is known about reading this device's T3 history without T3's interface. `readable` once a
  * check read through the reader, `unreadable` when the reader or its database is missing or the
- * last check failed, and `unknown` while both are present and no check has finished yet, such as
- * in the first moments after a start.
+ * last check failed, and `unknown` while both are present and no check of this reader has finished,
+ * which lasts one check's bound at most.
  */
 export type LocalHistoryState = 'readable' | 'unreadable' | 'unknown';
 export function localHistoryState(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): LocalHistoryState {
-  if (!localHistoryPresent(config)) return 'unreadable';
-  const last = checks.get(checkKey(config));
+  const key = checkKey(config);
+  if (!key) return 'unreadable';
+  const last = checks.get(key);
   return last === undefined ? 'unknown' : last ? 'readable' : 'unreadable';
 }
 
 /**
  * Whether this device's T3 history can be read without T3's interface: the reader and its database
- * are present and the last check read through them. Compatibility mode needs this, and while it
- * holds, the local store owns this device's asks. A reader that fails gives neither.
+ * are present and the last check of this reader read through them. Compatibility mode needs this. A
+ * reader that fails gives neither.
  */
 export function localHistoryReadable(config: Pick<RuntimeConfig, 't3HistoryBin' | 't3DataDir'>): boolean {
   return localHistoryState(config) === 'readable';
+}
+
+/** One run of the reader. `failure` names a run that gave no answer: past its bound, not started, stopped or too long. */
+export interface ReaderRun {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  failure: 'timeout' | 'spawn' | 'stopped' | 'output' | null;
+}
+
+/** The runs each server started, so a server that closes stops its own and no other's. */
+const live = new WeakMap<object, Set<() => void>>();
+/** Servers that closed: they start no reader again. */
+const stopped = new WeakSet<object>();
+
+/**
+ * Runs the reader once, never past `ms`. At the bound the reader and every process it started are
+ * killed, whatever they do with SIGTERM, and the run fails at once: nothing waits for them to exit.
+ */
+export function runReader(config: Pick<RuntimeConfig, 't3HistoryBin'>, args: readonly string[], ms: number): Promise<ReaderRun> {
+  return new Promise((resolve) => {
+    if (stopped.has(config)) {
+      resolve({ code: null, stdout: '', stderr: '', failure: 'stopped' });
+      return;
+    }
+    let child: ChildProcess;
+    try {
+      // Its own process group, so the group can be killed with everything the reader started.
+      child = spawn(config.t3HistoryBin, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch {
+      resolve({ code: null, stdout: '', stderr: '', failure: 'spawn' });
+      return;
+    }
+    const runs = live.get(config) ?? new Set<() => void>();
+    live.set(config, runs);
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const finish = (code: number | null, failure: ReaderRun['failure']) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      runs.delete(stop);
+      if (failure) {
+        try {
+          if (child.pid) process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          // The group has gone.
+        }
+        child.kill('SIGKILL');
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8'), failure });
+    };
+    const stop = () => finish(null, 'stopped');
+    runs.add(stop);
+    const timer = setTimeout(() => finish(null, 'timeout'), ms);
+    const take = (into: Buffer[]) => (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_OUTPUT) finish(null, 'output');
+      else into.push(chunk);
+    };
+    child.stdout?.on('data', take(out));
+    child.stderr?.on('data', take(err));
+    child.on('error', () => finish(null, 'spawn'));
+    child.on('close', (code) => finish(code, null));
+  });
+}
+
+/** Kills every reader a server started, fails their runs and starts no other. A server that closes calls it. */
+export function stopReaders(config: object): void {
+  stopped.add(config);
+  for (const stop of [...(live.get(config) ?? [])]) stop();
 }
 
 /**

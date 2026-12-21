@@ -11,3 +11,10 @@ allowBuilds:
 
 onlyBuiltDependencies:
   - esbuild
+
+# @ui-sdk/core ships agent skills, which the app does not use. pnpm 12 lists
+# them as awaiting approval at the end of every install without this; pnpm 10
+# and 11 do not read it.
+permissions:
+  "@ui-sdk/core":
+    skills: false

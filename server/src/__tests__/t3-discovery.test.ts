@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { BRAND } from '@dusk/shared/brand';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configureT3Thread, dispatchToT3Thread, getT3ThreadMessages, startT3Thread } from '../actions/t3-dispatch.js';
-import { T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
+import { T3_FOLDER_ACTION, T3_FOLDER_UNREACHABLE, t3CliBaseArgs } from '../adapters/t3-cli.js';
 import { localHistoryPresent, localHistoryReadable, localHistoryState, recordLocalHistoryCheck, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import { checkLocalHistory, runT3Sql } from '../collectors/t3.js';
 import { isExecutableFile, loadConfig, readEnvironmentId, resolveT3Cli, resolveT3DataDir } from '../config.js';
@@ -107,6 +107,21 @@ describe('Finding T3 without searching', () => {
     const local = executable(path.join(home, '.local', 'bin'));
     expect(resolveT3Cli(home, undefined, data, { PATH: '' })).toBe(local);
     expect(resolveT3Cli(home, undefined, data, { PATH: path.dirname(onPath) })).toBe(onPath);
+  });
+
+  it('finds a t3 command installed on PATH after the server started, without a restart', () => {
+    const home = temporary();
+    const bin = path.join(home, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const config = loadConfig(home, { PATH: bin }, 'linux');
+    expect(config.t3CliBin).not.toBe(path.join(bin, 't3'));
+    // A stranger installs T3 while setup is open: the next use finds it.
+    const installed = executable(bin);
+    expect(config.t3CliBin).toBe(installed);
+    // A command named outright stays the one named.
+    expect(loadConfig(home, { PATH: bin, T3_CLI_BIN: '/opt/t3/t3' }, 'linux').t3CliBin).toBe('/opt/t3/t3');
+    config.t3CliBin = '/opt/t3/other';
+    expect(config.t3CliBin).toBe('/opt/t3/other');
   });
 
   it('loads a config on a machine with no T3, no settings file and no tools', () => {
@@ -224,9 +239,10 @@ else process.stdout.write('{}');
     const result = await everyOperation(config);
     expect(calls()).toEqual([]);
     expect(result.send).toEqual({ ok: false, stdout: '', stderr: T3_FOLDER_UNREACHABLE, failedBeforeDelivery: true });
-    expect(result.configure).toEqual({ ok: false, stdout: '', stderr: T3_FOLDER_UNREACHABLE });
-    expect(result.start).toEqual({ ok: false, threadId: null, stdout: '', stderr: T3_FOLDER_UNREACHABLE, failedBeforeDelivery: true });
-    expect(result.show).toEqual({ ok: false, data: null, error: T3_FOLDER_UNREACHABLE });
+    // A reply can still go over T3's own interface, so its refusal says how. The rest are done in T3.
+    expect(result.configure).toEqual({ ok: false, stdout: '', stderr: T3_FOLDER_ACTION });
+    expect(result.start).toEqual({ ok: false, threadId: null, stdout: '', stderr: T3_FOLDER_ACTION, failedBeforeDelivery: true });
+    expect(result.show).toEqual({ ok: false, data: null, error: T3_FOLDER_ACTION });
     expect(result.url).toBeNull();
     expect(result.issue).toBeNull();
     expect(result.revoke).toBeUndefined();
@@ -298,7 +314,7 @@ describe('The history reader reads the folder this server found', () => {
       tools,
       't3-history',
       "#!/usr/bin/env node\nrequire('node:fs').writeFileSync(require('node:path').join(__dirname, 'args.json'), JSON.stringify(process.argv.slice(2)));\n" +
-        "process.stdout.write(process.argv.at(-1).includes(\"'ok' AS reader\") ? '[{\"reader\":\"ok\"}]' : '[]');\n",
+        "process.stdout.write(process.argv.at(-1).includes(\"'ok' AS reader\") ? '[{\"reader\":\"ok\",\"threads\":1,\"messages\":1,\"runs\":0,\"json\":1}]' : '[]');\n",
       0o755
     );
     const args = () => JSON.parse(readFileSync(path.join(tools, 'args.json'), 'utf8')) as string[];

@@ -53,8 +53,14 @@ export type { OnboardingFinish } from './onboarding-types';
 export const SAVE_DELAY_MS = 450;
 /** How soon setup reads T3 again while a paired machine is still sending its threads. */
 export const CONNECTING_RESCAN_MS = 1_000;
-/** How many quiet reads setup makes for a machine still sending its threads: about a minute's worth. */
-export const CONNECTING_RESCANS = 60;
+/**
+ * How long the import screen keeps reading T3 again for a machine still sending its threads, from
+ * when it first showed the wait. A read can itself wait a few seconds on the server, so this is a
+ * time, not a count of reads.
+ */
+export const CONNECTING_RESCAN_FOR_MS = 60_000;
+/** What the import screen says when that time is up. */
+export const CONNECTING_GAVE_UP = 'T3 is paired, and its threads have not arrived yet. Scan again in a moment.';
 
 export interface OnboardingFlowProps {
   mode: OnboardingMode;
@@ -131,8 +137,8 @@ export function OnboardingFlow({
   const pending = useRef<OnboardingStatePatch | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scanSeq = useRef(0);
-  // The quiet read setup makes while a paired machine is still sending its threads, and how many it made.
-  const rescan = useRef<{ timer: ReturnType<typeof setTimeout> | null; tries: number }>({ timer: null, tries: 0 });
+  // When the import screen began waiting for a paired machine still sending its threads.
+  const waitingSince = useRef(0);
   // The server's setup as this window last saw it. Every write names its version, so a write based
   // on an older read is refused with 409 instead of undoing another window's choices.
   const base = useRef<OnboardingStateDto | undefined>(state ?? undefined);
@@ -230,13 +236,7 @@ export function OnboardingFlow({
   const loadScan = useCallback(
     async (refresh = false, quiet = false) => {
       const id = ++scanSeq.current;
-      const again = rescan.current;
-      if (again.timer) clearTimeout(again.timer);
-      again.timer = null;
-      if (!quiet) {
-        again.tries = 0;
-        dispatch({ type: 'scan-start' });
-      }
+      if (!quiet) dispatch({ type: 'scan-start' });
       try {
         // Raw clusters: renames and merges apply here, so they show at once and can be undone.
         const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
@@ -244,15 +244,6 @@ export function OnboardingFlow({
         dispatch({ type: 'scan-done', result });
         if (flowRef.current.prefs.maintenanceModel === null) {
           updatePrefs({ maintenanceModel: result.maintenance.smartDefault });
-        }
-        // A paired machine is still sending its threads: read again shortly, without the loading
-        // state, until they arrive. After a minute, Scan again is left to the operator.
-        if (result.connecting && again.tries < CONNECTING_RESCANS) {
-          again.tries++;
-          again.timer = setTimeout(() => {
-            again.timer = null;
-            void loadScanRef.current(true, true);
-          }, CONNECTING_RESCAN_MS);
         }
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;
@@ -262,9 +253,25 @@ export function OnboardingFlow({
     [updatePrefs]
   );
   loadScanRef.current = loadScan;
-  useEffect(() => () => {
-    if (rescan.current.timer) clearTimeout(rescan.current.timer);
-  }, []);
+  // A paired machine is still sending its threads. Only while the import screen is open and waiting,
+  // setup reads again quietly, each read a second after the last answer, for one minute of waiting.
+  // Then the screen says so and offers the scan. Leaving the screen cancels the next read, and coming
+  // back to a scan still waiting starts a new minute.
+  const waitingScan = flow.step === 3 && flow.scan.status === 'ready' && Boolean(flow.scan.result?.connecting);
+  useEffect(() => {
+    if (!waitingScan) {
+      waitingSince.current = 0;
+      return;
+    }
+    const now = Date.now();
+    if (!waitingSince.current) waitingSince.current = now;
+    if (now - waitingSince.current >= CONNECTING_RESCAN_FOR_MS) {
+      dispatch({ type: 'scan-failed', error: CONNECTING_GAVE_UP });
+      return;
+    }
+    const timer = setTimeout(() => void loadScanRef.current(true, true), CONNECTING_RESCAN_MS);
+    return () => clearTimeout(timer);
+  }, [waitingScan, flow.scan]);
 
   // Leaving the connect screen in a first run pairs this device first, when T3 was found here and
   // Connections does not list it yet. Pressing on after a failure goes on without it.
@@ -529,7 +536,8 @@ export function OnboardingFlow({
                       aria-label={`Step ${n}: ${s.crumb}`}
                       aria-current={n === flow.step ? 'step' : undefined}
                       disabled={n > flow.furthest || flow.finishing}
-                      onClick={() => go(n)}
+                      // Leaving the connect screen for the import screen pairs this device first, as Scan T3 does.
+                      onClick={() => (flow.step === 2 && n === 3 ? void leaveConnect() : go(n))}
                     >
                       <span />
                     </button>

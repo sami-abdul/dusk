@@ -145,6 +145,20 @@ describe('Connections', () => {
     expect(list([other])).not.toContain('Use local history and CLI if offline');
   });
 
+  it('names the loopback route after the server\'s flag, as the local history switch does', () => {
+    const local = { ...route, kind: 'local' as const, origin: 'http://127.0.0.1:3773', health: 'offline' as const, latencyMs: null };
+    const here: Machine = {
+      ...host, id: 'env-here', name: 'Here', status: 'degraded', thisDevice: true, routes: [local], activeRoute: 'local', preferredRoute: null,
+    };
+    const other: Machine = { ...here, id: 'env-other-profile', name: 'Other profile', thisDevice: false };
+    const list = (machines: Machine[]) => render(<EnvironmentsMapView initialMode="list"
+      initialData={{ ...initialData, environments: machines }} />);
+    expect(list([here])).toContain('This device · Active · offline');
+    const elsewhere = list([other]);
+    expect(elsewhere).toContain('Local address · Active · offline');
+    expect(elsewhere).not.toMatch(/This device ·/);
+  });
+
   it('offers a first connection without rendering sample machines', () => {
     const html = render(<EnvironmentsMapView initialData={{ ...initialData, environments: [],
       summary: { online: 0, total: 0, disabled: 0, degraded: 0, links: 0, discovered: 0 } }} />);

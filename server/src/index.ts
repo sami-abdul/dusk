@@ -35,6 +35,7 @@ import {
   startT3Thread,
 } from './actions/t3-dispatch.js';
 import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
+import { stopReaders } from './adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
@@ -567,7 +568,7 @@ export async function createApp(opts?: {
     >
   >;
 }) {
-  const config: RuntimeConfig = { ...loadConfig(), ...(opts?.configOverride ?? {}) };
+  const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
   const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
@@ -3391,7 +3392,7 @@ export async function createApp(opts?: {
       if (!readRes.ok && !readRes.runtimeModeEscalationDenied) {
         if (readRes.unavailable) {
           return reply.code(503).send({
-            error: 'T3 MCP endpoint is unavailable right now. Open the thread in T3 to respond.',
+            error: readRes.unreachable ? readRes.error : 'T3 MCP endpoint is unavailable right now. Open the thread in T3 to respond.',
             requiresT3Action: true,
             threadLink,
             dispatchFailedBeforeDelivery: true,
@@ -4335,6 +4336,9 @@ export async function createApp(opts?: {
 
   // Fastify waits for open connections before onClose, including hijacked SSE streams.
   app.addHook('preClose', async () => {
+    // The pass running ends after its T3 read, and every history reader this server started stops now.
+    sync.halt();
+    stopReaders(config);
     for (const client of Array.from(sseClients)) client.cleanup();
     if (syncInterval) clearInterval(syncInterval);
     if (fastWatchInterval) {

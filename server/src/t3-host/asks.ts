@@ -154,6 +154,7 @@ export class EnvironmentAskStore {
       );
       CREATE INDEX IF NOT EXISTS idx_environment_asks_thread
         ON environment_asks(environment_id, native_thread_id, status);
+      CREATE INDEX IF NOT EXISTS idx_environment_asks_ask ON environment_asks(native_thread_id, ask_id);
     `);
     const columns = db.prepare('PRAGMA table_info(environment_asks)').all() as { name: string }[];
     if (!columns.some((c) => c.name === 'closure_json')) db.exec('ALTER TABLE environment_asks ADD COLUMN closure_json TEXT');
@@ -315,6 +316,13 @@ export class EnvironmentAskStore {
     ).all(environmentId, nativeThreadId) as Row[];
     return rows.map(rowToAsk).reduce<StoredAsk | null>((newest, ask) => (
       !newest || time(ask.askAt) >= time(newest.askAt) ? ask : newest), null);
+  }
+
+  /** The machines that hold this ask open, by thread and ask, whichever machine reported it. */
+  openHolders(nativeThreadId: string, askId: string): string[] {
+    return (this.db.prepare(
+      "SELECT DISTINCT environment_id AS id FROM environment_asks WHERE native_thread_id = ? AND ask_id = ? AND status = 'open'"
+    ).all(nativeThreadId, askId) as { id: string }[]).map((row) => row.id);
   }
 
   /** A disconnected machine takes its asks with it. */
