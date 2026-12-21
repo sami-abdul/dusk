@@ -163,6 +163,70 @@ describe('one gate in front of every model call', () => {
   });
 });
 
+describe('review round 1', () => {
+  it('lets a pick made before T3 named its profile follow the first profile it names', async () => {
+    t3Folder(file('t3'), 'A');
+    fs.rmSync(file('t3', 'environment-id'));
+    const store = new Store(':memory:');
+    new AutomationService(store, config(), () => ({}) as never).update({ provider: 'first', model: 'm' });
+    expect(JSON.parse(store.getMeta('automation_plan_chosen')!).profile).toBe('local');
+    fs.writeFileSync(file('t3', 'environment-id'), 'A');
+    expect(new AutomationService(store, config(), () => ({}) as never).settings.provider).toBe('first');
+    expect(JSON.parse(store.getMeta('automation_plan_chosen')!).profile).toBe('A');
+    // Adopted once: a later switch to another profile does not carry it.
+    fs.writeFileSync(file('t3', 'environment-id'), 'B');
+    expect(new AutomationService(store, config(), () => ({}) as never).settings.provider).toBe('');
+  });
+
+  it('does not adopt a profile other than the bound one', () => {
+    t3Folder(file('t3'), 'B');
+    const store = new Store(':memory:');
+    store.setMeta('automation_settings', JSON.stringify({ provider: 'first', model: 'm' }));
+    store.setMeta('automation_plan_chosen', JSON.stringify({ provider: 'first', model: 'm', profile: 'local' }));
+    expect(new AutomationService(store, config({ t3BoundEnvironmentId: 'A' }), () => ({}) as never).settings.provider).toBe('');
+  });
+
+  it('without a planner, a pick from an earlier build is not run and not called a change', async () => {
+    t3Folder(file('t3'), 'A');
+    const store = new Store(':memory:');
+    store.setMeta('automation_settings', JSON.stringify({ provider: 'first', model: 'm' }));
+    store.setMeta('automation_plan_chosen', JSON.stringify({ provider: 'first', model: 'm' }));
+    const auto = new AutomationService(store, config(), () => ({}) as never);
+    expect(await auto.choosePlan()).toEqual({ provider: '', model: '', effort: null });
+    waitingChat(store, 'a');
+    const result = await auto.run('reconcile_comms');
+    expect(starts(file('t3'))).toEqual([]);
+    expect(result.run.summary).not.toMatch(/plan changed/);
+  });
+
+  it('starts a run with a plan picked while T3 was still answering', async () => {
+    t3Folder(file('t3'), 'A');
+    const store = new Store(':memory:');
+    let auto!: AutomationService;
+    const candidate = { providerInstanceId: 'first', recommendedModel: 'm', recommendedEffort: null, displayName: 'first', driver: 'claudeAgent',
+      models: [{ id: 'm', label: 'm', options: [] }], quota: { healthy: true, headroomPct: 50, exhausted: false, note: null, source: 't3' } };
+    auto = new AutomationService(store, config(), () => ({}) as never, { candidates: async () => {
+      auto.update({ provider: 'first', model: 'm' });
+      return { candidates: [candidate], notes: [] };
+    } } as never);
+    waitingChat(store, 'a');
+    await auto.run('reconcile_comms');
+    expect(starts(file('t3'))).toEqual(['first']);
+  });
+
+  it('sends no conversation whose text changed during the run', async () => {
+    t3Folder(file('t3'), 'A');
+    const store = new Store(':memory:');
+    const auto = new AutomationService(store, config(), () => ({}) as never);
+    auto.update({ provider: 'first', model: 'm' });
+    for (let i = 0; i < 13; i++) waitingChat(store, 'chat' + i);
+    afterFirstCall(() => store.db.prepare("update comms_items set messages_json = ? where id = 'chat12'")
+      .run(JSON.stringify([{ sender: 'Tester', isOperator: false, text: 'One more question about the draft?' }])));
+    await auto.run('reconcile_comms');
+    expect(starts(file('t3'))).toEqual(['first']);
+  });
+});
+
 describe('offers that go out of date', () => {
   it('withdraws the offer and its card when no plan is in sight any more', async () => {
     t3Folder(file('t3'), 'A');

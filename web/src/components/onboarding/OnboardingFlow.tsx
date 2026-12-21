@@ -250,7 +250,8 @@ export function OnboardingFlow({
       result && !result.connecting && choice &&
         result.maintenance.candidates.some((c) => c.providerInstanceId === choice.providerInstanceId)
     );
-    if (shown && !prefs.maintenanceConsent) updatePrefs({ maintenanceConsent: true });
+    // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
+    if (shown !== prefs.maintenanceConsent) updatePrefs({ maintenanceConsent: shown });
     go(4);
   }, [go, updatePrefs]);
   const back = useCallback(() => go(flowRef.current.step - 1), [go]);

@@ -167,6 +167,31 @@ describe('the setup flow', () => {
     expect(commit.preferences).toMatchObject({ maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: false });
   });
 
+  it('clears consent carried over from an earlier pass when the plan is not on screen this time', async () => {
+    vi.useFakeTimers();
+    let release!: (res: Response) => void;
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const agreed = { ...stateDto().preferences, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: true };
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto({ preferences: agreed }), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    release(reply({ ok: true, preview: scanResult() }));
+    await settle();
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: false });
+  });
+
   it('replays without saving anything', async () => {
     vi.useFakeTimers();
     const flow = await mountFlow('preview', stateDto({ status: 'completed', shouldAutoStart: false }));

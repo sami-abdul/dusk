@@ -201,8 +201,17 @@ export class AutomationService {
     } catch {
       return null;
     }
-    if (chosen.provider !== provider || chosen.model !== model) return null;
-    if (typeof chosen.profile !== 'string' || chosen.profile !== profileOnDisk(this.config)) return null;
+    if (chosen.provider !== provider || chosen.model !== model || typeof chosen.profile !== 'string') return null;
+    const disk = profileOnDisk(this.config);
+    // A pick made before T3 first named its profile, such as at the end of a first setup while T3
+    // was still starting, belongs to the first profile the folder names, unless this inbox is
+    // bound to another one. It is recorded under that profile once.
+    const bound = this.config.t3BoundEnvironmentId;
+    if (chosen.profile === 'local' && disk !== 'local' && (!bound || bound === disk)) {
+      this.store.setMeta(CHOSEN_KEY, JSON.stringify({ provider, model, profile: disk }));
+      return { provider, model, effort };
+    }
+    if (chosen.profile !== disk) return null;
     return { provider, model, effort };
   }
 
@@ -252,11 +261,7 @@ export class AutomationService {
       return rulesOnly;
     }
     if (this.state.providerNote?.startsWith(PAUSED)) this.note(null);
-    if (!this.planner) {
-      return this.state.provider && this.state.model
-        ? { provider: this.state.provider, model: this.state.model, effort: this.state.effort }
-        : rulesOnly;
-    }
+    if (!this.planner) return this.currentPick() ?? rulesOnly;
     const { candidates } = await this.planner.candidates();
     // Read the saved plan after the wait: the operator may have picked one while T3 answered.
     const saved = this.currentPick() ?? rulesOnly;
@@ -352,8 +357,10 @@ export class AutomationService {
       if (taskId ? task.id !== taskId : !task.enabled) continue;
       const trigger = scheduled ? 'scheduled' : taskId ? 'manual' : 'run_all';
       if (!plan) {
+        const chosen = await this.choosePlan().catch(() => null);
+        // Read after the wait, as choosePlan reads it: a pick made while T3 answered is this run's basis.
         basis = this.currentPick();
-        plan = await this.choosePlan().catch(() => basis ?? { provider: '', model: '', effort: null });
+        plan = chosen ?? basis ?? { provider: '', model: '', effort: null };
       }
       runs.push(await this.runOne(task, trigger, plan, basis));
     }
@@ -635,11 +642,14 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
   };
 }
 
-/** Whether each conversation is still stored, inbound and waiting for a reply. */
-function stillWaiting(store: Store, ids: readonly string[]): boolean {
-  const waiting = new Set(store.listComms()
-    .filter((item) => item.state === 'needs_reply' && item.direction === 'inbound').map((item) => item.id));
-  return ids.every((id) => waiting.has(id));
+/** Whether each conversation is still stored, inbound, waiting for a reply, and as it was read. */
+function stillWaiting(store: Store, batch: readonly CommsItem[]): boolean {
+  const stored = new Map(store.listComms().map((item) => [item.id, item]));
+  return batch.every((sent) => {
+    const now = stored.get(sent.id);
+    return now?.state === 'needs_reply' && now.direction === 'inbound' && now.fullText === sent.fullText &&
+      JSON.stringify(now.messages ?? []) === JSON.stringify(sent.messages ?? []);
+  });
 }
 
 async function reconcileComms({ store, config, settings, signal, permit }: TaskContext): Promise<TaskResult> {
@@ -670,7 +680,7 @@ async function reconcileComms({ store, config, settings, signal, permit }: TaskC
       const byId = new Map(batch.map((entry) => [entry.item.id, entry]));
       // Checked before each batch and again right before it starts: a chat removed, answered or
       // disconnected since the run began is never sent.
-      const allow = () => permit() ?? (stillWaiting(store, [...byId.keys()]) ? null : STOPPED_GONE);
+      const allow = () => permit() ?? (stillWaiting(store, batch.map((entry) => entry.item)) ? null : STOPPED_GONE);
       const before = allow();
       if (before) return { summary: summary() + ' ' + before };
       const result = await runStructuredLlm(config, settings,
