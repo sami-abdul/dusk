@@ -1583,8 +1583,11 @@ export class SyncEngine {
       okSummary: string,
       repairHint: string
     ) => {
-      // A refused linked key already has its sign-in card. A second alert would only repeat it.
-      if (error && refusedLinked.has(id.replace(/^connector:/, '') as 'linear' | 'plane')) {
+      // A refused linked key already has its sign-in card. A second alert would only repeat it. A
+      // read for an account that changed says nothing about the tracker, so its row stays as it was.
+      const source = id.replace(/^connector:/, '') as 'linear' | 'plane';
+      if (changedTrackers.has(source)) return;
+      if (error && refusedLinked.has(source)) {
         this.trackerFailureSince.delete(id);
         return;
       }
@@ -1642,11 +1645,14 @@ export class SyncEngine {
     // An account disconnected or linked again since its read started: nothing it read is kept.
     if (linkedRes) dropChangedAccounts(linkedRes, linkedGeneration);
     const trackerReads = { linear: linearRes, plane: planeRes };
+    const changedTrackers = new Set<'linear' | 'plane'>();
     for (const source of ['linear', 'plane'] as const) {
       const access = linkedTrackers[source];
       if (access?.generation === undefined || linkedGeneration(source) === access.generation) continue;
       if (!linkedTrackerKeyInUse(this.config, source, access)) continue;
       refusedLinked.delete(source);
+      changedTrackers.add(source);
+      // An error keeps the tracker's cards as they were. Its Health row stays as it was too.
       trackerReads[source] = {
         items: [],
         error: `${connectorName(source)} changed accounts during the read. The next pass reads the new one.`,
@@ -1658,6 +1664,9 @@ export class SyncEngine {
       extraHealth.push(linkedHealthCheck(source, 'broken', summary, nowIso));
       extraAlertCards.push(signInAlertCard(source, summary, defaultAlertWs, nowIso));
       linkedRes?.signInConnectorIds.add(source);
+      // The check after the last wait drops this card too if the account changes by then.
+      const generation = linkedTrackers[source]?.generation;
+      if (generation !== undefined) linkedRes?.generations.set(source, generation);
     }
 
     if (linkedRes) {
@@ -1902,6 +1911,9 @@ export class SyncEngine {
     const preservedHealth = storedHealth.filter((h) => {
       if (freshHealthIds.has(h.id)) return false;
       if (!linkedRes && this.linkedAccounts && h.id.startsWith('linked:')) return true;
+      // An account that changed during the read keeps its row until a read of the new one.
+      if (linkedRes?.changedConnectorIds.has(h.id.replace(/^linked:/, ''))) return true;
+      if (changedTrackers.has(h.id.replace(/^connector:/, '') as 'linear' | 'plane')) return true;
       if (preservePrefixes.some((prefix) => h.id.startsWith(prefix))) return true;
       if (h.id.startsWith('sub-auth:') && retainedSignedOutNames.has(h.id.slice('sub-auth:'.length))) {
         return true;

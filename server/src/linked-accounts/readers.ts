@@ -120,10 +120,11 @@ const GITLAB_ACTIONS: Record<string, string> = {
   marked: 'To do',
 };
 
-/** The host a site's address names, lower case, or the address itself when it does not parse. */
+/** The host and path a site's address names, lower case, or the address itself when it does not parse. */
 function siteOf(address: string): string {
   try {
-    return new URL(address).host.toLowerCase();
+    const url = new URL(address);
+    return (url.host + url.pathname.replace(/\/+$/, '')).toLowerCase();
   } catch {
     return address.toLowerCase();
   }

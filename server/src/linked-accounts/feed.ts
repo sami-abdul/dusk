@@ -36,7 +36,7 @@ export interface LinkedFeedResult {
   settledConnectorIds: Set<string>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
   signInConnectorIds: Set<string>;
-  /** The generation each connector read this pass was on when its read started. */
+  /** The generation each connector read, or raised as waiting, was on when this pass took it. */
   generations: Map<string, number>;
   /**
    * Connectors that were disconnected or linked to another account during the read. Nothing of
@@ -119,6 +119,7 @@ export async function collectLinkedAccounts(
   };
 
   const waiting = new Map(deps.signInAlerts().map((a) => [a.connectorId, a.summary]));
+  const waitingGenerations = new Map([...waiting.keys()].flatMap((id) => (deps.generation ? [[id, deps.generation(id)] as const] : [])));
   const creds = deps.credentials.list().filter((c) => deps.readers[c.connectorId] && !waiting.has(c.connectorId));
   const linkedIds = new Set(creds.map((c) => c.connectorId));
 
@@ -199,7 +200,13 @@ export async function collectLinkedAccounts(
   }
 
   // Every account waiting for a new sign-in reaches Needs You, read here or by a tracker collector.
-  for (const [id, summary] of waiting) raiseSignIn(id, summary);
+  // One connected again or disconnected during the reads no longer waits, so its sign-in card closes.
+  for (const [id, summary] of waiting) {
+    const generation = waitingGenerations.get(id);
+    if (generation !== undefined && deps.generation && deps.generation(id) !== generation) continue;
+    if (generation !== undefined) generations.set(id, generation);
+    raiseSignIn(id, summary);
+  }
   // An account that was disconnected or turned off takes its cards with it.
   for (const id of deps.knownConnectorIds) {
     if (deps.readers[id] && !linkedIds.has(id) && !waiting.has(id)) settled.add(id);

@@ -651,6 +651,51 @@ describe('an account changed while a sync reads it', () => {
     expect(fx.runtime.connectorStore.getConnector('linear')?.status).toBe('connected');
     expect(fx.store.listCards('open').filter((c) => c.id.startsWith('auto-health:'))).toEqual([]);
   });
+  it('an account waiting for a sign-in that is connected again during the read has its card closed, not raised again', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github'));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    fx.runtime.tokenStore.setToken(token('gitlab', { authMode: 'api_key' }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'gitlab', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    fx.setAnswer((req) => (req.url.includes('github') ? { status: 401, body: null } : { status: 200, body: [] }));
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('open');
+
+    // GitHub waits. While GitLab is read, the user signs in to GitHub again.
+    let relinked = false;
+    fx.setAnswer((req) => {
+      if (!relinked && req.url.includes('/api/v4/')) {
+        relinked = true;
+        fx.relink('github');
+        fx.runtime.healthMonitor.clearRecoveryAlert('github', true);
+      }
+      return req.url.includes('github') ? githubSearch([]) : { status: 200, body: [] };
+    });
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('done');
+    expect(fx.store.listHealthChecks().find((h) => h.id === 'linked:github')?.state).not.toBe('broken');
+  });
+
+  it('a refused linked Linear key relinked while the sync waits on T3 opens no sign-in card', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('linear', { authMode: 'api_key' }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ errors: [] }), { status: 401 })));
+    const t3 = await import('../collectors/t3.js');
+    vi.mocked(t3.findInactiveThreadIds).mockImplementationOnce(async () => ({ settled: new Set(), nonUser: new Set() }));
+    const original = fx.engine['reconcileT3AnsweredAndDrafts'].bind(fx.engine);
+    let relinked = false;
+    fx.engine['reconcileT3AnsweredAndDrafts'] = (async (...args: Parameters<typeof original>) => {
+      if (!relinked) {
+        relinked = true;
+        fx.relink('linear', 'api_key');
+        fx.runtime.healthMonitor.clearRecoveryAlert('linear', true);
+      }
+      return original(...args);
+    }) as typeof original;
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById('auto-health:linked:linear')).toBeFalsy();
+  });
 });
 
 describe('one refused tracker key raises one sign-in card', () => {
