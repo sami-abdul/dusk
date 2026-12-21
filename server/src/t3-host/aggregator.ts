@@ -319,13 +319,19 @@ export class EnvironmentAggregator {
 
       // A person who wrote after a closed ask makes its closure final. A later read that lists first a
       // message of the ask's own moment, or no longer holds what superseded it, never opens it again.
-      // Every message a full read sent counts, before any were dropped to the size limit.
+      // Every message a full read sent counts, before any were dropped to the size limit. An answer
+      // weighed against a report finished before the one recorded is no news: T3 sent that read before
+      // the recorded report was finished, so it never makes the closure final nor moves that time back.
       for (const ask of this.asks.undoable(environmentId, threadId)) {
         if (ask.kind === 'request') continue;
         const later = window && ask.closure?.answered && ask.closure.tie ? laterHuman(window, ask) : null;
         const now = closureOf({ ...ask, kind: ask.kind }, state.evidence, stillFailed, runs);
         if (later) this.asks.confirmAnswered(ask.id, { ...ask.closure, by: later.id });
-        else if (now?.answered && !now.tie) this.asks.confirmAnswered(ask.id, { ...now, report: now.report ?? ask.closure?.report ?? null });
+        else if (now?.answered && !now.tie) {
+          const report = now.report ? { report: now.report, reportAt: now.reportAt ?? null }
+            : { report: ask.closure?.report ?? null, reportAt: ask.closure?.reportAt ?? null };
+          if (!(time(report.reportAt) < time(ask.closure?.reportAt))) this.asks.confirmAnswered(ask.id, { ...now, ...report });
+        }
       }
 
       // The newest report filed for the thread marks the latest failure seen. Of two reports, the one

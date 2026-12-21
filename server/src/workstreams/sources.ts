@@ -413,10 +413,12 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
     const modules = separateMembership || rows.some(row => modulesOf(row).some(m => typeof m === 'string'))
       ? await list<PlaneModule>(prefix + '/modules') : new Map<string, PlaneModule>();
     if (separateMembership) {
+      let attempted = 0;
       let missing = 0;
       for (const mod of modules.values()) {
         // A module that says it holds no work items has no membership to read.
         if (mod.total_issues === 0) continue;
+        attempted++;
         let linked: Map<string, unknown>;
         try {
           linked = await list<{ id?: unknown; issue?: unknown; issue_id?: unknown }>(
@@ -433,8 +435,9 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
           if (row) ((row.modules ??= []) as (string | Named)[]).push(mod);
         }
       }
-      // When no module can be read, membership is unknown and a module's owner could lose its issues.
-      if (modules.size > 0 && missing === modules.size) {
+      // When every module asked for its members is gone, membership is unknown and a module's owner
+      // could lose its issues. A module that holds no work items is never asked, so it shows nothing.
+      if (attempted > 0 && missing === attempted) {
         throw new TrackerReadError('Plane module membership unavailable', 'plane_modules_unavailable');
       }
     }

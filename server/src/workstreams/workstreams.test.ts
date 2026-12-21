@@ -1135,3 +1135,98 @@ describe('Workstreams after Codex R5', () => {
     }
   });
 });
+
+describe('Plane module membership and early retries after Codex R10', () => {
+  const placed = <T extends { id: string; workspaceId: string; workspaceLabel: string }>(rows: readonly T[]) =>
+    rows.map(row => ({ ...row, contextId: row.workspaceId, contextLabel: row.workspaceLabel }));
+  /** Plane with the work item's modules read per module: one module listed empty, and one holding the item. */
+  const beside = (held: Response | (() => Response)) => {
+    const seen: string[] = [];
+    const request: typeof fetch = async (url, init) => {
+      const { pathname } = new URL(String(url));
+      seen.push(pathname);
+      if (pathname.endsWith('/work-items/')) return Response.json({ results: [{ ...planeIssue, modules: undefined }] });
+      if (pathname.endsWith('/modules/')) {
+        return Response.json({ results: [{ id: 'e', name: 'Empty', total_issues: 0 }, { id: 'u', name: 'Alerts', total_issues: 1 }] });
+      }
+      if (pathname.includes('/modules/u/module-issues/')) return typeof held === 'function' ? held() : held;
+      return planeFetch(url, init);
+    };
+    return { seen, request };
+  };
+
+  it('fails when every module it reads is gone, though an empty module is listed beside it', async () => {
+    const { seen, request } = beside(new Response(null, { status: 404 }));
+    await expect(readPlane(config, readKey(), request)).rejects.toThrow('Plane module membership unavailable');
+    expect(seen.some(path => path.includes('/modules/e/'))).toBe(false);
+  });
+
+  it('reads on when every module listed says it holds no work items', async () => {
+    const seen: string[] = [];
+    const request: typeof fetch = async (url, init) => {
+      const { pathname } = new URL(String(url));
+      seen.push(pathname);
+      if (pathname.endsWith('/work-items/')) return Response.json({ results: [{ ...planeIssue, modules: undefined }] });
+      if (pathname.endsWith('/modules/')) {
+        return Response.json({ results: [{ id: 'e', name: 'Empty', total_issues: 0 }, { id: 'f', name: 'Also empty', total_issues: 0 }] });
+      }
+      return planeFetch(url, init);
+    };
+    const rows = await readPlane(config, readKey(), request);
+    expect(rows.map(r => [r.title, r.issues.map(i => i.issueKey)])).toEqual([['Studio Core', ['PAY-4']]]);
+    expect(seen.some(path => path.includes('/module-issues/'))).toBe(false);
+  });
+
+  it('keeps the last good Workstreams and marks Plane unavailable, never moving a module\'s work item to its project', async () => {
+    let gone = false;
+    const { request } = beside(() => gone
+      ? new Response(null, { status: 404 })
+      : Response.json({ results: [{ id: 'link-row', issue: '1' }] }));
+    const { get } = createTrackerWorkstreamsService({
+      config: planeOnly, readKey, request, runGh: async () => noPrs(), plane: quick, warn: () => undefined,
+    });
+    const good = await get();
+    expect(good.workstreams.map(s => [s.title, s.issues.map(i => i.issueKey)])).toEqual([['Alerts', ['PAY-4']]]);
+    gone = true;
+    const stale = await get(true);
+    expect(stale.unavailable).toEqual(['plane']);
+    expect(stale.workstreams).toEqual(good.workstreams);
+  });
+
+  it('drops the early retry once a person\'s refresh reads the source that failed cold', async () => {
+    vi.useFakeTimers();
+    const start = Date.parse(timestamp);
+    let now = start;
+    let limited = true;
+    // The seconds at which Plane was asked.
+    const asked: number[] = [];
+    const request = vi.fn<typeof fetch>(async (url, init) => {
+      asked.push((now - start) / 1000);
+      return limited ? new Response(null, { status: 429, headers: { 'Retry-After': '45' } }) : planeFetch(url, init);
+    });
+    const app = Fastify();
+    registerTrackerWorkstreamsRoutes(app, {
+      config: planeOnly, request, runGh: async () => noPrs(), broadcast: vi.fn(), listening: () => true, refreshMs: 600_000,
+      now: () => now, plane: { ...quick, sleep: async () => undefined }, warn: () => undefined,
+      readKey: (_file, names) => names.includes('PLANE_API_KEY') ? readKey() : null,
+      contexts: { assignWorkstream: vi.fn(), placeWorkstreams: placed },
+    });
+    const tick = async (ms: number) => { now += ms; await vi.advanceTimersByTimeAsync(ms); };
+    const refresh = async () => (await app.inject({ method: 'POST', url: '/api/workstreams/tracker/refresh' })).json();
+    try {
+      // Second 0: a person's refresh meets a 429 that asks for 45 seconds, with nothing cached.
+      expect((await refresh()).unavailable).toEqual(['plane']);
+      // Second 10: Plane answers a person's refresh, so nothing waits on a cold failure any more.
+      await tick(10_000);
+      limited = false;
+      expect((await refresh()).unavailable).toEqual([]);
+      const read = asked.length;
+      // Second 45, when the retry for the first failure was due, and on to a minute: Plane is not asked again.
+      await tick(50_000);
+      expect(asked).toHaveLength(read);
+    } finally {
+      await app.close();
+      vi.useRealTimers();
+    }
+  });
+});

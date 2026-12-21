@@ -35,15 +35,24 @@ export function registerTrackerWorkstreamsRoutes(
     },
   });
   const url = '/api/workstreams/tracker';
+  /** Reads the trackers. A read that leaves no source waiting out a cold failure drops the early retry. */
+  async function read(force = false): Promise<SourceSnapshot> {
+    const snapshot = await tracker.get(force);
+    if (!tracker.coolingDown()) {
+      clearTimeout(retry);
+      retry = undefined;
+    }
+    return snapshot;
+  }
 
   // Contexts are added after the read, so a new choice shows without asking the trackers again.
-  async function respond(reply: FastifyReply, read: Promise<SourceSnapshot>): Promise<TrackerSnapshot> {
+  async function respond(reply: FastifyReply, pending: Promise<SourceSnapshot>): Promise<TrackerSnapshot> {
     reply.header('Cache-Control', 'private, no-store');
-    const snapshot = await read;
+    const snapshot = await pending;
     return { ...snapshot, workstreams: contexts.placeWorkstreams(snapshot.workstreams) };
   }
-  app.get(url, (_req, reply) => respond(reply, tracker.get()));
-  app.post(url + '/refresh', (_req, reply) => respond(reply, tracker.get(true)));
+  app.get(url, (_req, reply) => respond(reply, read()));
+  app.post(url + '/refresh', (_req, reply) => respond(reply, read(true)));
 
   app.patch(url + '/:workstreamId/context', async (req, reply): Promise<WorkstreamContext> => {
     const { workstreamId } = req.params as { workstreamId: string };
@@ -68,7 +77,7 @@ export function registerTrackerWorkstreamsRoutes(
       // waits for the retry set for when that wait ends, so a Retry-After is never cut short.
       if (!due && tracker.coolingDown()) return;
       running = true;
-      tracker.get(true)
+      read(true)
         .then((snapshot) => broadcast?.({ changed: [], syncedAt: snapshot.syncedAt }))
         .catch((err) => app.log.warn({ err }, 'scheduled tracker read failed'))
         .finally(() => { running = false; });

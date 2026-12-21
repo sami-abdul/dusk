@@ -1598,6 +1598,71 @@ describe('Paired-machine asks are stored and reconciled', () => {
       }, 30_000);
     }
   });
+
+  describe('older copies of a run\'s report once nothing holds the finished one, Codex R10', () => {
+    // The run started at minute 1. A person wrote at minute 2, during the run. The report came at minute 3,
+    // and a person's message of its own moment, listed after it, closed the run.
+    const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(1), latestUserAuthoredMessageAt: at(3) };
+    const note = said('note', 'user', 'Use the wide layout.', 2);
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    const same = said('same-moment', 'user', 'Retry.', 3);
+    const stale = { ...report, updatedAt: at(1.5), createdAt: at(1.5) };
+    /** How the run's placeholder closed, as stored. */
+    const closure = (store: { db: DatabaseSync }) => JSON.parse(String((store.db.prepare(
+      'SELECT closure_json FROM environment_asks WHERE ask_id = ?').get('failed:' + at(1)) as { closure_json: string }).closure_json));
+    const tie = { answered: true, by: 'same-moment', tie: true, report: 'failed-report', reportAt: at(3) };
+
+    it('takes a reply for the report a full read shows open, when the first read after a restart held an older copy of it before a person\'s earlier message', async () => {
+      const { host, boot, cardOf } = await restartable();
+      host.state.shell = failedList;
+      host.state.messages = [said('older', 'assistant', 'Starting the build', 1)];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:' + at(1))]);
+      host.state.messages = [note, report, same];
+      await list(host, failedList);
+      expect(await cards(first.call)).toEqual([]);
+      expect(closure(first.store)).toEqual(tie);
+
+      // Restart. The first read holds a copy of the report older than the person's message of minute 2, and that message after it.
+      host.state.messages = [stale, note];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      // The answer stays one of the report's own moment, and the report keeps when it was finished.
+      expect(closure(second.store)).toEqual(tie);
+      // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+      host.state.messages = [note, same, report];
+      await list(host, failedList);
+      expect(await cards(second.call)).toEqual([cardOf('failed-report')]);
+      expect((await second.reply(cardOf('failed-report'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('takes a reply for the report a full read shows open, when a pruned read dropped the finished report and a late read held an older copy of it before a person\'s earlier message', async () => {
+      const { host, call, reply, store } = await selfPaired();
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([askCardId('failed:' + at(1))]);
+      host.state.messages = [note, report, same];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      expect(closure(store)).toEqual(tie);
+
+      // A read pruned to the answer alone leaves this inbox holding no copy of the report.
+      host.state.messages = [same];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      // A late read holds a copy of the report older than the person's message of minute 2, and that message after it.
+      host.state.messages = [stale, note];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      expect(closure(store)).toEqual(tie);
+      // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+      host.state.messages = [note, same, report];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([askCardId('failed-report')]);
+      expect((await reply(askCardId('failed-report'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+  });
 });
 
 describe('Network routes need https', () => {

@@ -226,7 +226,10 @@ export class EnvironmentAskStore {
     if (!ask) return;
     const now = new Date().toISOString();
     const note = ask.status === 'done' && ANSWERED.includes(ask.resolutionNote ?? '') ? ask.resolutionNote : 'answered_in_dusk';
-    const kept = { by: closure.by ?? ask.closure?.by ?? null, report: closure.report ?? ask.closure?.report ?? null };
+    const report = closure.report ?? ask.closure?.report ?? null;
+    // The report keeps when it was finished, as recorded for it.
+    const kept = { by: closure.by ?? ask.closure?.by ?? null, report,
+      reportAt: report && report === ask.closure?.report ? ask.closure.reportAt ?? null : null };
     this.db.prepare(
       `UPDATE environment_asks SET status = 'done', resolved_at = ?, resolution_note = ?, closure_json = ?, updated_at = ?
          WHERE id = ?`
@@ -624,12 +627,15 @@ function reportOnRun(evidence: ThreadEvidence, run: RunRef): number {
 
 /** Why an ask closed, with how, as far as the messages show. */
 export type Closed = Closure & { note: string };
-type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed'; content?: RunOf };
+type Closable = Pick<StoredAsk, 'kind' | 'askId' | 'askAt'> & { kind: 'closing' | 'failed'; content?: RunOf; closure?: Closure | null };
 
 /**
  * Why a stored closing-block or failed-run ask is closed, and how, or null while nothing shows that it
  * was dealt with. `stillFailed` is what T3 last reported for a failed run, and `runs` T3's run list,
  * which says when a run an ask names only by its ID started, or which run started when it says.
+ * A run's placeholder that closed already passes its closure: a read holding a copy of the report its
+ * answer recorded, older than the one recorded, finds no answer after that copy, as for `laterHuman`,
+ * and never moves back the time recorded for when the report was finished.
  */
 export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed = true, runs: Iterable<RunStart> = []): Closed | null {
   const { marks } = evidence;
@@ -653,12 +659,16 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const reportAt = isPlaceholder(ask) ? reportOnRun(evidence, resolveRun(failedRunOf(ask), runs)) : index;
     const report = reportAt >= 0 ? marks[reportAt] : null;
     const reportId = isPlaceholder(ask) ? report?.id ?? null : ask.askId;
-    // When that report was finished: as this read holds it, or for the report's own ask, when it was filed.
-    const finished = isPlaceholder(ask) ? report?.updatedAt ?? null : ask.askAt;
+    // A read holding a copy of the recorded report older than the one recorded was sent before that
+    // report was finished, so a person's message it lists after the copy may have come before it.
+    const stale = Boolean(isPlaceholder(ask) && report && report.id === ask.closure?.report && report.at < time(ask.closure.reportAt));
+    // When that report was finished: as this read holds it, or as recorded when the read's copy is older,
+    // or for the report's own ask, when it was filed.
+    const finished = isPlaceholder(ask) ? (stale ? ask.closure?.reportAt : report?.updatedAt) ?? null : ask.askAt;
     const first = marks.findIndex(answers);
     if (first >= 0) return answered(marks[first], askAt, reportId, finished);
     if (evidence.humanAt > askAt) return answered(null, askAt, reportId, finished);
-    if (!isPlaceholder(ask) || !report) return null;
+    if (!isPlaceholder(ask) || !report || stale) return null;
     // A person's message written after the report, or at the same moment and listed after it, answers the run.
     const after = marks.slice(reportAt + 1).find((m) => m.human) ?? null;
     if (after || evidence.humanAt > report.at) return answered(after, report.at, report.id, report.updatedAt);
