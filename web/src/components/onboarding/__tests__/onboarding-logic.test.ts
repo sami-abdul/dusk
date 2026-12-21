@@ -313,6 +313,15 @@ describe('a draft save refused because another window saved first', () => {
     expect(rebasePatch({ currentStep: 4, alerts: { urgentFailures: true } }, base, moved)).toEqual({});
     expect(rebasePatch({ currentStep: 4, mobileNudgeDismissed: true }, undefined, current)).toEqual({});
   });
+
+  it('never lets this window\'s consent attach to a plan another window picked', () => {
+    const first = { providerInstanceId: 'first', model: 'm', effort: null };
+    const second = { providerInstanceId: 'second', model: 'm', effort: null };
+    const read = { ...base, preferences: { ...base.preferences, maintenanceModel: first }, currentStep: 3 };
+    const now = { ...read, preferences: { ...read.preferences, maintenanceModel: second } };
+    const retry = rebasePatch({ maintenanceConsent: { plan: first, profile: 'A' }, currentStep: 4 }, read, now);
+    expect(mergePreferences(now.preferences, retry)).toMatchObject({ maintenanceModel: second, maintenanceConsent: null });
+  });
 });
 
 describe('when onboarding opens', () => {

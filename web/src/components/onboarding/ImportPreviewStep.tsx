@@ -6,6 +6,7 @@ import { Led } from './DuskDemoCard';
 import {
   candidateChoice,
   chosenCandidate,
+  planOnScreen,
   clusterSummary,
   mergeCluster,
   quotaBadge,
@@ -111,6 +112,7 @@ export function ImportPreviewStep({
   const chosen = chosenCandidate(choice, candidates);
   const shown = rankCandidates(candidates, smartDefault);
   const leftOut = result ? leftOutLabel(result.totals.excluded) : null;
+  const onScreen = planOnScreen(scan, choice);
 
   const commitRename = (cluster: WorkspaceCluster) => {
     setEditing(null);
@@ -337,9 +339,6 @@ export function ImportPreviewStep({
                 conversations got a reply, and clears alerts that recovered. Fixed rules handle the clear
                 cases. The subscription you pick handles the unclear ones.
               </p>
-              <p className="onb-note mb-2" data-onb-tidy-sends>
-                {TIDYING_DISCLOSURE}
-              </p>
               {shown.length > 0 && (
                 <div className="onb-models" role="radiogroup" aria-labelledby="onb-model-label" onKeyDown={onRadioKey}>
                   {shown.map((candidate, i) => {
@@ -430,8 +429,17 @@ export function ImportPreviewStep({
           )}
         </div>
 
-        <div className="onb-float-foot">
-          <span className="onb-note">Zero extra API keys</span>
+        <div className="onb-float-foot" data-has-plan={onScreen ? '' : undefined}>
+          {onScreen ? (
+            // The plan and what tidying sends sit by the button, so they are on screen whenever it is
+            // pressed, however long the list above. Pressing it agrees to this plan.
+            <p className="onb-note onb-foot-plan" data-onb-foot-plan>
+              <strong>Tidying with {onScreen.candidate.displayName} · {modelLabel(onScreen.candidate, onScreen.consent.plan.model)}.</strong>{' '}
+              <span data-onb-tidy-sends>{TIDYING_DISCLOSURE}</span>
+            </p>
+          ) : (
+            <span className="onb-note">Zero extra API keys</span>
+          )}
           <button type="button" className="onb-btn" data-variant="glow" data-onb-continue aria-keyshortcuts="Enter" onClick={onContinue}>
             {scan.status === 'error' || result?.source === 'synthetic' ? 'Continue' : 'Import'} {!touch && <kbd className="onb-cap" aria-hidden="true">↵</kbd>}
           </button>

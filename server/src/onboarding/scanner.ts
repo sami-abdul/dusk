@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { applyClusterOverrides, machineClusterId } from '@dusk/shared/types';
 import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
-import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
+import { isExcludedThreadTitle, isMetaThreadTitle, t3ProfileOnDisk } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
 import { resolveProviderHomePath } from '../services/provider-catalog.js';
 import { chooseSmartDefault, MaintenancePlanner, rankPlans } from '../services/maintenance-plans.js';
@@ -506,6 +506,9 @@ export class OnboardingScanner {
   }
 
   private async scanMaintenance(): Promise<ScanPreviewResult['maintenance'] & { notes: string[] }> {
+    // Read before the plans: if the folder is replaced meanwhile, the consent names the old profile
+    // and finishing setup records nothing, never the other way round.
+    const profile = t3ProfileOnDisk(this.deps.config);
     const { candidates, notes } = await this.planner.candidates();
     let current: { provider: string; model: string; effort: string | null } | null = null;
     try {
@@ -515,6 +518,6 @@ export class OnboardingScanner {
     }
     const { smartDefault, reason } = chooseSmartDefault(candidates, current);
     // Listed in the order tidying would try them.
-    return { candidates: rankPlans(candidates), smartDefault, reason, notes };
+    return { candidates: rankPlans(candidates), smartDefault, reason, profile, notes };
   }
 }

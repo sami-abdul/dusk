@@ -20,6 +20,7 @@ export {
 export type {
   AlertPreferences,
   InstallKind,
+  MaintenanceConsent,
   MaintenanceModelCandidate,
   MaintenanceModelConfig,
   MobilePairSession,

@@ -104,6 +104,23 @@ describe('screen 3: import preview', () => {
     expect(html).not.toContain('data-onb-rules-only');
   });
 
+  it('keeps the chosen plan and what tidying sends in the fixed foot by Import, said once', async () => {
+    const { screen } = await mountImport();
+    const html = screen.markup();
+    const sentence = 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.';
+    expect(html.split(sentence)).toHaveLength(2);
+    const foot = html.slice(html.indexOf('onb-float-foot'));
+    expect(foot).toContain(sentence);
+    expect(foot).toContain('Codex · Model Mini');
+    expect(foot.indexOf(sentence)).toBeLessThan(foot.indexOf('data-onb-continue'));
+    expect(byAttr(screen.view(), 'data-onb-foot-plan', true)).toBeTruthy();
+  });
+
+  it('names no plan in the foot while the scan is still reading', async () => {
+    const { screen } = await mountImport({ status: 'loading', result: null, error: null });
+    expect(hasAttr(screen.view(), 'data-onb-foot-plan')).toBe(false);
+  });
+
   it('renames a workspace inline, and Escape cancels without leaving setup', async () => {
     const { screen, box } = await mountImport();
     await click(byAttr(screen.view(), 'data-onb-rename', 'ws:payments-api'));
@@ -228,7 +245,7 @@ describe('screen 3: import preview', () => {
 
   it('says plainly when no subscription can run tidying', async () => {
     const reason = 'No T3 subscription on this machine can tidy yet. The fixed rules still run.';
-    const none = scanResult({ maintenance: { candidates: [], smartDefault: null, reason } });
+    const none = scanResult({ maintenance: { candidates: [], smartDefault: null, reason, profile: 'env-A' } });
     const { screen } = await mountImport({ status: 'ready', result: none, error: null }, null);
     expect(screen.markup()).toContain(reason);
     expect(findAll(screen.view(), (el) => el.props.role === 'radiogroup')).toHaveLength(0);

@@ -1,0 +1,179 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { defaultOnboardingPreferences, mergePreferences, SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
+import { createApp } from '../index.js';
+import { coercePreferences } from '../onboarding/store.js';
+
+// Consent from setup names the plan and the T3 profile that were on screen when Import was pressed.
+// Finishing setup records the pick only while both still hold. Nothing real is read: the T3 folder,
+// settings and database are throwaway, and the provider CLIs never run.
+let root: string;
+const file = (...parts: string[]) => path.join(root, ...parts);
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-consent-'));
+  vi.stubEnv('COMMAND_INBOX_CONFIG', file('missing.json'));
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** A T3 folder for profile `id` with two plans whose CLI does not exist. */
+function t3Folder(dir: string, id: string) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'environment-id'), id);
+  const instances: Record<string, unknown> = {};
+  for (const name of ['first', 'second']) {
+    fs.mkdirSync(path.join(dir, 'homes', name), { recursive: true });
+    instances[name] = { driver: 'claudeAgent', config: { homePath: path.join(dir, 'homes', name), binaryPath: path.join(dir, 'provider-cli') } };
+  }
+  // Present so the plans count as runnable. Nothing here sends to a model, and the script only exits.
+  fs.writeFileSync(path.join(dir, 'provider-cli'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ providerInstances: instances }));
+}
+
+async function app() {
+  t3Folder(file('t3'), 'A');
+  vi.stubGlobal('fetch', async () => { throw new Error('offline'); });
+  const built = await createApp({
+    dbPath: ':memory:', uploadsDir: file('uploads'), disableTimer: true, webDistDir: file('not-built'),
+    configOverride: {
+      host: '127.0.0.1', apiToken: null, t3DataDir: file('t3'), t3CliBin: file('no-cli'), t3HistoryBin: file('no-history'),
+      vaultDir: '', wattsonDir: '', t3WatchEntry: '', linearEnvFile: '', planeEnvFile: '',
+    },
+    connectors: { vaultDir: null, masterKey: crypto.randomBytes(32), env: {} },
+  });
+  vi.spyOn(built.environments, 'registerLocal').mockResolvedValue(undefined);
+  return built;
+}
+
+const first = { providerInstanceId: 'first', model: 'm', effort: null };
+const second = { providerInstanceId: 'second', model: 'm', effort: null };
+
+describe('consent names the plan and the T3 profile on screen', () => {
+  it('the scan names the T3 profile its plans were read under', async () => {
+    const { app: server } = await app();
+    try {
+      const scan = await server.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: {} });
+      expect(scan.statusCode).toBe(200);
+      expect(scan.json().preview.maintenance.profile).toBe('A');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('records the pick when the plan and the profile still match at finish', async () => {
+    const { app: server, store } = await app();
+    try {
+      const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: {
+        maintenanceModel: first, maintenanceConsent: { plan: first, profile: 'A' }, currentStep: 4 } });
+      expect(save.statusCode).toBe(200);
+      expect(save.json().state.preferences.maintenanceConsent).toEqual({ plan: first, profile: 'A' });
+      const finish = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
+      expect(finish.statusCode).toBe(200);
+      expect(JSON.parse(store.getMeta('automation_plan_chosen')!)).toMatchObject({ provider: 'first', model: 'm', profile: 'A' });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('records nothing when the T3 profile was replaced between Import and finishing', async () => {
+    const { app: server, store } = await app();
+    try {
+      const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: {
+        maintenanceModel: first, maintenanceConsent: { plan: first, profile: 'A' }, currentStep: 4 } });
+      fs.renameSync(file('t3'), file('retired'));
+      t3Folder(file('t3'), 'B');
+      const finish = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: {
+        expectedVersion: save.json().state.version, preferences: save.json().state.preferences } });
+      expect(finish.statusCode).toBe(200);
+      expect(store.getMeta('automation_plan_chosen')).toBeFalsy();
+      expect(JSON.parse(store.getMeta('automation_settings')!).provider).toBe('');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('records nothing when another window changed the plan after this one agreed', async () => {
+    const { app: server, store } = await app();
+    try {
+      // Window two picks the second plan; window one's retry carries consent to the first plan only.
+      let save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: second } });
+      save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: {
+        maintenanceConsent: { plan: first, profile: 'A' }, currentStep: 4, expectedVersion: save.json().state.version } });
+      expect(save.statusCode).toBe(200);
+      expect(save.json().state.preferences.maintenanceModel).toEqual(second);
+      expect(save.json().state.preferences.maintenanceConsent).toBeNull();
+      const finish = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
+      expect(finish.statusCode).toBe(200);
+      expect(store.getMeta('automation_plan_chosen')).toBeFalsy();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('reads a bare true or false, stored or sent by an older page, as no consent', async () => {
+    expect(coercePreferences({ maintenanceModel: first, maintenanceConsent: true }).maintenanceConsent).toBeNull();
+    expect(coercePreferences({ maintenanceModel: first, maintenanceConsent: { plan: first, profile: 'A' } }).maintenanceConsent)
+      .toEqual({ plan: first, profile: 'A' });
+    const { app: server, store } = await app();
+    try {
+      const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: {
+        maintenanceModel: first, maintenanceConsent: true, currentStep: 4 } });
+      expect(save.statusCode).toBe(200);
+      expect(save.json().state.preferences.maintenanceConsent).toBeNull();
+      const finish = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
+      expect(finish.statusCode).toBe(200);
+      // Nothing is picked, so the next tidying pass raises the Needs You card that asks.
+      expect(store.getMeta('automation_plan_chosen')).toBeFalsy();
+      expect(JSON.parse(store.getMeta('automation_settings')!).provider).toBe('');
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('drops consent that names a plan other than the one saved', () => {
+    const base = { ...defaultOnboardingPreferences(), maintenanceModel: second };
+    expect(mergePreferences(base, { maintenanceConsent: { plan: first, profile: 'A' } }).maintenanceConsent).toBeNull();
+    expect(mergePreferences(base, { maintenanceConsent: { plan: second, profile: 'A' } }).maintenanceConsent).toEqual({ plan: second, profile: 'A' });
+    const agreed = mergePreferences(base, { maintenanceConsent: { plan: second, profile: 'A' } });
+    expect(mergePreferences(agreed, { maintenanceModel: { ...second, effort: 'high' } }).maintenanceConsent).toBeNull();
+  });
+
+  it('asks in Needs You as soon as setup finishes without a pick, not at the next scheduled run', async () => {
+    const { app: server, store } = await app();
+    try {
+      // The person left step 3 before the plans loaded, so nothing was agreed to.
+      const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: first, currentStep: 4 } });
+      expect(store.getCardById('auto-health:pick-tidying-plan')).toBeFalsy();
+      const finish = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
+      expect(finish.statusCode).toBe(200);
+      await vi.waitFor(() => expect(store.getCardById('auto-health:pick-tidying-plan')?.status).toBe('open'), { timeout: 3000 });
+      expect(store.getMeta('automation_plan_chosen')).toBeFalsy();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('points the card at the Settings tab that holds the picker, by the name the tab shows', async () => {
+    const { app: server, store } = await app();
+    try {
+      const save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { currentStep: 4 } });
+      await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
+      await vi.waitFor(() => expect(store.getCardById('auto-health:pick-tidying-plan')).toBeTruthy(), { timeout: 3000 });
+      const card = store.getCardById('auto-health:pick-tidying-plan')!;
+      const text = JSON.stringify(card);
+      expect(text).toContain(`Open Settings, then ${SETTINGS_AUTOMATION_TAB},`);
+      expect(text).not.toContain('then General');
+    } finally {
+      await server.close();
+    }
+  });
+});
