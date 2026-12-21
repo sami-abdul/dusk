@@ -3690,7 +3690,7 @@ describe('Setup map of T3 machines', () => {
     host.state.pairClient = { type: 'unsupported', environmentId: 'build-box', label: 'Build box', urls: [], reason: 'link_access' };
     const refused = await call('POST', '/pair-linked', { environmentId: 'build-box' });
     expect(refused.status).toBe(409);
-    expect(refused.body.error).toMatch(/^T3 links to this machine with access too narrow to pair Dusk\. Pair it with a code/);
+    expect(refused.body.error).toMatch(/^T3 links to this machine with access too narrow to pair it from here\. Pair it with a code/);
     expect(host.state.pairClientAsked).toEqual([{ environmentId: 'build-box' }]);
     // The one-time code asked for access management, and nothing about it was stored.
     const args = t3.args().join(' ');

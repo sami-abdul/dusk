@@ -387,7 +387,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const session = await exchange(local.target, await mint(scopes, abort), abort, undefined, scopes);
     const answer = await callOnce(local.target, session, local.info.environmentId, 'peerLinks.pairClient', { environmentId: id }, abort);
     const { credential, urls } = readPairClient(answer, id);
-    let last: unknown = new HostError('T3 gave no address Dusk can pair over. Pair it with a code from its T3 instead.', 409);
+    let last: unknown = new HostError('T3 gave no address to pair over. Pair it with a code from its T3 instead.', 409);
     for (const url of pairingOrigins(urls)) {
       try {
         return await pair({ mode: 'direct', url, code: credential, environmentId: id });

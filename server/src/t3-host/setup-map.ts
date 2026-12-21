@@ -208,7 +208,7 @@ const pairClientAnswer = z.discriminatedUnion('type', [
 
 /** Why T3 could not pair a client with a linked machine, in words a newcomer can act on. */
 const UNSUPPORTED: Record<string, string> = {
-  link_access: 'T3 links to this machine with access too narrow to pair Dusk.',
+  link_access: 'T3 links to this machine with access too narrow to pair it from here.',
   version: 'That machine runs a T3 too old to pair this way.',
   refused: 'That machine refused to pair through T3.',
   unreachable: 'T3 cannot reach that machine right now.',
@@ -224,7 +224,7 @@ export function readPairClient(raw: unknown, environmentId: string): { credentia
     throw new HostError('T3 could not pair that machine.' + PAIR_WITH_CODE, 409);
   }
   const answer = pairClientAnswer.safeParse(raw);
-  if (!answer.success) throw new HostError('T3 gave an answer Dusk does not understand.' + PAIR_WITH_CODE, 502);
+  if (!answer.success) throw new HostError('T3 gave an answer this app does not understand.' + PAIR_WITH_CODE, 502);
   if (answer.data.type === 'unsupported') {
     throw new HostError((UNSUPPORTED[answer.data.reason] ?? 'T3 could not pair that machine.') + PAIR_WITH_CODE, 409);
   }
