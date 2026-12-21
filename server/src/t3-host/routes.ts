@@ -63,12 +63,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
   // This inbox serves one T3 profile: the one this device was first paired with locally. An install
   // with no binding yet, such as one upgraded from an earlier build, takes it from the machine stored
   // for this device, the one reached over the loopback, once T3's folder names a profile: the one it
-  // names when that machine is stored, else the first stored, so a switch made before the upgrade is
+  // names when that machine is stored, else one stored over T3's interface, so a switch made before the upgrade is
   // refused like one made after it.
   const named = config.t3DataDir ? readEnvironmentId(config.t3DataDir) : 'local';
   if (!sessions.profile() && named !== 'local') {
     const stored = sessions.list().filter((h) => h.id !== 'local' && h.routes.some((r) => r.kind === 'local'));
-    const mine = stored.find((h) => h.id === named) ?? stored[0];
+    // Another stored ID binds only when T3's interface paired it, which always carries T3's own ID; a
+    // compatibility record under a configured ID may be this same profile, so it binds nothing.
+    const mine = stored.find((h) => h.id === named)
+      ?? stored.find((h) => h.routes.some((r) => r.kind === 'local' && r.mode === 'rpc'));
     if (mine) sessions.bind(mine.id);
   }
   const profile = sessions.profile();

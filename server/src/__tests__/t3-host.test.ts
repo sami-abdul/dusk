@@ -3207,6 +3207,44 @@ describe('Upgrade from main', () => {
     db.close();
   }, 20_000);
 
+  it('binds nothing to a compatibility record main kept under a configured ID, and binds T3\'s own ID at its first pairing', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    const dbPath = existingDatabase(t3.root);
+    // main stored this device in compatibility mode under the ID the settings named.
+    const db = new DatabaseSync(dbPath);
+    const earlier = { ...machine('configured-earlier'), localFallback: true,
+      routes: [{ ...routes()[0], kind: 'local' as const, mode: 'compatibility' as const }] };
+    new EnvironmentStore(db, dbPath).pair(earlier, 'local', null);
+    db.close();
+    const app = await boot(dbPath, t3);
+    expect(app.config.t3BoundEnvironmentId).not.toBe('configured-earlier');
+    expect((await app.call('GET')).body.profile.state).not.toBe('mismatch');
+    const paired = await app.call('POST', '/pair', { mode: 'local' });
+    expect(paired.status, JSON.stringify(paired.body)).toBe(200);
+    expect((await app.call('GET')).body.profile).toEqual({ state: 'bound', boundEnvironmentId: host.id, message: null });
+  }, 15_000);
+
+  it('shows a card main filed under a profile it switched away from as that machine\'s, not this device\'s', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const dbPath = existingDatabase(t3.root);
+    const db = new DatabaseSync(dbPath);
+    // main paired profile A over T3's interface, then switched to this profile and paired it too.
+    const store = new EnvironmentStore(db, dbPath);
+    store.pair({ ...machine('profile-a'), routes: [{ ...routes()[0], kind: 'local' as const, origin: 'http://127.0.0.1:1' }] }, 'local', null);
+    store.pair({ ...machine(host.id), routes: [{ ...routes()[0], kind: 'local' as const, origin: host.origin }] }, 'local', null);
+    db.close();
+    const seed = new Store(dbPath);
+    const { card } = seed.upsertCard(localCard('profile-a') as never);
+    seed.close();
+    const app = await boot(dbPath, t3);
+    expect(app.config.t3BoundEnvironmentId).toBe(host.id);
+    const shown = app.sync.buildSnapshot().cards.filter((c) => c.id === card.id) as Array<InboxCard & { environmentId?: string }>;
+    expect(shown.map((c) => c.environmentId)).not.toContain(host.id);
+  }, 15_000);
+
   it('keeps an old failed run one card with no new alert when T3 cannot tie its report to the run, through a restart', async () => {
     Object.assign(READER_BOUNDS, { askWaitMs: 400 });
     const host = await mockServer('dev-laptop');

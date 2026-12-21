@@ -701,13 +701,15 @@ export class EnvironmentAggregator {
 
   /**
    * Whether a card of this device's store shows as this device's. This inbox reads only the T3 profile
-   * it is bound to, so a card that names a T3 does. A card filed through the placeholder of an install
+   * it is bound to, so a card filed under that profile does. A card an earlier build filed under another
+   * machine stored here, such as a profile an install of `main` switched away from, is that machine's,
+   * and one filed under an ID no machine here has has nowhere else to show. A card filed through the placeholder of an install
    * not bound yet names none: when another paired machine holds its ask open, such as this device's own
    * T3 paired by a network link, that machine's copy is the one that shows.
    */
   private ownCard(card: InboxCard, localId: string): boolean {
     const filed = /^t3-thread:\/\/v2\/([^/]+)\//.exec(card.threadLink ?? '')?.[1];
-    if (filed && filed !== 'local') return true;
+    if (filed && filed !== 'local') return filed === localId || !this.hosts.has(filed);
     const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
     const askId = card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
     if (!card.threadId || !askId) return true;
