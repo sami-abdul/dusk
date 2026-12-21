@@ -125,6 +125,7 @@ function fixture(dbFile?: string) {
   });
   // The same wiring createApp does: the settings-file key is read only while the person has not disconnected it.
   config.trackerFileKeyIgnored = (id) => runtime.connectorStore.isFileKeyIgnored(id);
+  config.trackerAccessGeneration = (id) => runtime.connectorStore.getGeneration(id);
   const engine = new SyncEngine(store, config, push, voice);
   engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => ({ status: 200, body: { items: [] } }), ghApi: async () => null });
   return { store, engine, runtime, config };
@@ -315,3 +316,134 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     }
   });
 });
+
+describe('upgrading keeps an earlier Disconnect', () => {
+  /** A database as a build before the Disconnect table left it: the same tables, without that one. */
+  function oldDatabase(write: (store: ConnectorStore) => void): string {
+    const { root } = testConfig();
+    const file = path.join(root, 'old.sqlite');
+    const old = new ConnectorStore(file);
+    old.db.exec('DROP TABLE connector_file_key_ignored');
+    write(old);
+    old.db.close();
+    return file;
+  }
+  const disconnectAt = (store: ConnectorStore, id: string, at: string) => {
+    store.bumpGeneration(id, at);
+    store.upsertConnector({ id, tier: 'tier_b', status: 'disconnected', authMode: null, updatedAt: at });
+    store.recordHealthEvent({ connectorId: id, eventType: 'token_revoked', status: 'ok', summary: 'disconnected', createdAt: at });
+  };
+
+  it('a tracker disconnected on the old build stays disconnected, and one never disconnected is still read', () => {
+    const file = oldDatabase((old) => disconnectAt(old, 'linear', '2026-12-20T10:00:00.000Z'));
+    const store = new ConnectorStore(file);
+    expect(store.isFileKeyIgnored('linear')).toBe(true);
+    expect(store.isFileKeyIgnored('plane')).toBe(false);
+  });
+
+  it('a tracker disconnected and connected again on the old build is not held back', () => {
+    const file = oldDatabase((old) => {
+      disconnectAt(old, 'plane', '2026-12-20T10:00:00.000Z');
+      old.upsertConnector({ id: 'plane', tier: 'tier_b', status: 'connected', authMode: 'api_key', updatedAt: '2026-12-20T11:00:00.000Z' });
+      old.recordHealthEvent({ connectorId: 'plane', eventType: 'probe_ok', status: 'ok', summary: 'ok', createdAt: '2026-12-20T11:00:01.000Z' });
+      // Later marked disconnected by a check, not by the person.
+      old.upsertConnector({ id: 'plane', tier: 'tier_b', status: 'disconnected', updatedAt: '2026-12-20T12:00:00.000Z' });
+    });
+    const store = new ConnectorStore(file);
+    expect(store.isFileKeyIgnored('plane')).toBe(false);
+  });
+
+  it('a status of disconnected with no Disconnect behind it is not held back', () => {
+    const file = oldDatabase((old) => old.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'disconnected' }));
+    expect(new ConnectorStore(file).isFileKeyIgnored('linear')).toBe(false);
+  });
+
+  it('fills the table once: a database that already has it is left as it is', () => {
+    const { root } = testConfig();
+    const file = path.join(root, 'new.sqlite');
+    const first = new ConnectorStore(file);
+    disconnectAt(first, 'linear', '2026-12-20T10:00:00.000Z');
+    first.clearFileKeyIgnored('linear');
+    first.db.close();
+    expect(new ConnectorStore(file).isFileKeyIgnored('linear')).toBe(false);
+  });
+});
+
+describe('a task stops when the account changes between its requests', () => {
+  for (const source of ['linear', 'plane'] as const) {
+    it(`${source}: a Disconnect while the state lookup is out sends no write`, async () => {
+      const fx = fixture();
+      let calls = 0;
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        calls++;
+        if (calls === 1) await fx.runtime.oauthManager.revoke(source);
+        return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } }, results: [{ id: 'done', group: 'completed' }] });
+      }));
+      const res = source === 'linear'
+        ? await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null)
+        : await mutatePlaneIssue(fx.config, 'plane:p1:i1', { close: true }, null);
+      expect(calls).toBe(1);
+      expect(res).toEqual({ ok: false, detail: expect.stringMatching(/disconnected or connected to another account/) });
+    });
+  }
+
+  it('a key pasted over the old one between requests stops the change too', async () => {
+    const fx = fixture();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      fx.runtime.connectorStore.bumpGeneration('linear');
+      return Response.json({ data: { issue: { team: { states: { nodes: [{ id: 'done', type: 'completed' }] } } } } });
+    }));
+    const res = await mutateLinearIssue(fx.config, 'linear:lin-1', { close: true }, null);
+    expect([res.ok, calls]).toEqual([false, 1]);
+  });
+
+  it('a Linear read asks for no further page after a Disconnect', async () => {
+    const fx = fixture();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      if (calls === 1) await fx.runtime.oauthManager.revoke('linear');
+      return Response.json({ data: {
+        viewer: { id: 'v1', name: 'Operator' },
+        myIssues: { nodes: [], pageInfo: { hasNextPage: true, endCursor: 'next' } },
+        teamIssues: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } });
+    }));
+    const res = await collectLinearTrackers(fx.config, null);
+    expect(calls).toBe(1);
+    expect(res.items).toEqual([]);
+    expect(res.error).toMatch(/disconnected or connected to another account/);
+  });
+
+  it('a Plane read asks for no further page after a Disconnect', async () => {
+    const fx = fixture();
+    let calls = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      calls++;
+      if (calls === 1) await fx.runtime.oauthManager.revoke('plane');
+      return Response.json({ results: [{ id: 'p1', name: 'Project' }], next_page_results: true, next_cursor: '100:1:0' });
+    }));
+    const res = await collectPlaneTrackers(fx.config, null);
+    expect(calls).toBe(1);
+    expect(res.error).toMatch(/disconnected or connected to another account/);
+  });
+
+  it('createApp pins tasks to the connector generation', async () => {
+    const { root } = testConfig();
+    const running = await createApp({
+      dbPath: ':memory:', disableTimer: true, webDistDir: path.join(root, 'no-web-build'),
+      configOverride: { t3EnvironmentId: 'env-test', t3DataDir: root, t3HistoryBin: path.join(root, 'none'), wattsonDir: '', vaultDir: '', t3WatchEntry: '' },
+      connectors: { vaultDir: null, masterKey: crypto.randomBytes(32) },
+    });
+    try {
+      const before = running.config.trackerAccessGeneration?.('linear');
+      await running.app.inject({ method: 'POST', url: '/api/connectors/linear/revoke' });
+      expect(running.config.trackerAccessGeneration?.('linear')).toBe((before ?? -1) + 1);
+    } finally {
+      await running.app.close();
+    }
+  });
+});
+

@@ -68,6 +68,13 @@ export class ConnectorStore {
   }
 
   private migrate(): void {
+    // Read before the schema below creates it: a database from a build before the Disconnect table.
+    const hadFileKeyTable = Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connector_file_key_ignored'").get()
+    );
+    const hadConnectors = Boolean(
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'connectors'").get()
+    );
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS connectors (
         id TEXT PRIMARY KEY,
@@ -147,6 +154,7 @@ export class ConnectorStore {
         updated_at TEXT NOT NULL
       );
     `);
+    if (!hadFileKeyTable && hadConnectors) this.fillFileKeyIgnoredFromOldBuild();
   }
 
   // ---- connectors table ----
@@ -284,6 +292,34 @@ export class ConnectorStore {
   }
 
   // ---- connector_generations table ----
+
+  /**
+   * Once, when a database from an older build gains the Disconnect table: a connector the person
+   * disconnected there is held as disconnected here too. The old build left two marks of a
+   * Disconnect: the connector's `disconnected` status and a `token_revoked` health event with status
+   * `ok` and no alert, which only Disconnect writes. That event must also be the connector's latest
+   * sign of life, so one connected again afterwards, and later marked disconnected by a check, is
+   * not held back. A connector never disconnected has no such event and keeps its settings file.
+   */
+  private fillFileKeyIgnoredFromOldBuild(): void {
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO connector_file_key_ignored (connector_id, since)
+         SELECT c.id, e.created_at
+         FROM connectors c
+         JOIN connector_health_events e ON e.connector_id = c.id
+         WHERE c.status = 'disconnected'
+           AND e.event_type = 'token_revoked' AND e.status = 'ok' AND e.alert_fingerprint IS NULL
+           AND e.created_at = (
+             SELECT MAX(x.created_at) FROM connector_health_events x
+             WHERE x.connector_id = c.id
+               AND ((x.event_type = 'token_revoked' AND x.status = 'ok' AND x.alert_fingerprint IS NULL)
+                    OR x.event_type IN ('reauthenticated', 'probe_ok'))
+           )
+           AND e.event_type = 'token_revoked'`
+      )
+      .run();
+  }
 
   /**
    * Whether the person pressed Disconnect on this connector and has not connected it since. While it

@@ -5,3 +5,10 @@
 - [x] 1.3 Route every settings-file key read through one gate: sync, Workstreams, card changes, linked-key check
 - [x] 1.4 Remove a disconnected tracker's items so its cards close; keep them on a failed read
 - [x] 1.5 Refresh Needs You and Workstreams when Linear or Plane is disconnected
+
+## 2. Gaps from the re-check
+
+- [x] 2.1 Failing tests: an upgrade forgets an old Disconnect; a close sends its write after a Disconnect; a paged read asks for more pages
+- [x] 2.2 Fill the Disconnect table once on upgrade from the old status and its token_revoked event
+- [x] 2.3 One guard, trackerAccessGuard, checks the connector generation and file key before every Linear and Plane request
+
