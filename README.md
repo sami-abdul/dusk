@@ -105,6 +105,56 @@ The app finds T3 in fixed places and never searches the disk:
 
 Dusk's data folder, `data/` in the checkout, is bound to the T3 profile it first pairs with on this computer. If the T3 on this computer later turns out to be another profile, Dusk refuses it: it reads, pairs and runs nothing there, and Connections and setup say which profile the folder belongs to. To use the other profile, stop Dusk, move `data/` aside and start Dusk again with a fresh data folder.
 
+## Update Dusk
+
+On macOS or Linux, save the new archive as `~/Downloads/dusk.tar.gz`. These steps assume you installed Dusk in `~/dusk`. Adjust the paths if yours differ. **Unpack into a new folder.** Extracting over the old one can leave files that break the build.
+
+### Stop the old copy
+
+If you run `pnpm start`, press Ctrl+C in its terminal. If you installed the login service, run this instead. If you chose a custom service name, add the same `--name` to both service commands.
+
+```bash
+cd "$HOME/dusk" && scripts/keep-running.sh uninstall
+```
+
+Check that the old address has stopped answering before you copy the database.
+
+### Keep the old folder and copy your data
+
+If `~/dusk-previous` already exists, give it another name first. Run the block below. If any command fails, stop there.
+
+```bash
+cd "$HOME" &&
+  test ! -e dusk-previous &&
+  mv dusk dusk-previous &&
+  mkdir dusk &&
+  tar -xzf Downloads/dusk.tar.gz -C dusk &&
+  cp -Rp dusk-previous/data dusk/ &&
+  cd dusk &&
+  pnpm install &&
+  pnpm build
+```
+
+The whole `data/` folder goes across, including the database and connector keys. Keep both copies private. Leave `workspaces.json`, `linear.env` and `plane.env` in their usual [settings folders](#settings). Your T3 files stay where they are.
+
+### Start and check the update
+
+If you used the login service, reinstall it from the new folder.
+
+```bash
+scripts/keep-running.sh install
+```
+
+If you run Dusk in Terminal, use this instead and leave the terminal open.
+
+```bash
+pnpm start
+```
+
+Open <http://127.0.0.1:8470> or your usual address. Check that setup stays complete and your cards, conversations and settings are still there. You can delete `~/dusk-previous` once those checks pass and you have saved any other files you kept there.
+
+To go back, stop the new copy the same way. Move the new folder aside, rename `~/dusk-previous` to `~/dusk` and start the old copy from that folder as above. It has your data from before the update.
+
 ## Stack
 
 - **Shared (`packages/shared/`):** `@dusk/shared` holds the brand, the API types and their Zod schemas, queue ordering, badge counts and decision hashing. The server and the web app both use it.
