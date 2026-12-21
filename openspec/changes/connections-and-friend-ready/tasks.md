@@ -94,3 +94,7 @@
 - [x] 10.5 Remove the branch of `ownCard()` the refusal makes unreachable, for a card filed under another paired machine's ID, keep its check for a card filed through the placeholder, and turn the profile-switch tests into refusal tests
 - [x] 10.6 Run the four former known limits to the refusal, and keep a fresh install, the upgrade from `main`, a T3 restart on the same profile and the operator's disconnect working, with tests
 - [x] 10.7 Replace the README's profile line with the refusal and what to do, state the binding as a requirement, and move the four cases from Known limits to scenarios
+
+## 11. Small fixes before sharing
+
+- [x] 11.1 Give a failed run's card no summary or body from another run's FAILED report: the run's own report, or an untied one until the store shows another run holds it, else "Run failed", with tests on a paired machine and on the upgrade from `main`

@@ -3173,6 +3173,9 @@ describe('Upgrade from main', () => {
     host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, ...host.state.shell } });
     await vi.waitFor(() => expect(app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && onThread(c)).map((c) => c.id))
       .toContain('@' + host.id + '/' + row.id + '/failed:run-2'), { timeout: 5000 });
+    // run-2 wrote no report: its card takes no words from run-1's.
+    const run2 = app.sync.buildSnapshot().cards.find((c) => c.id === '@' + host.id + '/' + row.id + '/failed:run-2');
+    expect([run2?.summary, run2?.body]).toEqual(['Run failed', 'Trying the build again.']);
     await app.close();
   }, 20_000);
 
@@ -3230,6 +3233,10 @@ describe('Upgrade from main', () => {
       await new Promise((resolve) => setTimeout(resolve, 900));
       expect(shown(app)).toEqual([card.id, second].sort());
       expect(alerted()).toEqual([second]);
+      // run-1's report is run-1's: run-2's card and its alert say only that run-2 failed.
+      const words = (c?: InboxCard) => [c?.summary, c?.body];
+      expect(words(app.sync.buildSnapshot().cards.find((c) => c.id === second))).toEqual(['Run failed', 'Run failed']);
+      expect(words(notify.mock.calls.flatMap(([cards]) => cards).find((c) => c.id === second))).toEqual(['Run failed', 'Run failed']);
       await app.close();
     }, 20_000);
   }
