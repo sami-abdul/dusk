@@ -2140,6 +2140,24 @@ export class Store {
   }
 
   /**
+   * Moves cards kept under an id an earlier version gave a linked item to the id it has now, so a
+   * card the user closed stays closed after the upgrade. A card moves only when its link is the
+   * item's link, so a card from another site with the same key never does, and never when the
+   * current id already has a card. `legacy` maps each current fingerprint to its old one.
+   */
+  adoptLegacyLinkedCards(legacy: ReadonlyMap<string, { fingerprint: string; url: string }>): number {
+    const move = this.db.prepare(
+      `UPDATE cards SET fingerprint = ?, source_ref = ? WHERE kind = 'linked_item' AND fingerprint = ? AND thread_link = ?
+         AND NOT EXISTS (SELECT 1 FROM cards WHERE fingerprint = ?)`
+    );
+    let moved = 0;
+    for (const [current, old] of legacy) {
+      moved += Number(move.run(current, current, old.fingerprint, old.url, current).changes);
+    }
+    return moved;
+  }
+
+  /**
    * Closes the cards of linked-account items that are gone from their service. Only connectors in
    * `connectorIds` are touched: those read whole this pass, or no longer linked at all. A connector
    * that failed to read keeps its cards as they are.

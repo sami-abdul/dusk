@@ -66,6 +66,8 @@ export interface LinkedTrackerAccess {
   headers?: Record<string, string>;
   baseUrl?: string;
   workspace?: string;
+  /** The connector's generation when the key was taken, so a read for a gone account is dropped. */
+  generation?: number;
 }
 
 /** Whether a tracker read used a linked account's key, because its settings file holds none. */

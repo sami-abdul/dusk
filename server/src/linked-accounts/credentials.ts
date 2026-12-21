@@ -26,7 +26,10 @@ export function connectorCredentialSource(deps: {
         if (state && NOT_READ.has(state.status)) continue;
         const mode = String(state?.authMode ?? '');
         if (mode === 'gh_cli' && entry.id === 'github' && state?.status === 'connected') {
-          out.push({ connectorId: entry.id, via: 'gh_cli', token: null, settings: {}, account: state.accountLabel });
+          out.push({
+            connectorId: entry.id, via: 'gh_cli', token: null, settings: {}, account: state.accountLabel,
+            generation: deps.connectorStore.getGeneration(entry.id),
+          });
           continue;
         }
         const token = deps.tokenStore.getToken(entry.id);
@@ -41,6 +44,7 @@ export function connectorCredentialSource(deps: {
           token: token.accessToken,
           settings: { ...settings },
           account: token.accountLabel,
+          generation: deps.connectorStore.getGeneration(entry.id),
         });
       }
       return out;
