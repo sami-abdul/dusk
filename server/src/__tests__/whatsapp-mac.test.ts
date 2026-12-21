@@ -507,6 +507,11 @@ describe('WhatsApp routes', () => {
     expect(buildReconcileCommsEvidence(chat([msg('1', false, '[Voice note]')])).complete).toBe(false);
     const answered = [msg('1', false, '[Voice note]'), msg('2', true, 'Got it, thanks'), msg('3', false, 'Great')];
     expect(buildReconcileCommsEvidence(chat(answered)).complete).toBe(true);
+    // A sticker after the user's answer is a reaction: it waits on nobody, and the model may decide.
+    const sticker = [msg('1', false, 'Can you send it?'), msg('2', true, 'Sent'), msg('3', false, '[Sticker]')];
+    expect(buildReconcileCommsEvidence(chat(sticker)).complete).toBe(true);
+    expect(classifyStoredCommsItem({ ...chat(sticker), channel: 'WhatsApp', preview: '', fullText: '', contact: 'Alex Example', direction: 'inbound', state: 'needs_reply' } as CommsItem))
+      .toMatchObject({ state: 'waiting', waitReason: 'bridge_stub' });
     // A vault log's stub is not media Dusk read, so the usual rules apply.
     expect(buildReconcileCommsEvidence(chat([msg('1', false, '[Voice note]')], 'whatsapp:2026-12-20-example')).complete).toBe(true);
   });

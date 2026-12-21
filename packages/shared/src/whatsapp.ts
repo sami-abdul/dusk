@@ -17,9 +17,12 @@ export const WHATSAPP_MEDIA_LABELS: Readonly<Record<number, string>> = {
   11: '[Video]',
   15: '[Sticker]',
 };
-const MEDIA_LABEL_TEXTS: ReadonlySet<string> = new Set(Object.values(WHATSAPP_MEDIA_LABELS));
+// A sticker is a reaction, not a request, so it stays a note that waits on nobody, as in vault logs.
+const MEDIA_LABEL_TEXTS: ReadonlySet<string> = new Set(
+  Object.values(WHATSAPP_MEDIA_LABELS).filter((label) => label !== '[Sticker]')
+);
 
-/** Whether a message's text is one of the media notes above, written by Dusk and not typed. */
+/** Whether a message's text is one of the media notes above, other than a sticker, written by Dusk. */
 export function isWhatsAppMediaLabel(text: string): boolean {
   return MEDIA_LABEL_TEXTS.has(text);
 }

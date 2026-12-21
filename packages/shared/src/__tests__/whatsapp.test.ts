@@ -53,5 +53,7 @@ describe('WhatsApp reply target', () => {
     expect(hasWhatsAppMedia('[Voice note]')).toBe(true);
     expect(hasWhatsAppMedia('[Photo]graphy')).toBe(false);
     expect(hasWhatsAppMedia('see [Photo] below')).toBe(false);
+    expect(isWhatsAppMediaLabel('[Sticker]')).toBe(false);
+    expect(hasWhatsAppMedia('[Sticker]')).toBe(false);
   });
 });

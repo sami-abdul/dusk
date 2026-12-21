@@ -254,12 +254,14 @@ export class WhatsAppIntake {
     const forAttention = messagesForAttention(whatsappMacConversationKey(chat.id), commsMessages);
     const attentionLast = forAttention.at(-1)!;
     const workspace = classifyWorkspace(this.config, chat.name, 'comms');
+    // The tidy-up reads the stored full text as its tail block, so the first read does too.
+    const fullText = commsMessages.map((message) => `${message.sender}: ${message.text}`).join('\n');
     const attention = classifyCommsAttention({
       channel: 'WhatsApp',
       parsed: {
         lastSender: attentionLast.sender,
         lastLine: attentionLast.text,
-        tailBlock: '',
+        tailBlock: fullText,
         isOperatorLast: attentionLast.isOperator,
         messages: forAttention,
       },
@@ -267,7 +269,6 @@ export class WhatsAppIntake {
       teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);
-    const fullText = commsMessages.map((message) => `${message.sender}: ${message.text}`).join('\n');
     const updatedAt = last.sentAt ?? chat.lastMessageAt ?? new Date().toISOString();
     return {
       id: itemId(chat.id),
