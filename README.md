@@ -51,7 +51,7 @@ mkdir "$HOME/dusk" && tar -xzf "$HOME/Downloads/dusk.tar.gz" -C "$HOME/dusk" && 
 
 ### On Linux
 
-Use the same commands in your terminal. Adjust the Downloads path if you saved the archive elsewhere. The process check below uses the macOS or Linux procps version of `ps`. Minimal Linux systems with only BusyBox need procps for that check.
+Use the same commands in your terminal. Adjust the Downloads path if you saved the archive elsewhere.
 
 ### Build and run on either system
 
@@ -63,23 +63,13 @@ pnpm build
 pnpm start
 ```
 
-Leave the terminal open. When Dusk prints its address, open <http://127.0.0.1:8470>. The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, follow the pairing instructions.
+Leave the terminal open. When Dusk prints its address, open <http://127.0.0.1:8470>. To close Terminal and keep using Dusk, follow [Keep Dusk running](#keep-dusk-running).
+
+The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, follow the pairing instructions.
 
 If you finished setup without T3, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
 
 The workspaces Primary Client, Agency & Products and Personal are defaults. You can hide them in Settings or [choose your own names](#contexts).
-
-### Keep Dusk running after you close Terminal
-
-Press Ctrl+C to stop the foreground server. Run this command yourself in Terminal from the same folder. An agent can stop its background jobs when it finishes.
-
-```bash
-pnpm start:background
-```
-
-Save the process ID Dusk prints. Check `tail data/server.log` for the listening address and open it in your browser. You can now close Terminal. After logging out or restarting, open the Dusk folder and run `pnpm start:background` again.
-
-To stop it, replace `12345` with the process number you saved. Run `ps -p 12345 -o command=` first. Only run `kill 12345` if the command shows Node running this folder's `server/dist/start.js`.
 
 ### Where Dusk looks for T3
 
