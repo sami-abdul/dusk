@@ -1614,6 +1614,7 @@ export async function createApp(opts?: {
 
   // One planner for setup's preview and the runs, so setup preselects the plan a run would use.
   const maintenancePlanner = new MaintenancePlanner({
+    profile: () => t3ProfileOnDisk(config),
     getCatalog: async () => {
       const { providers, changed } = await catalogService.getCatalog(store);
       if (changed) broadcastCatalog(providers);

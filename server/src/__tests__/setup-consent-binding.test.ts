@@ -5,7 +5,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultOnboardingPreferences, mergePreferences, SETTINGS_AUTOMATION_TAB } from '@dusk/shared';
 import { createApp } from '../index.js';
+import { Store } from '../db.js';
 import { coercePreferences } from '../onboarding/store.js';
+import { MaintenancePlanner } from '../services/maintenance-plans.js';
+import { ProviderCatalogService } from '../services/provider-catalog.js';
 
 // Consent from setup names the plan and the T3 profile that were on screen when Import was pressed.
 // Finishing setup records the pick only while both still hold. Nothing real is read: the T3 folder,
@@ -175,5 +178,36 @@ describe('consent names the plan and the T3 profile on screen', () => {
     } finally {
       await server.close();
     }
+  });
+
+  it('reads T3 again when the folder names another profile, rather than reuse the old one\'s answers', async () => {
+    let profile = 'A';
+    let limitReads = 0;
+    const planner = new MaintenancePlanner({
+      getCatalog: async () => [], listSubscriptions: () => [], canRun: () => true,
+      t3Limits: async () => { limitReads++; return []; },
+      profile: () => profile,
+    });
+    await planner.candidates();
+    await planner.candidates();
+    expect(limitReads).toBe(1);
+    profile = 'B';
+    await planner.candidates();
+    expect(limitReads).toBe(2);
+
+    t3Folder(file('t3'), 'A');
+    let liveReads = 0;
+    const client = { callTool: async () => {
+      liveReads++;
+      return { ok: true, data: { providers: [{ providerInstanceId: 'first', driverKind: 'claudeAgent', models: ['m'] }] } };
+    } };
+    const catalog = new ProviderCatalogService({ t3DataDir: file('t3') }, client as never, 60_000);
+    const store = new Store(':memory:');
+    await catalog.getCatalog(store);
+    await catalog.getCatalog(store);
+    expect(liveReads).toBe(1);
+    fs.writeFileSync(file('t3', 'environment-id'), 'B');
+    await catalog.getCatalog(store);
+    expect(liveReads).toBe(2);
   });
 });

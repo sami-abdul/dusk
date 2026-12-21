@@ -132,7 +132,13 @@ export function planOnScreen(
   const result = scan.status === 'ready' ? scan.result : null;
   if (!result || result.connecting || !choice) return null;
   const candidate = chosenCandidate(choice, result.maintenance.candidates);
-  return candidate ? { candidate, consent: { plan: choice, profile: result.maintenance.profile } } : null;
+  if (!candidate) return null;
+  // A model or effort kept from an earlier pass that this scan no longer offers is not a listed plan.
+  const modelListed = candidate.models.length === 0 || candidate.models.some((m) => m.id === choice.model);
+  const effortListed = choice.effort === null || candidate.effortChoices.length === 0 ||
+    candidate.effortChoices.some((e) => e.value === choice.effort);
+  if (!modelListed || !effortListed) return null;
+  return { candidate, consent: { plan: choice, profile: result.maintenance.profile } };
 }
 
 /**

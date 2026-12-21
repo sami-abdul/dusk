@@ -434,7 +434,10 @@ export function ImportPreviewStep({
             // The plan and what tidying sends sit by the button, so they are on screen whenever it is
             // pressed, however long the list above. Pressing it agrees to this plan.
             <p className="onb-note onb-foot-plan" data-onb-foot-plan>
-              <strong>Tidying with {onScreen.candidate.displayName} · {modelLabel(onScreen.candidate, onScreen.consent.plan.model)}.</strong>{' '}
+              <strong>
+                Tidying with {onScreen.candidate.displayName} · {modelLabel(onScreen.candidate, onScreen.consent.plan.model)}
+                {effortLabel(onScreen.candidate, onScreen.consent.plan.effort) ? ` · ${effortLabel(onScreen.candidate, onScreen.consent.plan.effort)}` : ''}.
+              </strong>{' '}
               <span data-onb-tidy-sends>{TIDYING_DISCLOSURE}</span>
             </p>
           ) : (

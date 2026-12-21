@@ -116,6 +116,16 @@ describe('screen 3: import preview', () => {
     expect(byAttr(screen.view(), 'data-onb-foot-plan', true)).toBeTruthy();
   });
 
+  it('names the effort in the foot, and no plan whose model or effort the scan no longer offers', async () => {
+    const html = (await mountImport()).screen.markup();
+    const foot = html.slice(html.indexOf('data-onb-foot-plan'));
+    expect(foot.slice(0, foot.indexOf('data-onb-tidy-sends'))).toContain('Low');
+    const gone = await mountImport(ready, { providerInstanceId: 'codex-main', model: 'retired-model', effort: 'low' });
+    expect(hasAttr(gone.screen.view(), 'data-onb-foot-plan')).toBe(false);
+    const oddEffort = await mountImport(ready, { providerInstanceId: 'codex-main', model: 'model-mini', effort: 'extreme' });
+    expect(hasAttr(oddEffort.screen.view(), 'data-onb-foot-plan')).toBe(false);
+  });
+
   it('names no plan in the foot while the scan is still reading', async () => {
     const { screen } = await mountImport({ status: 'loading', result: null, error: null });
     expect(hasAttr(screen.view(), 'data-onb-foot-plan')).toBe(false);
