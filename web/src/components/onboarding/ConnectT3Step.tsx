@@ -18,6 +18,7 @@ import {
 } from './environments';
 import type { LocalConnectState, LocalMachine, OnboardingEnvironment, OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
+import { T3SetupMap } from './T3SetupMap';
 
 const ROUTE_PILLS: Record<RouteId, string> = { local: 'Local', lan: 'LAN', tailscale: 'Tailscale', t3_connect: 'Connect' };
 
@@ -431,6 +432,12 @@ export function ConnectT3Step({
             </div>
           </div>
         </div>
+        {!t3Missing && (
+          <T3SetupMap
+            readOnly={mode === 'preview'}
+            refreshKey={[thisDevice?.status ?? 'none', ...(environments ?? []).map((env) => `${env.id}:${env.online}`)].join('|')}
+          />
+        )}
         {profileMessage && (
           <p className="onb-status mt-1" data-tone="warn" role="alert" data-onb-profile-mismatch>
             <CircleAlert aria-hidden="true" />

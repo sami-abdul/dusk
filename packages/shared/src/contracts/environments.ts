@@ -230,3 +230,35 @@ export interface EnvironmentSource {
   /** The environment rejected its session and needs pairing again. */
   signIn?: boolean;
 }
+
+/** How a machine on setup's map was found. */
+export const SETUP_MAP_SOURCES = ['this_device', 'paired', 'linked', 'tailnet'] as const;
+export type SetupMapSource = (typeof SETUP_MAP_SOURCES)[number];
+
+/** One route to a machine on setup's map. The origin never holds a user name, path or token. */
+export interface SetupMapRoute {
+  kind: RouteKind;
+  origin: string | null;
+}
+
+/** One T3 machine on setup's map, listed once per T3 environment ID. */
+export interface SetupMapMachine {
+  environmentId: string;
+  label: string;
+  source: SetupMapSource;
+  paired: boolean;
+  /** Null when nothing says whether it answers, such as a machine T3 only names. */
+  online: boolean | null;
+  routes: SetupMapRoute[];
+  /** The paired machine whose T3 links to this one, for a linked machine. */
+  via?: string;
+  /** True when this device's T3 links to it, so Dusk can pair it through T3 with no code. */
+  pairThroughT3?: boolean;
+}
+
+/** `GET /api/environments/setup-map`. */
+export interface SetupMap {
+  machines: SetupMapMachine[];
+  /** When the last tailnet scan ran, or null when none has. */
+  scannedAt: string | null;
+}

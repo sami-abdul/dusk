@@ -185,7 +185,7 @@ export async function exchange(
     expiresAt: Date.now() + result.expires_in * 1000 });
 }
 
-function authorization(session: AuthSession, method: string, url: string) {
+export function authorization(session: AuthSession, method: string, url: string) {
   if (session.expiresAt <= Date.now()) throw new AuthError();
   return session.proofKey ? {
     Authorization: 'DPoP ' + session.token, DPoP: proof(session.proofKey, method, url, session.token),

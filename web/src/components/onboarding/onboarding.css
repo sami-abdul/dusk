@@ -1242,3 +1242,20 @@
   .onb-env { order: calc(var(--i, 0) * 2 + 1); }
   .onb-route-set { order: calc(var(--i, 0) * 2 + 2); justify-content: flex-start; padding-left: 10px; margin: -2px 0 4px; }
 }
+
+/* Setup map: every T3 machine Dusk can see, with its routes and a way to pair it. */
+.onb-machines { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.onb-machines-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.onb-machine {
+  border: 1px solid var(--hairline-strong);
+  background: var(--surface-raised);
+  border-radius: 11px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.onb-machine-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.onb-machine strong { display: flex; align-items: center; gap: 5px; font-size: 11.5px; min-width: 0; }
+.onb-machine-sub { font-size: 10px; color: var(--ink-tertiary); }
+.onb-machine-routes { display: flex; flex-wrap: wrap; gap: 4px; }

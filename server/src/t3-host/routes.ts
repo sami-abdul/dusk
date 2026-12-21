@@ -17,6 +17,8 @@ import { EnvironmentAggregator, scoped } from './aggregator.js';
 import { EnvironmentAskStore } from './asks.js';
 import { ConnectLogin } from './connect.js';
 import { EnvironmentStore } from './store.js';
+import { buildSetupMap, callOnce, revokeSession, pairingOrigins, readPairClient, scanTailnet, TAILNET_PROBE_MS, type FoundServer } from './setup-map.js';
+import { tailnetPeers } from '../adapters/tailscale.js';
 import { describe, directTarget, exchange, verifySession } from './transport.js';
 import { AuthError, BASE_SCOPES, HostError, LOCAL_SCOPES, dispatchPayload, environment, environmentId, pairRequest, patchRequest,
   routeOrder, threadId, type AuthSession, type Environment, type PairRequest, type Route, type StreamEvent } from './types.js';
@@ -360,6 +362,57 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     return !config.t3BoundEnvironmentId && sessions.removed('local');
   }
 
+  /** What the last tailnet scan found, kept for the map until the next scan. */
+  let found: FoundServer[] = [];
+  let scannedAt: string | null = null;
+  let scanning: Promise<void> | undefined;
+
+  function setupMap() {
+    return buildSetupMap({
+      thisDeviceId: config.t3EnvironmentId, thisDeviceName: deviceName(),
+      machines: [...hosts.values()].map(view), found, scannedAt,
+    });
+  }
+
+  /**
+   * Pairs a machine this device's T3 links to, with no code: a one-time session that may manage
+   * access asks T3 for a pairing credential, and is never stored. The credential is then used like
+   * a pairing code on the link's addresses, Tailscale and LAN first.
+   */
+  async function pairLinked(id: string) {
+    const abort = signal(PAIRING_MS * 2);
+    const local = await discover(abort);
+    if (!local) throw new HostError('Start T3 on this device and try again.', 503);
+    const scopes = ['orchestration:read', 'access:write'] as const;
+    // The operator's press is not the server's own check: it mints without touching that check's
+    // five-minute wait, so a check that mints at the same moment keeps its own time.
+    const problem = localCredentialProblem(config);
+    if (problem) throw problem;
+    const code = await localCredential(config, abort, scopes);
+    const session = await exchange(local.target, code, abort, undefined, scopes);
+    if (!session.scopes.includes('access:write')) {
+      throw new HostError('T3 on this device did not let this app manage access. Pair it with a code from its T3 instead.', 409);
+    }
+    let answer: unknown;
+    try {
+      answer = await callOnce(local.target, session, local.info.environmentId, 'peerLinks.pairClient', { environmentId: id }, abort);
+    } finally {
+      // The session was only for this one call: it is ended in T3, not just forgotten here.
+      await revokeSession(local.target, session, signal(3000));
+    }
+    const { credential, urls } = readPairClient(answer, id);
+    let last: unknown = new HostError('T3 gave no address to pair over. Pair it with a code from its T3 instead.', 409);
+    for (const url of pairingOrigins(urls, config.allowInsecureLan)) {
+      try {
+        return await pair({ mode: 'direct', url, code: credential, environmentId: id });
+      } catch (error) {
+        last = error;
+        if (error instanceof HostError && error.status === 409) break;
+      }
+    }
+    throw last;
+  }
+
   let registering: Promise<void> | undefined;
   /** Cancels the check of this device that is running, when the operator disconnects the device. */
   let registration: AbortController | undefined;
@@ -477,6 +530,33 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
       return reply.code(502).send({ error: 'Could not reach T3. Check the route and try again.' });
     });
     api.get('/', async () => list());
+    api.get('/setup-map', async () => setupMap());
+    api.post('/scan-tailnet', async () => {
+      scanning ??= (async () => {
+        try {
+          const peers = await tailnetPeers(signal(10_000));
+          // Enough time for every peer to be asked on every address, eight at a time, so a tailnet of
+          // silent peers never cuts the scan short before the last ones are asked.
+          const origins = config.allowInsecureLan ? 3 : 2;
+          const abort = signal(Math.ceil(peers.length / 8) * origins * TAILNET_PROBE_MS + 2_000);
+          found = (await scanTailnet(peers, abort, { allowInsecureLan: config.allowInsecureLan, timeoutMs: TAILNET_PROBE_MS }))
+            .filter((server) => server.environmentId !== config.t3EnvironmentId);
+          scannedAt = new Date().toISOString();
+        } finally {
+          scanning = undefined;
+        }
+      })();
+      await scanning;
+      return setupMap();
+    });
+    api.post('/pair-linked', async (req) => {
+      const { environmentId: id } = z.object({ environmentId }).parse(req.body);
+      if (id === config.t3EnvironmentId) throw new HostError('This device pairs on its own.', 409);
+      // A second press, such as one on a map read before the first pairing finished, adds no client.
+      if (hosts.has(id)) throw new HostError('That machine is already paired.', 409);
+      const result = await pairLinked(id);
+      return { ...result, map: setupMap() };
+    });
     api.get('/feed', async () => aggregate.publicFeed(sync.hiddenWorkspaceIds()));
     api.post('/discover-local', async () => {
       const result = await discover(signal(3500));

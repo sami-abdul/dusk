@@ -5,6 +5,7 @@ import type {
 import { environmentsApi, statusLabel } from '@/lib/environments-api';
 import type { ConnectSignInHandler, ConnectSignInSession, DirectPairRequest } from './ConnectT3Step';
 import { emptyMapSelection, type MapSelection } from './environments';
+import { MACHINES_CHANGED } from './T3SetupMap';
 import type { LocalMachine, OnboardingEnvironment, OnboardingMode } from './onboarding-types';
 
 /*
@@ -182,6 +183,14 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
       cancelled = true;
     };
   }, [mode]);
+
+  // The setup map paired a machine: the map above it and the import screen read the list again.
+  useEffect(() => {
+    if (!mode || typeof window === 'undefined') return;
+    const changed = () => void refresh();
+    window.addEventListener(MACHINES_CHANGED, changed);
+    return () => window.removeEventListener(MACHINES_CHANGED, changed);
+  }, [mode, refresh]);
 
   // A machine still connecting changes on its own: read the list again until none is, so the map
   // and this device's state keep up with the import screen.

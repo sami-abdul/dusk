@@ -218,6 +218,10 @@ async function mockServer(id: string) {
     linksGate: null as Promise<void> | null,
     /** Scopes a pairing code may be exchanged for. */
     grantable: ['orchestration:read', 'orchestration:operate', 'access:read'],
+    /** What `peerLinks.pairClient` answers, and the payloads it was asked with. */
+    pairClient: null as object | null, pairClientAsked: [] as object[],
+    /** Sessions ended through `/api/auth/clients/revoke`. */
+    revoked: [] as string[],
     /** Every RPC request's tag, in order. */
     calls: [] as string[] };
   const server = createServer(async (req, res) => {
@@ -241,7 +245,13 @@ async function mockServer(id: string) {
       }
     }
     if (!state.reject && req.headers.authorization === 'Bearer ' + auth.token) {
-      if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: auth.scopes, token: auth.token });
+      if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: auth.scopes, token: auth.token, sessionId: 'session-' + auth.scopes.length });
+      if (req.url === '/api/auth/clients/revoke' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        state.revoked.push(JSON.parse(body).sessionId);
+        return respond({ revoked: true });
+      }
       if (req.url === '/api/auth/websocket-ticket/rpc' && req.method === 'POST') {
         const ticket = randomUUID();
         tickets.add(ticket);
@@ -281,6 +291,10 @@ async function mockServer(id: string) {
             return exit({ _tag: 'Success', value: { links: state.links.map(({ environmentId, label }) => ({ environmentId, label })) } });
           }
           if (frame.tag === 'peerLinks.list' && auth.scopes.includes('access:read')) return exit({ _tag: 'Success', value: { links: state.links } });
+          if (frame.tag === 'peerLinks.pairClient' && auth.scopes.includes('access:write') && state.pairClient) {
+            state.pairClientAsked.push(frame.payload);
+            return exit({ _tag: 'Success', value: state.pairClient });
+          }
           return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'EnvironmentAuthorizationError' } } });
         };
         // A held answer goes out as T3 had it when the read came in.
@@ -3633,4 +3647,74 @@ describe('Rule 5: one inbox, one T3 profile', () => {
     expect(app.store.db.prepare('SELECT environment_id AS id, status FROM environment_asks').all()).toEqual([{ id: host.id, status: 'open' }]);
     expect(asksOn(app.sync.buildSnapshot())).toHaveLength(1);
   }, 15_000);
+});
+
+describe('Setup map of T3 machines', () => {
+  const linked = [{ environmentId: 'build-box', label: 'Build box', status: 'reachable', access: 'approval-required',
+    linkedAt: date, expiresAt: date, urls: ['https://build-box.example.ts.net', 'http://127.0.0.1:3773'] }];
+
+  it('shows this device and the machines its T3 links to, with routes read from their addresses', async () => {
+    const host = await mockServer('dev-laptop');
+    host.state.capabilities = { peerLinks: true };
+    host.state.links = linked;
+    const t3 = localT3(host);
+    const { call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await call('GET', '/setup-map')).body.machines).toHaveLength(2), { timeout: 5000 });
+    const map = (await call('GET', '/setup-map')).body;
+    expect(map.scannedAt).toBeNull();
+    expect(map.machines).toEqual([
+      { environmentId: host.id, label: host.id, source: 'this_device', paired: true, online: true, routes: [{ kind: 'local', origin: null }] },
+      { environmentId: 'build-box', label: 'Build box', source: 'linked', paired: false, online: true, pairThroughT3: true,
+        routes: [{ kind: 'tailscale', origin: 'https://build-box.example.ts.net' }] },
+    ]);
+  });
+
+  it('finds nothing on the tailnet without Tailscale, and says nothing', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const prior = process.env.TAILSCALE_BIN;
+    process.env.TAILSCALE_BIN = path.join(t3.root, 'missing-tailscale');
+    try {
+      const { call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+      const res = await call('POST', '/scan-tailnet');
+      expect(res.status).toBe(200);
+      expect(res.body.scannedAt).toEqual(expect.any(String));
+      expect(res.body.machines.map((m: { source: string }) => m.source)).toEqual(['this_device']);
+    } finally {
+      if (prior === undefined) delete process.env.TAILSCALE_BIN;
+      else process.env.TAILSCALE_BIN = prior;
+    }
+  });
+
+  it('asks this device\'s T3 to pair a linked machine on a one-time session that may manage access', async () => {
+    const host = await mockServer('dev-laptop');
+    host.state.capabilities = { peerLinks: true };
+    host.state.links = linked;
+    host.state.grantable = [...host.state.grantable, 'access:write'];
+    const t3 = localT3(host);
+    const { call, machines } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+
+    host.state.pairClient = { type: 'unsupported', environmentId: 'build-box', label: 'Build box', urls: [], reason: 'link_access' };
+    const refused = await call('POST', '/pair-linked', { environmentId: 'build-box' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error).toMatch(/^T3 links to this machine with access too narrow to pair it from here\. Pair it with a code/);
+    expect(host.state.pairClientAsked).toEqual([{ environmentId: 'build-box' }]);
+    // The one-time session is ended in T3 as soon as its one call is answered.
+    expect(host.state.revoked).toEqual(['session-2']);
+    // The one-time code asked for access management, and nothing about it was stored.
+    const args = t3.args().join(' ');
+    expect(args).toContain('--scope orchestration:read --scope access:write');
+    expect((await machines()).map((m) => m.id)).toEqual([host.id]);
+
+    // With a credential, Dusk pairs over the link's address. This one cannot be reached in a test, so the pairing fails there.
+    host.state.pairClient = { type: 'credential', environmentId: 'build-box', label: 'Build box', expiresAt: date,
+      urls: ['http://127.0.0.1:3773', 'https://build-box.invalid.ts.net'], credential: 'peer-code-123456' };
+    const unreachable = await call('POST', '/pair-linked', { environmentId: 'build-box' });
+    expect(unreachable.status).toBe(502);
+    expect(JSON.stringify(unreachable.body)).not.toContain('peer-code-123456');
+
+    expect((await call('POST', '/pair-linked', { environmentId: host.id })).status).toBe(409);
+    expect((await call('POST', '/pair-linked', { environmentId: '../x' })).status).toBe(400);
+  });
 });

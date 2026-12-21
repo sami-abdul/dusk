@@ -63,6 +63,8 @@ export interface MachineThreadList {
   connected: boolean;
   /** The operator turned the machine off in Connections, so none of its threads are listed. */
   off?: boolean;
+  /** This device's own T3, whose threads the history reader also reads. */
+  thisDevice?: boolean;
   threads: { id: string; title: string }[];
 }
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
@@ -638,6 +640,7 @@ export class EnvironmentAggregator {
     return [...this.hosts.values()]
       .map(({ adapter, threads }) => adapter.host.enabled ? {
         environmentId: adapter.host.id,
+        ...(adapter.host.id === this.config.t3EnvironmentId ? { thisDevice: true } : {}),
         label: adapter.host.name,
         connected: adapter.status === 'online',
         threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),

@@ -342,6 +342,29 @@ export class OnboardingScanner {
       // A thread whose project no longer exists counts toward no project.
       if (row.project_id && row.project_title) cluster.projects.add(row.project_id);
     }
+    // The reader reads this device. Every other paired machine adds its live list, one workspace each.
+    await this.deps.machinesSettled?.();
+    const others = (this.deps.machineThreads?.() ?? []).filter((m) => !m.off && !m.thisDevice && m.threads.length > 0);
+    const machineClusters = this.machineClusters(others);
+    filtered += machineClusters.filtered;
+    for (const cluster of machineClusters.clusters) {
+      const same = clusters.get(cluster.id);
+      if (same) same.threadCount += cluster.threadCount;
+      else clusters.set(cluster.id, { ...cluster, projects: new Set<string>() });
+    }
+    if (machineClusters.clusters.length) {
+      const shown = new Set(machineClusters.clusters.map((c) => c.id));
+      const names = others.filter((m) => shown.has(clusterIdFor(m.label.trim() || UNSORTED_LABEL)))
+        .map((m) => m.label.trim() || 'A paired machine');
+      notes.push(`Includes the threads of ${names.join(', ')}, one workspace per machine.`);
+    }
+    // A paired machine still connecting has sent no threads yet: say so, as the scan without the reader does.
+    const waiting = (this.deps.machineThreads?.() ?? [])
+      .filter((m) => !m.off && !m.thisDevice && !m.connected && m.threads.length === 0)
+      .map((m) => m.label.trim() || 'A paired machine');
+    if (waiting.length) {
+      notes.push(`${waiting.join(', ')} ${waiting.length === 1 ? 'has' : 'have'} not sent ${waiting.length === 1 ? 'its' : 'their'} threads yet. Scan again to include them.`);
+    }
     const list = sortClusters(
       [...clusters.values()].map(({ projects, ...cluster }) => ({ ...cluster, projectCount: projects.size }))
     );
@@ -349,7 +372,8 @@ export class OnboardingScanner {
     const subagents = count('agent');
     const settled = count('settled');
     const archived = count('archived');
-    const userThreads = Math.max(kept.length, active - filtered);
+    const fromMachines = machineClusters.clusters.reduce((sum, c) => sum + c.threadCount, 0);
+    const userThreads = Math.max(kept.length, active - filtered + machineClusters.filtered) + fromMachines;
     return {
       source: 'live',
       t3Connected: true,
@@ -419,21 +443,8 @@ export class OnboardingScanner {
         notes: ['T3 is connected and has no threads yet. Workspaces appear here once you start threads in T3.', ...offNotes],
       };
     }
-    let filtered = 0;
-    const clusters = new Map<string, WorkspaceCluster>();
-    for (const list of lists) {
-      const label = list.label.trim() || UNSORTED_LABEL;
-      const id = clusterIdFor(label);
-      const cluster = clusters.get(id) ?? {
-        id, label, suggestedLabel: label, threadCount: 0, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
-      };
-      clusters.set(id, cluster);
-      for (const thread of list.threads) {
-        if (isExcludedThreadTitle(this.deps.config, thread.title) || isMetaThreadTitle(this.deps.config, thread.title)) filtered++;
-        else cluster.threadCount++;
-      }
-    }
-    const list = sortClusters([...clusters.values()].filter((cluster) => cluster.threadCount > 0));
+    const { clusters, filtered } = this.machineClusters(lists);
+    const list = sortClusters(clusters);
     const names = waiting.map((machine) => machine.label.trim() || 'A paired machine');
     return {
       source: 'live',
@@ -452,6 +463,25 @@ export class OnboardingScanner {
         ...offNotes,
       ],
     };
+  }
+
+  /** One workspace per machine from paired machines' live lists, and how many threads were filtered out. */
+  private machineClusters(lists: readonly MachineThreadList[]): { clusters: WorkspaceCluster[]; filtered: number } {
+    let filtered = 0;
+    const clusters = new Map<string, WorkspaceCluster>();
+    for (const list of lists) {
+      const label = list.label.trim() || UNSORTED_LABEL;
+      const id = clusterIdFor(label);
+      const cluster = clusters.get(id) ?? {
+        id, label, suggestedLabel: label, threadCount: 0, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
+      };
+      clusters.set(id, cluster);
+      for (const thread of list.threads) {
+        if (isExcludedThreadTitle(this.deps.config, thread.title) || isMetaThreadTitle(this.deps.config, thread.title)) filtered++;
+        else cluster.threadCount++;
+      }
+    }
+    return { clusters: [...clusters.values()].filter((cluster) => cluster.threadCount > 0), filtered };
   }
 
   private syntheticThreads(): Omit<BaseScan, 'scannedAt' | 'maintenance'> {
