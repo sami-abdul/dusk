@@ -41,6 +41,7 @@ export function linkedItemCard(item: LinkedItem, workspace: string, nowIso: stri
   const fingerprint = linkedItemFingerprint(item);
   const headline = `${item.reason}: ${item.title}`;
   const lines = [
+    headline,
     item.where ? `${name}, ${item.where}` : name,
     item.from ? `From ${item.from}` : null,
     item.url ? `Open it: ${item.url}` : null,

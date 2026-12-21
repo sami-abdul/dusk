@@ -65,7 +65,8 @@
 - [x] 8.6 Require confirmation of the exact message before a Missive or WhatsApp send, and test an edit made during confirmation
 - [x] 8.7 Disconnect an account, and test that its credential, sync and open alerts are gone
 - [ ] 8.8 Deliver a confirmed Missive or WhatsApp send, and save Gmail replies as drafts, through the linked account behind the send guard
-- [ ] 8.9 Read tracker, mail and chat items through linked accounts into the inbox, and raise their sign-in alerts in Needs You
+- [x] 8.9 Read GitHub, GitLab, Linear, Plane and Jira items through linked accounts into Needs You, keep the settings-file and GitHub CLI paths working, and raise every linked account's sign-in alert in Needs You
+- [ ] 8.10 Read Slack, Missive and Outlook items through linked accounts into Needs You, reusing the linked-account feed from 8.9. Gmail is deferred.
 
 ## 9. Joining the phases
 

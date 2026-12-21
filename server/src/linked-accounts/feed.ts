@@ -27,6 +27,8 @@ export interface LinkedFeedResult {
   alertCards: NewCard[];
   /** Connectors whose stale cards may close: read whole this pass, or no longer linked. */
   settledConnectorIds: Set<string>;
+  /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
+  signInConnectorIds: Set<string>;
 }
 
 export interface LinkedFeedDeps {
@@ -106,7 +108,9 @@ export async function collectLinkedAccounts(
   const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
+  const signIn = new Set<string>();
   const raiseSignIn = (connectorId: string, summary: string) => {
+    signIn.add(connectorId);
     health.push(linkedHealthCheck(connectorId, 'broken', summary, nowIso));
     alertCards.push(signInAlertCard(connectorId, summary, alertWorkspace, nowIso));
   };
@@ -154,5 +158,5 @@ export async function collectLinkedAccounts(
     if (deps.readers[id] && !linkedIds.has(id) && !waiting.has(id)) settled.add(id);
   }
 
-  return { cards, health, alertCards, settledConnectorIds: settled };
+  return { cards, health, alertCards, settledConnectorIds: settled, signInConnectorIds: signIn };
 }

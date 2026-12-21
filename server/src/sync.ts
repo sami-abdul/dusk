@@ -1963,6 +1963,13 @@ export class SyncEngine {
         new Set(linkedRes.cards.map((c) => c.fingerprint)),
         linkedRes.settledConnectorIds
       );
+      // A sign-in card closes once its account works again or is disconnected.
+      for (const card of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+        const id = /^auto-health:linked:(.+)$/.exec(card.id)?.[1];
+        if (id && !linkedRes.signInConnectorIds.has(id)) {
+          this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'recovered_automatically' });
+        }
+      }
     }
 
     if (!t3Res.t3Error) {
