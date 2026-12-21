@@ -2,7 +2,7 @@ import {
   ROUTE_LABELS, routeLabel,
   type ConnectedMachine, type ConnectPoll, type ConnectSignIn, type EnvironmentList, type EnvironmentPatch,
   type EnvironmentSource, type EnvironmentView, type HostStatus, type LinkedEnvironment, type LinkedEnvironmentStatus,
-  type LocalDiscovery, type PairRequest, type RouteKind, type RouteSuggestion,
+  type LocalDiscovery, type PairRequest, type RouteKind, type RouteSuggestion, type SetupMap,
 } from '@dusk/shared';
 import { apiFetch } from './api';
 import type { ThreadMessageItem } from './types';
@@ -91,6 +91,9 @@ export const environmentsApi = {
   list: () => apiFetch<MachineList>(base),
   discover: () => post<Discovery>('/discover-local'),
   pair: (input: PairRequest) => post<{ environment: Machine }>('/pair', input),
+  setupMap: () => apiFetch<SetupMap>(base + '/setup-map'),
+  scanTailnet: () => post<SetupMap>('/scan-tailnet'),
+  pairLinked: (environmentId: string) => post<{ environment: Machine; map: SetupMap }>('/pair-linked', { environmentId }),
   start: () => post<SignIn>('/connect/start'),
   poll: (flowId: string) => post<ConnectPoll>('/connect/poll', { flowId }),
   patch: (id: string, patch: Patch) => apiFetch<{ environment: Machine }>(base + path(id), {
