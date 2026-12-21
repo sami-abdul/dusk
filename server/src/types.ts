@@ -40,6 +40,11 @@ export interface RuntimeConfig {
    * not read. Unset means the file is read as always.
    */
   trackerFileKeyIgnored?: (tracker: 'linear' | 'plane') => boolean;
+  /**
+   * The connector's generation, which every connect and Disconnect moves on. A read or change that
+   * sends more than one request checks it stayed the same before each one. Unset means 0.
+   */
+  trackerAccessGeneration?: (tracker: 'linear' | 'plane') => number;
   planeBaseUrl: string;
   planeWorkspaceSlug: string;
   operatorNames: string[];

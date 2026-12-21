@@ -27,6 +27,15 @@ export function isWhatsAppMediaLabel(text: string): boolean {
   return MEDIA_LABEL_TEXTS.has(text);
 }
 
+/**
+ * A captioned media message without the note in front, as builds before the note was added stored
+ * it. Event keys use this, so a chat archived or cleared before that update keeps its state.
+ */
+export function withoutWhatsAppMediaNote(text: string): string {
+  for (const label of MEDIA_LABEL_TEXTS) if (text.startsWith(`${label} `)) return text.slice(label.length + 1);
+  return text;
+}
+
 /** Whether a message carries media: a media note alone, or one followed by the media's caption. */
 export function hasWhatsAppMedia(text: string): boolean {
   if (MEDIA_LABEL_TEXTS.has(text)) return true;

@@ -146,6 +146,18 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 - **WHEN** the operator disconnects a linked account, or links another, while a sync is reading the old one
 - **THEN** nothing that read returned is kept: no card, message, health row or sign-in alert, and the new account is never marked as needing a sign-in because the old one was refused
 
+#### Scenario: Account swapped in Workstreams
+- **WHEN** a Linear or Plane account is disconnected, or another is linked, while Workstreams is reading the old one
+- **THEN** Workstreams neither keeps nor returns the old account's rows, even to a request already waiting or when the new account's first read fails
+
+#### Scenario: Key check overtaken
+- **WHEN** a key check or GitHub CLI sign-in finishes after the operator disconnected the service or connected another account
+- **THEN** the check saves nothing, and the account connected now keeps its key and name
+
+#### Scenario: Settings-file read overtaken
+- **WHEN** the operator disconnects a tracker read from its settings file while a sync is reading it
+- **THEN** that read publishes no issue and no card
+
 #### Scenario: Linked tracker key refused
 - **WHEN** Linear or Plane refuses a key linked in Settings, Connectors
 - **THEN** one sign-in card opens for that account, across every later pass, and it closes when a new key works

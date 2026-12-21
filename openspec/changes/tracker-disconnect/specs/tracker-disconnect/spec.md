@@ -31,3 +31,28 @@ When a disconnected tracker has no key to read with, the system SHALL remove its
 #### Scenario: Failed read
 - **WHEN** a tracker read fails
 - **THEN** its items and cards stay as they were
+
+### Requirement: An earlier Disconnect survives the upgrade
+
+When a database from a build without the Disconnect record is opened, the system SHALL record, once, each connector the person disconnected on that build, and SHALL NOT hold back a connector that was never disconnected or was connected again afterwards.
+
+#### Scenario: Disconnected on the old build
+- **WHEN** Linear's stored status is disconnected and its latest sign of life is the Disconnect's `token_revoked` event
+- **THEN** after the upgrade its settings-file key is ignored
+
+#### Scenario: Never disconnected or connected again
+- **WHEN** a connector has no Disconnect event, or a later sign-in, key check or successful probe
+- **THEN** after the upgrade its settings-file key is read as before
+
+### Requirement: A task stops when the account changes between its requests
+
+A tracker read or change that sends more than one request SHALL check, before each request, that the connector's account is the one the task started with, and SHALL stop with a plain message when it is not.
+
+#### Scenario: Disconnect during a close
+- **WHEN** the person disconnects Linear or Plane while a close is looking up the completed state
+- **THEN** no write is sent and the change reports that the tracker was disconnected or connected to another account
+
+#### Scenario: Disconnect during a paged read
+- **WHEN** the person disconnects while a read is between pages
+- **THEN** no further page is requested and the read reports the same message
+
