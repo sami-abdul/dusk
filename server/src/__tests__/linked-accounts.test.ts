@@ -1,0 +1,464 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../config.js';
+import { createConnectorRuntime } from '../connectors/index.js';
+import { ConnectorStore } from '../connectors/store.js';
+import { EncryptedTokenStore } from '../connectors/token-store.js';
+import type { StoredOAuthToken } from '../connectors/types.js';
+import { collectLinearTrackers, collectPlaneTrackers } from '../collectors/trackers.js';
+import { Store } from '../db.js';
+import {
+  collectLinkedAccounts,
+  connectorCredentialSource,
+  createLinkedAccountsProvider,
+  linkedItemCard,
+  readGitHub,
+  readGitLab,
+  readJira,
+  type GhApi,
+  type LinkedCredential,
+  type LinkedHttp,
+  type LinkedHttpRequest,
+} from '../linked-accounts/index.js';
+import type { PushService } from '../services/push.js';
+import type { VoiceService } from '../services/voice.js';
+import { SyncEngine } from '../sync.js';
+
+// The sync pass reads nothing real: T3, runtime requests, vault comms and settings-file trackers are fakes.
+vi.mock('../collectors/t3.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../collectors/t3.js')>();
+  return {
+    ...actual,
+    collectFromT3: vi.fn(async () => ({
+      coverage: { scannedThreads: 0, totalThreads: 0, complete: true, incomplete: false, truncated: false, asksOmitted: 0, t3Error: null },
+      pullRequestsByThread: new Map(), cards: [], workstreams: [], projects: [], projectsOk: true, draftComms: [],
+      providerRuns24h: new Map(), activeRunsByThread: new Map(), threadVersions: new Map(),
+      latestHumanReplyByThread: new Map(), latestHumanMessageByThread: new Map(), latestAuthConfirmByThread: new Map(),
+      latestProgressAfterReplyByThread: new Map(), latestDoneAtByThread: new Map(), t3Error: null,
+    })),
+    findInactiveThreadIds: vi.fn(async () => ({ settled: new Set(), nonUser: new Set() })),
+    getT3DbChangeSignature: vi.fn(() => null),
+  };
+});
+vi.mock('../collectors/t3-runtime-requests.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../collectors/t3-runtime-requests.js')>();
+  return {
+    ...actual,
+    collectT3RuntimeRequests: vi.fn(async () => ({ cards: [], activeRuntimeRequestIds: new Set(), error: null })),
+    resolveFinishedRuntimeRequests: vi.fn(async () => {}),
+  };
+});
+vi.mock('../collectors/comms.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../collectors/comms.js')>();
+  return { ...actual, collectVaultComms: vi.fn(() => ({ items: [], supersededFiles: [], scannedOk: true })) };
+});
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  vi.unstubAllGlobals();
+  while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+const MISSING = '/nonexistent/linked-accounts-test';
+
+function testConfig() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-linked-accounts-'));
+  tempDirs.push(root);
+  return {
+    root,
+    config: {
+      ...loadConfig(),
+      vaultDir: path.join(MISSING, 'vault'),
+      wattsonDir: path.join(MISSING, 'wattson'),
+      t3WatchEntry: path.join(MISSING, 't3-watch.js'),
+      linearEnvFile: path.join(MISSING, 'linear.env'),
+      planeEnvFile: path.join(MISSING, 'plane.env'),
+      planeBaseUrl: '',
+      planeWorkspaceSlug: '',
+    },
+  };
+}
+
+function token(connectorId: string, over: Partial<StoredOAuthToken> = {}): StoredOAuthToken {
+  return {
+    connectorId,
+    accessToken: `secret-${connectorId}`,
+    tokenType: 'Bearer',
+    scope: '',
+    scopes: [],
+    expiresAt: null,
+    obtainedAt: new Date().toISOString(),
+    accountLabel: `me@${connectorId}`,
+    authMode: 'oauth_pkce',
+    ...over,
+  };
+}
+
+const cred = (connectorId: string, over: Partial<LinkedCredential> = {}): LinkedCredential => ({
+  connectorId, via: 'oauth', token: `secret-${connectorId}`, settings: {}, account: null, ...over,
+});
+
+/** A fake service: answers by URL, records every request. */
+function fakeHttp(answer: (req: LinkedHttpRequest) => { status: number; body: unknown }) {
+  const calls: LinkedHttpRequest[] = [];
+  const http: LinkedHttp = async (req) => {
+    calls.push(req);
+    return answer(req);
+  };
+  return { http, calls };
+}
+
+const noGh: GhApi = async () => null;
+
+const githubSearch = (items: { url: string; title: string; login?: string }[]) => ({
+  status: 200,
+  body: {
+    items: items.map((i) => ({ html_url: i.url, title: i.title, user: { login: i.login ?? 'reviewer' }, updated_at: '2026-12-20T10:00:00Z' })),
+  },
+});
+
+describe('linked-account readers', () => {
+  it('GitHub lists review requests and assigned work once each, through a bearer token', async () => {
+    const pr = 'https://github.com/acme/app/pull/7';
+    const { http, calls } = fakeHttp((req) =>
+      req.url.includes(encodeURIComponent('review-requested:@me'))
+        ? githubSearch([{ url: pr, title: 'Fix login' }])
+        : githubSearch([{ url: pr, title: 'Fix login' }, { url: 'https://github.com/acme/app/issues/9', title: 'Crash on start' }])
+    );
+    const res = await readGitHub(cred('github'), { http, ghApi: noGh });
+    expect(res.items.map((i) => [i.reason, i.title, i.where])).toEqual([
+      ['Review requested', 'Fix login', 'acme/app'],
+      ['Assigned', 'Crash on start', 'acme/app'],
+    ]);
+    expect(calls.every((c) => c.headers.Authorization === 'Bearer secret-github')).toBe(true);
+  });
+
+  it('GitHub through the GitHub CLI never sends a token of its own', async () => {
+    const paths: string[] = [];
+    const ghApi: GhApi = async (p) => {
+      paths.push(p);
+      return githubSearch([{ url: 'https://github.com/acme/app/pull/1', title: 'Bump' }]);
+    };
+    const { http, calls } = fakeHttp(() => ({ status: 500, body: null }));
+    const res = await readGitHub(cred('github', { via: 'gh_cli', token: null }), { http, ghApi });
+    expect(calls).toHaveLength(0);
+    expect(paths).toHaveLength(2);
+    expect(res.items).toHaveLength(1);
+  });
+
+  it('a host without the GitHub CLI shows nothing and closes nothing', async () => {
+    const { http } = fakeHttp(() => ({ status: 500, body: null }));
+    expect(await readGitHub(cred('github', { via: 'gh_cli', token: null }), { http, ghApi: noGh })).toEqual({ items: [], unavailable: true });
+    const res = await collectLinkedAccounts(
+      { workspaces: [] },
+      {
+        credentials: { list: () => [cred('github', { via: 'gh_cli', token: null })] },
+        readers: { github: readGitHub }, knownConnectorIds: ['github'], signInAlerts: () => [],
+        route: () => ({ mode: 'all', workspaceIds: [], updatedAt: null }), http, ghApi: noGh,
+      }
+    );
+    expect(res.health).toEqual([]);
+    expect(res.settledConnectorIds.size).toBe(0);
+  });
+
+  it('a success whose body is not a list is a failed read, and a cut-short list keeps cards open', async () => {
+    const bad = fakeHttp(() => ({ status: 200, body: null }));
+    expect((await readGitHub(cred('github'), { http: bad.http, ghApi: noGh })).error).toBeTruthy();
+    const more = fakeHttp(() => ({ status: 200, body: { total_count: 99, items: [] } }));
+    expect((await readGitHub(cred('github'), { http: more.http, ghApi: noGh })).truncated).toBe(true);
+  });
+
+  it('a refused credential is reported as a sign-in failure, with no items', async () => {
+    const { http } = fakeHttp(() => ({ status: 401, body: { message: 'Bad credentials' } }));
+    expect(await readGitHub(cred('github'), { http, ghApi: noGh })).toEqual({ items: [], authFailed: true });
+    expect(await readGitLab(cred('gitlab', { via: 'api_key' }), { http, ghApi: noGh })).toEqual({ items: [], authFailed: true });
+  });
+
+  it('a rate limit is a failed read that keeps the cards, not a sign-in failure', async () => {
+    const limited = fakeHttp(() => ({ status: 403, body: { message: 'API rate limit exceeded for user ID 1.' } }));
+    const res = await readGitHub(cred('github'), { http: limited.http, ghApi: noGh });
+    expect(res.authFailed).toBeFalsy();
+    expect(res.error).toMatch(/rate limited/);
+    const tooMany = fakeHttp(() => ({ status: 429, body: null }));
+    expect((await readGitHub(cred('github'), { http: tooMany.http, ghApi: noGh })).authFailed).toBeFalsy();
+  });
+
+  it('GitLab reads pending to-dos with a pasted key at the saved address', async () => {
+    const { http, calls } = fakeHttp(() => ({
+      status: 200,
+      body: [
+        { id: 5, action_name: 'review_requested', target: { title: 'Add cache' }, target_url: 'https://git.example.test/a/b/-/merge_requests/3', project: { path_with_namespace: 'a/b' }, author: { name: 'Ana' }, updated_at: '2026-12-20T09:00:00Z' },
+        { id: 6, action_name: 'build_failed', target: { title: 'Main' }, target_url: null, project: {}, author: {} },
+      ],
+    }));
+    const res = await readGitLab(cred('gitlab', { via: 'api_key', settings: { baseUrl: 'https://git.example.test/' } }), { http, ghApi: noGh });
+    expect(calls[0].url).toBe('https://git.example.test/api/v4/todos?state=pending&per_page=30');
+    expect(calls[0].headers['PRIVATE-TOKEN']).toBe('secret-gitlab');
+    expect(res.items.map((i) => [i.externalId, i.reason, Boolean(i.urgent)])).toEqual([
+      ['todo-5', 'Review requested', false],
+      ['todo-6', 'Pipeline failed', true],
+    ]);
+  });
+
+  it('Jira with a pasted key reads the saved site and marks overdue issues urgent', async () => {
+    const { http, calls } = fakeHttp(() => ({
+      status: 200,
+      body: { issues: [{ key: 'OPS-1', fields: { summary: 'Renew cert', duedate: '2000-01-01', project: { name: 'Ops' }, reporter: { displayName: 'Bo' } } }] },
+    }));
+    const res = await readJira(
+      cred('jira', { via: 'api_key', settings: { site: 'team.atlassian.net', email: 'me@example.test' } }),
+      { http, ghApi: noGh }
+    );
+    expect(calls[0].url.startsWith('https://team.atlassian.net/rest/api/3/search/jql?')).toBe(true);
+    expect(calls[0].headers.Authorization.startsWith('Basic ')).toBe(true);
+    expect(res.items[0]).toMatchObject({ externalId: 'OPS-1', reason: 'Overdue', urgent: true, url: 'https://team.atlassian.net/browse/OPS-1' });
+  });
+});
+
+describe('linked-account feed', () => {
+  const route = () => ({ mode: 'all' as const, workspaceIds: [], updatedAt: null });
+
+  it('a refused account keeps its cards, raises one sign-in alert and tells the connector store', async () => {
+    const failed: string[] = [];
+    const { http } = fakeHttp(() => ({ status: 403, body: null }));
+    const res = await collectLinkedAccounts(
+      { workspaces: [] },
+      {
+        credentials: { list: () => [cred('github')] },
+        readers: { github: readGitHub, gitlab: readGitLab },
+        knownConnectorIds: ['github', 'gitlab'],
+        signInAlerts: () => [],
+        onAuthFailed: (id) => failed.push(id),
+        route,
+        http,
+        ghApi: noGh,
+      }
+    );
+    expect(failed).toEqual(['github']);
+    expect(res.cards).toEqual([]);
+    expect(res.settledConnectorIds.has('github')).toBe(false);
+    expect(res.settledConnectorIds.has('gitlab')).toBe(true);
+    expect([...res.signInConnectorIds]).toEqual(['github']);
+    expect(res.health.find((h) => h.id === 'linked:github')?.state).toBe('broken');
+    expect(res.alertCards).toHaveLength(1);
+  });
+
+  it('a failed read keeps the cards and shows the account as degraded', async () => {
+    const { http } = fakeHttp(() => ({ status: 502, body: null }));
+    const res = await collectLinkedAccounts(
+      { workspaces: [] },
+      { credentials: { list: () => [cred('github')] }, readers: { github: readGitHub }, knownConnectorIds: ['github'], signInAlerts: () => [], route, http, ghApi: noGh }
+    );
+    expect(res.settledConnectorIds.size).toBe(0);
+    expect(res.health[0].state).toBe('degraded');
+    expect(res.alertCards).toEqual([]);
+  });
+
+  it('an account waiting for a sign-in is not read, and its alert reaches Needs You even without a reader', async () => {
+    const { http, calls } = fakeHttp(() => githubSearch([]));
+    const res = await collectLinkedAccounts(
+      { workspaces: [] },
+      {
+        credentials: { list: () => [cred('github')] },
+        readers: { github: readGitHub },
+        knownConnectorIds: ['github', 'linear'],
+        signInAlerts: () => [{ connectorId: 'github', summary: 'GitHub session expired.' }, { connectorId: 'linear', summary: 'Linear session expired.' }],
+        route,
+        http,
+        ghApi: noGh,
+      }
+    );
+    expect(calls).toHaveLength(0);
+    expect([...res.signInConnectorIds].sort()).toEqual(['github', 'linear']);
+    expect(res.settledConnectorIds.has('github')).toBe(false);
+  });
+
+  it('a card files under the routed workspace and never carries the credential', () => {
+    const card = linkedItemCard(
+      { connectorId: 'github', externalId: 'acme/app/pull/7', reason: 'Review requested', title: 'Fix login', where: 'acme/app', url: 'https://github.com/acme/app/pull/7', from: 'ana', updatedAt: null },
+      'ws-a',
+      '2026-12-22T00:00:00.000Z'
+    );
+    expect(card).toMatchObject({ kind: 'linked_item', workspace: 'ws-a', fingerprint: 'linked:github:acme/app/pull/7', title: 'Review requested: Fix login' });
+    expect(JSON.stringify(card)).not.toContain('secret');
+  });
+});
+
+describe('credentials from the connector store', () => {
+  it('lists real sign-ins and pasted keys, and skips demo, expired and turned-off accounts', () => {
+    const connectorStore = new ConnectorStore(':memory:');
+    const tokenStore = new EncryptedTokenStore({ vaultDir: null, masterKey: crypto.randomBytes(32) });
+    tokenStore.setToken(token('github'));
+    tokenStore.setToken(token('gitlab', { authMode: 'local_demo' }));
+    tokenStore.setToken(token('jira', { expiresAt: '2000-01-01T00:00:00Z' }));
+    tokenStore.setToken(token('linear'));
+    connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'disabled' });
+    tokenStore.setToken({ ...token('plane'), authMode: 'api_key', settings: { workspace: 'team' } } as unknown as StoredOAuthToken);
+    const list = connectorCredentialSource({ connectorStore, tokenStore }).list();
+    expect(list.map((c) => [c.connectorId, c.via])).toEqual([
+      ['github', 'oauth'],
+      ['plane', 'api_key'],
+    ]);
+    expect(list[1].settings).toEqual({ workspace: 'team' });
+  });
+});
+
+describe('Linear and Plane take a linked key only when no settings file has one', () => {
+  it('Linear sends the linked authorization when its settings file is missing', async () => {
+    const { config } = testConfig();
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      seen.push(String((init.headers as Record<string, string>).Authorization));
+      return new Response(JSON.stringify({ data: { viewer: { id: 'u', name: 'Me' }, myIssues: { nodes: [] }, teamIssues: { nodes: [] } } }), { status: 200 });
+    }));
+    const res = await collectLinearTrackers(config, { authorization: 'Bearer linked-token' });
+    expect(res.error).toBeNull();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((h) => h === 'Bearer linked-token')).toBe(true);
+  });
+
+  it('Linear prefers the settings file over a linked account', async () => {
+    const { config, root } = testConfig();
+    const envFile = path.join(root, 'linear.env');
+    fs.writeFileSync(envFile, 'LINEAR_API_KEY=file-key\n');
+    const seen: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      seen.push(String((init.headers as Record<string, string>).Authorization));
+      return new Response(JSON.stringify({ data: { viewer: { id: 'u', name: 'Me' }, myIssues: { nodes: [] }, teamIssues: { nodes: [] } } }), { status: 200 });
+    }));
+    await collectLinearTrackers({ ...config, linearEnvFile: envFile }, { authorization: 'Bearer linked-token' });
+    expect(seen.every((h) => h === 'file-key')).toBe(true);
+  });
+
+  it('Plane reads the linked workspace and key, and stays off without either', async () => {
+    const { config } = testConfig();
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      urls.push(url);
+      expect((init.headers as Record<string, string>)['X-API-Key']).toBe('linked-plane');
+      return new Response(JSON.stringify([]), { status: 200 });
+    }));
+    expect((await collectPlaneTrackers(config, null)).error).toMatch(/not configured/);
+    await collectPlaneTrackers(config, { headers: { 'X-API-Key': 'linked-plane' }, workspace: 'team', baseUrl: 'https://plane.example.test' });
+    expect(urls[0].startsWith('https://plane.example.test/api/v1/workspaces/team/')).toBe(true);
+  });
+});
+
+describe('sync: linked accounts reach Needs You', () => {
+  function fixture() {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const push = { getPublicKey: () => null, notifyForCard: async () => false } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    let answer: (req: LinkedHttpRequest) => { status: number; body: unknown } = () => githubSearch([]);
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async (req) => answer(req), ghApi: noGh });
+    return { store, engine, runtime, setAnswer: (a: typeof answer) => (answer = a) };
+  }
+
+  it('opens a card per item, closes it when the item is gone, and handles a refused sign-in end to end', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github'));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    const pr = 'https://github.com/acme/app/pull/7';
+    fx.setAnswer((req) => (req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: pr, title: 'Fix login' }]) : githubSearch([])));
+
+    await fx.engine.syncNow(false);
+    const open = fx.store.listCards('open').filter((c) => c.kind === 'linked_item');
+    expect(open.map((c) => c.title)).toEqual(['Review requested: Fix login']);
+    expect(open[0].threadLink).toBe(pr);
+
+    // The request is gone at GitHub: the card closes.
+    fx.setAnswer(() => githubSearch([]));
+    await fx.engine.syncNow(false);
+    expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toEqual([]);
+
+    // It comes back: the card opens again.
+    fx.setAnswer((req) => (req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: pr, title: 'Fix login' }]) : githubSearch([])));
+    await fx.engine.syncNow(false);
+    expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toHaveLength(1);
+
+    // GitHub refuses the token: the card stays, one sign-in card opens, and Connectors shows the alert.
+    fx.setAnswer(() => ({ status: 401, body: null }));
+    await fx.engine.syncNow(false);
+    await fx.engine.syncNow(false);
+    const signIn = fx.store.listCards('open').filter((c) => c.id === 'auto-health:linked:github');
+    expect(signIn).toHaveLength(1);
+    expect(signIn[0].title).toMatch(/^Sign in to GitHub/);
+    expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toHaveLength(1);
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards().map((a) => a.connectorId)).toEqual(['github']);
+
+    // Connecting again with a new key clears the wait, and the account is read again.
+    const reconnectAt = new Date(Date.now() + 1000).toISOString();
+    fx.runtime.tokenStore.setToken(token('github', { obtainedAt: reconnectAt }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', connectedAt: reconnectAt, authMode: 'oauth_pkce' });
+    fx.setAnswer((req) => (req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: pr, title: 'Fix login' }]) : githubSearch([])));
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
+    expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('done');
+    fx.setAnswer(() => ({ status: 401, body: null }));
+    await fx.engine.syncNow(false);
+
+    // Disconnecting removes the account: its sign-in card and item cards close.
+    await fx.runtime.oauthManager.revoke('github');
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById('auto-health:linked:github')?.status).toBe('done');
+    expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toEqual([]);
+  });
+
+  it('a card the user closed opens again when its item clears and comes back', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github'));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    const pr = 'https://github.com/acme/app/pull/8';
+    const requested = (req: LinkedHttpRequest) =>
+      req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: pr, title: 'Add search' }]) : githubSearch([]);
+    fx.setAnswer(requested);
+    await fx.engine.syncNow(false);
+    const card = fx.store.listCards('open').find((c) => c.kind === 'linked_item')!;
+    fx.store.updateCardStatus(card.id, 'done');
+
+    // Still requested: it stays closed.
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById(card.id)?.status).toBe('done');
+
+    // Reviewed at GitHub, then requested again: a new ask.
+    fx.setAnswer(() => githubSearch([]));
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById(card.id)?.status).toBe('done');
+    fx.setAnswer(requested);
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById(card.id)?.status).toBe('open');
+  });
+
+  it('a linked Linear key the service refuses waits for a new sign-in', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('linear', { authMode: 'api_key' }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ errors: [] }), { status: 401 })));
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards().map((a) => a.connectorId)).toEqual(['linear']);
+    await fx.engine.syncNow(false);
+    expect(fx.store.getCardById('auto-health:linked:linear')?.status).toBe('open');
+  });
+
+  it('a demo connection is never read', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github', { authMode: 'local_demo' }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'local_demo' });
+    let calls = 0;
+    fx.setAnswer(() => {
+      calls++;
+      return githubSearch([]);
+    });
+    await fx.engine.syncNow(false);
+    expect(calls).toBe(0);
+  });
+});

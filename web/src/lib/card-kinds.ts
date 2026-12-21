@@ -3,6 +3,7 @@ import {
   GitPullRequest,
   KeyRound,
   Layers,
+  Link2,
   Mail,
   ShieldAlert,
   Sparkles,
@@ -20,6 +21,7 @@ export const KIND_META: Record<InboxCard['kind'], { label: string; icon: LucideI
   connector_alert: { label: 'Connector alert', icon: ShieldAlert },
   tracker_triage: { label: 'Tracker triage', icon: Layers },
   failed_run: { label: 'Failed run', icon: AlertTriangle },
+  linked_item: { label: 'Linked account', icon: Link2 },
 };
 
 /** The line a card is known by: the ask's summary (preferring remaining open items after partial answers), or the title for system cards. */
@@ -27,7 +29,7 @@ export function cardHeadline(
   card: Pick<InboxCard, 'kind' | 'title' | 'summary'> &
     Partial<Pick<InboxCard, 'askMessageId' | 'items' | 'metadata'>>
 ): string {
-  if (card.kind === 'connector_alert' || card.kind === 'tracker_triage') return card.title;
+  if (card.kind === 'connector_alert' || card.kind === 'tracker_triage' || card.kind === 'linked_item') return card.title;
   const total = card.items?.length ?? 0;
   if (total > 1) {
     const remaining = getRemainingDecisionItems({

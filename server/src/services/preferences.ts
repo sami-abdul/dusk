@@ -22,6 +22,7 @@ const KIND_BONUS: Record<InboxCard['kind'], number> = {
   decision: 10,
   pr_review: 8,
   tracker_triage: 5,
+  linked_item: 6,
 };
 
 export function ruleMatchesCard(

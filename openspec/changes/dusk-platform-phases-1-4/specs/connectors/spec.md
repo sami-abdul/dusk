@@ -74,11 +74,34 @@ An outbound send SHALL be accepted only from an explicit human action, never fro
 - **THEN** the send is refused
 
 ### Requirement: One Alert When a Sign-In Expires
-When a linked account's token expires or is refused, Settings, Connectors SHALL show one sign-in alert for that connector however many checks fail, and SHALL close it once the account works again or is disconnected. While linked accounts do not feed the inbox, the alert SHALL NOT add a card to the inbox queue.
+When a linked account's token expires or is refused, Settings, Connectors SHALL show one sign-in alert for that connector however many checks fail, and Needs You SHALL show one sign-in card for it. Both SHALL close once the account works again or is disconnected.
 
 #### Scenario: Sign-in expires
 - **WHEN** a connected account needs to sign in again
-- **THEN** one sign-in alert appears for that connector in Connectors, and it closes once the account works again
+- **THEN** one sign-in alert appears for that connector in Connectors and one sign-in card in Needs You, and both close once the account works again
+
+#### Scenario: Service refuses the account during a read
+- **WHEN** a linked service answers a read with 401 or 403
+- **THEN** that account's existing cards stay as they were, the sign-in alert and card appear, and the account is not read again until it is connected again
+
+#### Scenario: Account disconnected while its sign-in card is open
+- **WHEN** the operator disconnects an account that is waiting for a new sign-in
+- **THEN** its sign-in card closes on the next sync
+
+### Requirement: Linked Accounts Feed Needs You
+On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira account and SHALL show each item that waits on the operator as one Needs You card: review requests and assigned work on GitHub, pending to-dos on GitLab, and assigned issues that are due soon or high priority in Jira. Linear and Plane SHALL be read by the tracker collectors, which SHALL prefer a key in Dusk's settings files over a linked account. A GitHub account connected through the GitHub CLI SHALL be read through the CLI, so Dusk never holds its token. A card SHALL close when its item is gone from the service or the account is disconnected, and SHALL stay as it was when a read fails. A local demo connection SHALL NOT be read.
+
+#### Scenario: Review requested on GitHub
+- **WHEN** a linked GitHub account has a pull request waiting on the operator's review
+- **THEN** one Needs You card names it and links to it, and the card closes once the request is gone
+
+#### Scenario: Settings file present
+- **WHEN** the host has a Linear key in its settings file and Linear is also linked in Connectors
+- **THEN** the tracker collector reads with the settings-file key, and Linear's items are not read twice
+
+#### Scenario: Read fails
+- **WHEN** a linked service cannot be reached or answers with an error other than 401 or 403
+- **THEN** its cards stay as they were and Health shows the account as degraded
 
 ### Requirement: Suggestions in Context
 When an open card mentions a service whose connector is not connected, not reused from T3 and not already reporting health, the card SHALL show a small suggestion to connect it. The suggestion SHALL open Settings, Connectors. Dismissing it SHALL be stored on the server, so that connector is not suggested again.

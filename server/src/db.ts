@@ -1003,6 +1003,14 @@ export class Store {
             return nextIds.some((id) => !prevIds.has(id));
           })());
 
+      // A linked account's item that cleared at its service and came back, such as a second review
+      // request, is a new ask. One the user closed stays closed.
+      const isFreshLinkedEpisode =
+        input.kind === 'linked_item' &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        existing.resolutionNote === 'cleared_at_source';
+
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
@@ -1025,6 +1033,9 @@ export class Store {
       ]);
       const hasAddedOrUpdatedUnansweredItems =
         !input.metadata.t3RuntimeRequest &&
+        // A linked item reopens only when it came back at its service. A new title or reason, such
+        // as Due turning Overdue, does not reopen one the user closed.
+        input.kind !== 'linked_item' &&
         input.status === 'open' &&
         existing.status === 'done' &&
         sameAskMessageEarly &&
@@ -1036,7 +1047,7 @@ export class Store {
           input.items.some((_, idx) => !preservedForReopenCheck.items[String(idx)]));
 
       const isReopenedEpisode =
-        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || replacedRequest ||
+        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || isFreshLinkedEpisode || replacedRequest ||
         hasAddedOrUpdatedUnansweredItems ||
         (input.status === 'open' && Boolean(input.threadId) && existing.resolutionNote === 'settled_in_t3');
 
@@ -2126,6 +2137,39 @@ export class Store {
         this.db.prepare(`UPDATE comms_items SET state = 'archived' WHERE id = ?`).run(row.id);
       }
     }
+  }
+
+  /**
+   * Closes the cards of linked-account items that are gone from their service. Only connectors in
+   * `connectorIds` are touched: those read whole this pass, or no longer linked at all. A connector
+   * that failed to read keeps its cards as they are.
+   */
+  resolveStaleLinkedItems(activeFingerprints: ReadonlySet<string>, connectorIds: ReadonlySet<string>): number {
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(
+        `SELECT id, fingerprint, status, resolution_note FROM cards WHERE kind = 'linked_item' AND status IN ('open', 'snoozed', 'done')`
+      )
+      .all() as { id: string; fingerprint: string; status: string; resolution_note: string | null }[];
+    const close = this.db.prepare(
+      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ? WHERE id = ?`
+    );
+    // A card the user closed keeps its close time. Marking that its item cleared lets the item
+    // open a new card when it comes back, such as a review requested again.
+    const markCleared = this.db.prepare(`UPDATE cards SET resolution_note = 'cleared_at_source' WHERE id = ?`);
+    let closed = 0;
+    for (const row of rows) {
+      if (activeFingerprints.has(row.fingerprint)) continue;
+      const connectorId = /^linked:([^:]+):/.exec(row.fingerprint)?.[1];
+      if (!connectorId || !connectorIds.has(connectorId)) continue;
+      if (row.status === 'done') {
+        if (row.resolution_note !== 'cleared_at_source') markCleared.run(row.id);
+        continue;
+      }
+      close.run(now, now, row.id);
+      closed++;
+    }
+    return closed;
   }
 
   /**

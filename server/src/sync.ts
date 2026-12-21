@@ -36,7 +36,8 @@ import {
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
 import { trackerTriageContent } from './collectors/tracker-triage.js';
-import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
+import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt, linkedTrackerKeyInUse } from './collectors/trackers.js';
+import type { LinkedAccountsProvider } from './linked-accounts/index.js';
 import { classifyWorkspace, t3ProfileMismatch, t3ProfileState } from './config.js';
 import type { Store } from './db.js';
 import { immediateHealthCards, resolveRecoveredHealth } from './services/automation.js';
@@ -104,6 +105,8 @@ export class SyncEngine {
   environmentThreadWorkspace?: (key: string) => string | null;
   /** WhatsApp on the Mac: the chats the user chose, as Comms conversations. */
   whatsapp?: Pick<WhatsAppIntake, 'collect' | 'keepChosen'>;
+  /** Accounts linked in Settings, Connectors. Their items and sign-in alerts reach Needs You. */
+  linkedAccounts?: LinkedAccountsProvider;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -1425,10 +1428,28 @@ export class SyncEngine {
     const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const whatsappComms = this.whatsapp?.collect().items ?? [];
-    const [linearRes, planeRes] = await Promise.all([
-      collectLinearTrackers(this.config),
-      collectPlaneTrackers(this.config),
+    // A token vault that cannot be read leaves the trackers on their settings files, not the sync stopped.
+    let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> = { linear: null, plane: null };
+    try {
+      linkedTrackers = this.linkedAccounts?.trackerAccess() ?? linkedTrackers;
+    } catch {
+      // Keep the settings files only.
+    }
+    const [linearRes, planeRes, linkedRes] = await Promise.all([
+      collectLinearTrackers(this.config, linkedTrackers.linear),
+      collectPlaneTrackers(this.config, linkedTrackers.plane),
+      this.linkedAccounts?.collect(this.config).catch(() => null) ?? Promise.resolve(null),
     ]);
+    // A tracker that refused a linked account's key waits for a new sign-in, as the other linked
+    // accounts do, so the dead key is not sent again on every pass.
+    for (const [source, res] of [['linear', linearRes], ['plane', planeRes]] as const) {
+      if (!res.error || !/\bHTTP 40[13]\b/.test(res.error)) continue;
+      try {
+        if (linkedTrackerKeyInUse(this.config, source, linkedTrackers[source])) this.linkedAccounts?.reportRefused(source);
+      } catch {
+        // The alert waits for the next pass.
+      }
+    }
 
     const extraHealth: HealthCheck[] = [];
     const extraAlertCards: Omit<InboxCard, 'id' | 'updatedAt'>[] = [];
@@ -1603,6 +1624,11 @@ export class SyncEngine {
         );
       }
     };
+
+    if (linkedRes) {
+      extraHealth.push(...linkedRes.health);
+      extraAlertCards.push(...linkedRes.alertCards);
+    }
 
     this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
     evaluateTrackerHealth(
@@ -1933,7 +1959,7 @@ export class SyncEngine {
       .map((card) => [card.fingerprint, card]));
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
-      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards,
+      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards, ...(linkedRes?.cards ?? []),
     ];
 
     for (const rawCard of candidateCards) {
@@ -1947,6 +1973,19 @@ export class SyncEngine {
         resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
         appliedRuleIds: evaluated.appliedRuleIds,
       });
+    }
+    if (linkedRes) {
+      this.store.resolveStaleLinkedItems(
+        new Set(linkedRes.cards.map((c) => c.fingerprint)),
+        linkedRes.settledConnectorIds
+      );
+      // A sign-in card closes once its account works again or is disconnected.
+      for (const card of [...this.store.listCards('open'), ...this.store.listCards('snoozed')]) {
+        const id = /^auto-health:linked:(.+)$/.exec(card.id)?.[1];
+        if (id && !linkedRes.signInConnectorIds.has(id)) {
+          this.store.updateCardStatus(card.id, 'done', { resolutionNote: 'recovered_automatically' });
+        }
+      }
     }
 
     if (!t3Res.t3Error) {

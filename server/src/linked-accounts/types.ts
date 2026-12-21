@@ -1,0 +1,79 @@
+/**
+ * Linked accounts feed the inbox. A connected account in Settings, Connectors is read on each sync,
+ * and each item that needs the user becomes one Needs You card. These types are the seam: a reader
+ * turns one service's answer into `LinkedItem`s, and `cards.ts` turns those into inbox cards.
+ */
+
+/** How the account was linked. Only the server sees this, and nothing in it is ever logged. */
+export type LinkedCredentialVia = 'oauth' | 'api_key' | 'gh_cli';
+
+export interface LinkedCredential {
+  connectorId: string;
+  via: LinkedCredentialVia;
+  /** The secret to send. Null for `gh_cli`, whose token stays in the GitHub CLI. */
+  token: string | null;
+  /** Non-secret settings stored beside a pasted key, such as a Jira site or a GitLab address. */
+  settings: Record<string, string>;
+  account: string | null;
+}
+
+/** Where readers get credentials. Built on the connector store today; tests pass their own. */
+export interface LinkedCredentialSource {
+  /** Every connector with a working credential right now, in catalog order. */
+  list(): LinkedCredential[];
+}
+
+export interface LinkedHttpRequest {
+  url: string;
+  method: 'GET' | 'POST';
+  headers: Record<string, string>;
+  body?: string;
+}
+
+export interface LinkedHttpResponse {
+  status: number;
+  body: unknown;
+}
+
+/** The one door readers use to reach a service. Tests pass a fake; nothing in a test reaches a network. */
+export type LinkedHttp = (req: LinkedHttpRequest) => Promise<LinkedHttpResponse>;
+
+/** Runs `gh api <path>` with the GitHub CLI's own sign-in. Null when `gh` is not installed. */
+export type GhApi = (path: string) => Promise<LinkedHttpResponse | null>;
+
+/** One thing at a service that needs the user. */
+export interface LinkedItem {
+  connectorId: string;
+  /** Stable at the service, so the same item keeps one card across syncs. */
+  externalId: string;
+  /** What kind of ask it is, in a word the card shows: `Review`, `Assigned`, `Mentioned`, `Due`. */
+  reason: string;
+  title: string;
+  /** Where it lives, such as `owner/repo` or a project key. */
+  where: string | null;
+  url: string | null;
+  /** Who it is from, when the service says. */
+  from: string | null;
+  updatedAt: string | null;
+  dueAt?: string | null;
+  urgent?: boolean;
+}
+
+export interface LinkedReadResult {
+  items: LinkedItem[];
+  /** Set when the service refused the credential, so the user must sign in again. */
+  authFailed?: boolean;
+  /** Any other failure, in words. Items from a failed read are left as they were. */
+  error?: string | null;
+  /** Set when the service had more than one page held, so an item missing here may still be open. */
+  truncated?: boolean;
+  /** Set when the tool it needs is not on this host, such as the GitHub CLI. Nothing is shown or closed. */
+  unavailable?: boolean;
+}
+
+export interface LinkedReaderContext {
+  http: LinkedHttp;
+  ghApi: GhApi;
+}
+
+export type LinkedReader = (cred: LinkedCredential, ctx: LinkedReaderContext) => Promise<LinkedReadResult>;

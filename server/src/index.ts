@@ -116,6 +116,9 @@ import {
   registerConnectorRoutes,
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
+import {
+  createLinkedAccountsProvider, type LinkedAccountsOptions, type LinkedAccountsProvider,
+} from './linked-accounts/index.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
@@ -584,6 +587,7 @@ export async function createApp(opts?: {
     env?: NodeJS.ProcessEnv;
     executablePath?: string;
   };
+  linkedAccounts?: LinkedAccountsOptions;
 }) {
   const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
@@ -4072,10 +4076,17 @@ export async function createApp(opts?: {
     const item = store.getTrackerItemById(id);
     if (!item) return reply.code(404).send({ error: 'Tracker item not found' });
 
+    // An item read with a linked account's key is changed with that key too.
+    let linkedTrackers: ReturnType<LinkedAccountsProvider['trackerAccess']> | null = null;
+    try {
+      linkedTrackers = sync.linkedAccounts?.trackerAccess() ?? null;
+    } catch {
+      linkedTrackers = null;
+    }
     const res =
       item.source === 'linear'
-        ? await mutateLinearIssue(config, item.id, body)
-        : await mutatePlaneIssue(config, item.id, body);
+        ? await mutateLinearIssue(config, item.id, body, linkedTrackers?.linear)
+        : await mutatePlaneIssue(config, item.id, body, linkedTrackers?.plane);
 
     if (!res.ok) {
       return reply.code(502).send({ error: res.detail });
@@ -4326,6 +4337,8 @@ export async function createApp(opts?: {
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   registerConnectorRoutes(app, connectorRuntime);
+  // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
+  sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, opts?.linkedAccounts);
 
   // Serve built frontend when web/dist exists
   const webDist = path.resolve(opts?.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'));

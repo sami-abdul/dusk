@@ -164,7 +164,7 @@ export function WorkstreamsBoard({ data, busy, failed, refresh, assign, workspac
             <p className="mt-1 text-body text-ink-secondary">
               {configured
                 ? filtered ? 'Try a different search or filter.' : 'No active issues here. Choose Include completed to see closed work.'
-                : 'Add a Plane or Linear API key to this host’s settings files to see issues and pull requests. Accounts linked in Connectors do not feed this tab yet.'}
+                : 'Add a Plane or Linear API key to this host’s settings files to see issues and pull requests here. Items from accounts linked in Connectors show up in Needs You instead.'}
             </p>
             {configured && filtered && <Button type="button" size="compact" variant="tertiary" className="mt-4"
               onClick={() => { setQuery(''); setTracker('all'); setFocus('active'); }}>Clear filters</Button>}

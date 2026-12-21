@@ -246,10 +246,10 @@ export function CardDetail({
   const open = card.status === 'open';
   const nudge = useMemo(
     () =>
-      open && connectorNudges && onOpenConnectors
+      open && connectorNudges && onOpenConnectors && card.kind !== 'linked_item'
         ? connectorNudges.match([card.title, card.summary, card.body, ...card.items.map((item) => item.ask)].join('\n'))
         : null,
-    [open, connectorNudges, onOpenConnectors, card.title, card.summary, card.body, card.items]
+    [open, connectorNudges, onOpenConnectors, card.kind, card.title, card.summary, card.body, card.items]
   );
   const level = getUrgencyLevel(card, nowMs);
   const actions = useActionFeedback();
@@ -1049,7 +1049,9 @@ export function CardDetail({
 
   const threadUrl = safeT3Link(card.threadLink);
   const isRedundantTrackerDecisions = card.kind === 'tracker_triage' && linkedTrackers.length > 0;
-  const showDecisions = open && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && decision.rows.length > 0;
+  // A linked account's item is answered at its service, so it offers no decision here.
+  const showDecisions =
+    open && !isDraftCard && !isRedundantTrackerDecisions && !runtimeRequest && card.kind !== 'linked_item' && decision.rows.length > 0;
 
   const submitNativeUserInput = useCallback(
     async (answers: Record<string, string>, expectedQuestionsHash: string) => {

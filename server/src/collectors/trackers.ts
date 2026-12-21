@@ -58,11 +58,34 @@ function operatorMatchRank(
   return matchedName ? 1 : 0;
 }
 
-export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
+/** A linked account's credential for a tracker, used when no settings file holds a key. */
+export interface LinkedTrackerAccess {
+  /** Linear: the Authorization header value. */
+  authorization?: string;
+  /** Plane: the headers that carry the key or token. */
+  headers?: Record<string, string>;
+  baseUrl?: string;
+  workspace?: string;
+}
+
+/** Whether a tracker read used a linked account's key, because its settings file holds none. */
+export function linkedTrackerKeyInUse(
+  config: RuntimeConfig,
+  source: 'linear' | 'plane',
+  linked?: LinkedTrackerAccess | null
+): boolean {
+  if (source === 'linear') {
+    return !readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) && Boolean(linked?.authorization);
+  }
+  return !readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']) && Boolean(linked?.headers);
+}
+
+export async function collectLinearTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<{
   items: OwnedTrackerItem[];
   error: string | null;
 }> {
-  const apiKey = readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']);
+  // The settings file wins, so a host set up by hand reads as it always has.
+  const apiKey = readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) ?? linked?.authorization ?? null;
   if (!apiKey) {
     return { items: [], error: 'Linear API key file not configured' };
   }
@@ -351,24 +374,38 @@ interface PlaneMemberRaw {
   email?: string;
 }
 
-export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
+/**
+ * Where Plane is read and written, and with which key. The settings file wins, so a host set up by
+ * hand reads as it always has; a linked account's key is used only when the file holds none.
+ */
+function resolvePlaneAccess(
+  config: RuntimeConfig,
+  linked?: LinkedTrackerAccess | null
+): { baseUrl: string; workspace: string; headers: Record<string, string> } | { error: string } {
+  const fileKey = readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']);
+  const useLinked = !fileKey && Boolean(linked?.headers);
+  const baseUrl = (useLinked ? linked?.baseUrl : null) || config.planeBaseUrl || (useLinked ? 'https://api.plane.so' : '');
+  const workspace = (useLinked ? linked?.workspace : null) || config.planeWorkspaceSlug;
+  if (!baseUrl || !workspace) return { error: 'Plane workspace not configured' };
+  if (!fileKey && !useLinked) return { error: 'Plane API key file not configured' };
+  const headers: Record<string, string> = fileKey ? { 'X-API-Key': fileKey } : { ...linked!.headers };
+  return { baseUrl, workspace, headers };
+}
+
+export async function collectPlaneTrackers(config: RuntimeConfig, linked?: LinkedTrackerAccess | null): Promise<{
   items: OwnedTrackerItem[];
   error: string | null;
 }> {
-  if (!config.planeBaseUrl || !config.planeWorkspaceSlug) {
-    return { items: [], error: 'Plane workspace not configured' };
-  }
-  const apiKey = readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']);
-  if (!apiKey) {
-    return { items: [], error: 'Plane API key file not configured' };
-  }
+  const access = resolvePlaneAccess(config, linked);
+  if ('error' in access) return { items: [], error: access.error };
+  const { baseUrl: planeBaseUrl, workspace: planeWorkspace, headers: accessHeaders } = access;
 
   const todayPkt = getTodayPkt();
   // Module membership is read only when a workspace claims work items by module.
   const wantsModules = selectorsUse(config.workspaces, 'plane', 'planeModules');
 
-  const headers = { 'X-API-Key': apiKey, Accept: 'application/json' };
-  const base = `${config.planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${config.planeWorkspaceSlug}`;
+  const headers: Record<string, string> = { ...accessHeaders, Accept: 'application/json' };
+  const base = `${planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${encodeURIComponent(planeWorkspace)}`;
 
   /**
    * Every row of one paged Plane list, or why it could not be read whole. Pages follow a cursor or a
@@ -685,7 +722,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
           dueDate: due,
           isOverdue,
           isDueToday,
-          url: `${config.planeBaseUrl.replace(/\/$/, '')}/${config.planeWorkspaceSlug}/projects/${proj.id}/issues/${iss.id}`,
+          url: `${planeBaseUrl.replace(/\/$/, '').replace('//api.plane.so', '//app.plane.so')}/${planeWorkspace}/projects/${proj.id}/issues/${iss.id}`,
           projectName: proj.name,
           updatedAt: iss.updated_at ?? new Date().toISOString(),
           ownerScopes,
@@ -709,9 +746,11 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
 export async function mutateLinearIssue(
   config: RuntimeConfig,
   issueId: string,
-  mutation: { dueDate?: string; close?: boolean }
+  mutation: { dueDate?: string; close?: boolean },
+  linked?: LinkedTrackerAccess | null
 ): Promise<{ ok: boolean; detail: string }> {
-  const apiKey = readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']);
+  // The same key the collector read the item with: the settings file, else a linked account's.
+  const apiKey = readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) ?? linked?.authorization ?? null;
   if (!apiKey) return { ok: false, detail: 'Linear API key missing' };
   const rawId = issueId.replace(/^linear:/, '');
 
@@ -756,20 +795,21 @@ export async function mutateLinearIssue(
 export async function mutatePlaneIssue(
   config: RuntimeConfig,
   compositeId: string,
-  mutation: { dueDate?: string; close?: boolean }
+  mutation: { dueDate?: string; close?: boolean },
+  linked?: LinkedTrackerAccess | null
 ): Promise<{ ok: boolean; detail: string }> {
-  if (!config.planeBaseUrl || !config.planeWorkspaceSlug) {
-    return { ok: false, detail: 'Plane workspace not configured' };
+  // The same address and key the collector read the item with.
+  const access = resolvePlaneAccess(config, linked);
+  if ('error' in access) {
+    return { ok: false, detail: /key/i.test(access.error) ? 'Plane API key missing' : access.error };
   }
-  const apiKey = readEnvValue(config.planeEnvFile, ['PLANE_API_KEY']);
-  if (!apiKey) return { ok: false, detail: 'Plane API key missing' };
   const parts = compositeId.split(':');
   if (parts.length !== 3) return { ok: false, detail: 'Invalid Plane item id' };
   const [, projectId, issueId] = parts;
 
-  const base = `${config.planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${config.planeWorkspaceSlug}/projects/${projectId}`;
+  const base = `${access.baseUrl.replace(/\/$/, '')}/api/v1/workspaces/${encodeURIComponent(access.workspace)}/projects/${projectId}`;
   const headers = {
-    'X-API-Key': apiKey,
+    ...access.headers,
     'Content-Type': 'application/json',
     Accept: 'application/json',
   };

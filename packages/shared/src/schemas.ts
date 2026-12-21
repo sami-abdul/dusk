@@ -29,6 +29,7 @@ const priority = z.enum(['urgent', 'high', 'normal', 'low']);
 const cardStatus = z.enum(['open', 'snoozed', 'done', 'hidden']);
 const cardKind = z.enum([
   'decision', 'outbound_draft', 'auth_grant', 'pr_review', 'connector_alert', 'tracker_triage', 'failed_run',
+  'linked_item',
 ]);
 const nullableText = z.string().nullable();
 const nullableNumber = z.number().nullable();
