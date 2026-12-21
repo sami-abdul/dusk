@@ -4134,6 +4134,7 @@ const EVAL_KIND_SEVERITY: Record<CardKind, number> = {
   pr_review: 3,
   decision: 2,
   tracker_triage: 1,
+  linked_item: 1,
 };
 
 const EVAL_PRIO_SEVERITY: Record<Priority, number> = {
@@ -7243,6 +7244,7 @@ async function readT3History(
         pr_review: 3,
         decision: 2,
         tracker_triage: 1,
+        linked_item: 1,
       };
       const PRIO_SEVERITY: Record<Priority, number> = {
         urgent: 4,

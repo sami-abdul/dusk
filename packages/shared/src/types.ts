@@ -23,7 +23,9 @@ export type CardKind =
   | 'pr_review'
   | 'connector_alert'
   | 'tracker_triage'
-  | 'failed_run';
+  | 'failed_run'
+  /** An item from a linked account, such as a review request or an assigned issue. */
+  | 'linked_item';
 
 /**
  * The part of a workspace the browser needs. A snapshot also carries the host's routing patterns, which

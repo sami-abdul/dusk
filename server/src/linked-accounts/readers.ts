@@ -1,0 +1,193 @@
+import type { LinkedCredential, LinkedHttpResponse, LinkedItem, LinkedReader, LinkedReadResult } from './types.js';
+
+/**
+ * Readers for code hosts and issue trackers. Each makes one or two read requests and turns the
+ * answer into items that need the user. Linear and Plane are read by the tracker collectors, which
+ * take a linked account's key when no settings file holds one.
+ */
+
+const USER_AGENT = 'command-inbox-linked-account';
+
+const rec = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() ? value.trim() : null);
+const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+function refused(res: LinkedHttpResponse): boolean {
+  return res.status === 401 || res.status === 403;
+}
+
+function failed(res: LinkedHttpResponse): LinkedReadResult | null {
+  if (refused(res)) return { items: [], authFailed: true };
+  if (res.status < 200 || res.status >= 300) return { items: [], error: `answered with HTTP ${res.status}` };
+  return null;
+}
+
+/** A GitHub search: review requests and open issues or pull requests assigned to the user. */
+const GITHUB_QUERIES = [
+  { reason: 'Review requested', q: 'is:open is:pr review-requested:@me archived:false' },
+  { reason: 'Assigned', q: 'is:open assignee:@me archived:false' },
+] as const;
+
+export const readGitHub: LinkedReader = async (cred, ctx) => {
+  const items = new Map<string, LinkedItem>();
+  for (const { reason, q } of GITHUB_QUERIES) {
+    const path = `search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=30`;
+    let res: LinkedHttpResponse | null;
+    if (cred.via === 'gh_cli') {
+      res = await ctx.ghApi(path);
+      if (!res) return { items: [], error: 'needs the GitHub CLI, which is not installed here' };
+    } else {
+      res = await ctx.http({
+        url: `https://api.github.com/${path}`,
+        method: 'GET',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${cred.token ?? ''}`,
+          'User-Agent': USER_AGENT,
+        },
+      });
+    }
+    const bad = failed(res);
+    if (bad) return bad;
+    for (const raw of list(rec(res.body).items)) {
+      const row = rec(raw);
+      const url = str(row.html_url);
+      const title = str(row.title);
+      if (!url || !title) continue;
+      // The review request wins when both searches find one pull request.
+      if (items.has(url)) continue;
+      const repo = /github\.com\/([^/]+\/[^/]+)\//.exec(url)?.[1] ?? null;
+      items.set(url, {
+        connectorId: 'github',
+        externalId: url.replace(/^https:\/\/github\.com\//, ''),
+        reason,
+        title,
+        where: repo,
+        url,
+        from: str(rec(row.user).login),
+        updatedAt: str(row.updated_at),
+      });
+    }
+  }
+  return { items: [...items.values()] };
+};
+
+const GITLAB_ACTIONS: Record<string, string> = {
+  assigned: 'Assigned',
+  review_requested: 'Review requested',
+  mentioned: 'Mentioned',
+  directly_addressed: 'Mentioned',
+  approval_required: 'Approval needed',
+  build_failed: 'Pipeline failed',
+  unmergeable: 'Cannot merge',
+  marked: 'To do',
+};
+
+/** GitLab's to-do list is exactly what waits on the user there. */
+export const readGitLab: LinkedReader = async (cred, ctx) => {
+  const base = (cred.settings.baseUrl ?? 'https://gitlab.com').replace(/\/+$/, '');
+  const headers: Record<string, string> =
+    cred.via === 'oauth' ? { Authorization: `Bearer ${cred.token ?? ''}` } : { 'PRIVATE-TOKEN': cred.token ?? '' };
+  const res = await ctx.http({ url: `${base}/api/v4/todos?state=pending&per_page=30`, method: 'GET', headers });
+  const bad = failed(res);
+  if (bad) return bad;
+  const items: LinkedItem[] = [];
+  for (const raw of list(res.body)) {
+    const row = rec(raw);
+    const id = row.id;
+    const target = rec(row.target);
+    const title = str(target.title) ?? str(row.body);
+    if ((typeof id !== 'number' && typeof id !== 'string') || !title) continue;
+    const action = str(row.action_name) ?? 'marked';
+    items.push({
+      connectorId: 'gitlab',
+      externalId: `todo-${id}`,
+      reason: GITLAB_ACTIONS[action] ?? 'To do',
+      title,
+      where: str(rec(row.project).path_with_namespace),
+      url: str(row.target_url),
+      from: str(rec(row.author).name),
+      updatedAt: str(row.updated_at) ?? str(row.created_at),
+      urgent: action === 'build_failed' || action === 'unmergeable',
+    });
+  }
+  return { items };
+};
+
+/** Issues assigned to the user that are due by tomorrow or marked highest or high. */
+const JIRA_JQL =
+  'assignee = currentUser() AND statusCategory != Done AND (duedate <= endOfDay("+1d") OR priority in (Highest, High)) ORDER BY updated DESC';
+
+export const readJira: LinkedReader = async (cred, ctx) => {
+  let base: string;
+  let site: string;
+  let auth: string;
+  if (cred.via === 'oauth') {
+    // An Atlassian sign-in reaches a site through its cloud id.
+    const sites = await ctx.http({
+      url: 'https://api.atlassian.com/oauth/token/accessible-resources',
+      method: 'GET',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${cred.token ?? ''}` },
+    });
+    const bad = failed(sites);
+    if (bad) return bad;
+    const first = rec(list(sites.body)[0]);
+    const cloudId = str(first.id);
+    if (!cloudId) return { items: [] };
+    base = `https://api.atlassian.com/ex/jira/${encodeURIComponent(cloudId)}`;
+    site = str(first.url) ?? base;
+    auth = `Bearer ${cred.token ?? ''}`;
+  } else {
+    const host = cred.settings.site;
+    if (!host || !cred.settings.email) return { items: [], error: 'has no site or email saved with its key' };
+    base = `https://${host}`;
+    site = base;
+    auth = `Basic ${Buffer.from(`${cred.settings.email}:${cred.token ?? ''}`).toString('base64')}`;
+  }
+  const query = new URLSearchParams({ jql: JIRA_JQL, fields: 'summary,duedate,priority,updated,reporter,project', maxResults: '30' });
+  const res = await ctx.http({
+    url: `${base}/rest/api/3/search/jql?${query}`,
+    method: 'GET',
+    headers: { Accept: 'application/json', Authorization: auth },
+  });
+  const bad = failed(res);
+  if (bad) return bad;
+  const today = new Date().toISOString().slice(0, 10);
+  const items: LinkedItem[] = [];
+  for (const raw of list(rec(res.body).issues)) {
+    const row = rec(raw);
+    const key = str(row.key);
+    const fields = rec(row.fields);
+    const title = str(fields.summary);
+    if (!key || !title) continue;
+    const due = str(fields.duedate);
+    const overdue = Boolean(due && due < today);
+    items.push({
+      connectorId: 'jira',
+      externalId: key,
+      reason: overdue ? 'Overdue' : due ? 'Due' : 'High priority',
+      title: `${key} ${title}`,
+      where: str(rec(fields.project).name),
+      url: `${site.replace(/\/+$/, '')}/browse/${encodeURIComponent(key)}`,
+      from: str(rec(fields.reporter).displayName),
+      updatedAt: str(fields.updated),
+      dueAt: due ? `${due}T23:59:00Z` : null,
+      urgent: overdue,
+    });
+  }
+  return { items };
+};
+
+/** The readers this module provides, by connector id. */
+export const CODE_HOST_READERS: Readonly<Record<string, LinkedReader>> = {
+  github: readGitHub,
+  gitlab: readGitLab,
+  jira: readJira,
+};
+
+/** The key a tracker collector sends for a linked Linear account: a pasted key as is, an OAuth token as a bearer. */
+export function linearAuthorization(cred: LinkedCredential | undefined): string | null {
+  if (!cred?.token) return null;
+  return cred.via === 'oauth' ? `Bearer ${cred.token}` : cred.token;
+}

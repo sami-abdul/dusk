@@ -1003,6 +1003,14 @@ export class Store {
             return nextIds.some((id) => !prevIds.has(id));
           })());
 
+      // A linked account's item that cleared at its service and came back, such as a second review
+      // request, is a new ask. One the user closed stays closed.
+      const isFreshLinkedEpisode =
+        input.kind === 'linked_item' &&
+        input.status === 'open' &&
+        existing.status === 'done' &&
+        existing.resolutionNote === 'cleared_at_source';
+
       const sameAskMessageEarly = (existing.askMessageId ?? null) === (input.askMessageId ?? null);
       const existingItemHashes = existing.items.map((it) => hashDecisionItem(it));
       const nextItemHashes = input.items.map((it) => hashDecisionItem(it));
@@ -1036,7 +1044,7 @@ export class Store {
           input.items.some((_, idx) => !preservedForReopenCheck.items[String(idx)]));
 
       const isReopenedEpisode =
-        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || replacedRequest ||
+        isRecurringConnectorAlert || isFreshT3AskEpisode || isFreshTrackerEpisode || isFreshLinkedEpisode || replacedRequest ||
         hasAddedOrUpdatedUnansweredItems ||
         (input.status === 'open' && Boolean(input.threadId) && existing.resolutionNote === 'settled_in_t3');
 
@@ -2140,6 +2148,30 @@ export class Store {
    * usual, whatever happened to another tracker in the same workspace. Last, no card in any state
    * keeps an item that moved to another workspace.
    */
+  /**
+   * Closes the cards of linked-account items that are gone from their service. Only connectors in
+   * `connectorIds` are touched: those read whole this pass, or no longer linked at all. A connector
+   * that failed to read keeps its cards as they are.
+   */
+  resolveStaleLinkedItems(activeFingerprints: ReadonlySet<string>, connectorIds: ReadonlySet<string>): number {
+    const now = new Date().toISOString();
+    const rows = this.db
+      .prepare(`SELECT id, fingerprint FROM cards WHERE kind = 'linked_item' AND status IN ('open', 'snoozed')`)
+      .all() as { id: string; fingerprint: string }[];
+    const close = this.db.prepare(
+      `UPDATE cards SET status = 'done', snoozed_until = NULL, resolved_at = ?, resolution_note = 'cleared_at_source', updated_at = ? WHERE id = ?`
+    );
+    let closed = 0;
+    for (const row of rows) {
+      if (activeFingerprints.has(row.fingerprint)) continue;
+      const connectorId = /^linked:([^:]+):/.exec(row.fingerprint)?.[1];
+      if (!connectorId || !connectorIds.has(connectorId)) continue;
+      close.run(now, now, row.id);
+      closed++;
+    }
+    return closed;
+  }
+
   resolveStaleTrackerCards(
     activeFingerprints: Set<string>,
     failedSources: ReadonlyMap<string, ReadonlySet<string>> = new Map(),

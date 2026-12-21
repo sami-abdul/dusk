@@ -116,6 +116,7 @@ import {
   registerConnectorRoutes,
   type CreateConnectorRuntimeOptions,
 } from './connectors/index.js';
+import { createLinkedAccountsProvider, type LinkedAccountsOptions } from './linked-accounts/index.js';
 import { SyncEngine } from './sync.js';
 import type {
   CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
@@ -584,6 +585,7 @@ export async function createApp(opts?: {
     env?: NodeJS.ProcessEnv;
     executablePath?: string;
   };
+  linkedAccounts?: LinkedAccountsOptions;
 }) {
   const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
@@ -4326,6 +4328,8 @@ export async function createApp(opts?: {
   oauthCallbackCorrelated = (connectorId, state, cookie) =>
     connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
   registerConnectorRoutes(app, connectorRuntime);
+  // Linked accounts feed Needs You on each sync. Tests pass fake services; nothing else does.
+  sync.linkedAccounts = createLinkedAccountsProvider(connectorRuntime, opts?.linkedAccounts);
 
   // Serve built frontend when web/dist exists
   const webDist = path.resolve(opts?.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'));
