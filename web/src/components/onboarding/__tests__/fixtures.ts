@@ -60,6 +60,7 @@ export function scanResult(overrides: Partial<ScanPreviewResult> = {}): ScanPrev
       candidates,
       smartDefault: { providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' },
       reason: 'Picked Codex: it has the most room left (82%).',
+      profile: 'env-A',
     },
     notes: [],
     ...overrides,

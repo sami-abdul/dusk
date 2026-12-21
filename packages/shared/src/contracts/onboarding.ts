@@ -50,14 +50,24 @@ export interface WorkspaceClusterOverride {
   mergeInto?: string;
 }
 
+/**
+ * What the person agreed to on the import step: the plan whose name and the sentence on what tidying
+ * sends were on screen when they pressed Import, and the T3 profile the scan read that plan under.
+ */
+export interface MaintenanceConsent {
+  plan: MaintenanceModelConfig;
+  profile: string;
+}
+
 export interface OnboardingPreferences {
   maintenanceModel: MaintenanceModelConfig | null;
   /**
-   * True only when the person left the import step by pressing its button while this plan's name and
-   * the sentence on what tidying sends were on screen. A preselected plan alone is not agreed to, and
-   * finishing setup records a plan only with this set. Any later change of plan clears it.
+   * Set only when the person left the import step by pressing its button while this plan's name and
+   * the sentence on what tidying sends were on screen. A preselected plan alone is not agreed to.
+   * Finishing setup records the pick only while the consent names the saved plan and the T3 profile
+   * on disk still matches. It never names another plan: any change of plan clears it.
    */
-  maintenanceConsent: boolean;
+  maintenanceConsent: MaintenanceConsent | null;
   quietHours: QuietHoursConfig;
   alerts: AlertPreferences;
   workspaceOverrides: WorkspaceClusterOverride[];
@@ -65,7 +75,7 @@ export interface OnboardingPreferences {
 
 export interface OnboardingPreferencesPatch {
   maintenanceModel?: MaintenanceModelConfig | null;
-  maintenanceConsent?: boolean;
+  maintenanceConsent?: MaintenanceConsent | null;
   quietHours?: Partial<QuietHoursConfig>;
   alerts?: Partial<AlertPreferences>;
   workspaceOverrides?: WorkspaceClusterOverride[];
@@ -155,6 +165,8 @@ export interface ScanPreviewResult {
     /** The plan with the most room. Null only when no subscription can run tidying at all. */
     smartDefault: MaintenanceModelConfig | null;
     reason: string;
+    /** The T3 profile these plans were read under, or `local` when T3's folder names none. */
+    profile: string;
   };
   notes: string[];
   /**
@@ -226,6 +238,9 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 
 // ---- Rules both sides apply ----
 
+/** The Settings tab that holds the tidying plan picker, as the tab shows it and as cards name it. */
+export const SETTINGS_AUTOMATION_TAB = 'Automation & Rules';
+
 /** What tidying sends, in the same words wherever a plan is picked or offered. */
 export const TIDYING_DISCLOSURE =
   "Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run.";
@@ -234,19 +249,34 @@ export const TIDYING_DISCLOSURE =
 export function defaultOnboardingPreferences(): OnboardingPreferences {
   return {
     maintenanceModel: null,
-    maintenanceConsent: false,
+    maintenanceConsent: null,
     quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: null },
     alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
     workspaceOverrides: [],
   };
 }
 
+const samePlan = (a: MaintenanceModelConfig | null | undefined, b: MaintenanceModelConfig | null | undefined) =>
+  Boolean(a && b && a.providerInstanceId === b.providerInstanceId && a.model === b.model && (a.effort ?? null) === (b.effort ?? null));
+
+/** The consent, only while it names this very plan. */
+export function consentFor(
+  consent: MaintenanceConsent | null | undefined,
+  plan: MaintenanceModelConfig | null
+): MaintenanceConsent | null {
+  return consent && samePlan(consent.plan, plan) ? consent : null;
+}
+
 /** Applies a partial edit. Lists and the maintenance model are replaced whole. */
 export function mergePreferences(base: OnboardingPreferences, patch: OnboardingPreferencesPatch): OnboardingPreferences {
+  const maintenanceModel = patch.maintenanceModel !== undefined ? patch.maintenanceModel : base.maintenanceModel;
+  // A new plan without consent in the same edit is not agreed to, whatever was agreed before, and
+  // consent that names another plan, such as a retry after another window changed it, counts for none.
+  const consent = patch.maintenanceConsent !== undefined ? patch.maintenanceConsent
+    : patch.maintenanceModel !== undefined ? null : base.maintenanceConsent;
   return {
-    maintenanceModel: patch.maintenanceModel !== undefined ? patch.maintenanceModel : base.maintenanceModel,
-    // A new plan without consent in the same edit is not agreed to, whatever was agreed before.
-    maintenanceConsent: patch.maintenanceConsent ?? (patch.maintenanceModel !== undefined ? false : base.maintenanceConsent),
+    maintenanceModel,
+    maintenanceConsent: consentFor(consent, maintenanceModel),
     quietHours: { ...base.quietHours, ...patch.quietHours },
     alerts: { ...base.alerts, ...patch.alerts },
     workspaceOverrides: patch.workspaceOverrides ?? base.workspaceOverrides,
@@ -259,7 +289,7 @@ export function combinePatches<T extends OnboardingPreferencesPatch>(a: T, b: T)
   if (a.quietHours || b.quietHours) out.quietHours = { ...a.quietHours, ...b.quietHours };
   if (a.alerts || b.alerts) out.alerts = { ...a.alerts, ...b.alerts };
   // Consent belongs to the plan it came with: a later plan without it drops it.
-  if (b.maintenanceModel !== undefined && b.maintenanceConsent === undefined) out.maintenanceConsent = false;
+  if (b.maintenanceModel !== undefined && b.maintenanceConsent === undefined) out.maintenanceConsent = null;
   return out;
 }
 

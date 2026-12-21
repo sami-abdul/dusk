@@ -22,6 +22,7 @@ import {
   withTimeZone,
 } from './flow-state';
 import { ImportPreviewStep } from './ImportPreviewStep';
+import { planOnScreen } from './import-plan';
 import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
 import {
   browserTimeZone,
@@ -239,19 +240,14 @@ export function OnboardingFlow({
   );
   const next = useCallback(() => go(flowRef.current.step + 1), [go]);
   // Leaving the import step by its button or Enter is the person's pick only while the plan's name and
-  // the sentence on what tidying sends are on screen: a finished scan, not still reading, with the
-  // chosen plan among those listed. A plan that arrives later, or a scan still loading, records
-  // nothing, and Needs You asks after setup instead.
+  // the sentence on what tidying sends are in the fixed foot by that button, which `planOnScreen`
+  // decides for both. The consent names that plan and the T3 profile the scan read it under. A plan
+  // that arrives later, or a scan still loading, records nothing, and Needs You asks after setup.
   const leaveImport = useCallback(() => {
     const { scan, prefs } = flowRef.current;
-    const result = scan.status === 'ready' ? scan.result : null;
-    const choice = prefs.maintenanceModel;
-    const shown = Boolean(
-      result && !result.connecting && choice &&
-        result.maintenance.candidates.some((c) => c.providerInstanceId === choice.providerInstanceId)
-    );
+    const consent = planOnScreen(scan, prefs.maintenanceModel)?.consent ?? null;
     // Consent from an earlier pass or a finished setup does not carry over a leave without the plan.
-    if (shown !== prefs.maintenanceConsent) updatePrefs({ maintenanceConsent: shown });
+    if (JSON.stringify(consent) !== JSON.stringify(prefs.maintenanceConsent)) updatePrefs({ maintenanceConsent: consent });
     go(4);
   }, [go, updatePrefs]);
   const back = useCallback(() => go(flowRef.current.step - 1), [go]);

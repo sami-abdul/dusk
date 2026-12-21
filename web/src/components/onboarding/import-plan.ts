@@ -1,5 +1,6 @@
 import {
   normalizeClusterLabel,
+  type MaintenanceConsent,
   type MaintenanceModelCandidate,
   type MaintenanceModelConfig,
   type ScanPreviewResult,
@@ -116,6 +117,28 @@ export function chosenCandidate(
 ): MaintenanceModelCandidate | null {
   if (!choice) return null;
   return candidates.find((c) => c.providerInstanceId === choice.providerInstanceId) ?? null;
+}
+
+/**
+ * The plan the import step shows in its fixed foot, by the Import button, with the sentence on what
+ * tidying sends: only from a finished scan, never while it is still reading, and only a plan the scan
+ * lists. Leaving the step by its button is consent to exactly this plan under `profile`, the T3
+ * profile the scan read it under. Null when nothing is shown there, so nothing is agreed to.
+ */
+export function planOnScreen(
+  scan: ScanState,
+  choice: MaintenanceModelConfig | null
+): { candidate: MaintenanceModelCandidate; consent: MaintenanceConsent } | null {
+  const result = scan.status === 'ready' ? scan.result : null;
+  if (!result || result.connecting || !choice) return null;
+  const candidate = chosenCandidate(choice, result.maintenance.candidates);
+  if (!candidate) return null;
+  // A model or effort kept from an earlier pass that this scan no longer offers is not a listed plan.
+  const modelListed = candidate.models.length === 0 || candidate.models.some((m) => m.id === choice.model);
+  const effortListed = choice.effort === null || candidate.effortChoices.length === 0 ||
+    candidate.effortChoices.some((e) => e.value === choice.effort);
+  if (!modelListed || !effortListed) return null;
+  return { candidate, consent: { plan: choice, profile: result.maintenance.profile } };
 }
 
 /**

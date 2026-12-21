@@ -37,3 +37,11 @@
 - [x] 6.3 Setup consent only when the plan and the sentence were on screen as the person left the import step
 - [x] 6.4 The same sentence on what tidying sends beside the Settings picker, on step 3 and on the card
 - [x] 6.5 Failing tests first for each case, then the gate
+
+## 7. Visible consent (review of main at a64cfa5)
+
+- [x] 7.1 The chosen plan's name and the sentence on what tidying sends in the import step's fixed foot, by Import, said once
+- [x] 7.2 Consent names the plan and the T3 profile on screen; finishing records the pick only while both match; a bare true or false counts as none
+- [x] 7.3 Raise the pick card as soon as setup finishes without a pick
+- [x] 7.4 The card names the Settings tab by the name the tab shows, from one shared constant
+- [x] 7.5 Failing tests first, captures at 1280 by 860 and phone width with 3 and 30 projects, then the gate

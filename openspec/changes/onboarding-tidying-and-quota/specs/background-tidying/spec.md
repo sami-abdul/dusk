@@ -74,3 +74,22 @@ Every model call SHALL pass one check right before its process starts, after all
 #### Scenario: Plan arrives after the person left the import step
 - **WHEN** the scan finishes after the person pressed Continue on the import step
 - **THEN** setup records no pick, and Needs You asks after setup
+
+### Requirement: Setup Consent Names What Was on Screen
+The import step SHALL show the chosen plan's name and the sentence on what tidying sends in its fixed foot, beside the Import button, so both are on screen whenever the button is pressed, and SHALL show the sentence once. Pressing Import SHALL store consent as the plan on screen and the T3 profile the scan read it under. Finishing setup SHALL record the pick only while that plan is still the saved plan and that profile is still the one on disk. Consent stored as a bare true or false SHALL count as none. When setup finishes without a pick, Dusk SHALL raise the Needs You card at once, and the card SHALL name the Settings tab that holds the picker by the name that tab shows.
+
+#### Scenario: Long project list
+- **WHEN** the scan lists 30 projects and the person presses Import without scrolling
+- **THEN** the plan's name and the sentence were in the foot beside the button
+
+#### Scenario: Profile replaced before finishing
+- **WHEN** the T3 folder names another profile between Import and finishing setup
+- **THEN** setup records no pick, and Needs You asks
+
+#### Scenario: Another window changed the plan
+- **WHEN** one window agreed to plan A and another saved plan B before the first window's save went through
+- **THEN** the consent counts for neither, and setup records no pick
+
+#### Scenario: Setup finishes without a pick
+- **WHEN** the person finishes setup with no plan agreed to
+- **THEN** the pick card appears in Needs You right away and names Settings, then Automation & Rules

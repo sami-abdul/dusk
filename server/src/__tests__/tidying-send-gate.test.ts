@@ -280,13 +280,13 @@ describe('setup records a pick only with consent', () => {
   it('records the pick when the person confirmed it, and a later plan change drops the consent', async () => {
     const { app: server, store } = await app();
     try {
-      let save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: plan, maintenanceConsent: true } });
-      expect(save.json().state.preferences.maintenanceConsent).toBe(true);
+      let save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' } } });
+      expect(save.json().state.preferences.maintenanceConsent).toEqual({ plan, profile: 'A' });
       // A plan arriving later, such as a scan finishing after the person left step 3, is not agreed to.
       save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: { ...plan, providerInstanceId: 'second' }, expectedVersion: save.json().state.version } });
       expect(save.statusCode).toBe(200);
-      expect(save.json().state.preferences.maintenanceConsent).toBe(false);
-      save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: plan, maintenanceConsent: true, currentStep: 4, expectedVersion: save.json().state.version } });
+      expect(save.json().state.preferences.maintenanceConsent).toBeNull();
+      save = await server.inject({ method: 'PATCH', url: '/api/onboarding/state', payload: { maintenanceModel: plan, maintenanceConsent: { plan, profile: 'A' }, currentStep: 4, expectedVersion: save.json().state.version } });
       const finish = await server.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: save.json().state.version } });
       expect(finish.statusCode).toBe(200);
       expect(JSON.parse(store.getMeta('automation_plan_chosen')!)).toMatchObject({ provider: 'first', model: 'm', profile: 'A' });

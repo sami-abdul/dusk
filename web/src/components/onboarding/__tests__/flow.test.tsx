@@ -106,7 +106,7 @@ describe('the setup flow', () => {
     // One draft save: the step and the smart default together.
     expect(sent('PATCH /api/onboarding/state')).toEqual([
       // A preselection is not agreed to, so it carries no consent.
-      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: false, expectedVersion: 1 },
+      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: null, expectedVersion: 1 },
     ]);
 
     await call(byType(flow.view(), ConnectT3Step).onContinue);
@@ -123,8 +123,9 @@ describe('the setup flow', () => {
     expect(commit).toEqual({
       preferences: {
         maintenanceModel: scanResult().maintenance.smartDefault,
-        // The plan and the sentence on what tidying sends were on screen when Import was pressed.
-        maintenanceConsent: true,
+        // The plan and the sentence on what tidying sends were on screen when Import was pressed, under
+        // the T3 profile the scan read.
+        maintenanceConsent: { plan: scanResult().maintenance.smartDefault, profile: 'env-A' },
         quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
         alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
         workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
@@ -164,7 +165,7 @@ describe('the setup flow', () => {
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
     const [commit] = sent('POST /api/onboarding/complete');
-    expect(commit.preferences).toMatchObject({ maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: false });
+    expect(commit.preferences).toMatchObject({ maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: null });
   });
 
   it('clears consent carried over from an earlier pass when the plan is not on screen this time', async () => {
@@ -175,7 +176,7 @@ describe('the setup flow', () => {
       'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
       'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
     });
-    const agreed = { ...stateDto().preferences, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: true };
+    const agreed = { ...stateDto().preferences, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: { plan: scanResult().maintenance.smartDefault!, profile: 'env-A' } };
     const flow = await mount(() => OnboardingFlow({
       mode: 'first-run', state: stateDto({ preferences: agreed }), dark: false, onToggleTheme, onDone: (r) => done.push(r),
       thisDevice: { name: 'build-host', status: 'online' },
@@ -189,7 +190,7 @@ describe('the setup flow', () => {
     await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
     await settle();
     const [commit] = sent('POST /api/onboarding/complete');
-    expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: false });
+    expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: null });
   });
 
   it('replays without saving anything', async () => {
