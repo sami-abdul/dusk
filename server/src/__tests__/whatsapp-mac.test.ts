@@ -172,6 +172,26 @@ describe('WhatsApp desktop reader', () => {
     expect(result.ok && result.value[0].messages.map((m) => m.text)).toEqual(['Great. Can you confirm the price by Friday?']);
   });
 
+  it('keeps a recent chat\'s older messages, so a sliding window does not change it', () => {
+    buildFixture();
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZISFROMME, ZTEXT, ZMESSAGEDATE, ZMESSAGETYPE) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(20, 1, 0, 'Last week', coreData(NOW - 8 * 24 * 3600_000), 0);
+    db.close();
+    const result = adapter().readConversations([PERSON], NOW - 7 * 24 * 3600_000, 40);
+    expect(result.ok && result.value[0].messages.map((m) => m.text)[0]).toBe('Last week');
+  });
+
+  it('never shows a linked ID as a phone number', () => {
+    buildFixture();
+    const db = new DatabaseSync(paths.dbPath);
+    db.prepare('INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME, ZLASTMESSAGEDATE, ZSESSIONTYPE) VALUES (?, ?, ?, ?, ?)')
+      .run(30, '987654321@lid', null, minutesAgo(1), 0);
+    db.close();
+    const result = adapter().listChats();
+    expect(result.ok && result.value.find((chat) => chat.id === '987654321@lid')?.name).toBe('987654321@lid');
+  });
+
   it('reads an older schema without the optional tables and columns', () => {
     buildFixture({ withoutOptional: true });
     const result = adapter().readConversations(null, NOW - 7 * 24 * 3600_000, 40);

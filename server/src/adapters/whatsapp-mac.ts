@@ -90,7 +90,7 @@ export interface WhatsAppMacAdapter {
   check(): WhatsAppRead<true>;
   listChats(): WhatsAppRead<WhatsAppChat[]>;
   /**
-   * The newest messages of the chosen chats since `sinceMs`. `chatIds: null` means every chat.
+   * The newest `perChat` messages of each chosen chat with a message since `sinceMs`. `chatIds: null` means every chat.
    * Reuses the last result while neither the database nor its write-ahead log changed.
    */
   readConversations(chatIds: readonly string[] | null, sinceMs: number, perChat: number): WhatsAppRead<WhatsAppConversation[]>;
@@ -126,17 +126,13 @@ function coreDataToIso(value: unknown): string | null {
   return new Date((seconds + CORE_DATA_EPOCH_S) * 1000).toISOString();
 }
 
-function isoToCoreData(ms: number): number {
-  return ms / 1000 - CORE_DATA_EPOCH_S;
-}
-
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 const num = (value: unknown): number =>
   typeof value === 'number' ? value : typeof value === 'bigint' ? Number(value) : 0;
 
-/** The digits of a person's chat ID, for a sender with no name. */
+/** The digits of a person's chat ID, for a sender with no name. A linked ID (`@lid`) is no phone number. */
 function phoneLabel(jid: string): string {
-  const match = /^(\d{6,15})@/.exec(jid);
+  const match = /^(\d{6,15})@s\.whatsapp\.net$/.exec(jid.trim());
   return match ? `+${match[1]}` : '';
 }
 
@@ -205,9 +201,12 @@ function readChats(db: DatabaseSync, columns: Columns): ChatRow[] {
   return chats;
 }
 
-function readMessages(
-  db: DatabaseSync, columns: Columns, chat: ChatRow, sinceMs: number, limit: number
-): WhatsAppMessage[] {
+/**
+ * The newest `limit` messages of a chat, with no date bound: a window that slid past an old message
+ * with nothing new in the chat would change the stored conversation and bring back one the user
+ * archived. Which chats are read at all is decided by their recent activity.
+ */
+function readMessages(db: DatabaseSync, columns: Columns, chat: ChatRow, limit: number): WhatsAppMessage[] {
   const select = ['m.Z_PK AS pk', 'm.ZISFROMME AS fromMe', 'm.ZTEXT AS text', 'm.ZMESSAGEDATE AS at'];
   const joins: string[] = [];
   if (has(columns, 'ZWAMESSAGE', 'ZMESSAGETYPE')) select.push('m.ZMESSAGETYPE AS type');
@@ -230,10 +229,10 @@ function readMessages(
   const rows = db
     .prepare(
       `SELECT ${select.join(', ')} FROM ZWAMESSAGE m ${joins.join(' ')}
-       WHERE m.ZCHATSESSION = ? AND m.ZMESSAGEDATE >= ?
+       WHERE m.ZCHATSESSION = ?
        ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?`
     )
-    .all(chat.pk, isoToCoreData(sinceMs), limit) as Record<string, unknown>[];
+    .all(chat.pk, limit) as Record<string, unknown>[];
 
   const messages: WhatsAppMessage[] = [];
   for (const row of rows.reverse()) {
@@ -318,8 +317,9 @@ export function createWhatsAppMacAdapter(options: {
           if (wanted && !wanted.has(chat.chat.id)) continue;
           const lastMs = chat.chat.lastMessageAt ? Date.parse(chat.chat.lastMessageAt) : NaN;
           if (Number.isFinite(lastMs) && lastMs < sinceMs) continue;
-          const messages = readMessages(db, columns, chat, sinceMs, perChat);
-          if (messages.length > 0) conversations.push({ chat: chat.chat, messages });
+          const messages = readMessages(db, columns, chat, perChat);
+          const recent = messages.some((message) => message.sentAt !== null && Date.parse(message.sentAt) >= sinceMs);
+          if (recent) conversations.push({ chat: chat.chat, messages });
         }
         return conversations;
       });
