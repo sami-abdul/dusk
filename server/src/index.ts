@@ -1,8 +1,22 @@
 import crypto from 'node:crypto';
+import { registerEnvironmentRoutes } from './t3-host/routes.js';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BRAND } from '@dusk/shared/brand';
+import { matchesDraftBodyHash, normalizeDraftReceiptBodyHash } from '@dusk/shared/decisions';
+import {
+  batchCardRestoreRequestSchema,
+  batchCardStatusRequestSchema,
+  cardDecideRequestSchema,
+  cardPriorityRequestSchema,
+  cardReplyRequestSchema,
+  cardStatusRequestSchema,
+  commsActionRequestSchema,
+  takeDefaultRequestSchema,
+  type CardExpectations,
+} from '@dusk/shared/schemas';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
@@ -20,6 +34,7 @@ import {
   settleT3Thread,
   startT3Thread,
 } from './actions/t3-dispatch.js';
+import { createHostAdapters, VoiceUnavailableError, type VoiceServiceOptions } from './adapters/index.js';
 import {
   checkLiveT3ThreadAskState,
   checkThreadExclusionStatus,
@@ -50,7 +65,9 @@ import {
 } from './collectors/t3-runtime-requests.js';
 import { restoreTimelineLinks } from './collectors/t3-sign-in-links.js';
 import { mutateLinearIssue, mutatePlaneIssue } from './collectors/trackers.js';
-import { isExcludedThreadTitle, loadConfig } from './config.js';
+import { isExcludedThreadTitle, loadConfig, matchWorkspace } from './config.js';
+import { registerTrackerWorkstreamsRoutes } from './workstreams/routes.js';
+import { CACHE_MS as WORKSTREAMS_REFRESH_MS, type TrackerDependencies } from './workstreams/service.js';
 import { normalizeCommsChannel, Store } from './db.js';
 import { AutomationService, automationSettingsPatch, isAutomationTask } from './services/automation.js';
 import {
@@ -75,11 +92,30 @@ import {
   ProviderCatalogService,
   type ProviderCatalogEntry,
 } from './services/provider-catalog.js';
-import { isValidPushEndpoint, PushService } from './services/push.js';
+import { isValidPushEndpoint } from './services/push.js';
+import {
+  applyQuietHours,
+  maintenanceToAutomationPatch,
+  OnboardingApplyError,
+  OnboardingAwarePushService,
+  OnboardingScanner,
+  OnboardingStore,
+  registerOnboardingRoutes,
+} from './onboarding/index.js';
 import { inspectT3Result, pendingRequestIdentity, T3McpClient, type T3McpTransport } from './services/t3-mcp.js';
 import { VoiceBusyError, VoiceService } from './services/voice.js';
+import {
+  createConnectorRuntime,
+  oauthCorrelationCookieName,
+  registerConnectorRoutes,
+  type CreateConnectorRuntimeOptions,
+} from './connectors/index.js';
 import { SyncEngine } from './sync.js';
-import type { CommsItem, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent } from './types.js';
+import type {
+  CommsItem, HealthResponse, InboxCard, RuntimeConfig, ThreadMessageItem, TimelineUpdatedEvent,
+} from './types.js';
+import { registerContextRoutes } from './contexts/routes.js';
+import { ContextService } from './contexts/service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -87,19 +123,7 @@ const MAX_SSE_CLIENTS = 20;
 const FAST_T3_WATCH_INTERVAL_MS = 2500;
 const modelOptions = z.custom<Record<string, string>>(isValidT3Options, 'Invalid model options').optional();
 
-const cardStatus = z.enum(['open', 'snoozed', 'done', 'hidden']);
-const expectedCardState = z.object({
-  status: cardStatus.optional(),
-  updatedAt: z.string().nullable().optional(),
-  askMessageId: z.string().max(200).nullable().optional(),
-});
-const cardExpectations = z.object({
-  expectedStatus: expectedCardState.shape.status,
-  expectedUpdatedAt: expectedCardState.shape.updatedAt,
-  expectedAskMessageId: expectedCardState.shape.askMessageId,
-});
-
-function matchesCardExpectations(card: InboxCard, expected: z.infer<typeof cardExpectations>): boolean {
+function matchesCardExpectations(card: InboxCard, expected: CardExpectations): boolean {
   return (expected.expectedStatus === undefined || card.status === expected.expectedStatus) &&
     (expected.expectedUpdatedAt === undefined || card.updatedAt === expected.expectedUpdatedAt) &&
     (expected.expectedAskMessageId === undefined || (card.askMessageId ?? null) === expected.expectedAskMessageId);
@@ -423,19 +447,6 @@ function clientRequestKey(clientRequestId: string | undefined, ...scope: string[
   return [...scope.map(encodeURIComponent), clientRequestId].join(':');
 }
 
-function normalizeDraftReceiptBodyHash(body: string): string {
-  return crypto
-    .createHash('sha256')
-    .update(body.trim().replace(/\s+/g, ' '))
-    .digest('hex');
-}
-
-function matchesDraftBodyHash(text: string, hash: string): boolean {
-  const expected = hash.toLowerCase().replace(/^sha256:/, '');
-  return crypto.createHash('sha256').update(text).digest('hex') === expected ||
-    normalizeDraftReceiptBodyHash(text) === expected;
-}
-
 function cardDraft({ metadata }: InboxCard) {
   const { draftId, commsId, draftContact, recipient, contact, draftChannel, draftBody, draftText } = metadata;
   return {
@@ -539,18 +550,33 @@ export async function createApp(opts?: {
   webDistDir?: string;
   disableTimer?: boolean;
   fastWatchIntervalMs?: number;
+  voiceOptions?: VoiceServiceOptions;
   configOverride?: Partial<RuntimeConfig>;
+  trackerDeps?: Omit<TrackerDependencies, 'config'>;
   mcpTransport?: T3McpTransport;
   catalogTtlMs?: number;
+  /** Open onboarding on load for a brand-new install. Fixtures that seed data after startup pass false. */
+  onboardingAutoStart?: boolean;
+  connectors?: Partial<
+    Pick<
+      CreateConnectorRuntimeOptions,
+      'vaultDir' | 'masterKey' | 't3McpProvider' | 't3ApiBaseUrl' | 'oauthTransport' | 'probeTransport' | 'env' | 'now'
+    >
+  >;
 }) {
   const config: RuntimeConfig = { ...loadConfig(), ...(opts?.configOverride ?? {}) };
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
   const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
   const store = new Store(dbPath);
-  const push = new PushService(store, config, dbPath === ':memory:' ? null : dataDir);
-  const voice = new VoiceService(REPO_ROOT);
-  const sync = new SyncEngine(store, config, push, voice);
+  // Before any sync writes, so a database that already held live usage is recognised as existing.
+  const onboarding = new OnboardingStore(store, { autoStartFreshInstall: opts?.onboardingAutoStart ?? true });
+  applyQuietHours(config, onboarding.committedPreferences());
+  const push = new OnboardingAwarePushService(store, config, dbPath === ':memory:' ? null : dataDir, onboarding);
+  const voice = new VoiceService(REPO_ROOT, opts?.voiceOptions);
+  const hostAdapters = createHostAdapters(config, voice);
+  const contexts = new ContextService(store, config);
+  const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
   const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
 
@@ -885,6 +911,10 @@ export async function createApp(opts?: {
     return payload;
   });
 
+  // Set once the connectors runtime exists. Until then no OAuth callback can pass the token gate.
+  let oauthCallbackCorrelated: (connectorId: string, state: string | undefined, cookie: string | undefined) => boolean =
+    () => false;
+
   // Strict origin / cross-site fetch guard + optional bearer/cookie token on all /api/* endpoints
   app.addHook('onRequest', async (req, reply) => {
     const rawPath = req.url.split('?')[0] ?? '';
@@ -909,7 +939,11 @@ export async function createApp(opts?: {
     }
 
     const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
-    if (secFetchSite === 'cross-site') {
+    const oauthCallback =
+      req.method === 'GET' ? /^\/api\/connectors\/([a-z0-9-]+)\/oauth\/callback$/.exec(decodedPath) : null;
+    const isOAuthNavigateCallback =
+      Boolean(oauthCallback) && String(req.headers['sec-fetch-mode'] ?? '').toLowerCase() === 'navigate';
+    if (secFetchSite === 'cross-site' && !isOAuthNavigateCallback) {
       return reply.code(403).send({ error: 'Cross-site API request rejected' });
     }
     const origin = req.headers.origin;
@@ -919,7 +953,10 @@ export async function createApp(opts?: {
     if (
       config.apiToken &&
       decodedPath !== '/api/health' &&
-      decodedPath !== '/api/auth/session'
+      decodedPath !== '/api/auth/session' &&
+      // The phone has no session before it pairs. The single-use pairing code it posts is the
+      // credential, the route is rate limited, and a redeem returns no token.
+      !(req.method === 'POST' && decodedPath === '/api/onboarding/mobile-pair-redeem')
     ) {
       const authHeader = req.headers.authorization ?? '';
       const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
@@ -929,7 +966,18 @@ export async function createApp(opts?: {
       const cookieOk =
         Boolean(cookies.command_inbox_session) &&
         timingSafeEquals(cookies.command_inbox_session, expectedCookie);
-      if (!bearerOk && !cookieOk) {
+      // The provider's redirect back is a cross-site navigation, so the SameSite=Strict session
+      // cookie is not sent. The callback passes only with the HttpOnly correlation cookie that the
+      // authenticated start route set for this exact pending state.
+      const connectorId = oauthCallback?.[1];
+      const correlated =
+        Boolean(connectorId) &&
+        oauthCallbackCorrelated(
+          connectorId!,
+          new URLSearchParams(req.url.split('?')[1] ?? '').get('state') ?? undefined,
+          cookies[oauthCorrelationCookieName(connectorId!)]
+        );
+      if (!bearerOk && !cookieOk && !correlated) {
         return reply.code(401).send({ error: 'Unauthorized' });
       }
     }
@@ -969,6 +1017,9 @@ export async function createApp(opts?: {
     sendEvent: (event: string, payload: unknown) => void;
     cleanup: () => void;
   }>();
+  const environments = registerEnvironmentRoutes(app, {
+    config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
+  });
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
     for (const client of Array.from(sseClients)) {
       client.sendEvent('catalog', { providers });
@@ -1465,10 +1516,11 @@ export async function createApp(opts?: {
   };
 
   // Health probe
-  app.get('/api/health', async () => ({
+  app.get('/api/health', async (): Promise<HealthResponse> => ({
     ok: true,
     syncedAt: sync.buildSnapshot().syncedAt,
     authRequired: Boolean(config.apiToken),
+    capabilities: hostAdapters.capabilities(),
   }));
 
   // Optional token session exchange (sets HttpOnly SameSite=Strict cookie for fetch + EventSource)
@@ -1490,11 +1542,24 @@ export async function createApp(opts?: {
     return { ok: true, authRequired: true };
   });
 
-  // Full live snapshot
-  app.get('/api/snapshot', async (_req, reply) => {
-    reply.header('Cache-Control', 'private, no-store');
-    return sync.buildSnapshot();
+  registerTrackerWorkstreamsRoutes(app, {
+    config, contexts, workspaceForRepo: repo => matchWorkspace(config, repo),
+    broadcast: (event) => {
+      for (const client of Array.from(sseClients)) client.sendEvent('workstreams_updated', event);
+    },
+    listening: () => sseClients.size > 0,
+    refreshMs: opts?.disableTimer ? 0 : WORKSTREAMS_REFRESH_MS,
+    ...opts?.trackerDeps,
   });
+
+  // Full live snapshot. `?includeHidden=1` returns the rows of hidden contexts too.
+  app.get('/api/snapshot', async (req, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const { includeHidden } = req.query as { includeHidden?: string };
+    return sync.buildSnapshot({ includeHidden: includeHidden === '1' || includeHidden === 'true' });
+  });
+
+  registerContextRoutes(app, { contexts, sync });
 
   const automation = new AutomationService(store, config, () => sync.emitSnapshot());
   let automationInterval: NodeJS.Timeout | undefined;
@@ -1528,6 +1593,42 @@ export async function createApp(opts?: {
       taskId: z.string().refine(isAutomationTask, 'Unknown automation task').optional(),
     }).strict().parse(req.body ?? {});
     return automation.run(taskId);
+  });
+
+  registerOnboardingRoutes(app, {
+    store: onboarding,
+    scanner: new OnboardingScanner({
+      config,
+      store,
+      machineThreads: () => environments.threadLists(),
+      getCatalog: async () => {
+        const { providers, changed } = await catalogService.getCatalog(store);
+        if (changed) broadcastCatalog(providers);
+        return providers;
+      },
+      currentMaintenance: () => {
+        const { provider, model, effort } = automation.settings;
+        return { provider, model, effort };
+      },
+    }),
+    config,
+    onCommit: async (preferences) => {
+      applyQuietHours(config, preferences);
+      const maintenance = maintenanceToAutomationPatch(preferences.maintenanceModel);
+      if (maintenance) {
+        automation.update(automationSettingsPatch.parse(maintenance));
+        configureAutomationTimer();
+      }
+      sync.emitSnapshot();
+      // T3 servers picked on the tools screen are turned on now, the same as one tap in Settings.
+      // OAuth accounts wait for their own consent screen in Settings, Connectors.
+      const failed = await connectorRuntime.t3McpReuse.reuseServers(preferences.connectorIntents.reuseT3);
+      if (failed.length > 0) {
+        throw new OnboardingApplyError(
+          `Your choices are saved, but ${failed.join(', ')} could not be turned on. Turn them on in Settings, Connectors.`
+        );
+      }
+    },
   });
 
   // Manual sync trigger
@@ -1614,35 +1715,7 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/reply', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = z
-      .object({
-        message: z.string().max(8000).trim().min(1),
-        clientRequestId: z.string().trim().min(1).max(200).optional(),
-        markDone: z.boolean().optional().default(true),
-        confirmSent: z.boolean().optional().default(false),
-        confirmNotDelivered: z.boolean().optional().default(false),
-        lane: z.enum(['min', 'max']).nullable().optional(),
-        expectedAskMessageId: z.string().max(200).nullable().optional(),
-        expectedQuestionsHash: z.string().min(1).max(128).nullable().optional(),
-        expectedBodyHash: z.string().min(1).max(128).optional(),
-        expectedDraftBody: z.string().max(50_000).optional(),
-        expectedDraftId: z.string().max(256).nullable().optional(),
-        expectedDraftContact: z.string().max(256).nullable().optional(),
-        expectedDraftChannel: z.string().max(128).nullable().optional(),
-        expectedItems: z.array(z.object({
-          ask: z.string(),
-          context: z.string().nullable().optional(),
-          defaultAction: z.string().optional().default(''),
-          deadlinePkt: z.string().nullable().optional(),
-        })).max(64).optional(),
-        expectedItemHashes: z.array(z.string()).max(64).optional(),
-        attachments: z
-          .array(z.object({ path: z.string().min(1).max(512) }))
-          .max(10)
-          .optional()
-          .default([]),
-      })
-      .parse(req.body);
+    const body = cardReplyRequestSchema.parse(req.body);
 
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another reply or decision is already in flight for this card' });
@@ -1992,7 +2065,7 @@ export async function createApp(opts?: {
             detail: err instanceof Error ? err.message : String(err),
           });
         }
-        const res = await dispatchToT3Thread(config, card.threadId, finalMessage);
+        const res = await environments.localReply(card.threadId, finalMessage);
         messageId = extractDispatchedMessageId(res.stdout);
         const preDelivery = res.failedBeforeDelivery === true && !res.timedOut && !messageId;
         try {
@@ -2138,38 +2211,7 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/decide', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = z
-      .object({
-        decisions: z
-          .array(
-            z.object({
-              index: z.number().int().min(0).max(50),
-              choice: z.enum(['default', 'approve', 'override', 'hold', 'defer', 'done'])
-                .transform((choice) => choice === 'defer' ? 'hold' as const : choice),
-              awaitOperator: z.boolean().optional(),
-              overrideText: z.string().max(4000).optional(),
-              expectedDefaultAction: z.string().max(4000).optional(),
-              expectedAsk: z.string().max(4000).optional(),
-              expectedContext: z.string().max(4000).nullable().optional(),
-              expectedItemHash: z.string().max(64).optional(),
-              expectedPriorAnsweredAt: z.string().max(128).nullable().optional(),
-            })
-          )
-          .max(50)
-          .default([]),
-        note: z.string().max(8000).optional(),
-        lane: z.enum(['min', 'max']).nullable().optional(),
-        expectedAskMessageId: z.string().max(200).nullable().optional(),
-        attachments: z
-          .array(z.object({ path: z.string().min(1).max(512) }))
-          .max(10)
-          .optional()
-          .default([]),
-        markDone: z.boolean().optional(),
-        clientRequestId: z.string().min(1).max(128).optional(),
-        confirmNotDelivered: z.boolean().optional().default(false),
-      })
-      .parse(req.body);
+    const body = cardDecideRequestSchema.parse(req.body);
 
     const rejectNativeDecision = (current: InboxCard) => reply.code(409).send({
       error: 'Native T3 requests cannot be answered through /decide. Use the prompt controls above or open the thread in T3.',
@@ -2360,24 +2402,7 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/take-default', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = z
-      .object({
-        expectedAskMessageId: z.string().max(200).nullable().optional(),
-        expectedItems: z
-          .array(
-            z.object({
-              index: z.number().int().min(0).max(50),
-              expectedAsk: z.string().max(4000).optional(),
-              expectedContext: z.string().max(4000).nullable().optional(),
-              expectedDefaultAction: z.string().max(4000).optional(),
-              expectedItemHash: z.string().max(64).optional(),
-            })
-          )
-          .max(50)
-          .optional(),
-      })
-      .optional()
-      .parse(req.body ?? {});
+    const body = takeDefaultRequestSchema.parse(req.body ?? {});
     if (inFlightCardMutations.has(id)) {
       return reply.code(409).send({ error: 'Another decision is already in flight for this card' });
     }
@@ -2626,21 +2651,7 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/status', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = cardExpectations
-      .extend({
-        status: cardStatus,
-        expectedResolutionNote: z.string().nullable().optional(),
-        snoozedUntil: z.string().datetime().nullable().optional(),
-        note: z.string().max(1000).nullable().optional(),
-        rememberRule: z
-          .object({
-            matchField: z.enum(['thread_id', 'source', 'sender', 'keyword', 'kind']),
-            matchValue: z.string().min(1).max(200),
-            reason: z.string().min(1).max(300),
-          })
-          .optional(),
-      })
-      .parse(req.body);
+    const body = cardStatusRequestSchema.parse(req.body);
 
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
@@ -2693,17 +2704,7 @@ export async function createApp(opts?: {
   });
 
   app.post('/api/cards/batch-status', async (req, reply) => {
-    const body = z
-      .object({
-        ids: z.array(z.string().min(1).max(120)).min(1).max(200),
-        expectedCardStates: z.record(expectedCardState).optional(),
-        expectedAskMessageIds: z.record(z.string().max(200).nullable()).optional(),
-        status: cardStatus,
-        expectedAskMessageId: expectedCardState.shape.askMessageId,
-        snoozedUntil: z.string().datetime().nullable().optional(),
-        note: z.string().max(500).nullable().optional(),
-      })
-      .parse(req.body);
+    const body = batchCardStatusRequestSchema.parse(req.body);
 
     if (body.status === 'snoozed' && !body.snoozedUntil) {
       return reply.code(400).send({ error: 'snoozedUntil is required when batch-snoozing cards' });
@@ -2755,25 +2756,7 @@ export async function createApp(opts?: {
   });
 
   app.post('/api/cards/batch-restore', async (req, reply) => {
-    const body = z
-      .object({
-        entries: z
-          .array(
-            z.object({
-              id: z.string().min(1).max(120),
-              status: z.enum(['open', 'snoozed', 'done', 'hidden']),
-              snoozedUntil: z.string().max(128).nullable().optional(),
-              resolvedAt: z.string().max(128).nullable().optional(),
-              resolutionNote: z.string().max(16000).nullable().optional(),
-              expectedStatus: z.enum(['open', 'snoozed', 'done', 'hidden']).optional(),
-              expectedSnoozedUntil: z.string().max(128).nullable().optional(),
-              expectedResolutionNote: z.string().max(16000).nullable().optional(),
-            })
-          )
-          .min(1)
-          .max(200),
-      })
-      .parse(req.body);
+    const body = batchCardRestoreRequestSchema.parse(req.body);
 
     const { restoredCount, skippedCount } = store.restoreCardStates(
       body.entries.map((e) => ({
@@ -2807,12 +2790,7 @@ export async function createApp(opts?: {
 
   app.post('/api/cards/:id/priority', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = cardExpectations
-      .extend({
-        priority: z.enum(['urgent', 'high', 'normal', 'low']),
-        remember: z.boolean().optional().default(true),
-      })
-      .parse(req.body);
+    const body = cardPriorityRequestSchema.parse(req.body);
 
     const card = store.getCardById(id);
     if (!card) return reply.code(404).send({ error: 'Card not found' });
@@ -2961,7 +2939,7 @@ export async function createApp(opts?: {
       if (inFlightThreadStartRequests.has(startRequestKey) ||
           !reserveRequest(startRequestKey, { retryUncertain: body.confirmNotDelivered })) {
         return reply.code(409).send({
-          error: 'This workstream launch was already submitted. Check Workstreams before retrying.',
+          error: 'This workstream launch was already submitted. Check T3 before retrying.',
         });
       }
       inFlightThreadStartRequests.add(startRequestKey);
@@ -3522,7 +3500,7 @@ export async function createApp(opts?: {
         if (live.activeInputCount !== 1) {
           releaseClaim();
           return reply.code(409).send({
-            error: 'Multiple native T3 prompts are waiting on this thread, so Command Inbox cannot target one safely via CLI. Open the thread in T3 to answer.',
+            error: `Multiple native T3 prompts are waiting on this thread, so ${BRAND.name} cannot target one safely via CLI. Open the thread in T3 to answer.`,
             requiresT3Action: true, threadLink,
           });
         }
@@ -3667,19 +3645,7 @@ export async function createApp(opts?: {
 
   const handleCommsAction = async (req: FastifyRequest, reply: FastifyReply) => {
     const { id } = req.params as { id: string };
-    const body = z
-      .object({
-        action: z.enum(['approved_sent', 'archive', 'request_revision']),
-        revisionNote: z.string().max(4000).optional(),
-        expectedBodyHash: z.string().min(1).max(128).optional(),
-        expectedContact: z.string().max(256).nullable().optional(),
-        expectedChannel: z.string().max(128).nullable().optional(),
-        expectedEventId: z.string().max(256).nullable().optional(),
-        expectedLastInboundAt: z.string().max(128).nullable().optional(),
-        clientRequestId: z.string().min(1).max(128).optional(),
-        confirmNotDelivered: z.boolean().optional().default(false),
-      })
-      .parse(req.body);
+    const body = commsActionRequestSchema.parse(req.body);
 
     if (inFlightCommsMutations.has(id)) {
       return reply.code(409).send({ error: 'Another action is already in flight for this conversation' });
@@ -4257,15 +4223,48 @@ export async function createApp(opts?: {
           ? 'mp4'
           : 'webm';
     try {
-      const result = await voice.transcribeBuffer(buf, ext);
+      const result = await hostAdapters.voice.transcribe(buf, ext);
       return { ok: true, ...result };
     } catch (err) {
+      if (err instanceof VoiceUnavailableError) {
+        return reply.code(503).send({ error: err.message, capability: 'voice' });
+      }
       if (err instanceof VoiceBusyError) {
         return reply.code(429).send({ error: err.message });
       }
       return reply.code(500).send({ error: 'Voice transcription failed' });
     }
   });
+
+  // ---- Consent-First Connectors Platform (Phase 4) ----
+
+  let connectorDefaultOrigin = `http://${config.host}:${config.port}`;
+  try {
+    connectorDefaultOrigin = new URL(config.tailscaleUrl).origin;
+  } catch {
+    // fallback to loopback host/port origin
+  }
+  const connectorRuntime = createConnectorRuntime({
+    db: store.db,
+    vaultDir:
+      opts?.connectors?.vaultDir !== undefined
+        ? opts.connectors.vaultDir
+        : dbPath === ':memory:'
+          ? null
+          : path.join(dataDir, 'connectors'),
+    allowedOrigins,
+    defaultOrigin: connectorDefaultOrigin,
+    masterKey: opts?.connectors?.masterKey,
+    t3McpProvider: opts?.connectors?.t3McpProvider,
+    t3ApiBaseUrl: opts?.connectors?.t3ApiBaseUrl,
+    oauthTransport: opts?.connectors?.oauthTransport,
+    probeTransport: opts?.connectors?.probeTransport,
+    env: opts?.connectors?.env,
+    now: opts?.connectors?.now,
+  });
+  oauthCallbackCorrelated = (connectorId, state, cookie) =>
+    connectorRuntime.oauthManager.matchesCorrelation(connectorId, state, cookie);
+  registerConnectorRoutes(app, connectorRuntime);
 
   // Serve built frontend when web/dist exists
   const webDist = path.resolve(opts?.webDistDir ?? path.join(REPO_ROOT, 'web', 'dist'));
@@ -4351,7 +4350,7 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
     try {
       await app.close();
     } catch {
-      console.error('Command Inbox shutdown failed');
+      console.error(`${BRAND.name} shutdown failed`);
       process.exitCode = 1;
     } finally {
       process.off('SIGTERM', shutdown);
@@ -4367,5 +4366,5 @@ if (isMain) {
   const { app, config } = await createApp();
   installShutdownHandlers(app);
   await app.listen({ port: config.port, host: config.host });
-  console.log(`Command Inbox listening on http://${config.host}:${config.port}`);
+  console.log(`${BRAND.name} listening on http://${config.host}:${config.port}`);
 }

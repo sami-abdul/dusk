@@ -1,0 +1,1879 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { createApp } from '../index.js';
+import { ConnectLogin } from '../t3-host/connect.js';
+import { EnvironmentStore } from '../t3-host/store.js';
+import { RouteManager, selectRoute } from '../t3-host/route-manager.js';
+import { reconnectDelay, RpcClient } from '../t3-host/rpc-client.js';
+import * as transport from '../t3-host/transport.js';
+import { AuthError, routeOrder, type Environment, type Route, type ShellThread } from '../t3-host/types.js';
+import type { DashboardSnapshot, InboxCard } from '../types.js';
+
+const cleanup: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  for (const f of cleanup.splice(0).reverse()) await f();
+});
+function temporary() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'environments-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+const date = '2026-01-01T00:00:00.000Z';
+const routes = (): Route[] => routeOrder.map((kind) => ({
+  kind, origin: null, latencyMs: null, mode: 'rpc', health: 'unknown', successes: 0, checkedAt: null, lastSuccessAt: null,
+}));
+function machine(id = 'workstation-alpha'): Environment {
+  return { id, name: id, kind: 'desktop', routes: routes(), preferredRoute: null, activeRoute: null,
+    enabled: true, localFallback: false, linkOut: 'app', addedAt: date, t3Version: null, switchedAt: 0 };
+}
+const session = () => ({ token: randomUUID(), scopes: ['orchestration:read', 'orchestration:operate'], expiresAt: Date.now() + 60_000 });
+
+describe('Route selection', () => {
+  it('fails over in fixed order and returns only after three consecutive successes and a cooldown', async () => {
+    const host = machine();
+    const down = new Set<string>();
+    const manager = new RouteManager(host, async (r) => { if (down.has(r.kind)) throw new Error(); }, vi.fn());
+    for (const kind of routeOrder) {
+      await manager.refresh();
+      expect(host.activeRoute).toBe(kind);
+      if (kind !== 't3_connect') down.add(kind);
+    }
+    down.delete('local');
+    await manager.refresh();
+    expect(host.activeRoute).toBe('t3_connect');
+    down.add('local');
+    await manager.refresh();
+    down.clear();
+    await manager.refresh();
+    await manager.refresh();
+    expect(selectRoute(host, host.switchedAt + 16_000)).toBe('t3_connect');
+    await manager.refresh();
+    expect(selectRoute(host, host.switchedAt + 14_999)).toBe('t3_connect');
+    expect(selectRoute(host, host.switchedAt + 15_000)).toBe('local');
+    host.preferredRoute = 'tailscale';
+    manager.select(true);
+    expect(host.activeRoute).toBe('tailscale');
+    manager.drop(host.routes[2]);
+    expect(host.activeRoute).toBe('local');
+    host.preferredRoute = null;
+    manager.select(true);
+    expect(host.activeRoute).toBe('local');
+  });
+
+  it('bounds a hung probe, coalesces refreshes and ignores the result after a socket drop', async () => {
+    const host = machine();
+    const probe = vi.fn(async (r: Route) => {
+      if (r.kind === 'lan') throw new AuthError();
+      if (r.kind === 'local') return new Promise<void>(() => {});
+    });
+    const manager = new RouteManager(host, probe, vi.fn(), 25);
+    const check = manager.refresh();
+    expect(manager.refresh()).toBe(check);
+    manager.drop(host.routes[2]);
+    await check;
+    expect(host.routes.map((r) => r.health)).toEqual(['offline', 'unauthorized', 'offline', 'healthy']);
+    expect(host.activeRoute).toBe('t3_connect');
+    expect(host.routes[3].latencyMs).toBeGreaterThanOrEqual(0);
+    host.enabled = false;
+    manager.select();
+    await manager.refresh();
+    expect(host.activeRoute).toBeNull();
+    expect(probe).toHaveBeenCalledTimes(4);
+  });
+  it('caps reconnection delays and jitters concurrent retries', () => {
+    expect(reconnectDelay(0, () => 0)).toBe(300);
+    expect(reconnectDelay(1, () => 0.5)).toBe(700);
+    expect(reconnectDelay(80, () => 1)).toBe(30000);
+  });
+});
+
+describe('Trust boundaries', () => {
+  it.each(['file:///etc', 'https://user:pass@workstation.local', 'http://10.0.0.1/path',
+    'http://169.254.169.254', 'http://[::1]', 'http://127.0.0.2', 'http://2130706434', 'http://0.0.0.0',
+    'http://192.168.0.1:22', 'https://example.invalid', 'https://workstation.local?token=',
+    'http://100.100.100.100', 'https://168.63.129.16'])('refuses unsafe targets %s', (url) => {
+    expect(() => transport.target(url)).toThrow();
+  });
+  it('accepts the hosted and app link formats and classifies routes without trusting URL credentials', () => {
+    const code = randomUUID();
+    const url = 'https://dev-laptop.local:3773';
+    const link = 'https://app.t3.codes/pair?host=' + encodeURIComponent(url) + '#token=' + code;
+    expect(transport.directTarget({ mode: 'direct', link }).target).toEqual({ origin: url, kind: 'lan' });
+    const nested = 't3code://pair?pairingUrl=' + encodeURIComponent(link);
+    expect(transport.directTarget({ mode: 'direct', link: nested }).credential === code).toBe(true);
+    expect(transport.target('https://100.77.12.3:3373').kind).toBe('tailscale');
+    expect(transport.target('https://dev-laptop.example.ts.net').kind).toBe('tailscale');
+    expect(() => transport.directTarget({ mode: 'direct', link, code })).toThrow();
+    expect(() => transport.target('http://app.t3.codes', 't3_connect')).toThrow();
+    expect(() => transport.target('https://app.t3.codes.example.invalid', 't3_connect')).toThrow();
+  });
+
+  it('stores a single host with per-origin authenticated ciphertext across restart and wipes all credentials', () => {
+    const dbPath = path.join(temporary(), 'inbox.sqlite');
+    let db = new DatabaseSync(dbPath);
+    const store = new EnvironmentStore(db, dbPath);
+    const host = machine();
+    host.routes = host.routes.slice(1, 3);
+    host.routes[0].origin = 'https://workstation.local';
+    host.routes[1].origin = 'https://workstation.example.ts.net';
+    const first = session();
+    const second = session();
+    store.pair(host, 'lan', first);
+    host.preferredRoute = host.activeRoute = 'tailscale';
+    host.routes[1].latencyMs = 4;
+    store.pair(host, 'tailscale', second);
+    db.close();
+    expect(statSync(dbPath + '.t3-key').mode & 0o777).toBe(0o600);
+    for (const auth of [first, second]) expect(readFileSync(dbPath).includes(auth.token)).toBe(false);
+    db = new DatabaseSync(dbPath);
+    cleanup.push(() => db.close());
+    const reopened = new EnvironmentStore(db, dbPath);
+    expect(reopened.list()).toEqual([host]);
+    expect(reopened.session(host, 'lan').token === first.token).toBe(true);
+    expect(reopened.session(host, 'tailscale').token === second.token).toBe(true);
+    host.routes[0].origin = 'http://workstation.local';
+    expect(() => reopened.session(host, 'lan')).toThrow(AuthError);
+    reopened.forget(host.id);
+    expect(reopened.list()).toEqual([]);
+    expect(db.prepare('SELECT * FROM t3_route_sessions').all()).toEqual([]);
+  });
+
+  it('keeps the device grant and account tokens server-side and binds a Connect bootstrap to a selected host', async () => {
+    vi.useFakeTimers();
+    const login = new ConnectLogin(randomUUID());
+    const code = randomUUID(), account = randomUUID(), access = randomUUID(), secret = randomUUID();
+    const host = { environmentId: 'dev-laptop', label: 'Dev laptop' };
+    vi.spyOn(transport, 'checkedJson').mockResolvedValueOnce({
+      device_code: code, user_code: randomUUID(), verification_uri: 'https://app.t3.codes/sign-in', expires_in: 300, interval: 2,
+    }).mockResolvedValueOnce({ environments: [{ ...host, credential: secret }] })
+      .mockResolvedValueOnce({ access_token: access, token_type: 'DPoP' })
+      .mockResolvedValueOnce({ environmentId: host.environmentId, endpoint: { httpBaseUrl: 'https://host.t3.codes' }, credential: secret });
+    vi.spyOn(transport, 'requestJson').mockResolvedValueOnce({ status: 400, data: { error: 'slow_down' } })
+      .mockResolvedValueOnce({ status: 200, data: { access_token: account } });
+    const abort = new AbortController().signal;
+    const handle = await login.start(abort);
+    expect(await login.poll(handle.flowId, abort)).toEqual({ retryMs: 2000 });
+    vi.advanceTimersByTime(2000);
+    expect(await login.poll(handle.flowId, abort)).toEqual({ retryMs: 7000 });
+    vi.advanceTimersByTime(7000);
+    const linked = await login.poll(handle.flowId, abort);
+    expect(linked).toEqual({ machines: [host] });
+    await expect(login.bootstrap(handle.flowId, 'home-lab', abort)).rejects.toThrow(AuthError);
+    const result = await login.bootstrap(handle.flowId, host.environmentId, abort);
+    expect(result.target.kind).toBe('t3_connect');
+    expect(result.credential === secret).toBe(true);
+    for (const value of [secret, code, access, account, result.key]) {
+      expect(JSON.stringify([handle, linked]).includes(value)).toBe(false);
+    }
+    login.finish(handle.flowId);
+    await expect(login.poll(handle.flowId, abort)).rejects.toThrow('expired');
+  });
+});
+
+const ask = { id: 'ask-id', role: 'assistant' as const, updatedAt: date, text: 'NEEDS YOU\nNeeds operator: Pick a colour\nDefault: wait' };
+const row: ShellThread = { id: 'same-thread', title: 'Build a layout', status: 'completed', providerInstanceId: 'provider',
+  modelSelection: { model: 'model-1' }, updatedAt: date, latestVisibleMessage: ask, createdBy: 'user' };
+const catalog = { instanceId: 'provider', driver: 'test', enabled: true, status: 'ready', models: [{ slug: 'model-1', name: 'First' }] };
+
+async function mockServer(id: string) {
+  const auth = session();
+  const code = randomUUID();
+  const tickets = new Set<string>();
+  const state = { lastMessage: ask, messages: null as object[] | null, reads: 0, reject: false, sockets: 0, acks: 0,
+    pings: 0, answerHeartbeat: true, sent: [] as Record<string, unknown>[],
+    /** What a full read says about the thread and its runs, when a test sets them. */
+    thread: null as object | null, runs: [] as object[],
+    /** Fields the thread list's first snapshot sets on the thread, when a test sets them. */
+    shell: null as object | null,
+    /** Runs while T3 answers a full read, before the answer goes out. */
+    beforeRead: null as (() => void) | null };
+  const server = createServer(async (req, res) => {
+    const respond = (data: unknown, status = 200) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    if (req.url === '/.well-known/t3/environment') return respond({
+      environmentId: id, label: id, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2,
+    });
+    if (req.url === '/oauth/token') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const params = new URLSearchParams(body);
+      if (params.get('subject_token') === code && params.get('scope') === auth.scopes.join(' ')) {
+        return respond({ access_token: auth.token, token_type: 'Bearer', expires_in: 60, scope: auth.scopes.join(' ') });
+      }
+    }
+    if (!state.reject && req.headers.authorization === 'Bearer ' + auth.token) {
+      if (req.url === '/api/auth/session') return respond({ authenticated: true, scopes: auth.scopes, token: auth.token });
+      if (req.url === '/api/auth/websocket-ticket/rpc' && req.method === 'POST') {
+        const ticket = randomUUID();
+        tickets.add(ticket);
+        return respond({ ticket, expiresAt: new Date(Date.now() + 60000).toISOString() });
+      }
+    }
+    respond({ error: auth.token }, 401);
+  });
+  const ws = new WebSocketServer({ server, path: '/ws' });
+  let socket: WebSocket;
+  const ids = new Map<string, string>();
+  function update(tag: string, ...values: object[]) {
+    socket.send(JSON.stringify({ _tag: 'Chunk', requestId: ids.get(tag), values }));
+  }
+  ws.on('connection', (client, req) => {
+    const params = new URL(req.url!, 'http://localhost').searchParams;
+    if (!tickets.delete(params.get('wsTicket')!) || params.get('clientSurface') !== 'web' ||
+        params.get('orchestrationProtocol') !== '2') return client.terminate();
+    socket = client;
+    state.sockets++;
+    client.on('message', (data) => {
+      const frame = JSON.parse(data.toString());
+      if (frame._tag === 'Ack') { state.acks++; return; }
+      if (frame._tag === 'Ping') {
+        state.pings++;
+        if (state.answerHeartbeat) client.send(JSON.stringify({ _tag: 'Pong' }));
+        return;
+      }
+      if (frame._tag !== 'Request') return;
+      const config = { environment: { environmentId: id }, providers: [{ ...catalog, token: auth.token }],
+        directEndpoints: [{ kind: 'tailnet', httpBaseUrl: 'https://workstation.example.ts.net' }] };
+      ids.set(frame.tag, frame.id);
+      if (frame.tag === 'orchestration.subscribeShell') {
+        return update(frame.tag, { kind: 'snapshot', snapshot: { threads: [{ ...row, latestVisibleMessage: null, ...state.shell }] } });
+      }
+      if (frame.tag === 'subscribeServerConfig') return update(frame.tag, { type: 'snapshot', config });
+      if (frame.tag === 'orchestration.subscribeThread') return update(frame.tag,
+        { kind: 'snapshot', projection: { messages: [ask], runs: [{ id: 'queued-1', status: 'queued' }] } });
+      if (frame.tag === 'orchestration.dispatchCommand') state.sent.push(frame.payload);
+      if (frame.tag === 'orchestration.getThreadProjection') {
+        state.reads++;
+        state.beforeRead?.();
+      }
+      const value = frame.tag === 'server.getConfig' ? config :
+        frame.tag === 'orchestration.getThreadProjection'
+          ? { messages: state.messages ?? [state.lastMessage], runtimeRequests: [], runs: state.runs,
+            ...(state.thread ? { thread: state.thread } : {}) } : { sequence: 42 };
+      client.send(JSON.stringify({ _tag: 'Exit', requestId: frame.id, exit: { _tag: 'Success', value } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  cleanup.push(async () => {
+    for (const client of ws.clients) client.terminate();
+    ws.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  return { state, code, auth, update, port, origin: 'http://127.0.0.1:' + port, id, drop: () => socket.terminate() };
+}
+
+async function fixture() {
+  const host = await mockServer('dev-laptop');
+  const dir = temporary();
+  writeFileSync(path.join(dir, 'environment-id'), host.id);
+  writeFileSync(path.join(dir, 'server-runtime.json'), JSON.stringify({ port: host.port }));
+  const { app, store, sync } = await createApp({ dbPath: ':memory:', disableTimer: true,
+    configOverride: { t3EnvironmentId: host.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null } });
+  cleanup.push(async () => { await app.close(); });
+  const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url = '', payload?: object) => {
+    const res = await app.inject({ method, url: '/api/environments' + url, payload });
+    for (const secret of [host.code, host.auth.token]) expect(res.body.includes(secret)).toBe(false);
+    return { status: res.statusCode, body: res.json() };
+  };
+  const pair = async () => {
+    const res = await call('POST', '/pair', { mode: 'direct', url: host.origin, code: host.code });
+    expect(res.status).toBe(200);
+    await vi.waitFor(async () => {
+      expect((await call('GET')).body.environments[0].status).toBe('online');
+      expect((await call('GET', '/feed')).body.cards).toHaveLength(1);
+    });
+  };
+  return { host, dir, call, pair, store, sync, app };
+}
+
+describe('Authenticated RPC and environment routes', () => {
+  it('pairs a second transport with the existing host and switches back only after recovery', async () => {
+    const { call, store } = await fixture();
+    const info = { environmentId: 'workstation-alpha', label: 'Studio', platform: { machine: 'desktop' } };
+    const a = session(), b = session();
+    const outages = new Set<string>();
+    vi.spyOn(transport, 'describe').mockImplementation(async (target) => {
+      if (outages.has(target.kind)) throw new Error();
+      return info;
+    });
+    vi.spyOn(transport, 'exchange').mockResolvedValueOnce(a).mockResolvedValueOnce(b);
+    vi.spyOn(transport, 'verifySession').mockImplementation(async (_target, session) => session.scopes);
+    vi.spyOn(RpcClient.prototype, 'start').mockImplementation(() => {});
+    for (const url of ['https://workstation.local:3773', 'https://dev-laptop.example.ts.net']) {
+      expect((await call('POST', '/pair', { mode: 'direct', url, code: randomUUID() })).status).toBe(200);
+    }
+    const list = (await call('GET')).body;
+    expect(list.summary).toMatchObject({ total: 1, links: 2 });
+    expect(list.environments[0].activeRoute).toBe('lan');
+    const sessions = new EnvironmentStore(store.db, ':memory:');
+    expect(sessions.list()).toHaveLength(1);
+    expect(store.db.prepare('SELECT kind FROM t3_route_sessions').all()).toHaveLength(2);
+    outages.add('lan');
+    const refresh = async () => (await call('POST', '/probe-all')).body.environments[0].activeRoute;
+    expect(await refresh()).toBe('tailscale');
+    outages.clear();
+    expect(await refresh()).toBe('tailscale');
+    const preferred = await call('PATCH', '/workstation-alpha', { preferredRoute: 'lan' });
+    expect(preferred.body.environment.activeRoute).toBe('lan');
+    expect(JSON.stringify(preferred.body).includes(a.token)).toBe(false);
+    expect(JSON.stringify(preferred.body).includes(b.token)).toBe(false);
+  });
+
+  it('detects only the configured server, rejects unsafe pairs and keeps errors private', async () => {
+    const { call, host, app } = await fixture();
+    expect((await call('POST', '/discover-local')).body.environmentId).toBe(host.id);
+    const data = { mode: 'direct', code: host.code };
+    for (const url of ['http://169.254.169.254', 'http://127.0.0.1:1700', 'http://user:pw@localhost']) {
+      expect((await call('POST', '/pair', { ...data, url })).status).toBe(400);
+    }
+    expect((await call('POST', '/pair', { ...data, url: host.origin, environmentId: 'another' })).status).toBe(409);
+    expect((await call('POST', '/pair', { ...data, url: host.origin, code: randomUUID() })).status).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/api/environments/pair', headers: { origin: 'https://example.invalid' }, payload: data })).statusCode).toBe(403);
+    expect((await call('GET')).body.environments).toEqual([]);
+  });
+
+  it('loads asks when T3 omits message bodies and rejects a stale answer before writing', async () => {
+    const { call, pair, host } = await fixture();
+    await pair();
+    const data = (await call('GET', '/feed')).body;
+    expect(host.state.reads).toBe(1);
+    expect(data.cards[0].summary).toBe('Pick a colour');
+    host.state.lastMessage = { ...ask, id: 'different-message' };
+    const reply = await call('POST', '/' + host.id + '/reply', {
+      environmentId: host.id, cardId: data.cards[0].id, threadId: row.id, requestId: randomUUID(), text: 'Blue', confirmed: true,
+    });
+    expect(reply.status).toBe(409);
+    expect(host.state.sent).toHaveLength(0);
+    host.state.lastMessage = { ...ask, text: 'DONE', id: 'finished' };
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, latestVisibleMessage: null } });
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toHaveLength(0));
+  });
+
+  it('streams messages, runs, queued work, requests and model changes without a history reader', async () => {
+    const { host, call, pair, sync } = await fixture();
+    await pair();
+    const active = { ...row, status: 'running', activeRunId: 'run-1' };
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: active });
+    const feed = async () => (await call('GET', '/feed')).body;
+    await vi.waitFor(async () => expect((await feed()).threads[0].queuedRuns).toEqual(['queued-1']));
+    expect((await feed()).activeRuns[0]).toMatchObject({ environmentId: host.id, runId: 'run-1' });
+    const event = (type: string, payload: object) => ({ kind: 'event', event: { type, payload } });
+    host.update('orchestration.subscribeThread',
+      event('run.updated', { id: 'run-1', status: 'completed' }),
+      event('run.updated', { id: 'queued-1', status: 'cancelled' }),
+      event('runtime-request.updated', { kind: 'user_input', id: 'q-1', status: 'pending', createdAt: date }),
+      event('message.updated', { ...ask, id: 'new-message', text: 'Follow up' }));
+    host.update('subscribeServerConfig', { type: 'providerStatuses', payload: { providers: [{ ...catalog, status: 'busy' }] } });
+    await vi.waitFor(async () => expect((await feed()).requests[0]?.id).toBe('q-1'));
+    const data = await feed();
+    expect(data.activeRuns).toEqual([]);
+    expect(data.threads[0].latestMessage.text).toBe('Follow up');
+    expect(data.threads[0].queuedRuns).toEqual([]);
+    expect(data.providers[0]).toMatchObject({ status: 'busy', environmentId: host.id });
+    expect(data.subscriptions[0]).not.toHaveProperty('models');
+    expect(data.cards[0].threadLink).toBe('t3-thread://v2/dev-laptop/same-thread');
+    expect(sync.buildSnapshot().cards[0].threadId).toBe('@dev-laptop/same-thread');
+    expect(JSON.stringify(sync.buildSnapshot()).includes(host.auth.token)).toBe(false);
+    expect((await call('GET')).body.environments[0].suggestedRoutes[0].kind).toBe('tailscale');
+    expect(host.state.acks).toBeGreaterThanOrEqual(4);
+    host.update('orchestration.subscribeShell', { kind: 'thread.removed', threadId: row.id });
+    await vi.waitFor(async () => expect((await feed()).threads).toEqual([]));
+  });
+
+  it('verifies access without writes, routes only a confirmed owned card and never replays a write after reconnect', async () => {
+    const { call, pair, host } = await fixture();
+    await pair();
+    expect((await call('POST', '/' + host.id + '/test-dispatch')).body.canDispatch).toBe(true);
+    expect(host.state.sent).toHaveLength(0);
+    const path = '/' + host.id + '/reply';
+    const card = (await call('GET', '/feed')).body.cards[0];
+    const input = { environmentId: host.id, cardId: card.id, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true };
+    expect((await call('POST', path, { ...input, confirmed: false })).status).toBe(400);
+    expect((await call('POST', path, { ...input, environmentId: 'other' })).status).toBe(409);
+    expect((await call('POST', path, { ...input, cardId: 'stale' })).status).toBe(409);
+    expect((await call('POST', path, input)).status).toBe(200);
+    expect((await call('POST', path, input)).status).toBe(409);
+    // A different request ID cannot answer the same ask twice: the reply closed it.
+    expect((await call('POST', path, { ...input, requestId: randomUUID() })).status).toBe(409);
+    expect((await call('GET', '/feed')).body.cards).toEqual([]);
+    expect(host.state.sent[0]).toMatchObject({
+      type: 'message.dispatch', createdBy: 'user', creationSource: 'web', commandId: input.requestId,
+      text: input.text, threadId: row.id, dispatchMode: { type: 'start_immediately' },
+    });
+    host.drop();
+    await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('degraded'));
+    await vi.waitFor(() => expect(host.state.sockets).toBe(2), { timeout: 2000 });
+    expect(host.state.sent).toHaveLength(1);
+  });
+
+  it('pins and disables, probes all, emits one sign-in card on expiry, and forgets the host', async () => {
+    const { call, pair, host, store } = await fixture();
+    await pair();
+    const path = '/' + host.id;
+    expect((await call('PATCH', path, { preferredRoute: 'lan' })).status).toBe(400);
+    const updated = await call('PATCH', path, { name: 'Studio', preferredRoute: 'local', linkOut: 'web' });
+    expect(updated.body.environment).toMatchObject({ name: 'Studio', preferredRoute: 'local', linkOut: 'web' });
+    await call('PATCH', path, { enabled: false, preferredRoute: null });
+    expect((await call('GET', '/feed')).body.threads).toHaveLength(0);
+    expect((await call('POST', path + '/test-dispatch')).status).toBe(503);
+    await call('PATCH', path, { enabled: true });
+    await vi.waitFor(() => expect(host.state.sockets).toBe(2));
+    host.state.reject = true;
+    await call('POST', path + '/probe');
+    const all = (await call('POST', '/probe-all')).body;
+    expect(all.environments[0].status).toBe('sign_in');
+    const feed = (await call('GET', '/feed')).body;
+    expect(feed.cards.filter((c: { kind: string }) => c.kind === 'auth_grant')).toHaveLength(1);
+    expect(feed.cards.find((c: { threadId: string }) => c.threadId).stale).toBe(true);
+    expect((await call('DELETE', path)).status).toBe(200);
+    expect((await call('GET')).body.summary.total).toBe(0);
+    expect(store.db.prepare('SELECT * FROM t3_route_sessions').all()).toHaveLength(0);
+  });
+
+  it('reconnects with a fresh ticket when the host stops answering heartbeats', async () => {
+    const host = await mockServer('home-lab');
+    host.state.answerHeartbeat = false;
+    const client = new RpcClient({ session: host.auth, environmentId: host.id,
+      target: transport.target(host.origin, 'local'), heartbeatMs: 35, accepts: () => true, onEvent: vi.fn(), onChange: vi.fn() });
+    cleanup.push(() => client.stop());
+    client.start();
+    await vi.waitFor(() => expect(host.state.sockets).toBeGreaterThan(1), { timeout: 2500 });
+    expect(host.state.pings).toBeGreaterThan(0);
+  });
+
+  it('detects a legacy projection without scanning for other T3 installations', async () => {
+    const { call, dir } = await fixture();
+    writeFileSync(path.join(dir, 'server-runtime.json'), '{}');
+    expect((await call('POST', '/discover-local')).status).toBe(404);
+    writeFileSync(path.join(dir, 'statev2.sqlite'), '');
+    expect((await call('POST', '/discover-local')).body.mode).toBe('compatibility');
+    expect((await call('POST', '/pair', { mode: 'local' })).body.environment.status).toBe('compatibility');
+  });
+});
+
+it('upgrades local cards in place, routes identical thread IDs separately and tolerates one offline host', async () => {
+  const first = await mockServer('dev-laptop');
+  const second = await mockServer('workstation-alpha');
+  const dir = temporary();
+  const dbPath = path.join(dir, 'inbox.sqlite');
+  const db = new DatabaseSync(dbPath);
+  const saved = new EnvironmentStore(db, dbPath);
+  for (const host of [first, second]) {
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    saved.pair(env, 'local', host.auth);
+  }
+  db.close();
+  const { app, sync, store } = await createApp({ dbPath, disableTimer: true,
+    configOverride: { t3EnvironmentId: first.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null } });
+  cleanup.push(async () => { await app.close(); });
+  const feed = async () => (await app.inject({ method: 'GET', url: '/api/environments/feed' })).json();
+  await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(2), { timeout: 2500 });
+  const data = await feed();
+  expect(data.providers).toHaveLength(2);
+  const firstCard = data.cards.find((c: EnvironmentCard) => c.environmentId === first.id);
+  const secondCard = data.cards.find((c: EnvironmentCard) => c.environmentId === second.id);
+  expect(firstCard.id).not.toBe(secondCard.id);
+  const legacy = store.upsertCard({ ...firstCard, id: 'existing', fingerprint: 'existing', threadId: row.id, metadata: {} });
+  const snapshot = sync.buildSnapshot();
+  expect(snapshot.cards).toHaveLength(2);
+  expect(snapshot.cards.find((c) => c.id === legacy.card.id)).toMatchObject({
+    environmentId: first.id, threadId: row.id, threadLink: 't3-thread://v2/dev-laptop/same-thread',
+  });
+  expect(snapshot.workstreams.map((w) => w.threadLink)).toContain('t3-thread://v2/workstation-alpha/same-thread');
+  first.state.reject = true;
+  await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+  const before = await feed();
+  expect(before.environments.find((e: EnvironmentCard) => e.environmentId === first.id).status).toBe('sign_in');
+  expect(before.environments.find((e: EnvironmentCard) => e.environmentId === second.id).status).toBe('online');
+  const reply = (cardId: string) => app.inject({ method: 'POST', url: '/api/environments/' + second.id + '/reply',
+    payload: { cardId, environmentId: second.id, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true } });
+  expect((await reply(firstCard.id)).statusCode).toBe(409);
+  expect((await reply(secondCard.id)).statusCode).toBe(200);
+  expect(first.state.sent).toEqual([]);
+  expect(second.state.sent).toHaveLength(1);
+  expect(store.getCardById(legacy.card.id)?.status).toBe('open');
+});
+
+it('hides a context on every paired machine while their feeds keep running, and restores it at once', async () => {
+  const local = await mockServer('dev-laptop');
+  const other = await mockServer('workstation-alpha');
+  const dir = temporary();
+  const dbPath = path.join(dir, 'inbox.sqlite');
+  const db = new DatabaseSync(dbPath);
+  const saved = new EnvironmentStore(db, dbPath);
+  for (const host of [local, other]) {
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    saved.pair(env, 'local', host.auth);
+  }
+  db.close();
+  const workspace = (id: string, title: string) => ({
+    id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [],
+  });
+  const { app, sync, store } = await createApp({ dbPath, disableTimer: true, configOverride: {
+    t3EnvironmentId: local.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+    workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+  } });
+  cleanup.push(async () => { await app.close(); });
+  const feed = async () => (await app.inject('/api/environments/feed')).json();
+  const setHidden = async (hidden: boolean) => {
+    const res = await app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'beta', hidden } });
+    expect(res.statusCode).toBe(200);
+    // Other clients read the same state from the settings route and from the next snapshot.
+    expect((await app.inject('/api/settings/contexts')).json().contexts).toEqual(res.json().contexts);
+    return res.json().snapshot as DashboardSnapshot;
+  };
+  const shown = (snapshot: DashboardSnapshot) => ({
+    cards: snapshot.cards.map((c) => c.threadId).sort(),
+    threads: snapshot.workstreams.map((w) => w.threadId).sort(),
+    needsYou: snapshot.counts.needsYou,
+    waiting: snapshot.contextVisibility?.contexts.map((v) => v.activeItemCount),
+  });
+
+  // Every machine has a thread of each context that waits on an answer.
+  const rollout = { ...row, id: 'rollout', title: 'Plan the rollout' };
+  await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(2), { timeout: 2500 });
+  for (const host of [local, other]) host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: rollout });
+  await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(4));
+  // The store has read this device's threads too.
+  const cards: InboxCard[] = (await feed()).cards;
+  for (const id of [row.id, rollout.id]) {
+    const live = cards.find((c) => c.threadId === `@${local.id}/${id}`)!;
+    store.upsertCard({ ...live, id, fingerprint: id, threadId: id, metadata: {} });
+  }
+  const everything = {
+    cards: ['@workstation-alpha/rollout', '@workstation-alpha/same-thread', 'rollout', 'same-thread'],
+    threads: ['@dev-laptop/rollout', '@dev-laptop/same-thread', '@workstation-alpha/rollout', '@workstation-alpha/same-thread'],
+    needsYou: 4,
+    waiting: [2, 2],
+  };
+  expect(shown(sync.buildSnapshot())).toEqual(everything);
+
+  expect(shown(await setHidden(true))).toEqual({
+    cards: ['@workstation-alpha/same-thread', 'same-thread'],
+    threads: ['@dev-laptop/same-thread', '@workstation-alpha/same-thread'],
+    needsYou: 2,
+    // Settings still says how much it holds.
+    waiting: [2, 2],
+  });
+
+  // Work that arrives in the meantime is collected, and stays out of view.
+  other.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: {
+    ...rollout, id: 'rollout-2', status: 'running', activeRunId: 'run-1',
+  } });
+  await vi.waitFor(() => expect(sync.buildSnapshot({ includeHidden: true }).counts.needsYou).toBe(5));
+  const hidden = sync.buildSnapshot();
+  expect(shown(hidden)).toMatchObject({ needsYou: 2, waiting: [2, 3] });
+  expect(JSON.stringify([hidden.cards, hidden.workstreams, hidden.activeRunsByThread])).not.toContain('rollout');
+  expect(shown(sync.buildSnapshot({ includeHidden: true })).needsYou).toBe(5);
+  // The raw machine feed keeps the hidden context out too: no card, thread, run, request or deep
+  // link, and no copy of an ask this device's own store already holds.
+  const raw = await feed();
+  expect(JSON.stringify(raw)).not.toContain('rollout');
+  expect(raw.cards.map((c: InboxCard) => c.threadId)).toEqual(['@workstation-alpha/same-thread']);
+  expect(raw.activeRuns).toEqual([]);
+
+  // A machine to pair again holds up every context, so its card shows wherever it was filed.
+  other.state.reject = true;
+  await app.inject({ method: 'POST', url: '/api/environments/probe-all' });
+  expect((await feed()).cards.find((c: InboxCard) => c.kind === 'auth_grant')).toMatchObject({ workspace: 'alpha' });
+  expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'auth_grant')).toMatchObject([
+    { title: 'Pair workstation-alpha again', workspace: 'alpha' },
+  ]);
+
+  const restored = await setHidden(false);
+  expect(shown(restored)).toMatchObject({ needsYou: 6, waiting: [2, 3] });
+  expect(restored.activeRunsByThread).toHaveProperty(['@workstation-alpha/rollout-2']);
+});
+
+type EnvironmentCard = { environmentId: string };
+
+describe('Paired-machine asks are stored and reconciled', () => {
+  const at = (minutes: number) => new Date(Date.parse(date) + minutes * 60_000).toISOString();
+  const said = (id: string, role: 'user' | 'assistant', text: string, minutes: number, createdBy: string = role) =>
+    ({ id, role, text, updatedAt: at(minutes), createdAt: at(minutes), createdBy: createdBy === 'assistant' ? 'agent' : createdBy });
+  const askCardId = (ask: string) => '@dev-laptop/same-thread/' + ask;
+  const shown = (snapshot: DashboardSnapshot) => snapshot.cards.map((c) => c.id).sort();
+  const shell = (thread: object) => ({ kind: 'thread.updated', thread: { ...row, latestVisibleMessage: null, ...thread } });
+
+  /** This device paired with itself: its store also holds a card for the stream's ask. */
+  async function selfPaired() {
+    const f = await fixture();
+    await f.pair();
+    const live: InboxCard = (await f.call('GET', '/feed')).body.cards[0];
+    expect(live.id).toBe(askCardId('ask-id'));
+    const keep = (id: string, overrides: Partial<InboxCard> = {}) => f.store.upsertCard({
+      ...live, id, fingerprint: id, threadId: row.id, metadata: {}, askMessageId: 'ask-id', ...overrides,
+    }).card;
+    const reply = (cardId: string) => f.call('POST', '/' + f.host.id + '/reply', {
+      environmentId: f.host.id, cardId, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
+    });
+    return { ...f, live, keep, reply };
+  }
+
+  it('keeps a snoozed, done or hidden local card from coming back as an open duplicate, past the snapshot limit', async () => {
+    const { sync, store, keep, reply, host, call } = await selfPaired();
+    // Before this device's store has read the ask, the stream's card is the only one.
+    expect(shown(sync.buildSnapshot())).toEqual([askCardId('ask-id')]);
+    const local = keep('local-ask');
+    for (const [status, opts] of [
+      ['snoozed', { snoozedUntil: at(60 * 24 * 365 * 10) }], ['done', { resolutionNote: 'manual_done' }],
+      ['hidden', { resolutionNote: 'suppressed_by_rule' }],
+    ] as const) {
+      store.updateCardStatus(local.id, status, opts);
+      const snapshot = sync.buildSnapshot();
+      expect(snapshot.cards.map((c) => c.id)).not.toContain(askCardId('ask-id'));
+      expect(snapshot.counts.needsYou).toBe(0);
+      // The machine's own feed leaves it out too, so no client shows it as open.
+      expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).not.toContain(askCardId('ask-id'));
+      expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    }
+    // Seventy newer resolved cards push the local one past the snapshot's 60-row archive.
+    store.updateCardStatus(local.id, 'done', { resolutionNote: 'manual_done' });
+    for (let i = 0; i < 70; i++) {
+      store.upsertCard({ ...local, id: 'other-' + i, fingerprint: 'other-' + i, threadId: 'other-' + i, askMessageId: 'm-' + i,
+        status: 'done', resolvedAt: at(5), resolutionNote: 'manual_done' });
+    }
+    const snapshot = sync.buildSnapshot();
+    expect(snapshot.cards.some((c) => c.id === local.id)).toBe(false);
+    expect(snapshot.cards.map((c) => c.id)).not.toContain(askCardId('ask-id'));
+    expect(host.state.sent).toEqual([]);
+  });
+
+  it('lets setup preview the paired machine\'s threads on a host without t3-history', async () => {
+    const { app, pair, host } = await fixture();
+    const scan = async () => (await app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh: true } })).json().preview;
+    expect(await scan()).toMatchObject({ source: 'synthetic', t3Connected: false });
+    await pair();
+    const preview = await scan();
+    expect(preview).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 1 } });
+    expect(preview.clusters).toMatchObject([{ label: host.id, threadCount: 1 }]);
+  });
+
+  it('shows and accepts a reply to a newer ask on a thread whose older ask is open locally', async () => {
+    const { sync, keep, reply, host, call } = await selfPaired();
+    keep('local-q1');
+    const q2 = said('q2', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: medium', 5);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: q2, updatedAt: at(5) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('q2')]));
+    const snapshot = sync.buildSnapshot();
+    expect(shown(snapshot)).toEqual([askCardId('q2'), 'local-q1']);
+    expect(snapshot.counts.needsYou).toBe(2);
+    host.state.messages = [ask, q2];
+    expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    expect((await reply(askCardId('q2'))).status).toBe(200);
+    expect(host.state.sent).toHaveLength(1);
+  });
+
+  it('keeps an unanswered ask through progress messages and a reconnect, and closes it on a real answer', async () => {
+    const { host, call, reply, sync } = await selfPaired();
+    const progress = said('progress-1', 'assistant', 'Still checking the colour tokens.', 2);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: progress, updatedAt: at(2) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage.id).toBe('progress-1'));
+    expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('ask-id')]);
+    // The socket drops and comes back. The thread list carries no bodies, and the window holds both messages.
+    host.state.messages = [ask, progress];
+    host.drop();
+    await vi.waitFor(() => expect(host.state.sockets).toBe(2), { timeout: 2500 });
+    await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('online'));
+    await vi.waitFor(() => expect(host.state.reads).toBeGreaterThanOrEqual(2));
+    expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('ask-id')]);
+    expect(sync.buildSnapshot().counts.needsYou).toBe(1);
+    // An agent's own user-role message is not an answer either.
+    const nudge = said('nudge', 'user', 'Continue.', 3, 'agent');
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: nudge, updatedAt: at(3) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage.id).toBe('nudge'));
+    expect((await call('GET', '/feed')).body.cards).toHaveLength(1);
+    // The ask can still be answered from the inbox.
+    host.state.messages = [ask, progress, nudge];
+    expect((await reply(askCardId('ask-id'))).status).toBe(200);
+    expect((await call('GET', '/feed')).body.cards).toEqual([]);
+  });
+
+  it('closes an ask when a person answers in T3 or a later closing block replaces it', async () => {
+    const { host, call } = await selfPaired();
+    const answer = said('answer', 'user', 'Blue, please.', 4);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: answer, updatedAt: at(4) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toEqual([]));
+    const next = said('next', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a font\nDefault: wait', 6);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: next, updatedAt: at(6) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('next')]));
+    const done = said('done', 'assistant', 'DONE\nNeeds operator: nothing\nDefault: none', 8);
+    host.update('orchestration.subscribeShell', shell({ latestVisibleMessage: done, updatedAt: at(8) }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toEqual([]));
+  });
+
+  it('keeps agent-made, forked, delegated and subagent threads out of the inbox', async () => {
+    const { host, call } = await fixture();
+    const children = [
+      { id: 'agent-made', createdBy: 'agent' },
+      { id: 'forked', lineage: { parentThreadId: row.id, relationshipToParent: 'fork', rootThreadId: row.id } },
+      { id: 'subagent', lineage: { parentThreadId: null, relationshipToParent: 'subagent', rootThreadId: row.id } },
+      { id: 'child', parentThreadId: row.id },
+      { id: 'delegated', delegatedFrom: { threadId: row.id } },
+      { id: 'thread:subagent:worker' },
+      { id: 'thread:delegated-task:task' },
+    ];
+    const res = await call('POST', '/pair', { mode: 'direct', url: host.origin, code: host.code });
+    expect(res.status).toBe(200);
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toHaveLength(1));
+    for (const child of children) host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, ...child } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const feed = (await call('GET', '/feed')).body;
+    expect(feed.threads.map((t: { threadId: string }) => t.threadId)).toEqual([row.id]);
+    expect(feed.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('ask-id')]);
+  });
+
+  it('keeps a newer ask open when a delayed read still holds only the older one', async () => {
+    const { host, call, reply } = await selfPaired();
+    const ids = async () => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
+    // The thread starts a run, so its own stream opens. Its first answer holds only the first ask.
+    host.update('orchestration.subscribeShell', shell({ status: 'running', activeRunId: 'run-1', updatedAt: at(1) }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const q2 = said('q2', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a size\nDefault: medium', 5);
+    host.update('orchestration.subscribeThread', { kind: 'event', event: { type: 'message.updated', payload: q2 } });
+    await vi.waitFor(async () => expect(await ids()).toEqual([askCardId('q2')]));
+    // A read T3 answered before q2 arrives late, holding only the first ask. It closes nothing.
+    host.update('orchestration.subscribeThread', { kind: 'snapshot', projection: { messages: [ask], runs: [] } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await ids()).toEqual([askCardId('q2')]);
+    // A full read that holds q2 keeps it, and it can still be answered.
+    host.update('orchestration.subscribeThread', { kind: 'snapshot', projection: { messages: [ask, q2], runs: [] } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await ids()).toEqual([askCardId('q2')]);
+    host.state.messages = [ask, q2];
+    expect((await reply(askCardId('q2'))).status).toBe(200);
+  });
+
+  it('opens an ask again when a full read from T3 still waits on it after it was closed by inference', async () => {
+    const { host, call, store } = await selfPaired();
+    const ids = async () => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
+    // An earlier build closed the ask on a partial read.
+    store.db.prepare(`UPDATE environment_asks SET status = 'done', resolution_note = 'superseded_in_t3', resolved_at = ?
+      WHERE id = ?`).run(at(1), askCardId('ask-id'));
+    expect(await ids()).toEqual([]);
+    // T3's own read still ends on that ask, with nothing after it.
+    host.update('orchestration.subscribeShell', shell({ status: 'running', activeRunId: 'run-1', updatedAt: at(1) }));
+    await vi.waitFor(async () => expect(await ids()).toEqual([askCardId('ask-id')]));
+    // An ask answered from the inbox never opens again, whatever a read says.
+    store.db.prepare(`UPDATE environment_asks SET status = 'done', resolution_note = 'answered_in_dusk' WHERE id = ?`)
+      .run(askCardId('ask-id'));
+    host.update('orchestration.subscribeThread', { kind: 'snapshot', projection: { messages: [ask], runs: [] } });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(await ids()).toEqual([]);
+  });
+
+  it('files a failed run under the same card as this device\'s reader, so a closed one stays closed and silent', async () => {
+    const { OnboardingAwarePushService } = await import('../onboarding/apply.js');
+    const notified = vi.spyOn(OnboardingAwarePushService.prototype, 'notifyForCard').mockResolvedValue(false);
+    const { host, call, keep, store, sync } = await selfPaired();
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    // This device's reader filed the agent's FAILED report, and the operator closed it.
+    const local = keep('local-failed', { kind: 'failed_run', askMessageId: 'failed-report' });
+    store.updateCardStatus(local.id, 'done', { resolutionNote: 'manual_done' });
+    notified.mockClear();
+    host.update('orchestration.subscribeShell', shell({
+      status: 'failed', latestVisibleMessage: report, updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2),
+    }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage.id).toBe('failed-report'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect((await call('GET', '/feed')).body.cards).toEqual([]);
+    // The snapshot keeps the closed local card in its archive, and adds no open one beside it.
+    expect(sync.buildSnapshot().cards.filter((c) => c.kind === 'failed_run').map((c) => [c.id, c.status]))
+      .toEqual([['local-failed', 'done']]);
+    // Nothing alerted when the stream filed it, and the sync's alert pass finds nothing to push.
+    expect(notified.mock.calls.filter(([card]) => card.kind === 'failed_run')).toEqual([]);
+    expect(sync.environmentPushCards?.() ?? []).toEqual([]);
+  });
+
+  it('keeps an unanswered ask and its hidden context count through more progress than one window holds', async () => {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const workspace = (id: string, title: string) => ({ id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [] });
+    const { app, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+    } });
+    cleanup.push(async () => { await app.close(); });
+    const id = '@workstation-alpha/same-thread/ask-id';
+    const feed = async () => (await app.inject('/api/environments/feed')).json();
+    const waiting = () => sync.buildSnapshot().contextVisibility?.contexts.find((c) => c.contextId === 'alpha')?.activeItemCount;
+    await vi.waitFor(async () => expect((await feed()).cards.map((c: InboxCard) => c.id)).toEqual([id]), { timeout: 2500 });
+    expect((await app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'alpha', hidden: true } })).statusCode).toBe(200);
+    expect(waiting()).toBe(1);
+    // More progress than one window of messages holds pushes the ask out of what this inbox keeps.
+    const progress = Array.from({ length: 205 }, (_, i) => ({
+      id: 'progress-' + i, role: 'assistant' as const, text: 'Still working, step ' + i,
+      updatedAt: new Date(Date.parse(date) + (i + 1) * 1000).toISOString(),
+    }));
+    // A thread of a shown context comes last in the same frame, so once it shows, all of it was read.
+    const rollout = { ...row, id: 'rollout', title: 'Plan the rollout',
+      latestVisibleMessage: { id: 'rollout-1', role: 'assistant' as const, text: 'Working', updatedAt: progress.at(-1)!.updatedAt } };
+    host.update('orchestration.subscribeShell', ...progress.map((message) => ({
+      kind: 'thread.updated', thread: { ...row, latestVisibleMessage: message, updatedAt: message.updatedAt },
+    })), { kind: 'thread.updated', thread: rollout });
+    await vi.waitFor(async () => expect((await feed()).threads.map((t: { threadId: string }) => t.threadId)).toContain('rollout'),
+      { timeout: 2500 });
+    const asks = () => sync.buildSnapshot({ includeHidden: true }).cards
+      .filter((c) => c.threadId === '@workstation-alpha/same-thread').map((c) => c.id);
+    expect(asks()).toEqual([id]);
+    expect(waiting()).toBe(1);
+    // After a reconnect the read holds only the latest window. The ask is older than all of it, not gone.
+    host.state.messages = [ask, ...progress];
+    host.drop();
+    await vi.waitFor(() => expect(host.state.sockets).toBe(2), { timeout: 2500 });
+    await vi.waitFor(() => expect(host.state.reads).toBeGreaterThanOrEqual(2), { timeout: 2500 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(asks()).toEqual([id]);
+    expect(waiting()).toBe(1);
+    // T3 sent every message, so the ask is still the one to answer and a reply to it goes out.
+    const reply = await app.inject({ method: 'POST', url: '/api/environments/' + host.id + '/reply', payload: {
+      environmentId: host.id, cardId: id, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
+    } });
+    expect(reply.statusCode).toBe(200);
+    expect(host.state.sent).toHaveLength(1);
+  }, 15_000);
+
+  it('sends no live update for a removed thread of a hidden context or one the inbox never held', async () => {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const workspace = (id: string, title: string) => ({ id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [] });
+    const { app, sync } = await createApp({ dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+    } });
+    cleanup.push(async () => { await app.close(); });
+    // A live stream is open, so the machine's news is passed on.
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const { port } = app.server.address() as AddressInfo;
+    const abort = new AbortController();
+    cleanup.push(() => abort.abort());
+    const stream = await fetch(`http://127.0.0.1:${port}/api/events`, { signal: abort.signal });
+    await stream.body!.getReader().read();
+    const events: string[][] = [];
+    cleanup.push(sync.subscribeTimeline((event) => events.push(event.threadIds)));
+    const feed = async () => (await app.inject('/api/environments/feed')).json();
+    await vi.waitFor(async () => expect((await feed()).cards).toHaveLength(1), { timeout: 2500 });
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, id: 'rollout', title: 'Plan the rollout' } });
+    await vi.waitFor(() => expect(events.flat()).toContain('@workstation-alpha/rollout'));
+    expect((await app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'beta', hidden: true } })).statusCode).toBe(200);
+    events.length = 0;
+    host.update('orchestration.subscribeShell', { kind: 'thread.removed', threadId: 'rollout' });
+    host.update('orchestration.subscribeShell', { kind: 'thread.removed', threadId: 'never-held' });
+    // A visible thread's news still goes out, which shows the stream is live.
+    host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, updatedAt: at(9) } });
+    await vi.waitFor(() => expect(events.flat()).toContain('@workstation-alpha/same-thread'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(events.flat()).not.toContain('@workstation-alpha/rollout');
+    expect(events.flat()).not.toContain('@workstation-alpha/never-held');
+  });
+
+  it('checks, just before a reply goes out, that the thread is still the operator\'s and a failed run has not recovered', async () => {
+    const { host, call, reply } = await selfPaired();
+    // The thread became an agent's own fork since the card was read.
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user', lineage: { parentThreadId: 'other', relationshipToParent: 'fork', rootThreadId: 'other' } };
+    expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'agent' };
+    expect((await reply(askCardId('ask-id'))).status).toBe(409);
+    expect(host.state.sent).toEqual([]);
+
+    // A failed run: the reply goes out only while that run is still the latest and still failed.
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    host.update('orchestration.subscribeShell', shell({
+      status: 'failed', latestVisibleMessage: report, updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2),
+    }));
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id))
+      .toEqual([askCardId('failed-report')]));
+    host.state.thread = { id: row.id, title: row.title, createdBy: 'user' };
+    host.state.messages = [ask, report];
+    host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }, { id: 'run-2', status: 'running', startedAt: at(4) }];
+    expect((await reply(askCardId('failed-report'))).status).toBe(409);
+    host.state.runs = [{ id: 'run-1', status: 'completed', startedAt: at(2) }];
+    expect((await reply(askCardId('failed-report'))).status).toBe(409);
+    expect(host.state.sent).toEqual([]);
+    host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+    expect((await reply(askCardId('failed-report'))).status).toBe(200);
+    expect(host.state.sent).toHaveLength(1);
+  });
+
+  it('keeps stored asks across a restart while the machine is offline, counts them and alerts once per ask', async () => {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const workspace = (id: string, title: string) => ({ id, label: id, threadTitlePatterns: [title], commsFilePatterns: [], trackerSources: [] });
+    const none = path.join(dir, 'none');
+    const options = { dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none,
+      workspaces: [workspace('alpha', 'layout'), workspace('beta', 'rollout')],
+    } };
+    const { OnboardingAwarePushService } = await import('../onboarding/apply.js');
+    const notified = vi.spyOn(OnboardingAwarePushService.prototype, 'notifyForCard').mockResolvedValue(false);
+    const first = await createApp(options);
+    const feed = async (app: typeof first.app) => (await app.inject('/api/environments/feed')).json();
+    await vi.waitFor(async () => expect((await feed(first.app)).cards).toHaveLength(1), { timeout: 2500 });
+    await vi.waitFor(() => expect(notified).toHaveBeenCalledTimes(1));
+    expect(notified.mock.calls[0][0]).toMatchObject({ id: '@workstation-alpha/same-thread/ask-id', workspace: 'alpha' });
+    await first.app.close();
+    // The machine goes away. The ask was never answered, so it stays, marked out of date.
+    host.state.reject = true;
+    host.drop();
+    const second = await createApp(options);
+    cleanup.push(async () => { await second.app.close(); });
+    // The startup probe settles first: the refused machine files its sign-in alert. Every check
+    // below then sees the same state, however slowly the probe ran.
+    await vi.waitFor(async () => expect((await feed(second.app)).cards.map((c: InboxCard) => c.id))
+      .toContain('@signin/workstation-alpha'), { timeout: 5000 });
+    const cards: InboxCard[] = (await feed(second.app)).cards;
+    expect(cards.filter((c) => c.kind !== 'auth_grant').map((c) => [c.id, (c as InboxCard & { stale: boolean }).stale]))
+      .toEqual([['@workstation-alpha/same-thread/ask-id', true]]);
+    const snapshot = second.sync.buildSnapshot();
+    // The stored ask, and the machine's own sign-in alert, which no context counts as its work.
+    expect(snapshot.cards.map((c) => c.id).sort()).toEqual(['@signin/workstation-alpha', '@workstation-alpha/same-thread/ask-id']);
+    expect(snapshot.counts.needsYou).toBe(2);
+    expect(snapshot.contextVisibility?.contexts.map((c) => [c.contextId, c.activeItemCount])).toEqual([['alpha', 1], ['beta', 0]]);
+    // The sync's alert pass takes it up with the stored cards. The push log keeps it to one alert.
+    notified.mockClear();
+    await second.sync.syncNow(true);
+    expect(notified.mock.calls.map(([card]) => card.id)).toContain('@workstation-alpha/same-thread/ask-id');
+    // Hidden, the ask stays counted in Settings, leaves the inbox and stays quiet.
+    await second.app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'alpha', hidden: true } });
+    const hidden = second.sync.buildSnapshot();
+    // Only the machine's own sign-in alert stays in view, moved to a visible context.
+    expect(hidden.cards.map((c) => [c.id, c.workspace])).toEqual([['@signin/workstation-alpha', 'beta']]);
+    expect(hidden.contextVisibility?.contexts.find((c) => c.contextId === 'alpha')?.activeItemCount).toBe(1);
+    notified.mockClear();
+    await second.sync.syncNow(true);
+    expect(notified.mock.calls.map(([card]) => card.id)).not.toContain('@workstation-alpha/same-thread/ask-id');
+    // Shown again, it is back in the inbox. Like a stored card, it does not alert for arriving while hidden.
+    await second.app.inject({ method: 'PATCH', url: '/api/settings/contexts', payload: { contextId: 'alpha', hidden: false } });
+    expect(second.sync.buildSnapshot().cards.map((c) => c.id)).toContain('@workstation-alpha/same-thread/ask-id');
+    notified.mockClear();
+    await second.sync.syncNow(true);
+    expect(notified.mock.calls.map(([card]) => card.id)).not.toContain('@workstation-alpha/same-thread/ask-id');
+  }, 30_000);
+
+  type Host = Awaited<ReturnType<typeof mockServer>>;
+  type Call = Awaited<ReturnType<typeof fixture>>['call'];
+  const cards = async (call: Call) => (await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id);
+  /** Sends a bodyless thread list row and waits for the full read it starts. */
+  async function list(host: Host, thread: object) {
+    const reads = host.state.reads;
+    host.update('orchestration.subscribeShell', shell(thread));
+    await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const progress = (count: number) => Array.from({ length: count }, (_, i) => ({
+    id: 'progress-' + i, role: 'assistant', text: 'Still working, step ' + i,
+    updatedAt: new Date(Date.parse(date) + (i + 1) * 1000).toISOString(), createdBy: 'agent',
+  }));
+
+  /** A machine paired with an inbox whose database is a file, so the inbox can restart. */
+  async function restartable() {
+    const host = await mockServer('workstation-alpha');
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const env = machine(host.id);
+    env.routes = [{ ...routes()[0], origin: host.origin }];
+    new EnvironmentStore(db, dbPath).pair(env, 'local', host.auth);
+    db.close();
+    const none = path.join(dir, 'none');
+    const options = { dbPath, disableTimer: true, configOverride: {
+      t3EnvironmentId: 'this-device', t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null,
+      vaultDir: none, wattsonDir: none, linearEnvFile: none, planeEnvFile: none,
+    } };
+    let running: Awaited<ReturnType<typeof createApp>> | undefined;
+    cleanup.push(async () => { await running?.app.close(); });
+    /** Starts the inbox, closing the one before, and waits for the machine and its first read. */
+    const boot = async () => {
+      await running?.app.close();
+      const reads = host.state.reads;
+      running = await createApp(options);
+      const { app } = running;
+      const call: Call = async (method, url = '', payload) => {
+        const res = await app.inject({ method, url: '/api/environments' + url, payload });
+        return { status: res.statusCode, body: res.json() };
+      };
+      await vi.waitFor(async () => expect((await call('GET')).body.environments[0].status).toBe('online'), { timeout: 5000 });
+      await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads), { timeout: 5000 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const reply = (cardId: string) => call('POST', '/' + host.id + '/reply', {
+        environmentId: host.id, cardId, threadId: row.id, requestId: randomUUID(), text: 'Use blue', confirmed: true,
+      });
+      return { call, reply, store: running.store };
+    };
+    const cardOf = (askId: string) => '@' + host.id + '/' + row.id + '/' + askId;
+    return { host, boot, cardOf };
+  }
+
+  describe('a failed run\'s placeholder after a person answered its report, Codex R5', () => {
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    const placeholder = askCardId('failed:' + at(2));
+    /** The thread list names the failed run without bodies. Its last change, and the person's last message, are at `minute`. */
+    const failedList = (minute: number) => shell({
+      status: 'failed', updatedAt: at(minute), latestRunStartedAt: at(2), latestUserAuthoredMessageAt: at(minute),
+    });
+    /** The bodyless list files the run's placeholder, and the read after it still holds only the older ask. */
+    async function placeholderOpen(minute: number) {
+      const paired = await selfPaired();
+      const reads = paired.host.state.reads;
+      paired.host.update('orchestration.subscribeShell', failedList(minute));
+      await vi.waitFor(() => expect(paired.host.state.reads).toBeGreaterThan(reads));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await paired.call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([placeholder]);
+      return paired;
+    }
+
+    // The answer is written after the report, or at the same moment and listed after it.
+    for (const [timing, minute] of [['later than', 4], ['the same moment as', 3]] as const) {
+      const answered = () => [ask, report, said('answer', 'user', 'Retry with the cache cleared.', minute)];
+
+      it(`closes once a read shows an answer written ${timing} the report, and takes no reply`, async () => {
+        const { host, call, reply } = await placeholderOpen(minute);
+        host.state.messages = answered();
+        const reads = host.state.reads;
+        host.update('orchestration.subscribeShell', failedList(minute));
+        await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads));
+        await vi.waitFor(async () => expect((await call('GET', '/feed')).body.cards).toEqual([]));
+        expect((await reply(placeholder)).status).toBe(409);
+        expect(host.state.sent).toEqual([]);
+      });
+
+      it(`takes no reply once the read just before sending shows an answer written ${timing} the report`, async () => {
+        const { host, reply } = await placeholderOpen(minute);
+        host.state.messages = answered();
+        expect((await reply(placeholder)).status).toBe(409);
+        expect(host.state.sent).toEqual([]);
+      });
+    }
+
+    it('still takes a reply for a newer run when a person answered only an older run\'s report', async () => {
+      const { host, call, reply } = await selfPaired();
+      // Run 1 failed and a person asked for a retry. Run 2 started then, and failed without a report.
+      host.state.messages = [ask, report, said('retry', 'user', 'Retry.', 4)];
+      const reads = host.state.reads;
+      host.update('orchestration.subscribeShell', shell({
+        status: 'failed', updatedAt: at(5), latestRunId: 'run-2', latestRunStartedAt: at(4), latestUserAuthoredMessageAt: at(4),
+      }));
+      await vi.waitFor(() => expect(host.state.reads).toBeGreaterThan(reads));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect((await call('GET', '/feed')).body.cards.map((c: InboxCard) => c.id)).toEqual([askCardId('failed:run-2')]);
+      expect((await reply(askCardId('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+  });
+
+  describe('failed runs and answers of the ask\'s own moment, Codex R6', () => {
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    it('takes a reply for a newer run that the thread list names without its start, over an older run\'s answered report', async () => {
+      const { host, call, reply } = await selfPaired();
+      // Run 1's report names no run. A person asked for a retry, and run 2 failed without a report.
+      host.state.messages = [ask, report, said('retry', 'user', 'Retry.', 4)];
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }, { id: 'run-2', status: 'failed', startedAt: at(4) }];
+      await list(host, { status: 'failed', updatedAt: at(5), latestRunId: 'run-2', latestUserAuthoredMessageAt: at(4) });
+      expect(await cards(call)).toEqual([askCardId('failed:run-2')]);
+      expect((await reply(askCardId('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+
+    it('takes a reply for a run the thread list names only by when it started, when T3\'s run list gives its ID', async () => {
+      const { host, call, reply } = await selfPaired();
+      host.state.messages = [ask];
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+      await list(host, { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2), latestUserAuthoredMessageAt: at(1) });
+      const placeholder = askCardId('failed:' + at(2));
+      expect(await cards(call)).toEqual([placeholder]);
+      expect((await reply(placeholder)).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+
+    it('takes no reply for a failed run once a same-moment answer closed it, when a later read holds the report alone', async () => {
+      const { host, call, reply } = await selfPaired();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2), latestUserAuthoredMessageAt: at(3) };
+      await list(host, failedList);
+      const placeholder = askCardId('failed:' + at(2));
+      expect(await cards(call)).toEqual([placeholder]);
+      host.state.messages = [ask, report, said('answer', 'user', 'Retry with the cache cleared.', 3)];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      // A pruned read holds the report alone.
+      host.state.messages = [ask, report];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      for (const id of [placeholder, askCardId('failed-report')]) expect((await reply(id)).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+    });
+
+    it('takes no reply for a run\'s placeholder after a restart, once a person answered the run\'s report', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2), latestUserAuthoredMessageAt: at(1) };
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+      host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: report }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('failed-report')]));
+      host.update('orchestration.subscribeShell', shell({
+        ...failedList, updatedAt: at(4), latestUserAuthoredMessageAt: at(4), latestVisibleMessage: said('answer', 'user', 'Retry.', 4),
+      }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([]));
+
+      // Restart. The list still says run 1 failed and has no bodies; the read after it was pruned.
+      host.state.messages = [said('older', 'assistant', 'Starting the build', 1)];
+      const second = await boot();
+      await list(host, { ...failedList, updatedAt: at(4) });
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed:run-1'), cardOf('failed-report')]) expect((await second.reply(id)).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+    }, 30_000);
+
+    // A person answered the ask a minute later, alone or after a message of the ask's own moment
+    // that reached the inbox after the ask and closed it first.
+    for (const tieFirst of [false, true]) {
+      it(`takes no reply after a restart for an ask a person answered later, when the read lists a same-moment message first${tieFirst ? ', after that message closed it first' : ''}`, async () => {
+        const { host, boot, cardOf } = await restartable();
+        const first = await boot();
+        expect(await cards(first.call)).toEqual([cardOf('ask-id')]);
+        const note = said('note', 'user', 'Use the wide layout.', 0);
+        if (tieFirst) {
+          host.update('orchestration.subscribeShell', shell({ updatedAt: at(0), latestVisibleMessage: note }));
+          await vi.waitFor(async () => expect(await cards(first.call)).toEqual([]));
+        }
+        host.update('orchestration.subscribeShell', shell({ updatedAt: at(1), latestVisibleMessage: said('answer', 'user', 'Blue.', 1) }));
+        // The inbox has taken in the answer before it stops.
+        await vi.waitFor(async () => expect((await first.call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('answer'));
+        expect(await cards(first.call)).toEqual([]);
+
+        // Restart. The read lists the note before the ask, and no longer holds the answer.
+        host.state.messages = [note, ask];
+        const second = await boot();
+        expect(await cards(second.call)).toEqual([]);
+        expect((await second.reply(cardOf('ask-id'))).status).toBe(409);
+        expect(host.state.sent).toEqual([]);
+      }, 30_000);
+    }
+
+    it('takes a reply for an ask whose same-moment message T3 lists first, however much progress follows it', async () => {
+      const { host, call, reply } = await selfPaired();
+      // A person's message of the ask's own moment reaches the inbox after the ask, and closes it.
+      const note = said('note', 'user', 'Use the wide layout.', 0);
+      host.update('orchestration.subscribeShell', shell({ updatedAt: at(0), latestVisibleMessage: note }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([]));
+      // T3's full read lists the note first, then the ask and 199 progress messages.
+      host.state.messages = [note, ask, ...progress(199)];
+      await list(host, { updatedAt: at(4) });
+      expect(await cards(call)).toEqual([askCardId('ask-id')]);
+      expect((await reply(askCardId('ask-id'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+  });
+
+  describe('runs named by ID alone, replies in flight, long reads and replayed reports, Codex R7', () => {
+    const failure = (id: string, minute: number, what = 'Check the build') =>
+      said(id, 'assistant', 'FAILED\nNeeds operator: ' + what + '\nDefault: retry', minute);
+    const older = said('older', 'assistant', 'Starting the build', 1);
+    const stored = (store: { db: DatabaseSync }, id: string) => {
+      const found = store.db.prepare('SELECT content_json FROM environment_asks WHERE id = ?').get(id) as { content_json: string } | undefined;
+      return found ? JSON.parse(found.content_json) : null;
+    };
+
+    // The thread list named run 1 by its ID and start, or by its start alone, when the report was filed.
+    for (const [named, first] of [['by its ID and start', { latestRunId: 'run-1' }], ['by its start alone', {}]] as const) {
+      it(`takes a reply for a newer run that the thread list names by ID alone, over an older run's open report the list named ${named}`, async () => {
+        const { host, boot, cardOf } = await restartable();
+        const { call, reply } = await boot();
+        // Run 1 failed. Its report names no run, and stays open.
+        const report = failure('failed-report', 3);
+        host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+        host.update('orchestration.subscribeShell', shell({
+          status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2), ...first, latestVisibleMessage: report,
+        }));
+        await vi.waitFor(async () => expect(await cards(call)).toEqual([cardOf('failed-report')]));
+        // A person asked for a retry, then run 2 started and failed without a report. The list names run 2
+        // by its ID alone, with no start and no time for the person's last message. The read after it holds
+        // both runs' starts and the answer to run 1.
+        host.state.messages = [older, report, said('retry', 'user', 'Retry.', 4)];
+        host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }, { id: 'run-2', status: 'failed', startedAt: at(4) }];
+        await list(host, { status: 'failed', updatedAt: at(5), latestRunId: 'run-2' });
+        expect(await cards(call)).toEqual([cardOf('failed:run-2')]);
+        expect((await reply(cardOf('failed:run-2'))).status).toBe(200);
+        expect(host.state.sent).toHaveLength(1);
+      }, 30_000);
+    }
+
+    it('takes a reply for the current run when T3 lists more than a hundred runs newest first', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const { call, reply, store } = await boot();
+      const report = failure('failed-report', 3);
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+      host.update('orchestration.subscribeShell', shell({
+        status: 'failed', updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2), latestVisibleMessage: report,
+      }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([cardOf('failed-report')]));
+      // 101 runs a second apart from run 1, then run 102, which started with the retry and failed
+      // without a report. T3 lists all 102, newest first.
+      const runs = Array.from({ length: 102 }, (_, i) => ({ id: 'run-' + (i + 1), status: 'failed',
+        startedAt: i === 101 ? at(4) : new Date(Date.parse(at(2)) + i * 1000).toISOString() }));
+      host.state.messages = [older, report, said('retry', 'user', 'Retry.', 4)];
+      host.state.runs = runs.reverse();
+      await list(host, { status: 'failed', updatedAt: at(5), latestRunId: 'run-102' });
+      expect(await cards(call)).toEqual([cardOf('failed:run-102')]);
+      // The current run's start survived the run limit.
+      expect(stored(store, cardOf('failed:run-102'))).toMatchObject({ runId: 'run-102', runStartedAt: at(4) });
+      expect((await reply(cardOf('failed:run-102'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('answers the run\'s report that replaced its placeholder while a reply was on its way, through a restart', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunId: 'run-1', latestRunStartedAt: at(2) };
+      host.state.shell = failedList;
+      host.state.messages = [older];
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run-1')]);
+      // The run's own report reaches the inbox during the read the reply makes before it sends, and
+      // replaces the placeholder there and then.
+      const report = failure('failed-report', 3);
+      host.state.messages = [older, report];
+      host.state.beforeRead = () => {
+        host.state.beforeRead = null;
+        host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: report }));
+      };
+      expect((await first.reply(cardOf('failed:run-1'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+      expect(await cards(first.call)).toEqual([]);
+      expect((await first.reply(cardOf('failed-report'))).status).toBe(409);
+
+      // Restart. The list still says run 1 failed, and the read holds the report but not the reply.
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed-report'), cardOf('failed:run-1')]) expect((await second.reply(id)).status).toBe(409);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('takes no reply for a run\'s placeholder after a restart, once a person answered a report that named the run when the list named none', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      // The report names its run. The thread list names no run at all.
+      const report = { ...failure('failed-report', 3), runId: 'run-x' };
+      const unnamed = { status: 'failed', updatedAt: at(3) };
+      host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(2) }];
+      host.update('orchestration.subscribeShell', shell({ ...unnamed, latestVisibleMessage: report }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('failed-report')]));
+      host.update('orchestration.subscribeShell', shell({
+        ...unnamed, updatedAt: at(4), latestUserAuthoredMessageAt: at(4), latestVisibleMessage: said('answer', 'user', 'Retry.', 4),
+      }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([]));
+
+      // Restart. The bodyless list names run x now; the read after it was pruned.
+      host.state.shell = { ...unnamed, updatedAt: at(4), latestRunId: 'run-x' };
+      host.state.messages = [older];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed:run-x'), cardOf('failed-report')]) expect((await second.reply(id)).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+      // The report kept the run it named, which is how the placeholder knows the run was answered.
+      expect(stored(second.store, cardOf('failed-report'))).toMatchObject({ runId: 'run-x' });
+    }, 30_000);
+
+    it('takes no reply after a restart for an ask answered a minute later, when a read of 204 messages showed that answer', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('ask-id')]);
+      // A person's message of the ask's own moment reaches the inbox after the ask, and closes it.
+      const note = said('note', 'user', 'Use the wide layout.', 0);
+      host.update('orchestration.subscribeShell', shell({ updatedAt: at(0), latestVisibleMessage: note }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([]));
+      // T3's full read: the note, the ask, a reply of the same moment, a person's answer a minute later
+      // and 200 progress messages after it. No thread list row says when the person last wrote.
+      const after = Array.from({ length: 200 }, (_, i) => ({
+        id: 'progress-' + i, role: 'assistant', text: 'Still working, step ' + i,
+        updatedAt: new Date(Date.parse(at(1)) + (i + 1) * 1000).toISOString(), createdBy: 'agent',
+      }));
+      host.state.messages = [note, ask, said('same-moment', 'user', 'Blue.', 0), said('answer', 'user', 'Make it navy.', 1), ...after];
+      await list(host, { updatedAt: at(5) });
+      expect(await cards(first.call)).toEqual([]);
+
+      // Restart. The read after it was pruned to the note and the ask.
+      host.state.messages = [note, ask];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      expect((await second.reply(cardOf('ask-id'))).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+    }, 30_000);
+
+    it('keeps the newer of two FAILED reports of one moment when a thread list sends the older one again after a restart', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+      const a = failure('report-a', 3, 'Fix the lint');
+      const b = failure('report-b', 3);
+      host.state.shell = failedList;
+      host.state.messages = [older, a];
+      await list(host, failedList);
+      expect(await cards(first.call)).toEqual([cardOf('report-a')]);
+      // T3 lists the second report after the first, from the same moment: it is the thread's latest word.
+      host.state.messages = [older, a, b];
+      await list(host, failedList);
+      expect(await cards(first.call)).toEqual([cardOf('report-b')]);
+
+      // Restart with the newer report alone. Then the thread list sends the older one again on its own.
+      host.state.messages = [older, b];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: a }));
+      await vi.waitFor(async () => expect((await second.call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('report-a'));
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+  });
+
+  describe('runs named by ID alone, answers in a first read, late acknowledgements, stale copies and replays, Codex R8', () => {
+    const failure = (id: string, minute: number, what = 'Check the build') =>
+      said(id, 'assistant', 'FAILED\nNeeds operator: ' + what + '\nDefault: retry', minute);
+    const older = said('older', 'assistant', 'Starting the build', 1);
+
+    it('takes a reply for a newer run the thread list names by ID alone along with the retry, over an older report stored with its run\'s start alone', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const { call, reply } = await boot();
+      // Run 1 failed. The list names it by its start alone and the report names no run, so the report
+      // is stored with that start and no ID.
+      const report = failure('failed-report', 3);
+      host.update('orchestration.subscribeShell', shell({
+        status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2), latestVisibleMessage: report,
+      }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([cardOf('failed-report')]));
+      // A person asked for a retry, then run 2 failed without a report. The list names run 2 by its ID
+      // alone and carries the retry, so no read follows it.
+      const retry = said('retry', 'user', 'Retry.', 4);
+      host.update('orchestration.subscribeShell', shell({ status: 'failed', updatedAt: at(5), latestRunId: 'run-2', latestVisibleMessage: retry }));
+      await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('retry'));
+      expect(await cards(call)).toEqual([cardOf('failed:run-2')]);
+      host.state.messages = [older, report, retry];
+      host.state.runs = [{ id: 'run-1', status: 'failed', startedAt: at(2) }, { id: 'run-2', status: 'failed', startedAt: at(4) }];
+      expect((await reply(cardOf('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('takes no reply for a run after a restart, once the read that first showed its report, which names the run, also showed the answer', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // The thread list names no run, and the read holds no report: the failure has its placeholder.
+      const unnamed = { status: 'failed', updatedAt: at(3) };
+      host.state.shell = unnamed;
+      host.state.messages = [older];
+      host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(2) }];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run')]);
+      // The next read holds the run's report, which names run x, and a person's answer to it.
+      host.state.messages = [older, { ...failure('failed-report', 3), runId: 'run-x' }, said('answer', 'user', 'Retry.', 4)];
+      await list(host, { ...unnamed, updatedAt: at(4) });
+      expect(await cards(first.call)).toEqual([]);
+
+      // Restart. The bodyless list names run x now; the read after it was pruned.
+      host.state.shell = { ...unnamed, updatedAt: at(4), latestRunId: 'run-x' };
+      host.state.messages = [older];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed:run-x'), cardOf('failed-report'), cardOf('failed:run')]) {
+        expect((await second.reply(id)).status).toBe(409);
+      }
+      expect(host.state.sent).toEqual([]);
+    }, 30_000);
+
+    it('keeps a newer run the thread list names open through a restart, when a reply to a failure on no known run is acknowledged after it arrived', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // The thread list names no run, and the read holds no report: the failure has its placeholder.
+      host.state.shell = { status: 'failed', updatedAt: at(3) };
+      host.state.messages = [older];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run')]);
+      // While the reply is on its way, the list names run 2, which started after that failure and failed too.
+      const named = { status: 'failed', updatedAt: at(5), latestRunId: 'run-2', latestRunStartedAt: at(4) };
+      host.state.beforeRead = () => {
+        host.state.beforeRead = null;
+        host.state.runs = [{ id: 'run-2', status: 'failed', startedAt: at(4) }];
+        host.update('orchestration.subscribeShell', shell(named));
+      };
+      expect((await first.reply(cardOf('failed:run'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('failed:run-2')]));
+
+      // Restart. The list still names run 2, and the read after it holds no answer.
+      host.state.shell = named;
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('failed:run-2')]);
+      expect((await second.reply(cardOf('failed:run-2'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(2);
+    }, 30_000);
+
+    it('takes a reply for an ask a full read shows open again, after a late read held an older streaming copy of it before a person\'s earlier message', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // A person wrote at minute 1, and the ask finished at minute 2.
+      const note = said('note', 'user', 'Use the wide layout.', 1);
+      const q = said('q', 'assistant', 'NEEDS YOU\nNeeds operator: Pick a colour\nDefault: wait', 2);
+      host.state.messages = [note, q];
+      const { call, reply } = await boot();
+      expect(await cards(call)).toEqual([cardOf('q')]);
+      // A person's message of the ask's own moment reaches the inbox after the ask, and closes it.
+      const same = said('same-moment', 'user', 'Blue.', 2);
+      host.update('orchestration.subscribeShell', shell({ updatedAt: at(2), latestVisibleMessage: same }));
+      await vi.waitFor(async () => expect(await cards(call)).toEqual([]));
+      // A late read holds a streaming copy of the ask from minute 0, and the person's message of minute 1 after it.
+      host.state.messages = [{ ...q, text: 'Thinking', streaming: true, updatedAt: at(0), createdAt: at(0) }, note];
+      await list(host, { updatedAt: at(2) });
+      expect(await cards(call)).toEqual([]);
+      // T3's full read lists the message of the ask's own moment before the ask: it answered something earlier.
+      host.state.messages = [note, same, q];
+      await list(host, { updatedAt: at(3) });
+      expect(await cards(call)).toEqual([cardOf('q')]);
+      expect((await reply(cardOf('q'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('keeps the newer of two FAILED reports of one moment that arrived in one read when a thread list sends the older one again after a restart', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+      const a = failure('report-a', 3, 'Fix the lint');
+      const b = failure('report-b', 3);
+      // Both reports reach the inbox in one read, B listed after A, so only B is filed.
+      host.state.shell = failedList;
+      host.state.messages = [older, a, b];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('report-b')]);
+
+      // Restart with the newer report alone. Then the thread list sends the older one again on its own.
+      host.state.messages = [older, b];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: a }));
+      await vi.waitFor(async () => expect((await second.call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('report-a'));
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+  });
+
+  describe('runs a report names late, runs known by their start, older copies of a report and replays, Codex R9', () => {
+    const failure = (id: string, minute: number, what = 'Check the build') =>
+      said(id, 'assistant', 'FAILED\nNeeds operator: ' + what + '\nDefault: retry', minute);
+    const older = said('older', 'assistant', 'Starting the build', 1);
+
+    it('takes no reply for a run after a restart, once the first read to name the run of a report the thread list stored untagged also showed the answer', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      // The thread list names no run and carries the report without the run it names, so the report is stored untagged.
+      const report = failure('failed-report', 3);
+      const unnamed = { status: 'failed', updatedAt: at(3) };
+      host.update('orchestration.subscribeShell', shell({ ...unnamed, latestVisibleMessage: report }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('failed-report')]));
+      // The first read to hold the report says it names run x, and holds a person's answer to it.
+      host.state.messages = [older, { ...report, runId: 'run-x' }, said('answer', 'user', 'Retry.', 4)];
+      host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(2) }];
+      await list(host, { ...unnamed, updatedAt: at(4) });
+      expect(await cards(first.call)).toEqual([]);
+
+      // Restart. The bodyless list names run x now; the read after it was pruned.
+      host.state.shell = { ...unnamed, updatedAt: at(4), latestRunId: 'run-x' };
+      host.state.messages = [older];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed:run-x'), cardOf('failed-report')]) expect((await second.reply(id)).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+    }, 30_000);
+
+    it('keeps a newer report on no known run open through a restart, when a reply to an older report whose run the list named by its start alone is acknowledged after it arrived', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // The list names run 1 by its start alone, and T3's run list gives no ID for it: report A is stored with that start.
+      const a = failure('report-a', 3, 'Fix the lint');
+      host.state.shell = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+      host.state.messages = [older, a];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('report-a')]);
+      // While the reply to A is on its way, report B of minute 5 arrives, and the list names no run.
+      const b = failure('report-b', 5);
+      const unnamed = { status: 'failed', updatedAt: at(5) };
+      host.state.beforeRead = () => {
+        host.state.beforeRead = null;
+        host.update('orchestration.subscribeShell', shell({ ...unnamed, latestVisibleMessage: b }));
+      };
+      expect((await first.reply(cardOf('report-a'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('report-b')]));
+
+      // Restart. The list still names no run, and the read holds both reports and no answer.
+      host.state.shell = unnamed;
+      host.state.messages = [older, a, b];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(2);
+    }, 30_000);
+
+    it('takes a reply for a run\'s report a full read shows open, after a late read held an older copy of it before a person\'s earlier message', async () => {
+      const { host, call, reply } = await selfPaired();
+      // The run started at minute 1. A bodyless thread list files its placeholder.
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(1), latestUserAuthoredMessageAt: at(3) };
+      await list(host, failedList);
+      const placeholder = askCardId('failed:' + at(1));
+      expect(await cards(call)).toEqual([placeholder]);
+      // A person wrote at minute 2, during the run. The report came at minute 3, and a person's message of its
+      // own moment listed after it closes the run.
+      const note = said('note', 'user', 'Use the wide layout.', 2);
+      const report = failure('failed-report', 3);
+      const same = said('same-moment', 'user', 'Retry.', 3);
+      host.state.messages = [note, report, same];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      // A late read holds a copy of the report older than the person's message of minute 2, and that message after it.
+      host.state.messages = [{ ...report, updatedAt: at(1.5), createdAt: at(1.5) }, note];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+      host.state.messages = [note, same, report];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([askCardId('failed-report')]);
+      expect((await reply(askCardId('failed-report'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+
+    for (const [shape, held] of [['an empty', []], ['a pruned', [older]]] as const) {
+      it(`keeps the newer of two FAILED reports of one moment open when a thread list sends the older one again, ${shape} read follows and a full read lists both`, async () => {
+        const { host, boot, cardOf } = await restartable();
+        const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+        const a = failure('report-a', 3, 'Fix the lint');
+        const b = failure('report-b', 3);
+        // Both reports reach the inbox in one read, B listed after A, so only B is filed.
+        host.state.shell = failedList;
+        host.state.messages = [older, a, b];
+        const first = await boot();
+        expect(await cards(first.call)).toEqual([cardOf('report-b')]);
+
+        // Restart with the newer report alone. Then the thread list sends the older one again on its own.
+        host.state.messages = [older, b];
+        const second = await boot();
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: a }));
+        await vi.waitFor(async () => expect((await second.call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('report-a'));
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        // A read that holds neither report, then T3's full read listing both, B after A.
+        host.state.messages = [...held];
+        await list(host, failedList);
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        host.state.messages = [older, a, b];
+        await list(host, { ...failedList, updatedAt: at(4) });
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+        expect(host.state.sent).toHaveLength(1);
+      }, 30_000);
+    }
+  });
+
+  describe('older copies of a run\'s report once nothing holds the finished one, Codex R10', () => {
+    // The run started at minute 1. A person wrote at minute 2, during the run. The report came at minute 3,
+    // and a person's message of its own moment, listed after it, closed the run.
+    const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(1), latestUserAuthoredMessageAt: at(3) };
+    const note = said('note', 'user', 'Use the wide layout.', 2);
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    const same = said('same-moment', 'user', 'Retry.', 3);
+    const stale = { ...report, updatedAt: at(1.5), createdAt: at(1.5) };
+    /** How the run's placeholder closed, as stored. */
+    const closure = (store: { db: DatabaseSync }) => JSON.parse(String((store.db.prepare(
+      'SELECT closure_json FROM environment_asks WHERE ask_id = ?').get('failed:' + at(1)) as { closure_json: string }).closure_json));
+    const tie = { answered: true, by: 'same-moment', tie: true, report: 'failed-report', reportAt: at(3) };
+
+    it('takes a reply for the report a full read shows open, when the first read after a restart held an older copy of it before a person\'s earlier message', async () => {
+      const { host, boot, cardOf } = await restartable();
+      host.state.shell = failedList;
+      host.state.messages = [said('older', 'assistant', 'Starting the build', 1)];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:' + at(1))]);
+      host.state.messages = [note, report, same];
+      await list(host, failedList);
+      expect(await cards(first.call)).toEqual([]);
+      expect(closure(first.store)).toEqual(tie);
+
+      // Restart. The first read holds a copy of the report older than the person's message of minute 2, and that message after it.
+      host.state.messages = [stale, note];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      // The answer stays one of the report's own moment, and the report keeps when it was finished.
+      expect(closure(second.store)).toEqual(tie);
+      // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+      host.state.messages = [note, same, report];
+      await list(host, failedList);
+      expect(await cards(second.call)).toEqual([cardOf('failed-report')]);
+      expect((await second.reply(cardOf('failed-report'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+
+    it('takes a reply for the report a full read shows open, when a pruned read dropped the finished report and a late read held an older copy of it before a person\'s earlier message', async () => {
+      const { host, call, reply, store } = await selfPaired();
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([askCardId('failed:' + at(1))]);
+      host.state.messages = [note, report, same];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      expect(closure(store)).toEqual(tie);
+
+      // A read pruned to the answer alone leaves this inbox holding no copy of the report.
+      host.state.messages = [same];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      // A late read holds a copy of the report older than the person's message of minute 2, and that message after it.
+      host.state.messages = [stale, note];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      expect(closure(store)).toEqual(tie);
+      // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+      host.state.messages = [note, same, report];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([askCardId('failed-report')]);
+      expect((await reply(askCardId('failed-report'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    }, 30_000);
+  });
+
+  describe('a placeholder filed before its run\'s report, and an older copy of the report that first names the run, Codex R11', () => {
+    // The run started at minute 1. A person wrote at minute 2, during the run. The report came at minute 3,
+    // and a person's message of its own moment, listed after it, closed the run.
+    const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(1), latestUserAuthoredMessageAt: at(3) };
+    // A thread list that first shows the run failed at minute 1.5, before the report was finished, and never says when a person wrote.
+    const early = { filedAt: at(1.5), thread: { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(1) } };
+    const note = said('note', 'user', 'Use the wide layout.', 2);
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    const same = said('same-moment', 'user', 'Retry.', 3);
+    const stale = { ...report, updatedAt: at(1.5), createdAt: at(1.5) };
+    /** How an ask closed, as stored, or null when nothing is stored under that ID. */
+    const closure = (store: { db: DatabaseSync }, askId = 'failed:' + at(1)) => {
+      const saved = store.db.prepare('SELECT closure_json FROM environment_asks WHERE ask_id = ?').get(askId) as
+        { closure_json: string | null } | undefined;
+      return saved ? JSON.parse(String(saved.closure_json)) : null;
+    };
+    const tie = { answered: true, by: 'same-moment', tie: true, report: 'failed-report', reportAt: at(3) };
+    /** The answer stays one of the report's own moment, no report is filed, and T3's full read opens the report for one reply. */
+    const reopened = { kept: tie, filed: null, open: ['failed-report'], status: 200, dispatches: 1 };
+
+    /**
+     * Closes the run's placeholder, first filed from a thread list that last changed at `filedAt`, on the
+     * report's own-moment answer. Then the inbox meets a copy of the report older than the person's message
+     * of minute 2, that message after it, and the `later` messages: in the first read after a restart, or in
+     * a late read after a read pruned to the answer alone. A `runId` makes that copy the first to name the
+     * report's run. Returns how the placeholder and the report were stored after that read, which asks T3's
+     * full read leaves open, and how a reply to the report fared.
+     */
+    async function olderCopy(restart: boolean, { filedAt, thread, runId, later = [] }:
+      { filedAt: string; thread: object; runId?: string; later?: object[] }) {
+      const { host, boot, cardOf } = await restartable();
+      host.state.shell = { ...thread, updatedAt: filedAt };
+      host.state.messages = [said('older', 'assistant', 'Starting the build', 1)];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:' + at(1))]);
+      host.state.shell = thread;
+      host.state.messages = [note, report, same];
+      await list(host, thread);
+      expect(await cards(first.call)).toEqual([]);
+      expect(closure(first.store)).toEqual(tie);
+
+      const named = runId ? { runId } : {};
+      const copy = [{ ...stale, ...named }, note, ...later];
+      let last = first;
+      if (restart) {
+        host.state.messages = copy;
+        last = await boot();
+      } else {
+        // A read pruned to the answer alone leaves this inbox holding no copy of the report.
+        host.state.messages = [same];
+        await list(host, thread);
+        host.state.messages = copy;
+        await list(host, thread);
+      }
+      expect(await cards(last.call)).toEqual([]);
+      const kept = closure(last.store);
+      const filed = closure(last.store, 'failed-report');
+      // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+      host.state.messages = [note, same, { ...report, ...named }, ...later];
+      await list(host, thread);
+      const open = (await cards(last.call)).map((id: string) => id.slice(cardOf('').length));
+      const { status } = await last.reply(cardOf('failed-report'));
+      return { kept, filed, open, status, dispatches: host.state.sent.length };
+    }
+
+    for (const restart of [true, false]) {
+      const read = restart ? 'the first read after a restart' : 'a late read after a pruned one';
+
+      it(`takes a reply for the report a full read shows open, when the run's placeholder dates from before the report and ${read} held an older copy of it before a person's earlier message`, async () => {
+        expect(await olderCopy(restart, early)).toEqual(reopened);
+      }, 30_000);
+
+      it(`takes a reply for the report a full read shows open, when ${read} held an older copy of it that first named its run, before a person's earlier message`, async () => {
+        expect(await olderCopy(restart, { filedAt: at(3), thread: failedList, runId: 'run-x' })).toEqual(reopened);
+      }, 30_000);
+
+      it(`takes a reply for the report a full read shows open, when the run's placeholder dates from before the report and ${read} held an older copy of it that first named its run`, async () => {
+        expect(await olderCopy(restart, { ...early, runId: 'run-x' })).toEqual(reopened);
+      }, 30_000);
+
+      it(`takes no reply once ${read} held, after an older copy of the report, a person's message written after the report`, async () => {
+        // That person answered the run: the placeholder's answer is final, and T3's full read finds the report answered too.
+        expect(await olderCopy(restart, { ...early, later: [said('later', 'user', 'Retry now.', 4)] })).toEqual({
+          kept: { answered: true, by: 'later', tie: false, report: 'failed-report', reportAt: at(3) },
+          filed: null, open: [], status: 409, dispatches: 0,
+        });
+      }, 30_000);
+    }
+  });
+
+  describe('a stale copy of a report that first names its run, read after a person answered the report, Codex R12', () => {
+    // The thread list names no run, so the run's placeholder is an unnamed one. The report came at minute 3.
+    const older = said('older', 'assistant', 'Starting the build', 1);
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    // A copy of the report that T3 sent at minute 1.5, before the report was finished: the first to name its run.
+    const stale = { ...report, updatedAt: at(1.5), createdAt: at(1.5), runId: 'run-x' };
+    // A person answered the report at minute 4, or by a message of the report's own moment listed after it.
+    const later = said('later', 'user', 'Retry now.', 4);
+    const same = said('same-moment', 'user', 'Retry.', 3);
+    const answeredLater = { status: 'failed', updatedAt: at(4), latestUserAuthoredMessageAt: at(4) };
+    const answeredSame = { status: 'failed', updatedAt: at(3), latestUserAuthoredMessageAt: at(3) };
+    const working = said('working', 'assistant', 'Still working', 5);
+    /** What an ask stored in `field`, or null when nothing is stored under that ID. */
+    const saved = (store: { db: DatabaseSync }, askId: string, field: 'closure_json' | 'content_json') => {
+      const entry = store.db.prepare(`SELECT ${field} AS value FROM environment_asks WHERE ask_id = ?`).get(askId) as
+        { value: string | null } | undefined;
+      return entry ? JSON.parse(String(entry.value)) : null;
+    };
+
+    /**
+     * Files the run's unnamed placeholder and closes it on `answer`, read after the report under the thread
+     * list `thread`. Then the inbox meets the stale copy of the report: in the first read after a restart, or in
+     * a late read after a read pruned to the answer alone. Returns the inbox after that read, how the
+     * placeholder closed before and after it, the run the placeholder names, and the report's own row, if filed.
+     */
+    async function staleCopy(restart: boolean, thread: object, answer: object) {
+      const { host, boot, cardOf } = await restartable();
+      host.state.shell = { status: 'failed', updatedAt: at(1.5) };
+      host.state.messages = [older];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run')]);
+      host.state.messages = [older, report, answer];
+      await list(host, thread);
+      expect(await cards(first.call)).toEqual([]);
+      const before = saved(first.store, 'failed:run', 'closure_json');
+      let last = first;
+      if (restart) {
+        host.state.shell = thread;
+        host.state.messages = [older, stale];
+        last = await boot();
+      } else {
+        // A read pruned to the answer alone leaves this inbox holding no copy of the report.
+        host.state.messages = [answer];
+        await list(host, thread);
+        host.state.messages = [older, stale];
+        await list(host, thread);
+      }
+      expect(await cards(last.call)).toEqual([]);
+      return { host, boot, cardOf, last, before, kept: saved(last.store, 'failed:run', 'closure_json'),
+        run: saved(last.store, 'failed:run', 'content_json')?.runId ?? null, filed: saved(last.store, 'failed-report', 'content_json') };
+    }
+    const shortId = (cardOf: (askId: string) => string) => (id: string) => id.slice(cardOf('').length);
+
+    for (const restart of [true, false]) {
+      const read = restart ? 'the first read after a restart' : 'a late read after a pruned one';
+
+      it(`takes no reply for the run after a restart that names it, once ${read} held a stale copy of the report that first named the run, after a person answered the report`, async () => {
+        const { host, boot, cardOf, before, kept, run, filed } = await staleCopy(restart, answeredLater, later);
+        // Restart. The bodyless list names run x now, T3's run list says when it started, and the read after it holds only progress.
+        host.state.shell = { ...answeredLater, updatedAt: at(5), latestRunId: 'run-x' };
+        host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(1) }];
+        host.state.messages = [working];
+        const second = await boot();
+        const open = (await cards(second.call)).map(shortId(cardOf));
+        const { status } = await second.reply(cardOf('failed:run-x'));
+        // The answer stands as it closed, and takes from the copy only the run it names. No report is filed.
+        const final = { answered: true, by: 'later', tie: false, report: 'failed-report', reportAt: at(3) };
+        expect({ before, kept, run, filed, open, status, dispatches: host.state.sent.length }).toEqual({
+          before: final, kept: final, run: 'run-x', filed: null, open: [], status: 409, dispatches: 0,
+        });
+      }, 30_000);
+
+      it(`takes a reply for the report a full read shows open, once ${read} held a stale copy of it that first named its run, after an answer of the report's own moment`, async () => {
+        const { host, cardOf, last, before, kept, run, filed } = await staleCopy(restart, answeredSame, same);
+        // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+        host.state.messages = [older, same, { ...report, runId: 'run-x' }];
+        await list(host, answeredSame);
+        const open = (await cards(last.call)).map(shortId(cardOf));
+        const { status } = await last.reply(cardOf('failed-report'));
+        // The answer stays one of the report's own moment, as recorded, while it learns the run.
+        const tie = { answered: true, by: 'same-moment', tie: true, report: 'failed-report', reportAt: at(3) };
+        expect({ before, kept, run, filed, open, status, dispatches: host.state.sent.length }).toEqual({
+          before: tie, kept: tie, run: 'run-x', filed: null, open: ['failed-report'], status: 200, dispatches: 1,
+        });
+      }, 30_000);
+
+      it(`takes a reply for a newer run that failed after the answer, once ${read} held a stale copy of the report that named the answered run`, async () => {
+        const { host, boot, cardOf } = await staleCopy(restart, answeredLater, later);
+        // Restart. Run y started after the person's answer and failed too. The read after it holds only progress.
+        host.state.shell = { ...answeredLater, updatedAt: at(6), latestRunId: 'run-y' };
+        host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(1) }, { id: 'run-y', status: 'failed', startedAt: at(4.5) }];
+        host.state.messages = [working];
+        const second = await boot();
+        const open = (await cards(second.call)).map(shortId(cardOf));
+        const { status } = await second.reply(cardOf('failed:run-y'));
+        expect({ open, status, dispatches: host.state.sent.length }).toEqual({ open: ['failed:run-y'], status: 200, dispatches: 1 });
+      }, 30_000);
+    }
+  });
+});
+
+describe('Network routes need https', () => {
+  it('refuses plain http off this device unless insecure LAN routes are allowed', () => {
+    for (const url of ['http://workstation.local:3773', 'http://192.168.1.20:3773', 'http://100.77.12.3:3373',
+      'http://dev-laptop.example.ts.net']) {
+      expect(() => transport.target(url)).toThrow('https');
+      expect(transport.target(url, undefined, false, true).origin).toBe(url);
+    }
+    const code = randomUUID();
+    expect(() => transport.directTarget({ mode: 'direct', url: 'http://workstation.local:3773', code })).toThrow('https');
+    expect(transport.directTarget({ mode: 'direct', url: 'http://workstation.local:3773', code }, true).target.kind).toBe('lan');
+    expect(transport.target('http://127.0.0.1:3773').kind).toBe('local');
+    expect(transport.target('http://localhost:3773').kind).toBe('local');
+    expect(transport.target('https://workstation.local:3773').kind).toBe('lan');
+  });
+
+  it('refuses to pair over plain LAN http through the route', async () => {
+    const { call } = await fixture();
+    const res = await call('POST', '/pair', { mode: 'direct', url: 'http://workstation.local:3773', code: randomUUID() });
+    expect(res.status).toBe(400);
+    expect((await call('GET')).body.environments).toEqual([]);
+  });
+});

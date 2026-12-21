@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { isValidProjectId, isValidThreadId, readT3Options } from '../actions/t3-dispatch.js';
-import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
+import { classifyWorkspace, isExcludedThreadTitle, isMetaThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import { cardResolutions, trackedPullRequests, type PullRequestState } from '../services/card-dedup.js';
 import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/decision-policy.js';
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
@@ -6636,18 +6636,19 @@ export async function collectFromT3(
   const activeThreads = [...threads.values()].filter((t) => {
     if (!isValidThreadId(t.thread_id)) return false;
     if (t.archived_at != null || t.deleted_at != null) return false;
-    if (isExcludedThreadTitle(config, t.title)) return false;
-    if (isMetaThreadTitle(config, t.title)) return false;
-    if (t.thread_id.startsWith('thread:project:')) return false;
     try {
+      // Paired machines apply the same rule to the threads they stream.
       const payload = JSON.parse(t.payload_json) as Record<string, unknown>;
-      if (payload.createdBy !== 'user') return false;
-      const lineage = payload.lineage as Record<string, unknown> | undefined;
-      if (payload.parentThreadId || lineage?.parentThreadId) return false;
+      const lineage = payload.lineage && typeof payload.lineage === 'object'
+        ? (payload.lineage as ThreadOrigin['lineage']) : null;
+      return isOperatorRootThread(config, {
+        id: t.thread_id, title: t.title ?? '', lineage, delegatedFrom: payload.delegatedFrom,
+        createdBy: typeof payload.createdBy === 'string' ? payload.createdBy : null,
+        parentThreadId: payload.parentThreadId ? String(payload.parentThreadId) : null,
+      });
     } catch {
       return false;
     }
-    return true;
   });
 
   const workersByParent = new Map<string, RawWorkerRow[]>();

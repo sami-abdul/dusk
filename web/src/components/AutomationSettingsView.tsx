@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
+import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -12,7 +14,9 @@ import {
   History,
   Loader2,
   Mic,
+  Network,
   Play,
+  Plug,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -26,6 +30,7 @@ import {
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { SettingsSkeleton } from '@/components/LoadingSkeleton';
 import { SectionLabel } from '@/components/SectionLabel';
+import { ContextsSection } from '@/components/settings/ContextsSection';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
@@ -43,7 +48,25 @@ import type {
 } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
 import type { DashboardSnapshot } from '@/lib/types';
+import { sectionFromLocation, SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
 import { cn } from '@/lib/utils';
+
+const ConnectorsView = lazy(() =>
+  import('@/components/connectors/ConnectorsView').then((m) => ({ default: m.ConnectorsView }))
+);
+
+export { SETTINGS_SECTIONS, type SettingsSectionId } from '@/lib/location-links';
+
+const SECTION_DESCRIPTIONS: Record<SettingsSectionId, string> = {
+  general: 'Automation & cleanup, push notifications, local voice, and inbox priority rules.',
+  connections: 'Manage the machines that feed your inbox.',
+  connectors: 'Bring trackers, mail and chat into the inbox, each only after you agree to its access.',
+};
+
+/** The section a `?tab=` link in the address names, when the view is shown on its own. */
+function linkedSection(): SettingsSectionId | null {
+  return typeof window === 'undefined' ? null : sectionFromLocation(window.location?.search ?? '');
+}
 
 const INTERVAL_OPTIONS: { value: AutomationIntervalMinutes; label: string }[] = [
   { value: 0, label: 'Manual only' },
@@ -438,12 +461,19 @@ export interface AutomationSettingsViewProps {
   onRefreshCatalog?: (force?: boolean) => void;
   onSnapshot: (snap: DashboardSnapshot) => void;
   onOpenHealth?: () => void;
+  /** A section shown under the page header, such as the setup tour entry. */
+  intro?: ReactNode;
+  /** The tab to open on. Without it, a `?tab=` link in the address decides, then General. */
+  initialSection?: SettingsSectionId;
+  /** Accounts picked on setup's tools screen, marked in Connectors until they are connected. */
+  connectorSetupPicks?: readonly string[];
 }
 
 /**
  * Unified Settings view:
  * - Automation & Cleanup: master toggle, single Subscription + Model + Effort selector,
  *   schedule interval pills, "Run all now", extensible task list, collapsible recent runs
+ * - Connectors: consent-first Tier A (T3 MCP reuse), Tier B (OAuth PKCE), Tier C (Remote & Imported MCP)
  * - Push & Local Voice notifications and faster-whisper status
  * - Priority & Noise Rules management
  */
@@ -453,7 +483,14 @@ export function AutomationSettingsView({
   onRefreshCatalog,
   onSnapshot,
   onOpenHealth,
+  intro,
+  initialSection,
+  connectorSetupPicks,
 }: AutomationSettingsViewProps) {
+  // An explicit section wins, so a stale `?tab=` in the address never overrides an in-app choice.
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(
+    () => initialSection ?? linkedSection() ?? 'general'
+  );
   const [settings, setSettings] = useState<AutomationSettingsState | null>(null);
   const [notice, setNotice] = useState<SettingsNotice | null>(null);
   const [slowLoad, setSlowLoad] = useState(false);
@@ -592,40 +629,80 @@ export function AutomationSettingsView({
     >
       <div className="mx-auto max-w-4xl space-y-6 pb-10">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] pb-4">
-          <div className="min-w-0">
-            <h1 className="font-display text-[22px] text-[var(--ink)]">
-              Settings
-            </h1>
-            <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
-              Automation &amp; cleanup, push notifications, local voice, and inbox priority rules.
-            </p>
+        <div className="space-y-3 border-b border-[var(--hairline)] pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h1 className="font-display text-[22px] text-[var(--ink)]">
+                Settings
+              </h1>
+              <p className="mt-1 text-[12.5px] leading-[18px] text-[var(--ink-secondary)]">
+                {SECTION_DESCRIPTIONS[activeSection]}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onOpenHealth && activeSection !== 'connections' && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="tertiary"
+                  onClick={onOpenHealth}
+                >
+                  Inspect Health
+                </Button>
+              )}
+              {activeSection === 'general' && (
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="primary"
+                  leadingIcon={Play}
+                  loading={runAllBusy}
+                  disabled={loading || !settings || enabledTaskCount === 0}
+                  data-run-all-automation
+                  onClick={() => void handleRun()}
+                >
+                  Run all now
+                </Button>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {onOpenHealth && (
-              <Button
-                type="button"
-                size="compact"
-                variant="tertiary"
-                onClick={onOpenHealth}
-              >
-                Inspect Health
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="compact"
-              variant="primary"
-              leadingIcon={Play}
-              loading={runAllBusy}
-              disabled={loading || !settings || enabledTaskCount === 0}
-              data-run-all-automation
-              onClick={() => void handleRun()}
-            >
-              Run all now
-            </Button>
-          </div>
+
+          <Tabs
+            selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)}
+            onSelect={(index) => setActiveSection(SETTINGS_SECTIONS[index] ?? 'general')}
+            size="compact"
+            idPrefix="settings"
+            aria-label="Settings sections"
+          >
+            <TabsItem index={0} label="Automation & Rules" icon={SlidersHorizontal} data-settings-tab="general" />
+            <TabsItem index={1} label="Connections" icon={Network} data-settings-tab="connections" />
+            <TabsItem index={2} label="Connectors" icon={Plug} data-settings-tab="connectors" />
+          </Tabs>
         </div>
+
+        <TabsPanel index={1} selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)} idPrefix="settings">
+          <EnvironmentsMapView />
+        </TabsPanel>
+        <TabsPanel index={2} selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)} idPrefix="settings">
+          <Suspense fallback={<SettingsSkeleton />}>
+            <ConnectorsView
+              workspaces={snapshot.workspaces}
+              hiddenWorkspaceIds={snapshot.contextVisibility?.hiddenWorkspaceIds}
+              onOpenHealth={onOpenHealth}
+              setupPicks={connectorSetupPicks}
+            />
+          </Suspense>
+        </TabsPanel>
+        <TabsPanel
+          index={0}
+          selectedIndex={SETTINGS_SECTIONS.indexOf(activeSection)}
+          idPrefix="settings"
+          className="space-y-6"
+        >
+
+        {intro}
+
+        <ContextsSection visibility={snapshot.contextVisibility} onSnapshot={onSnapshot} />
 
         {notice && (
           <div
@@ -1122,7 +1199,7 @@ export function AutomationSettingsView({
               </span>
               <span
                 className={`font-mono ${
-                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--u-high-ink)]'
+                  snapshot.voiceStatus.available ? 'text-[var(--ok-ink)]' : 'text-[var(--ink-tertiary)]'
                 }`}
               >
                 {snapshot.voiceStatus.available
@@ -1215,6 +1292,7 @@ export function AutomationSettingsView({
             )}
           </div>
         </section>
+        </TabsPanel>
       </div>
     </div>
   );

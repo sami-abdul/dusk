@@ -449,7 +449,7 @@ function crc32(buf) {
   return ~crc >>> 0;
 }
 
-function pngChunk(type, data) {
+export function pngChunk(type, data) {
   const head = Buffer.alloc(8);
   head.writeUInt32BE(data.length, 0);
   head.write(type, 4, 'ascii');
@@ -696,6 +696,51 @@ function writeSyntheticVault(meetingsDir, nowMs) {
 // ---------------------------------------------------------------------------
 // Fixtures
 // ---------------------------------------------------------------------------
+
+// Only the external reads are simulated. The tracker routes, joins, cache and UI run as shipped.
+// Linear and GitHub always answer a connection with its page info, and the readers refuse a page
+// without it.
+const LAST_PAGE = { hasNextPage: false, endCursor: null };
+
+function trackerFixtures(now) {
+  const ago = minutes => new Date(now - minutes * MINUTE).toISOString();
+  const issues = [
+    ['PAY-42', 'Show the invoice total before payment', 'In Review', '#9061c7', 'Morgan', 2],
+    ['PAY-43', 'Keep receipts available offline', 'In Progress', '#dd941c', 'Casey', 1],
+    ['PAY-44', 'Support multiple billing addresses', 'Todo', '#8390a6', null, 4],
+    ['PAY-45', 'Fix rounding for discounts', 'Done', '#389566', 'Morgan', 3],
+  ].map(([identifier, title, name, color, assignee, priority], i) => ({
+    id: identifier, title, identifier, priority, url: 'https://linear.example.test/issue/' + identifier,
+    project: { id: 'pay', name: 'Payments' }, team: { id: 'core', name: 'Studio Core' },
+    assignee: assignee && { name: assignee }, labels: { nodes: [], pageInfo: LAST_PAGE }, updatedAt: ago(12 + i * 29),
+    state: { name, color, type: ['started', 'started', 'unstarted', 'completed'][i] },
+  }));
+  const prs = [
+    ['PAY-42 Show invoice total', 'Operator'],
+    ['PAY-43 Cache receipt previews', 'Morgan'],
+    ['Clean up checkout fixtures', null],
+  ].map(([title, name], i) => ({
+    title, number: 87 + i, url: 'https://github.com/studio/core/pull/' + (87 + i),
+    reviewRequests: { nodes: name ? [{ requestedReviewer: { name } }] : [] },
+    reviews: { nodes: [] }, commits: { nodes: [] }, reviewDecision: !name ? 'APPROVED' : 'REVIEW_REQUIRED',
+  }));
+  return {
+    readKey: () => 'fixture',
+    runGh: async () => JSON.stringify([{ data: { repository: { pullRequests: { nodes: prs, pageInfo: LAST_PAGE } } } }]),
+    request: async url => {
+      const path = new URL(url).pathname;
+      if (path === '/graphql') return Response.json({ data: { issues: { nodes: issues, pageInfo: LAST_PAGE } } });
+      if (path.endsWith('/projects/')) return Response.json({ results: [{ id: 'port', name: 'Portal', identifier: 'WEB' }] });
+      if (path.endsWith('/work-items/')) return Response.json({ results: [{
+        id: 'controls', sequence_id: 31, name: 'Make date controls keyboard accessible',
+        priority: 'medium', updated_at: ago(75), assignees: [{ display_name: 'Casey' }],
+        state: { name: 'In Progress', group: 'started', color: '#dd941c' },
+        modules: [{ id: 'forms', name: 'Accessibility' }],
+      }] });
+      throw new Error('Unexpected tracker request');
+    },
+  };
+}
 
 export const FIXTURE = {
   workspaces: [
@@ -1412,14 +1457,17 @@ export async function bootSyntheticApp() {
     vaultDir: dirs.vault,
     linearEnvFile: path.join(tmpRoot, 'no-linear.env'),
     planeEnvFile: path.join(tmpRoot, 'no-plane.env'),
-    planeBaseUrl: '',
-    planeWorkspaceSlug: '',
+    planeBaseUrl: 'https://plane.example.test',
+    planeWorkspaceSlug: 'studio',
     operatorNames: ['Operator'],
     operatorEmail: 'operator@team.example',
     excludeThreadTitlePatterns: [],
     prReviewerRules: [],
     mediaRoots: [dirs.media],
-    workspaces: FIXTURE.workspaces,
+    workspaces: [
+      { ...FIXTURE.workspaces[0], githubRepos: ['studio/core'] },
+      { ...FIXTURE.workspaces[1], trackerSources: ['plane'] },
+    ],
   };
 
   const { createApp } = await import(pathToFileURL(distIndex).href);
@@ -1427,8 +1475,11 @@ export async function bootSyntheticApp() {
   const { app, store } = await createApp({
     dbPath: ':memory:',
     uploadsDir: dirs.uploads,
+    trackerDeps: trackerFixtures(nowMs),
     disableTimer: true,
     configOverride: config,
+    // The fixture seeds after startup, so the empty database would otherwise open onboarding.
+    onboardingAutoStart: false,
   });
 
   seedCards(store, nowMs, threads);

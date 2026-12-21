@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from 'react';
+import { BRAND } from '@dusk/shared';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -371,8 +372,8 @@ export function AppBootSkeleton({ className, stalled = false, onRetry }: AppBoot
     >
       <span className="sr-only">
         {stalled
-          ? 'Still connecting to Command Inbox. You can retry the connection.'
-          : 'Loading Command Inbox'}
+          ? `Still connecting to ${BRAND.name}. You can retry the connection.`
+          : `Loading ${BRAND.name}`}
       </span>
 
       {stalled && (
@@ -385,7 +386,7 @@ export function AppBootSkeleton({ className, stalled = false, onRetry }: AppBoot
               aria-hidden="true"
               className="size-3.5 shrink-0 text-[var(--brand-ink)] motion-safe:animate-spin"
             />
-            <span>Still connecting to Command Inbox — taking longer than usual.</span>
+            <span>{`Still connecting to ${BRAND.name}. This is taking longer than usual.`}</span>
           </div>
           {onRetry && (
             <button

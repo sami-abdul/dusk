@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { BRAND, brandPageTitle } from '@dusk/shared';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Activity,
@@ -26,32 +27,46 @@ import {
 import { CardGlassToaster } from '@/components/CardGlassToaster';
 import { ChunkErrorBoundary } from '@/components/ChunkErrorBoundary';
 import { clearAllSentHistory } from '@/components/composer/useCardReply';
+import { DuskLogo } from '@/components/DuskLogo';
 import { FluidHoverHighlight } from '@/components/fluid-hover-highlight';
 import { FluidLabel } from '@/components/FluidLabel';
 import { InboxView } from '@/components/InboxView';
 import { AppBootSkeleton, SkeletonBone, ViewSkeleton } from '@/components/LoadingSkeleton';
+import { MobilePairPill } from '@/components/onboarding/MobilePairPill';
+import { OnboardingSettingsEntry } from '@/components/onboarding/OnboardingSettingsEntry';
+import { useOnboardingController } from '@/components/onboarding/useOnboardingController';
+import { useOnboardingSources } from '@/components/onboarding/live-sources';
+import { useConnectorNudges } from '@/components/connectors/useConnectorNudges';
+import type { OnboardingFinish } from '@/components/onboarding/onboarding-types';
+import { AllContextsHidden } from '@/components/settings/AllContextsHidden';
 import { GlassActionButton } from '@/components/liquid-glass/glass-action-button';
 import { GlassCounter } from '@/components/liquid-glass/glass-counter';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipGroup } from '@/components/ui/tooltip';
-import { useActionFeedback } from '@/hooks/useActionFeedback';
+import { safeT3Link } from '@/components/inbox/SecretRequestBanner';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
 import { ApiError, api, isValidDashboardSnapshot, setUnauthorizedHandler } from '@/lib/api';
 import { preserveRetiredWorkspaceDrafts } from '@/lib/draft-store';
+import { openThread } from '@/lib/environments-api';
 import {
   notifyLiveSnapshot,
   notifyTimelineUpdated,
+  notifyWorkstreamsUpdated,
   SSE_HEARTBEAT_WATCHDOG_MS,
   startManagedSseStream,
 } from '@/lib/live-events';
 import { FluidProvider } from '@/lib/fluid-provider';
+import {
+  sectionFromLocation, viewFromLocation, withoutParams, type SettingsSectionId, type ViewId,
+} from '@/lib/location-links';
 import { KeyCaps } from '@/lib/key-cap';
 import { decisionDigitsClaimed } from '@/lib/key-scope';
 import {
   ensureShortcutGuardInstalled,
   isShortcutSuppressedAfterInvoluntaryBlur,
+  modalDialogOpen,
 } from '@/lib/shortcut-guard';
 import {
   type BadgeTone,
@@ -59,6 +74,7 @@ import {
   getActionableHealthSummary,
   isSnapshotStale,
 } from '@/lib/badges';
+import { areAllContextsHidden } from '@/lib/contexts-api';
 import { normalizeProviderCatalogPayload, pr11Api } from '@/lib/pr11-api';
 import type { ProviderCatalogEntry } from '@/lib/pr11-types';
 import { spring } from '@/lib/springs';
@@ -89,8 +105,12 @@ const NewWorkstreamModal = lazy(() =>
 const ShortcutsModal = lazy(() =>
   import('@/components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
 );
+const NO_HEALTH: DashboardSnapshot['health'] = [];
 
-type ViewId = 'inbox' | 'workstreams' | 'comms' | 'health' | 'settings';
+const OnboardingFlow = lazy(() =>
+  import('@/components/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow }))
+);
+
 
 const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
   crimson: 'bg-[var(--u-urgent-soft)] text-[var(--u-urgent-ink)] ring-1 ring-inset ring-[var(--u-urgent)]/25',
@@ -99,7 +119,7 @@ const BADGE_TONE_CLASS: Record<BadgeTone, string> = {
 };
 
 const THEME_KEY = 'command-inbox-theme-v2';
-const THEME_COLOR = { light: '#F7F5F0', dark: '#1A1C1F' } as const;
+const THEME_COLOR = { light: BRAND.theme.light.canvas, dark: BRAND.theme.dark.canvas } as const;
 
 function useIsDesktop(): boolean {
   const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 768px)').matches);
@@ -260,26 +280,25 @@ export function App() {
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const authLockRef = useRef(false);
   const [authNonce, setAuthNonce] = useState(0);
-  const [view, setView] = useState<ViewId>(() => {
-    const v = new URLSearchParams(window.location.search).get('view');
-    if (v === 'inbox' || v === 'workstreams' || v === 'comms' || v === 'health' || v === 'settings') return v;
-    return 'inbox';
-  });
+  const [view, setView] = useState<ViewId>(() => viewFromLocation(window.location.search));
+  // Settings opens on Automation & Rules unless a link, such as a connector suggestion, names a section.
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>(() =>
+    viewFromLocation(window.location.search) === 'settings' ? sectionFromLocation(window.location.search) ?? 'general' : 'general'
+  );
+  // A link's `?view=` and `?tab=` are read once. Left in the address, they would override every later
+  // choice, such as a connector suggestion opening Settings on Connectors.
+  useEffect(() => {
+    const href = withoutParams(window.location.href, ['view', 'tab']);
+    if (href !== null) window.history.replaceState(window.history.state, '', href);
+  }, []);
+  useEffect(() => {
+    if (view !== 'settings') setSettingsSection('general');
+  }, [view]);
+  const openConnectors = useCallback(() => {
+    setSettingsSection('connectors');
+    setView('settings');
+  }, []);
   const [providerCatalog, setProviderCatalog] = useState<ProviderCatalogEntry[]>([]);
-  // Keep the synchronous duplicate guard and pending state alive across view switches.
-  const { busyByKey: settlingThreadIds, runAction: runSettlement } = useActionFeedback();
-  const settleThread = (ws: Workstream) => {
-    void runSettlement(ws.threadId, 'Settle', async () => {
-      const result = await api.settleThread(ws.threadId);
-      setSnapshot(result.snapshot);
-      toast.success(`Settled ${ws.title}`);
-    }, {
-      onError: (error) => toast.error('Could not settle thread', {
-        description: error instanceof Error ? error.message : 'Check the T3 connection.',
-      }),
-    });
-  };
-  const [highlightWorkstreamId, setHighlightWorkstreamId] = useState<string | null>(null);
   const [selectedWorkspace, setWorkspaceFilter] = useState('all');
   // Derive the effective filter before children render so they never see a transient empty queue.
   const workspaceFilter = resolveWorkspaceFilter(selectedWorkspace, snapshot?.workspaces);
@@ -315,8 +334,33 @@ export function App() {
   const [newWorkstreamEverOpened, setNewWorkstreamEverOpened] = useState(false);
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(false);
 
+  // Setup opens on its own only for a brand-new install, or as a replay with ?onboarding=1.
+  const onboarding = useOnboardingController({ enabled: Boolean(snapshot) && !authRequired });
+  const onboardingOpen = onboarding.mode !== null;
+  // Suggestions to connect a tool an inbox card mentions (Phase 4), loaded while the inbox shows.
+  const connectorNudges = useConnectorNudges(
+    Boolean(snapshot) && !authRequired && view === 'inbox',
+    snapshot?.health ?? NO_HEALTH
+  );
+  // Live machines from Connections and T3 servers from Connectors for setup's screens 2 and 4.
+  const onboardingSources = useOnboardingSources(onboarding.mode);
+  const finishOnboarding = onboarding.finish;
+  const applyOnboardingChoices = onboardingSources.applyChoices;
+  const handleOnboardingDone = useCallback(
+    (result: OnboardingFinish) => {
+      finishOnboarding(result);
+      if (result.outcome !== 'completed') return;
+      void applyOnboardingChoices().then((problem) => {
+        if (problem) toast.error('Some machine choices were not applied', { description: problem });
+      });
+    },
+    [finishOnboarding, applyOnboardingChoices]
+  );
+
   const anyOverlayOpen = Boolean(
-    snapshot && !authRequired && (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen)
+    snapshot &&
+      !authRequired &&
+      (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || onboardingOpen)
   );
   const appLayoutRef = useRef<HTMLDivElement>(null);
   const overlayReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -625,6 +669,13 @@ export function App() {
           // ignore parse glitch
         }
       },
+      onWorkstreamsUpdatedData: (rawData) => {
+        try {
+          if (active) notifyWorkstreamsUpdated(JSON.parse(rawData) as unknown);
+        } catch {
+          // ignore parse glitch
+        }
+      },
       onCatalogData: (rawData) => {
         try {
           const parsed = JSON.parse(rawData) as unknown;
@@ -675,10 +726,12 @@ export function App() {
   useEffect(() => {
     ensureShortcutGuardInstalled();
     const onKey = (e: KeyboardEvent) => {
-      if (authRequired || !snapshot) return;
+      // Setup owns the keyboard while it is open.
+      if (authRequired || !snapshot || onboardingOpen) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        // Never stack CommandPalette on top of another open modal dialog.
-        if (!paletteOpen && (activityOpen || newWorkstreamOpen || shortcutsOpen)) return;
+        // Never stack CommandPalette on top of another open modal dialog, including ones this
+        // component does not own, such as the Connectors dialogs in Settings.
+        if (!paletteOpen && (activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen())) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
         return;
@@ -693,11 +746,12 @@ export function App() {
 
       if (e.key === '?') {
         if (paletteOpen || activityOpen || newWorkstreamOpen) return;
+        if (!shortcutsOpen && modalDialogOpen()) return;
         e.preventDefault();
         setShortcutsOpen((v) => !v);
         return;
       }
-      if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen) return;
+      if (paletteOpen || activityOpen || newWorkstreamOpen || shortcutsOpen || modalDialogOpen()) return;
       if ((view === 'inbox' && inboxBusy) || (view === 'comms' && commsBusy)) return;
       if (target?.closest('[role="dialog"], [role="slider"]')) return;
       // On a card with several open decisions the digits pick a decision, not a view.
@@ -731,6 +785,7 @@ export function App() {
     activityOpen,
     newWorkstreamOpen,
     shortcutsOpen,
+    onboardingOpen,
   ]);
 
   const handleSync = useCallback(async () => {
@@ -762,32 +817,15 @@ export function App() {
     [snapshot, workspaceFilter]
   );
 
-  const handleJumpToThreadCard = useCallback(
-    (threadId: string, cardId?: string) => {
-      if (!snapshot) return;
-      const found =
-        (cardId
-          ? snapshot.cards.find((c) => c.status === 'open' && c.id === cardId && c.threadId === threadId)
-          : undefined) ??
-        snapshot.cards.find((c) => c.status === 'open' && c.threadId === threadId);
-      if (found) {
-        handleJumpToCard(found.id);
-      } else {
-        setView('inbox');
-      }
+  const handleJumpToThread = useCallback(
+    (ws: Workstream) => {
+      const card = snapshot?.cards.find(c => c.status === 'open' && c.threadId === ws.threadId);
+      if (card) return handleJumpToCard(card.id);
+      const url = safeT3Link(openThread(ws.threadLink, ws));
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      else toast.error('No link available for this thread');
     },
     [snapshot, handleJumpToCard]
-  );
-
-  const handleJumpToWorkstream = useCallback(
-    (ws: Workstream) => {
-      if (workspaceFilter !== 'all' && ws.workspace !== workspaceFilter) {
-        setWorkspaceFilter('all');
-      }
-      setHighlightWorkstreamId(ws.id);
-      setView('workstreams');
-    },
-    [workspaceFilter]
   );
 
   const handleJumpToComms = useCallback(
@@ -809,7 +847,9 @@ export function App() {
   const navHover = useFluidHover(navRef, { axis: 'y' });
 
   const workspaceTabs = useMemo(() => {
-    const base = [{ value: 'all', label: 'All' }];
+    const base = [
+      { value: 'all', label: snapshot?.contextVisibility?.hiddenContextIds.length ? 'All visible' : 'All' },
+    ];
     if (!snapshot) return base;
     return [
       ...base,
@@ -839,10 +879,10 @@ export function App() {
   // The open count rides in the browser tab title only when unlocked.
   useEffect(() => {
     if (authRequired) {
-      document.title = 'Command Inbox';
+      document.title = brandPageTitle();
       return;
     }
-    document.title = railBadges.inbox.count > 0 ? `(${railBadges.inbox.count}) Command Inbox` : 'Command Inbox';
+    document.title = brandPageTitle(railBadges.inbox.count);
   }, [authRequired, railBadges.inbox.count]);
 
   const healthSummary = useMemo(() => getActionableHealthSummary(snapshot), [snapshot]);
@@ -858,7 +898,7 @@ export function App() {
     badge?: keyof typeof railBadges;
   }[] = [
     { id: 'inbox', label: 'Needs you', shortLabel: 'Inbox', icon: Inbox, badge: 'inbox' },
-    { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity, badge: 'workstreams' },
+    { id: 'workstreams', label: 'Workstreams', shortLabel: 'Streams', icon: Activity },
     { id: 'comms', label: 'Comms', shortLabel: 'Comms', icon: MessageSquare, badge: 'comms' },
     { id: 'health', label: 'Health', shortLabel: 'Health', icon: Server, badge: 'health' },
     { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
@@ -883,11 +923,11 @@ export function App() {
     ));
   const brand = (
     <span className="flex min-w-0 items-center gap-2">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-[var(--brand-soft)]">
-        <Inbox className="size-3.5 text-[var(--brand-ink)]" aria-hidden />
+      <span className="flex size-6 shrink-0 items-center justify-center">
+        <DuskLogo />
       </span>
       <span className="truncate text-[14px] leading-none text-[var(--ink)]" style={{ fontVariationSettings: '"wght" 620' }}>
-        Command Inbox
+        {BRAND.name}
       </span>
       {sseDisconnected && (
         <span
@@ -1026,7 +1066,14 @@ export function App() {
               </>
             )}
 
-            <div className="mt-auto flex items-center justify-between gap-1 px-0.5 pt-3">{utilities}</div>
+            <div className="mt-auto pt-3">
+              {!authRequired && onboarding.showPill && (
+                <div className="px-0.5 pb-2.5">
+                  <MobilePairPill onDismiss={onboarding.dismissPill} />
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-1 px-0.5">{utilities}</div>
+            </div>
           </aside>
         ) : (
           /* Phone: a slim top bar, the workspace switch under it, the tab bar at the foot */
@@ -1105,7 +1152,8 @@ export function App() {
                   }}
                   className="w-full max-w-sm rounded-2xl border border-[var(--hairline-strong)] bg-[var(--surface)]/95 p-6 shadow-xl backdrop-blur-md"
                 >
-                  <h2 className="font-display text-xl text-[var(--ink)]">Unlock Command Inbox</h2>
+                  <DuskLogo size={28} className="mb-3" />
+                  <h2 className="font-display text-xl text-[var(--ink)]">Unlock {BRAND.name}</h2>
                   <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                     This host requires an access token. Enter the configured API token to open a
                     same-origin browser session.
@@ -1146,14 +1194,14 @@ export function App() {
                 <div className="max-w-sm space-y-3 rounded-2xl border border-[var(--u-urgent-edge)] bg-[var(--u-urgent-soft)] p-6 text-sm text-[var(--u-urgent-ink)]">
                   <p>
                     {/incomplete or malformed/i.test(error)
-                      ? 'Could not load Command Inbox: the server returned an unexpected response while starting up. Please retry.'
+                      ? `Could not load ${BRAND.name}: the server returned an unexpected response while starting up. Please retry.`
                       : /failed to fetch|networkerror|load failed|network request failed/i.test(error)
-                        ? 'Could not reach Command Inbox. Check that the server is running and retry.'
+                        ? `Could not reach ${BRAND.name}. Check that the server is running and retry.`
                         : /^HTTP\s*50[234]\b/i.test(error)
-                          ? 'Command Inbox is temporarily unavailable. Please retry in a moment.'
+                          ? `${BRAND.name} is temporarily unavailable. Please retry in a moment.`
                           : /^HTTP\s*5\d\d\b/i.test(error)
-                            ? 'Command Inbox hit a temporary server error while loading. Please retry.'
-                            : `Could not connect to Command Inbox: ${error}`}
+                            ? `${BRAND.name} hit a temporary server error while loading. Please retry.`
+                            : `Could not connect to ${BRAND.name}: ${error}`}
                   </p>
                   <div className="flex justify-center">
                     <Button
@@ -1181,6 +1229,8 @@ export function App() {
                   setAuthNonce((n) => n + 1);
                 }}
               />
+            ) : view !== 'health' && view !== 'settings' && areAllContextsHidden(snapshot) ? (
+              <AllContextsHidden onOpenSettings={() => setView('settings')} />
             ) : view === 'inbox' ? (
               <InboxView
                 snapshot={snapshot}
@@ -1197,22 +1247,15 @@ export function App() {
                 providerCatalog={providerCatalog}
                 onRefreshCatalog={refreshProviderCatalog}
                 onRetryConnection={() => void handleSync()}
+                connectorNudges={connectorNudges}
+                onOpenConnectors={openConnectors}
               />
             ) : view === 'workstreams' ? (
               <ChunkErrorBoundary key="workstreams" label="Workstreams">
                 <Suspense fallback={<ViewSkeleton view="workstreams" />}>
                   <WorkstreamsView
-                    settlingThreadIds={settlingThreadIds}
-                    onSettle={settleThread}
-                    snapshot={snapshot}
                     workspaceFilter={workspaceFilter}
-                    providerCatalog={providerCatalog}
-                    onRefreshCatalog={refreshProviderCatalog}
-                    highlightWorkstreamId={highlightWorkstreamId}
-                    onHighlightHandled={() => setHighlightWorkstreamId(null)}
-                    onSnapshot={setSnapshot}
-                    onJumpToCard={handleJumpToThreadCard}
-                    onNewWorkstream={() => setNewWorkstreamOpen(true)}
+                    contexts={snapshot.contextVisibility?.contexts}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1249,11 +1292,20 @@ export function App() {
               <ChunkErrorBoundary key="settings" label="Settings">
                 <Suspense fallback={<ViewSkeleton view="settings" />}>
                   <AutomationSettingsView
+                    key={settingsSection}
+                    initialSection={settingsSection}
+                    connectorSetupPicks={onboarding.state?.committedPreferences?.connectorIntents.oauth}
                     snapshot={snapshot}
                     providerCatalog={providerCatalog}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
                     onOpenHealth={() => setView('health')}
+                    intro={
+                      <OnboardingSettingsEntry
+                        onReplay={onboarding.openPreview}
+                        onRestart={() => void onboarding.restart()}
+                      />
+                    }
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1309,7 +1361,7 @@ export function App() {
                     workspaceFilter={workspaceFilter}
                     onNavigate={setView}
                     onSelectCard={handleJumpToCard}
-                    onSelectWorkstream={handleJumpToWorkstream}
+                    onSelectWorkstream={handleJumpToThread}
                     onSelectComms={handleJumpToComms}
                     onSyncNow={() => void handleSync()}
                     onOpenActivity={() => setActivityOpen(true)}
@@ -1382,7 +1434,6 @@ export function App() {
                     providerCatalog={providerCatalog}
                     onRefreshCatalog={refreshProviderCatalog}
                     onSnapshot={setSnapshot}
-                    onStarted={() => setView('workstreams')}
                   />
                 </Suspense>
               </ChunkErrorBoundary>
@@ -1412,6 +1463,29 @@ export function App() {
                   }
                 >
                   <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+                </Suspense>
+              </ChunkErrorBoundary>
+            )}
+            {onboarding.mode && (
+              <ChunkErrorBoundary
+                label={`${BRAND.name} setup`}
+                inline
+                onDismiss={() => onboarding.finish({ outcome: 'closed', state: null })}
+              >
+                <Suspense fallback={<div className="onb onb-overlay" aria-hidden="true" />}>
+                  <OnboardingFlow
+                    mode={onboarding.mode}
+                    state={onboarding.state}
+                    dark={dark}
+                    onToggleTheme={toggleTheme}
+                    onDone={handleOnboardingDone}
+                    environments={onboardingSources.environments}
+                    environmentSelection={onboardingSources.selection}
+                    onEnvironmentsChange={onboardingSources.onEnvironmentsChange}
+                    onSignInT3Connect={onboardingSources.onSignInT3Connect}
+                    onDirectPair={onboardingSources.onDirectPair}
+                    t3Mcps={onboardingSources.t3Mcps}
+                  />
                 </Suspense>
               </ChunkErrorBoundary>
             )}

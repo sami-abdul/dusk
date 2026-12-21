@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { resolveWorkspaceFilter } from '@/App';
 import { InboxQueue } from '@/components/inbox/InboxQueue';
-import { matchesStreamFilter, WorkstreamsView } from '@/components/WorkstreamsView';
+import { WorkstreamsView } from '@/components/WorkstreamsView';
 import {
   clearAllScopedDrafts, preserveRetiredWorkspaceDrafts, readScopedDraft, scopedDraftKey, writeScopedDraft,
 } from '../draft-store';
@@ -28,7 +28,6 @@ import type {
   HealthCheck,
   InboxCard,
   SubscriptionStatus,
-  Workstream,
 } from '../types';
 import {
   formatDueChip,
@@ -324,32 +323,10 @@ describe('live workspace and queue rendering', () => {
     expect(html).toContain('No deadline');
   });
 
-  it('filters by verified runs independently of open asks and renders Settle for each row', () => {
-    const active: Workstream = {
-      id: 'active', threadId: 'thread-active', workspace: 'ws-alpha', title: 'Active task', threadLink: '',
-      activeProvider: 'slot', activeModel: 'model', lane: 'min', status: 'running', hasActiveRun: true,
-      blockedOnMeCount: 0, waitingOnOthersCount: 0, runningWorkersCount: 0, itemCount: 1,
-      compactionRisk: false, openPrs: [], blockedOnMeSummary: [], waitingOnOthersSummary: [],
-      runningSummary: [], lastActivityAt: '2026-12-19T02:00:00Z',
-    };
-    const blocked: Workstream = { ...active, id: 'blocked', threadId: 'thread-blocked', title: 'Blocked task',
-      status: 'needs_you', blockedOnMeCount: 1, blockedOnMeSummary: ['Approve the change'] };
-    expect(matchesStreamFilter(blocked, 'running')).toBe(true);
-    expect(matchesStreamFilter(blocked, 'blocked')).toBe(true);
-    expect(matchesStreamFilter(active, 'blocked')).toBe(false);
-    expect(matchesStreamFilter({ ...active, hasActiveRun: false, runningSummary: ['RUNNING'] }, 'running')).toBe(false);
-    const idle: Workstream = { ...active, id: 'idle', threadId: 'thread-idle', title: 'Quiet task',
-      hasActiveRun: false, status: 'idle' };
-    expect(matchesStreamFilter(idle, 'all')).toBe(true);
-    const html = renderToStaticMarkup(createElement(WorkstreamsView, {
-      snapshot: makeSnapshot({ workstreams: [active, blocked, idle] }), workspaceFilter: 'all',
-      onSnapshot: noop, onJumpToCard: noop, onSettle: noop, settlingThreadIds: { 'thread-blocked': 'Settle' },
-    }));
-    expect(html.match(/aria-label="Settle /g)).toHaveLength(3);
-    expect(html).toContain('aria-label="Settle Quiet task"');
-    expect(html).toMatch(/aria-label="Settle Blocked task"[^>]*disabled=""[^>]*aria-busy="true"/);
-    expect(html).toMatch(/aria-label="Settle Active task"[^>]*aria-busy="false"/);
-    expect(html.match(/Settling…/g)).toHaveLength(1);
+  it('loads Workstreams independently of the thread snapshot', () => {
+    const html = renderToStaticMarkup(createElement(WorkstreamsView, { workspaceFilter: 'all' }));
+    expect(html).toContain('data-loading-skeleton="view-workstreams"');
+    expect(html).not.toMatch(/Settle|t3-thread:|Blocked on you|workers running/);
   });
 
   it('resets only retired filters and follows the same record with its unsent edits', () => {

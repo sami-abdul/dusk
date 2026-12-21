@@ -1,4 +1,6 @@
-import type { DashboardSnapshot, SubscriptionStatus } from './types';
+import type {
+  AutomationRunRecord, AutomationSettingsState, DashboardSnapshot, SubscriptionStatus,
+} from '@dusk/shared/types';
 
 // ---------------------------------------------------------------------------
 // 1. T3 Provider Catalog & Dynamic Model Effort Options
@@ -128,46 +130,10 @@ export type T3RuntimeRequest =
 
 export type AutomationIntervalMinutes = 0 | 2 | 5 | 10 | 15 | 30 | 60;
 
-export type AutomationRunStatus = 'ok' | 'running' | 'error' | 'skipped' | 'idle';
-
-export interface AutomationTaskConfig {
-  id: string;
-  label: string;
-  description: string;
-  enabled: boolean;
-  lastRunAt: string | null;
-  lastStatus: AutomationRunStatus;
-  lastSummary: string | null;
-  lastError: string | null;
-  lastDurationMs?: number | null;
-}
-
-export interface AutomationRunRecord {
-  id: string;
-  taskId: string;
-  taskLabel?: string | null;
-  trigger?: 'manual' | 'scheduled' | 'run_all';
-  startedAt: string;
-  finishedAt: string | null;
-  status: AutomationRunStatus;
-  summary: string | null;
-  error: string | null;
-  durationMs?: number | null;
-  provider?: string | null;
-  model?: string | null;
-  effort?: string | null;
-}
-
-export interface AutomationSettingsState {
-  enabled: boolean;
-  provider: string;
-  model: string;
-  effort: string | null;
-  intervalMinutes: number;
-  tasks: AutomationTaskConfig[];
-  recentRuns: AutomationRunRecord[];
-  updatedAt?: string | null;
-}
+// The settings and run records come from the shared package. This path stays for existing imports.
+export type {
+  AutomationRunRecord, AutomationRunStatus, AutomationSettingsState, AutomationTaskConfig,
+} from '@dusk/shared/types';
 
 export interface AutomationSettingsPatch {
   enabled?: boolean;

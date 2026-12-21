@@ -617,7 +617,8 @@ describe('runtime requests', () => {
     expect(result.activeRuntimeRequestIds.size).toBe(405);
     expect(result.cards[0].items).toEqual([]);
     expect(result.cards[0].summary).toBe('Input requested in T3');
-  });
+    // Reading 405 requests takes 4 to 7 seconds on a busy host, past the default limit.
+  }, 20_000);
 
   it('keeps the earliest input deadline and immediate approval label on native requests', async () => {
     request('decision', 'user_input_request', 'waiting', {

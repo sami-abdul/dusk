@@ -1,0 +1,160 @@
+import { ApiError, notifyUnauthorized } from './api';
+
+import type {
+  ConnectorHealthResponse, ConnectorProbeResponse, ConnectorsOverviewResponse, DismissNudgeResponse,
+  McpImportPreviewResponse, OAuthStartResponse, RemoteMcpServer, RemoteMcpTransport, T3McpReuseEntry,
+  WorkspaceRoute, WorkspaceRouteMode,
+} from '@dusk/shared';
+
+// The records are shared contracts. These names stay so the connector views keep reading as before.
+export type {
+  ConnectorCategory, ConnectorConnectionStatus, ConnectorHealthResponse, ConnectorNudgeRule, ConnectorPrivacyPolicy,
+  ConnectorProbeResponse, ConnectorPublicItem, ConnectorRecoveryAlertCard, ConnectorScopeDetail, ConnectorSendPolicy,
+  ConnectorsOverviewResponse, McpImportPreviewResponse, McpImportPreviewServer, OAuthStartResponse,
+  RemoteMcpTransport, T3McpReuseEntry, WorkspaceRoute, WorkspaceRouteMode,
+} from '@dusk/shared';
+export type RemoteMcpServerItem = RemoteMcpServer;
+
+async function connectorFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...init,
+    headers: {
+      ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      Accept: 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!res.ok) {
+    if (res.status === 401) notifyUnauthorized();
+    let message = `HTTP ${res.status}`;
+    if (contentType.includes('application/json')) {
+      try {
+        const body = (await res.json()) as { error?: string; message?: string };
+        if (typeof body.error === 'string' && body.error.trim()) message = body.error;
+        else if (typeof body.message === 'string' && body.message.trim()) message = body.message;
+      } catch {
+        // ignore parse failure
+      }
+    }
+    throw new ApiError(message, res.status, true);
+  }
+  return (await res.json()) as T;
+}
+
+export const connectorsApi = {
+  getOverview: () => connectorFetch<ConnectorsOverviewResponse>('/api/connectors'),
+
+  startOAuth: (
+    connectorId: string,
+    body?: { redirectUri?: string; scopes?: string[] }
+  ) =>
+    connectorFetch<OAuthStartResponse>(
+      `/api/connectors/${encodeURIComponent(connectorId)}/oauth/start`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+
+  completeCallbackJson: (callbackUrl: string) => {
+    const url = new URL(callbackUrl, typeof window !== 'undefined' ? window.location.origin : 'http://127.0.0.1:8470');
+    url.searchParams.set('format', 'json');
+    return connectorFetch<{ ok: true; connectorId: string; status: 'connected' }>(
+      `${url.pathname}${url.search}`,
+      { method: 'GET' }
+    );
+  },
+
+  revoke: (connectorId: string) =>
+    connectorFetch<{ ok: true; connectorId: string; revoked: boolean }>(
+      `/api/connectors/${encodeURIComponent(connectorId)}/revoke`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  probe: (connectorId: string) =>
+    connectorFetch<ConnectorProbeResponse>(
+      `/api/connectors/${encodeURIComponent(connectorId)}/probe`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+
+  updateRouting: (
+    connectorId: string,
+    routing: { mode: WorkspaceRouteMode; workspaceIds: string[] }
+  ) =>
+    connectorFetch<{ ok: true; connectorId: string; routing: WorkspaceRoute }>(
+      `/api/connectors/${encodeURIComponent(connectorId)}/routing`,
+      { method: 'PATCH', body: JSON.stringify(routing) }
+    ),
+
+  toggleT3Mcp: (
+    name: string,
+    enabled: boolean,
+    routing?: { mode: WorkspaceRouteMode; workspaceIds: string[] }
+  ) =>
+    connectorFetch<{ ok: true; server: T3McpReuseEntry }>(
+      `/api/connectors/t3-mcp/${encodeURIComponent(name)}/toggle`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ enabled, ...(routing ? { routing } : {}) }),
+      }
+    ),
+
+  addRemoteMcp: (payload: {
+    name: string;
+    endpoint: string;
+    transport?: 'http' | 'sse';
+    allowLocalhostDev?: boolean;
+    workspaceMode?: WorkspaceRouteMode;
+    workspaceIds?: string[];
+    oauthIssuer?: string | null;
+  }) =>
+    connectorFetch<{ ok: true; server: RemoteMcpServer }>('/api/connectors/mcp/remote', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteRemoteMcp: (id: string) =>
+    connectorFetch<{ ok: true; deleted: boolean; id: string }>(
+      `/api/connectors/mcp/remote/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+
+  previewMcpImport: (content: string) =>
+    connectorFetch<McpImportPreviewResponse>('/api/connectors/mcp/import-preview', {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
+
+  confirmMcpImport: (payload: {
+    consentConfirmed: boolean;
+    allowLocalhostDev?: boolean;
+    workspaceMode?: WorkspaceRouteMode;
+    workspaceIds?: string[];
+    servers: Array<{
+      name: string;
+      transport: RemoteMcpTransport;
+      endpoint: string;
+      redactedSecretsCount?: number;
+    }>;
+  }) =>
+    connectorFetch<{ ok: true; imported: RemoteMcpServer[] }>(
+      '/api/connectors/mcp/import-confirm',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getHealth: () => connectorFetch<ConnectorHealthResponse>('/api/connectors/health'),
+
+  dismissNudge: (connectorId: string, reason?: string) =>
+    connectorFetch<DismissNudgeResponse>(
+      '/api/connectors/nudges/dismiss',
+      {
+        method: 'POST',
+        body: JSON.stringify({ connectorId, ...(reason ? { reason } : {}) }),
+      }
+    ),
+};

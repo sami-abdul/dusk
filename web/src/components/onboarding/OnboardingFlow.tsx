@@ -1,0 +1,485 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import { Moon, Sun, X } from 'lucide-react';
+import { BRAND } from '@dusk/shared';
+import { DuskLogo } from '@/components/DuskLogo';
+import { useFocusTrap } from '@/hooks/useFocusTrap';
+import { useTouchPrimary } from '@/hooks/use-touch-primary';
+import { spring } from '@/lib/springs';
+import { ConnectorsStep } from './ConnectorsStep';
+import { ConnectT3Step, type ConnectSignInHandler, type DirectPairRequest } from './ConnectT3Step';
+import type { MapSelection } from './environments';
+import {
+  clampStep,
+  errorMessage,
+  flowKeyIntent,
+  flowReducer,
+  initialFlowState,
+  newerChoices,
+  preferencesPatch,
+  rebasePatch,
+  startStep,
+  withTimeZone,
+} from './flow-state';
+import { ImportPreviewStep } from './ImportPreviewStep';
+import { onboardingApi, OnboardingConflictError, type SaveHooks } from './onboarding-api';
+import {
+  browserTimeZone,
+  combinePatches,
+  defaultOnboardingPreferences,
+  mergePreferences,
+  ONBOARDING_STEP_COUNT,
+  ONBOARDING_STEPS,
+  type OnboardingEnvironment,
+  type OnboardingFinish,
+  type OnboardingMode,
+  type OnboardingPreferencesPatch,
+  type OnboardingStateDto,
+  type OnboardingStatePatch,
+  type T3McpSummary,
+} from './onboarding-types';
+import { QuietHoursMobileStep } from './QuietHoursMobileStep';
+import { completedCount } from './sample-inbox';
+import { SampleInboxStep } from './SampleInboxStep';
+import { SCENIC_SKY_STYLE } from './scenic';
+import { describeTarget, useSampleInbox } from './useSampleInbox';
+import './onboarding.css';
+
+export type { OnboardingFinish } from './onboarding-types';
+
+/** Draft choices save this long after the last change, so a burst of clicks is one request. */
+export const SAVE_DELAY_MS = 450;
+
+export interface OnboardingFlowProps {
+  mode: OnboardingMode;
+  /** The saved onboarding state, or null when it could not be read (a replay still works). */
+  state: OnboardingStateDto | null;
+  dark: boolean;
+  onToggleTheme: () => void;
+  onDone: (result: OnboardingFinish) => void;
+  /** Other machines for the map, from the environments work. */
+  environments?: readonly OnboardingEnvironment[];
+  /** The map's choices, kept outside the connect screen so they last across screens. */
+  environmentSelection?: MapSelection;
+  onEnvironmentsChange?: (selection: MapSelection) => void;
+  onSignInT3Connect?: ConnectSignInHandler;
+  onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
+  /** MCP servers already paired in T3, from the connectors work. */
+  t3Mcps?: readonly T3McpSummary[];
+}
+
+const STAGE_VARIANTS = {
+  enter: (direction: number) => ({ opacity: 0, x: direction * 28 }),
+  center: { opacity: 1, x: 0 },
+  exit: (direction: number) => ({ opacity: 0, x: direction * -28 }),
+};
+
+/**
+ * Dusk's five-screen setup over a twilight backdrop. In a first run every choice saves as a draft
+ * and "Open Dusk" commits them; Skip or Escape ends setup without changing anything. A preview
+ * replays the same screens and saves nothing (it does make a real pairing code, so the QR works).
+ */
+export function OnboardingFlow({
+  mode,
+  state,
+  dark,
+  onToggleTheme,
+  onDone,
+  environments,
+  environmentSelection,
+  onEnvironmentsChange,
+  onSignInT3Connect,
+  onDirectPair,
+  t3Mcps,
+}: OnboardingFlowProps) {
+  const firstRun = mode === 'first-run';
+  const touch = useTouchPrimary();
+  const timeZone = useMemo(() => browserTimeZone(), []);
+  const [flow, dispatch] = useReducer(flowReducer, null, () =>
+    initialFlowState(state?.preferences ?? defaultOnboardingPreferences(), startStep(state, firstRun))
+  );
+  const demo = useSampleInbox();
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const flowRef = useRef(flow);
+  flowRef.current = flow;
+  const demoRef = useRef(demo);
+  demoRef.current = demo;
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  const mounted = useRef(false);
+  const done = useRef(false);
+  const finishing = useRef(false);
+  const pending = useRef<OnboardingStatePatch | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scanSeq = useRef(0);
+  // The server's setup as this window last saw it. Every write names its version, so a write based
+  // on an older read is refused with 409 instead of undoing another window's choices.
+  const base = useRef<OnboardingStateDto | undefined>(state ?? undefined);
+  const version = useRef<number | undefined>(state?.version);
+  const track = useMemo<SaveHooks>(() => ({
+    onSaved: (next) => {
+      base.current = next;
+      version.current = next.version;
+    },
+    onConflict: (current) => {
+      base.current = current;
+      version.current = current.version;
+    },
+  }), []);
+  const withVersion = useCallback(<T extends object>(body: T): T & { expectedVersion?: number } =>
+    version.current === undefined ? body : { ...body, expectedVersion: version.current }, []);
+
+  useFocusTrap(true, dialogRef, { autoFocus: false });
+
+  /**
+   * Shows choices and records them in `flowRef` at once, so a save or the final commit built before
+   * the next render reads them. A merge after a conflict is never lost to a stale read.
+   */
+  const applyPrefs = useCallback((patch: OnboardingPreferencesPatch) => {
+    flowRef.current = { ...flowRef.current, prefs: mergePreferences(flowRef.current.prefs, patch) };
+    if (mounted.current) dispatch({ type: 'prefs', patch });
+  }, []);
+
+  const cancelSave = useCallback(() => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    pending.current = null;
+  }, []);
+
+  const flush = useCallback(() => {
+    let patch = pending.current;
+    cancelSave();
+    if (!patch || done.current) return;
+    // A lost draft save costs nothing: finishing sends every choice again. Saves leave in order and
+    // finishing waits for them, so none lands after the commit.
+    onboardingApi.patchState(() => withVersion(patch ?? {}), {
+      onSaved: track.onSaved,
+      // Another window saved first, and its newer choices win. They show here, they leave this patch
+      // and the one still waiting, and only the rest is sent again.
+      onConflict: (current) => {
+        const before = base.current;
+        patch = rebasePatch(patch ?? {}, before, current);
+        if (pending.current) pending.current = rebasePatch(pending.current, before, current);
+        const newer = newerChoices(before, current);
+        if (Object.keys(newer).length > 0) applyPrefs(newer);
+        track.onConflict?.(current);
+      },
+    }).catch(() => undefined);
+  }, [applyPrefs, cancelSave, track, withVersion]);
+
+  const queue = useCallback(
+    (patch: OnboardingStatePatch) => {
+      if (!firstRun || done.current) return;
+      pending.current = pending.current ? combinePatches(pending.current, patch) : patch;
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(flush, SAVE_DELAY_MS);
+    },
+    [firstRun, flush]
+  );
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      flush();
+    };
+  }, [flush]);
+
+  const updatePrefs = useCallback(
+    (patch: OnboardingPreferencesPatch) => {
+      applyPrefs(patch);
+      queue(patch);
+    },
+    [applyPrefs, queue]
+  );
+
+  const go = useCallback(
+    (step: number) => {
+      const target = clampStep(step);
+      if (target === flowRef.current.step || finishing.current || done.current) return;
+      dispatch({ type: 'go', step: target });
+      queue({ currentStep: target });
+    },
+    [queue]
+  );
+  const next = useCallback(() => go(flowRef.current.step + 1), [go]);
+  const back = useCallback(() => go(flowRef.current.step - 1), [go]);
+
+  const loadScan = useCallback(
+    async (refresh = false) => {
+      const id = ++scanSeq.current;
+      dispatch({ type: 'scan-start' });
+      try {
+        // Raw clusters: renames and merges apply here, so they show at once and can be undone.
+        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
+        if (!mounted.current || id !== scanSeq.current) return;
+        dispatch({ type: 'scan-done', result });
+        if (flowRef.current.prefs.maintenanceModel === null) {
+          updatePrefs({ maintenanceModel: result.maintenance.smartDefault });
+        }
+      } catch (err) {
+        if (!mounted.current || id !== scanSeq.current) return;
+        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
+      }
+    },
+    [updatePrefs]
+  );
+
+  // Start reading T3 on the connect screen, so the import screen is ready when it opens.
+  useEffect(() => {
+    if (flow.step >= 2 && flow.scan.status === 'idle') void loadScan();
+  }, [flow.step, flow.scan.status, loadScan]);
+
+  const finish = useCallback(async () => {
+    if (done.current || finishing.current) return;
+    if (!firstRun) {
+      done.current = true;
+      onDoneRef.current({ outcome: 'closed', state });
+      return;
+    }
+    cancelSave();
+    finishing.current = true;
+    dispatch({ type: 'finish-start' });
+    try {
+      // Built as it leaves, behind any draft save still on its way, so a conflict that save met has
+      // already merged the other window's choices into what is committed.
+      const res = await onboardingApi.complete(
+        () => withVersion({ preferences: preferencesPatch(withTimeZone(flowRef.current.prefs, timeZone)) }),
+        track
+      );
+      done.current = true;
+      onDoneRef.current({ outcome: 'completed', state: res.state, applied: res.applied, applyError: res.applyError });
+    } catch (err) {
+      finishing.current = false;
+      const conflict = err instanceof OnboardingConflictError;
+      // As with a draft, the other window's newer choices show here and win, and this window's other
+      // choices stay. The next try commits what the screen then shows, on top of that save.
+      if (conflict) {
+        const newer = newerChoices(base.current, err.state);
+        base.current = err.state;
+        version.current = err.state.version;
+        if (Object.keys(newer).length > 0) applyPrefs(newer);
+      }
+      const message = conflict
+        ? 'Setup was changed in another window. Check your choices here, then finish again.'
+        : errorMessage(err, 'Setup was not saved. Try again.');
+      if (mounted.current) dispatch({ type: 'finish-failed', error: message });
+    }
+  }, [applyPrefs, cancelSave, firstRun, state, timeZone, track, withVersion]);
+
+  const skip = useCallback(() => {
+    if (done.current || finishing.current) return;
+    done.current = true;
+    cancelSave();
+    onDoneRef.current({ outcome: firstRun ? 'skipped' : 'closed', state });
+  }, [cancelSave, firstRun, state]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      const step = flowRef.current.step;
+      const { typing, onControl } = describeTarget(event.target);
+      const modifier = event.metaKey || event.ctrlKey || event.altKey;
+      if (step === 1) {
+        const sample = demoRef.current;
+        const tried = completedCount(sample.state) === 3;
+        if (event.key === 'Enter' && tried && sample.state.view === 'list' && !modifier && !typing && !onControl) {
+          event.preventDefault();
+          go(2);
+          return;
+        }
+        if (sample.handleKey(event, 'down')) return;
+      }
+      const intent = flowKeyIntent({ key: event.key, typing, onControl, modifier, handled: false });
+      if (intent === 'escape') {
+        event.preventDefault();
+        skip();
+      } else if (intent === 'next') {
+        event.preventDefault();
+        if (step < ONBOARDING_STEP_COUNT) go(step + 1);
+        else void finish();
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (flowRef.current.step === 1) demoRef.current.handleKey(event, 'up');
+    };
+    const onBlur = () => demoRef.current.dispatch({ type: 'voice-stop' });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [go, skip, finish]);
+
+  const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
+  const environment = state?.environment ?? { localT3Detected: false, hostLabel: 'This device' };
+
+  let screen: ReactNode;
+  switch (flow.step) {
+    case 1:
+      screen = <SampleInboxStep demo={demo} touch={touch} onContinue={next} />;
+      break;
+    case 2:
+      screen = (
+        <ConnectT3Step
+          mode={mode}
+          environment={environment}
+          environments={environments}
+          onSignInT3Connect={onSignInT3Connect}
+          onDirectPair={onDirectPair}
+          selection={environmentSelection}
+          onEnvironmentsChange={onEnvironmentsChange}
+          touch={touch}
+          onContinue={next}
+          onBack={back}
+        />
+      );
+      break;
+    case 3:
+      screen = (
+        <ImportPreviewStep
+          scan={flow.scan}
+          prefs={flow.prefs}
+          onPrefsChange={updatePrefs}
+          onRescan={() => void loadScan(true)}
+          touch={touch}
+          onContinue={next}
+          onBack={back}
+        />
+      );
+      break;
+    case 4:
+      screen = (
+        <ConnectorsStep
+          mode={mode}
+          intents={flow.prefs.connectorIntents}
+          t3Mcps={t3Mcps}
+          onPrefsChange={updatePrefs}
+          touch={touch}
+          onContinue={next}
+          onBack={back}
+        />
+      );
+      break;
+    default:
+      screen = (
+        <QuietHoursMobileStep
+          prefs={flow.prefs}
+          timeZone={timeZone}
+          onPrefsChange={updatePrefs}
+          touch={touch}
+          finishing={flow.finishing}
+          finishError={flow.finishError}
+          onFinish={() => void finish()}
+          onBack={back}
+        />
+      );
+  }
+
+  return (
+    <MotionConfig reducedMotion="user">
+      <div
+        ref={dialogRef}
+        className={['onb onb-overlay', touch ? 'onb-touch' : ''].filter(Boolean).join(' ')}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`onb-title-${flow.step}`}
+        tabIndex={-1}
+        data-onboarding={mode}
+        style={SCENIC_SKY_STYLE}
+      >
+        <div className="onb-window">
+          <header className="onb-chrome">
+            <div className="onb-brand">
+              <DuskLogo size={18} />
+              <span>{BRAND.name}</span>
+              <span className="onb-crumb" aria-hidden="true">
+                /
+              </span>
+              <span className="onb-crumb" data-onb-crumb>
+                {crumb}
+              </span>
+            </div>
+            <nav className="onb-steps" aria-label="Setup steps">
+              <div className="onb-dashes">
+                {ONBOARDING_STEPS.map((s, i) => {
+                  const n = i + 1;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="onb-dash"
+                      data-onb-dash={n}
+                      data-state={n === flow.step ? 'active' : n < flow.step ? 'done' : undefined}
+                      aria-label={`Step ${n}: ${s.crumb}`}
+                      aria-current={n === flow.step ? 'step' : undefined}
+                      disabled={n > flow.furthest || flow.finishing}
+                      onClick={() => go(n)}
+                    >
+                      <span />
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="onb-count" data-onb-count>
+                {flow.step} of {ONBOARDING_STEP_COUNT}
+              </span>
+            </nav>
+            <div className="onb-chrome-actions">
+              {!firstRun && <span className="onb-preview-tag">Preview</span>}
+              <button
+                type="button"
+                className="onb-icon-btn"
+                data-onb-theme
+                aria-label={dark ? 'Use the light theme' : 'Use the dark theme'}
+                onClick={onToggleTheme}
+              >
+                {dark ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
+              </button>
+              {firstRun ? (
+                <button
+                  type="button"
+                  className="onb-link"
+                  data-onb-skip
+                  style={flow.step === ONBOARDING_STEP_COUNT ? { visibility: 'hidden' } : undefined}
+                  onClick={skip}
+                >
+                  Skip
+                </button>
+              ) : (
+                <button type="button" className="onb-icon-btn" data-onb-close aria-label="Close the preview" onClick={skip}>
+                  <X aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </header>
+          <div className="onb-stage-wrap">
+            <AnimatePresence mode="wait" custom={flow.direction} initial={false}>
+              <motion.div
+                key={flow.step}
+                className="onb-stage"
+                data-onb-step={flow.step}
+                custom={flow.direction}
+                variants={STAGE_VARIANTS}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                transition={spring.slow}
+              >
+                {screen}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+          <p className="sr-only" aria-live="polite">
+            Step {flow.step} of {ONBOARDING_STEP_COUNT}: {crumb}
+          </p>
+        </div>
+      </div>
+    </MotionConfig>
+  );
+}

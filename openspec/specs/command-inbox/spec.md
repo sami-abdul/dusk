@@ -159,11 +159,19 @@ The backend SHALL persist the last completed sync timestamp across restarts and 
 - **THEN** Command Inbox opens the keyboard shortcuts guide listing navigation, triage, decision, composer, voice, and view-switching shortcuts, and closes cleanly on Escape
 
 ### Requirement: Operator-Opened T3 Thread Scope
-The T3 collector SHALL ingest only non-archived, non-deleted root threads opened directly by the operator (`createdBy = 'user'`, no parent thread lineage, and not scheduled `thread:project:*` threads), excluding agent-spawned threads, subagents, delegated tasks, and excluded titles, and SHALL auto-close legacy open cards from non-user threads when T3 sync succeeds.
+The system SHALL include all unsettled operator-created root threads subject to archive, deletion, title, lineage and scheduled thread exclusions. It SHALL close cached non-user asks when T3 confirms their origin. A settled override or settlement newer than any reopening SHALL hide the thread, its asks and native requests.
 
 #### Scenario: Agent-opened root thread is excluded from Inbox and Workstreams
-- **WHEN** an agent opens a root T3 thread via MCP (`createdBy = 'agent'`) or a scheduled project run creates `thread:project:...`
-- **THEN** Command Inbox omits that thread from both `cards` and `workstreams` and closes any legacy open cards previously created from it
+- **WHEN** an agent creates a thread or a scheduled task starts one
+- **THEN** neither view includes it and a successful lookup closes its legacy asks
+
+#### Scenario: Settlement between syncs
+- **WHEN** T3 confirms settlement for a cached thread
+- **THEN** its workstream disappears and its outstanding asks close with reason `settled_in_t3`
+
+#### Scenario: Completed turn
+- **WHEN** a turn ends with RUNNING text but has no unfinished running or starting run
+- **THEN** the thread stays in All, leaves Running and appears in Blocked on you if it has open asks
 
 ### Requirement: Granular Multi-Decision Parsing, Real Defaults, and Per-Decision Dispatch
 The T3 collector SHALL extract individual decision items with exact `ask`, `defaultAction`, `hasDefault`, `reversible`, `deadlinePkt`, and ISO `deadlineAt` values from closing blocks and numbered body decision lists without fabricating a fake `'wait'` default when none was proposed, and `POST /api/cards/:id/decide` SHALL allow choosing `default`, `approve`, `override`, `hold`, or `done` per item with server-side safety enforcement, verbatim reply composition, optional lane directive, and attachment paths.
@@ -174,11 +182,15 @@ The T3 collector SHALL extract individual decision items with exact `ask`, `defa
 - **AND** accepts `{ index: 0, choice: "default" }` plus `{ index: 1, choice: "override", overrideText: "..." }` while echoing item 1's exact default verbatim to the owning T3 thread
 
 ### Requirement: Urgent, Due, and Elapsed Queue Ordering
-Open cards SHALL preserve their original first-seen `askCreatedAt` across background syncs and SHALL be sorted strictly by urgent priority first, earliest `dueAt` deadline second, and oldest `askCreatedAt` (longest elapsed wait time) third, without buried-turn score inflation.
+Open cards SHALL preserve first-seen ask time and display a deadline, Now or No deadline. Needs You SHALL sort by earliest deadline, followed by immediate and urgent undated requests, then other requests by priority and longest wait. Urgent cards SHALL retain their visual styling.
 
 #### Scenario: Urgent and soonest-due open cards surface ahead of undated asks
-- **WHEN** open cards include an urgent card, a normal card due in 2 hours, an older undated normal card, and a newer undated normal card
-- **THEN** the sorted order places the urgent card first, the due-in-2-hours card second, the older undated card third, and the newer undated card last
+- **WHEN** a normal card has a deadline and three undated cards include one urgent ask
+- **THEN** the dated card comes first, followed by the urgent ask and then the other asks in priority and wait order
+
+#### Scenario: Competing times
+- **WHEN** an ask and its default mention a start time and an explicit deadline
+- **THEN** the deadline controls ordering and the badge uses the deadline clock's zone and applicable day
 
 ### Requirement: Connector-Fault and Re-Auth-Only Health Notifications
 Health alerts, `connector_alert` inbox cards, Tier-1 health push notifications, and `counts.healthIssues` SHALL trigger strictly for faulty connectors (broken vault sources, stale WhatsApp bridge, broken T3/updater reader, or Linear/Plane auth failures) and subscriptions requiring re-authentication (`signed_out` or broken login check), and SHALL NEVER fire for low or exhausted subscription usage quotas, routing conditions, or routine host/fleet notes.
@@ -217,11 +229,15 @@ Left-rail navigation counters SHALL be computed by a pure function (`computeRail
 - **THEN** the `Comms` rail badge for that workspace is hidden
 
 ### Requirement: Simplified Queue, Workstreams, and Health Surfaces
-Command Inbox SHALL remove buried-turn counters, buried filters, and buried-turn dividers across the inbox; SHALL group open cards strictly under `Urgent`, `Due`, and `Waiting` headers; SHALL group `WorkstreamsView` under `Blocked on you`, `Running`, `Waiting`, and collapsed `Idle` without compaction risk chips, quota/failover bars, or empty 3-column placeholders; and SHALL simplify `HealthView` to surface faulty connectors and re-authentication issues without subscription quota bars or tracker tables while tucking Push, Voice, and Rules settings cleanly.
+Command Inbox SHALL group open cards under Due, Urgent and Waiting, without buried-turn counters, filters or dividers. Workstreams SHALL group threads by Blocked on you, Running, Waiting and Idle. All SHALL show idle rows by default and allow the operator to collapse them. The view SHALL omit compaction chips, quota bars and empty columns. Health SHALL focus on connector faults and authentication issues, keeping Push, Voice and Rules settings available without quota bars or tracker tables.
 
 #### Scenario: Healthy host with quota-limited subscriptions shows a calm Health view
-- **WHEN** no connector is broken and no subscription is `signed_out`, even if a subscription is at 100% weekly quota
-- **THEN** the Health left-rail badge is hidden, no crimson top alert banner appears, and `HealthView` shows a calm authenticated-accounts summary without quota bars
+- **WHEN** no connector is broken and no subscription is signed out
+- **THEN** Health shows the authenticated accounts summary without an alert banner, rail badge or quota bars
+
+#### Scenario: Quiet workstreams
+- **WHEN** an unsettled root has no recent messages or open requests
+- **THEN** All still shows it with a Settle action
 
 ### Requirement: Dream Soft Visual System and Urgency Signal Meter
 Command Inbox SHALL default to the Soft Light theme (`--canvas #F7F5F0`, `theme-color #F7F5F0`) and offer the Soft Velvet Charcoal dark theme (`--canvas #1A1C1F`, `theme-color #1A1C1F`) while honoring `?theme=` and a saved choice, SHALL self-host Geist Variable and Geist Mono Variable with no external font request, SHALL lay the app out as an inset shell with a fog sidebar (Search `⌘K`, 30px navigation rows, right-aligned rolling counters) around one rounded workspace container, and SHALL mark every open inbox card with a 4-bar signal meter (Urgent 4 bars in vermilion-coral with an `Urgent` badge, High or due soon 3 bars in amber, Normal 2 bars in slate-indigo, Low 1 bar in muted gray) while every text and pill color pair passes WCAG AA 4.5:1 in both themes and motion respects `prefers-reduced-motion`.
@@ -346,3 +362,68 @@ Thread and comms history SHALL render through one shared `ChatThread`: agent or 
 #### Scenario: Pending draft is visibly unsent
 - **WHEN** a conversation has a `pending_review` outbound draft
 - **THEN** the draft appears as a dashed right-aligned bubble labelled `Draft, not sent` with the copy and slide-to-confirm controls and is never transmitted automatically
+
+### Requirement: Persistent Optimistic Chat Queue and Composer Edge Banners
+The inbox detail workspace SHALL append outgoing chat replies optimistically with explicit delivery states (`queued`, `sending`, `sent`, `failed`), SHALL persist per-card outbox state across card switches with live status badges in the queue list, SHALL poll active threads after sends for fresh assistant turns, SHALL surface explicit banners above the composer when offline, disconnected, usage-limited, or signed out, and SHALL hand uncertain network or gateway timeouts to a reload-safe verification banner without blind automatic replay.
+
+#### Scenario: Switching cards preserves in-flight delivery and failure status
+- **WHEN** the operator sends a message on Card A and immediately switches to Card B while dispatch is still in flight or fails
+- **THEN** Card A's queue row displays a live `Sending` or `Send failed` badge and returning to Card A shows the optimistic bubble with its live status and `Retry` or `Edit` controls
+
+#### Scenario: Follow-up question keeps unresolved sign-in or decision card open
+- **WHEN** the operator sends a follow-up question or clarification on an open `auth_grant`, `outbound_draft`, or multi-decision card
+- **THEN** the message dispatches to the T3 thread with `markDone: false` and the card stays open until resolved
+
+### Requirement: Dynamic Provider Catalog and Per-Model Effort Picker
+Command Inbox SHALL expose `GET /api/providers/catalog` describing enabled T3 provider instances, short badges, accent colors, status, available models, and per-model effort options (`effort`, `reasoningEffort`, `thought_level`), SHALL provide a 3-column provider, model, and effort picker across the reply composer, workstreams configuration, new workstream launcher, and automation settings, and SHALL forward validated effort options through `t3 thread configure --option` and `t3 thread start --option`.
+
+#### Scenario: Operator changes model and thinking effort on a thread
+- **WHEN** the operator picks a provider slot, model, and effort level in the 3-column picker
+- **THEN** the server validates the option against the provider catalog, runs `t3 thread configure` with `--option <id>=<value>`, updates the live snapshot, and offers an Undo toast
+
+### Requirement: Native T3 Runtime Request Collection and Distinct Presentation
+Command Inbox SHALL collect pending T3 `secret_request`, `user_input_request`, and `approval_request` turn items from user-opened non-excluded threads, SHALL recover uniquely matching public authorization URLs via sanctioned T3 inspection when masked in history, SHALL auto-resolve cards once their T3 turn item completes or cancels, and SHALL keep native T3 approvals visually and behaviorally distinct from plain chat replies when T3 requires responding inside T3 directly.
+
+#### Scenario: Pending T3 sign-in secret request surfaces in Needs You and Workstreams
+- **WHEN** an active T3 thread pauses on a pending `secret_request` with a device code and sign-in URL
+- **THEN** Command Inbox displays an open Urgent card with the device code copy control, sign-in link, and T3 deep-link, marks the owning workstream blocked on the operator, and closes the card once the turn item completes in T3
+
+### Requirement: Unified Extensible Background Automation Service and Settings
+Command Inbox SHALL provide a single persisted Automation & Cleanup Settings view (`GET/PATCH /api/automation/settings`, `POST /api/automation/run`) configuring one subscription, model, effort level, and schedule interval for an extensible registry of background maintenance tasks (`reconcile_cards`, `reconcile_comms`, `triage_degraded_health`).
+
+#### Scenario: Duplicate heartbeat asks and merged PR asks reconcile automatically
+- **WHEN** `reconcile_cards` runs against a thread containing superseded duplicate heartbeat asks, refreshed identical sign-in links, or a review/merge ask for a PR whose snapshot state is `MERGED` or `CLOSED`
+- **THEN** duplicate and terminal-PR asks close cleanly with audit reasons while distinct open asks, distinct accounts, and `OPEN` PRs remain open
+
+#### Scenario: Degraded connector requiring re-authentication files a deduplicated Needs You card
+- **WHEN** `triage_degraded_health` inspects a degraded or broken connector or signed-out subscription whose diagnostics indicate an authentication failure rather than a transient HTTP 429 rate limit
+- **THEN** it files one deduplicated Urgent card under `Needs you` and auto-resolves that card once the connector or subscription recovers to `ok`
+
+### Requirement: Immediate Action Feedback, Clickable Card Toasts, and Health Rail Parity
+Command Inbox SHALL show immediate loading spinners and completion badges on tracker triage actions (`Tomorrow`, `Close`), header actions, decision buttons, and Comms actions, SHALL suppress redundant generic decision rows on `tracker_triage` cards when actionable tracker rows are shown, SHALL attach a clickable `Open card` jump button to card-related notification toasts alongside any `Undo` button, and SHALL keep the Health left-rail badge count and tone in 1:1 parity with all broken, signed-out, degraded, and unchecked connectors shown in the Health view.
+
+#### Scenario: Health badge reflects degraded connectors in amber and outages in crimson
+- **WHEN** three connectors are degraded or unchecked and zero connectors are broken or signed out
+- **THEN** the Health left-rail badge displays `3` in amber tone matching the Health banner, and escalates to crimson whenever any connector is broken or any subscription is signed out
+
+### Requirement: Cross-View State Persistence, Stale Guards, and Health Read Resilience
+Command Inbox SHALL preserve unsent outbound draft edits, Comms revision requests, staged file uploads, and in-flight voice transcripts across card, tab, view, and workspace navigation keyed by workspace, record ID, and source version, SHALL reject stale or already-closed dispatches and missing-destination replies without falsifying delivery, SHALL scope remembered hide rules to the card's workspace, SHALL match outbound draft confirmations strictly by `(threadId, contact)` and body version, SHALL recalculate card deadlines and urgency from remaining unanswered decisions, and SHALL preserve existing unresolved health alerts when status files are unreadable, corrupt, empty, or partially populated.
+
+#### Scenario: Unreadable or partial health status does not wipe active alerts or abort sync
+- **WHEN** a connector or usage status file is corrupt, empty without positive healthy evidence, or omits optional reset timestamps
+- **THEN** sync completes without SQLite binding errors and preserves existing unresolved health and sign-in alerts until a valid healthy reading arrives
+
+### Requirement: Settle a workstream
+The system SHALL offer Settle on each row and validate the thread ID, exclusion policy and write access before dispatching the action through local T3 MCP.
+
+#### Scenario: Settlement result
+- **WHEN** an operator selects Settle
+- **THEN** the row prevents repeat submission and success confirms settlement with a refreshed snapshot
+- **AND** failure leaves local work intact and reports the error
+
+### Requirement: Retired workspace recovery
+The system SHALL reclassify cached open cards, workstreams, comms and tracker items with retired IDs using current workspace rules even when a source is offline.
+
+#### Scenario: Split workspace
+- **WHEN** a snapshot removes the selected workspace
+- **THEN** all views switch to All and preserve drafts and valid selections

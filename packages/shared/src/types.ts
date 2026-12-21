@@ -1,0 +1,433 @@
+/**
+ * The data the server and the web app exchange. Both sides import these types, and
+ * `schemas.ts` holds a runtime schema for each one that the compiler checks against it.
+ *
+ * Host settings such as file paths and tokens are not here. They stay in `server/src/types.ts`.
+ */
+
+import type { ContextVisibilityState } from './contracts/contexts.js';
+import type { WorkstreamsUpdatedEvent } from './contracts/workstreams.js';
+
+export * from './contracts/connectors.js';
+export * from './contracts/environments.js';
+export * from './contracts/onboarding.js';
+export * from './contracts/contexts.js';
+export * from './contracts/workstreams.js';
+
+export type Priority = 'urgent' | 'high' | 'normal' | 'low';
+export type CardStatus = 'open' | 'snoozed' | 'done' | 'hidden';
+export type CardKind =
+  | 'decision'
+  | 'outbound_draft'
+  | 'auth_grant'
+  | 'pr_review'
+  | 'connector_alert'
+  | 'tracker_triage'
+  | 'failed_run';
+
+/**
+ * The part of a workspace the browser needs. A snapshot also carries the host's routing patterns, which
+ * nothing in the browser reads. The schema drops them.
+ */
+export interface WorkspaceSummary {
+  id: string;
+  label: string;
+  description?: string;
+  isolated?: boolean;
+}
+
+/** A workspace with the host's routing rules. Only the server uses the patterns. */
+export interface WorkspaceDefinition extends WorkspaceSummary {
+  /** Workspaces that name the same context are shown and hidden together. Unset, a workspace is its own context. */
+  context?: string;
+  /** The older name of `context`. Read when `context` is not set. */
+  venture?: string;
+  threadTitlePatterns: string[];
+  commsFilePatterns: string[];
+  teamMemberNames?: string[];
+  trackerSources: ('linear' | 'plane')[];
+}
+
+export interface NeedsOperatorItem {
+  itemNumber?: number;
+  ask: string;
+  context?: string | null;
+  defaultAction: string;
+  hasDefault?: boolean;
+  reversible: boolean;
+  /** Requires a human action. A plan approval must leave this item open. */
+  sensitive?: boolean;
+  deadlinePkt: string | null;
+  deadlineAt?: string | null;
+}
+
+export interface InboxCard {
+  id: string;
+  fingerprint: string;
+  kind: CardKind;
+  workspace: string;
+  priority: Priority;
+  basePriority: Priority;
+  manualPriorityOverride?: boolean;
+  score: number;
+  status: CardStatus;
+  title: string;
+  summary: string;
+  body: string;
+  recommendedDefault: string | null;
+  defaultDeadlinePkt: string | null;
+  dueAt?: string | null;
+  askMessageId?: string | null;
+  reversibleDefault: boolean;
+  items: NeedsOperatorItem[];
+  threadId: string | null;
+  threadTitle: string | null;
+  threadLink: string | null;
+  sourceRef: string | null;
+  sender: string | null;
+  channel: string | null;
+  buriedTurns: number;
+  askCreatedAt: string;
+  snoozedUntil: string | null;
+  resolvedAt: string | null;
+  resolutionNote: string | null;
+  resolutionReason?: 'superseded_duplicate' | 'pr_merged' | 'pr_closed' | 'recovered_automatically' | 'settled_in_t3';
+  source?: 'health' | 't3';
+  remainingCount?: number;
+  appliedRuleIds: string[];
+  metadata: Record<string, unknown>;
+  updatedAt: string;
+}
+
+export interface OpenPullRequest {
+  repository: string;
+  number: number;
+  url: string;
+  state: string;
+  waitingOn: string | null;
+  title?: string | null;
+  headBranch?: string | null;
+  isDraft?: boolean;
+  checksState?: 'passing' | 'failing' | 'pending' | 'unknown';
+  reviewDecision?: string | null;
+  mergeability?: string | null;
+  additions?: number | null;
+  deletions?: number | null;
+  changedFiles?: number | null;
+  updatedAt?: string | null;
+}
+
+export interface ActiveRunInfo {
+  runId: string;
+  status: 'running' | 'starting';
+  startedAt: string;
+  provider?: string | null;
+}
+
+export interface TimelineUpdatedEvent {
+  threadIds: string[];
+  dbChanged: boolean;
+  updatedAt: string;
+}
+
+export interface Workstream {
+  id: string;
+  workspace: string;
+  title: string;
+  threadId: string;
+  threadLink: string;
+  status: 'needs_you' | 'running' | 'waiting_others' | 'idle' | 'failed';
+  activeProvider: string;
+  activeModel: string;
+  activeEffort?: string | null;
+  activeOptions?: Record<string, string>;
+  activeRun?: ActiveRunInfo | null;
+  lane: 'min' | 'max' | 'unknown';
+  blockedOnMeCount: number;
+  waitingOnOthersCount: number;
+  hasActiveRun?: boolean;
+  runningWorkersCount: number;
+  itemCount: number;
+  compactionRisk: boolean;
+  openPrs: OpenPullRequest[];
+  blockedOnMeSummary: string[];
+  waitingOnOthersSummary: string[];
+  runningSummary: string[];
+  lastActivityAt: string;
+}
+
+export interface CommsMessage {
+  id: string;
+  sender: string;
+  isOperator: boolean;
+  sentAt: string | null;
+  text: string;
+  /** For Missive rows: true on external emails, false on internal teammate comments. */
+  external?: boolean;
+  /** True when the untruncated source body carried bulk-mail/automated markers. */
+  automatedEvidence?: boolean;
+  /** True when the stored message text was truncated at the collector cap. */
+  truncated?: boolean;
+  /** True when `id` was synthesized locally rather than read from an explicit source event ID. */
+  syntheticId?: boolean;
+}
+
+/**
+ * Why an item is not waiting on the operator. `null` on items that need a reply and on
+ * outbound drafts. Stored so the UI can explain why something is not counted.
+ */
+export type CommsWaitReason =
+  | 'operator_replied' | 'automated' | 'acknowledged' | 'call' | 'unparsed'
+  | 'archive_backfill' | 'bridge_stub' | 'handled_by_team' | 'resolved_by_reconciler';
+
+export interface CommsItem {
+  id: string;
+  workspace: string;
+  channel: string;
+  direction: 'inbound' | 'outbound_draft' | 'waiting_external';
+  state: 'needs_reply' | 'pending_review' | 'approved' | 'waiting' | 'archived';
+  /** Stable identity of the conversation across dated snapshot files. */
+  conversationKey?: string | null;
+  sourceMessageId?: string | null;
+  lastInboundAt?: string | null;
+  lastActivityAt?: string | null;
+  waitReason?: CommsWaitReason | null;
+  contact: string;
+  subject: string;
+  preview: string;
+  fullText: string;
+  messages?: CommsMessage[];
+  sourceFile: string | null;
+  threadId: string | null;
+  threadLink: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HealthCheck {
+  id: string;
+  category: 'connector' | 'host' | 'watch' | 't3';
+  name: string;
+  state: 'ok' | 'degraded' | 'broken' | 'unknown';
+  summary: string;
+  detail: string | null;
+  repairHint: string | null;
+  lastCheckedAt: string;
+  lastSuccessAt: string | null;
+}
+
+export interface SubscriptionStatus {
+  id: string;
+  name: string;
+  provider: string;
+  providerId: string;
+  state: 'can_serve' | 'limited' | 'signed_out' | 'unknown';
+  canServe: boolean;
+  quotaExhausted?: boolean;
+  fiveHourPct: number | null;
+  sevenDayPct: number | null;
+  fiveHourResetsAt: string | null;
+  sevenDayResetsAt: string | null;
+  runs24h: number;
+  failedRuns24h: number;
+  routingOrder: number | null;
+  isLastResort: boolean;
+  updatedAt: string;
+}
+
+export interface TrackerItem {
+  id: string;
+  source: 'linear' | 'plane';
+  workspace: string;
+  issueKey: string;
+  title: string;
+  stateName: string;
+  stateGroup: string;
+  priority: Priority;
+  assigneeName: string | null;
+  ownerBucket: 'me' | 'others' | 'unassigned';
+  dueDate: string | null;
+  isOverdue: boolean;
+  isDueToday: boolean;
+  url: string | null;
+  projectName: string | null;
+  updatedAt: string;
+}
+
+export interface PreferenceRule {
+  id: string;
+  workspace?: string | null;
+  ruleType: 'boost' | 'demote' | 'suppress';
+  matchField: 'thread_id' | 'source' | 'sender' | 'keyword' | 'kind';
+  matchValue: string;
+  priorityOverride: Priority | null;
+  reason: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface AuditEntry {
+  id: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  detail: string | null;
+  createdAt: string;
+}
+
+export type UserMessageDeliveryState = 'queued' | 'sent';
+
+export interface ThreadMessageItem {
+  id: string;
+  runId?: string | null;
+  role: 'user' | 'assistant' | 'system';
+  createdBy: string | null;
+  /** Only present for a user turn matched to a reply sent from the inbox. */
+  sentByOperator?: boolean;
+  dispatchedCardId?: string | null;
+  dispatchedAskMessageId?: string | null;
+  dispatchedRequestId?: string | null;
+  createdAt: string;
+  text: string;
+  truncated?: boolean;
+  deliveryState?: UserMessageDeliveryState;
+}
+
+export interface T3Project {
+  id: string;
+  title: string;
+  workspace: string;
+  defaultProvider: string | null;
+  defaultModel: string | null;
+}
+
+export type AutomationRunStatus = 'ok' | 'running' | 'error' | 'skipped' | 'idle';
+
+export interface AutomationTaskConfig {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  lastRunAt: string | null;
+  lastStatus: AutomationRunStatus;
+  lastSummary: string | null;
+  lastError: string | null;
+  lastDurationMs: number | null;
+}
+
+export interface AutomationRunRecord {
+  id: string;
+  taskId: string;
+  taskLabel: string;
+  trigger: 'manual' | 'scheduled' | 'run_all';
+  startedAt: string;
+  finishedAt: string | null;
+  status: AutomationRunStatus;
+  summary: string | null;
+  error: string | null;
+  durationMs: number | null;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+}
+
+export interface AutomationSettingsState {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  effort: string | null;
+  intervalMinutes: number;
+  tasks: AutomationTaskConfig[];
+  recentRuns: AutomationRunRecord[];
+  updatedAt: string | null;
+}
+
+export interface T3Coverage {
+  incomplete: boolean;
+  threadsScanned: number;
+  threadsOmitted: number;
+  messageWindowsTruncated: number;
+  asksOmitted: number;
+}
+
+export interface DashboardSnapshot {
+  t3Coverage?: T3Coverage;
+  activeRunsByThread?: Record<string, ActiveRunInfo>;
+  syncedAt: string;
+  /** Monotonic per-process sequence number so late HTTP responses never overwrite newer SSE state. */
+  snapshotSeq?: number;
+  serverBootId?: string;
+  hostName: string;
+  tailscaleUrl: string;
+  workspaces: WorkspaceSummary[];
+  /**
+   * Every configured context, hidden ones too. Rows and counts in the rest of the snapshot leave hidden
+   * contexts out. Missing on servers older than this setting.
+   */
+  contextVisibility?: ContextVisibilityState;
+  counts: {
+    needsYou: number;
+    urgent: number;
+    buried: number;
+    brokenHealth: number;
+    healthIssues: number;
+    pendingDrafts: number;
+    commsActionableByWorkspace?: Record<string, number>;
+    dueTrackerMe: number;
+    waitingOnOthers: number;
+  };
+  cards: InboxCard[];
+  workstreams: Workstream[];
+  projects: T3Project[];
+  comms: CommsItem[];
+  health: HealthCheck[];
+  subscriptions: SubscriptionStatus[];
+  trackers: TrackerItem[];
+  rules: PreferenceRule[];
+  recentAudit: AuditEntry[];
+  pushStatus: {
+    enabled: boolean;
+    subscriptionCount: number;
+    vapidPublicKey: string | null;
+    quietHoursPkt: { start: number; end: number };
+  };
+  voiceStatus: {
+    available: boolean;
+    model: string;
+    warm?: boolean;
+  };
+}
+
+// ---- Live events (GET /api/events) ----
+
+/** Payload of each server-sent event, keyed by event name. */
+export interface LiveEventMap {
+  snapshot: DashboardSnapshot;
+  timeline_updated: TimelineUpdatedEvent;
+  workstreams_updated: WorkstreamsUpdatedEvent;
+  catalog: { providers: unknown[] };
+  heartbeat: { ts: string };
+}
+
+export type LiveEventName = keyof LiveEventMap;
+
+export const LIVE_EVENT_NAMES = [
+  'snapshot', 'timeline_updated', 'workstreams_updated', 'catalog', 'heartbeat',
+] as const satisfies readonly LiveEventName[];
+
+// ---- Optional host integrations (GET /api/health) ----
+
+export const HOST_CAPABILITY_NAMES = ['quota', 'watch', 'vault', 'voice'] as const;
+export type HostCapabilityName = (typeof HOST_CAPABILITY_NAMES)[number];
+
+/** Which optional tools this host has. Booleans only: the endpoint needs no sign-in. */
+export type HostCapabilities = Record<HostCapabilityName, boolean>;
+
+export interface HealthResponse {
+  ok: boolean;
+  syncedAt: string;
+  authRequired: boolean;
+  /** Missing on servers older than the shared package. */
+  capabilities?: HostCapabilities;
+}

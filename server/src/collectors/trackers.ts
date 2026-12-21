@@ -1,25 +1,13 @@
-import fs from 'node:fs';
-import { classifyWorkspace } from '../config.js';
+import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from './plane-pages.js';
+import { readEnvValue } from './tracker-credentials.js';
+import {
+  planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, selectorsUse, trackerItemWorkspace,
+  type TrackerEntity, type TrackerGroup,
+} from './tracker-ownership.js';
 import type { Priority, RuntimeConfig, TrackerItem } from '../types.js';
 
-function readEnvValue(filePath: string, keyNames: string[]): string | null {
-  try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line || line.startsWith('#')) continue;
-      const m = line.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
-      if (!m) continue;
-      if (keyNames.includes(m[1])) {
-        return m[2].trim().replace(/^["']|["']$/g, '');
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return null;
-}
+/** A tracker row with the groups its owner was worked out from. Only the server keeps them. */
+export type OwnedTrackerItem = TrackerItem & { ownerScopes: TrackerGroup[] };
 
 export function getTodayPkt(): string {
   const pkt = new Date(Date.now() + 5 * 3600 * 1000);
@@ -71,7 +59,7 @@ function operatorMatchRank(
 }
 
 export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
-  items: TrackerItem[];
+  items: OwnedTrackerItem[];
   error: string | null;
 }> {
   const apiKey = readEnvValue(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']);
@@ -80,7 +68,11 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
   }
 
   const todayPkt = getTodayPkt();
-  const wsId = classifyWorkspace(config, 'linear', 'tracker');
+  // Initiatives are read only when a workspace claims issues by initiative.
+  const wantsInitiatives = selectorsUse(config.workspaces, 'linear', 'linearInitiatives');
+  const initiativeFields = wantsInitiatives
+    ? 'initiatives(first: 10) { nodes { id name } pageInfo { hasNextPage endCursor } }'
+    : '';
 
   const issueFields = `
     id
@@ -92,7 +84,8 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
     updatedAt
     state { name type }
     assignee { id name }
-    project { name }
+    team { id key name }
+    project { id name ${initiativeFields} }
   `;
 
   const initialQuery = `
@@ -141,10 +134,57 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
     updatedAt: string;
     state: { name: string; type: string };
     assignee: { id: string; name: string } | null;
-    project: { name: string } | null;
+    team?: TrackerEntity | null;
+    project: (TrackerEntity & { initiatives?: { nodes?: TrackerEntity[]; pageInfo?: LinearPageInfo } }) | null;
   };
   type LinearPageInfo = { hasNextPage?: boolean; endCursor?: string | null };
   type LinearConnection = { nodes?: LinearNode[]; pageInfo?: LinearPageInfo };
+
+  async function linearQuery<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+    const res = await fetch('https://api.linear.app/graphql', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: apiKey! },
+      body: JSON.stringify({ query, variables }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error(`Linear HTTP ${res.status}`);
+    const json = (await res.json()) as { data?: T; errors?: { message: string }[] };
+    if (json.errors && json.errors.length > 0) throw new Error(json.errors[0].message);
+    if (!json.data) throw new Error('Linear response malformed');
+    return json.data;
+  }
+
+  // The rest of a project's initiatives, when the first page did not hold them all.
+  const initiativesByProject = new Map<string, TrackerEntity[]>();
+  async function projectInitiatives(project: NonNullable<LinearNode['project']>): Promise<TrackerEntity[]> {
+    const cached = initiativesByProject.get(project.id);
+    if (cached) return cached;
+    const first = project.initiatives;
+    if (!Array.isArray(first?.nodes) || typeof first.pageInfo?.hasNextPage !== 'boolean') {
+      throw new Error('Linear initiatives response malformed');
+    }
+    const nodes = [...first.nodes];
+    let info = first.pageInfo;
+    const seen = new Set<string>();
+    for (let pages = 1; info.hasNextPage; pages++) {
+      const after = info.endCursor;
+      if (!after || seen.has(after) || pages >= 10) throw new Error('Linear initiatives pagination incomplete');
+      seen.add(after);
+      const data = await linearQuery<{ project?: { initiatives?: { nodes?: TrackerEntity[]; pageInfo?: LinearPageInfo } } }>(`
+        query CommandInboxProjectInitiatives($id: String!, $after: String!) {
+          project(id: $id) { initiatives(first: 50, after: $after) { nodes { id name } pageInfo { hasNextPage endCursor } } }
+        }`, { id: project.id, after });
+      const page = data.project?.initiatives;
+      if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') {
+        throw new Error('Linear initiatives response malformed');
+      }
+      nodes.push(...page.nodes);
+      info = page.pageInfo;
+    }
+    initiativesByProject.set(project.id, nodes);
+    return nodes;
+  }
 
   try {
     const res = await fetch('https://api.linear.app/graphql', {
@@ -254,7 +294,21 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
       if (!mergedMap.has(n.id)) mergedMap.set(n.id, n);
     }
     const nodes = Array.from(mergedMap.values());
-    const items: TrackerItem[] = nodes.map((n) => {
+    const items: OwnedTrackerItem[] = [];
+    for (const n of nodes) {
+      // The same groups and rule as the Workstreams view decide which workspace files the issue.
+      const ownerScopes: TrackerGroup[] = [];
+      if (n.team?.id) ownerScopes.push({ scope: 'linearTeams', entity: n.team });
+      if (n.project?.id) {
+        ownerScopes.push({ scope: 'linearProjects', entity: n.project });
+        if (wantsInitiatives) {
+          for (const entity of await projectInitiatives(n.project)) {
+            ownerScopes.push({ scope: 'linearInitiatives', entity });
+          }
+        }
+      }
+      const workspace = trackerItemWorkspace(config, 'linear', ownerScopes);
+      if (!workspace) continue;
       const due = n.dueDate ? n.dueDate.slice(0, 10) : null;
       const isOverdue = Boolean(due && due < todayPkt);
       const isDueToday = Boolean(due && due === todayPkt);
@@ -263,10 +317,10 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
         : n.assignee.id === viewerId
           ? 'me'
           : 'others';
-      return {
+      items.push({
         id: `linear:${n.id}`,
         source: 'linear',
-        workspace: wsId,
+        workspace,
         issueKey: n.identifier,
         title: n.title,
         stateName: n.state.name,
@@ -280,8 +334,9 @@ export async function collectLinearTrackers(config: RuntimeConfig): Promise<{
         url: n.url,
         projectName: n.project?.name ?? null,
         updatedAt: n.updatedAt,
-      };
-    });
+        ownerScopes,
+      });
+    }
     return { items, error: null };
   } catch (err) {
     return { items: [], error: `Linear fetch error: ${(err as Error).message}` };
@@ -297,7 +352,7 @@ interface PlaneMemberRaw {
 }
 
 export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
-  items: TrackerItem[];
+  items: OwnedTrackerItem[];
   error: string | null;
 }> {
   if (!config.planeBaseUrl || !config.planeWorkspaceSlug) {
@@ -309,22 +364,121 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
   }
 
   const todayPkt = getTodayPkt();
-  const wsId = classifyWorkspace(config, 'plane', 'tracker');
+  // Module membership is read only when a workspace claims work items by module.
+  const wantsModules = selectorsUse(config.workspaces, 'plane', 'planeModules');
 
   const headers = { 'X-API-Key': apiKey, Accept: 'application/json' };
   const base = `${config.planeBaseUrl.replace(/\/$/, '')}/api/v1/workspaces/${config.planeWorkspaceSlug}`;
 
+  /**
+   * Every row of one paged Plane list, or why it could not be read whole. Pages follow a cursor or a
+   * `next` URL's page number, as in the Workstreams reader, and a page that repeats or does not say
+   * where the next one starts ends the read as incomplete. Pages can overlap: a row listed twice is
+   * kept once, as its later copy.
+   */
+  async function readAll<T>(route: string): Promise<{ rows: T[] } | { status: number | null; error: string }> {
+    const rows: T[] = [];
+    const at = new Map<string, number>();
+    const seen = new Set<string>();
+    let next: PlaneNextPage | null = null;
+    for (let pages = 1; pages <= 10; pages++) {
+      const url: string = `${base}/${route}/?per_page=100${next ? `&${next[0]}=${encodeURIComponent(next[1])}` : ''}`;
+      let res: Response;
+      try {
+        res = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
+      } catch (err) {
+        return { status: null, error: (err as Error).message };
+      }
+      if (!res.ok) return { status: res.status, error: `HTTP ${res.status}` };
+      const json = (await res.json()) as T[] | ({ results?: T[] } & PlanePageInfo);
+      const results = Array.isArray(json) ? json : json?.results;
+      if (!Array.isArray(results)) return { status: res.status, error: 'response malformed' };
+      for (const row of results) {
+        const id = (row as { id?: unknown } | null)?.id;
+        const index = typeof id === 'string' ? at.get(id) : undefined;
+        if (index !== undefined) rows[index] = row;
+        else {
+          if (typeof id === 'string') at.set(id, rows.length);
+          rows.push(row);
+        }
+      }
+      try {
+        next = Array.isArray(json) ? null : nextPlanePage(json, url, seen);
+      } catch {
+        return { status: res.status, error: 'pagination incomplete' };
+      }
+      if (!next) return { rows };
+    }
+    return { status: null, error: 'pagination incomplete' };
+  }
+
+  type ModuleRef = string | TrackerEntity;
+  /**
+   * Which modules each work item is in. Items that name their modules are read as they are. Servers
+   * that keep membership apart are asked module by module. A module no workspace claims may vanish
+   * meanwhile and is skipped. When the module list, or a claimed module's members, cannot be read,
+   * the project fails closed: a claimed module's items must never fall to another workspace.
+   */
+  async function moduleMembership(
+    projectId: string,
+    rows: { id: string; modules?: ModuleRef[] | null; module_ids?: string[] | null; module?: ModuleRef | ModuleRef[] | null }[],
+  ): Promise<{ byIssue: Map<string, TrackerEntity[]> } | { error: string }> {
+    const byIssue = new Map<string, TrackerEntity[]>();
+    if (rows.length === 0) return { byIssue };
+    const prefix = `projects/${encodeURIComponent(projectId)}`;
+    const separate = rows.every((row) => planeModuleRefs(row) === undefined);
+    const needsList = separate || rows.some((row) => planeModuleRefs(row)?.some((ref) => typeof ref === 'string'));
+    const modules = new Map<string, TrackerEntity>();
+    if (needsList) {
+      const listed = await readAll<TrackerEntity>(`${prefix}/modules`);
+      if ('error' in listed) return { error: listed.status === 404 ? 'module list unavailable' : `modules ${listed.error}` };
+      for (const mod of listed.rows) {
+        if (typeof mod?.id === 'string' && typeof mod.name === 'string') modules.set(mod.id, mod);
+      }
+    }
+    if (!separate) {
+      for (const row of rows) {
+        const refs = planeModuleRefs(row) ?? [];
+        byIssue.set(row.id, refs.flatMap((ref) => {
+          const entity = typeof ref === 'string' ? modules.get(ref) : ref;
+          return entity && typeof entity.id === 'string' ? [entity] : [];
+        }));
+      }
+      return { byIssue };
+    }
+    let missing = 0;
+    for (const mod of modules.values()) {
+      const linked = await readAll<{ id?: unknown; issue?: unknown; issue_id?: unknown }>(
+        `${prefix}/modules/${encodeURIComponent(mod.id)}/module-issues`
+      );
+      if ('error' in linked) {
+        if (linked.status === 404 && !planeModuleClaimed(config.workspaces, mod)) {
+          missing++;
+          continue;
+        }
+        return { error: linked.status === 404 ? 'module membership unavailable' : `module issues ${linked.error}` };
+      }
+      for (const item of linked.rows) {
+        const issueId = item && typeof item === 'object' ? planeModuleIssueId(item) : null;
+        if (issueId) byIssue.set(issueId, [...(byIssue.get(issueId) ?? []), mod]);
+      }
+    }
+    if (modules.size > 0 && missing === modules.size) return { error: 'module membership unavailable' };
+    return { byIssue };
+  }
+
   try {
     type PlaneProjectRaw = { id: string; name: string; identifier: string };
-    const projects: PlaneProjectRaw[] = [];
-    let projCursor: string | null = null;
+    // By ID: overlapping pages list a project twice, and its work items must be read once.
+    const projectsById = new Map<string, PlaneProjectRaw>();
+    let projNext: PlaneNextPage | null = null;
     let projPages = 0;
-    const seenProjCursors = new Set<string>();
+    const seenProjPages = new Set<string>();
     while (projPages < 10) {
       projPages++;
-      const projUrl = projCursor
-        ? `${base}/projects/?per_page=100&cursor=${encodeURIComponent(projCursor)}`
-        : `${base}/projects/`;
+      // Every page asks for the same page size. A first page at the server's default size would make
+      // page 2 start past the projects page 1 left out.
+      const projUrl = `${base}/projects/?per_page=100${projNext ? `&${projNext[0]}=${encodeURIComponent(projNext[1])}` : ''}`;
       const projRes = await fetch(projUrl, {
         headers,
         redirect: 'error',
@@ -333,24 +487,18 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       if (!projRes.ok) {
         return { items: [], error: `Plane projects HTTP ${projRes.status}` };
       }
-      const projData = (await projRes.json()) as {
-        results?: PlaneProjectRaw[];
-        next_page_results?: boolean;
-        next_cursor?: string | null;
-      };
+      const projData = (await projRes.json()) as { results?: PlaneProjectRaw[] } & PlanePageInfo;
       if (!Array.isArray(projData?.results)) {
         return { items: [], error: 'Plane projects response malformed (missing results)' };
       }
-      projects.push(...projData.results);
-      if (projData.next_page_results) {
-        if (!projData.next_cursor || seenProjCursors.has(projData.next_cursor) || projPages >= 10) {
-          return { items: [], error: 'Plane projects pagination incomplete' };
-        }
-        seenProjCursors.add(projData.next_cursor);
-        projCursor = projData.next_cursor;
-      } else {
-        break;
+      for (const proj of projData.results) projectsById.set(proj.id, proj);
+      try {
+        projNext = nextPlanePage(projData, projUrl, seenProjPages);
+      } catch {
+        return { items: [], error: 'Plane projects pagination incomplete' };
       }
+      if (!projNext) break;
+      if (projPages >= 10) return { items: [], error: 'Plane projects pagination incomplete' };
     }
 
     // Resolve workspace members across all pages. An empty, truncated, failed, or unmatched
@@ -454,42 +602,22 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
       return { items: [], error: `Plane members fetch error: ${(err as Error).message}` };
     }
 
-    const items: TrackerItem[] = [];
+    const items: OwnedTrackerItem[] = [];
     const failedProjects: string[] = [];
 
-    for (const proj of projects) {
+    // A project no workspace could own is not read, as in the Workstreams view.
+    for (const proj of [...projectsById.values()].filter((p) => planeProjectWanted(config.workspaces, p))) {
       const statesMap = new Map<string, { name: string; group: string }>();
-      try {
-        const stRes = await fetch(`${base}/projects/${proj.id}/states/`, {
-          headers,
-          redirect: 'error',
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!stRes.ok) {
-          failedProjects.push(`${proj.identifier} states HTTP ${stRes.status}`);
-          continue;
-        }
-        const stJson = (await stRes.json()) as {
-          results?: { id: string; name: string; group: string }[];
-          next_page_results?: boolean;
-        };
-        if (!Array.isArray(stJson?.results)) {
-          failedProjects.push(`${proj.identifier} states response malformed`);
-          continue;
-        }
-        if (stJson.next_page_results) {
-          failedProjects.push(`${proj.identifier} states pagination incomplete`);
-          continue;
-        }
-        for (const st of stJson.results) {
-          statesMap.set(st.id, { name: st.name, group: st.group });
-        }
-      } catch (err) {
-        failedProjects.push(`${proj.identifier} states ${(err as Error).message}`);
+      const states = await readAll<{ id: string; name: string; group: string }>(`projects/${proj.id}/states`);
+      if ('error' in states) {
+        failedProjects.push(`${proj.identifier} states ${states.error}`);
         continue;
       }
+      for (const st of states.rows) {
+        statesMap.set(st.id, { name: st.name, group: st.group });
+      }
 
-      // Paginate through project issues (up to 10 pages x 100 items) and report truncation or errors
+      // Every page of the project's issues (up to 10 pages x 100 items), or the project fails closed
       type PlaneIssueRaw = {
         id: string;
         sequence_id: number;
@@ -499,83 +627,69 @@ export async function collectPlaneTrackers(config: RuntimeConfig): Promise<{
         assignees?: string[];
         target_date?: string | null;
         updated_at?: string;
+        modules?: (string | TrackerEntity)[] | null;
+        module_ids?: string[] | null;
+        module?: string | TrackerEntity | (string | TrackerEntity)[] | null;
       };
-      let cursor: string | null = null;
-      let pages = 0;
-      const seenIssueCursors = new Set<string>();
-      while (pages < 10) {
-        pages++;
-        const url = cursor
-          ? `${base}/projects/${proj.id}/issues/?per_page=100&cursor=${encodeURIComponent(cursor)}`
-          : `${base}/projects/${proj.id}/issues/?per_page=100`;
-        let issRes: Response;
-        try {
-          issRes = await fetch(url, {
-            headers,
-            redirect: 'error',
-            signal: AbortSignal.timeout(10000),
-          });
-        } catch (err) {
-          failedProjects.push(`${proj.identifier} issues ${(err as Error).message}`);
-          break;
-        }
-        if (!issRes.ok) {
-          failedProjects.push(`${proj.identifier} issues HTTP ${issRes.status}`);
-          break;
-        }
-        const issJson = (await issRes.json()) as {
-          results?: PlaneIssueRaw[];
-          next_page_results?: boolean;
-          next_cursor?: string | null;
-        };
-        if (!Array.isArray(issJson?.results)) {
-          failedProjects.push(`${proj.identifier} issues response malformed`);
-          break;
-        }
+      const issues = await readAll<PlaneIssueRaw>(`projects/${proj.id}/issues`);
+      if ('error' in issues) {
+        failedProjects.push(`${proj.identifier} issues ${issues.error}`);
+        continue;
+      }
+      const rawIssues = issues.rows;
 
-        for (const iss of issJson.results) {
-          const stInfo = statesMap.get(iss.state) ?? { name: 'Open', group: 'started' };
-          if (stInfo.group === 'completed' || stInfo.group === 'cancelled') continue;
-
-          const assignees = iss.assignees ?? [];
-          const assigneeNames = assignees.map((id) => membersMap.get(id) ?? id.slice(0, 6));
-          const isMine = myMemberId ? assignees.includes(myMemberId) : false;
-          const ownerBucket: TrackerItem['ownerBucket'] =
-            assignees.length === 0 ? 'unassigned' : isMine ? 'me' : 'others';
-          const due = iss.target_date ? iss.target_date.slice(0, 10) : null;
-          const isOverdue = Boolean(due && due < todayPkt);
-          const isDueToday = Boolean(due && due === todayPkt);
-
-          items.push({
-            id: `plane:${proj.id}:${iss.id}`,
-            source: 'plane',
-            workspace: wsId,
-            issueKey: `${proj.identifier}-${iss.sequence_id}`,
-            title: iss.name,
-            stateName: stInfo.name,
-            stateGroup: stInfo.group,
-            priority: mapPlanePriority(iss.priority),
-            assigneeName: assigneeNames.length > 0 ? assigneeNames.join(', ') : null,
-            ownerBucket,
-            dueDate: due,
-            isOverdue,
-            isDueToday,
-            url: `${config.planeBaseUrl.replace(/\/$/, '')}/${config.planeWorkspaceSlug}/projects/${proj.id}/issues/${iss.id}`,
-            projectName: proj.name,
-            updatedAt: iss.updated_at ?? new Date().toISOString(),
-          });
+      const openIssues = rawIssues.filter((iss) => {
+        const group = (statesMap.get(iss.state) ?? { group: 'started' }).group;
+        return group !== 'completed' && group !== 'cancelled';
+      });
+      let modulesByIssue = new Map<string, TrackerEntity[]>();
+      if (wantsModules) {
+        // Without membership a module's owner could lose its items to another workspace.
+        const membership = await moduleMembership(proj.id, openIssues);
+        if ('error' in membership) {
+          failedProjects.push(`${proj.identifier} ${membership.error}`);
+          continue;
         }
+        modulesByIssue = membership.byIssue;
+      }
 
-        if (issJson.next_page_results) {
-          if (!issJson.next_cursor || seenIssueCursors.has(issJson.next_cursor) || pages >= 10) {
-            failedProjects.push(`${proj.identifier} issues pagination incomplete`);
-            break;
-          }
-          seenIssueCursors.add(issJson.next_cursor);
-          cursor = issJson.next_cursor;
-        } else {
-          break;
+      for (const iss of openIssues) {
+        const stInfo = statesMap.get(iss.state) ?? { name: 'Open', group: 'started' };
+        const ownerScopes: TrackerGroup[] = [{ scope: 'planeProjects', entity: proj }];
+        for (const entity of modulesByIssue.get(iss.id) ?? []) {
+          ownerScopes.push({ scope: 'planeModules', entity, parent: proj.name });
         }
+        const workspace = trackerItemWorkspace(config, 'plane', ownerScopes);
+        if (!workspace) continue;
+
+        const assignees = iss.assignees ?? [];
+        const assigneeNames = assignees.map((id) => membersMap.get(id) ?? id.slice(0, 6));
+        const isMine = myMemberId ? assignees.includes(myMemberId) : false;
+        const ownerBucket: TrackerItem['ownerBucket'] =
+          assignees.length === 0 ? 'unassigned' : isMine ? 'me' : 'others';
+        const due = iss.target_date ? iss.target_date.slice(0, 10) : null;
+        const isOverdue = Boolean(due && due < todayPkt);
+        const isDueToday = Boolean(due && due === todayPkt);
+
+        items.push({
+          id: `plane:${proj.id}:${iss.id}`,
+          source: 'plane',
+          workspace,
+          issueKey: `${proj.identifier}-${iss.sequence_id}`,
+          title: iss.name,
+          stateName: stInfo.name,
+          stateGroup: stInfo.group,
+          priority: mapPlanePriority(iss.priority),
+          assigneeName: assigneeNames.length > 0 ? assigneeNames.join(', ') : null,
+          ownerBucket,
+          dueDate: due,
+          isOverdue,
+          isDueToday,
+          url: `${config.planeBaseUrl.replace(/\/$/, '')}/${config.planeWorkspaceSlug}/projects/${proj.id}/issues/${iss.id}`,
+          projectName: proj.name,
+          updatedAt: iss.updated_at ?? new Date().toISOString(),
+          ownerScopes,
+        });
       }
     }
 

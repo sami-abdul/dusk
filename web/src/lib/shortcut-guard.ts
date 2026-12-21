@@ -142,3 +142,12 @@ export function resetShortcutGuardForTest(): void {
   lastFocusedEditable = null;
   involuntaryBlurLocked = false;
 }
+
+/**
+ * True while any modal dialog is open, wherever it was rendered. Global shortcuts check this so
+ * they never open the palette or the shortcuts guide over a dialog they do not own.
+ */
+export function modalDialogOpen(doc: Document | undefined = typeof document === 'undefined' ? undefined : document): boolean {
+  if (!doc || typeof doc.querySelector !== 'function') return false;
+  return doc.querySelector('[role="dialog"][aria-modal="true"]') !== null;
+}

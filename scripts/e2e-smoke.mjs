@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Headless Chrome smoke test for Command Inbox, with no test dependencies.
+ * Headless Chrome smoke test for the built app, with no test dependencies.
  *
  * It boots the built server on a loopback port against synthetic fixtures only (see
  * scripts/lib/synthetic-app.mjs: a temp vault read by the real Comms collector, stand-ins for
@@ -12,6 +12,8 @@
  */
 
 import assert from 'node:assert/strict';
+import { BRAND, brandPageTitle } from '../packages/shared/dist/brand.js';
+import { dashboardSnapshotSchema, healthResponseSchema } from '../packages/shared/dist/schemas.js';
 import { bootSyntheticApp, FIXTURE, openBrowser, sleep } from './lib/synthetic-app.mjs';
 
 /** The fixture cards by fingerprint. The store issues the ids, so the run reads them once. */
@@ -33,9 +35,12 @@ const QUEUE_ON_SCREEN = `Array.from(document.querySelectorAll('[data-queue-row]'
 
 /** True when no workstream title wraps: a squeezed card header breaks its title over two lines. */
 const ONE_LINE_STREAM_TITLES = `(() => {
-  const titles = Array.from(document.querySelectorAll('[data-workspace-surface] h3')).filter((h) => h.getClientRects().length > 0);
+  const titles = Array.from(document.querySelectorAll('[data-workstream-title]')).filter((h) => h.getClientRects().length > 0);
   return titles.length > 0 && titles.every((h) => h.getBoundingClientRect().height < 30);
 })()`;
+
+/** The Linear workstream of the tracker fixtures, which belongs to Alpha until it is moved. */
+const PAYMENTS = '[data-workstream-id="ws-alpha:linear:linearProjects:pay"]';
 
 async function main() {
   const synthetic = await bootSyntheticApp();
@@ -117,6 +122,19 @@ async function main() {
       assert.ok(found, `the fixture card ${fingerprint} is in the snapshot`);
       [, CARD[name], ASK[name]] = found;
     }
+
+    // ── 0. The brand reaches the page, and the API matches the shared contracts ──
+    await section('brand and shared contracts', async () => {
+      equal(await js(`document.title`), brandPageTitle(FIXTURE.openCardCount), 'the tab shows the product name and the open count');
+      check((await js(`document.querySelector('[data-brand-logo]').parentElement.parentElement.innerText`)).includes(BRAND.name), 'the logo stands beside the product name');
+      equal(await js(`fetch('/manifest.json').then((r) => r.json()).then((m) => m.name)`), BRAND.name, 'the install name');
+      // A field the schema does not know is dropped by parse, so equality proves that none is missing.
+      const snapshot = await js(`fetch('/api/snapshot').then((r) => r.json())`);
+      const withoutWorkspaces = (value) => ({ ...value, workspaces: [] }); // They carry routing patterns, which the schema drops.
+      equal(withoutWorkspaces(dashboardSnapshotSchema.parse(snapshot)), withoutWorkspaces(snapshot), 'every field of a snapshot is in the shared schema');
+      const health = await js(`fetch('/api/health').then((r) => r.json())`);
+      equal(healthResponseSchema.parse(health), health, 'every field of the health answer is in the shared schema');
+    });
 
     // ── 1. Soft Light by default, Velvet Charcoal on the toggle, remembered across a reload ──
     await section('theme: light default, dark toggle, remembered', async () => {
@@ -676,19 +694,87 @@ async function main() {
       }
       await cdp.press('Escape');
       await cdp.waitFor(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`, 'shortcuts closed');
+
+      // A modal the app shell does not own, such as a Connectors dialog, keeps the keyboard.
+      const REMOTE_MCP = '[data-add-remote-mcp-modal]';
+      await goTo('settings');
+      await cdp.pointerClick('[data-settings-tab="connectors"]', 'Connectors tab');
+      await cdp.waitFor(`Boolean(document.querySelector('[data-open-add-remote-mcp]'))`, 'Connectors section');
+      await cdp.pointerClick('[data-open-add-remote-mcp]', 'Add Remote MCP');
+      await cdp.waitFor(`Boolean(document.querySelector(${q(REMOTE_MCP)}))`, 'remote MCP dialog open');
+      await cdp.waitFor(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`, 'focus moves into the dialog');
+      check(await focusOn('[aria-label="Close Add Remote MCP dialog"]'), 'a button inside the dialog takes focus');
+      await cdp.press('k', { meta: true });
+      await cdp.press('?');
+      await sleep(200);
+      check(!(await js(`Boolean(document.querySelector('[aria-label="Command palette"]'))`)), 'Cmd+K does not open the palette over the dialog');
+      check(!(await js(`Boolean(document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]'))`)), '? does not open the guide over the dialog');
+      check(await js(`document.querySelector(${q(REMOTE_MCP)}).contains(document.activeElement)`), 'focus stays inside the dialog');
+      await cdp.press('Escape');
+      await cdp.waitFor(`!document.querySelector(${q(REMOTE_MCP)})`, 'Escape closes the dialog');
+      await goTo('inbox');
     });
 
     // ── 11. Workstreams and Health ──
     await section('workstreams and health', async () => {
       await goTo('workstreams');
-      await waitText('Release Thread', 'workstreams');
+      await waitText('Payments', 'tracker workstreams');
       check(await js(ONE_LINE_STREAM_TITLES), 'each workstream title sits on one line');
       const streams = await text('[data-workspace-surface]');
-      for (const label of ['Blocked on you', 'Running', 'Waiting', 'CI failing', 'Changes requested', '+12', 'org/portal-web#7', '2 workers running']) {
-        check(streams.includes(label), `Workstreams shows "${label}"`);
+      for (const label of ['Linear', 'Plane', '3 issues', 'Accessibility', 'Review by you', 'Blocked on Morgan']) {
+        check(streams.includes(label), 'Workstreams shows ' + label);
       }
-      equal(await navBadge('workstreams'), 1, 'one workstream is blocked on the operator');
-      await cdp.clickText('New workstream');
+      check(!/Release Thread|workers running|New workstream|Settle|Open in T3|PAY-42/.test(streams), 'only tracker summaries show before expansion');
+      equal(await navBadge('workstreams'), 0, 'no thread count on Workstreams');
+      await cdp.pointerClick(`${PAYMENTS} > div`, 'the middle of the Payments header');
+      await waitText('PAY-42');
+      for (const label of ['PR open · Review by you', 'PR open · Code review blocked on Morgan', 'Open PRs', 'PR open · Approved']) {
+        check(await bodyHas(label), 'expanded workstream shows ' + label);
+      }
+      equal(await count('[data-workstream-id] a[href^="t3-thread:"]'), 0, 'no thread links');
+      equal(await count('[data-workstream-id] a[href$="PAY-42"][rel="noopener noreferrer"]'), 1, 'issue has a safe tracker link');
+      equal(await count('[data-workstream-id] a[href$="pull/87"][rel="noopener noreferrer"]'), 1, 'review links to the PR');
+      check(!(await bodyHas('PAY-45')), 'completed issues start hidden');
+      const choose = async (label, value) => js(`(() => {
+        const field = document.querySelector('select[aria-label="' + ${q(label)} + '"]');
+        field.value = ${q(value)};
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })()`);
+      await choose('Focus', 'all');
+      await waitText('PAY-45');
+      await choose('Focus', 'mine');
+      await until(`document.querySelectorAll('[data-workstream-id]').length === 1 && !document.body.innerText.includes('PAY-43')`, 'review by you filter');
+      await choose('Focus', 'blocked');
+      await waitText('PAY-43');
+      check(!(await bodyHas('PAY-42')), 'blocked on review isolates other reviewers');
+      await choose('Focus', 'active');
+      await choose('Tracker', 'plane');
+      await waitText('Accessibility');
+      check(!(await bodyHas('Payments')), 'tracker filter hides Linear');
+      await choose('Tracker', 'all');
+      check(await focusOn('[aria-label="Search workstreams"]'), 'search input takes focus');
+      await cdp.type('PAY-44');
+      await until(`document.querySelector('[aria-label="Search workstreams"]').value === 'PAY-44'`, 'search field updated');
+      await waitText('PAY-44');
+      check(!(await bodyHas('PAY-43')), 'search filters issues by key');
+      await cdp.click('[aria-label="Clear search"]');
+      await cdp.clickText('Expand all');
+      await waitText('WEB-31');
+      await cdp.clickText('Collapse all');
+      await until(`!document.body.innerText.includes('PAY-42') && !document.body.innerText.includes('WEB-31')`, 'collapsed all');
+      await cdp.clickText('Refresh', '[data-workspace-surface]');
+      await waitRequest('/api/workstreams/tracker/refresh');
+      await cdp.click('[data-workspace="ws-beta"]');
+      await until(`!document.body.innerText.includes('Payments')`, 'workspace filter excludes hidden tracker');
+      check(await bodyHas('Accessibility'), 'visible tracker remains');
+      await cdp.click('[data-workspace="all"]');
+
+      // The global palette still launches a thread, independently of the tracker.
+      await blurActive();
+      await cdp.press('k', { meta: true });
+      await waitText('Start a new thread');
+      await cdp.clickText('Start a new thread');
       await cdp.waitFor(`Boolean(document.querySelector('#nw-project'))`, 'new workstream form');
       await cdp.press('Escape');
       await cdp.waitFor(`!document.querySelector('#nw-project')`, 'form closed');
@@ -714,7 +800,13 @@ async function main() {
         await sleep(350);
         await noOverflow(`phone ${view}`);
         if (view === 'workstreams') {
-          check(await js(ONE_LINE_STREAM_TITLES), 'on a phone the workstream actions drop under the title instead of squeezing it');
+          await waitText('Payments');
+          check(await js(ONE_LINE_STREAM_TITLES), 'workstream titles fit on a phone');
+          await cdp.clickText('Expand all');
+          await waitText('WEB-31');
+          await sleep(350);
+          await noOverflow('expanded tracker workstreams');
+          check(await js(`[...document.querySelectorAll('[data-workstream-id]')].every(n => n.scrollWidth <= n.clientWidth)`), 'no sideways scroll inside expanded workstreams');
         }
       }
       await cdp.waitFor(`document.querySelectorAll('[data-queue-row]').length === ${FIXTURE.openCardCount - 3}`, 'phone queue');
@@ -781,6 +873,93 @@ async function main() {
       const sent = synthetic.sentMessages().filter((m) => m.threadId === 'thread-e2e-4');
       equal(sent.length, 1, 'the reporting thread received one message');
       check(sent[0].text.includes('Save it to the shared folder at 17:00 PKT'), 'the message carries the accepted default');
+    });
+
+    // ── 14. A hidden context leaves the app while its work keeps arriving, and takes its workstreams along ──
+    await section('contexts: hide, keep collecting, move a workstream, show again', async () => {
+      const openCards = synthetic.store.listCards('open');
+      const alpha = openCards.filter((c) => c.workspace === 'ws-alpha').length;
+      const beta = openCards.filter((c) => c.workspace === 'ws-beta').length;
+      check(beta > 0, 'Beta has an open card to hide');
+      const waiting = await navBadge('comms');
+      const toggle = (id) => cdp.click(`[data-context-toggle="${id}"]`, `${id} switch`);
+      const allLabel = `document.querySelector('[data-workspace="all"]')?.innerText.trim()`;
+      const contextOf = (row) => `document.querySelector(${q(`${row} [data-context-picker]`)})?.innerText.trim()`;
+      const movePayments = async (choice) => {
+        await cdp.pointerClick(`${PAYMENTS} [data-context-picker]`, 'context picker');
+        await cdp.waitFor(`document.querySelectorAll('[role="menu"] [role="menuitemradio"]').length === 2`, 'context menu');
+        equal(await js(`document.querySelector(${q(`${PAYMENTS} h2 button`)}).getAttribute('aria-expanded')`), 'false', 'the context picker leaves the row closed');
+        await cdp.clickText(choice, '[role="menu"]');
+      };
+
+      await cdp.setViewport({ width: 1440, height: 900, scale: 1 });
+      await goTo('settings');
+      await until(`document.querySelectorAll('[data-context]').length === 2`, 'Settings lists both contexts');
+      check(
+        (await text('[data-context-visibility]')).replace(/\s+/g, ' ').startsWith('Contexts Choose which work contexts appear in the app. Hidden contexts keep syncing and running in the background.'),
+        'the section is called Contexts and says what hiding does'
+      );
+      equal(await js(allLabel), 'All', 'nothing is hidden yet');
+      await cdp.click('[data-workspace="ws-beta"]', 'Beta workspace');
+      await toggle('ws-beta');
+      await until(`document.querySelector('[data-context="ws-beta"]').innerText.includes('Hidden · syncing in background')`, 'the hidden context says it keeps syncing');
+      await until(`!document.querySelector('[data-workspace="ws-beta"]')`, 'Beta leaves the sidebar');
+      equal(
+        await js(`[${allLabel}, document.querySelector('[data-workspace="all"]').getAttribute('aria-checked')]`),
+        ['All visible', 'true'],
+        'the filter falls back from the hidden workspace to All visible'
+      );
+      await waitBadge('inbox', alpha);
+      await waitBadge('comms', waiting - 1);
+      await goTo('workstreams');
+      await waitText('Payments', 'the visible workstreams');
+      check(!(await bodyHas('Accessibility')), 'Workstreams leaves out the hidden context');
+      equal(await js(contextOf(PAYMENTS)), 'Alpha', 'a workstream starts in the context of its workspace');
+      await movePayments('Beta (hidden)');
+      await until(`!document.querySelector(${q(PAYMENTS)})`, 'a workstream moved to a hidden context leaves with it');
+      await waitText('Payments moved to Beta', 'where the workstream went');
+
+      // What a collector stores when the hidden context gets a new ask
+      synthetic.store.upsertCard({
+        ...openCards[0], id: undefined, fingerprint: 'e2e_while_hidden', kind: 'decision', workspace: 'ws-beta',
+        title: 'Region', summary: 'Asked while Beta was hidden', body: 'Asked while Beta was hidden',
+        items: [], metadata: {}, threadId: null, threadTitle: null, threadLink: null, sourceRef: null, askMessageId: null,
+        askCreatedAt: new Date().toISOString(),
+      });
+      await goTo('settings');
+      await toggle('ws-beta');
+      await waitBadge('inbox', alpha + beta + 1);
+      await waitBadge('comms', waiting);
+      await until(`Boolean(document.querySelector('[data-workspace="ws-beta"]'))`, 'Beta is back in the sidebar');
+      await goTo('inbox');
+      await waitText('Asked while Beta was hidden', 'the ask that came in while it was hidden');
+      await browser.navigate(synthetic.baseUrl);
+      await goTo('workstreams');
+      await until(`Boolean(document.querySelector(${q(PAYMENTS)})) && document.body.innerText.includes('Accessibility')`, 'showing Beta brings back its own workstream and the one moved there');
+      equal(await js(contextOf(PAYMENTS)), 'Beta', 'the move survives a reload');
+      await movePayments('Alpha (default)');
+      await until(`${contextOf(PAYMENTS)} === 'Alpha'`, 'the default puts it back');
+
+      await goTo('settings');
+      await toggle('ws-alpha');
+      await toggle('ws-beta');
+      await waitBadge('inbox', 0);
+      for (const view of ['inbox', 'workstreams', 'comms']) {
+        await goTo(view);
+        await until(`Boolean(document.querySelector('[data-all-contexts-hidden]'))`, `${view} says every context is hidden`);
+      }
+      await cdp.setViewport({ width: 390, height: 844, scale: 2, mobile: true });
+      await sleep(300);
+      await noOverflow('phone with every context hidden');
+      await cdp.click('[data-all-contexts-hidden] button', 'Choose contexts to show');
+      await until(`document.querySelectorAll('[data-context-hidden]').length === 2`, 'one tap opens the context list');
+      await noOverflow('phone context list');
+      equal((await text('[data-show-all-contexts]')).split('\n')[0], 'Show all contexts', 'the button names what it shows');
+      await cdp.click('[data-show-all-contexts]', 'Show all contexts');
+      await until(`document.querySelectorAll('[data-context-hidden], [data-show-all-contexts]').length === 0`, 'Show all contexts brings every one back');
+      await waitBadge('inbox', alpha + beta + 1);
+      await goTo('inbox');
+      await until(QUEUE_ON_SCREEN, 'the queue is back');
     });
 
     equal(requestsTo('/api/sync').length, 0, 'the run never asks the server to sync');

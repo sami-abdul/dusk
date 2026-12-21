@@ -1,12 +1,17 @@
-# Command Inbox
+# Dusk
+
+Every agent decision, in one calm inbox.
+
+Dusk is a working name. The repository, the service and the settings folder are still called `command-inbox`, and a rename never touches them.
 
 Decision-first control plane and triage inbox sitting over unmodified T3 Code servers, host health probes, issue trackers, and local message logs.
 
 ## What v1 Includes
 
 - **Anti-Burial `Needs You` Inbox:** Deduplicates unresolved `NEEDS YOU` closing blocks, failed runs, connector breaks, auth/grant requests, outbound draft approvals, and due tracker batches into persistent cards that stay open even when later worker turns or heartbeats land in the same T3 thread.
-- **Direct T3 Dispatch & Account Switching:** Sends replies, voice-transcribed decisions, lane switches (`min` / `max`), and live provider/model swaps through the official local `t3 thread send` and `t3 thread configure` CLI commands.
-- **Workstreams Board:** Shows every active workstream grouped by workspace isolation boundary with explicit **Blocked on Me**, **Waiting on Others**, and **Running** buckets, open PRs, and compaction risk flags.
+- **Direct T3 Dispatch & Account Switching:** Sends replies to a paired machine's threads over its authenticated T3 RPC session, and sends local replies, voice-transcribed decisions, lane switches (`min` / `max`), and live provider/model swaps through the official local `t3 thread send` and `t3 thread configure` CLI commands.
+- **Workstreams:** Lists your Plane and Linear projects with their issues, live states and assignees, and the GitHub pull requests that match them. A label says what each review waits on, such as `Review by you` or `Code review blocked on Casey`. The tab shows no T3 threads: the ones that wait on you are in Needs You.
+- **Contexts:** Choose which areas of work the app shows. A hidden one keeps syncing and running in the background.
 - **Per-Item Decisions:** A card with several asks shows each one with the exact default the agent proposes. Take the default, approve, override or hold item by item, take every safe default at once, and send the answers in one message through `POST /api/cards/:id/decide`.
 - **Always-Open Ask and Reply:** The ask is shown in full at the top of the card's conversation and the reply field is always on screen, with file and image uploads, paste, dictation, the model menu and the lane switch.
 - **Rich Agent Output:** Markdown tables, fenced CSV as a searchable table, code blocks, image cards with a viewer, and sandboxed HTML previews render inside the conversation. Raw HTML in a message is never executed.
@@ -17,6 +22,7 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 
 ## Stack
 
+- **Shared (`packages/shared/`):** `@dusk/shared` holds the brand, the API types and their Zod schemas, queue ordering, badge counts and decision hashing. The server and the web app both use it.
 - **Backend (`server/`):** Node 24 (`node:sqlite`), Fastify, TypeScript, Zod, `web-push`, Vitest.
 - **Frontend (`web/`):** React 19, Vite, Tailwind CSS v4, Fluid Functionalism components installed from the `@fluid` registry (`web/src/components/ui/`), verbatim Liquid Glass WebGL2 controls (`web/src/components/liquid-glass/`), `react-markdown` with `remark-gfm`, self-hosted Geist fonts, and Impeccable Operate mode restraint. Soft Light is the default theme and Soft Velvet Charcoal is the dark toggle. See `DESIGN.md`.
 - **Voice (`voice/`):** `uv`-managed Python `faster-whisper` helper (`base.en` int8 on CPU).
@@ -29,12 +35,77 @@ pnpm typecheck
 pnpm test
 pnpm build
 pnpm test:ui
+pnpm icons
 pnpm start
 ```
 
+The root scripts build `packages/shared` first. After editing it, run `pnpm build:shared` before running one package's own script.
+
 `pnpm test:ui` needs a build and a local Chrome. It boots the built server against synthetic data in a temporary folder, drives the app in headless Chrome and never touches real threads or messages. `node scripts/capture-screens.mjs [--out <dir>] [--prefix <name>]` uses the same synthetic data to write 2x screenshots of the main screens, to `data/screens` by default.
 
-Runtime workspace routing lives outside git at `~/.config/command-inbox/workspaces.json`.
+## Settings
+
+Settings live outside git: `workspaces.json`, `linear.env` and `plane.env`. Each file is looked up on its own, in this order:
+
+1. `~/.config/command-inbox/`
+2. `~/.config/dusk/`
+
+The first folder that has the file wins, so adding the second folder never changes a host that already works. `COMMAND_INBOX_CONFIG` names a settings file directly and overrides both.
+
+### Contexts
+
+A context is an area of work, such as one client or one product. Settings lists them all, each with a switch that shows or hides it. Each workspace is its own context unless it names one, and workspaces with the same `context` are shown and hidden together:
+
+```json
+{
+  "workspaces": [
+    { "id": "alpha", "label": "Alpha", "threadTitlePatterns": ["^alpha"], "commsFilePatterns": ["alpha"], "trackerSources": [] },
+    { "id": "services", "label": "Studio: Services", "context": "Studio", "threadTitlePatterns": ["services"], "commsFilePatterns": ["services"], "trackerSources": ["linear"] },
+    { "id": "launch", "label": "Studio: Launch", "context": "Studio", "threadTitlePatterns": ["launch"], "commsFilePatterns": ["launch"], "trackerSources": [] }
+  ]
+}
+```
+
+`venture` is the older name of this setting. It still works, and `context` wins when a workspace has both.
+
+Hiding a context takes its cards, conversations, workstreams, tracker items, activity and counts out of the app, and its cards send no push alerts. Nothing else changes: sync, automation and storage treat it like any other, so it is up to date the moment you show it again. Alerts about the host, such as a broken connector, show whatever is hidden. `GET /api/snapshot?includeHidden=1` returns hidden rows too.
+
+A workstream belongs to its workspace's context until you pick another one from the menu on its row. The choice is kept in the database and survives a restart. It applies to the Workstreams tab only, so cards and conversations still follow their workspace. Pick the context marked default to undo it.
+
+### Workstreams
+
+The Workstreams tab reads Plane and Linear with the keys in the settings files, and GitHub through the `gh` command's own sign-in. Accounts linked in Connectors do not feed it yet.
+
+| Setting | Goes in | Holds |
+|---|---|---|
+| `LINEAR_API_KEY` | `linear.env` | A Linear API key |
+| `PLANE_API_KEY` | `plane.env` | A Plane API key |
+| `planeBaseUrl`, `planeWorkspaceSlug` | `workspaces.json` | Where Plane runs, and the workspace to read there |
+| `trackerSources` | a workspace | The trackers it uses: `plane`, `linear` or both |
+| `planeProjects`, `planeModules` | a workspace | Plane projects or modules that belong to it |
+| `linearTeams`, `linearProjects`, `linearInitiatives` | a workspace | Linear teams, projects or initiatives that belong to it |
+| `githubRepos`, `githubOrgs` | a workspace | Repositories, as `owner/name`, or organizations whose open pull requests belong to it |
+
+The Plane and Linear lists take names, keys or IDs. An item that no list names goes to the first workspace that uses its tracker and has no such list. The server keeps each reading for two minutes, and the browser asks again every two minutes while the tab is open.
+
+## Optional Host Tools
+
+The app needs T3 Code. On a host that has the `t3-history` command from the `wattson-t3` kit, it reads that host's threads with it. Point `t3HistoryBin` at the command if it is not in the kit's folder. On any other host, connect T3 under Settings, Connections, and the threads come through T3's own interface.
+
+Four more tools are optional. The app uses the ones a host has and stays quiet about the ones it lacks. `GET /api/health` lists what it found under `capabilities`.
+
+| Capability | Adds | Found at | Setting |
+|---|---|---|---|
+| `quota` | Account usage, sign-in alerts and host checks | `~/.config/wattson-t3` | `wattsonDir` |
+| `watch` | Status of the `t3-watch` monitor | `~/Projects/t3-watch/bin/t3-watch.js` | `t3WatchEntry` |
+| `vault` | Conversations, connector state and media from a local vault | the folder you name | `vaultDir` |
+| `voice` | Dictation | `voice/.venv`, created by `uv sync` in `voice/`, plus `ffmpeg` | none |
+
+Nothing searches the disk for these. With no `vaultDir` in the settings, the app uses `~/vault` only if it contains `_index/source-sync-state.json`, the file the vault updater writes. It leaves any other folder of that name alone. Set `vaultDir` to `""` to turn the vault off.
+
+## Renaming the Product
+
+Edit `BRAND` in `packages/shared/src/brand.ts` and run `pnpm build`. The tab title, sidebar, install name, notifications and messages follow. If you change the logo or the light canvas colour, also run `pnpm icons` and commit the two PNG files. This README, `DESIGN.md`, `PRODUCT.md` and `CLAUDE.md` name the product by hand.
 
 ## Keyboard Shortcuts
 

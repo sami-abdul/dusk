@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeRailBadges, countWaitingOnOperator, getActionableHealthSummary, getNearestDueMs, getRemainingDecisionItems,
+  getUrgencyLevel, groupOpenCards, isSnapshotStale, sortBlockedWorkstreams, sortOpenCards,
+  type DashboardSnapshot, type HealthCheck, type InboxCard, type NeedsOperatorItem, type Workstream,
+} from '../index.js';
+
+const NOW = Date.parse('2026-12-20T12:00:00.000Z');
+const at = (hours: number) => new Date(NOW + hours * 3600_000).toISOString();
+
+const item = (patch: Partial<NeedsOperatorItem> = {}): NeedsOperatorItem => ({
+  ask: 'Ship it?', defaultAction: '', reversible: false, deadlinePkt: null, ...patch,
+});
+const card = (patch: Partial<InboxCard> = {}): InboxCard => ({
+  id: 'card', fingerprint: 'fp', kind: 'decision', workspace: 'a', priority: 'normal', basePriority: 'normal', score: 0,
+  status: 'open', title: 'Title', summary: 'Summary', body: '', recommendedDefault: null, defaultDeadlinePkt: null,
+  reversibleDefault: false, items: [item()], threadId: null, threadTitle: null, threadLink: null, sourceRef: null,
+  sender: null, channel: null, buriedTurns: 0, askCreatedAt: at(-1), snoozedUntil: null, resolvedAt: null,
+  resolutionNote: null, appliedRuleIds: [], metadata: {}, updatedAt: at(-1), ...patch,
+});
+const stream = (patch: Partial<Workstream> = {}): Workstream => ({
+  id: 'ws', workspace: 'a', title: 'Stream', threadId: 'thread', threadLink: '', status: 'needs_you', activeProvider: '',
+  activeModel: '', lane: 'min', blockedOnMeCount: 0, waitingOnOthersCount: 0, runningWorkersCount: 0, itemCount: 0,
+  compactionRisk: false, openPrs: [], blockedOnMeSummary: [], waitingOnOthersSummary: [], runningSummary: [],
+  lastActivityAt: at(-1), ...patch,
+});
+const check = (patch: Partial<HealthCheck> = {}): HealthCheck => ({
+  id: 'connector:x', category: 'connector', name: 'X', state: 'ok', summary: '', detail: null, repairHint: null,
+  lastCheckedAt: at(0), lastSuccessAt: null, ...patch,
+});
+const snapshot = (patch: Partial<DashboardSnapshot> = {}): DashboardSnapshot => ({
+  syncedAt: at(0), hostName: 'host', tailscaleUrl: '', workspaces: [],
+  counts: {
+    needsYou: 0, urgent: 0, buried: 0, brokenHealth: 0, healthIssues: 0, pendingDrafts: 0, dueTrackerMe: 0, waitingOnOthers: 0,
+  },
+  cards: [], workstreams: [], projects: [], comms: [], health: [], subscriptions: [], trackers: [], rules: [], recentAudit: [],
+  pushStatus: { enabled: false, subscriptionCount: 0, vapidPublicKey: null, quietHoursPkt: { start: 22, end: 7 } },
+  voiceStatus: { available: false, model: '' }, ...patch,
+});
+
+describe('queue order', () => {
+  it('puts the nearest deadline first, then urgent asks, then the oldest', () => {
+    const cards = [
+      card({ id: 'new', askCreatedAt: at(-1) }),
+      card({ id: 'old', askCreatedAt: at(-9) }),
+      card({ id: 'urgent', priority: 'urgent' }),
+      card({ id: 'due-later', items: [item({ deadlineAt: at(20) })] }),
+      card({ id: 'overdue', items: [item({ deadlineAt: at(-2) })] }),
+    ];
+    const sorted = sortOpenCards(cards, NOW);
+    expect(sorted.map((c) => c.id)).toEqual(['overdue', 'due-later', 'urgent', 'old', 'new']);
+    expect(groupOpenCards(sorted, NOW).map((s) => [s.id, s.cards.length])).toEqual([['due', 2], ['urgent', 1], ['waiting', 2]]);
+  });
+
+  it('does not change the list it is given', () => {
+    const cards = [card({ id: 'b' }), card({ id: 'a' })];
+    sortOpenCards(cards, NOW);
+    expect(cards.map((c) => c.id)).toEqual(['b', 'a']);
+  });
+
+  it('ignores the deadline of a decision that is already answered', () => {
+    const answered = card({
+      askMessageId: 'ask-1',
+      items: [item({ deadlineAt: at(1) }), item({ deadlineAt: at(30) })],
+      metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: {} } } },
+    });
+    expect(getRemainingDecisionItems(answered)).toHaveLength(1);
+    expect(getNearestDueMs(answered, NOW)).toBe(Date.parse(at(30)));
+    expect(getUrgencyLevel(answered, NOW)).toBe('normal');
+  });
+
+  it('counts answers again once the ask itself changes', () => {
+    const reasked = card({
+      askMessageId: 'ask-2', metadata: { answeredDecisions: { askMessageId: 'ask-1', items: { 0: {} } } },
+    });
+    expect(getRemainingDecisionItems(reasked)).toHaveLength(1);
+  });
+
+  it('orders blocked workstreams by the deadline of the card that blocks them', () => {
+    const streams = [stream({ id: 'idle', threadId: 't1' }), stream({ id: 'due', threadId: 't2' })];
+    const cards = [card({ threadId: 't2', items: [item({ deadlineAt: at(3) })] })];
+    expect(sortBlockedWorkstreams(streams, cards, NOW).map((w) => w.id)).toEqual(['due', 'idle']);
+  });
+});
+
+describe('navigation badges', () => {
+  it('is empty before the first snapshot', () => {
+    const badges = computeRailBadges(null, 'all', NOW);
+    expect(Object.values(badges).map((b) => b.count)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('counts open cards in the chosen workspace and colours them by urgency', () => {
+    const data = snapshot({
+      cards: [
+        card({ id: '1', workspace: 'a', priority: 'urgent' }),
+        card({ id: '2', workspace: 'b', items: [item({ deadlineAt: at(5) })] }),
+        card({ id: '3', workspace: 'b', status: 'done' }),
+      ],
+      workstreams: [stream({ workspace: 'a', status: 'failed' }), stream({ workspace: 'b', status: 'running' })],
+    });
+    expect(computeRailBadges(data, 'all', NOW).inbox).toEqual({ count: 2, tone: 'crimson' });
+    expect(computeRailBadges(data, 'b', NOW).inbox).toEqual({ count: 1, tone: 'amber' });
+    expect(computeRailBadges(data, 'a', NOW).workstreams).toEqual({ count: 1, tone: 'crimson' });
+    expect(computeRailBadges(data, 'b', NOW).workstreams.count).toBe(0);
+  });
+
+  it('prefers the server count of waiting people over the rows in the snapshot', () => {
+    const counts = { ...snapshot().counts, commsActionableByWorkspace: { a: 3, b: 4 } };
+    expect(computeRailBadges(snapshot({ counts }), 'all', NOW).comms.count).toBe(7);
+    expect(computeRailBadges(snapshot({ counts }), 'a', NOW).comms.count).toBe(3);
+  });
+
+  it('counts only people who wrote last as waiting', () => {
+    const rows = [
+      { direction: 'inbound', state: 'needs_reply', workspace: 'a' },
+      { direction: 'inbound', state: 'waiting', workspace: 'a' },
+      { direction: 'outbound_draft', state: 'pending_review', workspace: 'a' },
+      { direction: 'inbound', state: 'needs_reply', workspace: 'b' },
+    ] as const;
+    expect(countWaitingOnOperator([...rows], 'all')).toBe(2);
+    expect(countWaitingOnOperator([...rows], 'a')).toBe(1);
+  });
+
+  it('raises Health for broken and unchecked connectors, never for host notes', () => {
+    const health = [
+      check({ id: 'connector:a', state: 'broken' }), check({ id: 'connector:b', state: 'unknown' }),
+      check({ id: 'host:c', category: 'host', state: 'broken' }), check({ id: 'watch:d', category: 'watch', state: 'degraded' }),
+    ];
+    expect(getActionableHealthSummary({ health, subscriptions: [] })).toMatchObject({
+      criticalCount: 1, warningCount: 1, count: 2, tone: 'crimson',
+    });
+    expect(getActionableHealthSummary({ health: [], subscriptions: [] })).toMatchObject({ count: 0, severity: 'ok' });
+  });
+
+  it('calls a snapshot stale after five minutes, or when its time is unreadable', () => {
+    expect(isSnapshotStale(at(0), NOW + 4 * 60_000)).toBe(false);
+    expect(isSnapshotStale(at(0), NOW + 6 * 60_000)).toBe(true);
+    expect(isSnapshotStale('never', NOW)).toBe(true);
+    expect(isSnapshotStale(null, NOW)).toBe(true);
+  });
+});

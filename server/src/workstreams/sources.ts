@@ -1,0 +1,468 @@
+import {
+  claimedGroups, planeModuleClaimed, planeModuleIssueId, planeModuleRefs, planeProjectWanted, resolveTrackerOwners,
+  selectorsUse, type TrackerEntity, type TrackerGroup, type TrackerScope, type TrackerSelectors,
+} from '../collectors/tracker-ownership.js';
+import { nextPlanePage, type PlaneNextPage, type PlanePageInfo } from '../collectors/plane-pages.js';
+import type {
+  RuntimeConfig, StateGroup, Tracker, TrackerIssue, TrackerWorkstream, WorkspaceDefinition,
+} from '../types.js';
+
+/** What the trackers hold. The operator's choice of context is added to each response. */
+export type SourceWorkstream = Omit<TrackerWorkstream, 'contextId' | 'contextLabel'>;
+
+// Optional selectors on each runtime workspace. Existing trackerSources entries need no migration.
+export interface TrackerWorkspace extends Pick<WorkspaceDefinition, 'id' | 'label'>, Omit<TrackerSelectors, 'id' | 'trackerSources'> {
+  trackerSources?: WorkspaceDefinition['trackerSources'];
+  githubRepos?: string[];
+  githubOrgs?: string[];
+}
+
+export interface TrackerConfig extends Pick<RuntimeConfig,
+  'linearEnvFile' | 'linearEnvVar' | 'planeBaseUrl' | 'planeWorkspaceSlug' | 'planeEnvFile' |
+  'operatorNames' | 'prReviewerRules'> {
+  workspaces: TrackerWorkspace[];
+}
+
+type Named = TrackerEntity;
+
+/** The most pages one read follows. A tracker that needs more is reported unavailable, not cut short. */
+export const PAGE_LIMIT = 100;
+
+export function streamFor(ws: TrackerWorkspace, tracker: SourceWorkstream['tracker'], id: string, title: string, parent?: string): SourceWorkstream {
+  return {
+    // Assignments are saved under this ID, so it has to stay the same from one read to the next.
+    id: [ws.id, tracker, id].join(':'), workspaceId: ws.id, workspaceLabel: ws.label,
+    tracker, title, parent: parent ?? null, issues: [], unmatchedPrs: [],
+  };
+}
+
+class Groups {
+  private readonly streams = new Map<string, SourceWorkstream>();
+
+  constructor(private tracker: Tracker, private workspaces: TrackerWorkspace[]) {}
+
+  add(issue: TrackerIssue, groups: TrackerGroup[], defaultScope: TrackerScope) {
+    // The Inbox files the same issue with the same rule, so a hidden context's claim holds in both.
+    const { owners, explicit } = resolveTrackerOwners(this.workspaces, this.tracker, groups);
+    for (const ws of owners) {
+      const targets = explicit ? claimedGroups(ws, groups) : groups.filter(g => g.scope === defaultScope);
+      for (const { scope, entity, parent } of targets) {
+        const id = scope + ':' + entity.id;
+        const key = ws.id + ':' + id;
+        let stream = this.streams.get(key);
+        if (!stream) {
+          stream = streamFor(ws, this.tracker, id, entity.name, parent);
+          this.streams.set(key, stream);
+        }
+        stream.issues.push({ ...issue, pullRequests: [] });
+      }
+    }
+  }
+
+  list() {
+    return [...this.streams.values()];
+  }
+}
+
+function category(value: string): StateGroup {
+  if (value === 'canceled') return 'cancelled';
+  if (value === 'triage') return 'backlog';
+  if (['backlog', 'started', 'completed', 'cancelled'].includes(value)) return value as StateGroup;
+  return 'unstarted';
+}
+
+export async function mapLimited<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>) {
+  const results: R[] = [];
+  let next = 0;
+  async function worker() {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index]);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/**
+ * A tracker read that failed for a reason the reader knows. `code` and `status` say why and are safe
+ * to log, as neither holds anything the tracker sent. A rate limit keeps the wait the tracker asked for.
+ */
+export class TrackerReadError extends Error {
+  constructor(message: string, readonly code: string, readonly status?: number, readonly retryAfterMs?: number | null) {
+    super(message);
+    this.name = 'TrackerReadError';
+  }
+}
+
+function advance(cursor: string | null | undefined, seen: Set<string>) {
+  if (!cursor || seen.has(cursor)) throw new TrackerReadError('Pagination did not advance', 'pagination_stalled');
+  seen.add(cursor);
+  return cursor;
+}
+
+/**
+ * Remembers the items of each page. A page that repeats one already read, even under a new cursor,
+ * means the tracker is not moving forward, so the read stops as unavailable instead of looping.
+ */
+function samePageGuard() {
+  const pages = new Set<string>();
+  return (ids: readonly string[]) => {
+    if (!ids.length) return;
+    const key = ids.join('\n');
+    if (pages.has(key)) throw new TrackerReadError('Pagination repeated a page', 'pagination_repeated');
+    pages.add(key);
+  };
+}
+
+/** One page of a Linear connection. A page without nodes or page info is an error, never an empty list. */
+function linearPage<T>(page: Connection<T> | undefined): { nodes: T[]; next: string | null | undefined; more: boolean } {
+  if (!Array.isArray(page?.nodes) || typeof page.pageInfo?.hasNextPage !== 'boolean') {
+    throw new TrackerReadError('Linear response malformed', 'linear_malformed');
+  }
+  return { nodes: page.nodes, more: page.pageInfo.hasNextPage, next: page.pageInfo.endCursor };
+}
+
+interface Connection<T> { nodes: T[]; pageInfo?: { hasNextPage: boolean; endCursor: string | null } }
+interface LinearIssue {
+  id: string;
+  identifier: string;
+  title: string;
+  priority: number;
+  priorityLabel?: string;
+  url: string;
+  updatedAt: string;
+  state: { name: string; type: string; color: string };
+  assignee?: Named;
+  team: Named;
+  project?: Named & { initiatives?: Connection<Named> };
+  labels?: Connection<Named>;
+}
+
+const linearQuery = `
+  query TrackerIssues($after: String) {
+    issues(first: 50, after: $after, orderBy: updatedAt) {
+      nodes {
+        id identifier title priority priorityLabel url updatedAt
+        state { name type color }
+        assignee { name }
+        team { id key name }
+        project { id name initiatives(first: 5) { nodes { id name } pageInfo { hasNextPage endCursor } } }
+        labels(first: 15) { nodes { id name } pageInfo { hasNextPage endCursor } }
+      }
+      pageInfo { hasNextPage endCursor }
+    }
+  }`;
+
+export async function readLinear(config: TrackerConfig, key: string, request: typeof fetch) {
+  const groups = new Groups('linear', config.workspaces);
+  async function query<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    const response = await request('https://api.linear.app/graphql', {
+      method: 'POST', headers: { Authorization: key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, variables }), redirect: 'error', signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new TrackerReadError('Linear unavailable', 'linear_unavailable', response.status);
+    const json = await response.json() as { data: T; errors?: unknown[] };
+    if (json.errors?.length || !json.data) throw new TrackerReadError('Linear query failed', 'linear_query_failed');
+    return json.data;
+  }
+
+  async function related(first: Connection<Named> | undefined, field: 'labels' | 'initiatives', id: string) {
+    if (!first) return [];
+    let page = linearPage(first);
+    const nodes = [...page.nodes];
+    const seen = new Set<string>();
+    const repeated = samePageGuard();
+    repeated(page.nodes.map(n => n.id));
+    for (let pages = 1; page.more; pages++) {
+      if (pages >= PAGE_LIMIT) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
+      const after = advance(page.next, seen);
+      const next = await query<{ item?: { related?: Connection<Named> } }>(`
+        query Related($id: String!, $after: String!) {
+          item: ${field === 'labels' ? 'issue' : 'project'}(id: $id) {
+            related: ${field}(first: 50, after: $after) { nodes { id name } pageInfo { hasNextPage endCursor } }
+          }
+        }`, { after, id });
+      page = linearPage(next.item?.related);
+      repeated(page.nodes.map(n => n.id));
+      nodes.push(...page.nodes);
+    }
+    return nodes;
+  }
+
+  const seen = new Set<string>();
+  const repeated = samePageGuard();
+  const issues = new Map<string, LinearIssue>();
+  let after: string | null = null;
+  let pages = 0;
+  do {
+    if (++pages > PAGE_LIMIT) throw new TrackerReadError('Linear pagination exceeded the page limit', 'linear_page_limit');
+    const data: { issues?: Connection<LinearIssue> } = await query(linearQuery, { after });
+    const page = linearPage(data.issues);
+    repeated(page.nodes.map(issue => issue.id));
+    for (const issue of page.nodes) if (!issues.has(issue.id)) issues.set(issue.id, issue);
+    after = page.more ? advance(page.next, seen) : null;
+  } while (after);
+
+  const initiativeCache = new Map<string, Named[]>();
+  for (const issue of issues.values()) {
+    const { team, project, state } = issue;
+    const scopes: TrackerGroup[] = [{ scope: 'linearTeams', entity: team }];
+    if (project) {
+      const initiatives = initiativeCache.get(project.id) ?? await related(project.initiatives, 'initiatives', project.id);
+      initiativeCache.set(project.id, initiatives);
+      scopes.push({ scope: 'linearProjects', entity: project, parent: initiatives.map(i => i.name).join(', ') || team.name });
+      for (const entity of initiatives) scopes.push({ scope: 'linearInitiatives', entity });
+    }
+    const labels = await related(issue.labels, 'labels', issue.id);
+    groups.add({
+      id: issue.id, issueKey: issue.identifier, title: issue.title, url: issue.url,
+      priority: issue.priorityLabel || ['None', 'Urgent', 'High', 'Medium', 'Low'][issue.priority] || 'None',
+      stateName: state.name, stateGroup: category(state.type), stateColor: state.color ?? null,
+      assigneeName: issue.assignee?.name ?? null, labels: labels.map(l => l.name),
+      updatedAt: issue.updatedAt, pullRequests: [],
+    }, scopes, project ? 'linearProjects' : 'linearTeams');
+  }
+  return groups.list();
+}
+
+interface PlaneState extends Named { group: string; color?: string }
+interface PlaneMember { id: string; display_name?: string; first_name?: string; last_name?: string }
+interface PlaneIssue extends Named {
+  sequence_id: number;
+  state?: string | PlaneState | null;
+  priority?: string | null;
+  updated_at: string;
+  assignees?: (string | PlaneMember)[];
+  labels?: (string | Named)[];
+  modules?: (string | Named)[] | null;
+  module_ids?: string[] | null;
+  module?: string | Named | (string | Named)[] | null;
+}
+interface PlanePage<T> extends PlanePageInfo { results?: T[] }
+/** A module as Plane lists it, with the count of its work items when Plane sends one. */
+type PlaneModule = Named & { total_issues?: unknown };
+
+/** A work item whose state is gone or never sent still shows, as open work. */
+const UNKNOWN_STATE: Pick<PlaneState, 'name' | 'group' | 'color'> = { name: 'Open', group: 'started', color: undefined };
+
+class PlaneNotFound extends TrackerReadError {
+  constructor() {
+    super('Plane route missing', 'plane_route_missing', 404);
+    this.name = 'PlaneNotFound';
+  }
+}
+
+/** How Plane reads are paced and retried. Tests pass a `sleep` that returns at once. */
+export interface PlaneReadOptions {
+  sleep?: (ms: number) => Promise<void>;
+  /** The clock a `Retry-After` date is read against. */
+  now?: () => number;
+  /** The pause between two Plane requests, so one read never uses up the key's rate limit. */
+  paceMs?: number;
+  /** Where a rate limit or a failed read is reported. Nothing secret is passed to it. */
+  warn?: (message: string, details: Record<string, unknown>) => void;
+  /** Stops the read: once it fires, no wait goes on and no request leaves. */
+  signal?: AbortSignal;
+}
+
+/** Plane allows a key about 60 requests a minute, and the Inbox reads with the same key. */
+export const PLANE_PACE_MS = 1_100;
+/** A rate-limited request is tried again at most this often, each time after Plane's own wait. */
+export const PLANE_RATE_RETRIES = 4;
+/** The longest wait honoured, enough for Plane's minute to pass. A longer `Retry-After` makes the read unavailable at once. */
+export const PLANE_MAX_WAIT_MS = 65_000;
+/** The most one read waits out rate limits in all, so it never hangs on them. */
+export const PLANE_WAIT_BUDGET_MS = 180_000;
+
+/** Waits `ms`, or less when the signal fires first. */
+const wait = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, signal?.aborted ? 0 : ms);
+  timer.unref?.();
+  signal?.addEventListener('abort', done, { once: true });
+});
+
+/** The lists a Plane read asks for. A log line names only one of these, never a path with an ID in it. */
+const PLANE_LISTS = new Set(['projects', 'members', 'work-items', 'issues', 'states', 'labels', 'modules', 'module-issues']);
+const planeList = (route: string) => {
+  const name = route.slice(route.lastIndexOf('/') + 1);
+  return PLANE_LISTS.has(name) ? name : 'other';
+};
+
+/** Plane's `Retry-After`, in seconds or as a date, as a wait in milliseconds, or null when absent or bad. */
+export function retryAfterMs(value: string | null, now = Date.now()): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000;
+  const at = Date.parse(trimmed);
+  return Number.isFinite(at) ? Math.max(0, at - now) : null;
+}
+
+export async function readPlane(config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) {
+  const { signal, sleep = (ms: number) => wait(ms, signal), paceMs = PLANE_PACE_MS, now = Date.now } = options;
+  const stopped = () => { if (signal?.aborted) throw new TrackerReadError('Plane read stopped', 'plane_aborted'); };
+  const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
+  const groups = new Groups('plane', config.workspaces);
+  const root = config.planeBaseUrl.replace(/\/+$/, '');
+  const slug = encodeURIComponent(config.planeWorkspaceSlug);
+  const base = root + '/api/v1/workspaces/' + slug + '/';
+  const byId = (row: { id?: unknown }) => (typeof row.id === 'string' ? row.id : null);
+  // Module membership decides ownership only when a workspace claims work items by module.
+  const modulesDecide = selectorsUse(config.workspaces, 'plane', 'planeModules');
+
+  // Requests leave one at a time with a gap, and a rate limit is waited out as Plane asks, within the
+  // read's budget for such waits.
+  let sent = 0;
+  let waited = 0;
+  let queue: Promise<unknown> = Promise.resolve();
+  function paced(url: string, route: string): Promise<Response> {
+    const run = queue.then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        if (sent++ > 0 && paceMs > 0) await sleep(paceMs);
+        stopped();
+        const timeout = AbortSignal.timeout(15_000);
+        const res = await request(url, {
+          headers: { 'X-API-Key': key, Accept: 'application/json' },
+          redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        });
+        if (res.status !== 429) return res;
+        await res.body?.cancel().catch(() => undefined);
+        const after = retryAfterMs(res.headers.get('retry-after'), now());
+        const waitMs = after ?? 1000 * 2 ** attempt;
+        if (attempt >= PLANE_RATE_RETRIES || waitMs > PLANE_MAX_WAIT_MS || waited + waitMs > PLANE_WAIT_BUDGET_MS) {
+          warn('Plane rate limit: source unavailable for now', {
+            status: 429, route: planeList(route), attempts: attempt + 1, retryAfterMs: after,
+          });
+          throw new TrackerReadError('Plane rate limited', 'plane_rate_limited', 429, after);
+        }
+        warn('Plane rate limit: waiting before retrying', { status: 429, route: planeList(route), attempt: attempt + 1, waitMs });
+        waited += waitMs;
+        await sleep(waitMs);
+        stopped();
+      }
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  }
+  async function list<T>(
+    route: string,
+    options: { expand?: string; key?: (row: T) => string | null | undefined } = {},
+  ): Promise<Map<string, T>> {
+    const keyOf = options.key ?? (byId as (row: T) => string | null);
+    const items = new Map<string, T>();
+    const seen = new Set<string>();
+    let next: PlaneNextPage | null = null;
+    let pages = 0;
+    do {
+      if (++pages > PAGE_LIMIT) throw new TrackerReadError('Plane pagination exceeded the page limit', 'plane_page_limit');
+      const url = new URL(base + route + '/');
+      url.searchParams.set('per_page', '100');
+      if (next) url.searchParams.set(next[0], next[1]);
+      if (options.expand) url.searchParams.set('expand', options.expand);
+      const res = await paced(url.href, route);
+      if (!res.ok) {
+        if (res.status === 400 && options.expand && pages === 1) return list<T>(route, { ...options, expand: undefined });
+        // Without modules no workspace can claim a work item by module, so none is lost. When one
+        // does, an unreadable module list would hand that module's items to another workspace.
+        if (res.status === 404 && pages === 1 && route.endsWith('/modules') && !modulesDecide) return items;
+        // Older self-hosted instances expose issues instead of work-items.
+        if (res.status === 404 && pages === 1 && route.endsWith('/work-items')) {
+          return list<T>(route.replace(/work-items$/, 'issues'), options);
+        }
+        if (res.status === 404) throw new PlaneNotFound();
+        throw new TrackerReadError('Plane unavailable', 'plane_unavailable', res.status);
+      }
+      const page = await res.json() as T[] | PlanePage<T>;
+      const rows = Array.isArray(page) ? page : page?.results;
+      // A page without rows is an error, so a bad reply never replaces the last good read with nothing.
+      if (!Array.isArray(rows)) throw new TrackerReadError('Plane response malformed', 'plane_malformed');
+      for (const item of rows) {
+        const id = item && typeof item === 'object' ? keyOf(item) : null;
+        if (id && !items.has(id)) items.set(id, item);
+      }
+      next = Array.isArray(page) ? null : nextPlanePage(page, url, seen);
+    } while (next);
+    return items;
+  }
+
+  let members: Promise<Map<string, PlaneMember>> | undefined;
+  async function loadMembers() {
+    // Membership rows nest the person, and several rows can share an id of their own.
+    const rows = await list<PlaneMember & { member?: PlaneMember }>('members', {
+      key: row => byId(row.member ?? row),
+    });
+    return new Map([...rows.entries()].map(([id, row]) => [id, row.member ?? row]));
+  }
+  const projects = await list<Named>('projects');
+  // Only projects a workspace could claim are read, one at a time.
+  const wanted = [...projects.values()].filter(p => planeProjectWanted(config.workspaces, p));
+  await mapLimited(wanted, 1, async project => {
+    const prefix = 'projects/' + encodeURIComponent(project.id);
+    const issues = await list<PlaneIssue>(prefix + '/work-items', { expand: 'state,assignees,labels,module' });
+    const rows = [...issues.values()];
+    const states = rows.some(row => typeof row.state === 'string' || !row.state?.color)
+      ? await list<PlaneState>(prefix + '/states') : new Map<string, PlaneState>();
+    const labels = rows.some(row => row.labels?.some(l => typeof l === 'string'))
+      ? await list<Named>(prefix + '/labels') : new Map<string, Named>();
+    const assignees = rows.some(row => row.assignees?.some(m => typeof m === 'string'))
+      ? await (members ??= loadMembers()) : new Map<string, PlaneMember>();
+    const modulesOf = (row: PlaneIssue) => planeModuleRefs(row) ?? [];
+    // Some v1 servers expose membership only through the per-module collection.
+    const separateMembership = rows.length > 0 && rows.every(row => planeModuleRefs(row) === undefined);
+    const modules = separateMembership || rows.some(row => modulesOf(row).some(m => typeof m === 'string'))
+      ? await list<PlaneModule>(prefix + '/modules') : new Map<string, PlaneModule>();
+    if (separateMembership) {
+      let attempted = 0;
+      let missing = 0;
+      for (const mod of modules.values()) {
+        // A module that says it holds no work items has no membership to read.
+        if (mod.total_issues === 0) continue;
+        attempted++;
+        let linked: Map<string, unknown>;
+        try {
+          linked = await list<{ id?: unknown; issue?: unknown; issue_id?: unknown }>(
+            prefix + '/modules/' + encodeURIComponent(mod.id) + '/module-issues', { key: planeModuleIssueId });
+        } catch (err) {
+          // A module removed since the list was read is skipped, unless a workspace claims it: its
+          // items must not fall to another workspace, so the read fails instead.
+          if (!(err instanceof PlaneNotFound) || planeModuleClaimed(config.workspaces, mod)) throw err;
+          missing++;
+          continue;
+        }
+        for (const id of linked.keys()) {
+          const row = issues.get(id);
+          if (row) ((row.modules ??= []) as (string | Named)[]).push(mod);
+        }
+      }
+      // When every module asked for its members is gone, membership is unknown and a module's owner
+      // could lose its issues. A module that holds no work items is never asked, so it shows nothing.
+      if (attempted > 0 && missing === attempted) {
+        throw new TrackerReadError('Plane module membership unavailable', 'plane_modules_unavailable');
+      }
+    }
+
+    for (const row of rows) {
+      const ref = row.state;
+      const state = (typeof ref === 'string' ? states.get(ref) : ref ? states.get(ref.id) ?? ref : undefined) ?? UNKNOWN_STATE;
+      const names = row.assignees?.map(ref => {
+        const m = typeof ref === 'string' ? assignees.get(ref) : ref;
+        return m?.display_name || [m?.first_name, m?.last_name].filter(Boolean).join(' ');
+      }).filter(Boolean);
+      const scopes: TrackerGroup[] = [{ scope: 'planeProjects', entity: project }];
+      for (const ref of modulesOf(row)) {
+        const entity = typeof ref === 'string' ? modules.get(ref) : ref;
+        if (entity) scopes.push({ scope: 'planeModules', entity, parent: project.name });
+      }
+      groups.add({
+        id: row.id, issueKey: project.identifier + '-' + row.sequence_id, title: row.name,
+        url: root + '/' + slug + '/' + prefix + '/issues/' + encodeURIComponent(row.id),
+        stateName: state.name, stateGroup: category(state.group), stateColor: state.color ?? null,
+        priority: row.priority || 'none', assigneeName: names?.join(', ') || null,
+        labels: (row.labels ?? []).flatMap(l => typeof l === 'string' ? labels.get(l)?.name ?? [] : l.name),
+        updatedAt: row.updated_at ?? null, pullRequests: [],
+      }, scopes, scopes.length > 1 ? 'planeModules' : 'planeProjects');
+    }
+  });
+  return groups.list();
+}

@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
+import { BRAND } from '@dusk/shared/brand';
 import type { Store } from '../db.js';
-import type { InboxCard, RuntimeConfig } from '../types.js';
+import type { EnvironmentSource, InboxCard, RuntimeConfig } from '../types.js';
 
 interface VapidKeys {
   publicKey: string;
@@ -84,6 +85,21 @@ export function isTier1PushWorthy(
   return { shouldSend: true, reason: 'tier1_alert' };
 }
 
+/**
+ * One key per T3 ask, whichever path brought it: this device's card store or a paired machine's
+ * stream. An ask alerts once, even when this device is paired with itself.
+ */
+export function askPushAlias(card: InboxCard, localEnvironmentId: string): string | null {
+  if (card.kind !== 'decision' && card.kind !== 'failed_run') return null;
+  const env = card.metadata?.environment as Partial<EnvironmentSource> | undefined;
+  if (env?.signIn) return null;
+  const request = card.metadata?.t3RuntimeRequest as { requestId?: unknown } | undefined;
+  const environmentId = env ? env.environmentId : localEnvironmentId;
+  const threadId = env ? env.threadId : card.threadId;
+  const askId = env ? env.askId : card.askMessageId ?? (typeof request?.requestId === 'string' ? request.requestId : null);
+  return environmentId && threadId && askId ? `t3-ask:${environmentId}:${threadId}:${askId}` : null;
+}
+
 export class PushService {
   private keys: VapidKeys | null = null;
 
@@ -128,10 +144,15 @@ export class PushService {
     if (!verdict.shouldSend) return false;
 
     const dedupeKey = `${card.fingerprint}:${card.askCreatedAt}`;
-    if (this.store.hasPushBeenSent(dedupeKey)) return false;
+    // The same ask can reach the inbox from this device's store and from its paired stream, at the
+    // same moment. The keys are claimed before the first await, so only one of them sends.
+    const alias = askPushAlias(card, this.config.t3EnvironmentId);
+    const keys = alias ? [dedupeKey, alias] : [dedupeKey];
+    if (keys.some((key) => this.store.hasPushBeenSent(key))) return false;
 
     const subs = this.store.listPushSubscriptions();
     if (subs.length === 0) return false;
+    if (!this.store.claimPush(keys, card.id)) return false;
 
     const payload = JSON.stringify({
       title: `${card.priority === 'urgent' ? '[Urgent] ' : ''}${card.title}`,
@@ -157,9 +178,8 @@ export class PushService {
         }
       }
     }
-    if (delivered) {
-      this.store.markPushSent(dedupeKey, card.id);
-    }
+    // Nothing reached a device, so the claim is given back for a later pass.
+    if (!delivered) this.store.releasePush(keys, card.id);
     return delivered;
   }
 
@@ -169,7 +189,7 @@ export class PushService {
     let sent = 0;
     let failed = 0;
     const payload = JSON.stringify({
-      title: 'Command Inbox: Tier-1 Push Ready',
+      title: `${BRAND.name}: Tier-1 Push Ready`,
       body: 'Only unresolved human blockers and broken connectors will alert here.',
       url: this.config.tailscaleUrl,
       tag: 'command-inbox-test',

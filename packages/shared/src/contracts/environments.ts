@@ -1,0 +1,181 @@
+/**
+ * T3 environments and the routes that reach them. Phase 2 owns this file.
+ *
+ * None of these records has a field for a credential. Tokens and pairing secrets stay in
+ * server-side storage, and the schemas drop any field that is not listed here.
+ */
+
+/** Ways to reach a T3 server, in the default order of preference. */
+export const ROUTE_KINDS = ['local', 'lan', 'tailscale', 't3_connect'] as const;
+export type RouteKind = (typeof ROUTE_KINDS)[number];
+
+export const ROUTE_LABELS: Readonly<Record<RouteKind, string>> = {
+  local: 'This device',
+  lan: 'LAN',
+  tailscale: 'Tailscale',
+  t3_connect: 'T3 Connect',
+};
+
+export const ROUTE_HEALTHS = ['unknown', 'healthy', 'offline', 'unauthorized'] as const;
+export type RouteHealth = (typeof ROUTE_HEALTHS)[number];
+
+/** `rpc` talks to T3's own interface. `compatibility` reads this device's local T3 history. */
+export const ROUTE_MODES = ['rpc', 'compatibility'] as const;
+export type RouteMode = (typeof ROUTE_MODES)[number];
+
+export const MACHINE_KINDS = ['desktop', 'server', 'cloud'] as const;
+export type MachineKind = (typeof MACHINE_KINDS)[number];
+
+/** Where a thread opens: the T3 desktop app or T3 on the web. */
+export const LINK_OUT_TARGETS = ['app', 'web'] as const;
+export type LinkOutTarget = (typeof LINK_OUT_TARGETS)[number];
+
+export interface EnvironmentRoute {
+  kind: RouteKind;
+  /** The server's origin, or null for local history. It never holds a user name, path or token. */
+  origin: string | null;
+  health: RouteHealth;
+  latencyMs: number | null;
+  checkedAt: string | null;
+  lastSuccessAt: string | null;
+  /** Good checks in a row. Moving back to a better route waits for several of them. */
+  successes: number;
+  mode: RouteMode;
+}
+
+export interface T3Environment {
+  /** T3's own environment identifier. Two routes that report the same one are one environment. */
+  id: string;
+  name: string;
+  kind: MachineKind;
+  enabled: boolean;
+  /** Read this device's local history when no route answers. */
+  localFallback: boolean;
+  linkOut: LinkOutTarget;
+  preferredRoute: RouteKind | null;
+  /** The route in use, or null while none works. */
+  activeRoute: RouteKind | null;
+  addedAt: string;
+  t3Version: string | null;
+  /** When the active route last changed, in milliseconds since the epoch. */
+  switchedAt: number;
+  routes: EnvironmentRoute[];
+}
+
+/** What the operator may change on an environment. */
+export interface EnvironmentPatch {
+  name?: string;
+  enabled?: boolean;
+  preferredRoute?: RouteKind | null;
+  linkOut?: LinkOutTarget;
+  localFallback?: boolean;
+}
+
+/** Pair the T3 server on this device, found through the configured T3 folder. */
+export interface PairLocalRequest {
+  mode: 'local';
+  name?: string;
+  environmentId?: string;
+  kind?: MachineKind;
+  compatibility?: boolean;
+}
+
+/** Pair another machine with a pairing link, or with its address and a pairing code. */
+export interface PairDirectRequest {
+  mode: 'direct';
+  name?: string;
+  environmentId?: string;
+  kind?: MachineKind;
+  route?: RouteKind;
+  link?: string;
+  url?: string;
+  code?: string;
+}
+
+/** Pair a machine chosen after a T3 Connect sign-in. */
+export interface PairConnectRequest {
+  mode: 'connect';
+  name?: string;
+  kind?: MachineKind;
+  flowId: string;
+  environmentId: string;
+}
+
+export type PairRequest = PairLocalRequest | PairDirectRequest | PairConnectRequest;
+
+export const HOST_STATUSES = ['online', 'connecting', 'degraded', 'disabled', 'sign_in', 'compatibility'] as const;
+export type HostStatus = (typeof HOST_STATUSES)[number];
+
+/** An address a paired machine reported for itself. It earns its own session before use. */
+export interface RouteSuggestion {
+  kind: RouteKind;
+  origin: string;
+}
+
+/** An environment as `GET /api/environments` shows it. */
+export interface EnvironmentView extends T3Environment {
+  status: HostStatus;
+  suggestedRoutes: RouteSuggestion[];
+  lastSyncedAt: string | null;
+}
+
+export interface EnvironmentLink {
+  environmentId: string;
+  route: RouteKind;
+  active: boolean;
+  health: RouteHealth;
+}
+
+/** `GET /api/environments`. */
+export interface EnvironmentList {
+  environments: EnvironmentView[];
+  links: EnvironmentLink[];
+  /** False when this server has no T3 Connect client ID, so only direct pairing works. */
+  connectAvailable: boolean;
+  summary: { total: number; links: number; online: number; degraded: number; disabled: number };
+}
+
+/** `POST /api/environments/discover-local`. */
+export interface LocalDiscovery {
+  detected: true;
+  environmentId: string;
+  name: string;
+  mode: RouteMode;
+}
+
+/** The device-code prompt for a T3 Connect sign-in. The browser never receives a token. */
+export interface ConnectSignIn {
+  flowId: string;
+  userCode: string;
+  verificationUrl: string;
+  retryMs: number;
+}
+
+export interface ConnectedMachine {
+  environmentId: string;
+  label: string;
+}
+
+/** `POST /api/environments/connect/poll`: the account's machines once sign-in finishes. */
+export interface ConnectPoll {
+  machines?: ConnectedMachine[];
+  retryMs?: number;
+}
+
+/** Where a card came from. The server puts it in `metadata.environment`. */
+export interface EnvironmentSource {
+  environmentId: string;
+  environmentName: string;
+  environmentKind: MachineKind;
+  activeRoute: RouteKind | null;
+  /** The environment is unreachable, so the card may be out of date and takes no reply. */
+  stale: boolean;
+  linkOut: LinkOutTarget;
+  threadId?: string;
+  /** The assistant message, runtime request or failed run the card answers. */
+  askId?: string;
+  /** The thread waits on a T3 request the operator answers in T3. */
+  request?: boolean;
+  /** The environment rejected its session and needs pairing again. */
+  signIn?: boolean;
+}

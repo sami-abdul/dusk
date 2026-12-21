@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { classifyStoredCommsItem, collectVaultComms } from './collectors/comms.js';
+import { createHostAdapters, type HostAdapterRegistry } from './adapters/index.js';
+import { t3HistoryAvailable } from './adapters/t3-history.js';
+import { classifyStoredCommsItem } from './collectors/comms.js';
 import {
   buildVaultConnectorHealthAndAlerts,
   collectHealthAndUsage,
@@ -20,7 +22,6 @@ import {
   getT3DbChangeSignature,
   isNoOpAsk,
   matchDispatchedReplies,
-  parseDeadlineToIso,
   PER_THREAD_OPEN_ASK_CAP,
   resolveStoredCardsFromThreadEval,
   type T3CollectionResult,
@@ -34,6 +35,7 @@ import {
   type RuntimeCard,
   withLiveRequest,
 } from './collectors/t3-runtime-requests.js';
+import { trackerTriageContent } from './collectors/tracker-triage.js';
 import { collectLinearTrackers, collectPlaneTrackers, getTodayPkt } from './collectors/trackers.js';
 import { classifyWorkspace } from './config.js';
 import type { Store } from './db.js';
@@ -53,7 +55,14 @@ import type {
   RuntimeConfig,
   SubscriptionStatus,
   TimelineUpdatedEvent,
+  TrackerItem,
 } from './types.js';
+import {
+  filterCardsForView,
+  filterItemsByVisibleWorkspaces,
+  isWorkspaceHidden,
+  ContextService,
+} from './contexts/service.js';
 
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -86,6 +95,12 @@ function isAutomationTaskEnabled(store: Store, taskId: string): boolean {
 }
 
 export class SyncEngine {
+  /** Adds paired machines' threads to a snapshot. It leaves out the same workspaces the snapshot did. */
+  environmentFeed?: (base: DashboardSnapshot, hiddenWorkspaceIds: ReadonlySet<string>) => DashboardSnapshot;
+  /** Paired machines' open asks, as cards that may alert the operator like stored ones. */
+  environmentPushCards?: () => InboxCard[];
+  /** The workspace of a paired machine's thread key, such as `@machine/thread`, when it is known. */
+  environmentThreadWorkspace?: (key: string) => string | null;
   private lastSyncedAt = new Date(0).toISOString();
   private readonly serverBootId = crypto.randomUUID();
   private snapshotSeq = 0;
@@ -104,13 +119,17 @@ export class SyncEngine {
   private lastThreadVersions = new Map<string, string>();
   private listeners = new Set<(snapshot: DashboardSnapshot) => void>();
   private timelineListeners = new Set<(event: TimelineUpdatedEvent) => void>();
+  private readonly adapters: HostAdapterRegistry;
 
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
     private readonly push: PushService,
-    private readonly voice: VoiceService
+    voice: VoiceService,
+    adapters?: HostAdapterRegistry,
+    private readonly contexts = new ContextService(store, config)
   ) {
+    this.adapters = adapters ?? createHostAdapters(config, voice);
     this.lastSyncedAt = this.store.getMeta('last_synced_at') ?? new Date(0).toISOString();
   }
 
@@ -128,7 +147,20 @@ export class SyncEngine {
     };
   }
 
+  /** The workspaces of hidden contexts, which every view and live stream leaves out. */
+  hiddenWorkspaceIds(): ReadonlySet<string> {
+    return new Set(this.contexts.getState().hiddenWorkspaceIds);
+  }
+
   emitTimelineUpdated(event: TimelineUpdatedEvent): void {
+    // A hidden context's thread IDs stay off the live stream, as they stay out of the snapshot.
+    const hidden = new Set(this.contexts.getState().hiddenWorkspaceIds);
+    if (hidden.size > 0) {
+      const workspaces = this.threadWorkspaces();
+      const threadIds = event.threadIds.filter((id) => !isWorkspaceHidden(workspaces(id) ?? '', hidden));
+      if (threadIds.length === 0 && !event.dbChanged && event.threadIds.length > 0) return;
+      event = { ...event, threadIds };
+    }
     for (const fn of this.timelineListeners) {
       try {
         fn(event);
@@ -136,6 +168,39 @@ export class SyncEngine {
         // ignore listener errors
       }
     }
+  }
+
+  /**
+   * Looks up the workspace each thread belongs to: a paired machine's from its live thread list,
+   * this device's from its workstreams and then its cards. Unknown threads return null.
+   */
+  private threadWorkspaces(): (threadId: string) => string | null {
+    let local: Map<string, string> | null = null;
+    return (threadId) => {
+      if (threadId.startsWith('@')) return this.environmentThreadWorkspace?.(threadId) ?? null;
+      if (!local) {
+        local = new Map();
+        const rows = this.store.db
+          .prepare('SELECT thread_id, workspace FROM cards WHERE thread_id IS NOT NULL ORDER BY updated_at')
+          .all() as { thread_id: string; workspace: string }[];
+        for (const row of rows) local.set(row.thread_id, row.workspace);
+        for (const w of this.store.listWorkstreams()) local.set(w.threadId, w.workspace);
+      }
+      return local.get(threadId) ?? null;
+    };
+  }
+
+  /**
+   * Sends alerts for cards held outside the card store, such as a paired machine's asks, through the
+   * same filter as stored cards: a hidden context stays quiet.
+   */
+  notifyCards(cards: readonly InboxCard[]): void {
+    const allowed = cards.filter(this.contexts.pushFilter());
+    if (allowed.length === 0) return;
+    void Promise.allSettled(allowed.map((card) => Promise.race([
+      this.push.notifyForCard(card),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000).unref?.()),
+    ]))).catch((err) => console.warn('[push] batch notify error:', err));
   }
 
   emitSnapshot(): DashboardSnapshot {
@@ -1212,6 +1277,91 @@ export class SyncEngine {
     return startPass(notifyPush);
   }
 
+  /**
+   * Files what each tracker read and brings every triage card in line with it in one transaction, so
+   * no read in between sees an item under its new workspace while a card, in any state, still shows
+   * it under the old one. The pass calls this before it waits on T3. A tracker that could not be read
+   * keeps the items stored from its last read, and the cards holding them wait for it.
+   */
+  private publishTrackers(
+    reads: readonly (readonly ['linear' | 'plane', Awaited<ReturnType<typeof collectLinearTrackers>>])[],
+    nowIso: string,
+    todayPkt: string
+  ): void {
+    this.store.transaction(() => {
+      for (const [source, res] of reads) {
+        if (!res.error) this.store.replaceTrackerItems(source, res.items);
+      }
+
+      // One card a workspace for the overdue and due-today items assigned to the operator.
+      const byWorkspace = new Map<string, TrackerItem[]>();
+      for (const t of this.store.listTrackerItems()) {
+        if (t.ownerBucket !== 'me' || !(t.isOverdue || t.isDueToday)) continue;
+        const list = byWorkspace.get(t.workspace) ?? [];
+        list.push(t);
+        byWorkspace.set(t.workspace, list);
+      }
+      const trackerCards = [...byWorkspace].map(([ws, list]) => {
+        const { trackerItemIds, ...content } = trackerTriageContent(list, nowIso);
+        return {
+          ...content,
+          fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
+          kind: 'tracker_triage' as const,
+          workspace: ws,
+          basePriority: content.priority,
+          status: 'open' as const,
+          recommendedDefault: null,
+          askMessageId: null,
+          reversibleDefault: false,
+          threadId: null,
+          threadTitle: null,
+          threadLink: null,
+          sourceRef: `tracker:${ws}`,
+          buriedTurns: 0,
+          askCreatedAt: nowIso,
+          snoozedUntil: null,
+          resolvedAt: null,
+          resolutionNote: null,
+          appliedRuleIds: [],
+          metadata: { trackerItemIds },
+        };
+      });
+
+      // A tracker that could not be read keeps its own cards as they are, workspace by workspace. A
+      // Plane outage says nothing about Linear's items, so a card holding only those still closes.
+      const failedTrackerSources = new Map<string, Set<'linear' | 'plane'>>();
+      const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
+      for (const [source, res] of reads) {
+        if (!isRealTrackerError(res.error)) continue;
+        const owners = this.config.workspaces
+          .filter((w) => w.trackerSources.includes(source))
+          .map((w) => w.id);
+        for (const ws of owners.length > 0 ? owners : [classifyWorkspace(this.config, source, 'tracker')]) {
+          failedTrackerSources.set(ws, (failedTrackerSources.get(ws) ?? new Set<'linear' | 'plane'>()).add(source));
+        }
+      }
+      this.store.resolveStaleTrackerCards(
+        new Set(trackerCards.map((c) => c.fingerprint)),
+        failedTrackerSources,
+        new Map(trackerCards.map((c) => [c.workspace, new Set(c.metadata.trackerItemIds)]))
+      );
+
+      // Today's cards keep the state the operator gave them and take their content from the store.
+      const rules = this.store.listRules();
+      for (const rawCard of trackerCards) {
+        const evaluated = evaluateCardWithRules(rawCard, rules);
+        this.store.upsertCard({
+          ...rawCard,
+          priority: evaluated.priority,
+          score: evaluated.score,
+          status: evaluated.status,
+          resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
+          appliedRuleIds: evaluated.appliedRuleIds,
+        });
+      }
+    });
+  }
+
   private async runSyncPass(notifyPush: boolean): Promise<DashboardSnapshot> {
     if (this.fastInFlight) {
       try {
@@ -1257,8 +1407,8 @@ export class SyncEngine {
     if (t3Res.t3Error) {
       this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
     }
-    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h);
-    const vaultCommsRes = collectVaultComms(this.config);
+    const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
+    const vaultCommsRes = this.adapters.vault.collectComms();
     const vaultComms = vaultCommsRes.items;
     const [linearRes, planeRes] = await Promise.all([
       collectLinearTrackers(this.config),
@@ -1334,18 +1484,20 @@ export class SyncEngine {
     for (const threadId of inactive.settled) this.settledDuringSync.add(threadId);
     this.store.pruneCardsForThreadIds(inactive.settled, 'settled_in_t3');
     if (!t3Res.t3Error) this.store.pruneCardsForThreadIds(inactive.nonUser);
-    if (runtime.error) {
+    // Without the history reader there is nothing to repair: T3 is read through its own interface.
+    const historyReader = t3HistoryAvailable(this.config);
+    if (runtime.error && historyReader) {
       extraHealth.push({
         id: 't3:runtime-requests', category: 't3', name: 'T3 requests', state: 'degraded',
         summary: runtime.error, detail: null, repairHint: 'Check the T3 history reader.',
         lastCheckedAt: nowIso, lastSuccessAt: null,
       });
-    } else {
+    } else if (!runtime.error) {
       reportRecovery('t3:runtime-requests', 'T3 requests', 't3');
       await resolveFinishedRuntimeRequests(this.config, this.store, runtime.activeRuntimeRequestIds);
     }
 
-    if (t3Res.t3Error) {
+    if (t3Res.t3Error && historyReader) {
       extraHealth.push({
         id: 't3:history-reader',
         category: 'connector',
@@ -1366,7 +1518,7 @@ export class SyncEngine {
           'T3 History'
         )
       );
-    } else {
+    } else if (!t3Res.t3Error) {
       reportRecovery('t3:history-reader', 'T3 History Connector', 'connector');
     }
 
@@ -1393,18 +1545,9 @@ export class SyncEngine {
         return;
       }
       if (/not configured/i.test(error)) {
+        // An optional tracker nobody set up is a choice, not a fault: no Health row, no warning.
+        // Settings, Connectors offers it.
         this.trackerFailureSince.delete(id);
-        extraHealth.push({
-          id,
-          category: 'connector',
-          name,
-          state: 'unknown',
-          summary: error,
-          detail: null,
-          repairHint,
-          lastCheckedAt: nowIso,
-          lastSuccessAt: null,
-        });
         return;
       }
       const isPartialWarning = /\bpartial\b/i.test(error);
@@ -1437,9 +1580,7 @@ export class SyncEngine {
       }
     };
 
-    if (!linearRes.error) {
-      this.store.replaceTrackerItems('linear', linearRes.items);
-    }
+    this.publishTrackers([['linear', linearRes], ['plane', planeRes]], nowIso, todayPkt);
     evaluateTrackerHealth(
       'connector:linear',
       'Linear Tracker',
@@ -1448,9 +1589,6 @@ export class SyncEngine {
       'Verify Linear API key configuration in local runtime settings.'
     );
 
-    if (!planeRes.error) {
-      this.store.replaceTrackerItems('plane', planeRes.items);
-    }
     evaluateTrackerHealth(
       'connector:plane',
       'Plane Tracker',
@@ -1704,85 +1842,8 @@ export class SyncEngine {
       );
     }
 
-    // Create consolidated Tracker Triage card if overdue / due-today items assigned to operator exist
-    const allTrackers = this.store.listTrackerItems();
-    const dueMine = allTrackers.filter(
-      (t) => t.ownerBucket === 'me' && (t.isOverdue || t.isDueToday)
-    );
-    const trackerCards = [];
-    if (dueMine.length > 0) {
-      const byWorkspace = new Map<string, typeof dueMine>();
-      for (const t of dueMine) {
-        const arr = byWorkspace.get(t.workspace) ?? [];
-        arr.push(t);
-        byWorkspace.set(t.workspace, arr);
-      }
-      for (const [ws, list] of byWorkspace.entries()) {
-        const overdueCount = list.filter((x) => x.isOverdue).length;
-        const hasUrgent = list.some((x) => x.priority === 'urgent');
-        const hasHigh = list.some((x) => x.priority === 'high');
-        const trackerPriority = hasUrgent
-          ? ('urgent' as const)
-          : overdueCount > 0 || hasHigh
-            ? ('high' as const)
-            : ('normal' as const);
-        const trackerScore = hasUrgent ? 88 : overdueCount > 0 || hasHigh ? 68 : 55;
-        const summary = list
-          .slice(0, 3)
-          .map((x) => `${x.issueKey}: ${x.title}`)
-          .join(' · ');
-        const earliestDueIso =
-          list
-            .map((x) => parseDeadlineToIso(x.dueDate, nowIso))
-            .filter((d): d is string => Boolean(d))
-            .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null;
-        trackerCards.push({
-          fingerprint: fingerprintAsk(`tracker:${ws}`, 'tracker_triage', todayPkt),
-          kind: 'tracker_triage' as const,
-          workspace: ws,
-          priority: trackerPriority,
-          basePriority: trackerPriority,
-          score: trackerScore,
-          status: 'open' as const,
-          title: `${list.length} tracker item${list.length === 1 ? '' : 's'} due (${overdueCount} overdue)`,
-          summary,
-          body: list
-            .map(
-              (x) =>
-                `- [${x.issueKey}] ${x.title} (${x.stateName}, due ${x.dueDate ?? 'none'})`
-            )
-            .join('\n'),
-          recommendedDefault: null,
-          defaultDeadlinePkt: list[0]?.dueDate ?? null,
-          dueAt: earliestDueIso,
-          askMessageId: null,
-          reversibleDefault: false,
-          items: list.map((x) => ({
-            ask: `${x.issueKey}: ${x.title} (${x.stateName})`,
-            defaultAction: '',
-            hasDefault: false,
-            reversible: false,
-            deadlinePkt: x.dueDate,
-            deadlineAt: parseDeadlineToIso(x.dueDate, nowIso),
-          })),
-          threadId: null,
-          threadTitle: null,
-          threadLink: null,
-          sourceRef: `tracker:${ws}`,
-          sender: list[0].source === 'plane' ? 'Plane' : 'Linear',
-          channel: list[0].source === 'plane' ? 'Plane' : 'Linear',
-          buriedTurns: 0,
-          askCreatedAt: nowIso,
-          snoozedUntil: null,
-          resolvedAt: null,
-          resolutionNote: null,
-          appliedRuleIds: [],
-          metadata: { trackerItemIds: list.map((x) => x.id) },
-        });
-      }
-    }
-
-    // Resolve stale connector alerts (skipping sources that failed to read) & cleared tracker triage cards
+    // Resolve stale connector alerts, skipping sources that failed to read. The trackers' triage
+    // cards were brought in line with their items when those were filed, before the wait on T3.
     const autoHealthTriageEnabled = isAutomationTaskEnabled(this.store, 'triage_degraded_health');
     if (autoHealthTriageEnabled) {
       resolveRecoveredHealth(this.store);
@@ -1825,27 +1886,6 @@ export class SyncEngine {
       );
     }
 
-    const skipTrackerWorkspaces = new Set<string>();
-    const isRealTrackerError = (err: string | null) => Boolean(err && !/not configured/i.test(err));
-    if (isRealTrackerError(linearRes.error)) {
-      const linearWs = this.config.workspaces
-        .filter((w) => w.trackerSources.includes('linear'))
-        .map((w) => w.id);
-      for (const ws of linearWs.length > 0 ? linearWs : [classifyWorkspace(this.config, 'linear', 'tracker')]) {
-        skipTrackerWorkspaces.add(ws);
-      }
-    }
-    if (isRealTrackerError(planeRes.error)) {
-      const planeWs = this.config.workspaces
-        .filter((w) => w.trackerSources.includes('plane'))
-        .map((w) => w.id);
-      for (const ws of planeWs.length > 0 ? planeWs : [classifyWorkspace(this.config, 'plane', 'tracker')]) {
-        skipTrackerWorkspaces.add(ws);
-      }
-    }
-    const activeTrackerFingerprints = new Set(trackerCards.map((c) => c.fingerprint));
-    this.store.resolveStaleTrackerCards(activeTrackerFingerprints, skipTrackerWorkspaces);
-
     // Wake up snoozed cards whose snooze deadline passed BEFORE rule re-evaluation
     const nowMs = Date.now();
     for (const snoozed of this.store.listCards('snoozed')) {
@@ -1867,14 +1907,13 @@ export class SyncEngine {
       .map((card) => [card.fingerprint, card]));
     const candidateCards = [
       ...t3Res.cards.filter((c) => !c.threadId || !this.settledDuringSync.has(c.threadId)),
-      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards, ...trackerCards,
+      ...activeRequests.map(runtimeCardForStorage), ...allAlertCards,
     ];
-    const newOpenCards = [];
 
     for (const rawCard of candidateCards) {
       this.reopenIfCappedByPerThreadLimit(rawCard);
       const evaluated = evaluateCardWithRules(rawCard, rules);
-      const { card, isNew } = this.store.upsertCard({
+      this.store.upsertCard({
         ...rawCard,
         priority: evaluated.priority,
         score: evaluated.score,
@@ -1882,9 +1921,6 @@ export class SyncEngine {
         resolutionNote: evaluated.status === 'hidden' ? 'suppressed_by_rule' : rawCard.resolutionNote,
         appliedRuleIds: evaluated.appliedRuleIds,
       });
-      if (isNew && card.status === 'open') {
-        newOpenCards.push(card);
-      }
     }
 
     if (!t3Res.t3Error) {
@@ -1940,7 +1976,11 @@ export class SyncEngine {
     if (notifyPush) {
       // Evaluate ALL open cards (push_sent_log deduplicates already-delivered cards, while
       // cards previously suppressed during PKT quiet hours automatically fire once quiet hours end).
-      const openPushCandidates = this.store.listCards('open');
+      const openPushCandidates = [
+        ...this.store.listCards('open'),
+        // Paired machines' asks wait in their own table. They alert through the same filter.
+        ...(this.environmentPushCards?.() ?? []),
+      ].filter(this.contexts.pushFilter());
       if (openPushCandidates.length > 0) {
         const pushBatch = Promise.allSettled(
           openPushCandidates.map((card) =>
@@ -2002,9 +2042,20 @@ export class SyncEngine {
     return this.emitSnapshot();
   }
 
-  buildSnapshot(): DashboardSnapshot {
+  /**
+   * What the app shows. Hidden contexts are left out here and nowhere earlier, so collectors,
+   * automation and the stored rows treat them like any other.
+   */
+  buildSnapshot({ includeHidden = false } = {}): DashboardSnapshot {
+    const contextVisibility = this.contexts.getState();
+    const hiddenIds = includeHidden ? [] : contextVisibility.hiddenWorkspaceIds;
+    const hidden = new Set(hiddenIds);
+    const workspaces = this.config.workspaces.filter((ws) => !isWorkspaceHidden(ws.id, hidden));
+    const shownCards = filterCardsForView(
+      this.store.listSnapshotCards(60, hiddenIds), hidden, workspaces[0]?.id
+    );
     // Tell the client which items the decide endpoint treats as sensitive, with the same rule.
-    const cards = this.store.listSnapshotCards(60).map((card) => {
+    const cards = shownCards.map((card) => {
       const hydrated = ensureRuntimeRequestMetadata(withLiveRequest(card, this.liveRequests));
       return hydrated.items.length === 0
         ? hydrated
@@ -2016,14 +2067,14 @@ export class SyncEngine {
             })),
           };
     });
-    const workstreams = this.store.listWorkstreams();
-    const projects = this.store.listProjects();
-    const comms = this.store.listComms();
+    const workstreams = filterItemsByVisibleWorkspaces(this.store.listWorkstreams(), hidden);
+    const projects = filterItemsByVisibleWorkspaces(this.store.listProjects(), hidden);
+    const comms = this.store.listComms(hiddenIds);
     const health = this.store.listHealthChecks();
     const subscriptions = this.store.listSubscriptions();
-    const trackers = this.store.listTrackerItems();
-    const rules = this.store.listRules();
-    const recentAudit = this.store.listRecentAudit(30);
+    const trackers = filterItemsByVisibleWorkspaces(this.store.listTrackerItems(), hidden);
+    const rules = this.store.listRules().filter((r) => !r.workspace || !isWorkspaceHidden(r.workspace, hidden));
+    const recentAudit = this.store.listRecentAudit(30, hiddenIds);
 
     const openCards = cards.filter((c) => c.status === 'open');
     const dueTrackerMe = trackers.filter(
@@ -2034,18 +2085,26 @@ export class SyncEngine {
       trackers.filter((t) => t.ownerBucket === 'others').length;
 
     const healthIssues = health.filter(isActionableHealthIssue).length;
-    const commsActionableByWorkspace = this.store.countActionableCommsByWorkspace();
+    const commsActionableByWorkspace = Object.fromEntries(
+      Object.entries(this.store.countActionableCommsByWorkspace()).filter(([id]) => !isWorkspaceHidden(id, hidden))
+    );
 
     const coverage = this.store.getMeta('t3_coverage');
-    return {
+    // A hidden context's runs stay out too: their thread and run IDs would name its work.
+    const workspaceOf = this.threadWorkspaces();
+    const activeRunsByThread = Object.fromEntries(
+      [...this.activeRunsByThread].filter(([threadId]) => !hidden.size || !isWorkspaceHidden(workspaceOf(threadId) ?? '', hidden))
+    );
+    const snapshot: DashboardSnapshot = {
       ...(coverage ? { t3Coverage: JSON.parse(coverage) } : {}),
-      activeRunsByThread: Object.fromEntries(this.activeRunsByThread),
+      activeRunsByThread,
       syncedAt: this.lastSyncedAt,
       snapshotSeq: ++this.snapshotSeq,
       serverBootId: this.serverBootId,
       hostName: os.hostname(),
       tailscaleUrl: this.config.tailscaleUrl,
-      workspaces: this.config.workspaces,
+      workspaces,
+      contextVisibility,
       counts: {
         needsYou: openCards.length,
         urgent: openCards.filter((c) => c.priority === 'urgent').length,
@@ -2074,7 +2133,8 @@ export class SyncEngine {
         vapidPublicKey: this.push.getPublicKey(),
         quietHoursPkt: this.config.quietHoursPkt,
       },
-      voiceStatus: this.voice.getStatus(),
+      voiceStatus: this.adapters.voice.getStatus(),
     };
+    return this.environmentFeed?.(snapshot, hidden) ?? snapshot;
   }
 }

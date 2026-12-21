@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BRAND } from '@dusk/shared/brand';
 import * as dispatch from '../actions/t3-dispatch.js';
 import * as t3 from '../collectors/t3.js';
 import * as runtime from '../collectors/t3-runtime-requests.js';
@@ -188,7 +189,7 @@ describe('pending request validation across MCP representations', () => {
     const denied = await post();
     expect(denied.statusCode).toBe(409);
     expect(denied.json()).toEqual({
-      error: 'Multiple native T3 prompts are waiting on this thread, so Command Inbox cannot target one safely via CLI. Open the thread in T3 to answer.',
+      error: `Multiple native T3 prompts are waiting on this thread, so ${BRAND.name} cannot target one safely via CLI. Open the thread in T3 to answer.`,
       requiresT3Action: true, threadLink: 't3-thread://v2/test/thread-one',
     });
     expect(send).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { MachineBadge } from '@/components/environments/EnvironmentCard';
 import { useRef } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, AlertTriangle, Check, CheckCheck, Clock, Loader2, RotateCcw, Search, X } from 'lucide-react';
@@ -155,7 +156,7 @@ function QueueRow({
 
       <span className="relative z-10 flex min-w-0 flex-1 flex-col gap-1">
         <span className="flex items-baseline justify-between gap-2">
-          <span className="truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{cardSource(card)}</span>
+          <span className="truncate text-[12px] leading-[19px] text-[var(--ink-secondary)]">{cardSource(card)} <MachineBadge item={card} /></span>
           <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
             {formatElapsedShort(card.askCreatedAt, nowMs)}
           </span>

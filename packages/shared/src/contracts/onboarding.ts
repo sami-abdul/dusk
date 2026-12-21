@@ -1,0 +1,313 @@
+/**
+ * The five-screen first run. Phase 3 owns this file.
+ *
+ * Progress is stored on the server, so a phone and a desktop see the same state. No record here has
+ * a field for a credential, and the pairing code's secret never leaves the server.
+ */
+
+/** The screens, in the order they are shown. Step numbers in the API are 1-based. */
+export const ONBOARDING_STEP_IDS = ['sample', 'connect', 'import', 'connectors', 'alerts'] as const;
+export type OnboardingStepId = (typeof ONBOARDING_STEP_IDS)[number];
+export const ONBOARDING_STEP_COUNT = ONBOARDING_STEP_IDS.length;
+
+export const ONBOARDING_STATUSES = ['not_started', 'in_progress', 'completed', 'skipped'] as const;
+export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
+
+/** `fresh`: the database held no live usage when onboarding first ran. `existing`: it did. */
+export const INSTALL_KINDS = ['fresh', 'existing'] as const;
+export type InstallKind = (typeof INSTALL_KINDS)[number];
+
+/**
+ * The model that runs background cleanup. `rulesOnly` keeps maintenance deterministic and spends no
+ * tokens. Cleanup only uses a subscription the operator already has in T3.
+ */
+export type MaintenanceModelConfig =
+  | { rulesOnly: true }
+  | { rulesOnly: false; providerInstanceId: string; model: string; effort: string | null };
+
+/** Quiet hours in the operator's own time zone. `timezone: null` reads the times as PKT. */
+export interface QuietHoursConfig {
+  enabled: boolean;
+  start: string;
+  end: string;
+  timezone: string | null;
+}
+
+/** Tier-1 push alerts. Routine agent turns stay muted unless the operator opts in. */
+export interface AlertPreferences {
+  humanBlockingAsks: boolean;
+  urgentFailures: boolean;
+  routineAgentTurnsMuted: boolean;
+}
+
+/** Rename a detected workspace cluster, merge it into another cluster, or both. */
+export interface WorkspaceClusterOverride {
+  clusterId: string;
+  label?: string;
+  mergeInto?: string;
+}
+
+/** Connectors the connectors screen offers to link with OAuth. Each is in the connector catalog. */
+export const OAUTH_CONNECTOR_IDS = ['github', 'linear', 'gmail', 'slack'] as const;
+export type OAuthConnectorId = (typeof OAUTH_CONNECTOR_IDS)[number];
+
+/**
+ * What the operator asked for on the connectors screen. It records intent only: the connectors
+ * platform links each one later, behind its own consent step.
+ */
+export interface ConnectorIntents {
+  /** Names of MCP servers the paired T3 already holds. */
+  reuseT3: string[];
+  oauth: OAuthConnectorId[];
+  mcpFileImportRequested: boolean;
+}
+
+export interface OnboardingPreferences {
+  maintenanceModel: MaintenanceModelConfig | null;
+  quietHours: QuietHoursConfig;
+  alerts: AlertPreferences;
+  workspaceOverrides: WorkspaceClusterOverride[];
+  connectorIntents: ConnectorIntents;
+}
+
+export interface OnboardingPreferencesPatch {
+  maintenanceModel?: MaintenanceModelConfig | null;
+  quietHours?: Partial<QuietHoursConfig>;
+  alerts?: Partial<AlertPreferences>;
+  workspaceOverrides?: WorkspaceClusterOverride[];
+  connectorIntents?: Partial<ConnectorIntents>;
+}
+
+/** `PATCH /api/onboarding/state`. */
+export interface OnboardingStatePatch extends OnboardingPreferencesPatch {
+  currentStep?: number;
+  mobileNudgeDismissed?: boolean;
+  /** Optimistic concurrency: the write is refused when another tab saved first. */
+  expectedVersion?: number;
+}
+
+/** `POST /api/onboarding/complete`. */
+export interface OnboardingCompleteInput {
+  /** Leave onboarding without committing the draft preferences. */
+  skipped?: boolean;
+  /** Final edits, applied to the draft before it is committed. */
+  preferences?: OnboardingPreferencesPatch;
+  /** The operator closed the mobile nudge with "later" rather than pairing. */
+  mobileNudgeDismissed?: boolean;
+  expectedVersion?: number;
+}
+
+/** `POST /api/onboarding/scan-preview`. */
+export interface ScanPreviewRequest {
+  /** Overrides to preview without saving them. */
+  workspaceOverrides?: WorkspaceClusterOverride[];
+  /** Skip the short-lived scan cache. */
+  refresh?: boolean;
+}
+
+export interface WorkspaceCluster {
+  id: string;
+  /** Name after renames. */
+  label: string;
+  /** Name derived from the T3 project. */
+  suggestedLabel: string;
+  threadCount: number;
+  buriedAskCount: number;
+  projectCount: number;
+  /** Clusters folded into this one by merges. */
+  mergedFrom: string[];
+}
+
+export interface MaintenanceModelCandidate {
+  providerInstanceId: string;
+  displayName: string;
+  shortBadge: string;
+  accentColor: string | null;
+  driver: string;
+  status: 'ok' | 'limited' | 'signed_out' | 'unknown';
+  quota: {
+    /** 100 minus the higher of the 5-hour and 7-day usage. Null when the host reports no usage. */
+    headroomPct: number | null;
+    fiveHourUsedPct: number | null;
+    sevenDayUsedPct: number | null;
+    exhausted: boolean;
+    healthy: boolean;
+  };
+  models: { id: string; label: string }[];
+  recommendedModel: string;
+  effortOptionId: string | null;
+  effortChoices: { value: string; label: string }[];
+  recommendedEffort: string | null;
+}
+
+export interface ScanPreviewResult {
+  /** `live` read T3 now, `cached` reused a scan from the last few seconds, `synthetic` is a sample. */
+  source: 'live' | 'cached' | 'synthetic';
+  readOnly: true;
+  scannedAt: string;
+  t3Connected: boolean;
+  totals: {
+    userThreads: number;
+    buriedAsks: number;
+    excluded: { subagents: number; settled: number; archived: number; filtered: number; total: number };
+  };
+  clusters: WorkspaceCluster[];
+  maintenance: {
+    candidates: MaintenanceModelCandidate[];
+    smartDefault: MaintenanceModelConfig;
+    reason: string;
+  };
+  notes: string[];
+}
+
+/** A single-use phone pairing code. `payload` is the deep link inside the QR code. */
+export interface MobilePairSession {
+  shortCode: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  payload: string;
+  qr: {
+    version: number;
+    size: number;
+    /** One string per row, `1` for a dark module, without the quiet zone. */
+    modules: string[];
+    svgDataUri: string;
+  };
+  install: { appStore: string | null; testFlight: string | null; android: string | null };
+}
+
+/**
+ * `POST /api/onboarding/mobile-pair-redeem`, sent by the phone app. `code` is the QR deep link's
+ * secret or the typed short code. A code works once, until it expires or a newer code replaces it.
+ */
+export interface MobilePairRedeemRequest {
+  code: string;
+}
+
+/** `GET /api/onboarding/state`. */
+export interface OnboardingStateDto {
+  status: OnboardingStatus;
+  installKind: InstallKind;
+  currentStep: number;
+  /** Open onboarding on load: a fresh install, or a replay the operator asked for. */
+  shouldAutoStart: boolean;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  preferences: OnboardingPreferences;
+  committedPreferences: OnboardingPreferences | null;
+  mobile: {
+    paired: boolean;
+    nudgeDismissed: boolean;
+    /** Show the sidebar's mobile pairing pill. */
+    showPill: boolean;
+  };
+  environment: {
+    localT3Detected: boolean;
+    hostLabel: string;
+  };
+}
+
+// ---- Rules both sides apply ----
+
+/** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
+export function defaultOnboardingPreferences(): OnboardingPreferences {
+  return {
+    maintenanceModel: null,
+    quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: null },
+    alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
+    workspaceOverrides: [],
+    connectorIntents: { reuseT3: [], oauth: [], mcpFileImportRequested: false },
+  };
+}
+
+/** Applies a partial edit. Lists and the maintenance model are replaced whole. */
+export function mergePreferences(base: OnboardingPreferences, patch: OnboardingPreferencesPatch): OnboardingPreferences {
+  return {
+    maintenanceModel: patch.maintenanceModel !== undefined ? patch.maintenanceModel : base.maintenanceModel,
+    quietHours: { ...base.quietHours, ...patch.quietHours },
+    alerts: { ...base.alerts, ...patch.alerts },
+    workspaceOverrides: patch.workspaceOverrides ?? base.workspaceOverrides,
+    connectorIntents: { ...base.connectorIntents, ...patch.connectorIntents },
+  };
+}
+
+/** Merges two patches so the later one wins field by field. */
+export function combinePatches<T extends OnboardingPreferencesPatch>(a: T, b: T): T {
+  const out: T = { ...a, ...b };
+  if (a.quietHours || b.quietHours) out.quietHours = { ...a.quietHours, ...b.quietHours };
+  if (a.alerts || b.alerts) out.alerts = { ...a.alerts, ...b.alerts };
+  if (a.connectorIntents || b.connectorIntents) out.connectorIntents = { ...a.connectorIntents, ...b.connectorIntents };
+  return out;
+}
+
+/** A workspace name as it is stored: NFKC, with runs of white space collapsed and the ends trimmed. */
+export function normalizeClusterLabel(value: string): string {
+  return value.normalize('NFKC').replace(/\s+/g, ' ').trim();
+}
+
+/** Follows merge chains and returns a cluster on a cycle, which would make a cluster vanish. */
+export function findMergeCycle(overrides: readonly WorkspaceClusterOverride[]): string | null {
+  const next = new Map<string, string>();
+  for (const o of overrides) if (o.mergeInto) next.set(o.clusterId, o.mergeInto);
+  for (const start of next.keys()) {
+    const seen = new Set<string>([start]);
+    let cursor = next.get(start);
+    while (cursor !== undefined) {
+      if (seen.has(cursor)) return start;
+      seen.add(cursor);
+      cursor = next.get(cursor);
+    }
+  }
+  return null;
+}
+
+/**
+ * Renames clusters, then folds merged clusters into their targets. A merge whose target no longer
+ * exists is ignored rather than hiding threads. The browser applies it so a change shows at once;
+ * the server applies it to the next scan.
+ */
+export function applyClusterOverrides(
+  clusters: readonly WorkspaceCluster[],
+  overrides: readonly WorkspaceClusterOverride[]
+): WorkspaceCluster[] {
+  const byId = new Map(clusters.map((c) => [c.id, { ...c, mergedFrom: [...c.mergedFrom] }]));
+  const mergeInto = new Map<string, string>();
+  for (const o of overrides) {
+    const cluster = byId.get(o.clusterId);
+    if (!cluster) continue;
+    if (o.label) cluster.label = o.label;
+    if (o.mergeInto) mergeInto.set(o.clusterId, o.mergeInto);
+  }
+  const finalTarget = (id: string): string | null => {
+    const seen = new Set<string>([id]);
+    let cursor = mergeInto.get(id);
+    let last: string | null = null;
+    while (cursor !== undefined && byId.has(cursor) && !seen.has(cursor)) {
+      seen.add(cursor);
+      last = cursor;
+      cursor = mergeInto.get(cursor);
+    }
+    return last;
+  };
+  const removed = new Set<string>();
+  for (const id of mergeInto.keys()) {
+    const target = finalTarget(id);
+    if (!target) continue;
+    const source = byId.get(id)!;
+    const into = byId.get(target)!;
+    into.threadCount += source.threadCount;
+    into.buriedAskCount += source.buriedAskCount;
+    into.projectCount += source.projectCount;
+    into.mergedFrom.push(source.id);
+    removed.add(id);
+  }
+  for (const cluster of byId.values()) {
+    // Report every cluster folded in, including those folded into a cluster that merged later.
+    cluster.mergedFrom = cluster.mergedFrom.filter((id) => removed.has(id));
+  }
+  return [...byId.values()]
+    .filter((c) => !removed.has(c.id))
+    .sort((a, b) => b.threadCount - a.threadCount || a.label.localeCompare(b.label));
+}

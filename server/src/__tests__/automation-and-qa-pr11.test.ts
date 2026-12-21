@@ -377,6 +377,8 @@ describe('Health triage', () => {
     vi.spyOn(runtimeCollector, 'collectT3RuntimeRequests').mockResolvedValue({
       cards: [], activeRuntimeRequestIds: new Set(), error: null,
     });
+    // A reader that is installed but failing raises the alert. An absent reader raises nothing.
+    fs.writeFileSync(file('reader.cjs'), '#!/bin/sh\necho "database is locked" >&2\nexit 2\n', { mode: 0o700 });
     const failed = await server.sync.syncNow(false);
     expect(failed.t3Coverage?.incomplete).toBe(true);
     const id = 'auto-health:t3:history-reader';

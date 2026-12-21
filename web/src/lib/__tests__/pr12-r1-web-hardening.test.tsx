@@ -44,12 +44,6 @@ import {
   writeNewWorkstreamDraft,
 } from '@/components/NewWorkstreamModal';
 import {
-  clearSettleT3Notices,
-  getSettleT3Notice,
-  settleWorkstreamWithFeedback,
-  WorkstreamsView,
-} from '@/components/WorkstreamsView';
-import {
   buildExpectedReplyItems,
   clearAllSentHistory,
   shouldKeepCardOpenOnReply,
@@ -77,7 +71,7 @@ import {
 } from '@/components/composer/useMessageQueue';
 import { OptimisticChatRows } from '@/components/chat/OptimisticChatRows';
 import { ChatThread } from '@/components/chat/ChatThread';
-import { withReplyContext } from '../../../../server/src/services/reply-context';
+import { withReplyContext } from '@dusk/shared';
 import {
   applyReviewLatestToDraft,
   buildRowModels,
@@ -100,7 +94,7 @@ import {
   buildUndoCardStatusGuard,
   CardDetail,
 } from '@/components/inbox/CardDetail';
-import { parseT3RuntimeRequest, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
+import { parseT3RuntimeRequest, safeT3Link, SecretRequestBanner } from '@/components/inbox/SecretRequestBanner';
 import {
   clearThreadTimelineCache,
   createThreadTimelineController,
@@ -339,7 +333,6 @@ afterEach(() => {
   clearAllCommsRequestIds();
   clearAllCardOutboxes();
   clearAllSentHistory();
-  clearSettleT3Notices();
   clearThreadTimelineCache();
   resetNewWorkstreamLaunchTrackerForTest();
   resetShortcutGuardForTest();
@@ -981,7 +974,7 @@ describe('PR #12 Round 1 — Fix 6: Responsive CardDetail header & short-viewpor
 });
 
 describe('PR #12 Round 1 — Fix 7: Workstreams Blocked on you deadline ordering & due badges', () => {
-  it('orders Blocked on you identically to Needs you (overdue -> now -> future -> undated, older-first) and renders matching due badges', () => {
+  it('orders Blocked on you identically to Needs you (overdue -> now -> future -> undated, older-first) when sorting cached threads', () => {
     const nowMs = Date.parse('2026-12-20T05:00:00.000Z');
     const wsOverdueOlder = makeWorkstream({
       id: 'ws-overdue-2h',
@@ -1088,38 +1081,6 @@ describe('PR #12 Round 1 — Fix 7: Workstreams Blocked on you deadline ordering
       'ws-undated-old',
       'ws-undated-new',
     ]);
-
-    const html = renderToStaticMarkup(
-      createElement(WorkstreamsView, {
-        snapshot: makeSnapshot({
-          syncedAt: '2026-12-20T05:00:00.000Z',
-          workstreams: shuffled,
-          cards,
-        }),
-        workspaceFilter: 'all',
-        nowMs,
-        onSnapshot: () => {},
-        onJumpToCard: () => {},
-        onSettle: () => {},
-        settlingThreadIds: {},
-      })
-    );
-
-    const renderedIds = [...html.matchAll(/data-workstream-id="([^"]+)"/g)].map((m) => m[1]);
-    expect(renderedIds).toEqual([
-      'ws-overdue-2h',
-      'ws-overdue-30m',
-      'ws-now',
-      'ws-future',
-      'ws-undated-old',
-      'ws-undated-new',
-    ]);
-
-    expect(html.match(/data-workstream-deadline/g)).toHaveLength(6);
-    expect(html).toContain('Overdue 2h');
-    expect(html).toContain('Overdue 30m');
-    expect(html).toContain('>Now<');
-    expect(html).toContain('Due Today 13:00 PKT');
   });
 });
 
@@ -3301,146 +3262,18 @@ describe('PR #12 Round 3 — Lane 4 Frontend fixes (items 1–8)', () => {
     expect(htmlFallback).not.toContain('fixed right-4 bottom-4');
   });
 
-  it('7. shows honest Open in T3 toast & inline notice when Settle returns 403 requiresT3Action and rejects unsafe links', async () => {
-    const warningSpy = vi.spyOn(toast, 'warning').mockReturnValue('warn-settle');
-    const errorSpy = vi.spyOn(toast, 'error').mockReturnValue('err-settle');
-    const successSpy = vi.spyOn(toast, 'success').mockReturnValue('ok-settle');
-    const openExternal = vi.fn();
-
-    const wsFull = makeWorkstream({
-      id: 'ws_full_1',
-      threadId: 'th-full-1',
-      title: 'Full-Access Release Thread',
-      threadLink: 't3-thread://v2/local/th-full-1',
-    });
-
-    const fetch403 = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          error: 'T3 requires settling full-access threads directly in T3.',
-          requiresT3Action: true,
-          threadLink: 'https://t3.example.test/threads/th-full-1',
-        }),
-        { status: 403, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-
-    const res = await settleWorkstreamWithFeedback({
-      stream: wsFull,
-      onSnapshot: () => {},
-      fetchImpl: fetch403 as unknown as typeof fetch,
-      openExternal,
-    });
-    expect(res).toEqual({
-      status: 'requires_t3_action',
-      message: 'T3 requires settling full-access threads directly in T3.',
-      threadLink: 'https://t3.example.test/threads/th-full-1',
-    });
-    expect(errorSpy).not.toHaveBeenCalled();
-    expect(warningSpy).toHaveBeenCalledWith(
-      'Settle directly in T3',
-      expect.objectContaining({
-        description: 'T3 requires settling full-access threads directly in T3.',
-        action: expect.objectContaining({ label: 'Open in T3' }),
-      })
-    );
-    // Clicking the toast action opens the validated URL
-    const actionFn = warningSpy.mock.calls[0]?.[1]?.action?.onAction;
-    actionFn?.(undefined, {} as never);
-    expect(openExternal).toHaveBeenCalledWith('https://t3.example.test/threads/th-full-1');
-
-    // Rendered WorkstreamsView surfaces inline notice with safe "Open in T3" link
-    const htmlWithNotice = renderToStaticMarkup(
-      createElement(WorkstreamsView, {
-        snapshot: makeSnapshot({ workstreams: [wsFull], cards: [] }),
-        workspaceFilter: 'all',
-        onSnapshot: () => {},
-        onJumpToCard: () => {},
-        onSettle: () => {},
-        settlingThreadIds: {},
-      })
-    );
-    expect(htmlWithNotice).toContain('data-settle-t3-notice="th-full-1"');
-    expect(htmlWithNotice).toContain('T3 requires settling full-access threads directly in T3.');
-    expect(htmlWithNotice).toContain('data-settle-open-t3');
-    expect(htmlWithNotice).toContain('href="https://t3.example.test/threads/th-full-1"');
-    expect(htmlWithNotice).toContain('Open in T3');
-
-    // Unsafe javascript: threadLink is stripped (no Open in T3 link or action)
-    const wsUnsafe = makeWorkstream({
-      id: 'ws_full_unsafe',
-      threadId: 'th-full-unsafe',
-      title: 'Unsafe Link Thread',
-      threadLink: '',
-    });
-    const fetch403Unsafe = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          error: 'Settle in T3 directly.',
-          requiresT3Action: true,
-          threadLink: 'javascript:alert(1)',
-        }),
-        { status: 403, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-    const unsafeRes = await settleWorkstreamWithFeedback({
-      stream: wsUnsafe,
-      onSnapshot: () => {},
-      fetchImpl: fetch403Unsafe as unknown as typeof fetch,
-      openExternal,
-    });
-    expect(unsafeRes.threadLink).toBeNull();
-    expect(warningSpy.mock.calls[1]?.[1]?.action).toBeUndefined();
-    const htmlUnsafe = renderToStaticMarkup(
-      createElement(WorkstreamsView, {
-        snapshot: makeSnapshot({ workstreams: [wsUnsafe], cards: [] }),
-        workspaceFilter: 'all',
-        onSnapshot: () => {},
-        onJumpToCard: () => {},
-        onSettle: () => {},
-        settlingThreadIds: {},
-      })
-    );
-    expect(htmlUnsafe).toContain('data-settle-t3-notice="th-full-unsafe"');
-    expect(htmlUnsafe).not.toContain('javascript:');
-    expect(htmlUnsafe).not.toContain('data-settle-open-t3');
-
-    // Successful 200 settlement clears prior notice and updates snapshot
-    const nextSnap = makeSnapshot({ workstreams: [], cards: [] });
-    const onSnapshot = vi.fn();
-    const fetch200 = vi.fn(async () =>
-      new Response(JSON.stringify({ ok: true, snapshot: nextSnap }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    const okRes = await settleWorkstreamWithFeedback({
-      stream: wsFull,
-      onSnapshot,
-      fetchImpl: fetch200 as unknown as typeof fetch,
-    });
-    expect(okRes.status).toBe('settled');
-    expect(getSettleT3Notice(wsFull.threadId)).toBeNull();
-    expect(onSnapshot).toHaveBeenCalledWith(nextSnap);
-    expect(successSpy).toHaveBeenCalledWith('Settled Full-Access Release Thread');
-
-    // Generic 502 error shows error toast and does not create a requiresT3Action notice
-    const fetch502 = vi.fn(async () =>
-      new Response(JSON.stringify({ error: 'T3 RPC unavailable' }), {
-        status: 502,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    const errRes = await settleWorkstreamWithFeedback({
-      stream: wsFull,
-      onSnapshot: () => {},
-      fetchImpl: fetch502 as unknown as typeof fetch,
-    });
-    expect(errRes.status).toBe('error');
-    expect(getSettleT3Notice(wsFull.threadId)).toBeNull();
-    expect(errorSpy).toHaveBeenCalledWith('Could not settle thread', {
-      description: 'T3 RPC unavailable',
-    });
+  it('7. preserves settlement errors and successful snapshots outside the tracker view', async () => {
+    const next = makeSnapshot({ workstreams: [], cards: [] });
+    const request = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: 'Settle directly in T3', requiresT3Action: true }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, snapshot: next }))
+      .mockResolvedValueOnce(Response.json({ error: 'T3 RPC unavailable' }, { status: 502 }));
+    vi.stubGlobal('fetch', request);
+    await expect(api.settleThread('th-full-1')).rejects.toMatchObject({ status: 403, message: 'Settle directly in T3' });
+    await expect(api.settleThread('th-full-1')).resolves.toMatchObject({ ok: true, snapshot: next });
+    await expect(api.settleThread('th-full-1')).rejects.toMatchObject({ status: 502, message: 'T3 RPC unavailable' });
+    expect(safeT3Link('javascript:alert(1)')).toBeNull();
+    expect(safeT3Link('https://t3.example.test/threads/th-full-1')).toBe('https://t3.example.test/threads/th-full-1');
   });
 
   it('8. qualifies empty open Inbox state when T3 coverage is partial instead of claiming "You\'re caught up"', () => {
@@ -4587,92 +4420,6 @@ describe('PR #12 Round 4 — Lane 4 Frontend fixes', () => {
     const staleRow = rowFor(stalePersistedCard.id);
     expect(staleRow).not.toContain('data-queue-outbox="unconfirmed"');
     expect(staleRow).not.toContain('Send failed');
-  });
-
-  it('6. renders distinct priority SignalMeter and ToneBadge urgency cues on Workstreams Blocked on you rows matching Needs you', () => {
-    const priorities = [
-      { priority: 'urgent' as const, bars: '4', label: 'Urgent', fill: 'var(--u-urgent)' },
-      { priority: 'high' as const, bars: '3', label: 'High', fill: 'var(--u-high)' },
-      { priority: 'normal' as const, bars: '2', label: 'Normal', fill: 'var(--u-normal)' },
-      { priority: 'low' as const, bars: '1', label: 'Low', fill: 'var(--u-low)' },
-    ];
-
-    const cards = priorities.map(({ priority }, i) =>
-      makeCard({
-        id: `card-prio-${priority}`,
-        threadId: `th-prio-${priority}`,
-        priority,
-        basePriority: priority,
-        dueAt: null,
-        items: [],
-        title: `Undated ${priority} thread`,
-        summary: `Undated ${priority} decision`,
-        askCreatedAt: `2026-12-20T0${i + 1}:00:00.000Z`,
-      })
-    );
-    const blockedStreams = priorities.map(({ priority }) =>
-      makeWorkstream({
-        id: `ws-prio-${priority}`,
-        threadId: `th-prio-${priority}`,
-        title: `Stream ${priority}`,
-        status: 'needs_you',
-        blockedOnMeCount: 1,
-        blockedOnMeSummary: [`Undated ${priority} decision`],
-      })
-    );
-    const runningStream = makeWorkstream({
-      id: 'ws-running-clean',
-      threadId: 'th-running-clean',
-      title: 'Background Stream',
-      status: 'running',
-      hasActiveRun: true,
-      blockedOnMeCount: 0,
-      blockedOnMeSummary: [],
-    });
-
-    const snap = makeSnapshot({
-      cards,
-      workstreams: [...blockedStreams, runningStream],
-    });
-
-    const html = renderToStaticMarkup(
-      <FluidProvider>
-        <WorkstreamsView
-          snapshot={snap}
-          workspaceFilter="all"
-          onSnapshot={() => {}}
-          onJumpToCard={() => {}}
-          onSettle={() => {}}
-          settlingThreadIds={{}}
-          nowMs={Date.parse('2026-12-20T05:00:00.000Z')}
-        />
-      </FluidProvider>
-    );
-
-    const streamChunk = (wsId: string) => {
-      const idx = html.indexOf(`data-workstream-id="${wsId}"`);
-      expect(idx, wsId).toBeGreaterThan(-1);
-      const nextIdx = html.indexOf('data-workstream-id="', idx + 25);
-      return nextIdx === -1 ? html.slice(idx) : html.slice(idx, nextIdx);
-    };
-
-    for (const { priority, bars, label, fill } of priorities) {
-      const row = streamChunk(`ws-prio-${priority}`);
-      expect(row).toContain(`data-urgency="${priority}"`);
-      expect(row).toContain(`data-signal-level="${priority}"`);
-      expect(row).toContain(`data-signal-bars="${bars}"`);
-      expect(row).toContain(`background-color:${fill}`);
-      expect(row).toContain(`data-workstream-urgency="${priority}"`);
-      expect(row).toContain(`data-tone="${priority}"`);
-      expect(row).toContain(`>${label}<`);
-      expect(row).toContain('data-workstream-deadline');
-      expect(row).toContain('No deadline');
-    }
-
-    // Running (non-blocked) stream keeps its active dot without a blocking urgency badge
-    const runningRow = streamChunk('ws-running-clean');
-    expect(runningRow).not.toContain('data-workstream-urgency=');
-    expect(runningRow).not.toContain('data-signal-level=');
   });
 
   it('7. shows distinct priority SignalMeter, ToneBadge, and accessible aria-label on CommandPalette Needs You search results', () => {
@@ -6982,7 +6729,7 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
     expect(linkB).toContain('Birch');
   });
 
-  it('PR #12 Round 7 & Peer QA web regressions: legacy edit staleness, case-sensitive ask check, Workstreams filter alignment, gap-retry nonRetryable, visible-wait slow-send, and auth-sequence replacement targeting', async () => {
+  it('PR #12 Round 7 & Peer QA web regressions: legacy edit staleness, case-sensitive ask check, gap-retry nonRetryable, visible-wait slow-send, and auth-sequence replacement targeting', async () => {
     // 1. R7 High #3 & #6: editing a legacy queued approval without expectedAsk stays stale; case change in ask is stale
     const legacyCard = makeCard({
       id: 'card-r7-legacy',
@@ -7129,98 +6876,6 @@ describe('PR #12 Round 5 — Lane 4 Frontend Hardening', () => {
       expect(findReplacementCard(oldC, [peerC, newA], beforeIds)?.id, `${label} single`).toBe(newA.id);
       expect(findReplacementCard(oldC, [newB, newA], beforeIds)?.id, `${label} both`).toBe(newA.id);
     }
-
-    // 5. Peer QA filter-targets: WorkstreamsView aligns matched card/item urgency, due label, and multi-item Spruce match
-    const baseSnap = makeSnapshot();
-    const valleyCard = makeCard({
-      id: 'card-valley',
-      threadId: 'th-filter',
-      workspace: 'ws-a',
-      priority: 'normal',
-      summary: 'Review Valley deployment window',
-      defaultDeadlinePkt: 'today 16:10 PKT',
-      items: [
-        {
-          ask: 'Review Valley deployment window',
-          defaultAction: '',
-          hasDefault: false,
-          reversible: false,
-          deadlinePkt: 'today 16:10 PKT',
-          deadlineAt: '2026-12-20T11:10:00.000Z',
-        },
-      ],
-    });
-    const summitCard = makeCard({
-      id: 'card-summit',
-      threadId: 'th-filter',
-      workspace: 'ws-a',
-      priority: 'urgent',
-      summary: 'Approve Summit cutover',
-      defaultDeadlinePkt: 'Now',
-      items: [
-        {
-          ask: 'Approve Summit cutover',
-          defaultAction: '',
-          hasDefault: false,
-          reversible: false,
-          deadlinePkt: 'Now',
-          deadlineAt: null,
-        },
-      ],
-    });
-    const birchSpruceCard = makeCard({
-      id: 'card-birch-spruce',
-      threadId: 'th-multi',
-      workspace: 'ws-a',
-      priority: 'normal',
-      summary: 'Choose Birch layout',
-      items: [
-        { ask: 'Choose Birch layout', defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null, deadlineAt: null },
-        { ask: 'Approve Spruce export format', defaultAction: 'Use CSV', hasDefault: true, reversible: true, deadlinePkt: null, deadlineAt: null },
-      ],
-    });
-    const wsSnap: DashboardSnapshot = {
-      ...baseSnap,
-      cards: [summitCard, valleyCard, birchSpruceCard],
-      workstreams: [
-        makeWorkstream({
-          id: 'ws-filter',
-          threadId: 'th-filter',
-          title: 'Release coordination',
-          workspace: 'ws-a',
-          status: 'needs_you',
-          lastActivityAt: '2026-12-20T05:00:00.000Z',
-          blockedOnMeCount: 2,
-          blockedOnMeSummary: [summitCard.summary, valleyCard.summary],
-        }),
-        makeWorkstream({
-          id: 'ws-multi',
-          threadId: 'th-multi',
-          title: 'Multi item stream',
-          workspace: 'ws-a',
-          status: 'needs_you',
-          lastActivityAt: '2026-12-20T05:00:00.000Z',
-          blockedOnMeCount: 1,
-          blockedOnMeSummary: [birchSpruceCard.summary],
-        }),
-      ],
-    };
-    const spruceHtml = renderToStaticMarkup(
-      <FluidProvider>
-        <WorkstreamsView
-          settlingThreadIds={{}}
-          onSettle={() => {}}
-          snapshot={wsSnap}
-          workspaceFilter="all"
-          onJumpToCard={() => {}}
-          onSnapshot={() => {}}
-          onNewWorkstream={() => {}}
-          nowMs={Date.parse('2026-12-20T04:00:00.000Z')}
-        />
-      </FluidProvider>
-    );
-    expect(spruceHtml).toContain('Release coordination');
-    expect(spruceHtml).toContain('Multi item stream');
 
     // 6. Codex R8 H3 & M1: context changes flag row stale, buildSelections sends expectedContext, buildExpectedReplyItems includes context
     const ctxCard = makeCard({

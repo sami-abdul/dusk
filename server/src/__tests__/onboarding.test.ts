@@ -1,0 +1,1188 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../config.js';
+import { Store } from '../db.js';
+import { createApp } from '../index.js';
+import {
+  maintenanceToAutomationPatch,
+  OnboardingAwarePushService,
+  quietHoursToPkt,
+  timeZoneOffsetMinutes,
+} from '../onboarding/apply.js';
+import { encodeQr, qrRows, type QrMatrix } from '../onboarding/qr.js';
+import { buildPairPayload, installLinksFromEnv, toStateDto } from '../onboarding/routes.js';
+import {
+  applyClusterOverrides,
+  assertReadOnlySql,
+  buildMaintenanceCandidates,
+  chooseSmartDefault,
+  clusterIdFor,
+  OnboardingScanner,
+  syntheticClusters,
+} from '../onboarding/scanner.js';
+import {
+  alertAllows,
+  coercePreferences,
+  hasEstablishedUsage,
+  OnboardingConflictError,
+  OnboardingStore,
+} from '../onboarding/store.js';
+import { defaultOnboardingPreferences, onboardingStatePatchSchema, type WorkspaceCluster } from '../onboarding/types.js';
+import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
+import { PushService } from '../services/push.js';
+import type { InboxCard, RuntimeConfig, SubscriptionStatus } from '../types.js';
+
+const NOW = new Date('2026-12-20T10:00:00.000Z');
+let directory: string;
+const file = (name: string) => path.join(directory, name);
+
+beforeEach(() => {
+  directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-onboarding-'));
+  fs.writeFileSync(file('fixture.json'), JSON.stringify({ t3EnvironmentId: 'fixture' }));
+  vi.stubEnv('COMMAND_INBOX_CONFIG', file('fixture.json'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+function testConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
+  return {
+    ...loadConfig(),
+    t3DataDir: directory,
+    t3HistoryBin: file('missing-reader'),
+    t3CliBin: file('missing-cli'),
+    excludeThreadTitlePatterns: ['^Morning brief$'],
+    metaThreadTitlePatterns: ['^Status digest$'],
+    ...overrides,
+  };
+}
+
+function clockStore(start = NOW) {
+  let current = new Date(start);
+  const store = new Store(':memory:');
+  const onboarding = new OnboardingStore(store, { now: () => current });
+  return {
+    store,
+    onboarding,
+    advance(ms: number) {
+      current = new Date(current.getTime() + ms);
+    },
+  };
+}
+
+describe('onboarding store: install detection', () => {
+  it('auto-starts a brand-new install and hides the mobile pill while onboarding is due', () => {
+    const { store, onboarding } = clockStore();
+    const record = onboarding.read();
+    expect(record).toMatchObject({ installKind: 'fresh', status: 'not_started', currentStep: 1, autoStart: true });
+    const dto = toStateDto(record, { localT3Detected: true, hostLabel: 'devbox' });
+    expect(dto.shouldAutoStart).toBe(true);
+    expect(dto.mobile.showPill).toBe(false);
+    expect(dto.preferences).toEqual(defaultOnboardingPreferences());
+    expect(dto.preferences.alerts.routineAgentTurnsMuted).toBe(true);
+    store.close();
+  });
+
+  it.each([
+    ['recorded T3 coverage', (s: Store) => s.setMeta('t3_coverage', '{}')],
+    [
+      'an audit entry',
+      (s: Store) =>
+        s.db
+          .prepare('INSERT INTO audit_log (id, action, target_type, target_id, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+          .run('a1', 'resolve', 'card', 'c1', 'Resolved', NOW.toISOString()),
+    ],
+    ['a finished sync', (s: Store) => s.setMeta('last_synced_at', NOW.toISOString())],
+    [
+      'a push subscription',
+      (s: Store) =>
+        s.db
+          .prepare('INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at) VALUES (?, ?, ?, ?)')
+          .run('https://fcm.googleapis.com/x', 'k', 'a', NOW.toISOString()),
+    ],
+  ])('never takes over the screen of an existing install that holds %s', (_label, seed) => {
+    const dbPath = file('existing.sqlite');
+    const first = new Store(dbPath);
+    seed(first);
+    first.close();
+
+    const store = new Store(dbPath);
+    const onboarding = new OnboardingStore(store);
+    const dto = toStateDto(onboarding.read(), { localT3Detected: false, hostLabel: 'devbox' });
+    expect(dto.installKind).toBe('existing');
+    expect(dto.shouldAutoStart).toBe(false);
+    expect(dto.status).toBe('not_started');
+    // Existing operators still get the gentle mobile nudge.
+    expect(dto.mobile.showPill).toBe(true);
+    store.close();
+  });
+
+  it('treats settings written at startup as no usage, and remembers its first answer', () => {
+    const dbPath = file('fresh.sqlite');
+    const store = new Store(dbPath);
+    store.setMeta('automation_settings', '{}');
+    expect(hasEstablishedUsage(store.db)).toBe(false);
+    const onboarding = new OnboardingStore(store);
+    expect(onboarding.read().installKind).toBe('fresh');
+    // The first sync lands after onboarding decided. A restart must not flip the answer.
+    store.setMeta('last_synced_at', NOW.toISOString());
+    store.close();
+
+    const reopened = new Store(dbPath);
+    const again = new OnboardingStore(reopened);
+    expect(again.read()).toMatchObject({ installKind: 'fresh', autoStart: true });
+    reopened.close();
+  });
+
+  it('lets fixtures that seed after startup keep onboarding closed', () => {
+    const store = new Store(':memory:');
+    const onboarding = new OnboardingStore(store, { autoStartFreshInstall: false });
+    expect(onboarding.read()).toMatchObject({ installKind: 'fresh', autoStart: false });
+    store.close();
+  });
+});
+
+describe('onboarding store: draft, commit, replay', () => {
+  it('saves drafts, merges partial edits and moves into progress', () => {
+    const { store, onboarding } = clockStore();
+    const before = onboarding.read();
+    const after = onboarding.patch({ currentStep: 2, quietHours: { start: '23:00' }, alerts: { urgentFailures: false } });
+    expect(after.status).toBe('in_progress');
+    expect(after.currentStep).toBe(2);
+    expect(after.version).toBe(before.version + 1);
+    expect(after.preferences.quietHours).toEqual({ enabled: true, start: '23:00', end: '08:00', timezone: null });
+    expect(after.preferences.alerts).toEqual({ humanBlockingAsks: true, urgentFailures: false, routineAgentTurnsMuted: true });
+    // Drafts never take effect.
+    expect(after.committedPreferences).toBeNull();
+    store.close();
+  });
+
+  it('dismissing the mobile nudge alone does not start onboarding', () => {
+    const { store, onboarding } = clockStore();
+    const after = onboarding.patch({ mobileNudgeDismissed: true });
+    expect(after.status).toBe('not_started');
+    expect(after.mobileNudgeDismissed).toBe(true);
+    store.close();
+  });
+
+  it('rejects a stale write from another window', () => {
+    const { store, onboarding } = clockStore();
+    const { version } = onboarding.read();
+    onboarding.patch({ currentStep: 2, expectedVersion: version });
+    expect(() => onboarding.patch({ currentStep: 3, expectedVersion: version })).toThrow(OnboardingConflictError);
+    expect(onboarding.read().currentStep).toBe(2);
+    store.close();
+  });
+
+  it('refuses a write that names no version once setup was saved, except the two that cannot undo anything', () => {
+    const { store, onboarding } = clockStore();
+    // The first write of a new install may leave the version out.
+    const first = onboarding.patch({ currentStep: 2 });
+    expect(first.version).toBe(1);
+    // After that, a write without a version could undo another window's choices, so it is refused.
+    expect(() => onboarding.patch({ quietHours: { start: '23:00' } })).toThrow(OnboardingConflictError);
+    expect(() => onboarding.patch({ currentStep: 3 })).toThrow(OnboardingConflictError);
+    expect(() => onboarding.complete({ preferences: { alerts: { urgentFailures: false } } })).toThrow(OnboardingConflictError);
+    expect(() => onboarding.complete({})).toThrow(OnboardingConflictError);
+    expect(onboarding.read()).toMatchObject({ version: 1, currentStep: 2, committedPreferences: null });
+    expect(onboarding.read().preferences.quietHours.start).toBe(defaultOnboardingPreferences().quietHours.start);
+    // Hiding the phone reminder and a skip that sends no choices cannot undo anything.
+    expect(onboarding.patch({ mobileNudgeDismissed: true }).mobileNudgeDismissed).toBe(true);
+    expect(onboarding.complete({ skipped: true }).record.status).toBe('skipped');
+    // A skip that carries choices still needs the version.
+    expect(() => onboarding.complete({ skipped: true, preferences: { alerts: { urgentFailures: false } } }))
+      .toThrow(OnboardingConflictError);
+    store.close();
+  });
+
+  it('keeps a finished setup finished when a window opened earlier skips afterwards', () => {
+    const { store, onboarding, advance } = clockStore();
+    const draft = onboarding.patch({ currentStep: 4 });
+    const done = onboarding.complete({ expectedVersion: draft.version });
+    advance(60_000);
+    const late = onboarding.complete({ skipped: true });
+    expect(late.record).toMatchObject({ status: 'completed', completedAt: done.record.completedAt });
+    expect(late.record.committedPreferences).toEqual(done.committed);
+    store.close();
+  });
+
+  it('commits the draft on completion and keeps the earlier commit on skip', () => {
+    const { store, onboarding } = clockStore();
+    const draft = onboarding.patch({ maintenanceModel: { rulesOnly: true } });
+    const done = onboarding.complete({ preferences: { alerts: { humanBlockingAsks: false } }, expectedVersion: draft.version });
+    expect(done.committedChanged).toBe(true);
+    expect(done.record).toMatchObject({ status: 'completed', autoStart: false, currentStep: 5 });
+    expect(done.committed?.maintenanceModel).toEqual({ rulesOnly: true });
+    expect(done.committed?.alerts.humanBlockingAsks).toBe(false);
+    expect(done.record.completedAt).toBe(NOW.toISOString());
+
+    const replay = onboarding.reset();
+    expect(replay).toMatchObject({ status: 'not_started', currentStep: 1, autoStart: true, completedAt: null });
+    // The replay starts from what is in force, which stays in force until completion.
+    expect(replay.preferences).toEqual(done.committed);
+    onboarding.patch({ alerts: { humanBlockingAsks: true }, expectedVersion: replay.version });
+    const skipped = onboarding.complete({ skipped: true });
+    expect(skipped.committedChanged).toBe(false);
+    expect(skipped.record.status).toBe('skipped');
+    expect(skipped.record.committedPreferences?.alerts.humanBlockingAsks).toBe(false);
+    expect(toStateDto(skipped.record, { localT3Detected: true, hostLabel: 'x' }).shouldAutoStart).toBe(false);
+    store.close();
+  });
+
+  it('skipping a first run commits nothing', () => {
+    const { store, onboarding } = clockStore();
+    const result = onboarding.complete({ skipped: true, mobileNudgeDismissed: true });
+    expect(result.committed).toBeNull();
+    expect(result.record).toMatchObject({ status: 'skipped', mobileNudgeDismissed: true, autoStart: false });
+    store.close();
+  });
+
+  it('never writes outside its own tables', () => {
+    const { store, onboarding } = clockStore();
+    const tables = () =>
+      Object.fromEntries(
+        (store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'onboarding_%'`).all() as {
+          name: string;
+        }[]).map(({ name }) => [name, store.db.prepare(`SELECT COUNT(*) AS n FROM ${name}`).get()])
+      );
+    const before = tables();
+    const draft = onboarding.patch({ currentStep: 3, workspaceOverrides: [{ clusterId: 'ws:a', label: 'Alpha' }] });
+    onboarding.complete({ expectedVersion: draft.version });
+    onboarding.reset();
+    onboarding.issuePairCode(600);
+    expect(tables()).toEqual(before);
+    store.close();
+  });
+
+  it('reads damaged rows field by field', () => {
+    const { store, onboarding } = clockStore();
+    store.db
+      .prepare('UPDATE onboarding_state SET draft_json = ?, status = ?, install_kind = ? WHERE id = 1')
+      .run(JSON.stringify({ quietHours: { start: '25:00' }, alerts: { urgentFailures: false } }), 'bogus', 'bogus');
+    const record = onboarding.read();
+    expect(record.status).toBe('not_started');
+    // Unknown install kind reads as existing, so a damaged row never takes over the screen.
+    expect(record.installKind).toBe('existing');
+    expect(record.preferences.quietHours).toEqual(defaultOnboardingPreferences().quietHours);
+    expect(record.preferences.alerts.urgentFailures).toBe(false);
+    store.db.prepare('UPDATE onboarding_state SET draft_json = ? WHERE id = 1').run('{not json');
+    expect(onboarding.read().preferences).toEqual(defaultOnboardingPreferences());
+    expect(coercePreferences(null)).toEqual(defaultOnboardingPreferences());
+    store.close();
+  });
+
+  it('validates patches: times, zones, workspace names and merge loops', () => {
+    const bad = [
+      { quietHours: { start: '24:00' } },
+      { quietHours: { timezone: 'Mars/Olympus' } },
+      { currentStep: 6 },
+      { workspaceOverrides: [{ clusterId: 'ws:a', label: '   ' }] },
+      { workspaceOverrides: [{ clusterId: 'ws:a', label: 'x'.repeat(41) }] },
+      { workspaceOverrides: [{ clusterId: 'ws:a', label: 'bad\u0007name' }] },
+      { workspaceOverrides: [{ clusterId: 'ws:a', mergeInto: 'ws:a' }] },
+      {
+        workspaceOverrides: [
+          { clusterId: 'ws:a', mergeInto: 'ws:b' },
+          { clusterId: 'ws:b', mergeInto: 'ws:a' },
+        ],
+      },
+      { maintenanceModel: { rulesOnly: false, providerInstanceId: 'x y', model: 'm', effort: null } },
+      { connectorIntents: { oauth: ['dropbox'] } },
+      { unknownField: true },
+    ];
+    for (const body of bad) expect(onboardingStatePatchSchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    const good = onboardingStatePatchSchema.parse({
+      quietHours: { timezone: 'Europe/London' },
+      workspaceOverrides: [{ clusterId: 'ws:a', label: '  Payments   API ' }],
+      connectorIntents: { oauth: ['github', 'github', 'linear'] },
+    });
+    expect(good.workspaceOverrides?.[0].label).toBe('Payments API');
+    expect(good.connectorIntents?.oauth).toEqual(['github', 'linear']);
+  });
+});
+
+describe('onboarding store: mobile pairing codes', () => {
+  it('redeems a code once, by QR token or typed short code', () => {
+    const { store, onboarding } = clockStore();
+    const first = onboarding.issuePairCode(600);
+    expect(first.shortCode).toMatch(/^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$/);
+    expect(first.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Only hashes are stored.
+    const raw = JSON.stringify(store.db.prepare('SELECT * FROM onboarding_pair_codes').all());
+    expect(raw).not.toContain(first.token);
+    expect(raw).not.toContain(first.shortCode);
+
+    expect(onboarding.redeemPairCode(first.token)).toBe(true);
+    expect(onboarding.redeemPairCode(first.token)).toBe(false);
+    expect(onboarding.read().mobilePaired).toBe(true);
+
+    const second = onboarding.issuePairCode(600);
+    expect(onboarding.redeemPairCode(second.shortCode.toLowerCase().replace('-', ' '))).toBe(true);
+    store.close();
+  });
+
+  it('revokes older codes on reissue and refuses expired ones', () => {
+    const { store, onboarding, advance } = clockStore();
+    const first = onboarding.issuePairCode(600);
+    const second = onboarding.issuePairCode(600);
+    expect(onboarding.redeemPairCode(first.token)).toBe(false);
+    expect(onboarding.activePairCode()?.id).toBe(second.id);
+    advance(601_000);
+    expect(onboarding.activePairCode()).toBeNull();
+    expect(onboarding.redeemPairCode(second.token)).toBe(false);
+    expect(onboarding.redeemPairCode('')).toBe(false);
+    expect(onboarding.redeemPairCode('x'.repeat(500))).toBe(false);
+    // Day-old rows are purged on the next issue.
+    advance(25 * 3_600_000);
+    onboarding.issuePairCode(600);
+    expect((store.db.prepare('SELECT COUNT(*) AS n FROM onboarding_pair_codes').get() as { n: number }).n).toBe(1);
+    expect(onboarding.read().mobilePaired).toBe(false);
+    store.close();
+  });
+
+  it('marks the phone paired without making the setup window\'s draft look stale', () => {
+    const { store, onboarding } = clockStore();
+    const saved = onboarding.patch({ currentStep: 2, expectedVersion: 0 });
+    const code = onboarding.issuePairCode(600);
+    expect(onboarding.redeemPairCode(code.shortCode)).toBe(true);
+    expect(onboarding.read()).toMatchObject({ mobilePaired: true, version: saved.version });
+    // The setup window still holds the version it saved with, and its next save goes through.
+    expect(onboarding.patch({ currentStep: 3, expectedVersion: saved.version })).toMatchObject({ currentStep: 3, mobilePaired: true });
+
+    // A row deleted by hand is recreated before the flag is set.
+    store.db.exec('DELETE FROM onboarding_state');
+    expect(onboarding.redeemPairCode(onboarding.issuePairCode(600).token)).toBe(true);
+    expect(onboarding.read().mobilePaired).toBe(true);
+    store.close();
+  });
+
+  it('builds a payload with the host and the token, URL-encoded', () => {
+    expect(buildPairPayload('https://box.example.ts.net:8470', 'abc_-1')).toBe(
+      'dusk://pair?v=1&host=https%3A%2F%2Fbox.example.ts.net%3A8470&code=abc_-1'
+    );
+  });
+
+  it('reads install links only from https environment values', () => {
+    expect(installLinksFromEnv({})).toEqual({ appStore: null, testFlight: null, android: null });
+    expect(
+      installLinksFromEnv({
+        DUSK_MOBILE_IOS_URL: 'https://apps.example.com/dusk',
+        DUSK_MOBILE_TESTFLIGHT_URL: 'javascript:alert(1)',
+        DUSK_MOBILE_ANDROID_URL: 'http://insecure.example.com',
+      })
+    ).toEqual({ appStore: 'https://apps.example.com/dusk', testFlight: null, android: null });
+  });
+});
+
+describe('committed preferences in the running inbox', () => {
+  it('maps quiet hours in the operator zone to whole PKT hours, growing the window when rounding', () => {
+    const at = new Date('2026-01-15T12:00:00.000Z');
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at)).toEqual({ start: 22, end: 8 });
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at)).toEqual({
+      start: 22,
+      end: 8,
+    });
+    expect(quietHoursToPkt({ enabled: true, start: '17:00', end: '03:00', timezone: 'UTC' }, at)).toEqual({ start: 22, end: 8 });
+    // New York is UTC-5 in January: 22:00 there is 08:00 PKT.
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'America/New_York' }, at)).toEqual({
+      start: 8,
+      end: 18,
+    });
+    // India is PKT+0:30: 22:00 IST is 21:30 PKT, rounded down; 08:00 IST is 07:30 PKT, rounded up.
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Kolkata' }, at)).toEqual({
+      start: 21,
+      end: 8,
+    });
+    expect(quietHoursToPkt({ enabled: false, start: '22:00', end: '08:00', timezone: null }, at)).toEqual({ start: 0, end: 0 });
+    expect(quietHoursToPkt({ enabled: true, start: '09:00', end: '09:00', timezone: null }, at)).toEqual({ start: 0, end: 0 });
+    // A window just short of a day rounds to the whole day, never to equal hours the gate reads as never quiet.
+    const always = { start: 0, end: 24 };
+    expect(quietHoursToPkt({ enabled: true, start: '22:30', end: '22:00', timezone: null }, at)).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '00:00', end: '23:30', timezone: null }, at)).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '21:30', timezone: 'Asia/Kolkata' }, at)).toEqual(always);
+    expect(quietHoursToPkt({ enabled: true, start: '23:30', end: '00:00', timezone: null }, at)).toEqual({ start: 23, end: 0 });
+    expect(timeZoneOffsetMinutes('America/New_York', new Date('2026-07-01T12:00:00.123Z'))).toBe(-240);
+  });
+
+  it('maps the maintenance choice to automation settings, with rules-only clearing the model', () => {
+    expect(maintenanceToAutomationPatch(null)).toBeNull();
+    expect(maintenanceToAutomationPatch({ rulesOnly: true })).toEqual({ provider: '', model: '', effort: null });
+    expect(
+      maintenanceToAutomationPatch({ rulesOnly: false, providerInstanceId: 'slot', model: 'small-model', effort: 'low' })
+    ).toEqual({ provider: 'slot', model: 'small-model', effort: 'low' });
+  });
+
+  it('gates Tier-1 pushes on the committed alert toggles only', async () => {
+    const prefs = defaultOnboardingPreferences();
+    expect(alertAllows(prefs.alerts, 'decision')).toBe(true);
+    const muted = { ...prefs.alerts, humanBlockingAsks: false, urgentFailures: false };
+    expect(alertAllows(muted, 'decision')).toBe(false);
+    expect(alertAllows(muted, 'auth_grant')).toBe(false);
+    expect(alertAllows(muted, 'outbound_draft')).toBe(false);
+    expect(alertAllows(muted, 'failed_run')).toBe(false);
+    expect(alertAllows(muted, 'connector_alert')).toBe(false);
+    expect(alertAllows(muted, 'pr_review')).toBe(true);
+
+    const store = new Store(':memory:');
+    const config = testConfig({ quietHoursPkt: { start: 22, end: 7 } });
+    let committed: ReturnType<typeof defaultOnboardingPreferences> | null = null;
+    const push = new OnboardingAwarePushService(store, config, null, { committedPreferences: () => committed });
+    const base = vi.spyOn(PushService.prototype, 'notifyForCard').mockResolvedValue(true);
+    const card = { kind: 'decision' } as InboxCard;
+
+    expect(await push.notifyForCard(card, NOW)).toBe(true);
+    expect(config.quietHoursPkt).toEqual({ start: 22, end: 7 });
+
+    committed = { ...prefs, alerts: muted };
+    expect(await push.notifyForCard(card, NOW)).toBe(false);
+    expect(base).toHaveBeenCalledTimes(1);
+
+    committed = { ...prefs, quietHours: { enabled: true, start: '23:00', end: '06:00', timezone: null } };
+    expect(await push.notifyForCard(card, NOW)).toBe(true);
+    expect(config.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    store.close();
+  });
+});
+
+// A T3 projection with the columns the scan reads.
+function makeT3Db(dbFile: string): DatabaseSync {
+  const db = new DatabaseSync(dbFile);
+  db.exec(`
+    CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, deleted_at TEXT, archived_at TEXT);
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
+      updated_at TEXT NOT NULL, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL);
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, role TEXT NOT NULL,
+      created_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+  `);
+  const project = db.prepare('INSERT INTO projection_projects (project_id, title) VALUES (?, ?)');
+  project.run('p1', 'Payments API');
+  project.run('p2', 'Mobile Checkout');
+  project.run('p3', 'Payments API');
+  const thread = db.prepare(
+    `INSERT INTO orchestration_v2_projection_threads
+       (thread_id, project_id, title, updated_at, archived_at, deleted_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  const user = JSON.stringify({ createdBy: 'user' });
+  const at = '2026-12-19T09:00:00.000Z';
+  const add = (id: string, projectId: string, title: string, payload = user, archived: string | null = null, deleted: string | null = null) =>
+    thread.run(id, projectId, title, at, archived, deleted, payload);
+  add('t1', 'p1', 'Refund webhooks');
+  add('t2', 'p1', 'Ledger export');
+  add('t3', 'p1', 'Currency rounding');
+  add('t4', 'p2', 'Apple Pay sheet');
+  add('t5', 'p2', 'Release 4.2');
+  add('t6', 'p3', 'Payouts retry');
+  add('t7', 'gone', 'Loose thread');
+  add('t8', 'p1', 'Morning brief');
+  add('t9', 'p1', 'Old spike', user, '2026-12-01T00:00:00.000Z');
+  add('t10', 'p2', 'Settled work', JSON.stringify({ createdBy: 'user', settledAt: '2026-12-10T00:00:00.000Z' }));
+  add('t11', 'p2', 'Deleted', user, null, '2026-12-02T00:00:00.000Z');
+  add('thread:subagent:s1', 'p1', 'Worker');
+  add('thread:project:p1', 'p1', 'Project home');
+  add('t12', 'p1', 'Child', JSON.stringify({ createdBy: 'user', lineage: { parentThreadId: 't1' } }));
+  add('t13', 'p2', 'Scheduled', JSON.stringify({ createdBy: 'automation' }));
+  const message = db.prepare(
+    'INSERT INTO orchestration_v2_projection_messages (message_id, thread_id, role, created_at, payload_json) VALUES (?, ?, ?, ?, ?)'
+  );
+  // t3: an ask buried under a later turn, never answered.
+  message.run('m1', 't3', 'user', '2026-12-19T08:00:00.000Z', '{"text":"start"}');
+  message.run('m2', 't3', 'assistant', '2026-12-19T09:00:00.000Z', '{"text":"NEEDS YOU: pick a rounding mode"}');
+  message.run('m3', 't3', 'assistant', '2026-12-19T09:30:00.000Z', '{"text":"Meanwhile I cleaned up tests"}');
+  // t5: the ask was answered.
+  message.run('m4', 't5', 'assistant', '2026-12-19T09:00:00.000Z', '{"text":"NEEDS YOU: ship 4.2?"}');
+  message.run('m5', 't5', 'user', '2026-12-19T09:10:00.000Z', '{"text":"yes"}');
+  message.run('m6', 't5', 'assistant', '2026-12-19T09:20:00.000Z', '{"text":"Shipping"}');
+  return db;
+}
+
+const emptyStore = { listCards: () => [] as InboxCard[], listSubscriptions: () => [] as SubscriptionStatus[], getMeta: () => null };
+
+describe('onboarding scan preview', () => {
+  it('summarises T3 without writing to it, and groups threads by project', async () => {
+    const t3File = file('t3.sqlite');
+    const t3 = makeT3Db(t3File);
+    const hash = () => crypto.createHash('sha256').update(fs.readFileSync(t3File)).digest('hex');
+    const before = hash();
+    const changesBefore = (t3.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+    const queries: string[] = [];
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      now: () => NOW,
+      runSql: async <T>(query: string) => {
+        queries.push(query);
+        try {
+          return { rows: t3.prepare(query).all() as T[], error: null };
+        } catch (err) {
+          return { rows: [], error: String(err) };
+        }
+      },
+    });
+
+    const preview = await scanner.preview();
+    expect(preview).toMatchObject({ source: 'live', readOnly: true, t3Connected: true });
+    expect(preview.totals).toEqual({
+      userThreads: 7,
+      buriedAsks: 1,
+      excluded: { subagents: 4, settled: 1, archived: 1, filtered: 1, total: 7 },
+    });
+    expect(preview.clusters.map((c) => [c.id, c.label, c.threadCount, c.buriedAskCount, c.projectCount])).toEqual([
+      ['ws:payments-api', 'Payments API', 4, 1, 2],
+      ['ws:mobile-checkout', 'Mobile Checkout', 2, 0, 1],
+      ['ws:unsorted', 'Unsorted', 1, 0, 0],
+    ]);
+
+    // Nothing in T3 changed, and every statement was a plain SELECT.
+    expect((t3.prepare('SELECT total_changes() AS n').get() as { n: number }).n).toBe(changesBefore);
+    t3.close();
+    expect(hash()).toBe(before);
+    expect(queries.length).toBeGreaterThan(0);
+    for (const q of queries) expect(() => assertReadOnlySql(q)).not.toThrow();
+  });
+
+  it('serves a short-lived cache, applies overrides per request and refreshes on demand', async () => {
+    let calls = 0;
+    let nowMs = NOW.getTime();
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      now: () => new Date(nowMs),
+      runSql: async <T>(query: string) => {
+        calls++;
+        if (query.includes('GROUP BY bucket')) return { rows: [{ bucket: 'active', n: 2 }] as T[], error: null };
+        return {
+          rows: [
+            { thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha' },
+            { thread_id: 'b', project_id: 'p2', title: 'B', project_title: 'Beta' },
+          ] as T[],
+          error: null,
+        };
+      },
+    });
+    const first = await scanner.preview();
+    expect(first.source).toBe('live');
+    const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:beta', mergeInto: 'ws:alpha', label: 'Ignored' }] });
+    expect(merged.source).toBe('cached');
+    expect(merged.clusters).toEqual([
+      { id: 'ws:alpha', label: 'Alpha', suggestedLabel: 'Alpha', threadCount: 2, buriedAskCount: 0, projectCount: 2, mergedFrom: ['ws:beta'] },
+    ]);
+    expect(calls).toBe(2);
+    await scanner.preview({ refresh: true });
+    expect(calls).toBe(4);
+    nowMs += 21_000;
+    expect((await scanner.preview()).source).toBe('live');
+    expect(calls).toBe(6);
+  });
+
+  it('uses the synced inbox for buried asks once a sync has run', async () => {
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: {
+        listCards: () =>
+          [
+            { threadId: 'a', buriedTurns: 3 },
+            { threadId: 'a', buriedTurns: 1 },
+            { threadId: 'b', buriedTurns: 0 },
+            { threadId: 'zz', buriedTurns: 4 },
+          ] as InboxCard[],
+        listSubscriptions: () => [],
+        getMeta: (key: string) => (key === 'last_synced_at' ? NOW.toISOString() : null),
+      },
+      getCatalog: async () => [],
+      now: () => NOW,
+      runSql: async <T>(query: string) =>
+        query.includes('GROUP BY bucket')
+          ? { rows: [{ bucket: 'active', n: 2 }] as T[], error: null }
+          : {
+              rows: [
+                { thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha', last_ask_at: null },
+                { thread_id: 'b', project_id: 'p1', title: 'B', project_title: 'Alpha' },
+              ] as T[],
+              error: null,
+            },
+    });
+    const preview = await scanner.preview();
+    expect(preview.totals.buriedAsks).toBe(2);
+    expect(preview.clusters[0]).toMatchObject({ id: 'ws:alpha', threadCount: 2, buriedAskCount: 2 });
+  });
+
+  it('falls back to a plain thread list on an older T3, and to a sample without T3', async () => {
+    const seen: string[] = [];
+    const older = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async <T>(query: string) => {
+        seen.push(query);
+        if (query.includes('GROUP BY bucket')) return { rows: [] as T[], error: null };
+        if (query.includes('orchestration_v2_projection_messages')) return { rows: [] as T[], error: 'no such table' };
+        return { rows: [{ thread_id: 'a', project_id: 'p', title: 'A', project_title: 'Alpha' }] as T[], error: null };
+      },
+    });
+    const partial = await older.preview();
+    expect(partial.source).toBe('live');
+    expect(partial.totals.userThreads).toBe(1);
+    expect(partial.notes.join(' ')).toMatch(/buried asks are not counted/);
+    expect(seen).toHaveLength(3);
+
+    const offline = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => {
+        throw new Error('down');
+      },
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+    });
+    const sample = await offline.preview();
+    expect(sample).toMatchObject({ source: 'synthetic', t3Connected: false, readOnly: true });
+    expect(sample.clusters.map((c) => c.label)).toEqual(['Payments API', 'Mobile Checkout', 'Design System']);
+    expect(sample.totals.userThreads).toBe(15);
+    expect(sample.maintenance.smartDefault).toEqual({ rulesOnly: true });
+    expect(sample.notes.join(' ')).toMatch(/sample/);
+  });
+
+  it('previews the paired machines\' live threads when t3-history cannot answer', async () => {
+    let lists = [
+      { environmentId: 'env-build', label: 'Build server', threads: [{ id: 'a', title: 'Fix login' }, { id: 'b', title: 'Morning brief' }] },
+      { environmentId: 'env-lab', label: 'Home lab', threads: [{ id: 'c', title: 'Upgrade disks' }, { id: 'd', title: 'Tune backups' }] },
+      { environmentId: 'env-idle', label: 'Laptop', threads: [] },
+    ];
+    const scanner = new OnboardingScanner({
+      config: testConfig(),
+      store: emptyStore,
+      getCatalog: async () => [],
+      runSql: async () => ({ rows: [], error: 't3-history sql failed' }),
+      machineThreads: () => lists,
+      cacheTtlMs: 0,
+    });
+    const preview = await scanner.preview();
+    expect(preview).toMatchObject({ source: 'live', t3Connected: true, readOnly: true });
+    expect(preview.clusters.map(({ id, label, threadCount, buriedAskCount }) => ({ id, label, threadCount, buriedAskCount }))).toEqual([
+      { id: 'ws:home-lab', label: 'Home lab', threadCount: 2, buriedAskCount: 0 },
+      { id: 'ws:build-server', label: 'Build server', threadCount: 1, buriedAskCount: 0 },
+    ]);
+    expect(preview.totals).toEqual({
+      userThreads: 3, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 1, total: 1 },
+    });
+    expect(preview.notes.join(' ')).toMatch(/paired machines/);
+    // Merges still apply to the machines' clusters.
+    const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:build-server', mergeInto: 'ws:home-lab' }] });
+    expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab', threadCount: 3, mergedFrom: ['ws:build-server'] }]);
+
+    // No machine has listed a thread: the sample, as before.
+    lists = [{ environmentId: 'env-idle', label: 'Laptop', threads: [] }];
+    expect(await scanner.preview({ refresh: true })).toMatchObject({ source: 'synthetic', t3Connected: false });
+  });
+
+  it('refuses any statement that could write', () => {
+    for (const sql of [
+      'UPDATE orchestration_v2_projection_threads SET title = 1',
+      "SELECT 1; DELETE FROM projection_projects",
+      'WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x',
+      'ATTACH DATABASE "/tmp/x" AS y',
+      'PRAGMA writable_schema = 1',
+      'REPLACE INTO t VALUES (1)',
+      'select 1 from t where 1 = 1 ; drop table t',
+    ]) {
+      expect(() => assertReadOnlySql(sql), sql).toThrow();
+    }
+    expect(() => assertReadOnlySql("SELECT 'DELETE; UPDATE', updated_at FROM t WHERE title LIKE '%DROP%'")).not.toThrow();
+  });
+
+  it('applies renames and merge chains, ignoring merges into clusters that are gone', () => {
+    const clusters: WorkspaceCluster[] = syntheticClusters();
+    const out = applyClusterOverrides(clusters, [
+      { clusterId: 'ws:design-system', label: 'Design', mergeInto: 'ws:mobile-checkout' },
+      { clusterId: 'ws:mobile-checkout', mergeInto: 'ws:payments-api' },
+      { clusterId: 'ws:payments-api', label: 'Payments' },
+      { clusterId: 'ws:missing', label: 'Nope' },
+    ]);
+    expect(out).toEqual([
+      {
+        id: 'ws:payments-api',
+        label: 'Payments',
+        suggestedLabel: 'Payments API',
+        threadCount: 15,
+        buriedAskCount: 4,
+        projectCount: 3,
+        mergedFrom: ['ws:design-system', 'ws:mobile-checkout'],
+      },
+    ]);
+    // The input is not mutated.
+    expect(clusters[0].label).toBe('Payments API');
+    expect(applyClusterOverrides(clusters, [{ clusterId: 'ws:design-system', mergeInto: 'ws:gone' }])).toHaveLength(3);
+    expect(clusterIdFor('  Payments API ')).toBe('ws:payments-api');
+    expect(clusterIdFor('日本語')).toMatch(/^ws:h-[0-9a-f]{12}$/);
+  });
+});
+
+function provider(id: string, driver: string, models: string[], overrides: Partial<ProviderCatalogEntry> = {}): ProviderCatalogEntry {
+  return {
+    providerInstanceId: id,
+    driver,
+    displayName: id.toUpperCase(),
+    shortBadge: id.slice(0, 2).toUpperCase(),
+    accentColor: null,
+    enabled: true,
+    status: 'ok',
+    models: models.map((m) => ({
+      id: m,
+      label: m,
+      options: [
+        {
+          id: 'effort',
+          label: 'Effort',
+          defaultValue: 'high',
+          values: ['low', 'medium', 'high'].map((value) => ({ value, label: value })),
+        },
+      ],
+    })),
+    ...overrides,
+  };
+}
+
+function subscription(providerId: string, fiveHourPct: number | null, sevenDayPct: number | null, extra: Partial<SubscriptionStatus> = {}) {
+  return {
+    id: providerId,
+    name: providerId,
+    provider: 'claude',
+    providerId,
+    state: 'can_serve',
+    canServe: true,
+    quotaExhausted: false,
+    fiveHourPct,
+    sevenDayPct,
+    fiveHourResetsAt: null,
+    sevenDayResetsAt: null,
+    runs24h: 0,
+    failedRuns24h: 0,
+    routingOrder: null,
+    isLastResort: false,
+    updatedAt: NOW.toISOString(),
+    ...extra,
+  } as SubscriptionStatus;
+}
+
+describe('maintenance model smart default', () => {
+  const providers = [
+    provider('busy', 'claudeAgent', ['big-model', 'small-haiku']),
+    provider('roomy', 'codex', ['gpt-large', 'gpt-mini']),
+    provider('empty', 'claude', ['x-model']),
+    provider('other', 'antigravity', ['gem-flash']),
+    provider('off', 'claudeAgent', ['m'], { enabled: false }),
+    provider('gone', 'claudeAgent', ['m'], { status: 'signed_out' }),
+    provider('nobin', 'claudeAgent', ['m']),
+  ];
+  const subs = [subscription('busy', 80, 40), subscription('roomy', 10, 30), subscription('empty', 20, 20, { quotaExhausted: true })];
+  const canRun = (id: string) => id !== 'nobin';
+
+  it('offers only providers that can run maintenance, with quota headroom and light defaults', () => {
+    const candidates = buildMaintenanceCandidates(providers, subs, canRun);
+    expect(candidates.map((c) => c.providerInstanceId)).toEqual(['busy', 'roomy', 'empty']);
+    expect(candidates[0]).toMatchObject({
+      recommendedModel: 'small-haiku',
+      recommendedEffort: 'low',
+      effortOptionId: 'effort',
+      quota: { headroomPct: 20, healthy: false, exhausted: false },
+    });
+    expect(candidates[1]).toMatchObject({ recommendedModel: 'gpt-mini', quota: { headroomPct: 70, healthy: true } });
+    expect(candidates[2].quota).toMatchObject({ exhausted: true, healthy: false });
+  });
+
+  it('picks the healthy provider with the most headroom, keeps a working current choice, else rules-only', () => {
+    const candidates = buildMaintenanceCandidates(providers, subs, canRun);
+    expect(chooseSmartDefault(candidates).smartDefault).toEqual({
+      rulesOnly: false,
+      providerInstanceId: 'roomy',
+      model: 'gpt-mini',
+      effort: 'low',
+    });
+    expect(chooseSmartDefault(candidates, { provider: 'busy', model: 'big-model', effort: 'high' })).toEqual({
+      smartDefault: { rulesOnly: false, providerInstanceId: 'busy', model: 'big-model', effort: 'high' },
+      reason: 'Keeps the maintenance model you already use.',
+    });
+    const unhealthy = candidates.filter((c) => !c.quota.healthy);
+    expect(chooseSmartDefault(unhealthy).smartDefault).toEqual({ rulesOnly: true });
+    expect(chooseSmartDefault([]).reason).toMatch(/No subscription on this host/);
+  });
+});
+
+/** Reads a version 1 to 6 symbol back: format bits, codewords, Reed-Solomon check and the byte payload. */
+function decodeSmallQr(m: QrMatrix): string {
+  const { size, version, modules } = m;
+  const dark = (x: number, y: number) => modules[y][x];
+  // Format bits around the top-left finder, least significant first, then the BCH check.
+  const formatBit = (i: number) =>
+    i <= 5 ? dark(8, i) : i === 6 ? dark(8, 7) : i === 7 ? dark(8, 8) : i === 8 ? dark(7, 8) : dark(14 - i, 8);
+  let format = 0;
+  for (let i = 0; i < 15; i++) if (formatBit(i)) format |= 1 << i;
+  const raw = format ^ 0x5412;
+  let rem = raw >> 10;
+  for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
+  expect(((raw >> 10) << 10) | (rem & 0x3ff)).toBe(raw);
+  const eccBits = raw >> 13;
+  const mask = (raw >> 10) & 7;
+  expect(mask).toBe(m.mask);
+  expect({ 1: 'L', 0: 'M', 3: 'Q', 2: 'H' }[eccBits]).toBe(m.errorCorrection);
+
+  const align = version === 1 ? [] : [6, 4 * version + 10];
+  const isFunction = (x: number, y: number) => {
+    if (x === 6 || y === 6) return true;
+    if ((x < 9 && y < 9) || (x >= size - 8 && y < 9) || (x < 9 && y >= size - 8)) return true;
+    for (const ay of align)
+      for (const ax of align) {
+        if ((ax === 6 && ay === 6) || (ax === 6 && ay === size - 7) || (ax === size - 7 && ay === 6)) continue;
+        if (Math.abs(x - ax) <= 2 && Math.abs(y - ay) <= 2) return true;
+      }
+    return false;
+  };
+  const masks = [
+    (x: number, y: number) => (x + y) % 2 === 0,
+    (_x: number, y: number) => y % 2 === 0,
+    (x: number) => x % 3 === 0,
+    (x: number, y: number) => (x + y) % 3 === 0,
+    (x: number, y: number) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+    (x: number, y: number) => ((x * y) % 2) + ((x * y) % 3) === 0,
+    (x: number, y: number) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+    (x: number, y: number) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+  ];
+  const bits: number[] = [];
+  let upward = true;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let v = 0; v < size; v++) {
+      const y = upward ? size - 1 - v : v;
+      for (let j = 0; j < 2; j++) {
+        const x = right - j;
+        if (isFunction(x, y)) continue;
+        bits.push(Number(dark(x, y) !== masks[mask](x, y)));
+      }
+    }
+    upward = !upward;
+  }
+  const codewords: number[] = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) codewords.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+
+  // Block layout for the sizes the tests use: [total codewords, blocks, ECC per block].
+  const layout: Record<string, [number, number, number]> = {
+    '1M': [26, 1, 10],
+    '1H': [26, 1, 17],
+    '6M': [172, 4, 16],
+  };
+  const [total, blocks, eccLen] = layout[`${version}${m.errorCorrection}`];
+  const dataLen = total / blocks - eccLen;
+  const dataBlocks = Array.from({ length: blocks }, (_, b) => Array.from({ length: dataLen }, (_, i) => codewords[i * blocks + b]));
+  const eccBlocks = Array.from({ length: blocks }, (_, b) =>
+    Array.from({ length: eccLen }, (_, i) => codewords[dataLen * blocks + i * blocks + b])
+  );
+  const exp: number[] = [];
+  const log: number[] = new Array(256).fill(0);
+  for (let i = 0, x = 1; i < 255; i++, x = x & 0x80 ? ((x << 1) ^ 0x11d) & 0xff : x << 1) {
+    exp[i] = x;
+    log[x] = i;
+  }
+  const mul = (a: number, b: number) => (a && b ? exp[(log[a] + log[b]) % 255] : 0);
+  for (let b = 0; b < blocks; b++) {
+    const word = [...dataBlocks[b], ...eccBlocks[b]];
+    for (let i = 0; i < eccLen; i++) {
+      let syndrome = 0;
+      for (const c of word) syndrome = mul(syndrome, exp[i]) ^ c;
+      expect(syndrome).toBe(0);
+    }
+  }
+  const data = dataBlocks.flat();
+  const stream = data.flatMap((byte) => Array.from({ length: 8 }, (_, i) => (byte >> (7 - i)) & 1));
+  const read = (from: number, len: number) => parseInt(stream.slice(from, from + len).join(''), 2);
+  expect(read(0, 4)).toBe(0b0100);
+  const count = read(4, 8);
+  const bytes = Uint8Array.from({ length: count }, (_, i) => read(12 + i * 8, 8));
+  return new TextDecoder().decode(bytes);
+}
+
+describe('QR encoder', () => {
+  it('produces standard symbols that decode back to the text', () => {
+    for (const [text, ecc] of [
+      ['A', 'M'],
+      ['Dusk', 'H'],
+      ['AAAAAAAAAAAAAA', 'M'],
+    ] as const) {
+      const matrix = encodeQr(text, { errorCorrection: ecc });
+      expect(matrix.version).toBe(1);
+      expect(decodeSmallQr(matrix)).toBe(text);
+    }
+    const payload = buildPairPayload('http://127.0.0.1:8470', 'A'.repeat(43));
+    const pairing = encodeQr(payload, { errorCorrection: 'M' });
+    expect(pairing).toMatchObject({ version: 6, size: 41 });
+    expect(decodeSmallQr(pairing)).toBe(payload);
+    // Every forced mask still decodes.
+    for (let mask = 0; mask < 8; mask++) expect(decodeSmallQr(encodeQr('Dusk', { errorCorrection: 'H', mask }))).toBe('Dusk');
+  });
+
+  it('draws the finder patterns and grows with the payload', () => {
+    const rows = qrRows(encodeQr('x'.repeat(300), { errorCorrection: 'M' }));
+    const size = rows.length;
+    const finder = ['1111111', '1000001', '1011101', '1011101', '1011101', '1000001', '1111111'];
+    for (let i = 0; i < 7; i++) {
+      expect(rows[i].slice(0, 7)).toBe(finder[i]);
+      expect(rows[i].slice(size - 7)).toBe(finder[i]);
+      expect(rows[size - 7 + i].slice(0, 7)).toBe(finder[i]);
+    }
+    expect(() => encodeQr('x'.repeat(3000))).toThrow(RangeError);
+  });
+});
+
+describe('onboarding API', () => {
+  type Server = Awaited<ReturnType<typeof createApp>>;
+  let server: Server | null = null;
+
+  const start = (options: { dbPath?: string; autoStart?: boolean; reader?: string; apiToken?: string } = {}) =>
+    createApp({
+      disableTimer: true,
+      dbPath: options.dbPath ?? ':memory:',
+      uploadsDir: file('uploads'),
+      onboardingAutoStart: options.autoStart,
+      configOverride: {
+        t3DataDir: directory,
+        t3HistoryBin: options.reader ?? file('missing-reader'),
+        t3CliBin: file('missing-cli'),
+        vaultDir: directory,
+        apiToken: options.apiToken ?? null,
+        workspaces: [],
+        operatorNames: ['Operator'],
+        excludeThreadTitlePatterns: [],
+        metaThreadTitlePatterns: [],
+        tailscaleUrl: 'https://box.example.ts.net',
+        quietHoursPkt: { start: 22, end: 7 },
+      },
+    });
+
+  afterEach(async () => {
+    await server?.app.close();
+    server = null;
+  });
+
+  const inject = (method: 'GET' | 'POST' | 'PATCH', url: string, payload?: unknown) =>
+    server!.app.inject({ method, url, ...(payload === undefined ? {} : { payload: payload as Record<string, unknown> }) });
+
+  it('reports a fresh install as due, and a fixture start as closed', async () => {
+    server = await start();
+    const res = await inject('GET', '/api/onboarding/state');
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toContain('no-store');
+    const { state } = res.json();
+    expect(state).toMatchObject({
+      status: 'not_started',
+      installKind: 'fresh',
+      shouldAutoStart: true,
+      currentStep: 1,
+      environment: { localT3Detected: false },
+    });
+    expect(typeof state.environment.hostLabel).toBe('string');
+    await server.app.close();
+
+    server = await start({ autoStart: false });
+    expect((await inject('GET', '/api/onboarding/state')).json().state.shouldAutoStart).toBe(false);
+  });
+
+  it('leaves an upgraded install alone', async () => {
+    const dbPath = file('live.sqlite');
+    const seeded = new Store(dbPath);
+    seeded.setMeta('last_synced_at', NOW.toISOString());
+    seeded.close();
+    server = await start({ dbPath });
+    const { state } = (await inject('GET', '/api/onboarding/state')).json();
+    expect(state).toMatchObject({ installKind: 'existing', shouldAutoStart: false, mobile: { showPill: true } });
+  });
+
+  it('saves drafts, refuses bad input and stale versions', async () => {
+    server = await start();
+    const bad = await inject('PATCH', '/api/onboarding/state', { quietHours: { start: '7pm' } });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toMatch(/Quiet/);
+    const ok = await inject('PATCH', '/api/onboarding/state', { currentStep: 3, expectedVersion: 0 });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().state).toMatchObject({ status: 'in_progress', currentStep: 3, version: 1 });
+    const stale = await inject('PATCH', '/api/onboarding/state', { currentStep: 4, expectedVersion: 0 });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().state.version).toBe(1);
+    // A write that names no version is refused the same way, with the state the server holds.
+    const blind = await inject('PATCH', '/api/onboarding/state', { currentStep: 4 });
+    expect(blind.statusCode).toBe(409);
+    expect(blind.json().state).toMatchObject({ version: 1, currentStep: 3 });
+    const blindFinish = await inject('POST', '/api/onboarding/complete', { preferences: { alerts: { urgentFailures: false } } });
+    expect(blindFinish.statusCode).toBe(409);
+    expect((await inject('GET', '/api/onboarding/state')).json().state).toMatchObject({ version: 1, status: 'in_progress' });
+  });
+
+  it('applies committed choices to automation and quiet hours, and replays without losing them', async () => {
+    server = await start();
+    const done = await inject('POST', '/api/onboarding/complete', {
+      preferences: {
+        maintenanceModel: { rulesOnly: false, providerInstanceId: 'slot', model: 'small-model', effort: 'low' },
+        quietHours: { enabled: true, start: '23:00', end: '06:00', timezone: 'Asia/Karachi' },
+      },
+    });
+    expect(done.statusCode).toBe(200);
+    expect(done.json()).toMatchObject({ applied: true, applyError: null, state: { status: 'completed', shouldAutoStart: false } });
+    const automation = (await inject('GET', '/api/automation/settings')).json().settings;
+    expect(automation).toMatchObject({ provider: 'slot', model: 'small-model', effort: 'low' });
+    expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    expect((await inject('GET', '/api/snapshot')).json().pushStatus.quietHoursPkt).toEqual({ start: 23, end: 6 });
+
+    const replay = (await inject('POST', '/api/onboarding/reset')).json().state;
+    expect(replay).toMatchObject({ status: 'not_started', shouldAutoStart: true, currentStep: 1 });
+    expect(replay.committedPreferences.maintenanceModel.model).toBe('small-model');
+    expect(server.config.quietHoursPkt).toEqual({ start: 23, end: 6 });
+
+    const finished = await inject('POST', '/api/onboarding/complete', {
+      preferences: { maintenanceModel: { rulesOnly: true } }, expectedVersion: replay.version,
+    });
+    expect(finished.statusCode).toBe(200);
+    expect((await inject('GET', '/api/automation/settings')).json().settings).toMatchObject({ provider: '', model: '' });
+  });
+
+  it('a skipped run changes nothing in the inbox', async () => {
+    server = await start();
+    const before = (await inject('GET', '/api/automation/settings')).json().settings;
+    const res = await inject('POST', '/api/onboarding/complete', {
+      skipped: true,
+      preferences: { maintenanceModel: { rulesOnly: true }, quietHours: { enabled: false } },
+    });
+    expect(res.json().state).toMatchObject({ status: 'skipped', committedPreferences: null });
+    expect((await inject('GET', '/api/automation/settings')).json().settings.provider).toBe(before.provider);
+    expect(server.config.quietHoursPkt).toEqual({ start: 22, end: 7 });
+  });
+
+  it('previews the import read-only, with a sample when T3 is absent', async () => {
+    server = await start();
+    const changes = () => (server!.store.db.prepare('SELECT total_changes() AS n').get() as { n: number }).n;
+    const version = (await inject('GET', '/api/onboarding/state')).json().state.version;
+    const before = changes();
+    const res = await inject('POST', '/api/onboarding/scan-preview', {
+      workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
+    });
+    expect(res.statusCode).toBe(200);
+    const { preview } = res.json();
+    expect(preview).toMatchObject({ source: 'synthetic', readOnly: true, t3Connected: false });
+    expect(preview.clusters[0]).toMatchObject({ id: 'ws:payments-api', threadCount: 10, mergedFrom: ['ws:design-system'] });
+    expect(changes()).toBe(before);
+    expect((await inject('GET', '/api/onboarding/state')).json().state.version).toBe(version);
+    expect((await inject('POST', '/api/onboarding/scan-preview', { refresh: 'yes' })).statusCode).toBe(400);
+  });
+
+  it('reads a live T3 through the history reader', async () => {
+    const reader = file('reader.sh');
+    fs.writeFileSync(reader, '#!/bin/sh\necho "[]"\n', { mode: 0o700 });
+    server = await start({ reader });
+    const { preview } = (await inject('POST', '/api/onboarding/scan-preview', {})).json();
+    expect(preview).toMatchObject({ source: 'live', t3Connected: true, totals: { userThreads: 0 } });
+  });
+
+  it('issues short-lived pairing codes with a scannable QR, rate limited', async () => {
+    server = await start();
+    const res = await inject('POST', '/api/onboarding/mobile-pair-code', {});
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toContain('no-store');
+    const { session } = res.json();
+    expect(session.shortCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    expect(session.ttlSeconds).toBe(600);
+    expect(Date.parse(session.expiresAt) - Date.now()).toBeGreaterThan(590_000);
+    expect(session.payload).toMatch(/^dusk:\/\/pair\?v=1&host=https%3A%2F%2Fbox\.example\.ts\.net&code=[A-Za-z0-9_-]{43}$/);
+    expect(session.qr.modules).toHaveLength(session.qr.size);
+    expect(session.qr.size).toBe(17 + 4 * session.qr.version);
+    expect(session.qr.svgDataUri).toMatch(/^data:image\/svg\+xml;base64,/);
+    expect(Buffer.from(session.qr.svgDataUri.split(',')[1], 'base64').toString()).toContain('<svg');
+    expect(session.install).toEqual({ appStore: null, testFlight: null, android: null });
+    for (let i = 0; i < 5; i++) expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(200);
+    expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(429);
+  });
+
+  it('pairs a phone once by code without a session, and refuses replayed, replaced and expired codes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    const token = 'operator-api-token-for-tests';
+    server = await start({ apiToken: token });
+    const authed = (method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) =>
+      server!.app.inject({ method, url, headers: { authorization: `Bearer ${token}` }, ...(payload ? { payload } : {}) });
+    const redeem = (code: unknown) => inject('POST', '/api/onboarding/mobile-pair-redeem', { code });
+    const issue = async () => (await authed('POST', '/api/onboarding/mobile-pair-code', {})).json().session;
+    const secretOf = (payload: string) => new URL(payload).searchParams.get('code')!;
+
+    // Issuing a code and reading state still need the session; only the redeem is open.
+    expect((await inject('POST', '/api/onboarding/mobile-pair-code', {})).statusCode).toBe(401);
+    expect((await inject('GET', '/api/onboarding/state')).statusCode).toBe(401);
+    expect((await inject('GET', '/api/onboarding/mobile-pair-redeem')).statusCode).toBe(401);
+    const before = (await authed('GET', '/api/onboarding/state')).json().state;
+    expect(before.mobile.paired).toBe(false);
+
+    const first = await issue();
+    const paired = await redeem(first.shortCode.toLowerCase());
+    expect(paired.statusCode).toBe(200);
+    expect(paired.headers['cache-control']).toContain('no-store');
+    expect(paired.json()).toEqual({ ok: true, paired: true });
+    expect(paired.body).not.toContain(token);
+    const after = (await authed('GET', '/api/onboarding/state')).json().state;
+    expect(after.mobile.paired).toBe(true);
+    expect(after.version).toBe(before.version);
+
+    // Replay: the same code, typed or scanned, works once.
+    expect((await redeem(first.shortCode)).statusCode).toBe(400);
+    expect((await redeem(secretOf(first.payload))).statusCode).toBe(400);
+
+    // Replacement: a newer code retires the older one.
+    const older = await issue();
+    const newer = await issue();
+    const refused = await redeem(secretOf(older.payload));
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json()).toMatchObject({ ok: false, error: expect.stringMatching(/new code/) });
+    expect((await redeem(secretOf(newer.payload))).statusCode).toBe(200);
+
+    // Expiry: ten minutes and the code is gone.
+    const late = await issue();
+    vi.setSystemTime(new Date(NOW.getTime() + 601_000));
+    expect((await redeem(secretOf(late.payload))).statusCode).toBe(400);
+
+    // Bad bodies never reach the store.
+    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', {})).statusCode).toBe(400);
+    expect((await redeem('   ')).statusCode).toBe(400);
+    expect((await redeem('x'.repeat(129))).statusCode).toBe(400);
+    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: 'ABCD-EFGH', token })).statusCode).toBe(400);
+  });
+
+  it('allows ten redeem attempts a minute across the host', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    server = await start();
+    const { session } = (await inject('POST', '/api/onboarding/mobile-pair-code', {})).json();
+    for (let i = 0; i < 10; i++) {
+      expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: `WRONG-${i}` })).statusCode).toBe(400);
+    }
+    // The eleventh is refused before the store sees it, so even the right code waits.
+    const limited = await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: session.shortCode });
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json().error).toMatch(/Wait a minute/);
+    expect((await inject('GET', '/api/onboarding/state')).json().state.mobile.paired).toBe(false);
+
+    vi.setSystemTime(new Date(NOW.getTime() + 61_000));
+    expect((await inject('POST', '/api/onboarding/mobile-pair-redeem', { code: session.shortCode })).statusCode).toBe(200);
+  });
+
+  it('dismisses the mobile pill without touching the flow', async () => {
+    server = await start({ autoStart: false });
+    expect((await inject('GET', '/api/onboarding/state')).json().state.mobile.showPill).toBe(true);
+    const { state } = (await inject('PATCH', '/api/onboarding/state', { mobileNudgeDismissed: true })).json();
+    expect(state).toMatchObject({ status: 'not_started', mobile: { nudgeDismissed: true, showPill: false } });
+  });
+});

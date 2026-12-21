@@ -1,0 +1,109 @@
+import { z } from 'zod';
+import {
+  ROUTE_KINDS, type EnvironmentPatch, type EnvironmentRoute, type HostStatus, type PairRequest, type RouteHealth,
+  type RouteKind, type T3Environment,
+} from '@dusk/shared/types';
+import {
+  environmentIdSchema, environmentNameSchema, environmentPatchSchema, environmentRouteSchema, machineKindSchema,
+  pairingCredentialSchema, pairRequestSchema, routeKindSchema, t3EnvironmentSchema,
+} from '@dusk/shared/schemas';
+
+// The records the browser sees are shared contracts (`@dusk/shared`). The rest of this file models
+// T3's own protocol, which only the server speaks.
+export type { HostStatus, PairRequest, RouteKind };
+export type Route = EnvironmentRoute;
+export type Environment = T3Environment;
+export type Patch = EnvironmentPatch;
+export type Health = RouteHealth;
+export const routeOrder = ROUTE_KINDS;
+export const routeKind = routeKindSchema;
+export const environmentId = environmentIdSchema;
+export const threadId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9:%._/-]{0,511}$/);
+const displayName = environmentNameSchema;
+export const machineKind = machineKindSchema;
+export const route = environmentRouteSchema;
+export const environment = t3EnvironmentSchema;
+export const patchRequest = environmentPatchSchema;
+export const pairingCredential = pairingCredentialSchema;
+export const pairRequest = pairRequestSchema;
+export const descriptor = z.object({
+  environmentId, label: displayName, serverVersion: z.string().max(100).optional(), platform: z.object({ machine: z.string().optional() }),
+  orchestrationProtocolVersion: z.literal(2).optional(),
+});
+export type Descriptor = z.infer<typeof descriptor>;
+const token = z.string().min(1).max(16384).regex(/^[!-~]+$/);
+export const authSession = z.object({
+  token, expiresAt: z.number(), scopes: z.array(z.string()), proofKey: z.string().optional(),
+});
+export type AuthSession = z.infer<typeof authSession>;
+export const ticket = z.object({ ticket: token, expiresAt: z.string().datetime() });
+export const dispatchPayload = z.object({
+  environmentId, threadId, text: z.string().trim().min(1).max(64000),
+  requestId: z.string().uuid(), confirmed: z.literal(true),
+}).strict();
+export type Dispatch = z.infer<typeof dispatchPayload>;
+
+// Pick fields at the wire boundary. Server config also contains private paths and account metadata.
+export const pending = z.object({
+  id: threadId, kind: z.string().max(100), createdAt: z.string(), userOnly: z.boolean().optional(),
+});
+export const message = z.object({
+  id: threadId, text: z.string(), role: z.enum(['user', 'assistant', 'system']), updatedAt: z.string(),
+  createdAt: z.string().optional(), createdBy: z.string().optional(), runId: z.string().nullish(),
+  streaming: z.boolean().optional(),
+});
+// Who started a thread and where it hangs. The local reader uses the same fields to keep agent-made
+// threads out of the inbox, so a paired machine must not drop them at the wire.
+export const lineage = z.object({
+  parentThreadId: z.string().nullish(), rootThreadId: z.string().nullish(),
+  relationshipToParent: z.string().nullish(),
+}).nullish();
+export const shellThread = z.object({
+  id: threadId, title: z.string(), updatedAt: z.string(), status: z.string(),
+  providerInstanceId: z.string(), modelSelection: z.object({ model: z.string() }),
+  createdBy: z.string().nullish(), parentThreadId: z.string().nullish(), lineage,
+  delegatedFrom: z.unknown().optional(),
+  activeRunId: threadId.nullish(), latestRunId: z.string().max(512).nullish(), latestRunStartedAt: z.string().nullish(),
+  latestVisibleMessage: message.nullish(), pendingRuntimeRequest: pending.nullish(),
+  latestUserAuthoredMessageAt: z.string().nullish(),
+  itemCount: z.number().optional(), runningSubagentCount: z.number().optional(),
+  archivedAt: z.string().nullish(), settledAt: z.string().nullish(), deletedAt: z.string().nullish(),
+  snoozedUntil: z.string().nullish(),
+});
+export type ShellThread = z.infer<typeof shellThread>;
+export type Message = z.infer<typeof message>;
+export const provider = z.object({
+  instanceId: z.string(), driver: z.string(), displayName: z.string().optional(),
+  enabled: z.boolean(), status: z.string(), auth: z.object({ status: z.string() }).optional(),
+  models: z.array(z.object({ slug: z.string(), name: z.string() })).default([]),
+});
+export type Provider = z.infer<typeof provider>;
+export const runtimeRequest = pending.extend({ status: z.string() });
+export const run = z.object({ id: threadId, status: z.string(), startedAt: z.string().nullish() });
+export const projection = z.object({
+  // The origin fields come along so a reply can check, on a fresh read, that a person started the thread.
+  thread: shellThread.pick({
+    id: true, title: true, archivedAt: true, settledAt: true, deletedAt: true,
+    createdBy: true, parentThreadId: true, lineage: true, delegatedFrom: true,
+  }).optional(),
+  messages: z.array(message).default([]), runtimeRequests: z.array(runtimeRequest).default([]),
+  runs: z.array(run).default([]),
+});
+export const streamEvent = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('snapshot'), threads: z.array(shellThread) }),
+  z.object({ type: z.literal('thread.updated'), thread: shellThread }),
+  z.object({ type: z.literal('thread.removed'), threadId }),
+  z.object({ type: z.literal('catalog'), providers: z.array(provider) }),
+  z.object({ type: z.literal('message.updated'), threadId, message }),
+  z.object({ type: z.literal('runtime-request.updated'), threadId, request: runtimeRequest }),
+  z.object({ type: z.literal('run.updated'), threadId, run }),
+  z.object({ type: z.literal('queue.updated'), threadId, run }),
+  z.object({ type: z.literal('projection'), threadId, projection }),
+]);
+export type StreamEvent = z.infer<typeof streamEvent>;
+export class HostError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
+export class AuthError extends HostError {
+  constructor() { super('T3 rejected the session. Pair this machine again.', 403); }
+}

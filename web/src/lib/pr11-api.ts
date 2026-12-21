@@ -281,6 +281,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
           lastStatus: 'idle',
           lastSummary: null,
           lastError: null,
+          lastDurationMs: null,
         });
       } else if (val && typeof val === 'object') {
         const t = val as Record<string, unknown>;
@@ -334,7 +335,7 @@ export function normalizeAutomationSettings(raw: unknown): AutomationSettingsSta
       trigger:
         rec.trigger === 'manual' || rec.trigger === 'scheduled' || rec.trigger === 'run_all'
           ? rec.trigger
-          : undefined,
+          : 'scheduled', // Older records did not say. Nothing in the app shows it.
       startedAt,
       finishedAt: typeof rec.finishedAt === 'string' ? rec.finishedAt : null,
       status: normalizeRunStatus(rec.status),

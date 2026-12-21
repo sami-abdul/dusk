@@ -1,0 +1,602 @@
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from '@/components/liquid-glass/glass-toast';
+import { ConnectorsStep } from '../ConnectorsStep';
+import { ConnectT3Step } from '../ConnectT3Step';
+import { ImportPreviewStep } from '../ImportPreviewStep';
+import { OnboardingFlow, SAVE_DELAY_MS } from '../OnboardingFlow';
+import { onboardingApi } from '../onboarding-api';
+import {
+  defaultOnboardingPreferences,
+  type OnboardingFinish,
+  type OnboardingMode,
+  type OnboardingStateDto,
+  type OnboardingStatePatch,
+} from '../onboarding-types';
+import { useOnboardingSources } from '../live-sources';
+import { QuietHoursMobileStep } from '../QuietHoursMobileStep';
+import { SampleInboxStep } from '../SampleInboxStep';
+import { useOnboardingController, type OnboardingController } from '../useOnboardingController';
+import { scanResult, stateDto } from './fixtures';
+import { byAttr, byType, call, click, mount, press, reply, settle, stubWindow, target, unmountAll, type Mounted } from './harness';
+
+const http = vi.fn<typeof fetch>();
+let win: ReturnType<typeof stubWindow>;
+
+type Handler = (body: Record<string, unknown> | undefined) => Response | Promise<Response>;
+
+function route(handlers: Record<string, Handler>) {
+  http.mockImplementation(async (url, init) => {
+    const name = `${init?.method ?? 'GET'} ${String(url)}`;
+    const handler = handlers[name];
+    if (!handler) throw new Error(`Unexpected request ${name}`);
+    return handler(init?.body ? JSON.parse(String(init.body)) : undefined);
+  });
+}
+
+// Onboarding writes leave one at a time across the app, so a test that holds a response open must
+// let it go, or every later test's writes wait behind it.
+const held: Array<() => void> = [];
+
+function hold(): { response: Promise<Response>; release: (res: Response) => void } {
+  let release!: (res: Response) => void;
+  const response = new Promise<Response>((resolve) => { release = resolve; });
+  held.push(() => release(reply({ ok: false, error: 'released after the test' }, 503)));
+  return { response, release };
+}
+
+function sent(name: string): Record<string, unknown>[] {
+  return http.mock.calls
+    .filter(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}` === name)
+    .map(([, init]) => JSON.parse(String(init?.body ?? '{}')));
+}
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', http);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  win = stubWindow();
+  vi.spyOn(toast, 'success').mockReturnValue('success');
+  vi.spyOn(toast, 'error').mockReturnValue('error');
+});
+
+afterEach(async () => {
+  for (const release of held.splice(0)) release();
+  await unmountAll();
+  http.mockReset();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('the setup flow', () => {
+  const completed = stateDto({ status: 'completed', shouldAutoStart: false, currentStep: 5 });
+  let done: OnboardingFinish[];
+  const onToggleTheme = vi.fn();
+
+  beforeEach(() => {
+    done = [];
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult() }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+  });
+
+  const mountFlow = (mode: OnboardingMode, state: OnboardingStateDto | null = stateDto()) =>
+    mount(() => OnboardingFlow({ mode, state, dark: false, onToggleTheme, onDone: (r) => done.push(r) }));
+
+  const step = (flow: Mounted) => byAttr(flow.view(), 'data-onb-step')['data-onb-step'];
+
+  it('walks a first run through all five screens and commits every choice once', async () => {
+    vi.useFakeTimers();
+    const flow = await mountFlow('first-run');
+    expect(flow.markup()).toContain('1 of 5');
+    expect(flow.markup()).toContain('Sample inbox');
+
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    expect(step(flow)).toBe(2);
+    // The scan starts on the connect screen and asks for raw workspaces.
+    expect(sent('POST /api/onboarding/scan-preview')).toEqual([{ workspaceOverrides: [], refresh: false }]);
+    await settle();
+
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    // One draft save: the step and the smart default together.
+    expect(sent('PATCH /api/onboarding/state')).toEqual([
+      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, expectedVersion: 1 },
+    ]);
+
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    const importStep = byType(flow.view(), ImportPreviewStep);
+    expect(importStep.scan).toMatchObject({ status: 'ready' });
+    await call(importStep.onPrefsChange, { workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }] });
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    await call(byType(flow.view(), ConnectorsStep).onPrefsChange, { connectorIntents: { oauth: ['github'] } });
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    expect(flow.markup()).toContain('5 of 5');
+
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect(commit).toEqual({
+      preferences: {
+        maintenanceModel: scanResult().maintenance.smartDefault,
+        quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+        alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
+        workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
+        connectorIntents: { reuseT3: [], oauth: ['github'], mcpFileImportRequested: false },
+      },
+      expectedVersion: 1,
+    });
+    expect(done).toEqual([{ outcome: 'completed', state: completed, applied: true, applyError: null }]);
+
+    // Draft saves still waiting are dropped: the commit already carried them.
+    const before = sent('PATCH /api/onboarding/state').length;
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS * 4));
+    expect(sent('PATCH /api/onboarding/state')).toHaveLength(before);
+  });
+
+  it('replays without saving anything', async () => {
+    vi.useFakeTimers();
+    const flow = await mountFlow('preview', stateDto({ status: 'completed', shouldAutoStart: false }));
+    expect(flow.markup()).toContain('Preview');
+    for (const screen of [SampleInboxStep, ConnectT3Step, ImportPreviewStep, ConnectorsStep]) {
+      await settle();
+      await call(byType(flow.view(), screen).onContinue);
+    }
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS * 4));
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    expect(sent('PATCH /api/onboarding/state')).toEqual([]);
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+    expect(done).toMatchObject([{ outcome: 'closed' }]);
+  });
+
+  it('closes a replay from the chrome', async () => {
+    const flow = await mountFlow('preview');
+    await click(byAttr(flow.view(), 'data-onb-close', true));
+    expect(done).toMatchObject([{ outcome: 'closed' }]);
+  });
+
+  it('skips setup without saving the pending draft', async () => {
+    vi.useFakeTimers();
+    const flow = await mountFlow('first-run');
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await click(byAttr(flow.view(), 'data-onb-skip', true));
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS * 4));
+    expect(done).toMatchObject([{ outcome: 'skipped' }]);
+    expect(sent('PATCH /api/onboarding/state')).toEqual([]);
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+  });
+
+  it('resumes a first run at the saved screen and replays from the first', async () => {
+    const saved = stateDto({ status: 'in_progress', currentStep: 4 });
+    const resumed = await mountFlow('first-run', saved);
+    expect(resumed.markup()).toContain('4 of 5');
+    const replay = await mountFlow('preview', saved);
+    expect(replay.markup()).toContain('1 of 5');
+  });
+
+  it('keeps the operator on the last screen when the save fails, then retries', async () => {
+    let fail = true;
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto() }),
+      'POST /api/onboarding/scan-preview': () => reply({ ok: true, preview: scanResult() }),
+      'POST /api/onboarding/complete': () =>
+        fail ? reply({ ok: false, error: 'Database is locked' }, 500) : reply({ ok: true, state: completed, applied: false, applyError: 'later' }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(byType(flow.view(), QuietHoursMobileStep)).toMatchObject({ finishing: false, finishError: 'Database is locked' });
+    expect(done).toEqual([]);
+    fail = false;
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(done).toMatchObject([{ outcome: 'completed', applied: false, applyError: 'later' }]);
+  });
+
+  it('finishes only after a draft save on its way has landed, naming the version that save returned', async () => {
+    vi.useFakeTimers();
+    const save = hold();
+    route({
+      'PATCH /api/onboarding/state': () => save.response,
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state')).toEqual([
+      { alerts: { urgentFailures: false }, expectedVersion: 1 },
+    ]);
+
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    // The commit waits behind the save, so the save cannot land after it and undo it.
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+    expect(done).toEqual([]);
+
+    await act(async () => save.release(reply({ ok: true, state: stateDto({ status: 'in_progress', currentStep: 5, version: 2 }) })));
+    await settle();
+    expect(sent('POST /api/onboarding/complete')).toMatchObject([{ expectedVersion: 2 }]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('sends a refused draft save once more on top of the other window\'s save', async () => {
+    vi.useFakeTimers();
+    let patches = 0;
+    route({
+      'PATCH /api/onboarding/state': () => {
+        patches += 1;
+        return patches === 1
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: stateDto({ status: 'in_progress', version: 7 }) }, 409)
+          : reply({ ok: true, state: stateDto({ status: 'in_progress', currentStep: 5, version: 8 }) });
+      },
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state').map((body) => body.expectedVersion)).toEqual([1, 7]);
+
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(sent('POST /api/onboarding/complete')).toMatchObject([{ expectedVersion: 8 }]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('shows the other window\'s newer choices after a refused save and sends only this window\'s own again', async () => {
+    vi.useFakeTimers();
+    const prefs = defaultOnboardingPreferences();
+    const theirs = stateDto({
+      status: 'in_progress', currentStep: 5, version: 7,
+      preferences: { ...prefs, quietHours: { ...prefs.quietHours, start: '20:00' } },
+    });
+    let patches = 0;
+    route({
+      'PATCH /api/onboarding/state': () => {
+        patches += 1;
+        return patches === 1
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+          : reply({ ok: true, state: { ...theirs, version: 8 } });
+      },
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, {
+      quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: false },
+    });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state')).toEqual([
+      { quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: false }, expectedVersion: 1 },
+      { quietHours: { end: '06:00' }, alerts: { urgentFailures: false }, expectedVersion: 7 },
+    ]);
+    expect(byType(flow.view(), QuietHoursMobileStep).prefs).toMatchObject({
+      quietHours: { start: '20:00', end: '06:00' }, alerts: { urgentFailures: false },
+    });
+  });
+
+  it('says another window changed setup when the finish is refused, then commits on the next try', async () => {
+    let refuse = true;
+    route({
+      'POST /api/onboarding/complete': () =>
+        refuse
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: stateDto({ status: 'in_progress', version: 5 }) }, 409)
+          : reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(byType(flow.view(), QuietHoursMobileStep)).toMatchObject({
+      finishing: false,
+      finishError: 'Setup was changed in another window. Check your choices here, then finish again.',
+    });
+    expect(done).toEqual([]);
+
+    refuse = false;
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(sent('POST /api/onboarding/complete').map((body) => body.expectedVersion)).toEqual([1, 5]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('shows the other window\'s newer choices after a refused finish, and commits them with this window\'s own', async () => {
+    const prefs = defaultOnboardingPreferences();
+    const theirs = stateDto({
+      status: 'in_progress', currentStep: 5, version: 5,
+      preferences: {
+        ...prefs, quietHours: { ...prefs.quietHours, start: '20:00' }, alerts: { ...prefs.alerts, humanBlockingAsks: false },
+      },
+    });
+    let refuse = true;
+    route({
+      'POST /api/onboarding/complete': () =>
+        refuse
+          ? reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)
+          : reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, {
+      quietHours: { start: '23:00', end: '06:00' }, alerts: { urgentFailures: false },
+    });
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    // As after a refused draft: their newer choices show and win, and this window's others stay.
+    expect(byType(flow.view(), QuietHoursMobileStep).prefs).toMatchObject({
+      quietHours: { start: '20:00', end: '06:00' }, alerts: { humanBlockingAsks: false, urgentFailures: false },
+    });
+
+    refuse = false;
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const commits = sent('POST /api/onboarding/complete');
+    expect(commits[0]).toMatchObject({ preferences: { quietHours: { start: '23:00', end: '06:00' } }, expectedVersion: 1 });
+    expect(commits[1]).toMatchObject({
+      preferences: {
+        quietHours: { start: '20:00', end: '06:00' },
+        alerts: { humanBlockingAsks: false, urgentFailures: false, routineAgentTurnsMuted: true },
+      },
+      expectedVersion: 5,
+    });
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('commits the merged choices when a draft save queued ahead of the finish meets another window\'s save', async () => {
+    vi.useFakeTimers();
+    const prefs = defaultOnboardingPreferences();
+    const theirs = stateDto({
+      status: 'in_progress', currentStep: 5, version: 7,
+      preferences: { ...prefs, quietHours: { ...prefs.quietHours, start: '20:00' } },
+    });
+    const save = hold();
+    let patches = 0;
+    route({
+      'PATCH /api/onboarding/state': () => (++patches === 1 ? save.response : reply({ ok: true, state: { ...theirs, version: 8 } })),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mountFlow('first-run', stateDto({ status: 'in_progress', currentStep: 5 }));
+    await call(byType(flow.view(), QuietHoursMobileStep).onPrefsChange, { alerts: { urgentFailures: false } });
+    await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
+    await settle();
+    // The finish waits behind the draft save still on its way.
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    expect(sent('POST /api/onboarding/complete')).toEqual([]);
+
+    await act(async () => save.release(reply({ ok: false, error: 'Setup was changed in another window.', state: theirs }, 409)));
+    await settle();
+    expect(sent('PATCH /api/onboarding/state')).toEqual([
+      { alerts: { urgentFailures: false }, expectedVersion: 1 },
+      { alerts: { urgentFailures: false }, expectedVersion: 7 },
+    ]);
+    // The commit carries the other window's quiet hours, never the stale ones read before the conflict.
+    expect(sent('POST /api/onboarding/complete')).toMatchObject([{
+      preferences: { quietHours: { start: '20:00', end: '08:00' }, alerts: { urgentFailures: false } },
+      expectedVersion: 8,
+    }]);
+    expect(done).toMatchObject([{ outcome: 'completed' }]);
+  });
+
+  it('shows the map\'s choices again when the operator comes back to the connect screen', async () => {
+    const flow = await mount(() => {
+      const sources = useOnboardingSources('first-run');
+      return OnboardingFlow({
+        mode: 'first-run',
+        state: stateDto({ status: 'in_progress', currentStep: 2 }),
+        dark: false,
+        onToggleTheme,
+        onDone: (r) => done.push(r),
+        environmentSelection: sources.selection,
+        onEnvironmentsChange: sources.onEnvironmentsChange,
+      });
+    });
+    await settle();
+    const choice = { routes: { 'env-build': 'lan' as const }, excluded: ['env-lab'] };
+    await call(byType(flow.view(), ConnectT3Step).onEnvironmentsChange!, choice);
+    expect(byType(flow.view(), ConnectT3Step).selection).toEqual(choice);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect(step(flow)).toBe(3);
+    await call(byType(flow.view(), ImportPreviewStep).onBack);
+    expect(step(flow)).toBe(2);
+    expect(byType(flow.view(), ConnectT3Step).selection).toEqual(choice);
+  });
+
+  it('jumps back through the step dashes but not ahead', async () => {
+    const flow = await mountFlow('first-run');
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect(byAttr(flow.view(), 'data-onb-dash', 4).disabled).toBe(true);
+    await click(byAttr(flow.view(), 'data-onb-dash', 1));
+    expect(flow.markup()).toContain('1 of 5');
+    await click(byAttr(flow.view(), 'data-onb-dash', 3));
+    expect(flow.markup()).toContain('3 of 5');
+    await click(byAttr(flow.view(), 'data-onb-theme', true));
+    expect(onToggleTheme).toHaveBeenCalled();
+  });
+
+  it('runs on the keyboard: Space talks on screen 1, Enter moves on, Escape skips', async () => {
+    const flow = await mountFlow('first-run');
+    const demo = () => byType(flow.view(), SampleInboxStep).demo as { state: { view: string; voicePhase: string } };
+
+    await press(win, 'keydown', { key: ' ', code: 'Space', target: target('button') });
+    expect(demo().state.voicePhase).toBe('listening');
+    await press(win, 'keyup', { key: ' ', code: 'Space' });
+    expect(demo().state.voicePhase).toBe('transcribing');
+
+    // Escape on a demo card goes back to the queue, not out of setup.
+    await press(win, 'keydown', { key: 'Escape', target: target('none') });
+    expect(demo().state.view).toBe('list');
+    expect(done).toEqual([]);
+
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(flow.markup()).toContain('3 of 5');
+    // Enter on a button or in a field belongs to that control.
+    await press(win, 'keydown', { key: 'Enter', target: target('button') });
+    await press(win, 'keydown', { key: 'Enter', target: target('input') });
+    expect(flow.markup()).toContain('3 of 5');
+
+    await press(win, 'keydown', { key: 'Escape', target: target('none') });
+    expect(done).toMatchObject([{ outcome: 'skipped' }]);
+  });
+
+  it('moves on with Enter once all three sample tries are done', async () => {
+    const flow = await mountFlow('first-run');
+    const demo = byType(flow.view(), SampleInboxStep).demo as { dispatch: (a: unknown) => void };
+    await act(async () => {
+      demo.dispatch({ type: 'approve' });
+      demo.dispatch({ type: 'voice-start', source: 'tap' });
+      demo.dispatch({ type: 'voice-stop' });
+      demo.dispatch({ type: 'voice-transcribed' });
+      demo.dispatch({ type: 'teach' });
+      demo.dispatch({ type: 'back' });
+    });
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(flow.markup()).toContain('2 of 5');
+  });
+});
+
+describe('when setup opens', () => {
+  let ctl: OnboardingController;
+  const mountController = (enabled = true) =>
+    mount(() => {
+      ctl = useOnboardingController({ enabled });
+      return null;
+    });
+
+  it('opens setup by itself only for a brand-new install', async () => {
+    route({ 'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto() }) });
+    await mountController();
+    await settle();
+    expect(ctl.mode).toBe('first-run');
+    expect(ctl.showPill).toBe(false);
+  });
+
+  it('never sends an upgraded install into setup, and shows the mobile reminder', async () => {
+    const existing = stateDto({
+      installKind: 'existing',
+      shouldAutoStart: false,
+      mobile: { paired: false, nudgeDismissed: false, showPill: true },
+    });
+    route({ 'GET /api/onboarding/state': () => reply({ ok: true, state: existing }) });
+    await mountController();
+    await settle();
+    expect(ctl.mode).toBeNull();
+    expect(ctl.showPill).toBe(true);
+  });
+
+  it('does not ask before the app is signed in', async () => {
+    await mountController(false);
+    await settle();
+    expect(http).not.toHaveBeenCalled();
+  });
+
+  it('opens a replay for ?onboarding=1 and clears the flag on close', async () => {
+    win.location = { search: '?onboarding=1', href: 'http://localhost/inbox?onboarding=1' };
+    route({ 'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto({ installKind: 'existing', shouldAutoStart: false }) }) });
+    await mountController();
+    await settle();
+    expect(ctl.mode).toBe('preview');
+    await call(ctl.finish, { outcome: 'closed', state: null });
+    expect(ctl.mode).toBeNull();
+    expect(win.history.replaceState).toHaveBeenCalledWith(null, '', '/inbox');
+    expect(http).toHaveBeenCalledTimes(1);
+  });
+
+  it('still opens a requested replay when the state cannot be read, and nothing else', async () => {
+    route({ 'GET /api/onboarding/state': () => reply({ ok: false, error: 'boom' }, 500) });
+    await mountController();
+    await settle();
+    expect(ctl.mode).toBeNull();
+    win.location = { search: '?onboarding=1', href: 'http://localhost/?onboarding=1' };
+    await mountController();
+    await settle();
+    expect(ctl.mode).toBe('preview');
+  });
+
+  it('records a skip, and thanks the operator after a commit', async () => {
+    const skipped = stateDto({ status: 'skipped', shouldAutoStart: false, mobile: { paired: false, nudgeDismissed: false, showPill: true } });
+    route({
+      'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto() }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: skipped, applied: true, applyError: null }),
+    });
+    await mountController();
+    await settle();
+    await call(ctl.finish, { outcome: 'skipped', state: null });
+    await settle();
+    expect(sent('POST /api/onboarding/complete')).toEqual([{ skipped: true }]);
+    expect(ctl.mode).toBeNull();
+    expect(ctl.showPill).toBe(true);
+
+    await call(ctl.finish, { outcome: 'completed', state: skipped, applied: true, applyError: null });
+    expect(toast.success).toHaveBeenCalledWith('Setup saved');
+    await call(ctl.finish, { outcome: 'completed', state: skipped, applied: false, applyError: 'Applies on restart' });
+    expect(toast.error).toHaveBeenCalledWith('Setup saved, not applied yet', { description: 'Applies on restart' });
+  });
+
+  it('hides the mobile reminder at once and restores it if saving fails', async () => {
+    const withPill = stateDto({ shouldAutoStart: false, mobile: { paired: false, nudgeDismissed: false, showPill: true } });
+    route({
+      'GET /api/onboarding/state': () => reply({ ok: true, state: withPill }),
+      'PATCH /api/onboarding/state': () =>
+        reply({ ok: true, state: { ...withPill, mobile: { paired: false, nudgeDismissed: true, showPill: false } } }),
+    });
+    await mountController();
+    await settle();
+    await call(ctl.dismissPill);
+    expect(ctl.showPill).toBe(false);
+    await settle();
+    expect(sent('PATCH /api/onboarding/state')).toEqual([{ mobileNudgeDismissed: true }]);
+
+    await mountController();
+    await settle();
+    let release!: (res: Response) => void;
+    http.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)));
+    await call(ctl.dismissPill);
+    expect(ctl.showPill).toBe(false);
+    await act(async () => release(reply({ ok: false, error: 'nope' }, 500)));
+    await settle();
+    expect(ctl.showPill).toBe(true);
+    expect(toast.error).toHaveBeenCalledWith('Could not hide the reminder');
+  });
+
+  it('runs setup again from Settings', async () => {
+    const fresh = stateDto({ status: 'not_started', shouldAutoStart: true, preferences: defaultOnboardingPreferences() });
+    route({
+      'GET /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'completed', shouldAutoStart: false }) }),
+      'POST /api/onboarding/reset': () => reply({ ok: true, state: fresh }),
+    });
+    await mountController();
+    await settle();
+    expect(ctl.mode).toBeNull();
+    await call(ctl.openPreview);
+    expect(ctl.mode).toBe('preview');
+    await call(ctl.finish, { outcome: 'closed', state: null });
+    await call(ctl.restart);
+    expect(sent('POST /api/onboarding/reset')).toEqual([{}]);
+    expect(ctl.mode).toBe('first-run');
+    expect(ctl.state).toEqual(fresh);
+  });
+});
+
+describe('a draft save another window overtook', () => {
+  it('sends nothing more when the other window changed every choice the save held', async () => {
+    const prefs = defaultOnboardingPreferences();
+    const current = stateDto({ status: 'in_progress', version: 3, preferences: { ...prefs, alerts: { ...prefs.alerts, urgentFailures: false } } });
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: false, error: 'Setup was changed in another window.', state: current }, 409),
+    });
+    let patch: OnboardingStatePatch = { alerts: { urgentFailures: true } };
+    let version = 2;
+    const saved = await onboardingApi.patchState(() => ({ ...patch, expectedVersion: version }), {
+      // The flow takes the other window's newer choices out of the patch, and here nothing is left.
+      onConflict: (state) => {
+        patch = {};
+        version = state.version;
+      },
+    });
+    expect(sent('PATCH /api/onboarding/state')).toEqual([{ alerts: { urgentFailures: true }, expectedVersion: 2 }]);
+    expect(saved).toEqual(current);
+  });
+});
