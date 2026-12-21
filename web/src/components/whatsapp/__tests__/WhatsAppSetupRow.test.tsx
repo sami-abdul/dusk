@@ -8,7 +8,7 @@ const render = (node: React.ReactNode) => renderToStaticMarkup(<FluidProvider><u
 
 describe('WhatsApp in setup step 4', () => {
   it('lists WhatsApp with its logo and its own Connect', () => {
-    const html = render(<WhatsAppSetupRow />);
+    const html = render(<WhatsAppSetupRow initialOnMac />);
     expect(html).toContain('data-onb-service="whatsapp"');
     expect(html).toContain('data-onb-connect="whatsapp"');
     expect(html).toContain('Chats you choose on this Mac. Replies open in WhatsApp for you to send.');
@@ -17,15 +17,20 @@ describe('WhatsApp in setup step 4', () => {
   });
 
   it('opens the same panel as Settings', () => {
-    const html = render(<WhatsAppSetupRow initiallyOpen />);
+    const html = render(<WhatsAppSetupRow initialOnMac initiallyOpen />);
     expect(html).toContain('data-whatsapp-panel');
     expect(html).toContain('aria-expanded="true"');
   });
 
   it('saves nothing in a replay of setup', () => {
-    const html = render(<WhatsAppSetupRow initiallyOpen previewText={PREVIEW_TEXT} />);
+    const html = render(<WhatsAppSetupRow initialOnMac initiallyOpen previewText={PREVIEW_TEXT} />);
     expect(html).toContain(PREVIEW_TEXT);
     expect(html).not.toContain('data-whatsapp-panel');
+  });
+
+  it('shows nothing until it knows Dusk runs on a Mac, and nothing off the Mac', () => {
+    expect(render(<WhatsAppSetupRow />)).not.toContain('data-onb-service');
+    expect(render(<WhatsAppSetupRow initialOnMac={false} />)).not.toContain('data-onb-service');
   });
 
   it('counts as connected only with a chat chosen and WhatsApp readable', () => {

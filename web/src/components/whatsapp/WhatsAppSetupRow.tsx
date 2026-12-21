@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WhatsAppStatusResponse } from '@dusk/shared/whatsapp';
 import { whatsappApi } from '@/lib/whatsapp-api';
 import { ServiceLogo } from '@/components/connectors/service-logos';
@@ -11,6 +11,8 @@ export interface WhatsAppSetupRowProps {
   /** Replaced in tests. */
   api?: WhatsAppConnectPanelProps['api'];
   initiallyOpen?: boolean;
+  /** Whether Dusk runs on a Mac, when already known. Replaced in tests. */
+  initialOnMac?: boolean | null;
   /** Told whenever the row turns connected or not, so the step can count it. */
   onConnectedChange?: (connected: boolean) => void;
 }
@@ -19,10 +21,13 @@ export interface WhatsAppSetupRowProps {
  * WhatsApp in setup's tools list. It has no sign-in: Connect opens the same panel as Settings,
  * which asks for the Mac's permission and then for the chats to read.
  */
-export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = false, onConnectedChange }: WhatsAppSetupRowProps) {
+export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = false, initialOnMac = null, onConnectedChange }: WhatsAppSetupRowProps) {
   const [open, setOpen] = useState(initiallyOpen);
   const [saved, setSaved] = useState(false);
-  const [offMac, setOffMac] = useState(false);
+  // Unknown until the first status read: the row stays hidden until then, and if that read fails.
+  const [onMac, setOnMac] = useState<boolean | null>(initialOnMac);
+  // Once the panel has shown a status, it is newer than the row's first read.
+  const panelSpoke = useRef(false);
   const panelId = 'onb-svc-panel-whatsapp';
   const client = api ?? whatsappApi;
   useEffect(() => {
@@ -31,8 +36,8 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
     client.status().then(
       (status) => {
         if (!live) return;
-        setOffMac(status.state === 'not_mac');
-        if (hasChoice(status)) setSaved(true);
+        setOnMac(status.state !== 'not_mac');
+        if (!panelSpoke.current) setSaved(hasChoice(status));
       },
       () => {}
     );
@@ -40,11 +45,15 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
       live = false;
     };
   }, [client]);
+  const onStatus = useCallback((status: WhatsAppStatusResponse) => {
+    panelSpoke.current = true;
+    setSaved(hasChoice(status));
+  }, []);
   useEffect(() => {
-    onConnectedChange?.(saved && !offMac);
-  }, [saved, offMac, onConnectedChange]);
+    onConnectedChange?.(saved && onMac === true);
+  }, [saved, onMac, onConnectedChange]);
   // Off the Mac there is nothing to connect, so setup does not offer it.
-  if (offMac) return null;
+  if (onMac !== true) return null;
   return (
     <li className="onb-svc" data-onb-service="whatsapp" data-status={saved ? 'connected' : 'disconnected'}>
       <div className="onb-svc-row">
@@ -82,12 +91,10 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
           <div id={panelId}>
             <WhatsAppConnectPanel
               api={api}
+              onStatus={onStatus}
               onSaved={(status) => {
-                const chosen = hasChoice(status);
-                setSaved(chosen);
-                if (chosen) setOpen(false);
+                if (hasChoice(status)) setOpen(false);
               }}
-              onDisconnected={() => setSaved(false)}
             />
           </div>
         ))}

@@ -13,11 +13,11 @@ import { connectorsApi } from '@/lib/connectors-api';
 import { ConnectPanel, type ConnectValues } from '../connectors/ConnectPanel';
 import { ServiceLogo } from '../connectors/service-logos';
 import { WhatsAppSetupRow } from '../whatsapp/WhatsAppSetupRow';
-
-/** The services listed after WhatsApp in setup's tools list. */
-const WHATSAPP_GOES_BEFORE: ReadonlySet<string> = new Set(['missive', 'outlook-zoho']);
 import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
+
+/** The services listed after WhatsApp in setup's tools list, as in SETUP_SERVICE_ORDER on the server. */
+const WHATSAPP_GOES_BEFORE: ReadonlySet<string> = new Set(['missive', 'outlook-zoho']);
 
 /** The calls this screen makes. Tests pass their own. */
 /** Shown when Connect is pressed in a replay of setup. */
