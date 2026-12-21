@@ -231,6 +231,22 @@ export class ConnectorHealthMonitor {
   }
 
   /**
+   * Files the recovery alert only while the connector is still on `generation`. A refusal that
+   * reaches here after the user disconnected and linked another account belongs to the old one, and
+   * must not mark the new one expired. Returns whether it filed.
+   */
+  fileRecoveryAlertIfCurrent(
+    connectorId: string,
+    generation: number,
+    reason: 'token_expired' | 'token_revoked',
+    summary?: string
+  ): boolean {
+    if (this.connectorStore.getGeneration(connectorId) !== generation) return false;
+    this.fileRecoveryAlert(connectorId, reason, summary);
+    return true;
+  }
+
+  /**
    * Automatically clears any active recovery alert card once a connector re-authenticates
    * or is explicitly disconnected by the user.
    */

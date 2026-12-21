@@ -1,4 +1,4 @@
-import { readEnvValue } from '../collectors/tracker-credentials.js';
+import { readEnvValue, readTrackerFileKey } from '../collectors/tracker-credentials.js';
 import type { LinkedTrackerAccess } from '../collectors/trackers.js';
 import type { Tracker, TrackerSnapshot } from '../types.js';
 import { attachReviews, readGitHub, type Gh, type GitHubPr } from './github.js';
@@ -77,7 +77,8 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     } catch {
       // A token store that cannot be read leaves the settings files only.
     }
-    const planeFileKey = readKey(config.planeEnvFile, ['PLANE_API_KEY']);
+    // A tracker the person disconnected in Connectors has its settings-file key ignored.
+    const planeFileKey = readTrackerFileKey(config, 'plane', readKey);
     // A linked key goes as its own headers: an API key or an OAuth bearer token.
     const linkedPlaneHeaders = linked?.plane?.headers && Object.keys(linked.plane.headers).length ? linked.plane.headers : null;
     let plane: { key: string | Record<string, string>; config: TrackerConfig } | null = null;
@@ -93,7 +94,7 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       if (planeConfig.planeWorkspaceSlug) plane = { key: { ...linkedPlaneHeaders }, config: planeConfig };
     }
     const linear = enabled('linear') &&
-      (readKey(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) || linked?.linear?.authorization || null);
+      (readTrackerFileKey(config, 'linear', readKey) || linked?.linear?.authorization || null);
     if (plane) {
       const read = plane;
       sources.set('plane', () => readPlane(read.config, read.key, request, deps.plane));
@@ -146,10 +147,15 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     };
   }
 
+  /** Bumped when the keys change, so a read that started before keeps none of its result. */
+  let generation = 0;
+
   function get(force = false) {
     if (pending) return pending;
     if (!force && snapshot && now() < expiresAt) return Promise.resolve(snapshot);
+    const startedIn = generation;
     pending = refresh().then(({ result, cold, retryMs }) => {
+      if (startedIn !== generation) return result;
       snapshot = result;
       expiresAt = now() + retryMs;
       coolUntil = cold ? expiresAt : 0;
@@ -159,8 +165,20 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
     return pending;
   }
 
+  /**
+   * Reads again with the keys as they are now, as after a Disconnect. A read already running started
+   * with the old keys, so its result is not kept; this waits for it and then reads afresh.
+   */
+  function reload(): Promise<SourceSnapshot> {
+    generation++;
+    expiresAt = 0;
+    const running = pending;
+    return (running ? running.then(() => undefined, () => undefined) : Promise.resolve()).then(() => get(true));
+  }
+
   return {
     get,
+    reload,
     /** The last read, however old. Asks the trackers only when there has been none. */
     latest: () => snapshot ? Promise.resolve(snapshot) : get(),
     /**

@@ -357,6 +357,18 @@ export interface AutomationSettingsState {
    * operator: picked on upgrade, moved to another plan, or no plan can serve. Null after the operator picks.
    */
   providerNote: string | null;
+  /**
+   * The plan Dusk would use, offered for one tap while no plan is saved. Nothing is sent to a model
+   * until the person picks; null once a plan is saved or none can serve.
+   */
+  suggestedPlan: AutomationSuggestedPlan | null;
+}
+
+export interface AutomationSuggestedPlan {
+  provider: string;
+  model: string;
+  effort: string | null;
+  displayName: string;
 }
 
 export interface T3Coverage {

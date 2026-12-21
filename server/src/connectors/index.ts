@@ -48,6 +48,8 @@ const BLOCKED_SEND_STATUSES: Partial<Record<ConnectorConnectionStatus, (name: st
 };
 
 export interface CreateConnectorRuntimeOptions {
+  /** Called after the person disconnects a connector, so what read through it can be refreshed. */
+  onDisconnected?: (connectorId: string) => void;
   db: DatabaseSync;
   /** Directory inside Dusk's own user data dir for encrypted vault & key (`null` for in-memory). */
   vaultDir: string | null;
@@ -96,6 +98,7 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     },
     onDisconnected: (connectorId) => {
       healthMonitor.clearRecoveryAlert(connectorId, false);
+      opts.onDisconnected?.(connectorId);
     },
   });
   // The paired T3's MCP list is read from the bridge address set for this service, if any. Without

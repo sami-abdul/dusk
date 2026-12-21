@@ -22,3 +22,10 @@
 
 - [x] 4.1 Tests for the planner, parser migration, scanner, automation failover and the screens
 - [x] 4.2 typecheck, test, build, test:ui and `openspec validate --all --strict`
+
+## 5. Consent and profile (review of main at 29f8b29)
+
+- [x] 5.1 No saved plan: no automatic save, a pick card naming the preselected plan and what tidying sends, a one-tap pick in Settings, fixed rules only until then
+- [x] 5.2 Setup step 3 says tidying sends message text to the chosen plan, and to another plan when it has no room
+- [x] 5.3 Profile guard in the planner, in `resolveProviderHomePath` and in the runner at run time; Settings shows the paused message
+- [x] 5.4 Failing tests first for both, then the gate

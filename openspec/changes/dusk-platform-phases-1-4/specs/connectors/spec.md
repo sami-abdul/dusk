@@ -131,6 +131,18 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 - **WHEN** the GitHub CLI behind a linked GitHub account is installed but signed out
 - **THEN** the account asks for a new sign-in, not a repair of a server error
 
+#### Scenario: Account changed during a read
+- **WHEN** the operator disconnects a linked account, or links another, while a sync is reading the old one
+- **THEN** nothing that read returned is kept: no card, message, health row or sign-in alert, and the new account is never marked as needing a sign-in because the old one was refused
+
+#### Scenario: Linked tracker key refused
+- **WHEN** Linear or Plane refuses a key linked in Settings, Connectors
+- **THEN** one sign-in card opens for that account, across every later pass, and it closes when a new key works
+
+#### Scenario: Same key on two sites
+- **WHEN** a Jira issue or GitLab to-do has the same key or id as one on another site
+- **THEN** each has its own card, and a card the operator closed before this change stays closed for its own site only
+
 #### Scenario: Read fails
 - **WHEN** a linked service cannot be reached or answers with an error other than 401 or 403
 - **THEN** its cards stay as they were and Health shows the account as degraded
