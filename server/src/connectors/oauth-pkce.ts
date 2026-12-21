@@ -879,6 +879,8 @@ export class OAuthPkceManager {
     }
     const nowIso = new Date(this.now()).toISOString();
     this.connectorStore.bumpGeneration(entry.id, nowIso);
+    // A key in linear.env or plane.env is ignored from now on, until the person connects again.
+    this.connectorStore.setFileKeyIgnored(entry.id, nowIso);
 
     // The local token goes in the same step, before the provider is asked, so nothing can read or
     // refresh it while that call is out. A slow or unreachable revoke endpoint changes nothing here.

@@ -1304,7 +1304,10 @@ export class SyncEngine {
   ): void {
     this.store.transaction(() => {
       for (const [source, res] of reads) {
-        if (!res.error) this.store.replaceTrackerItems(source, res.items);
+        // A tracker the person disconnected takes its items with it, so its cards close below. A read
+        // that failed keeps what it had.
+        if (res.disconnected) this.store.replaceTrackerItems(source, []);
+        else if (!res.error) this.store.replaceTrackerItems(source, res.items);
       }
 
       // One card a workspace for the overdue and due-today items assigned to the operator.
