@@ -7,10 +7,15 @@ import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage, DashboardSnapshot,
   HealthCheck, InboxCard, RuntimeConfig,
 } from '../types.js';
+import { BRAND } from '@dusk/shared/brand';
+import type { MaintenanceModelCandidate } from '@dusk/shared/types';
 import { EFFORT_PATTERN, runStructuredLlm } from './automation-llm.js';
 import { canSafelySupersede, eligibleCard, groupedCards, reconcileCards } from './card-dedup.js';
+import { candidateChoice, rankPlans, type MaintenancePlanner } from './maintenance-plans.js';
 
 const SETTINGS_KEY = 'automation_settings';
+/** The Needs You card raised when no subscription can run tidying. */
+export const PLAN_CARD_ID = 'auto-health:maintenance-plan';
 
 interface TaskContext {
   store: Store;
@@ -73,6 +78,7 @@ function initialSettings(store: Store): AutomationSettingsState {
     effort: options.effort || null, intervalMinutes: options.intervalMinutes ?? 15, tasks: defaults,
     recentRuns: Array.isArray(saved.recentRuns) ? saved.recentRuns.slice(0, 20) : [],
     updatedAt: saved.updatedAt ?? null,
+    providerNote: typeof saved.providerNote === 'string' ? saved.providerNote.slice(0, 400) : null,
   };
 }
 
@@ -84,7 +90,9 @@ export class AutomationService {
   constructor(
     private readonly store: Store,
     private readonly config: RuntimeConfig,
-    private readonly broadcast: () => DashboardSnapshot
+    private readonly broadcast: () => DashboardSnapshot,
+    /** Picks the subscription each run uses. Without it, runs use the saved one as it is. */
+    private readonly planner?: MaintenancePlanner
   ) {
     this.state = initialSettings(store);
     this.save();
@@ -112,6 +120,8 @@ export class AutomationService {
     }
     Object.assign(this.state, options);
     this.state.effort ||= null;
+    // The operator picked a plan: the note about Dusk's own pick no longer applies.
+    if (changedProvider) this.state.providerNote = null;
     for (const task of this.state.tasks) {
       if (enabled && Object.hasOwn(enabled, task.id)) task.enabled = enabled[task.id];
     }
@@ -120,13 +130,91 @@ export class AutomationService {
     return this.settings;
   }
 
+  /**
+   * The subscription this run uses. With none saved, the plan with the most room is saved and
+   * Settings says so. When the saved plan cannot serve, the next plan with room serves this run
+   * only. When none can, the run keeps to the fixed rules and one Needs You card says why; the card
+   * closes once a plan can serve again.
+   */
+  async choosePlan(): Promise<Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>> {
+    const saved = { provider: this.state.provider, model: this.state.model, effort: this.state.effort };
+    if (!this.planner) return saved;
+    const { candidates, notes } = await this.planner.candidates();
+    // With no plan in sight, T3 is not answering or not set up here: that proves nothing against a
+    // saved plan, and is no reason for a card. Setup says plainly when no subscription can tidy.
+    if (candidates.length === 0) return saved;
+    const ranked = rankPlans(candidates);
+    const usable = ranked.filter((c) => c.quota.healthy);
+    const current = candidates.find((c) => c.providerInstanceId === saved.provider && c.models.some((m) => m.id === saved.model));
+    const note = (text: string | null) => {
+      if (this.state.providerNote === text) return;
+      this.state.providerNote = text;
+      this.state.updatedAt = new Date().toISOString();
+      this.save();
+    };
+    const best = usable[0];
+    if (!best) {
+      this.raisePlanCard(ranked);
+      note(`No T3 subscription can tidy right now, so only the fixed rules run. ${BRAND.name} shows a card in Needs You until a plan can.`);
+      return { provider: '', model: '', effort: null };
+    }
+    this.closePlanCard();
+    if (!saved.provider || !saved.model) {
+      const pick = candidateChoice(best);
+      Object.assign(this.state, { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort });
+      note(
+        best.quota.headroomPct === null
+          ? `${BRAND.name} picked ${best.displayName} for tidying because it is signed in and ready. Pick another plan here at any time.`
+          : `${BRAND.name} picked ${best.displayName} for tidying because it had the most room left (${best.quota.headroomPct}%). Pick another plan here at any time.`
+      );
+      return { provider: this.state.provider, model: this.state.model, effort: this.state.effort };
+    }
+    if (current?.quota.healthy) {
+      // Back on the saved plan: a note about moving to another one is out of date.
+      if (this.state.providerNote?.includes(' this time.') || this.state.providerNote?.startsWith('No T3 subscription')) note(null);
+      return saved;
+    }
+    const why = current ? planProblem(current) : 'is no longer in T3';
+    note(`${current?.displayName ?? 'The saved plan'} ${why}, so tidying used ${best.displayName} this time. It goes back once the saved plan can serve.`);
+    const pick = candidateChoice(best);
+    return { provider: pick.providerInstanceId, model: pick.model, effort: pick.effort };
+  }
+
+  private raisePlanCard(ranked: readonly MaintenanceModelCandidate[]) {
+    const reasons = ranked.slice(0, 4).map((c) => `${c.displayName} ${planProblem(c)}`);
+    const summary = ranked.length
+      ? `No T3 subscription can run background tidying: ${reasons.join('; ')}. The fixed rules still run.`
+      : 'No T3 subscription on this machine can run background tidying. The fixed rules still run.';
+    const title = 'Give tidying a subscription';
+    this.store.upsertCard({
+      id: PLAN_CARD_ID, fingerprint: PLAN_CARD_ID, source: 'health', sourceRef: 'health:maintenance-plan',
+      workspace: this.config.workspaces[1]?.id ?? this.config.workspaces[0]?.id ?? 'workspace-b',
+      kind: 'connector_alert', priority: 'high', basePriority: 'high', score: 90,
+      title, summary,
+      body: summary + `\n\nSign in to a subscription in T3 or wait for its room to come back. Settings shows the plan ${BRAND.name} uses.`,
+      status: 'open', askCreatedAt: new Date().toISOString(), threadId: null, threadLink: null, threadTitle: null,
+      sender: BRAND.name, channel: 'Health', buriedTurns: 0, recommendedDefault: null, defaultDeadlinePkt: null,
+      reversibleDefault: false, items: [{ ask: title, defaultAction: '', hasDefault: false, reversible: false, deadlinePkt: null }],
+      appliedRuleIds: [], snoozedUntil: null, resolvedAt: null, resolutionNote: null, metadata: { checkId: 'maintenance-plan' },
+    });
+  }
+
+  private closePlanCard() {
+    const card = this.store.getCardById(PLAN_CARD_ID);
+    if (card && card.status !== 'done') this.store.updateCardStatus(PLAN_CARD_ID, 'done', { resolutionNote: 'recovered_automatically' });
+  }
+
   async run(taskId?: string, scheduled = false) {
     const runs: AutomationRunRecord[] = [];
+    let plan: Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'> | undefined;
     for (const task of this.state.tasks) {
       if (this.stopping || (scheduled && (!this.state.enabled || !this.state.intervalMinutes))) break;
       if (taskId ? task.id !== taskId : !task.enabled) continue;
       const trigger = scheduled ? 'scheduled' : taskId ? 'manual' : 'run_all';
-      runs.push(await this.runOne(task, trigger));
+      plan ??= await this.choosePlan().catch(() => ({
+        provider: this.state.provider, model: this.state.model, effort: this.state.effort,
+      }));
+      runs.push(await this.runOne(task, trigger, plan));
     }
     this.store.reconcileWorkstreamsFromOpenCards();
     return {
@@ -136,9 +224,13 @@ export class AutomationService {
     };
   }
 
-  private async runOne(task: AutomationTaskConfig, trigger: AutomationRunRecord['trigger']) {
+  private async runOne(
+    task: AutomationTaskConfig,
+    trigger: AutomationRunRecord['trigger'],
+    plan?: Pick<AutomationSettingsState, 'provider' | 'model' | 'effort'>
+  ) {
     const start = Date.now();
-    const settings = this.settings;
+    const settings = { ...this.settings, ...plan };
     const record: AutomationRunRecord = {
       id: randomUUID(), taskId: task.id, taskLabel: task.label, trigger,
       startedAt: new Date(start).toISOString(), finishedAt: null, status: 'running', summary: null,
@@ -184,6 +276,15 @@ export class AutomationService {
     this.save();
     return record;
   }
+}
+
+/** Why a plan cannot serve, to finish a sentence that starts with its name. */
+function planProblem(c: MaintenanceModelCandidate): string {
+  if (c.quota.note === 'Signed out in T3') return 'is signed out in T3';
+  if (c.quota.note === 'Turned off in T3') return 'is turned off in T3';
+  if (c.quota.note === 'T3 reports an error') return 'has an error in T3';
+  if (c.quota.exhausted) return 'is out of room';
+  return 'cannot serve right now';
 }
 
 function configured(settings: AutomationSettingsState) {

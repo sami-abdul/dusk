@@ -18,12 +18,15 @@ export const INSTALL_KINDS = ['fresh', 'existing'] as const;
 export type InstallKind = (typeof INSTALL_KINDS)[number];
 
 /**
- * The model that runs background cleanup. `rulesOnly` keeps maintenance deterministic and spends no
- * tokens. Cleanup only uses a subscription the operator already has in T3.
+ * The subscription that runs background tidying. Tidying always runs on one: the fixed rules go
+ * first, and the subscription takes the cases they leave unclear. It only uses a subscription the
+ * operator already has in T3.
  */
-export type MaintenanceModelConfig =
-  | { rulesOnly: true }
-  | { rulesOnly: false; providerInstanceId: string; model: string; effort: string | null };
+export interface MaintenanceModelConfig {
+  providerInstanceId: string;
+  model: string;
+  effort: string | null;
+}
 
 /** Quiet hours in the operator's own time zone. `timezone: null` reads the times in the server's own zone. */
 export interface QuietHoursConfig {
@@ -109,12 +112,17 @@ export interface MaintenanceModelCandidate {
   driver: string;
   status: 'ok' | 'limited' | 'signed_out' | 'unknown';
   quota: {
-    /** 100 minus the higher of the 5-hour and 7-day usage. Null when the host reports no usage. */
+    /** 100 minus the usage of the fullest quota window; null when neither T3 nor the kit gives a number. */
     headroomPct: number | null;
     fiveHourUsedPct: number | null;
     sevenDayUsedPct: number | null;
     exhausted: boolean;
+    /** Can run tidying now: signed in, enabled and not out of room. Unknown room does not stop it. */
     healthy: boolean;
+    /** Where the numbers came from: T3's own usage limits, the kit's readings, or nowhere. */
+    source: 't3' | 'kit' | null;
+    /** A short plain reason when there are no numbers or the plan cannot serve, such as T3 needing usage access. */
+    note: string | null;
   };
   models: { id: string; label: string }[];
   recommendedModel: string;
@@ -137,7 +145,8 @@ export interface ScanPreviewResult {
   clusters: WorkspaceCluster[];
   maintenance: {
     candidates: MaintenanceModelCandidate[];
-    smartDefault: MaintenanceModelConfig;
+    /** The plan with the most room. Null only when no subscription can run tidying at all. */
+    smartDefault: MaintenanceModelConfig | null;
     reason: string;
   };
   notes: string[];

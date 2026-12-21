@@ -815,7 +815,8 @@ export function AutomationSettingsView({
                   )}
                 </div>
                 <p className="mb-3 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
-                  One model configuration powers every maintenance task below.
+                  One subscription powers every task below. Fixed rules run first, and the subscription
+                  handles the unclear cases.
                 </p>
                 <ModelEffortPicker
                   entries={catalogEntries}
@@ -830,6 +831,11 @@ export function AutomationSettingsView({
                   saving={busyKeys.has('model-effort')}
                   onSelect={handleModelEffortSelect}
                 />
+                {settings.providerNote && (
+                  <p data-provider-note className="mt-2 text-[11.5px] leading-[16px] text-[var(--ink-secondary)]">
+                    {settings.providerNote}
+                  </p>
+                )}
                 {savedModelRetired && (
                   <p
                     data-retired-model-notice

@@ -690,7 +690,7 @@ describe('the setup flow', () => {
     await wait(4_000);
     expect(preview().scan).toMatchObject({ status: 'ready', result: { connecting: true } });
     // While the machine connects, the header claims no count either.
-    expect(flow.markup()).not.toContain('subagents excluded');
+    expect(flow.markup()).not.toContain('threads agents started');
 
     await wait(CONNECTING_RESCAN_FOR_MS + 10_000);
     // A minute of waiting, not sixty reads: each read here took five seconds, timer included.

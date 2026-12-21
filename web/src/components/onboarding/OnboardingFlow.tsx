@@ -250,8 +250,12 @@ export function OnboardingFlow({
         const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
         if (!mounted.current || id !== scanSeq.current) return;
         dispatch({ type: 'scan-done', result });
-        if (flowRef.current.prefs.maintenanceModel === null) {
-          updatePrefs({ maintenanceModel: result.maintenance.smartDefault });
+        // Tidying always has a plan: preselect the one with the most room when none is picked, or
+        // when the one picked is no longer offered.
+        const picked = flowRef.current.prefs.maintenanceModel;
+        const { candidates, smartDefault } = result.maintenance;
+        if (smartDefault && (picked === null || !candidates.some((c) => c.providerInstanceId === picked.providerInstanceId))) {
+          updatePrefs({ maintenanceModel: smartDefault });
         }
       } catch (err) {
         if (!mounted.current || id !== scanSeq.current) return;

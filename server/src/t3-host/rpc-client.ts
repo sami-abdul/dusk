@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { z } from 'zod';
+import { parseProviderLimits, type T3ProviderLimits } from './provider-limits.js';
 import { safeLookup, socketUrl, type Target } from './transport.js';
 import {
   AuthError, HostError, dispatchPayload, message, projection, provider, run, runtimeRequest, shellThread,
@@ -342,6 +343,14 @@ export class RpcClient {
     const info = z.object({ environment: z.object({ environmentId: z.string() }) }).parse(await this.call('server.getConfig', {}));
     if (info.environment.environmentId !== this.options.environmentId) throw offline();
     return this.options.session.scopes.includes('orchestration:operate');
+  }
+
+  /** Each provider's health and quota, read fresh from `server.getConfig`. */
+  async providerLimits(): Promise<T3ProviderLimits[]> {
+    const raw = await this.call('server.getConfig', {});
+    const env = z.object({ environment: z.object({ environmentId: z.string() }) }).safeParse(raw);
+    if (env.success && env.data.environment.environmentId !== this.options.environmentId) throw offline();
+    return parseProviderLimits(raw);
   }
 
   /**

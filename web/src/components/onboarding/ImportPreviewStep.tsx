@@ -1,20 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowLeft, CircleAlert, Lock, Merge, Pencil, RefreshCw, Split } from 'lucide-react';
+import { ArrowLeft, CircleAlert, Merge, Pencil, RefreshCw, Split } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
+import { ProviderLogo } from '../ProviderLogo';
 import { Led } from './DuskDemoCard';
 import {
   candidateChoice,
   chosenCandidate,
   clusterSummary,
-  leaveRulesOnly,
   mergeCluster,
-  MODEL_ROWS,
   quotaBadge,
   rankCandidates,
   renameCluster,
   sameChoice,
   splitCluster,
-  visibleCandidates,
   withEffort,
   withModel,
   type ScanState,
@@ -22,7 +20,6 @@ import {
 import {
   applyClusterOverrides,
   type MaintenanceModelCandidate,
-  type MaintenanceModelConfig,
   type OnboardingPreferences,
   type OnboardingPreferencesPatch,
   type WorkspaceCluster,
@@ -33,17 +30,27 @@ function bars(count: number): number {
   return Math.min(4, Math.max(0, count));
 }
 
+const PICK_PLAN = `Then pick the T3 subscription ${BRAND.name} uses to tidy up in the background.`;
+
 function editorialCopy(scan: ScanState): string {
   if (scan.status === 'error') return 'No threads were read. Nothing is changed.';
   if (scan.status !== 'ready' || !scan.result || scan.result.connecting) return 'Reading your T3 threads. Nothing is changed.';
   const buried = scan.result.totals.buriedAsks;
-  if (buried === 0) return 'Nothing is buried right now. Pick one T3 plan to keep things tidy.';
-  return `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under worker turns. Pick one T3 plan to keep things tidy.`;
+  if (buried === 0) return `Nothing is buried right now. Check how your threads are grouped. ${PICK_PLAN}`;
+  return `${buried} ${buried === 1 ? 'ask was' : 'asks were'} buried under later agent turns. ${BRAND.name} brings ${buried === 1 ? 'it' : 'them'} back to you. ${PICK_PLAN}`;
+}
+
+/** The left-out count: threads an agent started rather than the operator. */
+function leftOutLabel(excluded: { subagents: number; total: number }): string | null {
+  if (excluded.subagents > 0) return `Leaves out ${excluded.subagents} ${excluded.subagents === 1 ? 'thread' : 'threads'} agents started`;
+  if (excluded.total > 0) return `Leaves out ${excluded.total} ${excluded.total === 1 ? 'thread' : 'threads'}`;
+  return null;
 }
 
 /**
  * Screen 3: what the read-only scan found, the workspaces it grouped (rename or merge them here),
- * and the model that runs background cleanup, with rules-only as the zero-token choice.
+ * and the subscription that runs background tidying. Every subscription is listed and one is always
+ * picked when any exists.
  */
 export function ImportPreviewStep({
   scan,
@@ -65,8 +72,6 @@ export function ImportPreviewStep({
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [mergeOpen, setMergeOpen] = useState<string | null>(null);
-  const [showAllModels, setShowAllModels] = useState(false);
-  const remembered = useRef<MaintenanceModelConfig | null>(null);
   const radios = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
@@ -86,13 +91,11 @@ export function ImportPreviewStep({
   const overrides = prefs.workspaceOverrides;
   const clusters = result ? applyClusterOverrides(result.clusters, overrides) : [];
   const candidates = result?.maintenance.candidates ?? [];
-  const smartDefault = result?.maintenance.smartDefault ?? { rulesOnly: true as const };
+  const smartDefault = result?.maintenance.smartDefault ?? null;
   const choice = prefs.maintenanceModel;
-  const rulesOnly = choice?.rulesOnly === true;
   const chosen = chosenCandidate(choice, candidates);
-  const ranked = rankCandidates(candidates, smartDefault);
-  const shown = visibleCandidates(ranked, chosen, showAllModels);
-  const moreCount = ranked.length - shown.length;
+  const shown = rankCandidates(candidates, smartDefault);
+  const leftOut = result ? leftOutLabel(result.totals.excluded) : null;
 
   const commitRename = (cluster: WorkspaceCluster) => {
     setEditing(null);
@@ -118,21 +121,12 @@ export function ImportPreviewStep({
 
   const onRadioKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
-    if (!step || rulesOnly || shown.length === 0) return;
+    if (!step || shown.length === 0) return;
     event.preventDefault();
     const current = chosen ? shown.indexOf(chosen) : -1;
     const next = (current + step + shown.length) % shown.length;
     pick(shown[next]);
     radios.current[next]?.focus();
-  };
-
-  const toggleRulesOnly = () => {
-    if (!rulesOnly) {
-      if (choice && !choice.rulesOnly) remembered.current = choice;
-      onPrefsChange({ maintenanceModel: { rulesOnly: true } });
-      return;
-    }
-    onPrefsChange({ maintenanceModel: leaveRulesOnly(remembered.current, smartDefault, candidates) });
   };
 
   const modelLabel = (candidate: MaintenanceModelCandidate, id: string) =>
@@ -146,16 +140,11 @@ export function ImportPreviewStep({
       title="Here's what we'll import"
       copy={editorialCopy(scan)}
       extra={
-        <>
-          <span className="onb-pill" data-tone="brand">
-            <Lock aria-hidden="true" /> Read-only until you send
-          </span>
-          {scan.status === 'ready' && (
-            <button type="button" className="onb-link" data-onb-rescan onClick={onRescan}>
-              <RefreshCw className="size-3" aria-hidden="true" /> Scan again
-            </button>
-          )}
-        </>
+        scan.status === 'ready' ? (
+          <button type="button" className="onb-link" data-onb-rescan onClick={onRescan}>
+            <RefreshCw className="size-3" aria-hidden="true" /> Scan again
+          </button>
+        ) : undefined
       }
       foot={
         <button type="button" className="onb-link" onClick={onBack}>
@@ -173,12 +162,13 @@ export function ImportPreviewStep({
               </span>
             )}
           </span>
-          {result && !result.connecting && (
+          {result && !result.connecting && leftOut && (
             <span
               className="onb-note"
-              title={`${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived, ${result.totals.excluded.filtered} filtered`}
+              data-onb-left-out
+              title={`Also leaves out ${result.totals.excluded.settled} settled, ${result.totals.excluded.archived} archived and ${result.totals.excluded.filtered} filtered threads.`}
             >
-              {result.totals.excluded.subagents} subagents excluded
+              {leftOut}
             </span>
           )}
         </div>
@@ -324,33 +314,21 @@ export function ImportPreviewStep({
               )}
 
               <div className="onb-section-label" id="onb-model-label">
-                Background cleanup model
+                Background tidying
               </div>
-              <div className="onb-switch-row">
-                <span>
-                  <span id="onb-rules-label" className="font-semibold">
-                    Rules-only (0 tokens)
-                  </span>
-                  <span className="block text-[11px] text-[var(--ink-tertiary)]">Deterministic cleanup. No model calls.</span>
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  className="onb-switch"
-                  data-onb-rules-only
-                  aria-checked={rulesOnly}
-                  aria-labelledby="onb-rules-label"
-                  disabled={rulesOnly && candidates.length === 0}
-                  onClick={toggleRulesOnly}
-                />
-              </div>
-              {!rulesOnly && shown.length > 0 && (
+              <p className="onb-note mb-2" data-onb-tidy-copy>
+                {BRAND.name} tidies your inbox on its own. It closes asks that were already answered or
+                replaced, closes reviews of pull requests that merged or closed, checks whether your
+                conversations got a reply, and clears alerts that recovered. Fixed rules handle the clear
+                cases. The subscription you pick handles the unclear ones.
+              </p>
+              {shown.length > 0 && (
                 <div className="onb-models" role="radiogroup" aria-labelledby="onb-model-label" onKeyDown={onRadioKey}>
                   {shown.map((candidate, i) => {
                     const checked = chosen?.providerInstanceId === candidate.providerInstanceId;
-                    const model = checked && choice && !choice.rulesOnly ? choice.model : candidate.recommendedModel;
-                    const effort = checked && choice && !choice.rulesOnly ? choice.effort : candidate.recommendedEffort;
-                    const isDefault = !smartDefault.rulesOnly && smartDefault.providerInstanceId === candidate.providerInstanceId;
+                    const model = checked && choice ? choice.model : candidate.recommendedModel;
+                    const effort = checked && choice ? choice.effort : candidate.recommendedEffort;
+                    const isDefault = smartDefault?.providerInstanceId === candidate.providerInstanceId;
                     const badge = quotaBadge(candidate);
                     const effortText = effortLabel(candidate, effort);
                     return (
@@ -368,9 +346,12 @@ export function ImportPreviewStep({
                         onClick={() => pick(candidate)}
                       >
                         <span className="onb-model-l">
-                          <span className="onb-avatar" style={{ background: candidate.accentColor ?? '#3F5F9A' }} aria-hidden="true">
-                            {candidate.shortBadge.slice(0, 2)}
-                          </span>
+                          <ProviderLogo
+                            driver={candidate.driver}
+                            fallbackText={candidate.shortBadge}
+                            fallbackColor={candidate.accentColor}
+                            className="onb-avatar onb-model-logo"
+                          />
                           <span className="min-w-0">
                             <strong>
                               {candidate.displayName} · {modelLabel(candidate, model)}
@@ -380,7 +361,7 @@ export function ImportPreviewStep({
                             </span>
                           </span>
                         </span>
-                        <span className="onb-pill" data-tone={badge.tone} data-onb-quota>
+                        <span className="onb-pill" data-tone={badge.tone} data-onb-quota title={candidate.quota.note ?? undefined}>
                           {badge.text}
                         </span>
                       </button>
@@ -388,18 +369,7 @@ export function ImportPreviewStep({
                   })}
                 </div>
               )}
-              {!rulesOnly && (showAllModels ? ranked.length > MODEL_ROWS : moreCount > 0) && (
-                <button
-                  type="button"
-                  className="onb-link mb-2"
-                  data-onb-more-models
-                  aria-expanded={showAllModels}
-                  onClick={() => setShowAllModels((all) => !all)}
-                >
-                  {showAllModels ? 'Fewer plans' : `${moreCount} more ${moreCount === 1 ? 'plan' : 'plans'}`}
-                </button>
-              )}
-              {chosen && choice && !choice.rulesOnly && (chosen.models.length > 1 || chosen.effortChoices.length > 0) && (
+              {chosen && choice && (chosen.models.length > 1 || chosen.effortChoices.length > 0) && (
                 <div className="onb-model-opts">
                   {chosen.models.length > 1 && (
                     <select
@@ -433,14 +403,10 @@ export function ImportPreviewStep({
                   )}
                 </div>
               )}
-              {sameChoice(choice, smartDefault) ? (
+              {(candidates.length === 0 || sameChoice(choice, smartDefault)) && (
                 <p className="onb-note mt-1.5" data-onb-smart-reason>
                   {result.maintenance.reason}
                 </p>
-              ) : (
-                candidates.length === 0 && (
-                  <p className="onb-note mt-1.5">No subscription on this host can run cleanup, so {BRAND.name} uses rules only.</p>
-                )
               )}
             </>
           )}

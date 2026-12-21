@@ -25,15 +25,12 @@ import {
   candidateChoice,
   cleanClusterLabel,
   clusterSummary,
-  leaveRulesOnly,
   mergeCluster,
-  MODEL_ROWS,
   quotaBadge,
   rankCandidates,
   renameCluster,
   sameChoice,
   splitCluster,
-  visibleCandidates,
   withEffort,
   withModel,
 } from '../import-plan';
@@ -107,9 +104,9 @@ describe('workspace renames and merges', () => {
     ]);
   });
 
-  it('summarises workspace names for the tile', () => {
-    expect(clusterSummary(clusters)).toBe('Payments API +2');
-    expect(clusterSummary(clusters.slice(0, 1))).toBe('Payments API');
+  it('says what the workspaces tile counts rather than squeezing in one name', () => {
+    expect(clusterSummary(clusters)).toBe('Rename or merge below');
+    expect(clusterSummary(clusters.slice(0, 1))).toBe('Rename it below');
     expect(clusterSummary([])).toBe('None yet');
   });
 });
@@ -117,56 +114,37 @@ describe('workspace renames and merges', () => {
 describe('maintenance model choice', () => {
   it('builds a choice from a candidate and compares choices', () => {
     const choice = candidateChoice(candidates[0]);
-    expect(choice).toEqual({ rulesOnly: false, providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' });
+    expect(choice).toEqual({ providerInstanceId: 'codex-main', model: 'model-mini', effort: 'low' });
     expect(sameChoice(choice, { ...choice })).toBe(true);
     expect(sameChoice(choice, withEffort(choice, 'medium'))).toBe(false);
-    expect(sameChoice({ rulesOnly: true }, { rulesOnly: true })).toBe(true);
     expect(sameChoice(null, null)).toBe(true);
     expect(sameChoice(choice, null)).toBe(false);
-    expect(withModel({ rulesOnly: true }, 'x')).toEqual({ rulesOnly: true });
     expect(withModel(choice, 'model-large')).toMatchObject({ model: 'model-large' });
   });
 
-  it('labels quota headroom for each subscription', () => {
-    expect(quotaBadge(candidates[0])).toEqual({ tone: 'ok', text: 'Healthy · 82%' });
-    expect(quotaBadge(candidates[1])).toEqual({ tone: 'high', text: 'Low · 12%' });
-    const out = { ...candidates[1], quota: { ...candidates[1].quota, exhausted: true } };
-    expect(quotaBadge(out)).toEqual({ tone: 'urgent', text: 'Out of quota' });
-    const unknown = { ...candidates[0], quota: { ...candidates[0].quota, headroomPct: null, healthy: false } };
-    expect(quotaBadge(unknown).text).toBe('Quota unknown');
+  it('labels the room left, or says plainly why there is no number', () => {
+    expect(quotaBadge(candidates[0])).toEqual({ tone: 'ok', text: '82% left' });
+    expect(quotaBadge(candidates[1])).toEqual({ tone: 'high', text: '12% left' });
+    const out = { ...candidates[1], quota: { ...candidates[1].quota, headroomPct: 0, exhausted: true, healthy: false } };
+    expect(quotaBadge(out)).toEqual({ tone: 'urgent', text: 'Out of room' });
+    const access = { ...candidates[0], quota: { ...candidates[0].quota, headroomPct: null, source: null, note: 'T3 needs usage access' } };
+    expect(quotaBadge(access)).toEqual({ tone: undefined, text: 'T3 needs usage access' });
+    const signedOut = { ...candidates[0], quota: { ...candidates[0].quota, headroomPct: null, healthy: false, note: 'Signed out in T3' } };
+    expect(quotaBadge(signedOut)).toEqual({ tone: 'urgent', text: 'Signed out in T3' });
+    // Never "Quota unknown", and never out of room without a number.
+    const blind = { ...candidates[0], quota: { ...candidates[0].quota, headroomPct: null, source: null, note: null } };
+    expect(quotaBadge(blind).text).toBe('Room not shown');
   });
 
-  it('leaves rules-only for the remembered model, then the smart default, then the healthiest', () => {
-    const smart = scanResult().maintenance.smartDefault;
-    const remembered = candidateChoice(candidates[1]);
-    expect(leaveRulesOnly(remembered, smart, candidates)).toBe(remembered);
-    expect(leaveRulesOnly(null, smart, candidates)).toBe(smart);
-    expect(leaveRulesOnly(null, { rulesOnly: true }, candidates)).toEqual(candidateChoice(candidates[0]));
-    expect(leaveRulesOnly(null, { rulesOnly: true }, [])).toEqual({ rulesOnly: true });
-    // A remembered subscription that has gone falls through to the default.
-    expect(leaveRulesOnly({ rulesOnly: false, providerInstanceId: 'gone', model: 'small-model', effort: null }, smart, candidates)).toBe(smart);
-  });
-
-  it('ranks the smart default first, then healthy subscriptions by quota left', () => {
-    const make = (id: string, headroomPct: number | null, healthy: boolean) => ({
-      ...candidates[0],
-      providerInstanceId: id,
-      quota: { ...candidates[0].quota, headroomPct, healthy },
-    });
-    const list = [make('low', 10, false), make('unknown', null, false), make('mid', 50, true), make('top', 90, true), make('pick', 20, true)];
+  it('lists the smart default first and keeps the server order after it', () => {
+    const make = (id: string) => ({ ...candidates[0], providerInstanceId: id });
+    const list = [make('top'), make('mid'), make('pick'), make('low')];
     const ids = (xs: { providerInstanceId: string }[]) => xs.map((c) => c.providerInstanceId);
-    const pick = { rulesOnly: false as const, providerInstanceId: 'pick', model: 'model-mini', effort: null };
-    expect(ids(rankCandidates(list, pick))).toEqual(['pick', 'top', 'mid', 'low', 'unknown']);
-    expect(ids(rankCandidates(list, { rulesOnly: true }))).toEqual(['top', 'mid', 'pick', 'low', 'unknown']);
-    // The input keeps T3's order.
-    expect(ids(list)).toEqual(['low', 'unknown', 'mid', 'top', 'pick']);
-
-    const ranked = rankCandidates(list, { rulesOnly: true });
-    expect(MODEL_ROWS).toBe(3);
-    expect(ids(visibleCandidates(ranked, null, false))).toEqual(['top', 'mid', 'pick']);
-    expect(ids(visibleCandidates(ranked, ranked[4], false))).toEqual(['top', 'mid', 'pick', 'unknown']);
-    expect(visibleCandidates(ranked, null, true)).toHaveLength(5);
+    expect(ids(rankCandidates(list, { providerInstanceId: 'pick', model: 'model-mini', effort: null }))).toEqual(['pick', 'top', 'mid', 'low']);
+    expect(ids(rankCandidates(list, null))).toEqual(['top', 'mid', 'pick', 'low']);
+    expect(ids(list)).toEqual(['top', 'mid', 'pick', 'low']);
   });
+
 });
 
 describe('environments map', () => {
