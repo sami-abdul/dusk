@@ -38,6 +38,9 @@ function scratch(built = true) {
   // \`print\` reports it as the real one does; with no such file it answers that no job is loaded.
   const loaded = path.join(dir, 'loaded');
   const bootoutFails = path.join(dir, 'bootout-fails');
+  const printFails = path.join(dir, 'print-fails');
+  const padding = path.join(dir, 'padding');
+  writeFileSync(padding, '\t\tSOME_ENVIRONMENT_VARIABLE => a value long enough to fill the pipe\n'.repeat(3000) + '}\n');
   const launchctl = path.join(bin, 'launchctl');
   writeFileSync(
     launchctl,
@@ -45,7 +48,8 @@ function scratch(built = true) {
       '#!/bin/sh',
       `echo "launchctl $*" >> '${log}'`,
       'case "$1" in',
-      `  print) [ -e '${loaded}' ] || exit 113; printf 'gui/501/x = {\\n\\tactive count = 1\\n\\tpath = %s\\n\\tstate = running\\n}\\n' "$(cat '${loaded}')"; exit 0 ;;`,
+      // The real answer runs to several KB after the path line, so this one pads to about 200 KB.
+      `  print) [ -e '${printFails}' ] && exit 5; [ -e '${loaded}' ] || exit 113; printf 'gui/501/x = {\\n\\tactive count = 1\\n\\tpath = %s\\n\\tstate = running\\n' "$(cat '${loaded}')"; cat '${padding}'; exit 0 ;;`,
       `  bootout) [ -e '${bootoutFails}' ] && { echo 'Boot-out failed: 5: Input/output error' >&2; exit 5; }; rm -f '${loaded}'; exit 0 ;;`,
       `  bootstrap) printf '%s' "$3" > '${loaded}'; exit 0 ;;`,
       'esac',
@@ -54,13 +58,14 @@ function scratch(built = true) {
     ].join('\n'),
   );
   chmodSync(launchctl, 0o755);
-  const run = (os: 'Linux' | 'Darwin', ...args: string[]) => {
+  const run = (os: 'Linux' | 'Darwin', ...args: string[]) => runIn(home, os, ...args);
+  const runIn = (homeDir: string, os: 'Linux' | 'Darwin', ...args: string[]) => {
     try {
       const out = execFileSync('bash', [path.join(checkout, 'scripts', 'keep-running.sh'), ...args], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
-          HOME: home,
+          HOME: homeDir,
           PATH: [path.dirname(process.execPath), bin, '/usr/bin', '/bin'].join(':'),
           KEEP_RUNNING_OS: os,
           KEEP_RUNNING_SYSTEMCTL: path.join(bin, 'systemctl'),
@@ -74,7 +79,7 @@ function scratch(built = true) {
     }
   };
   const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
-  return { checkout, home, run, calls, loaded, bootoutFails };
+  return { checkout, home, run, runIn, calls, loaded, bootoutFails, printFails };
 }
 
 describe('Keeping Dusk running', () => {
@@ -163,6 +168,43 @@ describe('Keeping Dusk running', () => {
     const reinstalled = s.run('Darwin', 'install');
     expect(reinstalled.code).toBe(1);
     expect(reinstalled.out).toContain('could not stop');
+  });
+
+  it('still owns its job when launchd says so at length, with $HOME spelled another way', () => {
+    const s = scratch();
+    for (let i = 0; i < 2; i++) {
+      expect(s.run('Darwin', 'install').code).toBe(0);
+      expect(s.runIn(`${s.home}/`, 'Darwin', 'install').code).toBe(0);
+    }
+    expect(s.runIn(`${s.home}/`, 'Darwin', 'uninstall').code).toBe(0);
+    expect(existsSync(s.loaded)).toBe(false);
+  });
+
+  it('stops its own job after its plist was deleted by hand', () => {
+    const s = scratch();
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    const plist = path.join(s.home, 'Library', 'LaunchAgents', 'command-inbox.plist');
+    rmSync(plist);
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    rmSync(plist);
+    const removed = s.run('Darwin', 'uninstall');
+    expect(removed.code).toBe(0);
+    expect(removed.out).toContain('Removed the command-inbox service');
+    expect(existsSync(s.loaded)).toBe(false);
+  });
+
+  it('changes nothing when launchctl cannot say whether the job is loaded', () => {
+    const s = scratch();
+    expect(s.run('Darwin', 'install').code).toBe(0);
+    const plist = path.join(s.home, 'Library', 'LaunchAgents', 'command-inbox.plist');
+    writeFileSync(s.printFails, '');
+    for (const action of ['install', 'uninstall']) {
+      const result = s.run('Darwin', action);
+      expect(result.code, action).toBe(1);
+      expect(result.out, action).toContain('could not say whether');
+    }
+    expect(existsSync(plist)).toBe(true);
+    expect(s.calls().filter((c) => c.startsWith('launchctl bootout'))).toEqual([]);
   });
 
   it('names the app from the built brand file, and keeps systemd from expanding $ and % in paths', () => {

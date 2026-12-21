@@ -16,4 +16,4 @@ An independent review of main at 29f8b29 found two holes that block sharing the 
 
 ## Impact
 
-`server/src/index.ts`, `server/package.json`, `scripts/keep-running.sh` and their tests. `pnpm dev` and `pnpm test:ui` keep working.
+`server/src/index.ts`, `server/package.json`, `README.md`, `scripts/keep-running.sh` and their tests. `pnpm dev` and `pnpm test:ui` keep working. `vite preview` on port 8475 against a server started any other way is refused, so run the server with `COMMAND_INBOX_DEV_ORIGINS=1` for that.

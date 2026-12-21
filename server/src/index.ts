@@ -598,7 +598,7 @@ export async function createApp(opts?: {
   // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
   if (!isLoopbackHost(config.host) && !config.apiToken) {
     throw new Error(
-      `Refusing to listen on ${config.host} without an access token. Set COMMAND_INBOX_API_TOKEN, or listen on 127.0.0.1.`,
+      `Refusing to listen on ${config.host} without an access token. Set COMMAND_INBOX_API_TOKEN or apiToken in workspaces.json, or listen on 127.0.0.1.`,
     );
   }
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
