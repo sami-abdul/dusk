@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps Dusk running after the terminal or agent that started it closes, and starts it at login.
+# Keeps the app running after the terminal or agent that started it closes, and starts it at login.
 # It installs a per-user service: a launchd agent on macOS, a systemd user unit on Linux. No sudo.
 #
 #   scripts/keep-running.sh install [--name <name>]   write the service and start it
@@ -7,7 +7,7 @@
 #   scripts/keep-running.sh status [--name <name>]    say whether it is installed and running
 #
 # Run `pnpm build` first. The service runs `server/dist/start.js` from this checkout with the `node`
-# found now, and keeps the PATH of this shell so Dusk finds the same tools. After changing Node.js
+# found now, and keeps the PATH of this shell so the app finds the same tools. After changing Node.js
 # or moving the checkout, run install again. It never touches a service file it did not write.
 set -euo pipefail
 
@@ -28,8 +28,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$NAME" in
-  '' | *[!A-Za-z0-9._-]*)
-    echo "The name may use only letters, digits, dots, dashes and underscores." >&2
+  '' | -* | .* | *[!A-Za-z0-9._-]*)
+    echo "The name may use only letters, digits, dots, dashes and underscores, and must start with a letter or digit." >&2
     exit 2
     ;;
 esac
@@ -42,6 +42,11 @@ MARK="Written by scripts/keep-running.sh"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ENTRY="$ROOT/server/dist/start.js"
+
+# The product name, from the built brand file, so a rename reaches this script too.
+APP="$(node -e 'import(require("url").pathToFileURL(process.argv[1]).href).then((m) => process.stdout.write(m.BRAND.name))' \
+  "$ROOT/packages/shared/dist/brand.js" 2>/dev/null || true)"
+[ -n "$APP" ] || APP="The app"
 
 usage() {
   sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -69,7 +74,7 @@ find_node() {
 
 need_build() {
   if [ ! -f "$ENTRY" ]; then
-    echo "Dusk is not built yet. Run pnpm install and pnpm build in $ROOT, then run this again." >&2
+    echo "$APP is not built yet. Run pnpm install and pnpm build in $ROOT, then run this again." >&2
     exit 1
   fi
 }
@@ -81,9 +86,9 @@ xml_escape() {
 # systemd expands % specifiers everywhere.
 systemd_path() { printf '%s' "$1" | sed -e 's/%/%%/g'; }
 
-# A command or environment word in quotes, with C-style escapes.
+# A command or environment word in quotes, with C-style escapes. systemd also expands $VAR there.
 systemd_quote() {
-  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g')"
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g')"
 }
 
 linux_unit() { printf '%s/systemd/user/%s.service\n' "${XDG_CONFIG_HOME:-$HOME/.config}" "$NAME"; }
@@ -100,7 +105,7 @@ install_linux() {
   cat >"$unit" <<EOF
 # $MARK. Remove it with: scripts/keep-running.sh uninstall --name $NAME
 [Unit]
-Description=Dusk inbox for T3 Code ($NAME)
+Description=$APP for T3 Code ($NAME)
 After=network-online.target
 
 [Service]
@@ -115,8 +120,10 @@ RestartSec=5
 WantedBy=default.target
 EOF
   "$SYSTEMCTL" --user daemon-reload
-  "$SYSTEMCTL" --user enable --now "$NAME.service"
-  echo "Dusk now runs as the systemd user service $NAME and starts when you log in."
+  "$SYSTEMCTL" --user enable "$NAME.service"
+  # A restart, not a start: a running copy would otherwise keep the old command after a reinstall.
+  "$SYSTEMCTL" --user restart "$NAME.service"
+  echo "$APP now runs as the systemd user service $NAME and starts when you log in."
   echo "Logs: journalctl --user -u $NAME -f"
   echo "To keep it running after you log out too, run: loginctl enable-linger $(id -un)"
 }
@@ -132,7 +139,7 @@ uninstall_linux() {
   "$SYSTEMCTL" --user disable --now "$NAME.service" || true
   rm -f "$unit"
   "$SYSTEMCTL" --user daemon-reload
-  echo "Removed the $NAME service. Dusk no longer starts on its own."
+  echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
 status_linux() {
@@ -154,8 +161,14 @@ install_mac() {
   log="$(mac_log)"
   uid="$(id -u)"
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
-  # A loaded copy of an older file would keep running the old command.
+  # A loaded copy of an older file would keep running the old command. bootout returns before
+  # launchd has let the job go, and loading it again before then fails, so wait for that.
   "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1 || true
+  local tries=0
+  while "$LAUNCHCTL" print "gui/$uid/$NAME" >/dev/null 2>&1 && [ "$tries" -lt 50 ]; do
+    sleep 0.2
+    tries=$((tries + 1))
+  done
   cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -190,7 +203,7 @@ install_mac() {
 </plist>
 EOF
   "$LAUNCHCTL" bootstrap "gui/$uid" "$plist"
-  echo "Dusk now runs as the launchd agent $NAME and starts when you log in."
+  echo "$APP now runs as the launchd agent $NAME and starts when you log in."
   echo "Logs: $log"
 }
 
@@ -204,7 +217,7 @@ uninstall_mac() {
   check_ours "$plist"
   "$LAUNCHCTL" bootout "gui/$(id -u)/$NAME" >/dev/null 2>&1 || true
   rm -f "$plist"
-  echo "Removed the $NAME service. Dusk no longer starts on its own."
+  echo "Removed the $NAME service. $APP no longer starts on its own."
 }
 
 status_mac() {
@@ -225,7 +238,7 @@ case "$OS" in
   Darwin) PLATFORM=mac ;;
   Linux) PLATFORM=linux ;;
   *)
-    echo "This script supports macOS and Linux. On $OS, start Dusk with pnpm start under your own service manager." >&2
+    echo "This script supports macOS and Linux. On $OS, start $APP with pnpm start under your own service manager." >&2
     exit 1
     ;;
 esac

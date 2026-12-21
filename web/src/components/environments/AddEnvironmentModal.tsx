@@ -36,10 +36,10 @@ export function AddEnvironmentModal({
   // operator's own T3 may well have T3 Connect on. Tabs keep their meaning, 0 to 2, either way.
   const shown = connectAvailable ? [0, 1, 2] : [0, 2];
   const at = (logical: number) => shown.indexOf(logical);
-  const [tab, setTab] = useState(() => {
-    const first = initialTab ?? (hint || machine || several || discovered ? 2 : 0);
-    return shown.includes(first) ? first : 2;
-  });
+  const [chosen, setTab] = useState(initialTab ?? (hint || machine || several || discovered ? 2 : 0));
+  // Whether sign-in is set up may only be known after the dialog opens, so the tab is kept within
+  // the ones shown on every render.
+  const tab = shown.includes(chosen) ? chosen : 2;
   const [local, setLocal] = useState<Discovery>();
   const [flow, setFlow] = useState<SignIn>();
   const [choices, setChoices] = useState<ConnectedMachine[]>();

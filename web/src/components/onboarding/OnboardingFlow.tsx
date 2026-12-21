@@ -291,6 +291,8 @@ export function OnboardingFlow({
   const [localConnect, setLocalConnectState] = useState<LocalConnectState>({ status: 'idle' });
   // T3's state as Try again last read it, ahead of the one setup opened with.
   const [checkedEnvironment, setCheckedEnvironment] = useState<OnboardingStateDto['environment'] | null>(null);
+  // This device paired from here. Connections may not list it yet if its read failed just after.
+  const [pairedHere, setPairedHere] = useState(false);
   const environment = checkedEnvironment ?? state?.environment ?? { localT3Detected: false, hostLabel: 'This device' };
   const localConnectRef = useRef<LocalConnectState>(localConnect);
   const setLocalConnect = useCallback((next: LocalConnectState) => {
@@ -325,6 +327,7 @@ export function OnboardingFlow({
     }
     try {
       await connect();
+      setPairedHere(true);
       setLocalConnect({ status: 'idle' });
       // Read T3 again now that it is paired: a scan read before showed the sample threads.
       void loadScan(true);
@@ -456,7 +459,7 @@ export function OnboardingFlow({
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   // After the connect screen, a first run that went on without this device says so on every screen.
-  const unpairedNote = firstRun && thisDevice === null && flow.step >= 3;
+  const unpairedNote = firstRun && thisDevice === null && !pairedHere && flow.step >= 3;
 
   let screen: ReactNode;
   switch (flow.step) {

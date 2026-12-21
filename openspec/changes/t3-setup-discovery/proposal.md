@@ -10,7 +10,7 @@ Dusk is meant to be shared: anyone gets the code and sets it up on their own mac
 ## What Changes
 
 - The `t3` command is also found where T3 itself puts it: `$T3CODE_HOME/bin` (`~/.t3/bin`), the launcher paths T3 lists in `$T3CODE_HOME/runtime/launchers`, and, on Linux, the binary of the T3 server that `server-runtime.json` names. The old macOS Electron profile folder `t3code` is no longer a data-folder candidate.
-- Dusk tells T3 not installed, installed but never opened, not running and command missing apart, and each says in plain words what to do: install T3, open T3 once, or start T3, then press Try again. No message names an environment variable.
+- Dusk tells T3 not installed, installed but never opened, not running and command missing apart, and each says in plain words what to do: install T3, open T3 once, or start T3, then try again. Only a `T3_CLI_BIN` path the user set and got wrong is named back to them.
 - A new `scripts/keep-running.sh` installs and removes a launchd agent on macOS or a systemd user unit on Linux that runs the built Dusk and restarts it, with a README section.
 - Step 2 copy: the line says what pairing does; the T3 Connect sign-in-off note is gone from step 2 and from the add-machine dialog; the card says `Not paired yet` and `Press Scan T3 to pair this machine` until this device is paired.
 - After a failed pairing, or when T3 is not found, the main button reads `Continue without pairing` and does that, and steps 3 to 5 say plainly that this device is not paired and replies cannot reach its T3.

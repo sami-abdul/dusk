@@ -20,19 +20,23 @@ Without `T3_CLI_BIN` or a `t3CliBin` setting, the server SHALL look for the `t3`
 - **THEN** the server keeps `~/.t3/userdata` as T3's data folder
 
 ### Requirement: Plain Guidance When T3 Is Missing
-The onboarding state SHALL say whether T3 is ready, installed but never opened, or not installed, judged only from fixed paths. The connect screen SHALL say in plain words what to do in each case: install T3 Code, or open T3 Code once, then press Try again. A failed pairing SHALL say whether T3 is not running or its command is missing, with the step that fixes it. No message on these screens SHALL name an environment variable.
+The onboarding state SHALL say whether T3 is ready, installed but never opened, or not installed, judged only from fixed paths. The connect screen SHALL say in plain words what to do in each case: install T3 Code, or open T3 Code once, then try again. A failed pairing SHALL say whether T3 is not running or its command is missing, with the step that fixes it. No message on these screens SHALL name an environment variable, except when the user set `T3_CLI_BIN` or `t3CliBin` to a path with no command: then the message SHALL name that path and setting, because opening T3 cannot fix it.
 
 #### Scenario: T3 not installed
 - **WHEN** no T3 data folder, command, shim or app exists
-- **THEN** step 2 says T3 Code is not installed on this machine, to install it, open it once and press Try again
+- **THEN** step 2 says T3 Code is not installed on this machine, to install it, open it once and try again
 
 #### Scenario: T3 never opened
 - **WHEN** T3's command or app exists but its data folder holds none of T3's files
-- **THEN** step 2 says to open T3 Code once and press Try again
+- **THEN** step 2 says to open T3 Code once and try again
 
 #### Scenario: Command missing
 - **WHEN** T3's data folder is ready and no `t3` command is found
-- **THEN** pairing fails with a message that says to open T3 Code once and press Try again, or to pair with a link from T3, and does not name `T3_CLI_BIN`
+- **THEN** pairing fails with a message that says to open T3 Code once and try again, or to pair with a link from T3, and does not name `T3_CLI_BIN`
+
+#### Scenario: Named command missing
+- **WHEN** `T3_CLI_BIN` names a path with no command
+- **THEN** pairing fails with a message that names that path and says to fix or remove the setting
 
 #### Scenario: Try again after opening T3
 - **WHEN** step 2 said T3 was never opened, and the user opens T3 and presses Try again

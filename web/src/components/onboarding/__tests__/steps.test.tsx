@@ -358,6 +358,12 @@ describe('screen 2: connect T3', () => {
     expect(html).toContain('Scan T3');
     expect(html).not.toContain('Build server');
     expect(hasAttr(screen.view(), 'data-onb-no-local')).toBe(false);
+    // Another machine paired and live: the pill counts it, while this device is still unpaired.
+    const remote = await mountConnect({
+      environments: [{ id: 'env-remote', label: 'Remote', detail: 'Tailscale', routes: ['tailscale'], activeRoute: 'tailscale', online: true }],
+    });
+    expect(remote.markup()).toContain('1 live');
+    expect(remote.markup()).not.toContain('Not paired yet');
     const touch = await mountConnect({ touch: true });
     expect(touch.markup()).toContain('Tap Scan T3 to pair this machine');
   });

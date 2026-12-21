@@ -219,7 +219,7 @@ describe('How far T3 is set up here', () => {
     expect(t3NotAnsweringMessage('not_opened')).toBe(T3_NOT_OPENED);
     expect(t3NotAnsweringMessage('ready')).toBe(T3_NOT_RUNNING);
     for (const text of [T3_NOT_INSTALLED, T3_NOT_OPENED, T3_NOT_RUNNING, T3_COMMAND_MISSING]) {
-      expect(text).toContain('Try again');
+      expect(text).toContain('try again');
       expect(text).not.toMatch(/T3_|\u2014/);
     }
   });
@@ -251,7 +251,7 @@ describe('Pairing this device with its own t3 command', () => {
     expect((command as HostError).status).toBe(404);
     // A newcomer is told what to do in T3, never which variable to set.
     expect((command as HostError).message).not.toContain('T3_CLI_BIN');
-    expect((command as HostError).message).toContain('press Try again');
+    expect((command as HostError).message).toContain('try again');
     expect(() => readFileSync(calls)).toThrow();
 
     // T3 has run here, so only its command is missing.
@@ -259,6 +259,13 @@ describe('Pairing this device with its own t3 command', () => {
     const missing = await localCredential(base({ t3DataDir: path.join(home, 'userdata'), t3CliBin: path.join(home, 'none') }), signal)
       .catch((e: unknown) => e);
     expect((missing as HostError).message).toBe(T3_COMMAND_MISSING);
+    // A command the user named outright is never looked up, so the message names the path to fix.
+    const named = await localCredential(base({ t3DataDir: path.join(home, 'userdata'), t3CliBin: '/opt/t3/missing', t3CliConfigured: true }), signal)
+      .catch((e: unknown) => e);
+    expect((named as HostError).message).toContain('/opt/t3/missing');
+    expect((named as HostError).message).toContain('T3_CLI_BIN');
+    expect(loadConfig(home, { PATH: '', T3_CLI_BIN: '/opt/t3/t3' }, 'linux').t3CliConfigured).toBe(true);
+    expect(loadConfig(home, { PATH: '' }, 'linux').t3CliConfigured).toBe(false);
   });
 });
 

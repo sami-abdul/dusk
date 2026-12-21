@@ -33,7 +33,8 @@ function scratch(built = true) {
   const log = path.join(dir, 'calls.log');
   for (const name of ['systemctl', 'launchctl']) {
     const fake = path.join(bin, name);
-    writeFileSync(fake, `#!/bin/sh\necho "${name} $*" >> '${log}'\n`);
+    // `launchctl print` answers that no job is loaded, as it does once bootout has finished.
+    writeFileSync(fake, `#!/bin/sh\necho "${name} $*" >> '${log}'\n[ "$1" = print ] && exit 113\nexit 0\n`);
     chmodSync(fake, 0o755);
   }
   const run = (os: 'Linux' | 'Darwin', ...args: string[]) => {
@@ -71,7 +72,13 @@ describe('Keeping Dusk running', () => {
     expect(body).toContain(`WorkingDirectory=${s.checkout}\n`);
     expect(body).toContain('Restart=always');
     expect(body).toContain('WantedBy=default.target');
-    expect(s.calls()).toEqual(['systemctl --user daemon-reload', 'systemctl --user enable --now command-inbox.service']);
+    expect(s.calls()).toEqual([
+      'systemctl --user daemon-reload',
+      'systemctl --user enable command-inbox.service',
+      'systemctl --user restart command-inbox.service',
+    ]);
+    // Without the built brand file the script names the app plainly.
+    expect(installed.out).toContain('The app now runs as the systemd user service command-inbox');
     expect(installed.out).toContain('loginctl enable-linger');
 
     s.run('Linux', 'status');
@@ -97,6 +104,18 @@ describe('Keeping Dusk running', () => {
     expect(existsSync(plist)).toBe(false);
   });
 
+  it('names the app from the built brand file, and keeps systemd from expanding $ and % in paths', () => {
+    const s = scratch();
+    const brand = path.join(s.checkout, 'packages', 'shared', 'dist', 'brand.js');
+    mkdirSync(path.dirname(brand), { recursive: true });
+    writeFileSync(brand, "export const BRAND = { name: 'Lantern' };\n");
+    const installed = s.run('Linux', 'install');
+    expect(installed.out).toContain('Lantern now runs as the systemd user service');
+    const body = readFileSync(path.join(s.home, '.config', 'systemd', 'user', 'command-inbox.service'), 'utf8');
+    expect(body).toContain('Description=Lantern for T3 Code (command-inbox)');
+    expect(body).toMatch(/^Environment="PATH=[^$\n]*"$/m);
+  });
+
   it('never replaces a service file it did not write', () => {
     const s = scratch();
     const unit = path.join(s.home, '.config', 'systemd', 'user', 'command-inbox.service');
@@ -117,6 +136,7 @@ describe('Keeping Dusk running', () => {
     expect(result.code).toBe(1);
     expect(result.out).toContain('Run pnpm install and pnpm build');
     expect(s.run('Linux', 'install', '--name', '../evil').code).toBe(2);
+    expect(s.run('Linux', 'install', '--name', '-evil').code).toBe(2);
     expect(s.calls()).toEqual([]);
   });
 });

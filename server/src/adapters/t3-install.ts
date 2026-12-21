@@ -14,11 +14,20 @@ export const T3_NOT_INSTALLED = T3_SETUP_GUIDANCE.not_installed;
 /** T3 is on the machine but has never run, so it has no data folder yet. */
 export const T3_NOT_OPENED = T3_SETUP_GUIDANCE.not_opened;
 /** T3 has run here before but no T3 server answers now. */
-export const T3_NOT_RUNNING = 'T3 Code is not running on this machine. Open T3 Code, then press Try again.';
+export const T3_NOT_RUNNING = 'T3 Code is not running on this machine. Open T3 Code, then try again.';
 /** T3 has run here, and the `t3` command it sets up is not where T3 puts it. */
 export const T3_COMMAND_MISSING =
-  `${BRAND.name} could not find T3's t3 command. Open T3 Code once so it sets the command up, then press Try again. ` +
+  `${BRAND.name} could not find T3's t3 command. Open T3 Code once so it sets the command up, then try again. ` +
   'Or pair with a link from T3: Settings, Sharing & access.';
+
+/**
+ * The `t3` command the user named in `T3_CLI_BIN` or the settings file is not there. Opening T3 does
+ * not help, because a named command is never looked up, so this says which path to fix.
+ */
+export function configuredCommandMissing(file: string): string {
+  return `No t3 command was found at ${file}, the path set in T3_CLI_BIN or the settings file. ` +
+    `Fix that path, or remove it so ${BRAND.name} finds T3's own command, then try again.`;
+}
 
 /** Folders a macOS user installs apps into. Only their top level is read, for a T3 Code app. */
 const MAC_APP_FOLDERS = (homeDir: string) => ['/Applications', path.join(homeDir, 'Applications')];

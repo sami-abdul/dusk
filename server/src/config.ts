@@ -305,6 +305,7 @@ export function loadConfig(
       userOverrides.t3HistoryBin ??
       path.join(homeDir, '.config', 'wattson-t3', 'global', 'bin', 't3-history'),
     t3CliBin: resolveT3Cli(homeDir, t3Cli, t3DataDir, env),
+    t3CliConfigured: Boolean(t3Cli),
     t3WatchEntry:
       userOverrides.t3WatchEntry ?? path.join(homeDir, 'Projects', 't3-watch', 'bin', 't3-watch.js'),
     wattsonDir: userOverrides.wattsonDir ?? path.join(homeDir, '.config', 'wattson-t3'),

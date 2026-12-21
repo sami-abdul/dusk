@@ -338,8 +338,8 @@ export function ConnectT3Step({
       <div className="onb-float" data-onb-map>
         <div className="onb-float-head">
           <span className="onb-float-title">Environments</span>
-          <span className="onb-pill" data-tone={!unpaired && live > 0 ? 'ok' : undefined} data-onb-live>
-            {unpaired ? 'Not paired yet' : `${live} live`}
+          <span className="onb-pill" data-tone={live > 0 ? 'ok' : undefined} data-onb-live>
+            {unpaired && live === 0 ? 'Not paired yet' : `${live} live`}
           </span>
         </div>
         <div className="onb-map">
