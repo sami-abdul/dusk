@@ -83,3 +83,4 @@
 - [x] 9.3 List a machine turned off in Connections as paired and off, so setup says it is off and never shows the sample for it, with a test
 - [x] 9.4 Catch a read whose rows the sync cannot use in `collectFromT3`, so the sync reports the reader as broken and never throws, with a test
 - [x] 9.5 Say in the README that one Dusk data folder serves one T3 profile, scope the five rules to that in the design and specs, and list the four profile-switch cases as known limits
+- [x] 9.6 Hold a report's card only for the run it was first held for, so a later run that fails before it starts gets its own card and one alert, with tests with and without the first run's start known

@@ -472,14 +472,16 @@ export class EnvironmentAggregator {
    * stream's ask waits while a reader is present and has not failed its check, and never past the
    * fixed bound from when this inbox first saw it: no reader, slow, hung, failing or answering wrong
    * rows, hides a live ask for longer. A run's placeholder is held, too, by a card for the FAILED
-   * report it names, which T3 gave nothing to tie to the run.
+   * report it names, which T3 gave nothing to tie to the run, unless that report was already held for
+   * another run: a report is one run's, so a later run that fails always gets its own card.
    */
-  private wait(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId' | 'createdAt' | 'content'>,
+  private wait(ask: Pick<StoredAsk, 'id' | 'environmentId' | 'nativeThreadId' | 'askId' | 'createdAt' | 'content'>,
     reader: LocalHistoryState = localHistoryState(this.config)): number | null {
     if (ask.environmentId !== this.config.t3EnvironmentId) return 0;
     if (this.asks.heldLocally(ask.nativeThreadId, ask.askId)) return null;
     const untied = ask.content.untiedReport;
-    if (untied && this.asks.heldLocally(ask.nativeThreadId, untied)) return null;
+    if (untied && this.asks.heldLocally(ask.nativeThreadId, untied)
+      && !this.asks.reportOfAnotherRun(ask.environmentId, ask.nativeThreadId, untied, ask.id, ask.content.runId || null)) return null;
     if (reader === 'unreadable') return 0;
     return Math.max(0, time(ask.createdAt) + READER_BOUNDS.askWaitMs - Date.now());
   }

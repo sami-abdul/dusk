@@ -3194,6 +3194,64 @@ describe('Upgrade from main', () => {
       .toContain('@' + host.id + '/' + row.id + '/failed:run-2'), { timeout: 5000 });
     await app.close();
   }, 20_000);
+
+  for (const known of [false, true]) {
+    it(`gives a later run that fails before it starts its own card and one alert${known ? ', with the first run\'s start known' : ''}`, async () => {
+      Object.assign(READER_BOUNDS, { askWaitMs: 400 });
+      const host = await mockServer('dev-laptop');
+      const t3 = localT3(host);
+      t3.readable();
+      const at = (minutes: number) => new Date(Date.parse(date) + minutes * 60_000).toISOString();
+      // The prompt for run-2 was queued before run-1 wrote its FAILED report, which names no run.
+      const queued = { id: 'queued-prompt', role: 'user' as const, createdBy: 'user', updatedAt: at(2), text: 'Then fix the tests.' };
+      const report = { id: 'failed-report', role: 'assistant' as const, updatedAt: at(3),
+        text: 'FAILED\nNeeds operator: Check the build\nDefault: retry' };
+      host.state.messages = [queued, report];
+      host.state.lastMessage = report;
+      host.state.shell = { status: 'failed', latestRunId: 'run-1', latestRunStartedAt: known ? at(1) : null,
+        latestUserAuthoredMessageAt: at(2), latestVisibleMessage: report, updatedAt: at(3) };
+      // main's reader filed that report, and main alerted it.
+      const dbPath = existingDatabase(t3.root);
+      const seed = new Store(dbPath);
+      const { card } = seed.upsertCard({ ...localCard(host.id), fingerprint: 'local-failed-report', kind: 'failed_run',
+        askMessageId: 'failed-report', title: 'Build a layout: Check the build', summary: 'Check the build', body: report.text,
+        askCreatedAt: at(3), metadata: { closingState: 'FAILED' } } as never);
+      seed.close();
+      const real = transport.exchange;
+      vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof real>) =>
+        ({ ...(await real(...args)), expiresAt: Date.now() + 60 * 60_000 }));
+      const notify = vi.spyOn(SyncEngine.prototype, 'notifyCards');
+      const onThread = (c: InboxCard) => c.threadId === row.id || Boolean(c.threadId?.endsWith('/' + row.id));
+      const shown = (app: Awaited<ReturnType<typeof boot>>) =>
+        app.sync.buildSnapshot().cards.filter((c) => c.status === 'open' && onThread(c)).map((c) => c.id).sort();
+      const alerted = () => notify.mock.calls.flatMap(([cards]) => cards).filter(onThread).map((c) => c.id);
+      const online = async (app: Awaited<ReturnType<typeof boot>>) => vi.waitFor(async () =>
+        expect(await app.machines()).toMatchObject([{ id: host.id, status: 'online', thisDevice: true }]), { timeout: 5000 });
+      // Upgrade, then restart: the report's card is the failure's one copy.
+      for (const start of ['upgrade', 'restart']) {
+        const app = await boot(dbPath, t3);
+        await online(app);
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        expect(shown(app), start).toEqual([card.id]);
+        await app.close();
+      }
+      expect(alerted()).toEqual([]);
+
+      // run-2 fails before it starts or writes anything. Both messages stay as they were.
+      const app = await boot(dbPath, t3);
+      await online(app);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      host.state.shell = { ...host.state.shell, latestRunId: 'run-2', latestRunStartedAt: null, updatedAt: at(4) };
+      host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: { ...row, ...host.state.shell } });
+      const second = '@' + host.id + '/' + row.id + '/failed:run-2';
+      await vi.waitFor(() => expect(shown(app)).toEqual([card.id, second].sort()), { timeout: 5000 });
+      // Past every wait: still two cards, and run-2 alerted once.
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      expect(shown(app)).toEqual([card.id, second].sort());
+      expect(alerted()).toEqual([second]);
+      await app.close();
+    }, 20_000);
+  }
 });
 
 describe('Rule 5: one machine, one identity, one copy of each ask', () => {
