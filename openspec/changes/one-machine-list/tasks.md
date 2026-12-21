@@ -8,3 +8,4 @@
 
 - [x] 2.1 Give a machine workspace that collides with a project its own ID
 - [x] 2.2 Test that the project keeps its count and ID
+- [x] 2.3 Read choices saved under a machine's old plain ID

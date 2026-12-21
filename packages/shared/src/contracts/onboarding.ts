@@ -269,6 +269,14 @@ export function findMergeCycle(overrides: readonly WorkspaceClusterOverride[]): 
 }
 
 /**
+ * The workspace ID of a paired machine's threads in setup's snapshot. A project's ID is a slug with
+ * no colon after `ws:`, so no project can have it.
+ */
+export function machineClusterId(id: string): string {
+  return `${id}:machine`;
+}
+
+/**
  * Renames clusters, then folds merged clusters into their targets. A merge whose target no longer
  * exists is ignored rather than hiding threads. The browser applies it so a change shows at once;
  * the server applies it to the next scan.
@@ -278,12 +286,20 @@ export function applyClusterOverrides(
   overrides: readonly WorkspaceClusterOverride[]
 ): WorkspaceCluster[] {
   const byId = new Map(clusters.map((c) => [c.id, { ...c, mergedFrom: [...c.mergedFrom] }]));
+  // A machine's workspace once had its name's plain ID. A choice saved under that ID still finds the
+  // machine, unless a project now has the ID or a choice was saved under the machine's own ID.
+  const direct = new Set(overrides.map((o) => o.clusterId));
+  const resolve = (id: string): string => {
+    const machine = machineClusterId(id);
+    return !byId.has(id) && byId.has(machine) && !direct.has(machine) ? machine : id;
+  };
   const mergeInto = new Map<string, string>();
   for (const o of overrides) {
-    const cluster = byId.get(o.clusterId);
+    const id = resolve(o.clusterId);
+    const cluster = byId.get(id);
     if (!cluster) continue;
     if (o.label) cluster.label = o.label;
-    if (o.mergeInto) mergeInto.set(o.clusterId, o.mergeInto);
+    if (o.mergeInto) mergeInto.set(id, byId.has(o.mergeInto) ? o.mergeInto : byId.has(machineClusterId(o.mergeInto)) ? machineClusterId(o.mergeInto) : o.mergeInto);
   }
   const finalTarget = (id: string): string | null => {
     const seen = new Set<string>([id]);

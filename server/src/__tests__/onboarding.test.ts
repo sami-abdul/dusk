@@ -712,7 +712,7 @@ describe('onboarding scan preview', () => {
     const preview = await scanner.preview();
     expect(preview.source).toBe('live');
     expect(preview.clusters.map(({ id, threadCount }) => ({ id, threadCount }))).toEqual([
-      { id: 'ws:build-server', threadCount: 2 },
+      { id: 'ws:build-server:machine', threadCount: 2 },
       { id: 'ws:alpha', threadCount: 1 },
     ]);
     expect(preview.totals.userThreads).toBe(3);
@@ -734,12 +734,12 @@ describe('onboarding scan preview', () => {
           ? { rows: [{ bucket: 'active', n: 1 }] as T[], error: null }
           : { rows: [{ thread_id: 'a', project_id: 'p1', title: 'A', project_title: 'Alpha' }] as T[], error: null },
     });
-    // A name saved for the project still lands on the project, and the other machine keeps its plain ID.
+    // A name saved for the project still lands on the project, and one saved under a machine's old plain ID still finds it.
     const preview = await scanner.preview({ overrides: [{ clusterId: 'ws:alpha', label: 'Alpha app' }, { clusterId: 'ws:build-server', label: 'Builds' }] });
     expect(preview.clusters.map(({ id, label, threadCount }) => ({ id, label, threadCount }))).toEqual([
       { id: 'ws:alpha:machine', label: 'Alpha machine', threadCount: 2 },
       { id: 'ws:alpha', label: 'Alpha app', threadCount: 1 },
-      { id: 'ws:build-server', label: 'Builds', threadCount: 1 },
+      { id: 'ws:build-server:machine', label: 'Builds', threadCount: 1 },
     ]);
     expect(preview.totals.userThreads).toBe(4);
     expect(preview.notes).toContain('Includes the threads of Alpha, Build server, one workspace per machine.');
@@ -798,8 +798,8 @@ describe('onboarding scan preview', () => {
     const preview = await scanner.preview();
     expect(preview).toMatchObject({ source: 'live', t3Connected: true, readOnly: true });
     expect(preview.clusters.map(({ id, label, threadCount, buriedAskCount }) => ({ id, label, threadCount, buriedAskCount }))).toEqual([
-      { id: 'ws:home-lab', label: 'Home lab', threadCount: 2, buriedAskCount: 0 },
-      { id: 'ws:build-server', label: 'Build server', threadCount: 1, buriedAskCount: 0 },
+      { id: 'ws:home-lab:machine', label: 'Home lab', threadCount: 2, buriedAskCount: 0 },
+      { id: 'ws:build-server:machine', label: 'Build server', threadCount: 1, buriedAskCount: 0 },
     ]);
     expect(preview.totals).toEqual({
       userThreads: 3, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 1, total: 1 },
@@ -807,7 +807,7 @@ describe('onboarding scan preview', () => {
     expect(preview.notes.join(' ')).toMatch(/paired machines/);
     // Merges still apply to the machines' clusters.
     const merged = await scanner.preview({ overrides: [{ clusterId: 'ws:build-server', mergeInto: 'ws:home-lab' }] });
-    expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab', threadCount: 3, mergedFrom: ['ws:build-server'] }]);
+    expect(merged.clusters).toMatchObject([{ id: 'ws:home-lab:machine', threadCount: 3, mergedFrom: ['ws:build-server:machine'] }]);
 
     // The machine still sending is named beside the lists that arrived, and holds none of them back.
     expect(preview.connecting).toBeUndefined();

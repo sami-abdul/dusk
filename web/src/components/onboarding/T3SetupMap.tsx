@@ -172,10 +172,12 @@ export function T3SetupMap({
   };
 
   // Machines the setup map adds below the step's own: anything not already a row, and never this device twice.
+  // A map read before `discover` turned off is stale, so it shows nothing then.
+  const shown = discover ? map : null;
   const known = new Set(envs.map((env) => env.id));
-  const thisDevice = map?.machines.find((m) => m.source === 'this_device');
-  const extras = (map?.machines ?? []).filter((m) => !known.has(m.environmentId) && !(m.source === 'this_device' && known.has('local')));
-  if (envs.length === 0 && !map) return null;
+  const thisDevice = shown?.machines.find((m) => m.source === 'this_device');
+  const extras = (shown?.machines ?? []).filter((m) => !known.has(m.environmentId) && !(m.source === 'this_device' && known.has('local')));
+  if (envs.length === 0 && !shown) return null;
   return (
     <div className="onb-machines" data-onb-machines>
       <div className="onb-machines-head">

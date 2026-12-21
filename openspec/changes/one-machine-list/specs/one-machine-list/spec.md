@@ -12,8 +12,12 @@ Setup's step 2 SHALL show one list of machines. It SHALL start with this device 
 - **THEN** it appears in the same list, below the paired machines, with a Pair button
 
 ### Requirement: Machine Workspaces Stay Apart From Projects
-When setup's snapshot adds a paired machine's threads beside the history reader's projects, a machine whose workspace ID matches a project's SHALL get its own workspace with a distinct ID, and every other workspace SHALL keep its ID.
+Setup's snapshot SHALL give each paired machine's workspace an ID no project can have, the same in every scan. A choice saved under the machine's former plain ID SHALL still apply to it when no project has that ID and no choice is saved under the machine's own ID.
 
 #### Scenario: Machine and project share a name
 - **WHEN** a paired machine is named like a project on this device
-- **THEN** the snapshot shows the project and the machine as two workspaces, and the project keeps its thread count and its ID
+- **THEN** the snapshot shows the project and the machine as two workspaces, and the project keeps its thread count, its ID and its saved name
+
+#### Scenario: Choice saved under the old ID
+- **WHEN** a name or merge was saved for a machine's workspace under its former plain ID
+- **THEN** the snapshot still applies it to that machine
