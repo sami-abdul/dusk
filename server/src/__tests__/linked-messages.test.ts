@@ -728,16 +728,104 @@ describe('Slack catch-up', () => {
     expect(open()).toHaveLength(15);
   });
 
+  it('skips unrelated threads and checks a new mention before old threads', async () => {
+    let fresh = false;
+    const { sync, read } = await slack(() => ({ messages: [
+      ...(fresh ? [{ ...msg(50), reply_count: 1 }] : []),
+      ...Array.from({ length: 6 }, (_, i) => ({ ...msg(20-i), reply_count: 1 })),
+      { ...msg(1, 'U3', 'Unrelated'), reply_count: 12 },
+    ] }), q => ({ messages: [{ ...msg(51, 'U1', 'Yes'), thread_ts: q.get('ts')! }] }));
+    await sync.syncNow(false);
+    fresh = true;
+    await sync.syncNow(false);
+    expect(open()).not.toContain(msg(50).ts);
+    expect(read.mock.calls.some(([url]) => url.includes('ts=' + msg(1).ts))).toBe(false);
+  });
+
+  it('visits later channels even when the first three never answer', async () => {
+    const hold = Promise.withResolvers<object>();
+    const started = Promise.withResolvers<void>();
+    const { sync, read } = await slack(q => {
+      const n = Number(q.get('channel')!.slice(1));
+      if (n <= 3) { started.resolve(); return hold.promise; }
+      return { messages: [msg(n)] };
+    }, undefined, ['C1','C2','C3','C4','C5']);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const first = sync.syncNow(false);
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(4100);
+      await first;
+      const second = sync.syncNow(false);
+      await vi.advanceTimersByTimeAsync(4100);
+      await second;
+      expect(read.mock.calls.some(([url]) => url.includes('channel=C5'))).toBe(true);
+      expect(open()).toContain(msg(5).ts);
+    } finally {
+      vi.useRealTimers();
+      hold.resolve({ messages: [] });
+    }
+  });
+
+  it('replays a history gap when an abort discards a completed page', async () => {
+    const { messageReaders } = await import('../linked-accounts/messages.js');
+    const { slack: read } = messageReaders(() => 1);
+    let burst = false;
+    const pass = (cancel = false) => {
+      const controller = new AbortController();
+      return read({ connectorId: 'slack', via: 'api_key', token: 'fake', account: null, settings: {} }, {
+        signal: controller.signal, ghApi: async () => null, http: async ({ url }) => {
+          if (url.includes('conversations.list')) return ok({ channels: [{ id: 'C1', is_member: true }] });
+          if (url.includes('conversations.history')) {
+            if (!burst) return ok({ messages: [msg(0, 'U2', 'noise')] });
+            if (url.includes('cursor=')) return ok({ messages: [msg(1), msg(0, 'U2', 'noise')] });
+            return ok({ messages: [msg(2, 'U2', 'noise')], response_metadata: { next_cursor: 'older' } });
+          }
+          if (cancel && url.includes('users.info')) controller.abort();
+          return fakeRead(url);
+        },
+      });
+    };
+    await pass();
+    burst = true;
+    expect((await pass(true)).error).toBeTruthy();
+    expect((await pass()).items).toHaveLength(1);
+  });
+
+  it('retries a rate-limited profile before classifying an unknown sender', async () => {
+    let limited = true;
+    const { sync, read } = await slack(() => ({ messages: limited ? [msg(1), msg(2, 'U3')] : [], has_more: true }));
+    const base = read.getMockImplementation()!;
+    read.mockImplementation(url => {
+      if (!url.includes('users.info')) return base(url);
+      if (limited) return { status: 429, retryAfterMs: 1000, body: { ok: false, error: 'ratelimited' } };
+      return ok({ user: { name: url.includes('U2') ? 'no-reply' : 'Taylor' } });
+    });
+    await sync.syncNow(false);
+    expect(open()).toEqual([]);
+    limited = false;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2000);
+    try {
+      await sync.syncNow(false);
+      expect(open()).toEqual([msg(2).ts]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('keeps messages on a profile rate limit and respects Retry-After', async () => {
-    const { sync, read } = await slack(() => ({ messages: [msg(0)] }));
+    let warm = true;
+    const { sync, read } = await slack(() => ({ messages: warm ? [msg(3)] : [msg(0), msg(1, 'U3')] }));
+    await sync.syncNow(false);
+    warm = false;
     const base = read.getMockImplementation()!;
     read.mockImplementation(url => url.includes('users.info')
       ? { status: 429, retryAfterMs: 60000, body: { ok: false, error: 'ratelimited' } } : base(url));
     await sync.syncNow(false);
-    expect(open()).toEqual([msg(0).ts]);
+    expect(open()).toEqual([msg(0).ts, msg(3).ts]);
     read.mockClear();
     await sync.syncNow(false);
     expect(read).not.toHaveBeenCalled();
-    expect(open()).toEqual([msg(0).ts]);
+    expect(open()).toEqual([msg(0).ts, msg(3).ts]);
   });
 });
