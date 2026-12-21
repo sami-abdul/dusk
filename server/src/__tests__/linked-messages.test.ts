@@ -138,6 +138,31 @@ describe('linked mail and chat', () => {
     const stale = await review('slack');
     expect((await submit('slack', 'send', stale)).statusCode).toBe(409);
     expect(posts).toHaveLength(0);
+    read.mockImplementation(fakeRead);
+    await sync.syncNow(false);
+    expect(store.listCards('open').filter(c => c.metadata.checkId === 'linked:slack')).toHaveLength(0);
+    expect(store.listComms().filter(c => c.channel === 'Slack' && c.state === 'needs_reply')).toHaveLength(1);
+  });
+
+  it('allows only one pending post for the same Slack mention, even with two valid confirmations', async () => {
+    const { sync, submit, connect, review, read, post, posts } = await fixture();
+    await connect('slack');
+    read.mockImplementation(url => url.includes('conversations.history')
+      ? { status: 200, body: { ok: true, messages: url.includes('channel=C2')
+        ? [{ user: 'U3', text: '<@U1> ' + text, ts: '1793536203.000001' }] : [] } } : fakeRead(url));
+    await sync.syncNow(false);
+    const first = await review('slack');
+    const second = await review('slack');
+    const pending = Promise.withResolvers<LinkedHttpResponse>();
+    const started = Promise.withResolvers<void>();
+    post.mockImplementationOnce(() => { started.resolve(); return pending.promise; });
+    const sending = submit('slack', 'send', first).then(res => res.statusCode);
+    await started.promise;
+    expect((await submit('slack', 'send', second)).statusCode).toBe(409);
+    pending.resolve({ status: 200, body: { ok: true } });
+    expect(await sending).toBe(200);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0].body!)).toMatchObject({ channel: 'C2', thread_ts: '1793536203.000001' });
   });
 
   it('raises one alert for expired access without calling the provider', async () => {
