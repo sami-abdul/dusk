@@ -1,26 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, Check, CircleAlert, ExternalLink, Link2, LoaderCircle, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { BRAND, T3_SETUP_GUIDANCE, type T3InstallState } from '@dusk/shared';
-import { DuskLogo } from '@/components/DuskLogo';
-import {
-  chooseRoute,
-  emptyMapSelection,
-  liveCount,
-  localEnvironment,
-  mapEnvironments,
-  mapLines,
-  ROUTE_COLORS,
-  ROUTE_LABELS,
-  routeFor,
-  toggleEnvironment,
-  type MapSelection,
-  type RouteId,
-} from './environments';
+import { emptyMapSelection, liveCount, localEnvironment, mapEnvironments, type MapSelection } from './environments';
 import type { LocalConnectState, LocalMachine, OnboardingEnvironment, OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 import { T3SetupMap } from './T3SetupMap';
-
-const ROUTE_PILLS: Record<RouteId, string> = { local: 'Local', lan: 'LAN', tailscale: 'Tailscale', t3_connect: 'Connect' };
 
 /** A pairing link holds the address; a pairing code needs the machine's address beside it. */
 export type DirectPairRequest = { kind: 'link'; value: string } | { kind: 'code'; value: string; url: string };
@@ -128,7 +112,6 @@ export function ConnectT3Step({
   const envs = mapEnvironments(localEnvironment(environment, thisDevice), environments, mode);
   const connecting = localConnect.status === 'connecting';
   const connectOff = connectAvailable === false;
-  const lines = mapLines(envs.length);
   const live = liveCount(envs, selection);
   // In a first run this device is paired from here. Until then the card says so, and when T3 is not
   // ready or pairing failed, the main button says it goes on without pairing, because that is what
@@ -337,107 +320,15 @@ export function ConnectT3Step({
       }
     >
       <div className="onb-float" data-onb-map>
-        <div className="onb-float-head">
-          <span className="onb-float-title">Environments</span>
-          <span className="onb-pill" data-tone={live > 0 ? 'ok' : undefined} data-onb-live>
-            {unpaired && live === 0 ? 'Not paired yet' : `${live} live`}
-          </span>
-        </div>
-        <div className="onb-map">
-          <svg className="onb-map-lines" viewBox={`0 0 340 ${lines.height}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
-            {lines.paths.map((d, i) => {
-              const env = envs[i];
-              const off = !env.online || selection.excluded.includes(env.id);
-              return (
-                <path
-                  key={env.id}
-                  d={d}
-                  fill="none"
-                  stroke={ROUTE_COLORS[routeFor(selection, env)]}
-                  strokeWidth={2}
-                  opacity={off ? 0.25 : 0.9}
-                  className={off ? undefined : 'onb-flow'}
-                  vectorEffect="non-scaling-stroke"
-                />
-              );
-            })}
-          </svg>
-          <div className="onb-map-grid">
-            <div className="onb-hub">
-              <strong>
-                <DuskLogo size={12} /> {BRAND.name}
-              </strong>
-              <span>This app</span>
-            </div>
-            <div className="onb-routes">
-              {envs.map((env, i) => (
-                <div
-                  key={env.id}
-                  className="onb-route-set"
-                  role="group"
-                  aria-label={`Route to ${env.label}`}
-                  style={{ '--i': i } as CSSProperties}
-                >
-                  {env.routes.map((route) => (
-                    <button
-                      key={route}
-                      type="button"
-                      className="onb-route"
-                      data-onb-route={`${env.id}:${route}`}
-                      aria-pressed={routeFor(selection, env) === route}
-                      aria-label={`${env.label} over ${ROUTE_LABELS[route]}`}
-                      onClick={() => update(chooseRoute(selection, env, route))}
-                    >
-                      {ROUTE_PILLS[route]}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
-            <div className="onb-envs">
-              {envs.map((env, i) => {
-                const included = !selection.excluded.includes(env.id);
-                const order = { '--i': i } as CSSProperties;
-                const body = (
-                  <>
-                    <span className="min-w-0">
-                      <strong>
-                        <span className="onb-live-dot" data-off={!env.online || undefined} aria-hidden="true" />
-                        <span className="truncate">{env.label}</span>
-                      </strong>
-                      <span className="onb-env-sub">{env.detail}</span>
-                    </span>
-                    {included && env.online && <Check aria-hidden="true" />}
-                  </>
-                );
-                return env.id === 'local' ? (
-                  <div key={env.id} className="onb-env" data-onb-env={env.id} style={order}>
-                    {body}
-                  </div>
-                ) : (
-                  <button
-                    key={env.id}
-                    type="button"
-                    className="onb-env"
-                    data-onb-env={env.id}
-                    style={order}
-                    aria-pressed={included}
-                    aria-label={`${env.label}, ${included ? 'included' : 'left out'}`}
-                    onClick={() => update(toggleEnvironment(selection, env.id))}
-                  >
-                    {body}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-        {!t3Missing && (
-          <T3SetupMap
-            readOnly={mode === 'preview'}
-            refreshKey={[thisDevice?.status ?? 'none', ...(environments ?? []).map((env) => `${env.id}:${env.online}`)].join('|')}
-          />
-        )}
+        <T3SetupMap
+          readOnly={mode === 'preview'}
+          discover={!t3Missing}
+          envs={envs}
+          selection={selection}
+          onSelect={update}
+          live={{ text: unpaired && live === 0 ? 'Not paired yet' : `${live} live`, ok: live > 0 }}
+          refreshKey={[thisDevice?.status ?? 'none', ...(environments ?? []).map((env) => `${env.id}:${env.online}`)].join('|')}
+        />
         {profileMessage && (
           <p className="onb-status mt-1" data-tone="warn" role="alert" data-onb-profile-mismatch>
             <CircleAlert aria-hidden="true" />

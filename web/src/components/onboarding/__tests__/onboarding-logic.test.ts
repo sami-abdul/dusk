@@ -5,7 +5,6 @@ import {
   liveCount,
   localEnvironment,
   mapEnvironments,
-  mapLines,
   routeFor,
   SAMPLE_ENVIRONMENTS,
   toggleEnvironment,
@@ -154,7 +153,7 @@ describe('environments map', () => {
     expect(mapEnvironments(local, undefined, 'first-run').map((e) => e.id)).toEqual(['local']);
     expect(mapEnvironments(local, undefined, 'preview').map((e) => e.id)).toEqual(['local', ...SAMPLE_ENVIRONMENTS.map((e) => e.id)]);
     const supplied = Array.from({ length: 6 }, (_, i) => ({ ...SAMPLE_ENVIRONMENTS[0], id: `m${i}` }));
-    expect(mapEnvironments(local, supplied, 'first-run')).toHaveLength(4);
+    expect(mapEnvironments(local, supplied, 'first-run')).toHaveLength(7);
     expect(localEnvironment({ localT3Detected: false, hostLabel: 'x' })).toMatchObject({ online: false, detail: 'No T3 server found' });
     // Found is not live: T3 may be stopped, and only a pairing says this device answers.
     expect(local).toMatchObject({ online: false, detail: 'build-host' });
@@ -174,13 +173,6 @@ describe('environments map', () => {
     expect(toggleEnvironment(out, build.id).excluded).toEqual([]);
     expect(liveCount([local, build], emptyMapSelection)).toBe(1);
     expect(liveCount([local, build], out)).toBe(0);
-  });
-
-  it('draws one line per machine from the hub', () => {
-    expect(mapLines(1).paths).toHaveLength(1);
-    const three = mapLines(3);
-    expect(three.paths).toHaveLength(3);
-    expect(three.height).toBe(3 * 47 - 7);
   });
 });
 

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { applyClusterOverrides } from '@dusk/shared/types';
+import { applyClusterOverrides, machineClusterId } from '@dusk/shared/types';
 import { checkLocalHistory, runT3Sql, SETTLED_THREAD_SQL } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isMetaThreadTitle } from '../config.js';
 import type { ProviderCatalogEntry } from '../services/provider-catalog.js';
@@ -46,6 +46,7 @@ export function clusterIdFor(name: string): string {
 }
 
 const UNSORTED_LABEL = 'Unsorted';
+
 
 // The browser applies the same rule, so it lives in @dusk/shared.
 export { applyClusterOverrides };
@@ -348,13 +349,16 @@ export class OnboardingScanner {
     const machineClusters = this.machineClusters(others);
     filtered += machineClusters.filtered;
     for (const cluster of machineClusters.clusters) {
-      const same = clusters.get(cluster.id);
-      if (same) same.threadCount += cluster.threadCount;
-      else clusters.set(cluster.id, { ...cluster, projects: new Set<string>() });
+      // A machine named like a project on this device stays its own workspace, named so the two differ.
+      const plain = clusterIdFor(cluster.label);
+      const own = clusters.has(plain)
+        ? { ...cluster, label: `${cluster.label} machine`, suggestedLabel: `${cluster.suggestedLabel} machine` }
+        : cluster;
+      clusters.set(own.id, { ...own, projects: new Set<string>() });
     }
     if (machineClusters.clusters.length) {
       const shown = new Set(machineClusters.clusters.map((c) => c.id));
-      const names = others.filter((m) => shown.has(clusterIdFor(m.label.trim() || UNSORTED_LABEL)))
+      const names = others.filter((m) => shown.has(machineClusterId(clusterIdFor(m.label.trim() || UNSORTED_LABEL))))
         .map((m) => m.label.trim() || 'A paired machine');
       notes.push(`Includes the threads of ${names.join(', ')}, one workspace per machine.`);
     }
@@ -471,7 +475,8 @@ export class OnboardingScanner {
     const clusters = new Map<string, WorkspaceCluster>();
     for (const list of lists) {
       const label = list.label.trim() || UNSORTED_LABEL;
-      const id = clusterIdFor(label);
+      // Its own ID in every scan, with or without the history reader, so a saved choice stays with it.
+      const id = machineClusterId(clusterIdFor(label));
       const cluster = clusters.get(id) ?? {
         id, label, suggestedLabel: label, threadCount: 0, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
       };

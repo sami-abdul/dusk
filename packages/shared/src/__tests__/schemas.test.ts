@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { z } from 'zod';
 import {
-  applyClusterOverrides, CONNECTOR_SEND_POLICIES, defaultOnboardingPreferences, findMergeCycle, HOST_CAPABILITY_NAMES,
+  applyClusterOverrides, CONNECTOR_SEND_POLICIES, machineClusterId, defaultOnboardingPreferences, findMergeCycle, HOST_CAPABILITY_NAMES,
   LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, ROUTE_KINDS, ROUTE_LABELS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsItem, type CommsMessage, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
@@ -183,6 +183,26 @@ describe('onboarding', () => {
     });
     const folded = applyClusterOverrides([cluster('a', 2), cluster('b', 3)], [{ clusterId: 'a', mergeInto: 'b' }]);
     expect(folded.map((c) => [c.id, c.threadCount, c.mergedFrom])).toEqual([['b', 5, ['a']]]);
+  });
+
+  it('applies a choice saved under a machine workspace\'s old plain ID to that machine', () => {
+    const cluster = (id: string, threadCount: number): WorkspaceCluster => ({
+      id, label: id, suggestedLabel: id, threadCount, buriedAskCount: 0, projectCount: 0, mergedFrom: [],
+    });
+    const lab = machineClusterId('ws:lab');
+    const build = machineClusterId('ws:build');
+    // Old IDs, from before machine workspaces had their own: the rename and the merge still land.
+    const old = applyClusterOverrides([cluster(lab, 2), cluster(build, 1)], [
+      { clusterId: 'ws:lab', label: 'Lab' }, { clusterId: 'ws:build', mergeInto: 'ws:lab' },
+    ]);
+    expect(old.map((c) => [c.id, c.label, c.threadCount, c.mergedFrom])).toEqual([[lab, 'Lab', 3, [build]]]);
+    // A project that now has the plain ID keeps its choice, and a choice saved under the machine's own ID wins.
+    const both = applyClusterOverrides([cluster('ws:lab', 4), cluster(lab, 2)], [
+      { clusterId: 'ws:lab', label: 'Lab project' }, { clusterId: 'ws:build', label: 'ignored' },
+    ]);
+    expect(both.map((c) => [c.id, c.label])).toEqual([['ws:lab', 'Lab project'], [lab, lab]]);
+    const own = applyClusterOverrides([cluster(lab, 2)], [{ clusterId: 'ws:lab', label: 'Old' }, { clusterId: lab, label: 'New' }]);
+    expect(own.map((c) => c.label)).toEqual(['New']);
   });
 });
 
