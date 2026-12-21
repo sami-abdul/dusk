@@ -254,9 +254,8 @@ describe('ConnectorNudgeChip and detectConnectorNudge', () => {
     expect(detectConnectorNudge('Check the Gmail inbox for invoice', [], [])?.connectorId).toBe(
       'gmail'
     );
-    expect(detectConnectorNudge('Client pinged on WhatsApp', [], [])?.connectorId).toBe(
-      'whatsapp-bridge'
-    );
+    // WhatsApp has no account to connect: on the Mac it is read from the desktop app.
+    expect(detectConnectorNudge('Client pinged on WhatsApp', [], [])).toBeNull();
     expect(detectConnectorNudge('Nothing relevant here at all', [], [])).toBeNull();
   });
 

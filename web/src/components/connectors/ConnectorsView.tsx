@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { SectionLabel } from '@/components/SectionLabel';
+import { WhatsAppConnectPanel } from '@/components/whatsapp/WhatsAppConnectPanel';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import {
@@ -1002,6 +1003,9 @@ export function ConnectorsView({
                 {clientAndTeamComms.map(renderTierBRow)}
               </div>
             </section>
+
+            {/* WhatsApp has no account to sign in to: on the Mac it is read from the desktop app. */}
+            <WhatsAppConnectPanel />
 
             {/* Section 3: Tier C — Remote & Imported MCPs */}
             <section data-connectors-section="tier-c" className="space-y-2.5">

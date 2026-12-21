@@ -436,7 +436,6 @@ describe('Phase 4 — Mandatory confirm_before_send Policy Guard', () => {
       'missive',
       'outlook-zoho',
       'slack',
-      'whatsapp-bridge',
     ]);
     for (const c of commsConnectors) {
       expect(c.sendPolicy).toBe('confirm_before_send');
@@ -901,7 +900,7 @@ describe('Phase 4 — Tier A Paired-T3 MCP Reuse, Workspace Routing & Contextual
       expect(initial.t3Bridge.available).toBe(true);
       expect(initial.t3Bridge.servers).toHaveLength(2);
       expect(initial.t3Bridge.servers[0].enabled).toBe(false);
-      expect(initial.connectors).toHaveLength(10);
+      expect(initial.connectors).toHaveLength(9);
 
       // 1-tap toggle enable + routing for Tier A linear
       const toggleRes = await app.inject({

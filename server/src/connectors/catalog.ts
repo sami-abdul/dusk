@@ -319,40 +319,7 @@ export const CONNECTOR_CATALOG: readonly ConnectorCatalogEntry[] = [
       regexSources: ['\\bslack\\b', '\\bslack\\.com\\b'],
     },
   },
-  {
-    id: 'whatsapp-bridge',
-    name: 'WhatsApp Bridge',
-    category: 'client_and_team_comms',
-    description: 'Read-only intake from your explicit WhatsApp bridge with confirm-before-send drafts.',
-    scopes: ['messages:read', 'drafts:prepare'],
-    scopeDetails: [
-      { scope: 'messages:read', label: 'Read inbound messages waiting on a reply', access: 'read' },
-      { scope: 'drafts:prepare', label: 'Prepare reply drafts for explicit human send', access: 'draft' },
-    ],
-    sendPolicy: 'confirm_before_send',
-    oauth: {
-      authorizationUrl: 'https://bridge.local.invalid/oauth/authorize',
-      tokenUrl: 'https://bridge.local.invalid/oauth/token',
-      pkceRequired: true,
-      challengeMethod: 'S256',
-      clientIdEnvVar: 'DUSK_OAUTH_WHATSAPP_BRIDGE_CLIENT_ID',
-      clientSecretEnvVar: 'DUSK_OAUTH_WHATSAPP_BRIDGE_CLIENT_SECRET',
-      supportsRefresh: true,
-      defaultScopes: ['messages:read', 'drafts:prepare'],
-    },
-    healthProbe: {
-      url: 'https://bridge.local.invalid/health',
-      method: 'GET',
-      expectedStatuses: [200],
-      label: 'WhatsApp bridge health',
-    },
-    nudge: {
-      mentionLabel: 'WhatsApp',
-      ctaLabel: 'Connect WhatsApp Bridge',
-      keywords: ['whatsapp'],
-      regexSources: ['\\bwhatsapp\\b', '\\bwa\\.me\\b'],
-    },
-  },
+  // WhatsApp has no OAuth sign-in. On the Mac it is read from the desktop app: see `server/src/whatsapp`.
   {
     id: 'outlook-zoho',
     name: 'Outlook / Zoho Mail',

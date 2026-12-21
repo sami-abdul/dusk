@@ -1418,7 +1418,8 @@ function seedEverythingElse(store, nowMs) {
 /**
  * Boots the built server against synthetic data and returns handles to it. Call `stop()` when done.
  */
-export async function bootSyntheticApp() {
+/** `options.createApp` adds settings to the server, such as a WhatsApp fixture for screenshots. */
+export async function bootSyntheticApp(options = {}) {
   const distIndex = path.join(REPO_ROOT, 'server', 'dist', 'index.js');
   const distComms = path.join(REPO_ROOT, 'server', 'dist', 'collectors', 'comms.js');
   const webIndex = path.join(REPO_ROOT, 'web', 'dist', 'index.html');
@@ -1500,6 +1501,7 @@ export async function bootSyntheticApp() {
         ],
       },
     },
+    ...(options.createApp ?? {}),
   });
 
   seedCards(store, nowMs, threads);

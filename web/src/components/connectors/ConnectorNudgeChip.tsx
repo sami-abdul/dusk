@@ -75,13 +75,6 @@ export const DEFAULT_CONNECTOR_NUDGE_RULES: readonly ConnectorNudgeDefinition[] 
     patterns: [/\bslack\b/i, /\bslack\.com\b/i],
   },
   {
-    connectorId: 'whatsapp-bridge',
-    mentionLabel: 'WhatsApp',
-    ctaLabel: 'Connect WhatsApp Bridge (draft-only)',
-    accessSummary: 'draft-only',
-    patterns: [/\bwhatsapp\b/i, /\bwa\.me\b/i],
-  },
-  {
     connectorId: 'outlook-zoho',
     mentionLabel: 'Outlook / Zoho',
     ctaLabel: 'Connect Outlook / Zoho (draft-only)',
