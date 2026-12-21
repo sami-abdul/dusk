@@ -1753,6 +1753,106 @@ describe('Paired-machine asks are stored and reconciled', () => {
       }, 30_000);
     }
   });
+
+  describe('a stale copy of a report that first names its run, read after a person answered the report, Codex R12', () => {
+    // The thread list names no run, so the run's placeholder is an unnamed one. The report came at minute 3.
+    const older = said('older', 'assistant', 'Starting the build', 1);
+    const report = said('failed-report', 'assistant', 'FAILED\nNeeds operator: Check the build\nDefault: retry', 3);
+    // A copy of the report that T3 sent at minute 1.5, before the report was finished: the first to name its run.
+    const stale = { ...report, updatedAt: at(1.5), createdAt: at(1.5), runId: 'run-x' };
+    // A person answered the report at minute 4, or by a message of the report's own moment listed after it.
+    const later = said('later', 'user', 'Retry now.', 4);
+    const same = said('same-moment', 'user', 'Retry.', 3);
+    const answeredLater = { status: 'failed', updatedAt: at(4), latestUserAuthoredMessageAt: at(4) };
+    const answeredSame = { status: 'failed', updatedAt: at(3), latestUserAuthoredMessageAt: at(3) };
+    const working = said('working', 'assistant', 'Still working', 5);
+    /** What an ask stored in `field`, or null when nothing is stored under that ID. */
+    const saved = (store: { db: DatabaseSync }, askId: string, field: 'closure_json' | 'content_json') => {
+      const entry = store.db.prepare(`SELECT ${field} AS value FROM environment_asks WHERE ask_id = ?`).get(askId) as
+        { value: string | null } | undefined;
+      return entry ? JSON.parse(String(entry.value)) : null;
+    };
+
+    /**
+     * Files the run's unnamed placeholder and closes it on `answer`, read after the report under the thread
+     * list `thread`. Then the inbox meets the stale copy of the report: in the first read after a restart, or in
+     * a late read after a read pruned to the answer alone. Returns the inbox after that read, how the
+     * placeholder closed before and after it, the run the placeholder names, and the report's own row, if filed.
+     */
+    async function staleCopy(restart: boolean, thread: object, answer: object) {
+      const { host, boot, cardOf } = await restartable();
+      host.state.shell = { status: 'failed', updatedAt: at(1.5) };
+      host.state.messages = [older];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('failed:run')]);
+      host.state.messages = [older, report, answer];
+      await list(host, thread);
+      expect(await cards(first.call)).toEqual([]);
+      const before = saved(first.store, 'failed:run', 'closure_json');
+      let last = first;
+      if (restart) {
+        host.state.shell = thread;
+        host.state.messages = [older, stale];
+        last = await boot();
+      } else {
+        // A read pruned to the answer alone leaves this inbox holding no copy of the report.
+        host.state.messages = [answer];
+        await list(host, thread);
+        host.state.messages = [older, stale];
+        await list(host, thread);
+      }
+      expect(await cards(last.call)).toEqual([]);
+      return { host, boot, cardOf, last, before, kept: saved(last.store, 'failed:run', 'closure_json'),
+        run: saved(last.store, 'failed:run', 'content_json')?.runId ?? null, filed: saved(last.store, 'failed-report', 'content_json') };
+    }
+    const shortId = (cardOf: (askId: string) => string) => (id: string) => id.slice(cardOf('').length);
+
+    for (const restart of [true, false]) {
+      const read = restart ? 'the first read after a restart' : 'a late read after a pruned one';
+
+      it(`takes no reply for the run after a restart that names it, once ${read} held a stale copy of the report that first named the run, after a person answered the report`, async () => {
+        const { host, boot, cardOf, before, kept, run, filed } = await staleCopy(restart, answeredLater, later);
+        // Restart. The bodyless list names run x now, T3's run list says when it started, and the read after it holds only progress.
+        host.state.shell = { ...answeredLater, updatedAt: at(5), latestRunId: 'run-x' };
+        host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(1) }];
+        host.state.messages = [working];
+        const second = await boot();
+        const open = (await cards(second.call)).map(shortId(cardOf));
+        const { status } = await second.reply(cardOf('failed:run-x'));
+        // The answer stands as it closed, and takes from the copy only the run it names. No report is filed.
+        const final = { answered: true, by: 'later', tie: false, report: 'failed-report', reportAt: at(3) };
+        expect({ before, kept, run, filed, open, status, dispatches: host.state.sent.length }).toEqual({
+          before: final, kept: final, run: 'run-x', filed: null, open: [], status: 409, dispatches: 0,
+        });
+      }, 30_000);
+
+      it(`takes a reply for the report a full read shows open, once ${read} held a stale copy of it that first named its run, after an answer of the report's own moment`, async () => {
+        const { host, cardOf, last, before, kept, run, filed } = await staleCopy(restart, answeredSame, same);
+        // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+        host.state.messages = [older, same, { ...report, runId: 'run-x' }];
+        await list(host, answeredSame);
+        const open = (await cards(last.call)).map(shortId(cardOf));
+        const { status } = await last.reply(cardOf('failed-report'));
+        // The answer stays one of the report's own moment, as recorded, while it learns the run.
+        const tie = { answered: true, by: 'same-moment', tie: true, report: 'failed-report', reportAt: at(3) };
+        expect({ before, kept, run, filed, open, status, dispatches: host.state.sent.length }).toEqual({
+          before: tie, kept: tie, run: 'run-x', filed: null, open: ['failed-report'], status: 200, dispatches: 1,
+        });
+      }, 30_000);
+
+      it(`takes a reply for a newer run that failed after the answer, once ${read} held a stale copy of the report that named the answered run`, async () => {
+        const { host, boot, cardOf } = await staleCopy(restart, answeredLater, later);
+        // Restart. Run y started after the person's answer and failed too. The read after it holds only progress.
+        host.state.shell = { ...answeredLater, updatedAt: at(6), latestRunId: 'run-y' };
+        host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(1) }, { id: 'run-y', status: 'failed', startedAt: at(4.5) }];
+        host.state.messages = [working];
+        const second = await boot();
+        const open = (await cards(second.call)).map(shortId(cardOf));
+        const { status } = await second.reply(cardOf('failed:run-y'));
+        expect({ open, status, dispatches: host.state.sent.length }).toEqual({ open: ['failed:run-y'], status: 200, dispatches: 1 });
+      }, 30_000);
+    }
+  });
 });
 
 describe('Network routes need https', () => {

@@ -263,6 +263,20 @@ export class EnvironmentAskStore {
   }
 
   /**
+   * Names the run of a closed ask that names none, from a copy of its report that names it, and its
+   * start when that is missing too. Nothing else changes: the ask keeps how it closed, and when its
+   * report was finished, as recorded.
+   */
+  nameRun(id: string, run: RunOf): void {
+    if (!run.runId) return;
+    this.db.prepare(
+      `UPDATE environment_asks SET content_json = json_set(content_json, '$.runId', ?,
+         '$.runStartedAt', coalesce(nullif(json_extract(content_json, '$.runStartedAt'), ''), ?)), updated_at = ?
+         WHERE id = ? AND status = 'done' AND coalesce(json_extract(content_json, '$.runId'), '') = ''`
+    ).run(run.runId, run.runStartedAt || null, new Date().toISOString(), id);
+  }
+
+  /**
    * Records, for a closed ask, that a person wrote after it. The ask keeps its note, and no later
    * read opens it again.
    */

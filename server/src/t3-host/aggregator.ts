@@ -394,10 +394,13 @@ export class EnvironmentAggregator {
         // A report that names its run, first seen with a person's answer to it, is filed closed with
         // that run, so a later read that holds neither still finds the run answered and opens no
         // placeholder for it, even when the thread list named no run until then. An outdated copy of
-        // the report is never filed: the answer recorded for that report stands.
-        if (closed && !isPlaceholder(ask) && state.evidence.marks.some((m) => m.id === ask.askId && m.runId) && !outdated(ask)) {
-          this.asks.fileAnswered(ask, closed);
-        }
+        // the report is never filed: the answer recorded for that report stands as it closed, and takes
+        // from the copy only the run it names, when it names none, so a later read that names that run
+        // finds it answered.
+        const named = !isPlaceholder(ask) && state.evidence.marks.some((m) => m.id === ask.askId && m.runId);
+        if (named && outdated(ask)) {
+          for (const s of failures) if (anchorOf(s) === ask.askId) this.asks.nameRun(s.id, ask.content);
+        } else if (named && closed) this.asks.fileAnswered(ask, closed);
       }
       const live = found.filter((ask) => !answers.has(ask));
       for (const ask of live) {
