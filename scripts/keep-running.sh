@@ -62,6 +62,47 @@ check_ours() {
   fi
 }
 
+# The plist launchd loaded this label from, or nothing when no job holds the label.
+mac_loaded_from() {
+  local out
+  out="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || return 0
+  printf '%s\n' "$out" | sed -n 's/^[[:space:]]*path = //p' | head -n 1
+  # A loaded job that names no plist still holds the label.
+  printf '%s\n' "$out" | grep -q '^[[:space:]]*path = ' || echo "(no plist)"
+}
+
+# Refuses to touch a loaded job unless launchd loaded it from our own plist, which this script wrote.
+check_loaded_ours() {
+  local plist="$1" from
+  from="$(mac_loaded_from)"
+  [ -n "$from" ] || return 0
+  if [ "$from" != "$plist" ] || ! grep -q "$MARK" "$plist" 2>/dev/null; then
+    echo "launchd already runs a job named $NAME, loaded from $from. It was not set up by this script, so it is left alone." >&2
+    echo "Pick another name with --name, or stop that job yourself first." >&2
+    exit 1
+  fi
+}
+
+# Stops our loaded job and waits until launchd has let it go, or says it could not.
+stop_mac() {
+  local uid tries=0
+  uid="$(id -u)"
+  [ -n "$(mac_loaded_from)" ] || return 0
+  if ! "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1; then
+    echo "launchd could not stop the $NAME job, so nothing was changed. Try again, or run: launchctl bootout gui/$uid/$NAME" >&2
+    exit 1
+  fi
+  # bootout returns before launchd has let the job go, and loading it again before then fails.
+  while [ -n "$(mac_loaded_from)" ]; do
+    if [ "$tries" -ge 50 ]; then
+      echo "launchd could not stop the $NAME job in time, so nothing was changed. Try again in a moment." >&2
+      exit 1
+    fi
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+}
+
 find_node() {
   local node
   node="$(command -v node || true)"
@@ -156,19 +197,14 @@ install_mac() {
   local plist node log uid
   plist="$(mac_plist)"
   check_ours "$plist"
+  check_loaded_ours "$plist"
   need_build
   node="$(find_node)"
   log="$(mac_log)"
   uid="$(id -u)"
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
-  # A loaded copy of an older file would keep running the old command. bootout returns before
-  # launchd has let the job go, and loading it again before then fails, so wait for that.
-  "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1 || true
-  local tries=0
-  while "$LAUNCHCTL" print "gui/$uid/$NAME" >/dev/null 2>&1 && [ "$tries" -lt 50 ]; do
-    sleep 0.2
-    tries=$((tries + 1))
-  done
+  # A loaded copy of an older file would keep running the old command.
+  stop_mac
   cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -211,11 +247,18 @@ uninstall_mac() {
   local plist
   plist="$(mac_plist)"
   if [ ! -e "$plist" ]; then
-    echo "No $NAME service is installed."
+    local from
+    from="$(mac_loaded_from)"
+    if [ -n "$from" ]; then
+      echo "No $NAME service from this script is installed. launchd runs a job by that name from $from, and it is left alone."
+    else
+      echo "No $NAME service is installed."
+    fi
     return 0
   fi
   check_ours "$plist"
-  "$LAUNCHCTL" bootout "gui/$(id -u)/$NAME" >/dev/null 2>&1 || true
+  check_loaded_ours "$plist"
+  stop_mac
   rm -f "$plist"
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }

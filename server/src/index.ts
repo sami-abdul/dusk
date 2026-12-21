@@ -341,13 +341,17 @@ function buildAllowedOrigins(port: number, tailscaleUrl: string): Set<string> {
       // ignore invalid URL
     }
   }
-  if (process.env.NODE_ENV !== 'production') {
-    allowed.add('http://127.0.0.1:5173');
-    allowed.add('http://localhost:5173');
+  // Fail closed: only `pnpm dev` sets this, so any other start trusts its own pages alone.
+  if (process.env.COMMAND_INBOX_DEV_ORIGINS === '1') {
     allowed.add('http://127.0.0.1:8475');
     allowed.add('http://localhost:8475');
   }
   return allowed;
+}
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
 }
 
 function buildAllowedHostnames(tailscaleUrl: string): Set<string> {
@@ -591,6 +595,12 @@ export async function createApp(opts?: {
   linkedAccounts?: LinkedAccountsOptions;
 }) {
   const config: RuntimeConfig = loadConfig(undefined, undefined, undefined, opts?.configOverride);
+  // Off this machine the Host and Origin checks prove nothing, so a token is the only gate.
+  if (!isLoopbackHost(config.host) && !config.apiToken) {
+    throw new Error(
+      `Refusing to listen on ${config.host} without an access token. Set COMMAND_INBOX_API_TOKEN, or listen on 127.0.0.1.`,
+    );
+  }
   const dbPath = opts?.dbPath ?? path.join(REPO_ROOT, 'data', 'command-inbox.sqlite');
   const dataDir = dbPath === ':memory:' ? path.join(REPO_ROOT, 'data') : path.dirname(dbPath);
   const uploadsDir = opts?.uploadsDir ?? path.join(dataDir, 'uploads');
