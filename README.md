@@ -20,6 +20,35 @@ Decision-first control plane and triage inbox sitting over unmodified T3 Code se
 - **Local Voice Replies:** Hold `Space` (or click Mic) to transcribe replies locally via `faster-whisper` under `uv`, with zero cloud audio uploads.
 - **Tier-1 Web Push & Preference Memory:** Local VAPID Web Push notifies only on unresolved human blockers or broken connectors (never routine turn completions), while priority overrides (`P`) and hide reasons (`X`) persist as editable rules.
 
+## Quick Start
+
+You need:
+
+- Node.js 24 or newer. The server uses `node:sqlite`, and `pnpm start` stops with a plain message on an older Node.js.
+- pnpm 10, 11 or 12. `corepack enable` installs it.
+- T3 Code, started at least once on this machine so it has written its data folder.
+
+```bash
+pnpm install
+pnpm build
+pnpm start
+```
+
+Open <http://127.0.0.1:8470>. Setup opens by itself on a new install. On the Connect your T3 screen, continuing pairs this device with its T3 through the `t3` command. Nothing pairs before that. If it cannot, the screen says why, and Settings, Connections, Add environment, Direct pair takes a pairing link or code from T3 (in T3, Settings, Sharing & access). Machines your T3 links to show up in Connections with a Pair button.
+
+The app finds T3 in fixed places and never searches the disk:
+
+| Variable | Names | When it is not set |
+|---|---|---|
+| `T3_DATA_DIR` | T3's data folder | `$T3CODE_HOME/userdata`, then `~/.t3/userdata`. On macOS, a T3 Code folder under `~/Library/Application Support` is used when it holds T3's files. |
+| `T3CODE_HOME` | T3's home folder, as T3 reads it | `~/.t3` |
+| `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and T3's own `bin` folder |
+| `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect | Sign-in is off, and pairing with a link or code works the same way |
+| `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens | `127.0.0.1` and `8470` |
+| `COMMAND_INBOX_API_TOKEN` | An access token, for anything beyond this machine | No token |
+
+`t3DataDir` and `t3CliBin` in `workspaces.json` do the same as the first and third. Settings below covers that file, and the Plane, Linear and GitHub sign-ins Workstreams uses. Dictation needs `uv sync` in `voice/` and `ffmpeg`.
+
 ## Stack
 
 - **Shared (`packages/shared/`):** `@dusk/shared` holds the brand, the API types and their Zod schemas, queue ordering, badge counts and decision hashing. The server and the web app both use it.

@@ -35,7 +35,7 @@ import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
-import { api, ApiError, formatPktTime, formatRelativeTime } from '@/lib/api';
+import { api, ApiError, formatLocalTime, formatRelativeTime, pktHourOnLocalClock } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
 import type {
   AutomationIntervalMinutes,
@@ -1105,7 +1105,7 @@ export function AutomationSettingsView({
                                 </div>
                               </div>
                               <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-tertiary)]">
-                                {formatPktTime(run.startedAt)}
+                                {formatLocalTime(run.startedAt)}
                               </span>
                             </div>
                           );
@@ -1136,8 +1136,8 @@ export function AutomationSettingsView({
               Alerts fire only on unresolved human asks, faulty connectors, and subscriptions needing
               sign-in. Quiet hours:{' '}
               <span className="font-mono">
-                {String(snapshot.pushStatus.quietHoursPkt.start).padStart(2, '0')}:00-
-                {String(snapshot.pushStatus.quietHoursPkt.end).padStart(2, '0')}:00 PKT
+                {pktHourOnLocalClock(snapshot.pushStatus.quietHoursPkt.start)}-
+                {pktHourOnLocalClock(snapshot.pushStatus.quietHoursPkt.end)}
               </span>
               .
             </p>

@@ -25,7 +25,7 @@ export type MaintenanceModelConfig =
   | { rulesOnly: true }
   | { rulesOnly: false; providerInstanceId: string; model: string; effort: string | null };
 
-/** Quiet hours in the operator's own time zone. `timezone: null` reads the times as PKT. */
+/** Quiet hours in the operator's own time zone. `timezone: null` reads the times in the server's own zone. */
 export interface QuietHoursConfig {
   enabled: boolean;
   start: string;

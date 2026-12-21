@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "dev": "pnpm build:shared && pnpm --parallel --filter @dusk/shared --filter command-inbox-server --filter command-inbox-web dev",
     "build:shared": "pnpm --filter @dusk/shared build",
@@ -11,6 +14,6 @@
     "test:ui": "node scripts/e2e-smoke.mjs",
     "icons": "pnpm build:shared && node scripts/render-brand-icons.mjs",
     "typecheck": "pnpm build:shared && pnpm --filter @dusk/shared typecheck && pnpm --filter command-inbox-server typecheck && pnpm --filter command-inbox-web typecheck",
-    "start": "node server/dist/index.js"
+    "start": "node server/dist/start.js"
   }
 }

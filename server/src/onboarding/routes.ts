@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import os from 'node:os';
 import { onboardingStateSchema } from '@dusk/shared/schemas';
 import type { FastifyInstance } from 'fastify';
 import { getT3DbChangeSignature } from '../collectors/t3.js';
+import { hasT3Marker, isExecutableFile } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { encodeQr, qrRows, qrToSvg, svgDataUri } from './qr.js';
 import type { OnboardingScanner } from './scanner.js';
@@ -73,17 +73,19 @@ export function toStateDto(record: OnboardingRecord, environment: OnboardingEnvi
 }
 
 /** Whether T3 runs on this machine: its database or its CLI is present. */
+/**
+ * Whether T3 looks installed here: its data folder holds a file T3 writes at runtime, or the
+ * resolved `t3` command is an executable file. Both paths come from the config, which already
+ * looked in `T3_DATA_DIR`, `T3CODE_HOME`, the usual folders and `PATH`; nothing else is searched.
+ */
 export function detectLocalT3(config: Pick<RuntimeConfig, 't3DataDir' | 't3CliBin'>): boolean {
+  if (config.t3DataDir && hasT3Marker(config.t3DataDir)) return true;
   try {
     if (getT3DbChangeSignature(config as RuntimeConfig) !== null) return true;
   } catch {
     // unreadable data dir
   }
-  try {
-    return Boolean(config.t3CliBin) && fs.existsSync(config.t3CliBin);
-  } catch {
-    return false;
-  }
+  return Boolean(config.t3CliBin) && isExecutableFile(config.t3CliBin);
 }
 
 /** Store links come from the environment so a build never points at a page that does not exist. */

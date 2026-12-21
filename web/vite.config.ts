@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import path from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -69,6 +70,11 @@ export default defineConfig({
         },
       },
     },
+  },
+  test: {
+    // Times show on the viewer's clock. Tests pin one zone so they read the same on every machine;
+    // tests for other zones name the zone themselves.
+    env: { TZ: 'Asia/Karachi' },
   },
   server: {
     port: 8475,

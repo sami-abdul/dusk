@@ -124,13 +124,30 @@ function formatDurationCompact(absMs: number): string {
   return `${days}d`;
 }
 
-const pktDay = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: 'numeric', month: 'short' });
-const pktWeekday = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', weekday: 'short' });
-const pktClock = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-});
+interface DueFormatters {
+  day: Intl.DateTimeFormat;
+  weekday: Intl.DateTimeFormat;
+  clock: Intl.DateTimeFormat;
+}
+const dueFormatters = new Map<string, DueFormatters>();
 
-export function formatDueChip(card: DueCard, nowMs = Date.now()): DueChipInfo {
+/** Formatters for one zone. Without a zone they use the zone the code runs in: in a browser, the viewer's. */
+function formattersFor(timeZone?: string): DueFormatters {
+  const key = timeZone ?? '';
+  let found = dueFormatters.get(key);
+  if (!found) {
+    found = {
+      day: new Intl.DateTimeFormat('en-GB', { timeZone, day: 'numeric', month: 'short' }),
+      weekday: new Intl.DateTimeFormat('en-GB', { timeZone, weekday: 'short' }),
+      clock: new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+    };
+    dueFormatters.set(key, found);
+  }
+  return found;
+}
+
+/** The due chip for a card, with days and times in `timeZone`, the viewer's own zone unless one is named. */
+export function formatDueChip(card: DueCard, nowMs = Date.now(), timeZone?: string): DueChipInfo {
   const { ms: dueMs, label } = effectiveDeadline(card, nowMs);
   if (dueMs === null) return { label: 'No deadline', tone: 'later', ms: null };
   const delta = dueMs - nowMs;
@@ -139,10 +156,11 @@ export function formatDueChip(card: DueCard, nowMs = Date.now()): DueChipInfo {
 
   // Date-only asks have a sort time, but the operator never specified that clock.
   const dateOnly = label && !/:|\d\s*(?:am|pm)\b/i.test(label);
-  const today = delta < 86400_000 && pktDay.format(dueMs) === pktDay.format(nowMs);
-  const day = today ? 'Today' : dateOnly || delta >= 6 * 86400_000 ? pktDay.format(dueMs) : pktWeekday.format(dueMs);
+  const zone = formattersFor(timeZone);
+  const today = delta < 86400_000 && zone.day.format(dueMs) === zone.day.format(nowMs);
+  const day = today ? 'Today' : dateOnly || delta >= 6 * 86400_000 ? zone.day.format(dueMs) : zone.weekday.format(dueMs);
   return {
-    label: dateOnly ? `Due ${day}` : `Due ${day} ${pktClock.format(dueMs)} PKT`,
+    label: dateOnly ? `Due ${day}` : `Due ${day} ${zone.clock.format(dueMs)}`,
     tone: delta <= 86400_000 ? 'soon' : 'later',
     ms: dueMs,
   };

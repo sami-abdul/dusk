@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -14,7 +14,8 @@ import { RouteManager, selectRoute } from '../t3-host/route-manager.js';
 import { reconnectDelay, RpcClient } from '../t3-host/rpc-client.js';
 import * as transport from '../t3-host/transport.js';
 import { AuthError, routeOrder, type Environment, type Route, type ShellThread } from '../t3-host/types.js';
-import type { DashboardSnapshot, InboxCard } from '../types.js';
+import type { DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
+import type { EnvironmentView } from '@dusk/shared/types';
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -110,7 +111,7 @@ describe('Trust boundaries', () => {
     expect(transport.directTarget({ mode: 'direct', link }).target).toEqual({ origin: url, kind: 'lan' });
     const nested = 't3code://pair?pairingUrl=' + encodeURIComponent(link);
     expect(transport.directTarget({ mode: 'direct', link: nested }).credential === code).toBe(true);
-    expect(transport.target('https://100.77.12.3:3373').kind).toBe('tailscale');
+    expect(transport.target('https://100.64.0.10:3373').kind).toBe('tailscale');
     expect(transport.target('https://dev-laptop.example.ts.net').kind).toBe('tailscale');
     expect(() => transport.directTarget({ mode: 'direct', link, code })).toThrow();
     expect(() => transport.target('http://app.t3.codes', 't3_connect')).toThrow();
@@ -195,7 +196,15 @@ async function mockServer(id: string) {
     /** Fields the thread list's first snapshot sets on the thread, when a test sets them. */
     shell: null as object | null,
     /** Runs while T3 answers a full read, before the answer goes out. */
-    beforeRead: null as (() => void) | null };
+    beforeRead: null as (() => void) | null,
+    /** What the descriptor advertises, when a test sets it. */
+    capabilities: null as Record<string, unknown> | null,
+    /** The environments this server links to, as `peerLinks.list` reports them. */
+    links: [] as Record<string, unknown>[],
+    /** Scopes a pairing code may be exchanged for. */
+    grantable: ['orchestration:read', 'orchestration:operate', 'access:read'],
+    /** Every RPC request's tag, in order. */
+    calls: [] as string[] };
   const server = createServer(async (req, res) => {
     const respond = (data: unknown, status = 200) => {
       res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -203,12 +212,16 @@ async function mockServer(id: string) {
     };
     if (req.url === '/.well-known/t3/environment') return respond({
       environmentId: id, label: id, platform: { machine: 'desktop' }, orchestrationProtocolVersion: 2,
+      ...(state.capabilities ? { capabilities: state.capabilities } : {}),
     });
     if (req.url === '/oauth/token') {
       let body = '';
       for await (const chunk of req) body += chunk;
       const params = new URLSearchParams(body);
-      if (params.get('subject_token') === code && params.get('scope') === auth.scopes.join(' ')) {
+      const requested = (params.get('scope') ?? '').split(' ');
+      if (params.get('subject_token') === code && requested.includes('orchestration:read') &&
+          requested.every((scope) => state.grantable.includes(scope))) {
+        auth.scopes = requested;
         return respond({ access_token: auth.token, token_type: 'Bearer', expires_in: 60, scope: auth.scopes.join(' ') });
       }
     }
@@ -243,6 +256,17 @@ async function mockServer(id: string) {
         return;
       }
       if (frame._tag !== 'Request') return;
+      state.calls.push(frame.tag);
+      if (frame.tag.startsWith('peerLinks.')) {
+        const exit = (exit: object) => client.send(JSON.stringify({ _tag: 'Exit', requestId: frame.id, exit }));
+        // An older T3 does not know the method, and its answer closes the whole connection.
+        if (!state.capabilities?.peerLinks) return client.send(JSON.stringify({ _tag: 'Defect', defect: 'Unknown request tag' }));
+        if (frame.tag === 'peerLinks.names') {
+          return exit({ _tag: 'Success', value: { links: state.links.map(({ environmentId, label }) => ({ environmentId, label })) } });
+        }
+        if (frame.tag === 'peerLinks.list' && auth.scopes.includes('access:read')) return exit({ _tag: 'Success', value: { links: state.links } });
+        return exit({ _tag: 'Failure', cause: { _tag: 'Fail', error: { _tag: 'EnvironmentAuthorizationError' } } });
+      }
       const config = { environment: { environmentId: id }, providers: [{ ...catalog, token: auth.token }],
         directEndpoints: [{ kind: 'tailnet', httpBaseUrl: 'https://workstation.example.ts.net' }] };
       ids.set(frame.tag, frame.id);
@@ -279,8 +303,10 @@ async function fixture() {
   const dir = temporary();
   writeFileSync(path.join(dir, 'environment-id'), host.id);
   writeFileSync(path.join(dir, 'server-runtime.json'), JSON.stringify({ port: host.port }));
+  // The reader is configured but not installed. A test that needs it writes this file.
+  const reader = path.join(dir, 'bin', 't3-history');
   const { app, store, sync } = await createApp({ dbPath: ':memory:', disableTimer: true,
-    configOverride: { t3EnvironmentId: host.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null } });
+    configOverride: { t3EnvironmentId: host.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: reader, apiToken: null } });
   cleanup.push(async () => { await app.close(); });
   const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url = '', payload?: object) => {
     const res = await app.inject({ method, url: '/api/environments' + url, payload });
@@ -295,7 +321,7 @@ async function fixture() {
       expect((await call('GET', '/feed')).body.cards).toHaveLength(1);
     });
   };
-  return { host, dir, call, pair, store, sync, app };
+  return { host, dir, reader, call, pair, store, sync, app };
 }
 
 describe('Authenticated RPC and environment routes', () => {
@@ -454,10 +480,16 @@ describe('Authenticated RPC and environment routes', () => {
   });
 
   it('detects a legacy projection without scanning for other T3 installations', async () => {
-    const { call, dir } = await fixture();
+    const { call, dir, reader } = await fixture();
     writeFileSync(path.join(dir, 'server-runtime.json'), '{}');
     expect((await call('POST', '/discover-local')).status).toBe(404);
     writeFileSync(path.join(dir, 'statev2.sqlite'), '');
+    // T3's database alone is not readable history: without the reader nothing would read it.
+    expect((await call('POST', '/discover-local')).status).toBe(404);
+    expect((await call('POST', '/pair', { mode: 'local' })).status).toBe(404);
+    expect((await call('GET')).body.environments).toEqual([]);
+    mkdirSync(path.dirname(reader), { recursive: true });
+    writeFileSync(reader, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     expect((await call('POST', '/discover-local')).body.mode).toBe('compatibility');
     expect((await call('POST', '/pair', { mode: 'local' })).body.environment.status).toBe('compatibility');
   });
@@ -1857,7 +1889,7 @@ describe('Paired-machine asks are stored and reconciled', () => {
 
 describe('Network routes need https', () => {
   it('refuses plain http off this device unless insecure LAN routes are allowed', () => {
-    for (const url of ['http://workstation.local:3773', 'http://192.168.1.20:3773', 'http://100.77.12.3:3373',
+    for (const url of ['http://workstation.local:3773', 'http://192.168.1.20:3773', 'http://100.64.0.10:3373',
       'http://dev-laptop.example.ts.net']) {
       expect(() => transport.target(url)).toThrow('https');
       expect(transport.target(url, undefined, false, true).origin).toBe(url);
@@ -1875,5 +1907,417 @@ describe('Network routes need https', () => {
     const res = await call('POST', '/pair', { mode: 'direct', url: 'http://workstation.local:3773', code: randomUUID() });
     expect(res.status).toBe(400);
     expect((await call('GET')).body.environments).toEqual([]);
+  });
+});
+
+describe('This device joins Connections on its own', () => {
+  type Mock = Awaited<ReturnType<typeof mockServer>>;
+
+  /** T3's data folder as T3 lays it out, and a `t3` command that mints the mock's pairing code. */
+  function localT3(host: Mock, options: { cli?: boolean; identity?: boolean } = {}) {
+    const root = temporary();
+    const dir = path.join(root, 'userdata');
+    mkdirSync(path.join(root, 'bin'), { recursive: true });
+    mkdirSync(dir, { recursive: true });
+    if (options.identity !== false) writeFileSync(path.join(dir, 'environment-id'), host.id);
+    writeFileSync(path.join(dir, 'server-runtime.json'), JSON.stringify({ port: host.port }));
+    const cli = path.join(root, 'bin', 't3');
+    const args = path.join(root, 'cli-args');
+    if (options.cli !== false) {
+      writeFileSync(cli, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${args}'\nprintf '{"credential":"${host.code}"}'\n`, { mode: 0o755 });
+    }
+    const reader = path.join(root, 'bin', 't3-history');
+    return {
+      root, dir, cli, reader,
+      /** Every argument the command was called with, one per line. */
+      args: () => { try { return readFileSync(args, 'utf8').split('\n'); } catch { return []; } },
+      /** Installs the history reader and leaves T3's database in the folder, so local history can be read. */
+      readable: () => {
+        writeFileSync(reader, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        writeFileSync(path.join(dir, 'statev2.sqlite'), '');
+      },
+    };
+  }
+
+  /** An inbox database that has synced before, so the install counts as existing. */
+  function existingDatabase(root: string) {
+    const dbPath = path.join(root, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv_meta VALUES ('last_synced_at', '" + date + "')");
+    db.close();
+    return dbPath;
+  }
+
+  async function boot(dbPath: string, t3: ReturnType<typeof localT3>, overrides: Partial<RuntimeConfig> = {}) {
+    const { app, store, sync } = await createApp({ dbPath, disableTimer: true, uploadsDir: path.join(t3.root, 'uploads'),
+      configOverride: { t3DataDir: t3.dir, t3CliBin: t3.cli, t3HistoryBin: t3.reader, apiToken: null, ...overrides } });
+    let closed = false;
+    const close = async () => { if (!closed) { closed = true; await app.close(); } };
+    cleanup.push(close);
+    const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url = '', payload?: object) => {
+      const res = await app.inject({ method, url: '/api/environments' + url, payload });
+      return { status: res.statusCode, body: res.json() };
+    };
+    const machines = async () => (await call('GET')).body.environments as EnvironmentView[];
+    return { app, store, sync, call, machines, close };
+  }
+
+  it('adds this device over T3\'s interface on an existing install, with a name and the scope for linked machines', async () => {
+    const host = await mockServer('dev-laptop');
+    host.state.capabilities = { peerLinks: true };
+    const t3 = localT3(host);
+    const { machines, store } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ id: host.id, name: host.id, status: 'online' }), { timeout: 5000 });
+    const [device] = await machines();
+    expect(device.routes).toMatchObject([{ kind: 'local', mode: 'rpc', origin: host.origin }]);
+    expect(device.localFallback).toBe(false);
+    const args = t3.args();
+    expect(args.slice(0, 5)).toEqual(['auth', 'pairing', 'create', '--base-dir', t3.root]);
+    expect(args).toContain('access:read');
+    expect(host.auth.scopes).toEqual(['orchestration:read', 'orchestration:operate', 'access:read']);
+    // The code and the session never leave the server.
+    expect(JSON.stringify(device).includes(host.code)).toBe(false);
+    expect(store.db.prepare('SELECT COUNT(*) AS n FROM t3_route_sessions').get()).toEqual({ n: 1 });
+  });
+
+  it('asks an older T3 for the usual scopes only', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { machines } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    expect(t3.args()).not.toContain('access:read');
+    expect(host.auth.scopes).toEqual(['orchestration:read', 'orchestration:operate']);
+  });
+
+  it('waits for setup on a fresh install, adds nothing when setup is skipped, and joins once setup completes', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const { machines, app } = await boot(path.join(t3.root, 'inbox.sqlite'), t3, { t3EnvironmentId: host.id });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 300));
+    await settle();
+    expect(await machines()).toEqual([]);
+    expect(t3.args()).toEqual([]);
+    const finish = async (payload: object) => {
+      const version = (await app.inject({ method: 'GET', url: '/api/onboarding/state' })).json().state.version;
+      return app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version, ...payload } });
+    };
+    expect((await finish({ skipped: true })).statusCode).toBe(200);
+    await settle();
+    expect(await machines()).toEqual([]);
+    expect((await finish({})).statusCode).toBe(200);
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ id: host.id, status: 'online' }), { timeout: 5000 });
+  });
+
+  it('remembers a disconnect of this device across a restart until the operator pairs it again', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const dbPath = existingDatabase(t3.root);
+    const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await first.machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    expect((await first.call('DELETE', '/' + host.id)).status).toBe(200);
+    await first.close();
+
+    const second = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await second.machines()).toEqual([]);
+    expect((await second.call('POST', '/pair', { mode: 'local' })).status).toBe(200);
+    await second.close();
+
+    const third = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await third.machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    expect(await third.machines()).toHaveLength(1);
+  });
+
+  it('renews this device\'s session through the t3 command when it nears its end or is rejected, and keeps a long one', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const dbPath = existingDatabase(t3.root);
+    const exchange = transport.exchange;
+    let lifetime = 5 * 60_000;
+    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
+      ({ ...(await exchange(...args)), expiresAt: Date.now() + lifetime }));
+    const pairings = () => t3.args().filter((arg) => arg === 'create').length;
+    const online = async (app: Awaited<ReturnType<typeof boot>>) =>
+      vi.waitFor(async () => expect((await app.machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    const restart = async () => {
+      const app = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+      await online(app);
+      // Startup probes, then checks the session; give that check time to finish.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await online(app);
+      return app;
+    };
+
+    // The first session ends within ten minutes, so the next start mints a new one.
+    await (await restart()).close();
+    expect(pairings()).toBe(1);
+    lifetime = 60 * 60_000;
+    await (await restart()).close();
+    expect(pairings()).toBe(2);
+
+    // A session with an hour left is kept.
+    await (await restart()).close();
+    expect(pairings()).toBe(2);
+
+    // T3 rejects the stored session, so the next start pairs again and comes back online.
+    host.auth.token = randomUUID();
+    const last = await restart();
+    expect(pairings()).toBe(3);
+    expect(last.store.db.prepare('SELECT COUNT(*) AS n FROM t3_route_sessions').get()).toEqual({ n: 1 });
+    expect(await last.machines()).toHaveLength(1);
+  });
+
+  it('reads local history when T3 does not answer, and adds nothing when nothing can be read', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: 1024 }));
+    const dbPath = existingDatabase(t3.root);
+    const none = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await none.machines()).toEqual([]);
+    await none.close();
+
+    t3.readable();
+    const { machines } = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({
+      id: host.id, status: 'compatibility', localFallback: true, routes: [{ kind: 'local', mode: 'compatibility' }],
+    }), { timeout: 5000 });
+  });
+
+  it('keeps this device\'s T3 route and session when T3 stops and the device is paired for local history', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    const { machines, call, store } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    const sessionRow = () => store.db.prepare("SELECT value FROM t3_route_sessions WHERE kind = 'local'").get();
+    const before = sessionRow();
+    host.state.reject = true;
+    host.drop();
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: 1024 }));
+    const res = await call('POST', '/pair', { mode: 'local', compatibility: true });
+    expect(res.status).toBe(200);
+    expect(res.body.environment).toMatchObject({ localFallback: true, routes: [{ kind: 'local', mode: 'rpc', origin: host.origin }] });
+    expect(sessionRow()).toEqual(before);
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('compatibility'), { timeout: 5000 });
+  });
+
+  it('adopts T3\'s identity when T3 wrote it after the server started, with one card and one thread per ask', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host, { identity: false });
+    t3.readable();
+    // The server started before T3 wrote its identity, so it holds the placeholder.
+    const { machines, call, sync, store } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: 'local' });
+    // Before T3 has an identity, this device reads local history under a placeholder.
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ id: 'local', status: 'compatibility' }), { timeout: 5000 });
+    writeFileSync(path.join(t3.dir, 'environment-id'), host.id);
+    expect((await call('POST', '/discover-local')).body).toMatchObject({ environmentId: host.id, mode: 'rpc' });
+    expect((await machines()).map((m) => m.id)).toEqual([host.id]);
+    expect((await call('POST', '/pair', { mode: 'local' })).status).toBe(200);
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    expect(await machines()).toHaveLength(1);
+    // The local reader's card and the stream's ask are the same ask.
+    store.upsertCard({
+      id: 'local-ask', fingerprint: 'local-ask', kind: 'decision', workspace: 'workspace-b', priority: 'normal',
+      basePriority: 'normal', score: 50, status: 'open', title: 'Pick a colour', summary: 'Pick a colour', body: 'Pick a colour',
+      recommendedDefault: null, defaultDeadlinePkt: null, reversibleDefault: false, items: [], threadId: row.id,
+      threadTitle: row.title, threadLink: null, sourceRef: null, sender: null, channel: null, buriedTurns: 0, askCreatedAt: date,
+      snoozedUntil: null, resolvedAt: null, resolutionNote: null, appliedRuleIds: [], askMessageId: 'ask-id', metadata: {},
+    });
+    await vi.waitFor(async () => expect((await call('GET', '/feed')).body.threads).toHaveLength(1));
+    const snapshot = sync.buildSnapshot();
+    expect(snapshot.cards.filter((c) => c.status === 'open').map((c) => c.id)).toEqual(['local-ask']);
+    expect(snapshot.workstreams.filter((w) => w.threadId === row.id || w.threadId.endsWith('/' + row.id))).toHaveLength(1);
+  });
+});
+
+describe('The local reader owns this device\'s asks', () => {
+  it('shows one card and sends no alert from the stream while the reader reads this device\'s history', async () => {
+    const f = await fixture();
+    mkdirSync(path.dirname(f.reader), { recursive: true });
+    writeFileSync(f.reader, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(path.join(f.dir, 'statev2.sqlite'), '');
+    const notify = vi.spyOn(f.sync, 'notifyCards');
+    const res = await f.call('POST', '/pair', { mode: 'direct', url: f.host.origin, code: f.host.code });
+    expect(res.status).toBe(200);
+    await vi.waitFor(async () => expect((await f.call('GET', '/feed')).body.threads).toHaveLength(1));
+    // A failed run the reader files under its own name, and an ask it has not read yet.
+    f.host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: {
+      ...row, status: 'failed', latestRunId: 'run-9', latestRunStartedAt: date, latestVisibleMessage: null } });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect((await f.call('GET', '/feed')).body.cards).toEqual([]);
+    expect(f.sync.buildSnapshot().cards).toEqual([]);
+    expect(notify.mock.calls.flatMap(([cards]) => cards)).toEqual([]);
+    // Its stream still says what runs, and a reply to a stream ask is refused.
+    const reply = await f.call('POST', '/' + f.host.id + '/reply', {
+      environmentId: f.host.id, cardId: '@dev-laptop/same-thread/ask-id', threadId: row.id,
+      requestId: randomUUID(), text: 'Use blue', confirmed: true });
+    expect(reply.status).toBe(409);
+    expect(f.host.state.sent).toEqual([]);
+  });
+});
+
+describe('A self-paired thread is listed once', () => {
+  it('lists a live run once while this device is not online', async () => {
+    const f = await fixture();
+    await f.pair();
+    f.host.update('orchestration.subscribeShell', { kind: 'thread.updated', thread: {
+      ...row, status: 'running', activeRunId: 'run-1', latestRunStartedAt: date, latestVisibleMessage: null } });
+    const key = '@' + f.host.id + '/' + row.id;
+    await vi.waitFor(async () => expect((await f.call('GET', '/feed')).body.activeRunsByThread).toHaveProperty([key]));
+    const live = (await f.call('GET', '/feed')).body.workstreams.find((w: Workstream) => w.threadId === key);
+    // The local reader holds the same thread and its run under the thread's own ID.
+    f.store.replaceWorkstreams([{ ...live, id: row.id, threadId: row.id, threadLink: 't3-thread://v2/' + f.host.id + '/' + row.id }]);
+    (f.sync as unknown as { activeRunsByThread: Map<string, unknown> }).activeRunsByThread.set(row.id, live.activeRun);
+    f.host.state.reject = true;
+    f.host.drop();
+    await vi.waitFor(async () => expect((await f.call('GET')).body.environments[0].status).not.toBe('online'));
+    const snapshot = f.sync.buildSnapshot();
+    expect(Object.keys(snapshot.activeRunsByThread ?? {})).toEqual([row.id]);
+    expect(snapshot.workstreams.filter((w) => w.threadId === row.id || w.threadId === key)).toHaveLength(1);
+  });
+});
+
+describe('Machines linked in T3', () => {
+  const peers = [
+    { environmentId: 'build-box', label: 'Build box', status: 'reachable', access: 'operate', linkedAt: date, expiresAt: date,
+      urls: ['https://build-box.example.ts.net/pair#token=secret', 'http://127.0.0.1:3773', 'https://user:pw@build.local:3773/x'] },
+    { environmentId: 'dev-laptop', label: 'Itself', status: 'reachable', urls: [] },
+    { environmentId: 'old-box', label: 'Old\nbox', status: 'expired', urls: ['not a url'], lastError: 'token rejected' },
+    { environmentId: '../escape', label: 'Bad', status: 'reachable', urls: [] },
+  ];
+
+  it('lists unpaired linked machines under the machine that reports them, with origins only', async () => {
+    const f = await fixture();
+    f.host.state.capabilities = { peerLinks: true };
+    f.host.state.links = peers;
+    await f.pair();
+    // A pairing link from T3 grants the usual scopes, so only names are read.
+    await vi.waitFor(async () => expect((await f.call('GET')).body.summary.discovered).toBe(2));
+    const list = (await f.call('GET')).body;
+    expect(list.environments[0].linkedEnvironments).toEqual([
+      { environmentId: 'build-box', label: 'Build box', status: 'unknown', routeHints: [] },
+      { environmentId: 'old-box', label: 'Old box', status: 'unknown', routeHints: [] },
+    ]);
+    expect(f.host.state.calls.filter((tag) => tag.startsWith('peerLinks.'))).toEqual(['peerLinks.names']);
+    expect(f.host.state.sockets).toBe(1);
+  });
+
+  it('reads addresses and status when the session may, and drops the reporting machine\'s own loopback', async () => {
+    const f = await fixture();
+    f.host.state.capabilities = { peerLinks: true };
+    f.host.state.links = peers;
+    vi.spyOn(transport, 'exchange').mockImplementation(async () => ({
+      token: f.host.auth.token, expiresAt: Date.now() + 60_000, scopes: ['orchestration:read', 'orchestration:operate', 'access:read'],
+    }));
+    f.host.auth.scopes = ['orchestration:read', 'orchestration:operate', 'access:read'];
+    expect((await f.call('POST', '/pair', { mode: 'direct', url: f.host.origin, code: f.host.code })).status).toBe(200);
+    await vi.waitFor(async () => expect((await f.call('GET')).body.summary.discovered).toBe(2));
+    const [machine] = (await f.call('GET')).body.environments;
+    expect(machine.linkedEnvironments).toEqual([
+      { environmentId: 'build-box', label: 'Build box', status: 'reachable', routeHints: [
+        { kind: 'tailscale', origin: 'https://build-box.example.ts.net' }, { kind: 'lan', origin: 'https://build.local:3773' },
+      ] },
+      { environmentId: 'old-box', label: 'Old box', status: 'expired', routeHints: [] },
+    ]);
+    const body = JSON.stringify(machine);
+    for (const secret of ['secret', 'token rejected', 'operate', 'user:pw']) expect(body.includes(secret)).toBe(false);
+    expect(f.host.state.calls.filter((tag) => tag.startsWith('peerLinks.'))).toEqual(['peerLinks.list']);
+  });
+
+  it('never asks a T3 that does not advertise peer links, so its connection stays open', async () => {
+    const f = await fixture();
+    f.host.state.links = peers;
+    await f.pair();
+    await f.call('POST', '/probe-all');
+    const list = (await f.call('GET')).body;
+    expect(list.environments[0].linkedEnvironments).toEqual([]);
+    expect(list.summary.discovered).toBe(0);
+    expect(f.host.state.calls.some((tag) => tag.startsWith('peerLinks.'))).toBe(false);
+    expect(f.host.state.sockets).toBe(1);
+  });
+
+  it('leaves out a linked machine that is paired here', async () => {
+    const first = await mockServer('dev-laptop');
+    const second = await mockServer('workstation-alpha');
+    first.state.capabilities = { peerLinks: true };
+    first.state.links = [
+      { environmentId: 'workstation-alpha', label: 'Workstation', status: 'reachable', urls: [] },
+      { environmentId: 'build-box', label: 'Build box', status: 'reachable', urls: [] },
+    ];
+    const dir = temporary();
+    const dbPath = path.join(dir, 'inbox.sqlite');
+    const db = new DatabaseSync(dbPath);
+    const saved = new EnvironmentStore(db, dbPath);
+    for (const host of [first, second]) {
+      const env = machine(host.id);
+      env.routes = [{ ...routes()[0], origin: host.origin }];
+      saved.pair(env, 'local', host.auth);
+    }
+    db.close();
+    const { app } = await createApp({ dbPath, disableTimer: true, uploadsDir: path.join(dir, 'uploads'),
+      configOverride: { t3EnvironmentId: first.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: 'missing-reader', apiToken: null } });
+    cleanup.push(async () => { await app.close(); });
+    const get = async () => (await app.inject({ method: 'GET', url: '/api/environments' })).json();
+    await vi.waitFor(async () => expect((await get()).summary.discovered).toBe(1), { timeout: 5000 });
+    const list = await get();
+    expect(list.environments.find((e: EnvironmentView) => e.id === first.id).linkedEnvironments.map((l: { environmentId: string }) => l.environmentId))
+      .toEqual(['build-box']);
+  });
+});
+
+describe('A fresh machine', () => {
+  it('boots with a new home, no kit tools and T3 running, logs no problem, opens setup and pairs only after it', async () => {
+    const host = await mockServer('fresh-desktop');
+    const home = temporary();
+    const data = path.join(home, '.t3', 'userdata');
+    mkdirSync(data, { recursive: true });
+    writeFileSync(path.join(data, 'environment-id'), host.id);
+    writeFileSync(path.join(data, 'server-runtime.json'), JSON.stringify({ port: host.port }));
+    // The t3 command is on PATH and nowhere else; no other program is.
+    const tools = path.join(home, 'tools');
+    mkdirSync(tools);
+    const args = path.join(home, 'cli-args');
+    writeFileSync(path.join(tools, 't3'), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${args}'\nprintf '{"credential":"${host.code}"}'\n`, { mode: 0o755 });
+    cleanup.push(() => { vi.unstubAllEnvs(); });
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('PATH', tools);
+    for (const name of Object.keys(process.env)) {
+      if (/^(COMMAND_INBOX_|DUSK_|T3_)/.test(name) || name === 'T3CODE_HOME') vi.stubEnv(name, undefined);
+    }
+    const errors = vi.spyOn(console, 'error');
+    const warnings = vi.spyOn(console, 'warn');
+
+    const root = temporary();
+    const { app, store, sync, config } = await createApp({ dbPath: path.join(root, 'inbox.sqlite'), uploadsDir: path.join(root, 'uploads'),
+      disableTimer: true });
+    cleanup.push(async () => { await app.close(); });
+    expect(config.t3DataDir).toBe(data);
+    expect(config.t3EnvironmentId).toBe(host.id);
+    expect(config.t3CliBin).toBe(path.join(tools, 't3'));
+    const get = async (url: string) => (await app.inject({ method: 'GET', url })).json();
+
+    const { state } = await get('/api/onboarding/state');
+    expect(state).toMatchObject({ status: 'not_started', installKind: 'fresh', shouldAutoStart: true, environment: { localT3Detected: true } });
+    const health = await get('/api/health');
+    expect(health.capabilities).toMatchObject({ quota: false, watch: false, vault: false });
+
+    // A partial-coverage record left from a reader that is gone is cleared, so no banner shows.
+    store.setMeta('t3_coverage', JSON.stringify({ threadsOmitted: 3, messageWindowsTruncated: 0, asksOmitted: 0, incomplete: true }));
+    const synced = await sync.syncNow(false);
+    expect(synced.t3Coverage).toBeUndefined();
+    expect(store.getMeta('t3_coverage')).toBeNull();
+    // Nothing pairs before the operator agrees in setup.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await get('/api/environments')).environments).toEqual([]);
+    expect(existsSync(args)).toBe(false);
+
+    const finish = await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: state.version } });
+    expect(finish.statusCode).toBe(200);
+    await vi.waitFor(async () => expect((await get('/api/environments')).environments[0]).toMatchObject({ id: host.id, status: 'online' }),
+      { timeout: 5000 });
+    expect(readFileSync(args, 'utf8').split('\n').slice(0, 5)).toEqual(['auth', 'pairing', 'create', '--base-dir', path.join(home, '.t3')]);
+    expect(errors).not.toHaveBeenCalled();
+    expect(warnings).not.toHaveBeenCalled();
   });
 });

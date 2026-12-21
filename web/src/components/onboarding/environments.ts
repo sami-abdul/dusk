@@ -1,4 +1,5 @@
-import type { OnboardingEnvironment, OnboardingMode } from './onboarding-types';
+import { statusLabel } from '@/lib/environments-api';
+import type { LocalMachine, OnboardingEnvironment, OnboardingMode } from './onboarding-types';
 
 export type RouteId = OnboardingEnvironment['activeRoute'];
 
@@ -19,8 +20,25 @@ export const ROUTE_COLORS: Record<RouteId, string> = {
 
 export const MAP_MAX_ENVIRONMENTS = 4;
 
-/** The T3 server on the machine Dusk runs on. It is always on the map, found or not. */
-export function localEnvironment(env: { localT3Detected: boolean; hostLabel: string }): OnboardingEnvironment {
+/**
+ * The T3 server on the machine Dusk runs on. It is always on the map, found or not. Once this device
+ * is paired, the map shows how Connections reaches it instead of whether T3 was found.
+ */
+export function localEnvironment(
+  env: { localT3Detected: boolean; hostLabel: string },
+  device?: LocalMachine | null
+): OnboardingEnvironment {
+  if (device) {
+    const live = device.status === 'online' || device.status === 'compatibility';
+    return {
+      id: 'local',
+      label: 'This device',
+      detail: device.status === 'online' ? `Connected · ${device.name}` : `${statusLabel[device.status]} · ${device.name}`,
+      routes: ['local'],
+      activeRoute: 'local',
+      online: live,
+    };
+  }
   return {
     id: 'local',
     label: 'This device',

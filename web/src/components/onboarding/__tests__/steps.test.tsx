@@ -384,6 +384,31 @@ describe('screen 2: connect T3', () => {
     expect(byAttr(screen.view(), 'data-onb-route', 'sample-build:lan')['aria-pressed']).toBe(false);
   });
 
+  it('offers direct pairing calmly when this server has no T3 Connect client ID', async () => {
+    const screen = await mountConnect({ connectAvailable: false });
+    expect(hasAttr(screen.view(), 'data-onb-signin')).toBe(false);
+    expect(screen.markup()).toContain('T3 Connect sign-in is off on this server.');
+    expect(hasAttr(screen.view(), 'data-onb-pair-toggle', true)).toBe(true);
+  });
+
+  it('shows this device as Connections lists it, and how pairing it went', async () => {
+    const paired = await mountConnect({ thisDevice: { name: 'build-host', status: 'online' } });
+    expect(paired.markup()).toContain('Connected · build-host');
+    expect(paired.markup()).toContain('1 live');
+    const history = await mountConnect({
+      environment: { localT3Detected: false, hostLabel: 'x' },
+      thisDevice: { name: 'build-host', status: 'compatibility' },
+    });
+    expect(history.markup()).toContain('Local history · build-host');
+    expect(hasAttr(history.view(), 'data-onb-no-local')).toBe(false);
+    const connecting = await mountConnect({ localConnect: { status: 'connecting' } });
+    expect(hasAttr(connecting.view(), 'data-onb-local-connect', 'connecting')).toBe(true);
+    expect(byAttr(connecting.view(), 'data-onb-continue', true).disabled).toBe(true);
+    const failed = await mountConnect({ localConnect: { status: 'failed', message: 'T3 did not answer.' } });
+    expect(failed.markup()).toContain('T3 did not answer. Continue again to go on without it.');
+    expect(byAttr(failed.view(), 'data-onb-continue', true).disabled).toBe(false);
+  });
+
   it('is honest about T3 Connect and direct pairing when this build lacks them', async () => {
     const screen = await mountConnect();
     await click(byAttr(screen.view(), 'data-onb-signin', true));

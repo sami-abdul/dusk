@@ -15,7 +15,7 @@ import { ToneBadge } from '@/components/ToneBadge';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem } from '@/components/ui/tabs';
 import { useFluidHover, useRegisterFluidHoverItem } from '@/hooks/use-fluid-hover';
-import { tomorrowMorningPktIso } from '@/lib/api';
+import { tomorrowMorningIso } from '@/lib/api';
 import { cardHeadline, cardSource } from '@/lib/card-kinds';
 import { spring } from '@/lib/springs';
 import type { CardStatus, InboxCard } from '@/lib/types';
@@ -432,7 +432,7 @@ export function InboxQueue({
                       variant="tertiary"
                       className="w-full"
                       disabled={noneSelected}
-                      onClick={() => onBatch('snoozed', { snoozedUntil: tomorrowMorningPktIso(), label: 'Snoozed until tomorrow' })}
+                      onClick={() => onBatch('snoozed', { snoozedUntil: tomorrowMorningIso(), label: 'Snoozed until tomorrow' })}
                     >
                       Tomorrow 09:00
                     </Button>

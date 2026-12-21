@@ -8,7 +8,7 @@ import { exceedsLineBudget } from '@/components/rich/text';
 import { ToneBadge, type Tone } from '@/components/ToneBadge';
 import { spring } from '@/lib/springs';
 import { cn } from '@/lib/utils';
-import { avatarHue, bubbleRadius, initialsOf, pktClock, type ChatDelivery, type ChatMessage } from './grouping';
+import { avatarHue, bubbleRadius, initialsOf, localClock, type ChatDelivery, type ChatMessage } from './grouping';
 
 /** Lines a past message shows before it folds behind "Show more". */
 export const CLAMP_LINES = 14;
@@ -129,7 +129,7 @@ export const ChatBubble = forwardRef<HTMLDivElement, ChatBubbleProps>(function C
   };
 
   const [tl, tr, br, bl] = bubbleRadius(message.side, first);
-  const clock = pktClock(message.sentAt);
+  const clock = localClock(message.sentAt);
 
   return (
     <div

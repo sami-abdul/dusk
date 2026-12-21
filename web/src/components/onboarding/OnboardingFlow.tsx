@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { Moon, Sun, X } from 'lucide-react';
 import { BRAND } from '@dusk/shared';
@@ -30,6 +30,8 @@ import {
   mergePreferences,
   ONBOARDING_STEP_COUNT,
   ONBOARDING_STEPS,
+  type LocalConnectState,
+  type LocalMachine,
   type OnboardingEnvironment,
   type OnboardingFinish,
   type OnboardingMode,
@@ -64,6 +66,15 @@ export interface OnboardingFlowProps {
   onEnvironmentsChange?: (selection: MapSelection) => void;
   onSignInT3Connect?: ConnectSignInHandler;
   onDirectPair?: (request: DirectPairRequest) => Promise<string | void> | string | void;
+  /** False when this server has no T3 Connect client ID. */
+  connectAvailable?: boolean;
+  /** This device in Connections, null when it is not paired yet, undefined while loading. */
+  thisDevice?: LocalMachine | null;
+  /**
+   * Pairs this device with its T3. A first run calls it when the operator continues from the connect
+   * screen and T3 was found here; a failure keeps the screen open once, with the reason.
+   */
+  onConnectLocal?: () => Promise<string | void>;
   /** MCP servers already paired in T3, from the connectors work. */
   t3Mcps?: readonly T3McpSummary[];
 }
@@ -90,6 +101,9 @@ export function OnboardingFlow({
   onEnvironmentsChange,
   onSignInT3Connect,
   onDirectPair,
+  connectAvailable,
+  thisDevice,
+  onConnectLocal,
   t3Mcps,
 }: OnboardingFlowProps) {
   const firstRun = mode === 'first-run';
@@ -206,6 +220,39 @@ export function OnboardingFlow({
   const next = useCallback(() => go(flowRef.current.step + 1), [go]);
   const back = useCallback(() => go(flowRef.current.step - 1), [go]);
 
+  // Leaving the connect screen in a first run pairs this device first, when T3 was found here and
+  // Connections does not list it yet. Pressing on after a failure goes on without it.
+  const [localConnect, setLocalConnectState] = useState<LocalConnectState>({ status: 'idle' });
+  const localConnectRef = useRef<LocalConnectState>(localConnect);
+  const setLocalConnect = useCallback((next: LocalConnectState) => {
+    localConnectRef.current = next;
+    setLocalConnectState(next);
+  }, []);
+  const connectInputs = useRef({ onConnectLocal, thisDevice, detected: false });
+  connectInputs.current = {
+    onConnectLocal,
+    thisDevice,
+    detected: state?.environment.localT3Detected ?? false,
+  };
+  const leaveConnect = useCallback(async () => {
+    const current = localConnectRef.current;
+    if (current.status === 'connecting') return;
+    const { onConnectLocal: connect, thisDevice: device, detected } = connectInputs.current;
+    if (!firstRun || !connect || !detected || device || current.status === 'failed') {
+      go(3);
+      return;
+    }
+    setLocalConnect({ status: 'connecting' });
+    try {
+      await connect();
+      setLocalConnect({ status: 'idle' });
+      go(3);
+    } catch (err) {
+      const message = err instanceof Error && err.message ? err.message : 'This device did not connect.';
+      setLocalConnect({ status: 'failed', message });
+    }
+  }, [firstRun, go, setLocalConnect]);
+
   const loadScan = useCallback(
     async (refresh = false) => {
       const id = ++scanSeq.current;
@@ -298,7 +345,8 @@ export function OnboardingFlow({
         skip();
       } else if (intent === 'next') {
         event.preventDefault();
-        if (step < ONBOARDING_STEP_COUNT) go(step + 1);
+        if (step === 2) void leaveConnect();
+        else if (step < ONBOARDING_STEP_COUNT) go(step + 1);
         else void finish();
       }
     };
@@ -314,7 +362,7 @@ export function OnboardingFlow({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [go, skip, finish]);
+  }, [go, skip, finish, leaveConnect]);
 
   const crumb = ONBOARDING_STEPS[flow.step - 1].crumb;
   const environment = state?.environment ?? { localT3Detected: false, hostLabel: 'This device' };
@@ -334,8 +382,11 @@ export function OnboardingFlow({
           onDirectPair={onDirectPair}
           selection={environmentSelection}
           onEnvironmentsChange={onEnvironmentsChange}
+          connectAvailable={connectAvailable}
+          thisDevice={thisDevice}
+          localConnect={localConnect}
           touch={touch}
-          onContinue={next}
+          onContinue={() => void leaveConnect()}
           onBack={back}
         />
       );

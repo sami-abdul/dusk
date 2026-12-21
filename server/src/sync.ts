@@ -1405,7 +1405,9 @@ export class SyncEngine {
       this.lastT3DbSignature = preReadDbSig;
     }
     if (t3Res.t3Error) {
-      this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
+      // Without the reader nothing here reads T3 history, so there is no partial coverage to report.
+      if (t3HistoryAvailable(this.config)) this.store.setMeta('t3_coverage', JSON.stringify(t3Res.coverage));
+      else this.store.deleteMeta('t3_coverage');
     }
     const healthRes = await collectHealthAndUsage(this.config, t3Res.providerRuns24h, this.adapters);
     const vaultCommsRes = this.adapters.vault.collectComms();

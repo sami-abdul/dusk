@@ -409,7 +409,7 @@ describe('PR #12 Round 1 — Fix 1: Deep snapshot validation & null-safe urgency
 
     expect(getRemainingDecisionItems(corruptCard)).toEqual([validItem]);
     expect(getNearestDueMs(corruptCard, nowMs)).toBe(Date.parse('2026-12-20T07:00:00.000Z'));
-    expect(formatDueChip(corruptCard, nowMs).label).toBe('Due Today 12:00 PKT');
+    expect(formatDueChip(corruptCard, nowMs).label).toBe('Due Today 12:00');
     expect(getUrgencyLevel(corruptCard, nowMs)).toBe('high');
 
     expect(getRemainingDecisionItems(onlyNullItemsCard)).toEqual([]);

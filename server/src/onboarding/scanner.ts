@@ -430,11 +430,22 @@ export class OnboardingScanner {
    * The paired machines' live thread lists, when T3's database cannot be read here. The lists carry
    * no T3 project, so each machine is one suggested workspace. They hold only threads a person
    * started that are not archived or settled, so those counts stay at zero, and buried asks are not
-   * counted. Null when no machine has listed a thread, so the preview falls back to its sample.
+   * counted. A connected machine with no threads is a real, empty T3. Null only when no machine is
+   * connected and none has listed a thread, so the preview falls back to its sample.
    */
   private pairedThreads(): Omit<BaseScan, 'scannedAt' | 'maintenance'> | null {
-    const lists = (this.deps.machineThreads?.() ?? []).filter((list) => list.threads.length > 0);
-    if (!lists.length) return null;
+    const machines = this.deps.machineThreads?.() ?? [];
+    const lists = machines.filter((list) => list.threads.length > 0);
+    if (!lists.length) {
+      if (!machines.some((machine) => machine.connected)) return null;
+      return {
+        source: 'live',
+        t3Connected: true,
+        totals: { userThreads: 0, buriedAsks: 0, excluded: { subagents: 0, settled: 0, archived: 0, filtered: 0, total: 0 } },
+        clusters: [],
+        notes: ['T3 is connected and has no threads yet. Workspaces appear here once you start threads in T3.'],
+      };
+    }
     let filtered = 0;
     const clusters = new Map<string, WorkspaceCluster>();
     for (const list of lists) {

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { AlertCircle, Check, Clock, Loader2, Pencil, RotateCw, X } from 'lucide-react';
 import { ChatAvatar } from '@/components/chat/ChatBubble';
-import { pktClock } from '@/components/chat/grouping';
+import { localClock } from '@/components/chat/grouping';
 import type { QueuedMessageItem } from '@/components/composer/useMessageQueue';
 import { RichContent } from '@/components/rich/RichContent';
 import { Button } from '@/components/ui/button';
@@ -104,7 +104,7 @@ export function OptimisticChatRows({
     <div data-optimistic-chat-rows className="flex flex-col">
       <AnimatePresence initial={false}>
         {items.map((item) => {
-          const clock = pktClock(item.createdAt);
+          const clock = localClock(item.createdAt);
           const failed = item.delivery === 'failed';
           const queued = item.delivery === 'queued';
           const sending = item.delivery === 'sending';

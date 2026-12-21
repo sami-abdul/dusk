@@ -402,6 +402,61 @@ describe('the setup flow', () => {
     expect(byType(flow.view(), ConnectT3Step).selection).toEqual(choice);
   });
 
+  const atConnect = (extra: Partial<Parameters<typeof OnboardingFlow>[0]> = {}) =>
+    mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto({ status: 'in_progress', currentStep: 2 }), dark: false, onToggleTheme,
+      onDone: (r) => done.push(r), thisDevice: null, ...extra,
+    }));
+
+  it('pairs this device when a first run leaves the connect screen, and goes on without it after one failure', async () => {
+    const onConnectLocal = vi.fn(async () => { throw new Error('The t3 command was not found.'); });
+    const flow = await atConnect({ onConnectLocal });
+    await settle();
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await settle();
+    expect(onConnectLocal).toHaveBeenCalledTimes(1);
+    expect(step(flow)).toBe(2);
+    expect(flow.markup()).toContain('The t3 command was not found. Continue again to go on without it.');
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await settle();
+    expect(step(flow)).toBe(3);
+    expect(onConnectLocal).toHaveBeenCalledTimes(1);
+  });
+
+  it('pairs this device on Enter too, then moves on', async () => {
+    let finish!: () => void;
+    const onConnectLocal = vi.fn(() => new Promise<string>((resolve) => { finish = () => resolve('Connected build-host.'); }));
+    const flow = await atConnect({ onConnectLocal });
+    await settle();
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(byType(flow.view(), ConnectT3Step).localConnect).toEqual({ status: 'connecting' });
+    // A second press while it connects starts nothing more.
+    await press(win, 'keydown', { key: 'Enter', target: target('none') });
+    expect(onConnectLocal).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await settle();
+    expect(step(flow)).toBe(3);
+  });
+
+  it('pairs nothing when this device is already in Connections, when T3 was not found, or in a replay', async () => {
+    const onConnectLocal = vi.fn(async () => 'Connected.');
+    const listed = await atConnect({ onConnectLocal, thisDevice: { name: 'build-host', status: 'online' } });
+    await call(byType(listed.view(), ConnectT3Step).onContinue);
+    expect(step(listed)).toBe(3);
+    const missing = await atConnect({
+      onConnectLocal,
+      state: stateDto({ status: 'in_progress', currentStep: 2, environment: { localT3Detected: false, hostLabel: 'x' } }),
+    });
+    await call(byType(missing.view(), ConnectT3Step).onContinue);
+    expect(step(missing)).toBe(3);
+    // A replay starts on the first screen.
+    const replay = await atConnect({ onConnectLocal, mode: 'preview' });
+    await call(byType(replay.view(), SampleInboxStep).onContinue);
+    await call(byType(replay.view(), ConnectT3Step).onContinue);
+    expect(step(replay)).toBe(3);
+    expect(onConnectLocal).not.toHaveBeenCalled();
+  });
+
   it('jumps back through the step dashes but not ahead', async () => {
     const flow = await mountFlow('first-run');
     await call(byType(flow.view(), SampleInboxStep).onContinue);

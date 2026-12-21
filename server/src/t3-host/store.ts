@@ -26,8 +26,14 @@ export class EnvironmentStore {
     db.exec(
       'CREATE TABLE IF NOT EXISTS t3_environments (id TEXT PRIMARY KEY, data TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS t3_route_sessions (environment_id TEXT, kind TEXT, value BLOB NOT NULL,' +
-      ' PRIMARY KEY(environment_id, kind), FOREIGN KEY(environment_id) REFERENCES t3_environments(id) ON DELETE CASCADE);'
+      ' PRIMARY KEY(environment_id, kind), FOREIGN KEY(environment_id) REFERENCES t3_environments(id) ON DELETE CASCADE);' +
+      'CREATE TABLE IF NOT EXISTS t3_environment_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);'
     );
+  }
+
+  /** The operator disconnected this device, so it is not added again on its own. */
+  localRemoved(): boolean {
+    return Boolean(this.db.prepare("SELECT 1 AS removed FROM t3_environment_settings WHERE key = 'local_removed'").get());
   }
 
   private encryptionKey() {
@@ -66,6 +72,8 @@ export class EnvironmentStore {
       this.save(host);
       this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=? AND kind=?').run(host.id, kind);
       if (sealed) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, kind, sealed);
+      // Pairing this device again is the operator taking back a disconnect.
+      if (kind === 'local') this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'local_removed'").run();
       this.db.exec('RELEASE pair_environment');
     } catch (error) {
       this.db.exec('ROLLBACK TO pair_environment; RELEASE pair_environment');
@@ -87,11 +95,15 @@ export class EnvironmentStore {
     throw new AuthError();
   }
 
-  forget(id: string) {
+  /** Deletes a machine and its sessions. `thisDevice` also remembers that the operator removed it. */
+  forget(id: string, thisDevice = false) {
     this.db.exec('SAVEPOINT forget_environment');
     try {
       this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=?').run(id);
       this.db.prepare('DELETE FROM t3_environments WHERE id=?').run(id);
+      if (thisDevice) {
+        this.db.prepare("INSERT OR REPLACE INTO t3_environment_settings VALUES ('local_removed', ?)").run(new Date().toISOString());
+      }
       this.db.exec('RELEASE forget_environment');
     } catch (error) {
       this.db.exec('ROLLBACK TO forget_environment; RELEASE forget_environment');

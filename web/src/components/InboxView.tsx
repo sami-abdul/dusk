@@ -7,7 +7,7 @@ import { InboxQueue, type QueueStatusTab } from '@/components/inbox/InboxQueue';
 import { toast } from '@/components/liquid-glass/glass-toast';
 import { T3CoverageBanner } from '@/components/T3CoverageBanner';
 import { Button } from '@/components/ui/button';
-import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatPktTime } from '@/lib/api';
+import { ApiError, api, type CardStateSnapshot, type ExpectedCardState, formatLocalTime } from '@/lib/api';
 import {
   consumeChunkReloadCardId,
   peekChunkReloadCardId,
@@ -659,7 +659,7 @@ export function InboxView({
           } else {
             toast.success(`${actionLabel} ${totalUpdated} card${totalUpdated === 1 ? '' : 's'}`, {
               description:
-                targetStatus === 'snoozed' && opts?.snoozedUntil ? `Returns ${formatPktTime(opts.snoozedUntil)}` : undefined,
+                targetStatus === 'snoozed' && opts?.snoozedUntil ? `Returns ${formatLocalTime(opts.snoozedUntil)}` : undefined,
               action: undoAction,
             });
           }

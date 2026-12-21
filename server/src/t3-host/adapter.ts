@@ -4,17 +4,21 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
-import { checkThreadExclusionStatus, getT3DbChangeSignature, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
+import { isFile } from '../adapters/files.js';
+import { localHistoryReadable } from '../adapters/t3-history.js';
+import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
 import type { RuntimeConfig } from '../types.js';
 import { failedRunOf, runMovedOn, stillOpenIn, type AskContent, type StoredAsk } from './asks.js';
 import { RouteManager } from './route-manager.js';
-import { RpcClient } from './rpc-client.js';
+import { RpcClient, type PeerLink } from './rpc-client.js';
 import type { EnvironmentStore } from './store.js';
 import { describe, target, verifySession, type Target } from './transport.js';
-import type { EnvironmentView } from '@dusk/shared/types';
-import { HostError, dispatchPayload, environmentId, pairingCredential,
-  type Dispatch, type Environment, type HostStatus, type Message, type Patch, type Route, type StreamEvent } from './types.js';
+import type { EnvironmentView, LinkedEnvironment } from '@dusk/shared/types';
+import { environmentNameSchema } from '@dusk/shared/schemas';
+import { BASE_SCOPES, HostError, dispatchPayload, environmentId, pairingCredential,
+  type Descriptor, type Dispatch, type Environment, type HostStatus, type Message, type Patch, type Route,
+  type StreamEvent } from './types.js';
 
 /** A message from the local history reader, in the shape T3's stream uses. */
 function asMessage(m: { id: string; role: string; text: string; createdAt: string; createdBy?: string | null }): Message {
@@ -37,13 +41,50 @@ export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) 
   return { target: to, info };
 }
 
-export async function localCredential(config: RuntimeConfig, signal: AbortSignal) {
-  if (!config.t3DataDir || path.basename(config.t3DataDir) !== 'userdata') throw new HostError('Use a direct pairing link.');
+/** The folder `t3 --base-dir` takes: T3 keeps its runtime state in `userdata` under it. */
+export function t3BaseDir(dataDir: string | undefined): string | null {
+  return dataDir && path.basename(dataDir) === 'userdata' ? path.dirname(dataDir) : null;
+}
+
+/**
+ * A short-lived pairing code for this device's T3, minted by its own `t3` command. Only a data folder
+ * named `userdata` can be named to the command, so any other layout pairs with a link from T3.
+ */
+export async function localCredential(config: RuntimeConfig, signal: AbortSignal, scopes: readonly string[] = BASE_SCOPES) {
+  const base = t3BaseDir(config.t3DataDir);
+  if (!base) {
+    throw new HostError('This T3 folder cannot be paired from here. In T3, open Settings, Sharing & access, and pair with a link.');
+  }
+  if (!isFile(config.t3CliBin)) {
+    throw new HostError('The t3 command was not found. Set T3_CLI_BIN, or pair with a link from T3: Settings, Sharing & access.', 404);
+  }
   const { stdout } = await promisify(execFile)(config.t3CliBin, [
-    'auth', 'pairing', 'create', '--base-dir', path.dirname(config.t3DataDir), '--scope', 'orchestration:read',
-    '--scope', 'orchestration:operate', '--ttl', '5m', '--label', 'Inbox', '--json',
+    'auth', 'pairing', 'create', '--base-dir', base, ...scopes.flatMap((scope) => ['--scope', scope]),
+    '--ttl', '5m', '--label', 'Inbox', '--json',
   ], { timeout: 5000, maxBuffer: 16384, signal });
   return z.object({ credential: pairingCredential }).parse(JSON.parse(stdout)).credential;
+}
+
+/**
+ * A link another machine reported, cut to what Connections shows. Its addresses are reduced to
+ * origins the pairing form accepts. An address on the reporting machine's own loopback says nothing
+ * about how to reach the linked one, so it is dropped.
+ */
+export function linkedEnvironment(link: PeerLink, allowInsecureLan = false): LinkedEnvironment | null {
+  const id = environmentId.safeParse(link.environmentId);
+  if (!id.success) return null;
+  const label = environmentNameSchema.safeParse(link.label.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80));
+  const routeHints: LinkedEnvironment['routeHints'] = [];
+  for (const url of link.urls.slice(0, 16)) {
+    try {
+      const hint = target(new URL(url).origin, undefined, false, allowInsecureLan);
+      if (hint.kind !== 'local' && !routeHints.some((h) => h.origin === hint.origin)) routeHints.push(hint);
+    } catch {
+      // Not an address this app can pair with.
+    }
+    if (routeHints.length === 8) break;
+  }
+  return { environmentId: id.data, label: label.success ? label.data : id.data, status: link.status, routeHints };
 }
 
 /**
@@ -66,6 +107,11 @@ export class T3HostAdapter {
   private lost = false;
   private lastSyncedAt: string | null = null;
   private hints: Target[] = [];
+  /** Whether the server advertises peer links. Asking one that does not closes the socket. */
+  private peerLinks = false;
+  private links: LinkedEnvironment[] = [];
+  private linksAt = 0;
+  private linksLoading?: Promise<void>;
 
   constructor(readonly host: Environment, private readonly config: RuntimeConfig,
     private readonly store: EnvironmentStore, private readonly event: (event?: StreamEvent) => void) {
@@ -75,9 +121,44 @@ export class T3HostAdapter {
         return;
       }
       const to = this.address(route);
-      await describe(to, signal, host.id);
+      this.described(await describe(to, signal, host.id));
       await verifySession(to, store.session(host, route.kind), signal);
     }, () => this.reconcile());
+  }
+
+  /** Notes what the server said about itself. A server that starts offering peer links is asked at once. */
+  described(info: Pick<Descriptor, 'capabilities'>) {
+    const supported = info.capabilities?.peerLinks === true;
+    if (supported === this.peerLinks) return;
+    this.peerLinks = supported;
+    if (!supported) this.links = [];
+    else void this.refreshLinks(true);
+  }
+
+  /**
+   * Reads the environments this machine links to in T3, at most once a minute unless forced. A
+   * failure keeps the last list and never touches the connection.
+   */
+  refreshLinks(force = false): Promise<void> {
+    const client = this.client;
+    if (!this.peerLinks || !client?.ready || !this.connected) return Promise.resolve();
+    if (this.linksLoading || (!force && Date.now() - this.linksAt < 60_000)) return this.linksLoading ?? Promise.resolve();
+    this.linksAt = Date.now();
+    this.linksLoading = client.peerLinks().then((links) => {
+      if (client !== this.client || this.stopped) return;
+      this.links = links.slice(0, 50).flatMap((link) => linkedEnvironment(link, this.config.allowInsecureLan) ?? []);
+      this.event();
+    }, () => undefined).finally(() => { this.linksLoading = undefined; });
+    return this.linksLoading;
+  }
+
+  /** Whether the stored session for a route is missing, unreadable or ends within `ms`. */
+  sessionEndsWithin(kind: Route['kind'], ms: number) {
+    try {
+      return this.store.session(this.host, kind).expiresAt - Date.now() < ms;
+    } catch {
+      return true;
+    }
   }
 
   private address(route: Route) {
@@ -86,7 +167,7 @@ export class T3HostAdapter {
 
   private compatible() {
     return this.host.localFallback && this.host.id === this.config.t3EnvironmentId &&
-      this.host.routes.some((r) => r.kind === 'local') && getT3DbChangeSignature(this.config) !== null;
+      this.host.routes.some((r) => r.kind === 'local') && localHistoryReadable(this.config);
   }
 
   get status(): HostStatus {
@@ -103,6 +184,8 @@ export class T3HostAdapter {
     return {
       ...this.host, routes: this.host.routes.map((r) => ({ ...r })), status: this.status,
       lastSyncedAt: this.lastSyncedAt, suggestedRoutes: this.hints.map(({ kind, origin }) => ({ kind, origin })),
+      linkedEnvironments: this.host.enabled
+        ? this.links.map((link) => ({ ...link, routeHints: link.routeHints.map((hint) => ({ ...hint })) })) : [],
     };
   }
 
@@ -151,6 +234,7 @@ export class T3HostAdapter {
           route.health = 'healthy';
           route.lastSuccessAt = new Date().toISOString();
           this.manager.select();
+          void this.refreshLinks(true);
         }
       },
       onEvent: (update) => {

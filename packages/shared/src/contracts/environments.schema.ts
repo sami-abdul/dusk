@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import {
-  LINK_OUT_TARGETS, MACHINE_KINDS, ROUTE_HEALTHS, ROUTE_KINDS, ROUTE_MODES,
-  type EnvironmentPatch, type EnvironmentRoute, type PairRequest, type T3Environment,
+  LINKED_ENVIRONMENT_STATUSES, LINK_OUT_TARGETS, MACHINE_KINDS, ROUTE_HEALTHS, ROUTE_KINDS, ROUTE_MODES,
+  type EnvironmentPatch, type EnvironmentRoute, type LinkedEnvironment, type PairRequest, type RouteSuggestion,
+  type T3Environment,
 } from './environments.js';
 
 export const routeKindSchema = z.enum(ROUTE_KINDS);
@@ -19,6 +20,20 @@ const routeOrigin = z.string().url().regex(
   /^https?:\/\/[^\s/?#@\\]+$/i,
   'Use an http or https origin without a user name, password, path, query or fragment'
 );
+
+/** An address a machine reported. Only an origin: no user name, path, query or fragment. */
+export const routeSuggestionSchema = z.object({
+  kind: routeKindSchema,
+  origin: routeOrigin,
+}) satisfies z.ZodType<RouteSuggestion>;
+
+/** A machine another paired machine links to in T3. Unknown fields, such as its access, are dropped. */
+export const linkedEnvironmentSchema = z.object({
+  environmentId: environmentIdSchema,
+  label: environmentNameSchema,
+  status: z.enum(LINKED_ENVIRONMENT_STATUSES),
+  routeHints: z.array(routeSuggestionSchema).max(8),
+}) satisfies z.ZodType<LinkedEnvironment>;
 
 export const environmentRouteSchema = z.object({
   kind: routeKindSchema,

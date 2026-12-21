@@ -1019,6 +1019,12 @@ export async function createApp(opts?: {
   }>();
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
+    // Someone already using the app, or who finished setup, has this device added on its own. A new
+    // install waits until the operator finishes setup.
+    autoRegister: () => {
+      const state = onboarding.read();
+      return state.installKind === 'existing' || state.status === 'completed';
+    },
   });
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
     for (const client of Array.from(sseClients)) {
@@ -1614,6 +1620,9 @@ export async function createApp(opts?: {
     config,
     onCommit: async (preferences) => {
       applyQuietHours(config, preferences);
+      // Finishing setup is the operator's consent to add this device. It runs in the background:
+      // T3 may still be starting, and the next tries wait for it.
+      void environments.registerLocal();
       const maintenance = maintenanceToAutomationPatch(preferences.maintenanceModel);
       if (maintenance) {
         automation.update(automationSettingsPatch.parse(maintenance));
@@ -4361,10 +4370,13 @@ export function installShutdownHandlers(app: { close(): Promise<void> }): void {
   process.on('SIGINT', shutdown);
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+/** Starts the server with the settings from this machine, as `pnpm start` does. */
+export async function startServer(): Promise<void> {
   const { app, config } = await createApp();
   installShutdownHandlers(app);
   await app.listen({ port: config.port, host: config.host });
   console.log(`${BRAND.name} listening on http://${config.host}:${config.port}`);
 }
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) await startServer();

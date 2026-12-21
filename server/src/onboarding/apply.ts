@@ -27,16 +27,46 @@ export function timeZoneOffsetMinutes(timeZone: string, at: Date): number {
   return Math.round((asUtc - wholeSeconds) / 60_000);
 }
 
+/** The zone this server runs in, or null when the runtime cannot name one. */
+export function serverTimeZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Converts quiet hours in the operator's zone to the whole PKT hours the push gate reads. The
- * window only grows when rounding: the start rounds down and the end rounds up. Disabled quiet
- * hours, or a start equal to the end, map to `{0, 0}`, which the gate reads as never quiet. A
- * window that rounding grows to the whole day maps to `{0, 24}`, which the gate reads as always
+ * Minutes ahead of UTC in the first zone the runtime knows, else in the process's own zone. An
+ * unknown zone name falls through instead of throwing, so a bad saved zone never stops startup.
+ */
+function firstZoneOffsetMinutes(zones: Array<string | null>, at: Date): number {
+  for (const zone of zones) {
+    if (!zone) continue;
+    try {
+      return timeZoneOffsetMinutes(zone, at);
+    } catch {
+      // Not a zone this runtime knows: try the next one.
+    }
+  }
+  return -at.getTimezoneOffset();
+}
+
+/**
+ * Converts quiet hours in the operator's zone to the whole PKT hours the push gate reads. Quiet
+ * hours saved without a zone read in `fallbackZone`, the server's own zone unless a caller names
+ * one. The window only grows when rounding: the start rounds down and the end rounds up. Disabled
+ * quiet hours, or a start equal to the end, map to `{0, 0}`, which the gate reads as never quiet.
+ * A window that rounding grows to the whole day maps to `{0, 24}`, which the gate reads as always
  * quiet, since equal hours would read as never quiet.
  */
-export function quietHoursToPkt(quiet: QuietHoursConfig, at = new Date()): { start: number; end: number } {
+export function quietHoursToPkt(
+  quiet: QuietHoursConfig,
+  at = new Date(),
+  fallbackZone: string | null = serverTimeZone()
+): { start: number; end: number } {
   if (!quiet.enabled || quiet.start === quiet.end) return { start: 0, end: 0 };
-  const offset = quiet.timezone ? timeZoneOffsetMinutes(quiet.timezone, at) : PKT_OFFSET_MINUTES;
+  const offset = firstZoneOffsetMinutes([quiet.timezone, fallbackZone], at);
   const toPktMinutes = (clock: string) => {
     const [hours, minutes] = clock.split(':').map(Number);
     return mod(hours * 60 + minutes - offset + PKT_OFFSET_MINUTES, DAY_MINUTES);

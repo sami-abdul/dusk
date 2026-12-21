@@ -5,8 +5,8 @@ import {
   LIVE_EVENT_NAMES, mergePreferences, ONBOARDING_STEP_COUNT, ONBOARDING_STEP_IDS, ROUTE_KINDS, ROUTE_LABELS,
   type ActiveRunInfo, type AuditEntry, type AutomationRunRecord, type AutomationSettingsState, type AutomationTaskConfig,
   type CommsItem, type CommsMessage, type ContextVisibilityState, type ContextVisibilityUpdate, type DashboardSnapshot, type EnvironmentPatch, type EnvironmentRoute,
-  type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type NeedsOperatorItem,
-  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule,
+  type HealthCheck, type HealthResponse, type HostCapabilities, type InboxCard, type LinkedEnvironment, type NeedsOperatorItem,
+  type OnboardingPreferences, type OnboardingStateDto, type OpenPullRequest, type PairRequest, type PreferenceRule, type RouteSuggestion,
   type SubscriptionStatus, type T3Coverage, type T3Environment, type T3Project, type ThreadMessageItem,
   type TimelineUpdatedEvent, type TrackerItem, type TrackerSnapshot, type WorkspaceCluster,
   type WorkspaceDefinition, type WorkspaceSummary, type Workstream, type WorkstreamContextUpdate,
@@ -34,12 +34,14 @@ describe('schemas and types', () => {
     expectTypeOf<Out<typeof schemas.healthResponseSchema>>().toEqualTypeOf<HealthResponse>();
     expectTypeOf<Out<typeof schemas.hostCapabilitiesSchema>>().toEqualTypeOf<HostCapabilities>();
     expectTypeOf<Out<typeof schemas.inboxCardSchema>>().toEqualTypeOf<InboxCard>();
+    expectTypeOf<Out<typeof schemas.linkedEnvironmentSchema>>().toEqualTypeOf<LinkedEnvironment>();
     expectTypeOf<Out<typeof schemas.needsOperatorItemSchema>>().toEqualTypeOf<NeedsOperatorItem>();
     expectTypeOf<Out<typeof schemas.onboardingPreferencesRecordSchema>>().toEqualTypeOf<OnboardingPreferences>();
     expectTypeOf<Out<typeof schemas.onboardingStateSchema>>().toEqualTypeOf<OnboardingStateDto>();
     expectTypeOf<Out<typeof schemas.pairRequestSchema>>().toEqualTypeOf<PairRequest>();
     expectTypeOf<Out<typeof schemas.openPullRequestSchema>>().toEqualTypeOf<OpenPullRequest>();
     expectTypeOf<Out<typeof schemas.preferenceRuleSchema>>().toEqualTypeOf<PreferenceRule>();
+    expectTypeOf<Out<typeof schemas.routeSuggestionSchema>>().toEqualTypeOf<RouteSuggestion>();
     expectTypeOf<Out<typeof schemas.subscriptionStatusSchema>>().toEqualTypeOf<SubscriptionStatus>();
     expectTypeOf<Out<typeof schemas.t3CoverageSchema>>().toEqualTypeOf<T3Coverage>();
     expectTypeOf<Out<typeof schemas.t3EnvironmentSchema>>().toEqualTypeOf<T3Environment>();
@@ -103,6 +105,22 @@ describe('environments', () => {
     expect(schemas.environmentPatchSchema.safeParse({}).success).toBe(false);
     expect(schemas.environmentPatchSchema.safeParse({ id: 'env-b' }).success).toBe(false);
     expect(schemas.environmentPatchSchema.safeParse({ routes: [] }).success).toBe(false);
+  });
+
+  it('keeps a linked environment to its name, status and route origins', () => {
+    const linked = {
+      environmentId: 'env-peer', label: 'Build box', status: 'reachable',
+      routeHints: [{ kind: 'tailscale', origin: 'https://build.example.ts.net' }],
+    };
+    expect(schemas.linkedEnvironmentSchema.parse({ ...linked, access: 'operate', token: 'secret' })).toEqual(linked);
+    expect(schemas.linkedEnvironmentSchema.safeParse({ ...linked, status: 'paired' }).success).toBe(false);
+    expect(schemas.linkedEnvironmentSchema.safeParse({
+      ...linked, routeHints: [{ kind: 'lan', origin: 'https://user:pass@box.local' }],
+    }).success).toBe(false);
+    expect(schemas.linkedEnvironmentSchema.safeParse({
+      ...linked, routeHints: [{ kind: 'lan', origin: 'https://box.local/pair#token=abc' }],
+    }).success).toBe(false);
+    expect(schemas.linkedEnvironmentSchema.safeParse({ ...linked, label: 'two\nlines' }).success).toBe(false);
   });
 
   it('pairs from one sign-in only with a named machine and refuses stray fields', () => {

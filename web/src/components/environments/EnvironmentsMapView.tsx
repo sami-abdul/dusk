@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cloud, Laptop, List, Map as MapIcon, Network, Plus, RefreshCw, Search, Waypoints } from 'lucide-react';
+import { Cloud, Laptop, Link2, List, Map as MapIcon, Network, Plus, RefreshCw, Search, Waypoints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
-import { environmentsApi as api, routeLabels, type Machine, type MachineList, type RouteKind } from '@/lib/environments-api';
+import {
+  discoveredMachines, environmentsApi as api, linkStatusLabel, routeLabels, type Discovered, type Machine, type MachineList,
+  type RouteKind,
+} from '@/lib/environments-api';
 import { EnvironmentsListView, MachineActions, MachineName, type Controls } from './EnvironmentsListView';
 import { AddEnvironmentModal, type PairOptions } from './AddEnvironmentModal';
 import './environments.css';
@@ -13,11 +16,30 @@ const live = (m: Machine) => m.status === 'online' || m.status === 'compatibilit
 const curve = (x1: number, y1: number, x2: number, y2: number) =>
   'M' + x1 + ' ' + y1 + ' C' + (x1 + x2) / 2 + ' ' + y1 + ' ' + (x1 + x2) / 2 + ' ' + y2 + ' ' + x2 + ' ' + y2;
 
-function Topology({ machines, controls, details }: { machines: Machine[]; controls: Controls; details(m: Machine): void }) {
-  const height = Math.max(350, machines.length * 94 + 32);
+/** A machine a paired machine links to in T3. It has no route from here yet, so no line reaches it. */
+function DiscoveredNode({ item, top, controls }: { item: Discovered; top: number; controls: Controls }) {
+  const { link, via } = item;
+  return <div className="env-machine" data-linked style={{ top }}>
+    <span className="env-detail">
+      <span className="env-machine-icon"><Link2 size={17} /></span>
+      <span className="min-w-0 text-left">
+        <strong className="block truncate text-sm font-semibold" title={link.label}>{link.label}</strong>
+        <span className="block truncate text-xs text-ink-secondary">{linkStatusLabel[link.status]} · via {via.name}</span>
+      </span>
+    </span>
+    <Button type="button" size="compact" variant="secondary" disabled={controls.busy} aria-label={'Pair ' + link.label}
+      onClick={() => controls.add({ discovered: item })}>Pair</Button>
+  </div>;
+}
+
+function Topology({ machines, discovered, controls, details }: {
+  machines: Machine[]; discovered: Discovered[]; controls: Controls; details(m: Machine): void;
+}) {
+  const rows = machines.length + discovered.length;
+  const height = Math.max(350, rows * 94 + 32);
   const mid = height / 2;
   const routeY = (kind: RouteKind) => mid + (routes.indexOf(kind) - 1.5) * 76;
-  const machineY = (index: number) => mid + (index - (machines.length - 1) / 2) * 94;
+  const machineY = (index: number) => mid + (index - (rows - 1) / 2) * 94;
   const active = new Set(machines.filter(live).map((m) => m.activeRoute));
   const layout = (compact: boolean) => {
     const from = compact ? 180 : 415;
@@ -46,7 +68,7 @@ function Topology({ machines, controls, details }: { machines: Machine[]; contro
           <Icon size={16} />{routeLabels[kind]}
         </div>;
       })}
-      {!machines.length && <div className="env-machine env-empty">
+      {!rows && <div className="env-machine env-empty">
         <strong>No machines linked</strong><span>Connect this device or pair a remote T3 server.</span>
         <button type="button" className="env-link" onClick={() => controls.add({})}><Plus size={15} />Add environment</button>
       </div>}
@@ -56,6 +78,8 @@ function Topology({ machines, controls, details }: { machines: Machine[]; contro
         </button>
         <MachineActions machine={machine} controls={controls} />
       </div>)}
+      {discovered.map((item, index) => <DiscoveredNode key={'linked:' + item.link.environmentId} item={item}
+        top={machineY(machines.length + index)} controls={controls} />)}
     </div>
   </div>;
 }
@@ -94,7 +118,9 @@ export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
       finally { setBusy(false); }
     },
   };
-  const machines = (data?.environments ?? []).filter((m) => m.name.toLowerCase().includes(query.toLowerCase().trim()));
+  const search = query.toLowerCase().trim();
+  const machines = (data?.environments ?? []).filter((m) => m.name.toLowerCase().includes(search));
+  const discovered = discoveredMachines(data?.environments ?? []).filter((d) => d.link.label.toLowerCase().includes(search));
   const summary = data?.summary;
   const empty = <p className="py-10 text-center">{query ? 'No matching machines.' : 'No machines linked yet.'}</p>;
   return <section className="env-view" aria-labelledby="env-heading">
@@ -104,6 +130,7 @@ export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
         {summary && <p className="mt-0.5 tabular-nums" role="status">
           {summary.online} of {summary.total} online · {summary.links} {summary.links === 1 ? 'link' : 'links'}
           {summary.degraded > 0 && <span className="text-[var(--u-high-ink)]"> · {summary.degraded} need attention</span>}
+          {summary.discovered > 0 && <> · {summary.discovered} more linked in T3</>}
         </p>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
@@ -125,8 +152,8 @@ export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
     {!data && !loadError && <p role="status">Loading machines…</p>}
     {data && <>
       <TabsPanel index={0} selectedIndex={mode} idPrefix="env-mode">
-        {machines.length || !query ? <Topology machines={machines} controls={controls}
-          details={(m) => { setQuery(m.name); setMode(1); }} /> : empty}
+        {machines.length || discovered.length || !query ? <Topology machines={machines} discovered={discovered}
+          controls={controls} details={(m) => { setQuery(m.name); setMode(1); }} /> : empty}
       </TabsPanel>
       <TabsPanel index={1} selectedIndex={mode} idPrefix="env-mode">
         {machines.length ? <EnvironmentsListView machines={machines} controls={controls} /> : empty}

@@ -10,6 +10,7 @@ import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
+import { isFile } from '../adapters/files.js';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2841,6 +2842,9 @@ async function runT3SqlDetailed<T>(
   maxRows = 400
 ): Promise<{ rows: T[]; error: string | null; stderr: string }> {
   const clampedMaxRows = Math.max(1, Math.min(1000, Math.floor(maxRows)));
+  // A host without the reader reads T3 through its own interface. Starting a missing program on
+  // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
+  if (!isFile(config.t3HistoryBin)) return { rows: [], error: 't3-history is not installed', stderr: '' };
   try {
     const { stdout } = await execFileAsync(
       config.t3HistoryBin,

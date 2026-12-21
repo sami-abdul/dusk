@@ -1,5 +1,6 @@
 import {
   ONBOARDING_STEP_IDS,
+  type HostStatus,
   type OnboardingStateDto,
   type OnboardingStepId,
   type RouteKind,
@@ -69,6 +70,15 @@ export interface OnboardingEnvironment {
   activeRoute: RouteKind;
   online: boolean;
 }
+
+/** This device as Connections lists it: the machine reached over the local route. */
+export interface LocalMachine {
+  name: string;
+  status: HostStatus;
+}
+
+/** Where pairing this device stands after the operator continues from the connect screen. */
+export type LocalConnectState = { status: 'idle' } | { status: 'connecting' } | { status: 'failed'; message: string };
 
 /** An MCP server T3 already holds, offered for one-tap reuse. `id` is the server's name in T3. */
 export interface T3McpSummary {

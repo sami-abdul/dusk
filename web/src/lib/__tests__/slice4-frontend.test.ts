@@ -504,7 +504,7 @@ describe('Slice 4: Move Push & Local Voice and Priority & Noise Rules from Healt
     expect(settingsHtml).toContain('Push &amp; Local Voice');
     expect(settingsHtml).toContain('Enable Push (2)');
     expect(settingsHtml).toContain('Send Test');
-    expect(settingsHtml).toContain('22:00-07:00 PKT');
+    expect(settingsHtml).toContain('22:00-07:00');
     expect(settingsHtml).toContain('faster-whisper (base.en)');
     expect(settingsHtml).toContain('Warm');
 

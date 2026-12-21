@@ -182,16 +182,26 @@ describe('urgency sorting and grouping', () => {
     ]);
   });
 
-  it('displays a fulfillment badge for every open ask using the PKT calendar', () => {
+  it('shows a viewer outside Pakistan the due time on their own clock, without a zone name', () => {
+    const thursday = Date.parse('2026-12-17T05:00:00Z');
+    const card = makeCard({ dueAt: '2026-12-17T14:30:00Z' });
+    expect(formatDueChip(card, thursday, 'America/New_York').label).toBe('Due Today 09:30');
+    expect(formatDueChip(card, thursday, 'Asia/Karachi').label).toBe('Due Today 19:30');
+    // Midnight moves with the zone: 02:00 UTC on Friday is still Thursday evening in New York.
+    expect(formatDueChip(makeCard({ dueAt: '2026-12-18T02:00:00Z' }), thursday, 'America/New_York').label).toBe('Due Today 21:00');
+    expect(formatDueChip(makeCard({ dueAt: '2026-12-18T02:00:00Z' }), thursday, 'Asia/Karachi').label).toBe('Due Fri 07:00');
+  });
+
+  it('displays a fulfillment badge for every open ask using the viewer\'s calendar', () => {
     const thursday = Date.parse('2026-12-17T05:00:00.000Z');
     const label = (dueAt: string | null, defaultDeadlinePkt: string | null = null) =>
       formatDueChip(makeCard({ dueAt, defaultDeadlinePkt }), thursday).label;
     expect(label('2026-12-17T03:00:00Z')).toBe('Overdue 2h');
-    expect(label('2026-12-17T06:25:00Z')).toBe('Due Today 11:25 PKT');
-    expect(label('2026-12-17T10:00:00Z', '10:00 UTC')).toBe('Due Today 15:00 PKT');
-    expect(label('2026-12-18T04:00:00Z', '9 AM PKT')).toBe('Due Fri 09:00 PKT');
-    expect(label('2026-12-17T19:00:00Z')).toBe('Due Fri 00:00 PKT');
-    expect(label('2026-12-18T06:20:00Z')).toBe('Due Fri 11:20 PKT');
+    expect(label('2026-12-17T06:25:00Z')).toBe('Due Today 11:25');
+    expect(label('2026-12-17T10:00:00Z', '10:00 UTC')).toBe('Due Today 15:00');
+    expect(label('2026-12-18T04:00:00Z', '9 AM PKT')).toBe('Due Fri 09:00');
+    expect(label('2026-12-17T19:00:00Z')).toBe('Due Fri 00:00');
+    expect(label('2026-12-18T06:20:00Z')).toBe('Due Fri 11:20');
     expect(label('2026-12-21T18:59:00Z', '21 Dec')).toBe('Due 21 Dec');
     expect(label(null, 'Now')).toBe('Now');
     expect(label(null)).toBe('No deadline');
@@ -234,7 +244,7 @@ describe('urgency sorting and grouping', () => {
     multi.metadata = { answeredDecisions: { 3: {}, 1: {} } };
     expect(formatDueChip(multi, nowMs).label).toBe('Now');
     multi.metadata = { answeredDecisions: { 3: {}, 1: {}, 2: {} } };
-    expect(formatDueChip(multi, nowMs).label).toBe('Due Today 18:00 PKT');
+    expect(formatDueChip(multi, nowMs).label).toBe('Due Today 18:00');
     multi.metadata = { answeredDecisions: { 3: {}, 1: {}, 2: {}, 0: {} } };
     expect(formatDueChip(multi, nowMs).label).toBe('No deadline');
     expect(groupOpenCards([multi], nowMs)[0].id).toBe('waiting');
@@ -286,7 +296,7 @@ describe('urgency sorting and grouping', () => {
     });
     expect(getUrgencyLevel(dueSoon, nowMs)).toBe('high');
     expect(formatDueChip(dueSoon, nowMs)).toMatchObject({
-      label: 'Due Today 21:00 PKT',
+      label: 'Due Today 21:00',
       tone: 'soon',
     });
 
@@ -317,7 +327,7 @@ describe('live workspace and queue rendering', () => {
     expect([...html.matchAll(/data-card-id="([^"]+)"/g)].map((m) => m[1]))
       .toEqual(['immediate', 'early', 'urgent', 'untimed']);
     expect(html.match(/data-queue-deadline/g)).toHaveLength(4);
-    expect(html).toContain('Due Today 11:25 PKT');
+    expect(html).toContain('Due Today 11:25');
     expect(html).toContain('data-urgency="urgent"');
     expect(html).toContain('>Now<');
     expect(html).toContain('No deadline');

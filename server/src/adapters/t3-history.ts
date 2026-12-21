@@ -1,3 +1,4 @@
+import { getT3DbChangeSignature } from '../collectors/t3.js';
 import type { RuntimeConfig } from '../types.js';
 import { isFile } from './files.js';
 
@@ -8,4 +9,13 @@ import { isFile } from './files.js';
  */
 export function t3HistoryAvailable(config: Pick<RuntimeConfig, 't3HistoryBin'>): boolean {
   return isFile(config.t3HistoryBin);
+}
+
+/**
+ * Whether this device's T3 history can be read without T3's interface: the reader is installed and
+ * T3's database files are in the configured data folder. Compatibility mode needs both, and while
+ * both hold, the local store owns this device's asks.
+ */
+export function localHistoryReadable(config: RuntimeConfig): boolean {
+  return t3HistoryAvailable(config) && getT3DbChangeSignature(config) !== null;
 }

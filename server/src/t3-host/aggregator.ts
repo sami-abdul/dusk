@@ -1,3 +1,4 @@
+import { localHistoryReadable } from '../adapters/t3-history.js';
 import { classifyWorkspace } from '../config.js';
 import type { ActiveRunInfo, DashboardSnapshot, InboxCard, RuntimeConfig, Workstream } from '../types.js';
 import { filterCardsForView, filterItemsByVisibleWorkspaces, isHostAlert, isWorkspaceHidden } from '../contexts/service.js';
@@ -58,6 +59,8 @@ type Host = { adapter: T3HostAdapter; threads: Map<string, Thread>; providers: P
 export interface MachineThreadList {
   environmentId: string;
   label: string;
+  /** The machine's stream is up, so an empty list means it has no threads, not that none arrived. */
+  connected: boolean;
   threads: { id: string; title: string }[];
 }
 const active = new Set(['running', 'starting', 'preparing', 'waiting']);
@@ -444,9 +447,24 @@ export class EnvironmentAggregator {
     }
   }
 
-  /** This device's own store already has a card for the same ask, in any state. */
+  private readable = { value: false, at: 0 };
+
+  /** Whether the local reader reads this device's history now. Checked at most once a second. */
+  private localReader() {
+    const now = Date.now();
+    if (now - this.readable.at >= 1000) this.readable = { value: localHistoryReadable(this.config), at: now };
+    return this.readable.value;
+  }
+
+  /**
+   * This device's own store holds the ask. While the local reader reads this device's history, the
+   * store is the only source of this device's asks, so its paired stream adds none: an ask the
+   * reader has not filed yet, or a failed run it files under another name, cannot show twice.
+   * Without the reader, the store holds only cards it already has for the same ask, in any state.
+   */
   private heldLocally(ask: Pick<StoredAsk, 'environmentId' | 'nativeThreadId' | 'askId'>) {
-    return ask.environmentId === this.config.t3EnvironmentId && this.asks.heldLocally(ask.nativeThreadId, ask.askId);
+    if (ask.environmentId !== this.config.t3EnvironmentId) return false;
+    return this.localReader() || this.asks.heldLocally(ask.nativeThreadId, ask.askId);
   }
 
   /**
@@ -548,6 +566,7 @@ export class EnvironmentAggregator {
       .map(({ adapter, threads }) => ({
         environmentId: adapter.host.id,
         label: adapter.host.name,
+        connected: adapter.status === 'online',
         threads: [...threads.values()].map(({ row }) => ({ id: row.id, title: row.title })),
       }));
   }
@@ -640,9 +659,11 @@ export class EnvironmentAggregator {
       const key = scoped(localId, w.threadId);
       const current = byId.get(key);
       const original = { ...w, ...localMeta(w.threadId) };
+      // The store's thread is the one listed, so the stream's copy of its run is dropped whatever
+      // this device's status. Only the live overlay waits for this device to be online.
+      if (current) delete activeRunsByThread[key];
       if (!current || local?.status !== 'online') return original;
       // Existing local IDs carry audit receipts and workspace settings. Overlay live data in place.
-      delete activeRunsByThread[key];
       if (current.activeRun) activeRunsByThread[w.threadId] = current.activeRun;
       else delete activeRunsByThread[w.threadId];
       return {

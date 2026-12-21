@@ -6,7 +6,7 @@ import { connectorsApi } from '@/lib/connectors-api';
 import { environmentsApi, statusLabel } from '@/lib/environments-api';
 import type { ConnectSignInHandler, ConnectSignInSession, DirectPairRequest } from './ConnectT3Step';
 import { emptyMapSelection, type MapSelection } from './environments';
-import type { OnboardingEnvironment, OnboardingMode, T3McpSummary } from './onboarding-types';
+import type { LocalMachine, OnboardingEnvironment, OnboardingMode, T3McpSummary } from './onboarding-types';
 
 /*
  * Setup's live sources: the machines from Connections (Phase 2) for the connect screen, and the
@@ -38,6 +38,12 @@ export function toOnboardingEnvironments(list: Pick<EnvironmentList, 'environmen
     });
   }
   return out;
+}
+
+/** This device as Connections lists it, or null when it is not paired yet. */
+export function toLocalMachine(list: Pick<EnvironmentList, 'environments'>): LocalMachine | null {
+  const machine = list.environments.find((m) => m.routes.some((route) => route.kind === 'local'));
+  return machine ? { name: machine.name, status: machine.status } : null;
 }
 
 /** T3 servers offered for reuse. Servers T3 reports as unavailable are not offered. */
@@ -147,6 +153,12 @@ export interface OnboardingSources {
   onEnvironmentsChange: (selection: MapSelection) => void;
   onSignInT3Connect?: ConnectSignInHandler;
   onDirectPair?: (request: DirectPairRequest) => Promise<string>;
+  /** False when this server has no T3 Connect client ID. Undefined while loading. */
+  connectAvailable?: boolean;
+  /** This device in Connections, null when it is not paired, undefined while loading. */
+  thisDevice?: LocalMachine | null;
+  /** Pairs this device with its own T3. Only a first run has it. */
+  onConnectLocal?: () => Promise<string>;
   /** Applies the map's choices after a first run is committed. Resolves with a problem, or null. */
   applyChoices: () => Promise<string | null>;
 }
@@ -222,6 +234,12 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
     [refresh]
   );
 
+  const onConnectLocal = useCallback(async () => {
+    const { environment } = await environmentsApi.pair({ mode: 'local' });
+    await refresh();
+    return `Connected ${environment.name}.`;
+  }, [refresh]);
+
   const applyChoices = useCallback(async () => {
     const patches = appliesRef.current ? selectionPatches(selectionRef.current, machinesRef.current) : [];
     selectionRef.current = emptyMapSelection;
@@ -248,6 +266,9 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
     onEnvironmentsChange,
     onSignInT3Connect: firstRun ? onSignInT3Connect : undefined,
     onDirectPair: firstRun ? onDirectPair : undefined,
+    connectAvailable: list?.connectAvailable,
+    thisDevice: list ? toLocalMachine(list) : undefined,
+    onConnectLocal: firstRun ? onConnectLocal : undefined,
     applyChoices,
   };
 }

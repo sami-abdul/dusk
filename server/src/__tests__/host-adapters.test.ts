@@ -28,6 +28,8 @@ function write(file: string, content: string, mode = 0o600): string {
 beforeEach(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'host-adapters-'));
   vi.stubEnv('COMMAND_INBOX_CONFIG', undefined);
+  // T3's own variables move its folders; the host running the tests may set them.
+  for (const name of ['T3_DATA_DIR', 'T3CODE_HOME', 'T3_CLI_BIN']) vi.stubEnv(name, undefined);
 });
 
 afterEach(async () => {

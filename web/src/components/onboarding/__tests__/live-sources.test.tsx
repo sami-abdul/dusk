@@ -6,6 +6,7 @@ import {
   runConnectSignIn,
   selectionPatches,
   SIGN_IN_TIMEOUT_MS,
+  toLocalMachine,
   toOnboardingEnvironments,
   toT3McpSummaries,
   useOnboardingSources,
@@ -23,12 +24,13 @@ const route = (kind: EnvironmentView['routes'][number]['kind']): EnvironmentView
 const machine = (patch: Partial<EnvironmentView> = {}): EnvironmentView => ({
   id: 'env-build', name: 'Build server', kind: 'server', enabled: true, localFallback: false, linkOut: 'app',
   preferredRoute: null, activeRoute: 'tailscale', addedAt: '2026-12-20T00:00:00.000Z', t3Version: null, switchedAt: 0,
-  routes: [route('lan'), route('tailscale')], status: 'online', suggestedRoutes: [], lastSyncedAt: null, ...patch,
+  routes: [route('lan'), route('tailscale')], status: 'online', suggestedRoutes: [], lastSyncedAt: null,
+  linkedEnvironments: [], ...patch,
 });
 
 const list = (environments: EnvironmentView[], connectAvailable = true): EnvironmentList => ({
   environments, links: [], connectAvailable,
-  summary: { total: environments.length, links: 0, online: 0, degraded: 0, disabled: 0 },
+  summary: { total: environments.length, links: 0, online: 0, degraded: 0, disabled: 0, discovered: 0 },
 });
 
 const t3Server = (patch: Partial<T3McpReuseEntry> = {}): T3McpReuseEntry => ({
@@ -48,6 +50,12 @@ describe('machines for the map', () => {
       { id: 'env-lab', label: 'Home lab', detail: 'Offline', routes: ['lan', 'tailscale'], activeRoute: 'lan', online: false },
       { id: 'env-off', label: 'Old box', detail: 'Off', routes: ['lan', 'tailscale'], activeRoute: 'tailscale', online: false },
     ]);
+  });
+
+  it('finds this device by its local route, and reports nothing until it is paired', () => {
+    const local = machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local', status: 'compatibility' });
+    expect(toLocalMachine(list([machine(), local]))).toEqual({ name: 'This laptop', status: 'compatibility' });
+    expect(toLocalMachine(list([machine()]))).toBeNull();
   });
 
   it('turns a left-out machine off and makes a picked route preferred, and patches nothing else', () => {
@@ -199,12 +207,26 @@ describe('setup with live sources', () => {
     expect(sent.filter(({ name }) => name === 'GET /api/environments')).toHaveLength(2);
   });
 
+  it('pairs this device with its own T3 in a first run, and says whether sign-in is set up', async () => {
+    const { box } = await mountSources('first-run');
+    expect(box.sources!.connectAvailable).toBe(true);
+    expect(box.sources!.thisDevice).toBeNull();
+    let message = '';
+    await call(async () => {
+      message = await box.sources!.onConnectLocal!();
+    });
+    expect(message).toBe('Connected New box.');
+    expect(sent.find(({ name }) => name === 'POST /api/environments/pair')?.body).toEqual({ mode: 'local' });
+    expect(sent.filter(({ name }) => name === 'GET /api/environments')).toHaveLength(2);
+  });
+
   it('lets a preview read but never pair or change a machine', async () => {
     const { box } = await mountSources('preview');
     const sources = box.sources!;
     expect(sources.environments?.map((env) => env.id)).toEqual(['env-build', 'env-lab']);
     expect(sources.onSignInT3Connect).toBeUndefined();
     expect(sources.onDirectPair).toBeUndefined();
+    expect(sources.onConnectLocal).toBeUndefined();
     // A preview keeps the map's choices so its screens stay consistent, and applies none of them.
     await call(() => sources.onEnvironmentsChange({ routes: { 'env-build': 'lan' }, excluded: ['env-lab'] }));
     expect(box.sources!.selection).toEqual({ routes: { 'env-build': 'lan' }, excluded: ['env-lab'] });
