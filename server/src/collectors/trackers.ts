@@ -548,6 +548,7 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
     // A key linked in Connectors belongs to one Plane user, so it names the user itself. A host set
     // up with a settings file keeps matching the config's operator email or names.
     let keyOwnerId: string | null = null;
+    let keyOwnerError: string | null = null;
     if (linkedKey) {
       try {
         const meRes = await fetch(`${planeBaseUrl.replace(/\/$/, '')}/api/v1/users/me/`, {
@@ -557,9 +558,12 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
         if (meRes.ok) {
           const me = (await meRes.json()) as { id?: unknown } | null;
           if (typeof me?.id === 'string' && me.id) keyOwnerId = me.id;
+        } else {
+          keyOwnerError = `HTTP ${meRes.status}`;
         }
-      } catch {
+      } catch (err) {
         // Fall back to the config's operator email or names below.
+        keyOwnerError = (err as Error).message;
       }
     }
     try {
@@ -653,6 +657,8 @@ export async function collectPlaneTrackers(config: RuntimeConfig, linked?: Linke
       }
       myMemberId = myMemberCandidates[0] ?? null;
       if (!myMemberId) {
+        // On a new install the key's owner is the only match, so say why it could not be read.
+        if (keyOwnerError) return { items: [], error: `Plane users/me unavailable (${keyOwnerError})` };
         return { items: [], error: 'Plane operator could not be matched in members' };
       }
     } catch (err) {

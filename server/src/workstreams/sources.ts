@@ -299,7 +299,9 @@ export function retryAfterMs(value: string | null, now = Date.now()): number | n
   return Number.isFinite(at) ? Math.max(0, at - now) : null;
 }
 
-export async function readPlane(config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) {
+/** `key` is a Plane API key, or the headers a linked account sends, such as an OAuth bearer token. */
+export async function readPlane(config: TrackerConfig, key: string | Record<string, string>, request: typeof fetch, options: PlaneReadOptions = {}) {
+  const auth: Record<string, string> = typeof key === 'string' ? { 'X-API-Key': key } : key;
   const { signal, sleep = (ms: number) => wait(ms, signal), paceMs = PLANE_PACE_MS, now = Date.now } = options;
   const stopped = () => { if (signal?.aborted) throw new TrackerReadError('Plane read stopped', 'plane_aborted'); };
   const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
@@ -323,7 +325,7 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
         stopped();
         const timeout = AbortSignal.timeout(15_000);
         const res = await request(url, {
-          headers: { 'X-API-Key': key, Accept: 'application/json' },
+          headers: { ...auth, Accept: 'application/json' },
           redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (res.status !== 429) return res;

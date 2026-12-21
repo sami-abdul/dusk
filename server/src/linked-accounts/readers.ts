@@ -50,6 +50,10 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
   let truncated = false;
   for (const { reason, q } of GITHUB_QUERIES) {
     let read = 0;
+    // Pages are read one after another, sorted by last update. A list that changed between two pages
+    // can skip an item, so a repeat or a new total marks the read as cut short.
+    const inQuery = new Set<string>();
+    let firstTotal: number | null = null;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const path = `search/issues?q=${encodeURIComponent(q)}&sort=updated&order=desc&per_page=${PAGE_SIZE}&page=${page}`;
       let res: LinkedHttpResponse | null;
@@ -74,11 +78,15 @@ export const readGitHub: LinkedReader = async (cred, ctx) => {
       const total = typeof body.total_count === 'number' ? body.total_count : body.items.length;
       read += body.items.length;
       if (body.incomplete_results === true) truncated = true;
+      if (firstTotal === null) firstTotal = total;
+      else if (total !== firstTotal) truncated = true;
       for (const raw of body.items) {
         const row = rec(raw);
         const url = str(row.html_url);
         const title = str(row.title);
         if (!url || !title) continue;
+        if (inQuery.has(url)) truncated = true;
+        inQuery.add(url);
         // The review request wins when both searches find one pull request.
         if (items.has(url)) continue;
         const repo = /github\.com\/([^/]+\/[^/]+)\//.exec(url)?.[1] ?? null;

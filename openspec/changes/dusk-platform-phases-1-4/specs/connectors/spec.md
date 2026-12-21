@@ -125,7 +125,7 @@ On each sync Dusk SHALL read every linked GitHub, GitLab, Linear, Plane and Jira
 
 #### Scenario: More items than one card list
 - **WHEN** a linked account has more waiting items than Needs You shows
-- **THEN** Dusk reads up to 300 of them, and a card closes only when its item is missing from that whole read
+- **THEN** Dusk reads up to 300 of them for each list it searches, and a card closes only when its item is missing from that whole read
 
 #### Scenario: GitHub CLI signed out
 - **WHEN** the GitHub CLI behind a linked GitHub account is installed but signed out

@@ -78,18 +78,19 @@ export function createTrackerWorkstreamsService(deps: TrackerDependencies) {
       // A token store that cannot be read leaves the settings files only.
     }
     const planeFileKey = readKey(config.planeEnvFile, ['PLANE_API_KEY']);
-    const linkedPlaneKey = linked?.plane?.headers?.['X-API-Key'];
-    let plane: { key: string; config: TrackerConfig } | null = null;
+    // A linked key goes as its own headers: an API key or an OAuth bearer token.
+    const linkedPlaneHeaders = linked?.plane?.headers && Object.keys(linked.plane.headers).length ? linked.plane.headers : null;
+    let plane: { key: string | Record<string, string>; config: TrackerConfig } | null = null;
     if (enabled('plane') && planeFileKey && config.planeBaseUrl && config.planeWorkspaceSlug) {
       plane = { key: planeFileKey, config };
-    } else if (enabled('plane') && !planeFileKey && linkedPlaneKey) {
+    } else if (enabled('plane') && !planeFileKey && linkedPlaneHeaders) {
       // A linked key carries its own workspace and address; the config's fill in what it leaves out.
       const planeConfig = {
         ...config,
         planeBaseUrl: linked?.plane?.baseUrl || config.planeBaseUrl || 'https://api.plane.so',
         planeWorkspaceSlug: linked?.plane?.workspace || config.planeWorkspaceSlug,
       };
-      if (planeConfig.planeWorkspaceSlug) plane = { key: linkedPlaneKey, config: planeConfig };
+      if (planeConfig.planeWorkspaceSlug) plane = { key: { ...linkedPlaneHeaders }, config: planeConfig };
     }
     const linear = enabled('linear') &&
       (readKey(config.linearEnvFile, [config.linearEnvVar, 'LINEAR_API_KEY']) || linked?.linear?.authorization || null);
