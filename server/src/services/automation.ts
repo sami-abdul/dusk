@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isValidProviderOrModel } from '../actions/t3-dispatch.js';
 import { t3ProfileProblem } from '../config.js';
-import { classifyStoredCommsItem } from '../collectors/comms.js';
+import { classifyStoredCommsItem, countsAsUserAnswer } from '../collectors/comms.js';
 import type { Store } from '../db.js';
 import type {
   AutomationRunRecord, AutomationSettingsState, AutomationTaskConfig, CommsItem, CommsMessage, DashboardSnapshot,
@@ -558,7 +558,7 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
     };
   });
   // The model cannot hear a voice note or see a photo, so a WhatsApp chat waiting on one is never its call.
-  const unansweredFrom = msgs.findLastIndex((m) => m.isOperator) + 1;
+  const unansweredFrom = msgs.findLastIndex(countsAsUserAnswer) + 1;
   const unreadMedia =
     isWhatsAppMacConversation(item.conversationKey) &&
     msgs.slice(unansweredFrom).some((m) => !m.isOperator && hasWhatsAppMedia(m.text ?? ''));

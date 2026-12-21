@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { isWhatsAppMacConversation, withoutWhatsAppMediaNote } from '@dusk/shared/whatsapp';
 import {
   dedupeKeyForVaultFilename,
   deriveStoredConversationKey,
@@ -71,7 +72,8 @@ export function commsEventKey(item: CommsItem): string {
   if (msgs.length > 0) {
     const allInbound = msgs.filter((m) => !m.isOperator);
     if (allInbound.length > 0) {
-      inboundTexts = allInbound.map((m) => normalizeCommsEventText(m.text));
+      const mac = isWhatsAppMacConversation(item.conversationKey);
+      inboundTexts = allInbound.map((m) => normalizeCommsEventText(mac ? withoutWhatsAppMediaNote(m.text) : m.text));
     }
   }
   const contentFingerprint = inboundTexts ?? [normalizeCommsEventText(item.fullText)];
