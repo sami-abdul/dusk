@@ -237,7 +237,7 @@ describe('flow state', () => {
     expect(withTimeZone({ ...prefs, quietHours: { ...prefs.quietHours, timezone: 'UTC' } }, 'Asia/Karachi').quietHours.timezone).toBe('UTC');
     expect(withTimeZone(defaultOnboardingPreferences(), null).quietHours.timezone).toBeNull();
     const patch = preferencesPatch(prefs);
-    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
+    expect(Object.keys(patch).sort()).toEqual(['alerts', 'maintenanceConsent', 'maintenanceModel', 'quietHours', 'workspaceOverrides']);
     expect(mergePreferences(defaultOnboardingPreferences(), patch)).toEqual(prefs);
   });
 

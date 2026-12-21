@@ -37,6 +37,7 @@ import { useActionFeedback } from '@/hooks/useActionFeedback';
 import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { api, ApiError, formatLocalTime, formatRelativeTime, pktHourOnLocalClock } from '@/lib/api';
 import { pr11Api } from '@/lib/pr11-api';
+import { TIDYING_DISCLOSURE } from '@dusk/shared';
 import type {
   AutomationIntervalMinutes,
   AutomationRunStatus,
@@ -815,8 +816,10 @@ export function AutomationSettingsView({
                   )}
                 </div>
                 <p className="mb-3 text-[12px] leading-[17px] text-[var(--ink-tertiary)]">
-                  One subscription powers every task below. Fixed rules run first, and the subscription
-                  handles the unclear cases.
+                  Fixed rules run first, and the plan you pick handles the unclear cases.
+                </p>
+                <p data-tidy-disclosure className="mb-3 text-[12px] leading-[17px] text-[var(--ink-secondary)]">
+                  {TIDYING_DISCLOSURE}
                 </p>
                 <ModelEffortPicker
                   entries={catalogEntries}
@@ -839,8 +842,7 @@ export function AutomationSettingsView({
                 {!settings.provider && settings.suggestedPlan && (
                   <div data-suggested-plan className="mt-2 flex flex-wrap items-center gap-2">
                     <p className="text-[11.5px] leading-[16px] text-[var(--ink-secondary)]">
-                      Tidying sends the text of waiting messages to the plan you pick, and to another of your plans
-                      when that one has no room. {settings.suggestedPlan.displayName} is ready, so it is offered first.
+                      {settings.suggestedPlan.displayName} is ready, so it is offered first.
                     </p>
                     <Button
                       type="button"

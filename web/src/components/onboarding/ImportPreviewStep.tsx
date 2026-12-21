@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, CircleAlert, Merge, Pencil, RefreshCw, Split } from 'lucide-react';
-import { BRAND } from '@dusk/shared';
+import { BRAND, TIDYING_DISCLOSURE } from '@dusk/shared';
 import { ProviderLogo } from '../ProviderLogo';
 import { Led } from './DuskDemoCard';
 import {
@@ -326,8 +326,7 @@ export function ImportPreviewStep({
                 cases. The subscription you pick handles the unclear ones.
               </p>
               <p className="onb-note mb-2" data-onb-tidy-sends>
-                Tidying sends the text of waiting messages to the plan you pick, and to another of your plans
-                when that one has no room.
+                {TIDYING_DISCLOSURE}
               </p>
               {shown.length > 0 && (
                 <div className="onb-models" role="radiogroup" aria-labelledby="onb-model-label" onKeyDown={onRadioKey}>

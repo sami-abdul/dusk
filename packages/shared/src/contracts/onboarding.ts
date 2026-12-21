@@ -52,6 +52,12 @@ export interface WorkspaceClusterOverride {
 
 export interface OnboardingPreferences {
   maintenanceModel: MaintenanceModelConfig | null;
+  /**
+   * True only when the person left the import step by pressing its button while this plan's name and
+   * the sentence on what tidying sends were on screen. A preselected plan alone is not agreed to, and
+   * finishing setup records a plan only with this set. Any later change of plan clears it.
+   */
+  maintenanceConsent: boolean;
   quietHours: QuietHoursConfig;
   alerts: AlertPreferences;
   workspaceOverrides: WorkspaceClusterOverride[];
@@ -59,6 +65,7 @@ export interface OnboardingPreferences {
 
 export interface OnboardingPreferencesPatch {
   maintenanceModel?: MaintenanceModelConfig | null;
+  maintenanceConsent?: boolean;
   quietHours?: Partial<QuietHoursConfig>;
   alerts?: Partial<AlertPreferences>;
   workspaceOverrides?: WorkspaceClusterOverride[];
@@ -219,10 +226,15 @@ export const T3_SETUP_GUIDANCE: Readonly<Record<Exclude<T3InstallState, 'ready'>
 
 // ---- Rules both sides apply ----
 
+/** What tidying sends, in the same words wherever a plan is picked or offered. */
+export const TIDYING_DISCLOSURE =
+  "Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can't run.";
+
 /** A fresh copy of the defaults: quiet 22:00 to 08:00, Tier-1 alerts on, routine turns muted. */
 export function defaultOnboardingPreferences(): OnboardingPreferences {
   return {
     maintenanceModel: null,
+    maintenanceConsent: false,
     quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: null },
     alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
     workspaceOverrides: [],
@@ -233,6 +245,8 @@ export function defaultOnboardingPreferences(): OnboardingPreferences {
 export function mergePreferences(base: OnboardingPreferences, patch: OnboardingPreferencesPatch): OnboardingPreferences {
   return {
     maintenanceModel: patch.maintenanceModel !== undefined ? patch.maintenanceModel : base.maintenanceModel,
+    // A new plan without consent in the same edit is not agreed to, whatever was agreed before.
+    maintenanceConsent: patch.maintenanceConsent ?? (patch.maintenanceModel !== undefined ? false : base.maintenanceConsent),
     quietHours: { ...base.quietHours, ...patch.quietHours },
     alerts: { ...base.alerts, ...patch.alerts },
     workspaceOverrides: patch.workspaceOverrides ?? base.workspaceOverrides,
@@ -244,6 +258,8 @@ export function combinePatches<T extends OnboardingPreferencesPatch>(a: T, b: T)
   const out: T = { ...a, ...b };
   if (a.quietHours || b.quietHours) out.quietHours = { ...a.quietHours, ...b.quietHours };
   if (a.alerts || b.alerts) out.alerts = { ...a.alerts, ...b.alerts };
+  // Consent belongs to the plan it came with: a later plan without it drops it.
+  if (b.maintenanceModel !== undefined && b.maintenanceConsent === undefined) out.maintenanceConsent = false;
   return out;
 }
 

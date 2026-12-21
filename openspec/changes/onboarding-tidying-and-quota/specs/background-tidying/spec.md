@@ -51,3 +51,26 @@ While the T3 data folder belongs to another profile than the one this Dusk is bo
 #### Scenario: Profile switched after the pick
 - **WHEN** Dusk is bound to profile A, a plan is saved, and the T3 data folder now names profile B
 - **THEN** a tidying pass runs only the fixed rules, no provider command starts, and Settings shows the profile message
+
+### Requirement: One Send Check Before Every Model Call
+Every model call SHALL pass one check right before its process starts, after all preparation, and again before each batch. A call SHALL go out only when the plan is the person's current recorded pick, or a move from that pick to another of their plans, the pick was recorded under the T3 profile on disk now, the T3 folder is still this inbox's profile when read again after preparation, the run has not been stopped, and every conversation, card or check in the prompt is still stored and still waiting. Otherwise nothing SHALL start and the run SHALL end quietly with a plain reason. Setup SHALL record a pick only when the person left the import step while the plan's name and the sentence on what tidying sends were on screen. Wherever a plan is picked or offered, Dusk SHALL say that tidying sends the text of waiting messages to the plan picked, and to another of the person's plans when that one can't run.
+
+#### Scenario: Plan changed during a run
+- **WHEN** the person picks another plan while a run is in progress
+- **THEN** no later call of that run goes to the old plan, and the run says the plan changed
+
+#### Scenario: Chat removed during a run
+- **WHEN** WhatsApp is disconnected while a run has batches left
+- **THEN** no later batch is sent
+
+#### Scenario: Folder replaced while preparing
+- **WHEN** the T3 folder is replaced by another profile's while a call prepares
+- **THEN** no provider process starts
+
+#### Scenario: Pick from another profile
+- **WHEN** a plan was picked while the T3 folder named profile A and it now names profile B
+- **THEN** the pick does not count until the folder names A again
+
+#### Scenario: Plan arrives after the person left the import step
+- **WHEN** the scan finishes after the person pressed Continue on the import step
+- **THEN** setup records no pick, and Needs You asks after setup

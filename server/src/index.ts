@@ -1690,7 +1690,9 @@ export async function createApp(opts?: {
       // Finishing setup is the operator's consent to add this device. It runs in the background:
       // T3 may still be starting, and the next tries wait for it.
       void environments.registerLocal();
-      const maintenance = maintenanceToAutomationPatch(preferences.maintenanceModel);
+      // Only a plan the person agreed to on the import step becomes their pick. A preselected plan
+      // alone is not one: tidying then waits, and Needs You asks.
+      const maintenance = preferences.maintenanceConsent ? maintenanceToAutomationPatch(preferences.maintenanceModel) : null;
       if (maintenance) {
         automation.update(automationSettingsPatch.parse(maintenance));
         configureAutomationTimer();
