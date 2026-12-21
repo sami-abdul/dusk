@@ -1,0 +1,10 @@
+## 1. Clean install
+
+- [x] 1.1 Install and start the main archive in Docker without Git, T3 or optional tools.
+- [x] 1.2 Walk setup and all main views in a headless browser and save evidence.
+
+## 2. Quick start
+
+- [x] 2.0 Add a detached start command and verify successful startup and failure reporting.
+- [x] 2.1 Document the Mac and Linux steps and verify the install and background lifecycle.
+- [x] 2.2 Run typecheck, tests, build, UI smoke and strict OpenSpec validation.
