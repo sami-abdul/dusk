@@ -315,3 +315,31 @@ describe('Disconnect on Linear or Plane stops the settings-file key everywhere',
     }
   });
 });
+
+describe('Disconnect pressed while a tracker read is out', () => {
+  it('a file key refused after a mid-read Disconnect raises no sign-in for the linked account', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken({
+      connectorId: 'linear', accessToken: 'pasted-linear-key', tokenType: 'api_key', scope: '', scopes: [], expiresAt: null,
+      obtainedAt: new Date().toISOString(), accountLabel: 'Operator', authMode: 'api_key',
+    });
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    const keys: string[] = [];
+    let disconnected = false;
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).includes('linear.app')) return Response.json({ results: [], next_page_results: false });
+      keys.push(String(((init?.headers ?? {}) as Record<string, string>).Authorization));
+      if (!disconnected) {
+        disconnected = true;
+        void fx.runtime.oauthManager.revoke('linear');
+      }
+      return new Response(JSON.stringify({ errors: [] }), { status: 401 });
+    }));
+    await fx.engine.syncNow(false);
+    // The read used the settings-file key, so its refusal says nothing about the linked account.
+    expect(keys[0]).toBe('file-linear-key');
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
+    expect(fx.store.getCardById('auto-health:linked:linear')).toBeFalsy();
+    expect(fx.store.listHealthChecks().find((h) => h.id === 'connector:linear')?.summary ?? '').not.toMatch(/changed accounts/);
+  });
+});
