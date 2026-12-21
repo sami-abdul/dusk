@@ -199,8 +199,8 @@ describe('linked-account readers', () => {
     expect(calls[0].url).toBe('https://git.example.test/api/v4/todos?state=pending&per_page=100&page=1');
     expect(calls[0].headers['PRIVATE-TOKEN']).toBe('secret-gitlab');
     expect(res.items.map((i) => [i.externalId, i.reason, Boolean(i.urgent)])).toEqual([
-      ['todo-5', 'Review requested', false],
-      ['todo-6', 'Pipeline failed', true],
+      ['git.example.test/todo-5', 'Review requested', false],
+      ['git.example.test/todo-6', 'Pipeline failed', true],
     ]);
   });
 
@@ -215,7 +215,7 @@ describe('linked-account readers', () => {
     );
     expect(calls[0].url.startsWith('https://team.atlassian.net/rest/api/3/search/jql?')).toBe(true);
     expect(calls[0].headers.Authorization.startsWith('Basic ')).toBe(true);
-    expect(res.items[0]).toMatchObject({ externalId: 'OPS-1', reason: 'Overdue', urgent: true, url: 'https://team.atlassian.net/browse/OPS-1' });
+    expect(res.items[0]).toMatchObject({ externalId: 'team.atlassian.net/OPS-1', legacyExternalId: 'OPS-1', reason: 'Overdue', urgent: true, url: 'https://team.atlassian.net/browse/OPS-1' });
   });
 });
 
@@ -232,7 +232,7 @@ describe('linked-account feed', () => {
         readers: { github: readGitHub, gitlab: readGitLab },
         knownConnectorIds: ['github', 'gitlab'],
         signInAlerts: () => [],
-        onAuthFailed: (id) => failed.push(id),
+        onAuthFailed: (id) => { failed.push(id); },
         route,
         http,
         ghApi: noGh,
@@ -558,5 +558,194 @@ describe('new installs with no settings files', () => {
     // A card for item 120, past the 30 shown, is still open at GitHub, so it stays.
     expect(res.seenFingerprints.has('linked:github:acme/app/pull/120')).toBe(true);
     expect(res.seenFingerprints.has('linked:github:acme/app/pull/151')).toBe(false);
+  });
+});
+
+describe('an account changed while a sync reads it', () => {
+  function fixture() {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const push = { getPublicKey: () => null, notifyForCard: async () => false } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    let answer: (req: LinkedHttpRequest) => { status: number; body: unknown } = () => githubSearch([]);
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async (req) => answer(req), ghApi: noGh });
+    // Disconnect and link another account, as Settings, Connectors does.
+    const relink = (id: string, mode: 'oauth_pkce' | 'api_key' = 'oauth_pkce') => {
+      runtime.connectorStore.bumpGeneration(id);
+      const at = new Date(Date.now() + 1000).toISOString();
+      runtime.tokenStore.setToken(token(id, { accessToken: `second-${id}`, accountLabel: `second@${id}`, authMode: mode, obtainedAt: at }));
+      runtime.connectorStore.upsertConnector({ id, tier: 'tier_b', status: 'connected', authMode: mode, connectedAt: at });
+    };
+    return { store, engine, runtime, relink, setAnswer: (a: typeof answer) => (answer = a) };
+  }
+  const pr = 'https://github.com/acme/app/pull/40';
+  const requested = (req: LinkedHttpRequest) =>
+    req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: pr, title: 'Old account' }]) : githubSearch([]);
+
+  it('a refusal for the old account never marks the new one expired', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github'));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    let relinked = false;
+    fx.setAnswer(() => {
+      if (!relinked) { relinked = true; fx.relink('github'); }
+      return { status: 401, body: null };
+    });
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
+    expect(fx.runtime.connectorStore.getConnector('github')?.status).toBe('connected');
+    expect(fx.store.getCardById('auto-health:linked:github')).toBeFalsy();
+    expect(fx.store.listHealthChecks().find((h) => h.id === 'linked:github')).toBeUndefined();
+  });
+
+  it('items the old account read during the change never become cards', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github'));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    let relinked = false;
+    fx.setAnswer((req) => {
+      if (!relinked) { relinked = true; fx.relink('github'); }
+      return requested(req);
+    });
+    await fx.engine.syncNow(false);
+    expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toEqual([]);
+  });
+
+  it('a change after the read but before its cards are kept drops them too, and leaves earlier cards as they were', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('github'));
+    fx.runtime.connectorStore.upsertConnector({ id: 'github', tier: 'tier_b', status: 'connected', authMode: 'oauth_pkce' });
+    const kept = 'https://github.com/acme/app/pull/41';
+    fx.setAnswer((req) =>
+      req.url.includes(encodeURIComponent('review-requested:@me')) ? githubSearch([{ url: kept, title: 'Earlier' }]) : githubSearch([]));
+    await fx.engine.syncNow(false);
+    expect(fx.store.listCards('open').filter((c) => c.kind === 'linked_item')).toHaveLength(1);
+
+    const t3 = await import('../collectors/t3.js');
+    vi.mocked(t3.findInactiveThreadIds).mockImplementationOnce(async () => {
+      fx.relink('github');
+      return { settled: new Set(), nonUser: new Set() };
+    });
+    fx.setAnswer(requested);
+    await fx.engine.syncNow(false);
+    const open = fx.store.listCards('open').filter((c) => c.kind === 'linked_item');
+    expect(open.map((c) => c.threadLink)).toEqual([kept]);
+  });
+
+  it('a linked Linear key replaced during the read is never marked refused', async () => {
+    const fx = fixture();
+    fx.runtime.tokenStore.setToken(token('linear', { authMode: 'api_key' }));
+    fx.runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    let relinked = false;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (!relinked) { relinked = true; fx.relink('linear', 'api_key'); }
+      return new Response(JSON.stringify({ errors: [] }), { status: 401 });
+    }));
+    await fx.engine.syncNow(false);
+    expect(fx.runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
+    expect(fx.runtime.connectorStore.getConnector('linear')?.status).toBe('connected');
+    expect(fx.store.listCards('open').filter((c) => c.id.startsWith('auto-health:'))).toEqual([]);
+  });
+});
+
+describe('one refused tracker key raises one sign-in card', () => {
+  it('a refused linked Linear key files one card across passes, and it closes when a new key works', async () => {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const push = { getPublicKey: () => null, notifyForCard: async () => false } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => githubSearch([]), ghApi: noGh });
+    runtime.tokenStore.setToken(token('linear', { authMode: 'api_key' }));
+    runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    let status = 401;
+    vi.stubGlobal('fetch', vi.fn(async () => status === 401
+      ? new Response(JSON.stringify({ errors: [] }), { status: 401 })
+      : new Response(JSON.stringify({ data: { viewer: { id: 'v', name: 'Me' }, issues: { nodes: [], pageInfo: { hasNextPage: false } } } }), { status: 200 })));
+    const alerts = () => store.listCards('open').filter((c) => c.id.startsWith('auto-health:') && /linear/i.test(c.id));
+
+    await engine.syncNow(false);
+    expect(alerts().map((c) => c.id)).toEqual(['auto-health:linked:linear']);
+    await engine.syncNow(false);
+    expect(alerts().map((c) => c.id)).toEqual(['auto-health:linked:linear']);
+
+    // A new key that works closes it.
+    status = 200;
+    const at = new Date(Date.now() + 1000).toISOString();
+    runtime.tokenStore.setToken(token('linear', { accessToken: 'new-key', authMode: 'api_key', obtainedAt: at }));
+    runtime.connectorStore.upsertConnector({ id: 'linear', tier: 'tier_b', status: 'connected', authMode: 'api_key', connectedAt: at });
+    await engine.syncNow(false);
+    expect(alerts()).toEqual([]);
+  });
+});
+
+describe('Jira and GitLab cards name their site', () => {
+  it('the same Jira key on two sites gives two cards', async () => {
+    const issue = { key: 'OPS-1', fields: { summary: 'Rotate keys', duedate: null, priority: { name: 'High' } } };
+    const { http } = fakeHttp(() => ({ status: 200, body: { issues: [issue] } }));
+    const a = await readJira(cred('jira', { via: 'api_key', settings: { site: 'one.atlassian.net', email: 'me@x.test' } }), { http, ghApi: noGh });
+    const b = await readJira(cred('jira', { via: 'api_key', settings: { site: 'two.atlassian.net', email: 'me@x.test' } }), { http, ghApi: noGh });
+    expect(linkedItemCard(a.items[0], 'w', new Date().toISOString()).fingerprint)
+      .not.toBe(linkedItemCard(b.items[0], 'w', new Date().toISOString()).fingerprint);
+  });
+
+  it('the same GitLab to-do id on two servers gives two cards', async () => {
+    const todo = { id: 5, action_name: 'assigned', target: { title: 'Fix CI' }, target_url: 'x' };
+    const { http } = fakeHttp(() => ({ status: 200, body: [todo] }));
+    const a = await readGitLab(cred('gitlab', { via: 'api_key' }), { http, ghApi: noGh });
+    const b = await readGitLab(cred('gitlab', { via: 'api_key', settings: { baseUrl: 'https://git.example.test' } }), { http, ghApi: noGh });
+    expect(linkedItemCard(a.items[0], 'w', new Date().toISOString()).fingerprint)
+      .not.toBe(linkedItemCard(b.items[0], 'w', new Date().toISOString()).fingerprint);
+  });
+
+  it('a Jira card closed before the upgrade stays closed, and one from another site does not carry over', async () => {
+    const { config, root } = testConfig();
+    const store = new Store(path.join(root, 'inbox.sqlite'));
+    const push = { getPublicKey: () => null, notifyForCard: async () => false } as unknown as PushService;
+    const voice = { getStatus: () => ({ available: false, backend: 'none', model: '', detail: 'test' }) } as unknown as VoiceService;
+    const engine = new SyncEngine(store, config, push, voice);
+    const runtime = createConnectorRuntime({
+      db: store.db, vaultDir: null, allowedOrigins: new Set(['http://127.0.0.1:8479']), defaultOrigin: 'http://127.0.0.1:8479',
+      masterKey: crypto.randomBytes(32), env: {},
+    });
+    runtime.tokenStore.setToken({ ...token('jira', { authMode: 'api_key' }), settings: { site: 'one.atlassian.net', email: 'me@x.test' } } as StoredOAuthToken);
+    runtime.connectorStore.upsertConnector({ id: 'jira', tier: 'tier_b', status: 'connected', authMode: 'api_key' });
+    const issues = [
+      { key: 'OPS-1', fields: { summary: 'Rotate keys', priority: { name: 'High' } } },
+      { key: 'OPS-2', fields: { summary: 'Renew domain', priority: { name: 'High' } } },
+    ];
+    engine.linkedAccounts = createLinkedAccountsProvider(runtime, { http: async () => ({ status: 200, body: { issues } }), ghApi: noGh });
+    // Cards as the previous version kept them: no site in the fingerprint.
+    const legacy = (key: string, site: string) => {
+      const card = linkedItemCard(
+        { connectorId: 'jira', externalId: key, reason: 'High priority', title: key, where: null, url: `https://${site}/browse/${key}`, from: null, updatedAt: null },
+        'workspace-a', new Date(Date.now() - 60_000).toISOString());
+      return store.upsertCard({ ...card, fingerprint: `linked:jira:${key}`, sourceRef: `linked:jira:${key}` });
+    };
+    legacy('OPS-1', 'one.atlassian.net');
+    const closed = store.getCardByFingerprint('linked:jira:OPS-1')!;
+    store.updateCardStatus(closed.id, 'done');
+    legacy('OPS-2', 'two.atlassian.net');
+    const other = store.getCardByFingerprint('linked:jira:OPS-2')!;
+    store.updateCardStatus(other.id, 'done');
+
+    await engine.syncNow(false);
+    // Same site: the closed card is the item's card and stays closed.
+    expect(store.getCardById(closed.id)?.status).toBe('done');
+    const ops1 = store.listCards('open').filter((c) => c.kind === 'linked_item' && c.title.includes('OPS-1'));
+    expect(ops1).toEqual([]);
+    // Another site's closed card does not hide this site's OPS-2.
+    const ops2 = store.listCards('open').filter((c) => c.kind === 'linked_item' && c.title.includes('OPS-2'));
+    expect(ops2).toHaveLength(1);
+    expect(ops2[0].id).not.toBe(other.id);
   });
 });

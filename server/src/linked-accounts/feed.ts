@@ -36,6 +36,15 @@ export interface LinkedFeedResult {
   settledConnectorIds: Set<string>;
   /** Connectors waiting for a new sign-in now. Any other sign-in card from this feed may close. */
   signInConnectorIds: Set<string>;
+  /** The generation each connector read this pass was on when its read started. */
+  generations: Map<string, number>;
+  /**
+   * Connectors that were disconnected or linked to another account during the read. Nothing of
+   * theirs is published this pass, and their cards, sign-in card included, stay as they were.
+   */
+  changedConnectorIds: Set<string>;
+  /** Fingerprints an earlier version gave items read this pass, by the fingerprint they have now. */
+  legacyFingerprints: Map<string, { fingerprint: string; url: string }>;
 }
 
 export interface LinkedFeedDeps {
@@ -46,8 +55,13 @@ export interface LinkedFeedDeps {
   knownConnectorIds: readonly string[];
   /** Connectors that wait for a new sign-in, from the connector store's sign-in alerts. */
   signInAlerts: () => { connectorId: string; summary: string }[];
-  /** Records that a service refused a credential, so Settings, Connectors shows it too. */
-  onAuthFailed?: (connectorId: string, summary: string) => void;
+  /**
+   * Records that a service refused a credential, so Settings, Connectors shows it too. Given the
+   * generation the read started on, it files nothing once that has changed, and returns false.
+   */
+  onAuthFailed?: (connectorId: string, summary: string, generation?: number) => boolean | void;
+  /** The connector's generation now. Without it, no read counts as changed. */
+  generation?: (connectorId: string) => number;
   route: (connectorId: string) => WorkspaceRoute;
   http?: LinkedHttp;
   ghApi?: GhApi;
@@ -91,6 +105,9 @@ export async function collectLinkedAccounts(
   const settled = new Set<string>();
   const scanned = new Map<string, string[]>();
   const seen = new Set<string>();
+  const generations = new Map<string, number>();
+  const changed = new Set<string>();
+  const legacy = new Map<string, { fingerprint: string; url: string }>();
   const alertWorkspace = config.workspaces[1]?.id ?? config.workspaces[0]?.id ?? 'workspace-b';
   const ctx = { http: deps.http ?? fetchLinkedHttp, ghApi: deps.ghApi ?? runGhApi };
 
@@ -117,11 +134,22 @@ export async function collectLinkedAccounts(
 
   for (const { cred, res } of reads) {
     const id = cred.connectorId;
+    // The user disconnected or linked another account while this one was read: what it read, or
+    // a refusal of its old credential, says nothing about the account linked now.
+    if (cred.generation !== undefined && deps.generation && deps.generation(id) !== cred.generation) {
+      changed.add(id);
+      continue;
+    }
+    if (cred.generation !== undefined) generations.set(id, cred.generation);
     // A tool this host does not have: nothing to show and nothing to close.
     if (res.unavailable) continue;
     if (res.authFailed) {
       const summary = refusedSummary(id);
-      deps.onAuthFailed?.(id, summary);
+      if (deps.onAuthFailed?.(id, summary, cred.generation) === false) {
+        changed.add(id);
+        generations.delete(id);
+        continue;
+      }
       raiseSignIn(id, summary);
       continue;
     }
@@ -154,7 +182,14 @@ export async function collectLinkedAccounts(
     // Every tracker or code-host item read counts as still open, shown as a card or not. A message
     // counts only while it still waits on a reply. A list the service cut short is no proof that a
     // missing item cleared.
-    for (const item of res.items) if (!item.comms) seen.add(linkedItemFingerprint(item));
+    for (const item of res.items) {
+      if (item.comms) continue;
+      const fingerprint = linkedItemFingerprint(item);
+      seen.add(fingerprint);
+      if (item.legacyExternalId && item.url) {
+        legacy.set(fingerprint, { fingerprint: linkedItemFingerprint({ ...item, externalId: item.legacyExternalId }), url: item.url });
+      }
+    }
     count += res.items.filter((item) => !item.comms).length - items.filter((item) => !item.comms).length;
     if (res.scanned) scanned.set(id, res.scanned);
     else if (!res.truncated) settled.add(id);
@@ -172,5 +207,33 @@ export async function collectLinkedAccounts(
 
   return {
     cards, comms, scanned, health, alertCards, settledConnectorIds: settled, seenFingerprints: seen, signInConnectorIds: signIn,
+    generations, changedConnectorIds: changed, legacyFingerprints: legacy,
   };
+}
+
+/**
+ * Takes out of `res` everything read for a connector whose generation moved since its read started:
+ * cards, message rows, health, sign-in alerts, and its claim that missing items cleared. The sync
+ * calls it again right before it keeps each part, because it waits on other reads in between.
+ * Returns the connectors taken out.
+ */
+export function dropChangedAccounts(res: LinkedFeedResult, generation: (connectorId: string) => number): Set<string> {
+  const dropped = new Set<string>();
+  for (const [id, gen] of res.generations) if (generation(id) !== gen) dropped.add(id);
+  if (!dropped.size) return dropped;
+  const ownedBy = (fingerprint: string) => /^linked:([^:]+):/.exec(fingerprint)?.[1] ?? '';
+  for (const id of dropped) {
+    res.generations.delete(id);
+    res.changedConnectorIds.add(id);
+    res.settledConnectorIds.delete(id);
+    res.signInConnectorIds.delete(id);
+    res.scanned?.delete(id);
+  }
+  res.cards = res.cards.filter((card) => !dropped.has(String(card.metadata.linkedConnectorId ?? '')));
+  if (res.comms) res.comms = res.comms.filter((row) => !dropped.has(row.linkedReply?.connectorId ?? ownedBy(row.id)));
+  res.health = res.health.filter((h) => !dropped.has(h.id.replace(/^linked:/, '')));
+  res.alertCards = res.alertCards.filter((card) => !dropped.has(String(card.metadata.checkId ?? '').replace(/^linked:/, '')));
+  for (const fingerprint of [...res.seenFingerprints]) if (dropped.has(ownedBy(fingerprint))) res.seenFingerprints.delete(fingerprint);
+  for (const fingerprint of [...res.legacyFingerprints.keys()]) if (dropped.has(ownedBy(fingerprint))) res.legacyFingerprints.delete(fingerprint);
+  return dropped;
 }
