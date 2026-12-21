@@ -3151,6 +3151,62 @@ describe('Upgrade from main', () => {
       .map((c) => c.askMessageId)).toEqual(['ask-2']);
   }, 20_000);
 
+  it('keeps the operator\'s settings and drafts through the upgrade and a restart, and adds only the binding', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const dbPath = existingDatabase(t3.root);
+    const online = async (app: Awaited<ReturnType<typeof boot>>) => vi.waitFor(async () =>
+      expect(await app.machines()).toMatchObject([{ id: host.id, status: 'online', thisDevice: true }]), { timeout: 5000 });
+    const first = await boot(dbPath, t3);
+    await online(first);
+    const inject = async (method: 'PATCH', url: string, payload: object) => {
+      const res = await first.app.inject({ method, url, payload });
+      expect(res.statusCode, res.body).toBe(200);
+    };
+    // The operator's settings: this device's, another machine they disconnected, upkeep, and setup.
+    await inject('PATCH', '/api/environments/' + host.id, { name: 'Studio desk', preferredRoute: 'local', localFallback: false });
+    first.store.db.prepare('INSERT INTO t3_environment_settings VALUES (?, ?)').run('removed:old-laptop', date);
+    await inject('PATCH', '/api/automation/settings', { enabled: false, intervalMinutes: 45 });
+    await inject('PATCH', '/api/onboarding/state', { currentStep: 2, expectedVersion: 0, quietHours: { start: '21:30', end: '06:15' } });
+    // A draft reply to a person, waiting for the operator to approve it.
+    const { card } = first.store.upsertCard({ ...localCard(host.id), fingerprint: 'draft-to-a-person', kind: 'outbound_draft',
+      title: 'Reply to the studio', summary: 'Reply to the studio', body: 'Thanks, Tuesday works.' } as never);
+    await first.close();
+    // main kept no binding: the rest of its database is what this build wrote.
+    const db = new DatabaseSync(dbPath);
+    db.prepare("DELETE FROM t3_environment_settings WHERE key = 'profile'").run();
+    const kept = () => ({
+      settings: db.prepare("SELECT key FROM t3_environment_settings WHERE key != 'profile' ORDER BY key").all(),
+      machine: (() => {
+        const { name, enabled, preferredRoute, localFallback, linkOut, addedAt } = JSON.parse(String(
+          (db.prepare('SELECT data FROM t3_environments WHERE id = ?').get(host.id) as { data: string }).data));
+        return { name, enabled, preferredRoute, localFallback, linkOut, addedAt };
+      })(),
+      automation: db.prepare("SELECT key, value FROM kv_meta WHERE key LIKE '%automation%' ORDER BY key").all(),
+      onboarding: db.prepare('SELECT current_step, draft_json, committed_json, status FROM onboarding_state').all(),
+      draft: db.prepare('SELECT kind, status, title, body FROM cards WHERE id = ?').get(card.id),
+    });
+    const before = kept();
+    expect(before.machine).toMatchObject({ name: 'Studio desk', preferredRoute: 'local', localFallback: false });
+    expect(before.settings).toEqual([{ key: 'removed:old-laptop' }]);
+    expect(before.onboarding).toHaveLength(1);
+    expect(before.draft).toMatchObject({ kind: 'outbound_draft', status: 'open' });
+    for (const start of ['upgrade', 'restart']) {
+      const app = await boot(dbPath, t3);
+      await online(app);
+      expect((await app.call('GET')).body.profile, start).toEqual({ state: 'bound', boundEnvironmentId: host.id, message: null });
+      expect((await app.machines())[0], start).toMatchObject({ name: 'Studio desk', preferredRoute: 'local', localFallback: false });
+      expect((await app.app.inject({ method: 'GET', url: '/api/automation/settings' })).json().settings, start)
+        .toMatchObject({ enabled: false, intervalMinutes: 45 });
+      expect((await app.app.inject({ method: 'GET', url: '/api/onboarding/state' })).json().state, start)
+        .toMatchObject({ currentStep: 2, preferences: { quietHours: { start: '21:30', end: '06:15' } } });
+      await app.close();
+      expect(kept(), start).toEqual(before);
+      expect(db.prepare("SELECT value FROM t3_environment_settings WHERE key = 'profile'").get(), start).toEqual({ value: host.id });
+    }
+    db.close();
+  }, 20_000);
+
   it('keeps an old failed run one card with no new alert when T3 cannot tie its report to the run, through a restart', async () => {
     Object.assign(READER_BOUNDS, { askWaitMs: 400 });
     const host = await mockServer('dev-laptop');

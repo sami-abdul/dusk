@@ -94,6 +94,7 @@
 - [x] 10.5 Remove the branch of `ownCard()` the refusal makes unreachable, for a card filed under another paired machine's ID, keep its check for a card filed through the placeholder, and turn the profile-switch tests into refusal tests
 - [x] 10.6 Run the four former known limits to the refusal, and keep a fresh install, the upgrade from `main`, a T3 restart on the same profile and the operator's disconnect working, with tests
 - [x] 10.7 Replace the README's profile line with the refusal and what to do, state the binding as a requirement, and move the four cases from Known limits to scenarios
+- [x] 10.8 Test that the upgrade from `main` keeps the operator's settings and drafts, this device's name, route and local history choice, other machines' removal marks, upkeep settings, the setup draft and a draft reply, through a restart, and adds only the binding
 
 ## 11. Small fixes before sharing
 
