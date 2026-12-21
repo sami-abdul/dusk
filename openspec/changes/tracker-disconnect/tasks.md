@@ -11,4 +11,4 @@
 - [x] 2.1 Failing tests: an upgrade forgets an old Disconnect; a close sends its write after a Disconnect; a paged read asks for more pages
 - [x] 2.2 Fill the Disconnect table once on upgrade from the old status and its token_revoked event
 - [x] 2.3 One guard, trackerAccessGuard, checks the connector generation and file key before every Linear and Plane request
-
+- [x] 2.4 Workstreams readers send every request, retries included, through trackerAccessGuard; open windows read again after a Disconnect
