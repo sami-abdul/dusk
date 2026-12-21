@@ -14,6 +14,7 @@
     "test:ui": "node scripts/e2e-smoke.mjs",
     "icons": "pnpm build:shared && node scripts/render-brand-icons.mjs",
     "typecheck": "pnpm build:shared && pnpm --filter @dusk/shared typecheck && pnpm --filter command-inbox-server typecheck && pnpm --filter command-inbox-web typecheck",
-    "start": "node server/dist/start.js"
+    "start": "node server/dist/start.js",
+    "start:background": "node server/dist/start.js --background"
   }
 }
