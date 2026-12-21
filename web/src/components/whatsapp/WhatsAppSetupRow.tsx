@@ -20,6 +20,7 @@ export interface WhatsAppSetupRowProps {
 export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = false }: WhatsAppSetupRowProps) {
   const [open, setOpen] = useState(initiallyOpen);
   const [saved, setSaved] = useState(false);
+  const [offMac, setOffMac] = useState(false);
   const panelId = 'onb-svc-panel-whatsapp';
   const client = api ?? whatsappApi;
   useEffect(() => {
@@ -27,7 +28,9 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
     let live = true;
     client.status().then(
       (status) => {
-        if (live && hasChoice(status)) setSaved(true);
+        if (!live) return;
+        setOffMac(status.state === 'not_mac');
+        if (hasChoice(status)) setSaved(true);
       },
       () => {}
     );
@@ -35,6 +38,8 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
       live = false;
     };
   }, [client]);
+  // Off the Mac there is nothing to connect, so setup does not offer it.
+  if (offMac) return null;
   return (
     <li className="onb-svc" data-onb-service="whatsapp" data-status={saved ? 'connected' : 'disconnected'}>
       <div className="onb-svc-row">
@@ -73,11 +78,11 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
             <WhatsAppConnectPanel
               api={api}
               onSaved={(status) => {
-                if (hasChoice(status)) {
-                  setSaved(true);
-                  setOpen(false);
-                }
+                const chosen = hasChoice(status);
+                setSaved(chosen);
+                if (chosen) setOpen(false);
               }}
+              onDisconnected={() => setSaved(false)}
             />
           </div>
         ))}
@@ -85,6 +90,11 @@ export function WhatsAppSetupRow({ previewText = null, api, initiallyOpen = fals
   );
 }
 
+/** Connected, readable now, and with at least one chat chosen. */
 export function hasChoice(status: WhatsAppStatusResponse): boolean {
-  return status.connected && (status.selection.allChats || status.selection.chatIds.length > 0);
+  return (
+    status.connected &&
+    status.state === 'ready' &&
+    (status.selection.allChats || status.selection.chatIds.length > 0)
+  );
 }

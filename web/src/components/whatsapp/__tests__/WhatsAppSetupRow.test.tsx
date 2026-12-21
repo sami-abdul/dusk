@@ -28,12 +28,14 @@ describe('WhatsApp in setup step 4', () => {
     expect(html).not.toContain('data-whatsapp-panel');
   });
 
-  it('counts as connected only with a chat chosen', () => {
-    const status = (connected: boolean, allChats: boolean, chatIds: string[]) =>
-      ({ connected, selection: { allChats, chatIds } }) as unknown as Parameters<typeof hasChoice>[0];
+  it('counts as connected only with a chat chosen and WhatsApp readable', () => {
+    const status = (connected: boolean, allChats: boolean, chatIds: string[], state = 'ready') =>
+      ({ connected, state, selection: { allChats, chatIds } }) as unknown as Parameters<typeof hasChoice>[0];
     expect(hasChoice(status(true, true, []))).toBe(true);
     expect(hasChoice(status(true, false, ['1@s.whatsapp.net']))).toBe(true);
     expect(hasChoice(status(true, false, []))).toBe(false);
     expect(hasChoice(status(false, true, []))).toBe(false);
+    expect(hasChoice(status(true, true, [], 'needs_full_disk_access'))).toBe(false);
+    expect(hasChoice(status(true, false, ['1@s.whatsapp.net'], 'schema_mismatch'))).toBe(false);
   });
 });
