@@ -62,6 +62,64 @@ check_ours() {
   fi
 }
 
+# Sets LOADED_FROM to the plist launchd loaded this label from, "(no plist)" for a job that names
+# none, or nothing when no job holds the label. Any other answer from launchctl stops the script,
+# since guessing "not loaded" could report a removal that never happened.
+LOADED_FROM=""
+mac_loaded_from() {
+  local out code=0
+  out="$("$LAUNCHCTL" print "gui/$(id -u)/$NAME" 2>/dev/null)" || code=$?
+  LOADED_FROM=""
+  [ "$code" -eq 113 ] && return 0
+  if [ "$code" -ne 0 ]; then
+    echo "launchctl could not say whether a $NAME job is loaded (exit $code), so nothing was changed." >&2
+    exit 1
+  fi
+  # No pipe here: a reader that stops early would break a long launchctl answer with SIGPIPE.
+  LOADED_FROM="$(awk '/^[[:space:]]*path = /{sub(/^[[:space:]]*path = /, ""); print; f = 1; exit} END {if (!f) print "(no plist)"}' <<<"$out")"
+}
+
+# The same file however $HOME is spelled.
+canonical() {
+  local dir
+  dir="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || { printf '%s\n' "$1"; return; }
+  printf '%s/%s\n' "$dir" "$(basename "$1")"
+}
+
+# Refuses to touch a loaded job unless launchd loaded it from our plist's path. check_ours has
+# already refused a file there that this script did not write.
+check_loaded_ours() {
+  local plist="$1"
+  mac_loaded_from
+  [ -n "$LOADED_FROM" ] || return 0
+  if [ "$(canonical "$LOADED_FROM")" != "$(canonical "$plist")" ]; then
+    echo "launchd already runs a job named $NAME, loaded from $LOADED_FROM. It was not set up by this script, so it is left alone." >&2
+    echo "Pick another name with --name, or stop that job yourself first." >&2
+    exit 1
+  fi
+}
+
+# Stops our loaded job and waits until launchd has let it go, or says it could not.
+stop_mac() {
+  local uid tries=0
+  uid="$(id -u)"
+  mac_loaded_from
+  [ -n "$LOADED_FROM" ] || return 0
+  if ! "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1; then
+    echo "launchd could not stop the $NAME job, so nothing was changed. Try again, or run: launchctl bootout gui/$uid/$NAME" >&2
+    exit 1
+  fi
+  # bootout returns before launchd has let the job go, and loading it again before then fails.
+  while mac_loaded_from && [ -n "$LOADED_FROM" ]; do
+    if [ "$tries" -ge 50 ]; then
+      echo "launchd could not stop the $NAME job in time, so nothing was changed. Try again in a moment." >&2
+      exit 1
+    fi
+    sleep 0.2
+    tries=$((tries + 1))
+  done
+}
+
 find_node() {
   local node
   node="$(command -v node || true)"
@@ -156,19 +214,14 @@ install_mac() {
   local plist node log uid
   plist="$(mac_plist)"
   check_ours "$plist"
+  check_loaded_ours "$plist"
   need_build
   node="$(find_node)"
   log="$(mac_log)"
   uid="$(id -u)"
   mkdir -p "$(dirname "$plist")" "$(dirname "$log")"
-  # A loaded copy of an older file would keep running the old command. bootout returns before
-  # launchd has let the job go, and loading it again before then fails, so wait for that.
-  "$LAUNCHCTL" bootout "gui/$uid/$NAME" >/dev/null 2>&1 || true
-  local tries=0
-  while "$LAUNCHCTL" print "gui/$uid/$NAME" >/dev/null 2>&1 && [ "$tries" -lt 50 ]; do
-    sleep 0.2
-    tries=$((tries + 1))
-  done
+  # A loaded copy of an older file would keep running the old command.
+  stop_mac
   cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -210,12 +263,18 @@ EOF
 uninstall_mac() {
   local plist
   plist="$(mac_plist)"
-  if [ ! -e "$plist" ]; then
+  check_ours "$plist"
+  mac_loaded_from
+  if [ ! -e "$plist" ] && [ -z "$LOADED_FROM" ]; then
     echo "No $NAME service is installed."
     return 0
   fi
-  check_ours "$plist"
-  "$LAUNCHCTL" bootout "gui/$(id -u)/$NAME" >/dev/null 2>&1 || true
+  if [ ! -e "$plist" ] && [ "$(canonical "$LOADED_FROM")" != "$(canonical "$plist")" ]; then
+    echo "No $NAME service from this script is installed. launchd runs a job by that name from $LOADED_FROM, and it is left alone."
+    return 0
+  fi
+  check_loaded_ours "$plist"
+  stop_mac
   rm -f "$plist"
   echo "Removed the $NAME service. $APP no longer starts on its own."
 }
