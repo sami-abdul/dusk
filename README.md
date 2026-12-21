@@ -65,11 +65,28 @@ pnpm start
 
 Leave the terminal open. When Dusk prints its address, open <http://127.0.0.1:8470>. To close Terminal and keep using Dusk, follow [Keep Dusk running](#keep-dusk-running).
 
-The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, follow the pairing instructions.
+The first screen says **Try a sample inbox**. Choose **Set up mine**. On **Connect your T3**, choose **Scan T3** to pair this device. If Dusk cannot find T3, open T3 and choose **Try again**. For a custom installation, check [Where Dusk looks for T3](#where-dusk-looks-for-t3).
 
-If you finished setup without T3, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
+If you chose **Continue without pairing**, an empty inbox can mean no machine has connected. Open T3 Code, then choose **Settings > Run setup again**. To pair with a link or code, open **Settings > Sharing & access** in T3 and **Settings > Connections > Add environment > Direct pair** in Dusk.
 
 The workspaces Primary Client, Agency & Products and Personal are defaults. You can hide them in Settings or [choose your own names](#contexts).
+
+### Keep Dusk running
+
+`pnpm start` stops when the terminal or agent that started it closes. To keep Dusk running and start it when you log in, stop any `pnpm start` you ran, then install Dusk as a service for your user, after `pnpm build`:
+
+```bash
+scripts/keep-running.sh install
+```
+
+On macOS this writes a launchd agent to `~/Library/LaunchAgents/command-inbox.plist`, with logs in `~/Library/Logs/command-inbox.log`. On Linux it writes a systemd user unit to `~/.config/systemd/user/command-inbox.service`; read its logs with `journalctl --user -u command-inbox -f`, and run `loginctl enable-linger` once if Dusk should keep running after you log out. Neither needs `sudo`. The service restarts Dusk if it stops, and runs the `node` and `PATH` of the shell you installed it from, so run install again after changing Node.js or moving the checkout.
+
+```bash
+scripts/keep-running.sh status
+scripts/keep-running.sh uninstall
+```
+
+`--name <name>` picks another service name. The script never replaces a service file it did not write.
 
 ### Where Dusk looks for T3
 
@@ -79,8 +96,8 @@ The app finds T3 in fixed places and never searches the disk:
 |---|---|---|
 | `T3_DATA_DIR` | T3's data folder | `$T3CODE_HOME/userdata`, then `~/.t3/userdata`. On macOS, a T3 Code folder under `~/Library/Application Support` is used when it holds T3's files. |
 | `T3CODE_HOME` | T3's home folder, as T3 reads it | `~/.t3` |
-| `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and T3's own `bin` folder |
-| `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect | Sign-in is off, and pairing with a link or code works the same way |
+| `T3_CLI_BIN` | The `t3` command | The first `t3` on `PATH`, then the one T3 writes to `~/.t3/bin` (as T3 on macOS does), the launchers T3 lists in `~/.t3/runtime/launchers`, `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, T3's data `bin` folder, and on Linux the binary of the T3 server that is running |
+| `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID` | The client ID that turns on sign-in with T3 Connect inside Dusk | No sign-in inside Dusk. Pairing with a link or code works the same way |
 | `COMMAND_INBOX_HOST`, `COMMAND_INBOX_PORT` | Where the app listens | `127.0.0.1` and `8470` |
 | `COMMAND_INBOX_API_TOKEN` | An access token, for anything beyond this machine | No token |
 
