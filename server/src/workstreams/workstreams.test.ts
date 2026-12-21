@@ -6,8 +6,8 @@ import { attachReviews, describePr, readGitHub, type GitHubPr } from './github.j
 import { registerTrackerWorkstreamsRoutes } from './routes.js';
 import { CACHE_MS, COLD_RETRY_MS, createTrackerWorkstreamsService, MAX_COLD_RETRY_MS } from './service.js';
 import {
-  PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, readLinear, readPlane as readPlaneSource, retryAfterMs,
-  streamFor,
+  PAGE_LIMIT, PLANE_MAX_WAIT_MS, PLANE_PACE_MS, PLANE_RATE_RETRIES, PLANE_WAIT_BUDGET_MS, readLinear, readPlane as readPlaneSource,
+  retryAfterMs, streamFor,
   type PlaneReadOptions, type TrackerConfig,
 } from './sources.js';
 
@@ -428,6 +428,27 @@ describe('Plane reads that used to drop or stop', () => {
     await expect(readPlane(config, readKey(), gone)).rejects.toThrow('Plane module membership unavailable');
   });
 
+  it('reads no membership for a module that says it holds no work items', async () => {
+    const seen: string[] = [];
+    const request: typeof fetch = async (url, init) => {
+      const { pathname } = new URL(String(url));
+      seen.push(pathname);
+      if (pathname.endsWith('/work-items/')) return Response.json({ results: [{ ...planeIssue, modules: undefined }] });
+      if (pathname.endsWith('/modules/')) {
+        return Response.json({ results: [{ id: 'u', name: 'Alerts', total_issues: 1 }, { id: 'e', name: 'Empty', total_issues: 0 },
+          { id: 'n', name: 'Uncounted' }] });
+      }
+      if (pathname.includes('/modules/u/module-issues/')) return Response.json({ results: [{ id: 'link-row', issue: '1' }] });
+      if (pathname.includes('/modules/n/module-issues/')) return Response.json({ results: [] });
+      return planeFetch(url, init);
+    };
+    const rows = await readPlane(config, readKey(), request);
+    expect(rows.map(r => [r.title, r.issues.map(i => i.issueKey)])).toEqual([['Alerts', ['PAY-4']]]);
+    expect(seen.some(path => path.includes('/modules/e/'))).toBe(false);
+    // A module that gives no count, or a count above zero, is read as before.
+    expect(seen.filter(path => path.includes('/module-issues/'))).toHaveLength(2);
+  });
+
   it('stops at the page limit instead of reading forever', async () => {
     let calls = 0;
     const endless: typeof fetch = async (url, init) => {
@@ -756,16 +777,46 @@ describe('Plane rate limits', () => {
     expect(sleep.mock.calls).toEqual([[4000]]);
   });
 
-  it('backs off without a Retry-After and gives up after two retries', async () => {
+  it('backs off without a Retry-After and gives up after four retries', async () => {
     const sleep = vi.fn(async () => undefined);
     const warn = vi.fn();
-    const { request, seen } = limitedProjects(tooMany(), tooMany(), tooMany(), tooMany());
+    const { request, seen } = limitedProjects(...Array.from({ length: 6 }, () => tooMany()));
     await expect(readPlane(config, readKey(), request, { sleep, warn })).rejects.toThrow('Plane rate limited');
+    expect(PLANE_RATE_RETRIES).toBe(4);
     expect(seen).toHaveLength(1 + PLANE_RATE_RETRIES);
-    expect(sleep.mock.calls).toEqual([[1000], [2000]]);
+    expect(sleep.mock.calls).toEqual([[1000], [2000], [4000], [8000]]);
     expect(warn).toHaveBeenLastCalledWith('Plane rate limit: source unavailable for now', {
       status: 429, route: 'projects', attempts: 1 + PLANE_RATE_RETRIES, retryAfterMs: null,
     });
+  });
+
+  it('waits out a Retry-After of up to a minute, as Plane asks when its minute window is used up', async () => {
+    const sleep = vi.fn(async () => undefined);
+    const { request, seen } = limitedProjects(tooMany('17'), tooMany('60'));
+    expect(issueKeys(await readPlane(config, readKey(), request, { sleep }))).toEqual(['PAY-4', 'PAY-42']);
+    expect(sleep.mock.calls).toEqual([[17_000], [60_000]]);
+    expect(seen.filter(url => url.includes('/projects/?'))).toHaveLength(3);
+    expect(PLANE_MAX_WAIT_MS).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it('stops waiting once one read has waited out its whole budget for rate limits', async () => {
+    const sleep = vi.fn(async (_ms: number) => undefined);
+    const { request, seen } = limitedProjects(...Array.from({ length: 6 }, () => tooMany('60')));
+    await expect(readPlane(config, readKey(), request, { sleep })).rejects.toThrow('Plane rate limited');
+    // Three waits of a minute fill the 180-second budget, so the fourth limit ends the read.
+    expect(sleep.mock.calls).toEqual([[60_000], [60_000], [60_000]]);
+    expect(sleep.mock.calls.reduce((sum, [ms]) => sum + ms, 0)).toBeLessThanOrEqual(PLANE_WAIT_BUDGET_MS);
+    expect(seen).toHaveLength(4);
+  });
+
+  it('stops a rate-limit wait and sends nothing more once the read is stopped', async () => {
+    const controller = new AbortController();
+    const { request, seen } = limitedProjects(tooMany('60'));
+    const started = Date.now();
+    setTimeout(() => controller.abort(), 20);
+    await expect(readPlane(config, readKey(), request, { signal: controller.signal })).rejects.toThrow('Plane read stopped');
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(seen).toHaveLength(1);
   });
 
   it('fails at once when Plane asks for a longer wait than the cap', async () => {
@@ -795,6 +846,8 @@ describe('Plane rate limits', () => {
     const rows = await readPlane(scoped, readKey(), request, { sleep, paceMs: PLANE_PACE_MS });
     expect(rows.length).toBeGreaterThan(0);
     expect(peak).toBe(1);
+    // Paced under Plane's 60 requests a minute.
+    expect(60_000 / PLANE_PACE_MS).toBeLessThan(60);
     expect(sleep.mock.calls).toEqual(Array.from({ length: seen.length - 1 }, () => [PLANE_PACE_MS]));
     expect(seen.some(path => path.includes('/projects/q/'))).toBe(false);
     expect(seen.some(path => path.includes('/projects/r/'))).toBe(true);
@@ -863,8 +916,10 @@ describe('Workstreams after a failed read', () => {
     const request: typeof fetch = async (url, init) => String(url).includes('linear')
       ? linearFetch(url, init)
       : new Response(null, { status: 429, headers: { 'Retry-After': '60' } });
+    // Plane asks for a minute every time, so the read spends its whole wait budget and gives up.
     const { get } = createTrackerWorkstreamsService({
-      config, readKey, request, runGh: async () => noPrs(), plane: quick, warn: () => undefined, retrySoon,
+      config, readKey, request, runGh: async () => noPrs(), plane: { ...quick, sleep: async () => undefined },
+      warn: () => undefined, retrySoon,
     });
     const snapshot = await get();
     expect(snapshot.configured).toEqual(['plane', 'linear']);
@@ -1009,19 +1064,21 @@ describe('Workstreams after Codex R4', () => {
     });
     const tick = async (ms: number) => { now += ms; await vi.advanceTimersByTimeAsync(ms); };
     try {
-      // The first scheduled read meets a 429 that asks for 45 seconds, with nothing cached.
+      // The first scheduled read meets a 429 that asks for 45 seconds each time it retries, with nothing
+      // cached, and gives up once its retries are spent.
       await tick(5_000);
-      expect(request).toHaveBeenCalledTimes(1);
+      const first = request.mock.calls.length;
+      expect(first).toBe(1 + PLANE_RATE_RETRIES);
       expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: null });
       // The schedule comes round 5 seconds later, inside that wait, and asks Plane nothing.
       await tick(5_000);
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(first);
       await tick(39_999);
-      expect(request).toHaveBeenCalledTimes(1);
+      expect(request).toHaveBeenCalledTimes(first);
       // Once the wait is over, Plane is read again.
       limited = false;
       await tick(1);
-      expect(request.mock.calls.length).toBeGreaterThan(1);
+      expect(request.mock.calls.length).toBeGreaterThan(first);
       expect(broadcast).toHaveBeenLastCalledWith({ changed: [], syncedAt: new Date(now).toISOString() });
     } finally {
       await app.close();
@@ -1053,21 +1110,25 @@ describe('Workstreams after Codex R5', () => {
     });
     const tick = async (ms: number) => { now += ms; await vi.advanceTimersByTimeAsync(ms); };
     const refresh = async () => (await app.inject({ method: 'POST', url: '/api/workstreams/tracker/refresh' })).statusCode;
+    // The seconds at which a read began: each read asks again within its retries, all at that second.
+    const reads = () => [...new Set(asked)];
     try {
       // Second 0: a person's refresh meets a 429 that asks for 45 seconds, with nothing cached.
       expect(await refresh()).toBe(200);
+      expect(asked).toHaveLength(1 + PLANE_RATE_RETRIES);
       // Second 30: another refresh meets a 429 that asks for 45 seconds again, so the wait now ends at 75.
       await tick(30_000);
       expect(await refresh()).toBe(200);
-      expect(asked).toEqual([0, 30]);
+      expect(reads()).toEqual([0, 30]);
       // Second 45, when the first wait would have ended, and every scheduled read up to 75 ask nothing.
       await tick(15_000);
-      expect(asked).toEqual([0, 30]);
+      expect(reads()).toEqual([0, 30]);
       await tick(29_999);
-      expect(asked).toEqual([0, 30]);
-      // Second 75: the renewed wait is over, and Plane is asked once.
+      expect(reads()).toEqual([0, 30]);
+      // Second 75: the renewed wait is over, and Plane is asked again, by one read.
       await tick(1);
-      expect(asked).toEqual([0, 30, 75]);
+      expect(reads()).toEqual([0, 30, 75]);
+      expect(asked).toHaveLength(3 * (1 + PLANE_RATE_RETRIES));
     } finally {
       await app.close();
       vi.useRealTimers();

@@ -1483,6 +1483,121 @@ describe('Paired-machine asks are stored and reconciled', () => {
       expect(host.state.sent).toHaveLength(1);
     }, 30_000);
   });
+
+  describe('runs a report names late, runs known by their start, older copies of a report and replays, Codex R9', () => {
+    const failure = (id: string, minute: number, what = 'Check the build') =>
+      said(id, 'assistant', 'FAILED\nNeeds operator: ' + what + '\nDefault: retry', minute);
+    const older = said('older', 'assistant', 'Starting the build', 1);
+
+    it('takes no reply for a run after a restart, once the first read to name the run of a report the thread list stored untagged also showed the answer', async () => {
+      const { host, boot, cardOf } = await restartable();
+      const first = await boot();
+      // The thread list names no run and carries the report without the run it names, so the report is stored untagged.
+      const report = failure('failed-report', 3);
+      const unnamed = { status: 'failed', updatedAt: at(3) };
+      host.update('orchestration.subscribeShell', shell({ ...unnamed, latestVisibleMessage: report }));
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('failed-report')]));
+      // The first read to hold the report says it names run x, and holds a person's answer to it.
+      host.state.messages = [older, { ...report, runId: 'run-x' }, said('answer', 'user', 'Retry.', 4)];
+      host.state.runs = [{ id: 'run-x', status: 'failed', startedAt: at(2) }];
+      await list(host, { ...unnamed, updatedAt: at(4) });
+      expect(await cards(first.call)).toEqual([]);
+
+      // Restart. The bodyless list names run x now; the read after it was pruned.
+      host.state.shell = { ...unnamed, updatedAt: at(4), latestRunId: 'run-x' };
+      host.state.messages = [older];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([]);
+      for (const id of [cardOf('failed:run-x'), cardOf('failed-report')]) expect((await second.reply(id)).status).toBe(409);
+      expect(host.state.sent).toEqual([]);
+    }, 30_000);
+
+    it('keeps a newer report on no known run open through a restart, when a reply to an older report whose run the list named by its start alone is acknowledged after it arrived', async () => {
+      const { host, boot, cardOf } = await restartable();
+      // The list names run 1 by its start alone, and T3's run list gives no ID for it: report A is stored with that start.
+      const a = failure('report-a', 3, 'Fix the lint');
+      host.state.shell = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+      host.state.messages = [older, a];
+      const first = await boot();
+      expect(await cards(first.call)).toEqual([cardOf('report-a')]);
+      // While the reply to A is on its way, report B of minute 5 arrives, and the list names no run.
+      const b = failure('report-b', 5);
+      const unnamed = { status: 'failed', updatedAt: at(5) };
+      host.state.beforeRead = () => {
+        host.state.beforeRead = null;
+        host.update('orchestration.subscribeShell', shell({ ...unnamed, latestVisibleMessage: b }));
+      };
+      expect((await first.reply(cardOf('report-a'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+      await vi.waitFor(async () => expect(await cards(first.call)).toEqual([cardOf('report-b')]));
+
+      // Restart. The list still names no run, and the read holds both reports and no answer.
+      host.state.shell = unnamed;
+      host.state.messages = [older, a, b];
+      const second = await boot();
+      expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+      expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(2);
+    }, 30_000);
+
+    it('takes a reply for a run\'s report a full read shows open, after a late read held an older copy of it before a person\'s earlier message', async () => {
+      const { host, call, reply } = await selfPaired();
+      // The run started at minute 1. A bodyless thread list files its placeholder.
+      const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(1), latestUserAuthoredMessageAt: at(3) };
+      await list(host, failedList);
+      const placeholder = askCardId('failed:' + at(1));
+      expect(await cards(call)).toEqual([placeholder]);
+      // A person wrote at minute 2, during the run. The report came at minute 3, and a person's message of its
+      // own moment listed after it closes the run.
+      const note = said('note', 'user', 'Use the wide layout.', 2);
+      const report = failure('failed-report', 3);
+      const same = said('same-moment', 'user', 'Retry.', 3);
+      host.state.messages = [note, report, same];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      // A late read holds a copy of the report older than the person's message of minute 2, and that message after it.
+      host.state.messages = [{ ...report, updatedAt: at(1.5), createdAt: at(1.5) }, note];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([]);
+      // T3's full read lists the message of the report's own moment before the report: it answered something earlier.
+      host.state.messages = [note, same, report];
+      await list(host, failedList);
+      expect(await cards(call)).toEqual([askCardId('failed-report')]);
+      expect((await reply(askCardId('failed-report'))).status).toBe(200);
+      expect(host.state.sent).toHaveLength(1);
+    });
+
+    for (const [shape, held] of [['an empty', []], ['a pruned', [older]]] as const) {
+      it(`keeps the newer of two FAILED reports of one moment open when a thread list sends the older one again, ${shape} read follows and a full read lists both`, async () => {
+        const { host, boot, cardOf } = await restartable();
+        const failedList = { status: 'failed', updatedAt: at(3), latestRunStartedAt: at(2) };
+        const a = failure('report-a', 3, 'Fix the lint');
+        const b = failure('report-b', 3);
+        // Both reports reach the inbox in one read, B listed after A, so only B is filed.
+        host.state.shell = failedList;
+        host.state.messages = [older, a, b];
+        const first = await boot();
+        expect(await cards(first.call)).toEqual([cardOf('report-b')]);
+
+        // Restart with the newer report alone. Then the thread list sends the older one again on its own.
+        host.state.messages = [older, b];
+        const second = await boot();
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        host.update('orchestration.subscribeShell', shell({ ...failedList, latestVisibleMessage: a }));
+        await vi.waitFor(async () => expect((await second.call('GET', '/feed')).body.threads[0].latestMessage?.id).toBe('report-a'));
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        // A read that holds neither report, then T3's full read listing both, B after A.
+        host.state.messages = [...held];
+        await list(host, failedList);
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        host.state.messages = [older, a, b];
+        await list(host, { ...failedList, updatedAt: at(4) });
+        expect(await cards(second.call)).toEqual([cardOf('report-b')]);
+        expect((await second.reply(cardOf('report-b'))).status).toBe(200);
+        expect(host.state.sent).toHaveLength(1);
+      }, 30_000);
+    }
+  });
 });
 
 describe('Network routes need https', () => {

@@ -240,6 +240,8 @@ interface PlaneIssue extends Named {
   module?: string | Named | (string | Named)[] | null;
 }
 interface PlanePage<T> extends PlanePageInfo { results?: T[] }
+/** A module as Plane lists it, with the count of its work items when Plane sends one. */
+type PlaneModule = Named & { total_issues?: unknown };
 
 /** A work item whose state is gone or never sent still shows, as open work. */
 const UNKNOWN_STATE: Pick<PlaneState, 'name' | 'group' | 'color'> = { name: 'Open', group: 'started', color: undefined };
@@ -260,16 +262,26 @@ export interface PlaneReadOptions {
   paceMs?: number;
   /** Where a rate limit or a failed read is reported. Nothing secret is passed to it. */
   warn?: (message: string, details: Record<string, unknown>) => void;
+  /** Stops the read: once it fires, no wait goes on and no request leaves. */
+  signal?: AbortSignal;
 }
 
-/** Plane counts requests per key, and the Inbox reads with the same key. */
-export const PLANE_PACE_MS = 200;
+/** Plane allows a key about 60 requests a minute, and the Inbox reads with the same key. */
+export const PLANE_PACE_MS = 1_100;
 /** A rate-limited request is tried again at most this often, each time after Plane's own wait. */
-export const PLANE_RATE_RETRIES = 2;
-/** The longest wait honoured. A longer `Retry-After` makes the read unavailable at once. */
-export const PLANE_MAX_WAIT_MS = 15_000;
+export const PLANE_RATE_RETRIES = 4;
+/** The longest wait honoured, enough for Plane's minute to pass. A longer `Retry-After` makes the read unavailable at once. */
+export const PLANE_MAX_WAIT_MS = 65_000;
+/** The most one read waits out rate limits in all, so it never hangs on them. */
+export const PLANE_WAIT_BUDGET_MS = 180_000;
 
-const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms).unref?.());
+/** Waits `ms`, or less when the signal fires first. */
+const wait = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
+  const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, signal?.aborted ? 0 : ms);
+  timer.unref?.();
+  signal?.addEventListener('abort', done, { once: true });
+});
 
 /** The lists a Plane read asks for. A log line names only one of these, never a path with an ID in it. */
 const PLANE_LISTS = new Set(['projects', 'members', 'work-items', 'issues', 'states', 'labels', 'modules', 'module-issues']);
@@ -288,7 +300,8 @@ export function retryAfterMs(value: string | null, now = Date.now()): number | n
 }
 
 export async function readPlane(config: TrackerConfig, key: string, request: typeof fetch, options: PlaneReadOptions = {}) {
-  const { sleep = wait, paceMs = PLANE_PACE_MS, now = Date.now } = options;
+  const { signal, sleep = (ms: number) => wait(ms, signal), paceMs = PLANE_PACE_MS, now = Date.now } = options;
+  const stopped = () => { if (signal?.aborted) throw new TrackerReadError('Plane read stopped', 'plane_aborted'); };
   const warn = options.warn ?? ((message, details) => console.warn('[workstreams] ' + message, details));
   const groups = new Groups('plane', config.workspaces);
   const root = config.planeBaseUrl.replace(/\/+$/, '');
@@ -298,29 +311,35 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
   // Module membership decides ownership only when a workspace claims work items by module.
   const modulesDecide = selectorsUse(config.workspaces, 'plane', 'planeModules');
 
-  // Requests leave one at a time with a short gap, and a rate limit is waited out as Plane asks.
+  // Requests leave one at a time with a gap, and a rate limit is waited out as Plane asks, within the
+  // read's budget for such waits.
   let sent = 0;
+  let waited = 0;
   let queue: Promise<unknown> = Promise.resolve();
   function paced(url: string, route: string): Promise<Response> {
     const run = queue.then(async () => {
       for (let attempt = 0; ; attempt++) {
         if (sent++ > 0 && paceMs > 0) await sleep(paceMs);
+        stopped();
+        const timeout = AbortSignal.timeout(15_000);
         const res = await request(url, {
           headers: { 'X-API-Key': key, Accept: 'application/json' },
-          redirect: 'error', signal: AbortSignal.timeout(15_000),
+          redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         });
         if (res.status !== 429) return res;
         await res.body?.cancel().catch(() => undefined);
         const after = retryAfterMs(res.headers.get('retry-after'), now());
         const waitMs = after ?? 1000 * 2 ** attempt;
-        if (attempt >= PLANE_RATE_RETRIES || waitMs > PLANE_MAX_WAIT_MS) {
+        if (attempt >= PLANE_RATE_RETRIES || waitMs > PLANE_MAX_WAIT_MS || waited + waitMs > PLANE_WAIT_BUDGET_MS) {
           warn('Plane rate limit: source unavailable for now', {
             status: 429, route: planeList(route), attempts: attempt + 1, retryAfterMs: after,
           });
           throw new TrackerReadError('Plane rate limited', 'plane_rate_limited', 429, after);
         }
         warn('Plane rate limit: waiting before retrying', { status: 429, route: planeList(route), attempt: attempt + 1, waitMs });
+        waited += waitMs;
         await sleep(waitMs);
+        stopped();
       }
     });
     queue = run.catch(() => undefined);
@@ -392,10 +411,12 @@ export async function readPlane(config: TrackerConfig, key: string, request: typ
     // Some v1 servers expose membership only through the per-module collection.
     const separateMembership = rows.length > 0 && rows.every(row => planeModuleRefs(row) === undefined);
     const modules = separateMembership || rows.some(row => modulesOf(row).some(m => typeof m === 'string'))
-      ? await list<Named>(prefix + '/modules') : new Map<string, Named>();
+      ? await list<PlaneModule>(prefix + '/modules') : new Map<string, PlaneModule>();
     if (separateMembership) {
       let missing = 0;
       for (const mod of modules.values()) {
+        // A module that says it holds no work items has no membership to read.
+        if (mod.total_issues === 0) continue;
         let linked: Map<string, unknown>;
         try {
           linked = await list<{ id?: unknown; issue?: unknown; issue_id?: unknown }>(

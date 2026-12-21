@@ -46,6 +46,8 @@ export interface Closure {
   tie?: boolean;
   /** For a failed run, the agent's FAILED report on that run. */
   report?: string | null;
+  /** When that report was finished, as T3 sent it, so a read holding an older copy of it shows nothing. */
+  reportAt?: string | null;
 }
 
 export interface StoredAsk {
@@ -92,8 +94,8 @@ function readClosure(value: unknown): Closure | null {
 /** The closure as stored: its known fields only, or nothing when it records none. */
 function writeClosure(closure: Closure | null | undefined): string | null {
   if (!closure) return null;
-  const { answered, by, tie, report } = closure;
-  const kept = Object.fromEntries(Object.entries({ answered, by, tie, report }).filter(([, v]) => v !== undefined && v !== null));
+  const { answered, by, tie, report, reportAt } = closure;
+  const kept = Object.fromEntries(Object.entries({ answered, by, tie, report, reportAt }).filter(([, v]) => v !== undefined && v !== null));
   return Object.keys(kept).length ? JSON.stringify(kept) : null;
 }
 
@@ -234,14 +236,25 @@ export class EnvironmentAskStore {
   /**
    * Files an ask already closed the first time it is seen: the agent's FAILED report that names its
    * run, read together with a person's answer to it. It keeps that run, so a later read that holds
-   * neither the report nor the answer still finds the run answered. An ask already stored keeps its state.
+   * neither the report nor the answer still finds the run answered. An ask already stored takes the
+   * run too, since a thread list may have stored the report before any read said which run it names:
+   * an open one closes with the answer, and a closed one keeps how it closed.
    */
   fileAnswered(ask: AskInput, closed: Closed): boolean {
     const now = new Date().toISOString();
     return Number(this.db.prepare(
-      `INSERT OR IGNORE INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at,
+      `INSERT INTO environment_asks (id, environment_id, native_thread_id, ask_id, kind, status, ask_at,
          content_json, resolved_at, resolution_note, closure_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         content_json = json_set(content_json,
+           '$.runId', coalesce(json_extract(excluded.content_json, '$.runId'), json_extract(content_json, '$.runId')),
+           '$.runStartedAt', coalesce(json_extract(excluded.content_json, '$.runStartedAt'), json_extract(content_json, '$.runStartedAt'))),
+         status = 'done',
+         resolved_at = CASE status WHEN 'open' THEN excluded.resolved_at ELSE resolved_at END,
+         resolution_note = CASE status WHEN 'open' THEN excluded.resolution_note ELSE resolution_note END,
+         closure_json = CASE status WHEN 'open' THEN excluded.closure_json ELSE closure_json END,
+         updated_at = excluded.updated_at`
     ).run(ask.id, ask.environmentId, ask.nativeThreadId, ask.askId, ask.kind, ask.askAt, JSON.stringify(ask.content),
       now, closed.note, writeClosure(closed), now, now).changes) > 0;
   }
@@ -500,9 +513,10 @@ export function sameMomentBefore(marks: readonly MessageMark[], askId: string): 
  * against, and that was written strictly later than it. Such a message makes an answer of that
  * message's own moment final. `marks` is the read in T3's order, before any were dropped to the size
  * limit. A run's placeholder is weighed against its report, so without the report nothing is found.
- * Nor is anything found in a read that holds that message still streaming, or holds a copy of an
- * ask's own message older than the one stored: T3 sent that read before the ask was finished, so a
- * person's message it lists after the copy may have come before the ask.
+ * Nor is anything found in a read that holds that message still streaming, or holds a copy of it
+ * older than the one stored: the ask's own message, or for a placeholder, the report its answer
+ * recorded. T3 sent that read before the message was finished, so a person's message it lists after
+ * the copy may have come before it.
  */
 export function laterHuman(marks: readonly MessageMark[],
   ask: Pick<StoredAsk, 'askId' | 'askAt'> & { closure?: Closure | null }): MessageMark | null {
@@ -510,7 +524,8 @@ export function laterHuman(marks: readonly MessageMark[],
   const index = anchor ? marks.findIndex((m) => m.id === anchor) : -1;
   if (index < 0 && isPlaceholder(ask)) return null;
   const own = index >= 0 ? marks[index] : null;
-  if (own && (own.streaming || (!isPlaceholder(ask) && own.at < time(ask.askAt)))) return null;
+  const finished = time(isPlaceholder(ask) ? ask.closure?.reportAt : ask.askAt);
+  if (own && (own.streaming || own.at < finished)) return null;
   const from = own ? own.at : time(ask.askAt);
   return marks.slice(index + 1).find((m) => m.human && m.at > from) ?? null;
 }
@@ -561,20 +576,26 @@ export function onRun(mark: Pick<MessageMark, 'runId' | 'at'>, run: RunRef): boo
 
 /**
  * Whether a reply that answered one failed-run ask also answers another open one on the thread. When
- * the answered ask knows its run, the other is on that run: both name it, or the other is a report on
- * no known run written since that run started. When the answered ask knows no run, the other has no
- * run ID from T3 either and was filed for no later moment: an ask for a run T3 names, or a later one,
- * may be a newer failure.
+ * T3 names the answered ask's run by its ID, the other is on that run: both name it, or the other is a
+ * report on no known run written since that run started. When T3 names it no run, the other has no run
+ * ID from T3 either and was filed for no later moment: an ask for a run T3 names, or a later one, may be
+ * a newer failure. A start alone names no run here, since a newer failure can be filed under the start
+ * of the run before it while the thread list still names that one. It only rules out an ask on another
+ * start, or a report written before it.
  */
 export function replyCovers(answered: Pick<StoredAsk, 'askId' | 'askAt'> & { content?: RunOf },
   other: Pick<StoredAsk, 'askId' | 'askAt'> & { content?: RunOf }, runs: Iterable<RunStart> = []): boolean {
   const list = [...runs];
   const a = resolveRun(failedRunOf(answered), list);
   const b = resolveRun(failedRunOf(other), list);
-  const named = (run: RunRef) => Boolean(run.id || run.startedAt);
-  if (named(a) && named(b)) return sameRun(a, b);
-  if (!named(a)) return !b.id && time(other.askAt) <= time(answered.askAt);
-  return !isPlaceholder(other) && time(other.askAt) >= time(a.startedAt);
+  const named = (run: RunRef) => Boolean(run.id);
+  if (named(a)) {
+    if (b.id || b.startedAt) return sameRun(a, b);
+    return !isPlaceholder(other) && time(other.askAt) >= time(a.startedAt);
+  }
+  if (named(b) || time(other.askAt) > time(answered.askAt)) return false;
+  if (!a.startedAt) return true;
+  return b.startedAt ? sameRun(a, b) : !isPlaceholder(other) && time(other.askAt) >= time(a.startedAt);
 }
 
 /**
@@ -621,9 +642,9 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
   // A message of the anchor's own moment listed after it is all there is of an answer only while
   // nothing shows a person wrote strictly later.
   const wroteAfter = (from: number) => evidence.humanAt > from || marks.some((m) => m.human && m.at > from);
-  const answered = (mark: MessageMark | null, anchorAt: number, report: string | null): Closed => ({
+  const answered = (mark: MessageMark | null, anchorAt: number, report: string | null, reportAt: string | null = null): Closed => ({
     note: 'answered_in_t3', answered: true, by: mark?.id ?? null,
-    tie: Boolean(mark && mark.at === anchorAt && !wroteAfter(anchorAt)), report,
+    tie: Boolean(mark && mark.at === anchorAt && !wroteAfter(anchorAt)), report, reportAt: report ? reportAt : null,
   });
   if (ask.kind === 'failed') {
     if (!stillFailed) return { note: 'run_recovered' };
@@ -632,13 +653,15 @@ export function closureOf(ask: Closable, evidence: ThreadEvidence, stillFailed =
     const reportAt = isPlaceholder(ask) ? reportOnRun(evidence, resolveRun(failedRunOf(ask), runs)) : index;
     const report = reportAt >= 0 ? marks[reportAt] : null;
     const reportId = isPlaceholder(ask) ? report?.id ?? null : ask.askId;
+    // When that report was finished: as this read holds it, or for the report's own ask, when it was filed.
+    const finished = isPlaceholder(ask) ? report?.updatedAt ?? null : ask.askAt;
     const first = marks.findIndex(answers);
-    if (first >= 0) return answered(marks[first], askAt, reportId);
-    if (evidence.humanAt > askAt) return answered(null, askAt, reportId);
+    if (first >= 0) return answered(marks[first], askAt, reportId, finished);
+    if (evidence.humanAt > askAt) return answered(null, askAt, reportId, finished);
     if (!isPlaceholder(ask) || !report) return null;
     // A person's message written after the report, or at the same moment and listed after it, answers the run.
     const after = marks.slice(reportAt + 1).find((m) => m.human) ?? null;
-    if (after || evidence.humanAt > report.at) return answered(after, report.at, report.id);
+    if (after || evidence.humanAt > report.at) return answered(after, report.at, report.id, report.updatedAt);
     return null;
   }
   if (index >= 0) {

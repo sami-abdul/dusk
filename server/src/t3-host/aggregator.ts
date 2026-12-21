@@ -345,6 +345,9 @@ export class EnvironmentAggregator {
           const older = newest && newest.id !== ask.id && time(newest.askAt) >= time(ask.askAt) &&
             (replayed || !window || !state.evidence.marks.some((m) => m.id === newest.askId));
           if (!older) return [ask];
+          // Such a report sent on its own is not kept either: held after the newest one, it would pass
+          // for the thread's latest word at the next read that lists neither, and take the newest one's place.
+          if (!window) state.evidence.marks = state.evidence.marks.filter((m) => m.id !== ask.askId);
           return newest.status === 'open' ? [newest] : [];
         }
         // A thread list without message bodies names a failed run by the run alone. The agent's own
@@ -375,7 +378,10 @@ export class EnvironmentAggregator {
         const closed = closureOf({ ...ask, kind: 'failed' }, state.evidence, true, runs);
         const before = closed ? null : settled.find((s) => s.id !== ask.id && sameFailure(s, ask, runs));
         if (closed) answers.set(ask, closed);
-        else if (before) answers.set(ask, { ...before.closure, answered: true, report: before.closure?.report ?? anchorOf(before) });
+        else if (before) {
+          answers.set(ask, { ...before.closure, answered: true, report: before.closure?.report ?? anchorOf(before),
+            reportAt: before.closure?.reportAt ?? (isPlaceholder(before) ? null : before.askAt) });
+        }
         // A report that names its run, first seen with a person's answer to it, is filed closed with
         // that run, so a later read that holds neither still finds the run answered and opens no
         // placeholder for it, even when the thread list named no run until then.
@@ -449,8 +455,9 @@ export class EnvironmentAggregator {
    * was on its way, such as a run's placeholder that the run's own report replaced. For a failed run,
    * so is every other open failed-run ask on the thread for the same run: the reply answers the
    * failure, under whichever name the inbox holds it now, through a restart and a pruned read too.
-   * A reply to an ask on no known run never answers an ask for a run T3 names, or one filed for a
-   * later moment, as `replyCovers` decides: either may be a newer failure.
+   * A reply to an ask on no run T3 names by its ID, even one whose start is known, never answers an
+   * ask for a run T3 names, or one filed for a later moment, as `replyCovers` decides: either may be
+   * a newer failure.
    */
   answered(id: string) {
     const ask = this.asks.get(id);
