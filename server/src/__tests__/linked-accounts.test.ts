@@ -222,6 +222,34 @@ describe('linked-account readers', () => {
 describe('linked-account feed', () => {
   const route = () => ({ mode: 'all' as const, workspaceIds: [], updatedAt: null });
 
+  it('gives the whole account one deadline, keeps its cards and lets another account succeed', async () => {
+    vi.useFakeTimers();
+    try {
+      const http = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        return { status: 200, body: {} };
+      });
+      const feed = collectLinkedAccounts({ workspaces: [] }, {
+        credentials: { list: () => [cred('slack'), cred('missive')] },
+        readers: {
+          slack: async (_, ctx) => {
+            for (let i = 0; i < 5; i++) await ctx.http({ method: 'GET', url: 'https://fake.invalid/', headers: {} });
+            return { items: [] };
+          },
+          missive: async () => ({ items: [] }),
+        },
+        knownConnectorIds: ['slack', 'missive'], signInAlerts: () => [], route, http, ghApi: noGh,
+      });
+      await vi.advanceTimersByTimeAsync(16000);
+      const result = await feed;
+      expect([...result.settledConnectorIds]).toEqual(['missive']);
+      expect(result.health.find(h => h.id === 'linked:slack')?.summary).toContain('timed out');
+      expect(http.mock.calls.length).toBeLessThan(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a refused account keeps its cards, raises one sign-in alert and tells the connector store', async () => {
     const failed: string[] = [];
     const { http } = fakeHttp(() => ({ status: 403, body: null }));

@@ -39,7 +39,7 @@ async function fixture(refreshable = false) {
   }) }));
   let clock = Date.now();
   const posts: LinkedHttpRequest[] = [];
-  const read = vi.fn(fakeRead);
+  const read = vi.fn<(url: string) => LinkedHttpResponse | Promise<LinkedHttpResponse>>(fakeRead);
   const post = vi.fn(async (url: string): Promise<LinkedHttpResponse> => url.endsWith('createReply')
     ? { status: 201, body: { isDraft: true } }
     : url.endsWith('drafts') ? { status: 201, body: null } : { status: 200, body: { ok: true } });
@@ -368,5 +368,151 @@ describe('linked mail and chat', () => {
     expect(result.statusCode).toBe(502);
     expect(result.body).not.toContain('fake-credential');
     expect(posts).toHaveLength(1);
+  });
+
+  it('keeps independent mentions through unrelated posts and clears only the thread I answered', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('slack');
+    const first = { user: 'U2', text: '<@U1> Could you check the plan?', ts: '1793536200.000001' };
+    const second = { user: 'U3', text: '<@U1> Can we ship?', ts: '1793536201.000001' };
+    const reply = { user: 'U1', text: 'Yes', ts: '1793536202.000001', thread_ts: second.ts };
+    let messages: unknown[] = [first];
+    let olderReply = { ...reply, thread_ts: first.ts, user: 'U3' };
+    read.mockImplementation(url => {
+      if (url.includes('conversations.replies')) return { status: 200, body: { ok: true,
+        messages: url.includes(first.ts) ? [first, olderReply] : [second, reply] } };
+      if (url.includes('conversations.history')) return { status: 200, body: { ok: true,
+        messages: url.includes('channel=C2') ? messages : [], has_more: true } };
+      return fakeRead(url);
+    });
+    const open = () => store.listComms().filter(c => c.state === 'needs_reply').map(c => c.sourceMessageId).sort();
+    await sync.syncNow(false);
+    expect(open()).toEqual([first.ts]);
+    messages = [second, first];
+    await sync.syncNow(false);
+    expect(open()).toEqual([first.ts, second.ts]);
+    messages = [{ ...reply, thread_ts: undefined }, second, first];
+    await sync.syncNow(false);
+    expect(open()).toEqual([first.ts, second.ts]);
+    messages = [{ ...second, reply_count: 1 }];
+    await sync.syncNow(false);
+    expect(open()).toEqual([first.ts]);
+    expect(store.listCards('open').filter(c => c.kind === 'linked_item').map(c => c.metadata.commsId))
+      .toEqual(store.listComms().filter(c => c.state === 'needs_reply').map(c => c.id));
+    messages = [];
+    await sync.syncNow(false);
+    expect(open()).toEqual([first.ts]);
+    olderReply = { ...olderReply, user: 'U1' };
+    await sync.syncNow(false);
+    expect(open()).toEqual([]);
+  });
+
+  it('keeps more than 30 asks and only clears earlier DMs to the person who received my reply', async () => {
+    const { store, sync, connect, read } = await fixture();
+    await connect('slack');
+    const channels = ['D1','D2','C3','C4','C5'].map(id => ({ id, is_im: id.startsWith('D'), is_member: true }));
+    let answered = false;
+    read.mockImplementation(url => {
+      if (url.includes('conversations.list')) return {status: 200, body: {ok: true, channels}};
+      if (!url.includes('conversations.history')) return fakeRead(url);
+      const id = new URL(url).searchParams.get('channel')!;
+      const messages = Array.from({ length: 8 }, (_, i) => ({
+        user: 'U' + id, ts: '1793536200.00000' + (8-i), text: '<@U1> Can you review this?',
+      }));
+      if (answered && id === 'D1') messages.splice(2, 0, {user: 'U1', ts: '1793536200.0000065', text: 'Yes'});
+      return {status: 200, body: {ok: true, messages}};
+    });
+    await sync.syncNow(false);
+    expect(store.listComms().filter(c => c.state === 'needs_reply')).toHaveLength(40);
+    answered = true;
+    await sync.syncNow(false);
+    const open = store.listComms().filter(c => c.state === 'needs_reply');
+    expect(open.filter(c => c.conversationKey === 'D1')).toHaveLength(2);
+    expect(open.filter(c => c.conversationKey === 'D2')).toHaveLength(8);
+    expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toHaveLength(34);
+  });
+
+  it('keeps a timed-out Slack card when the late history arrives and still imports Missive', async () => {
+    const { sync, store, connect, read } = await fixture();
+    await connect('slack');
+    await sync.syncNow(false);
+    const prior = store.listComms()[0];
+    await connect('missive');
+    const slow = Promise.withResolvers<LinkedHttpResponse>();
+    const started = Promise.withResolvers<void>();
+    read.mockImplementation(url => {
+      if (url.includes('channel=D1')) { started.resolve(); return slow.promise; }
+      return fakeRead(url);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pass = sync.syncNow(false);
+    try {
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(4100);
+      vi.useRealTimers();
+      const snapshot = await pass;
+      expect(snapshot.comms.map(c => c.channel).sort()).toEqual(['Missive', 'Slack']);
+      expect(store.getCardByFingerprint(prior.id)?.status).toBe('open');
+    } finally {
+      vi.useRealTimers();
+      slow.resolve({ status: 200, body: { ok: true, messages: [] } });
+      await pass;
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    expect(store.getCardByFingerprint(prior.id)?.status).toBe('open');
+    expect(store.listComms().find(c => c.id === prior.id)?.state).toBe('needs_reply');
+  });
+
+  it('publishes a new T3 ask while a fake Slack history read is still pending', async () => {
+    const { sync, store, connect, read } = await fixture();
+    const t3 = await import('../collectors/t3.js');
+    const { linkedItemCard } = await import('../linked-accounts/index.js');
+    const collection = await t3.collectFromT3(instance.config);
+    const card = linkedItemCard({ connectorId: 'slack', externalId: 'mock', reason: 'Review', title: 'Choose a date',
+      where: null, from: null, url: null, updatedAt: at }, instance.config.workspaces[0].id, at);
+    const spy = vi.spyOn(t3, 'collectFromT3').mockResolvedValue({ ...collection, t3Error: null, cards: [
+      { ...card, kind: 'decision', threadId: 'synthetic-thread', fingerprint: 't3:synthetic-thread:ask', metadata: {} },
+    ] });
+    const slow = Promise.withResolvers<LinkedHttpResponse>();
+    const started = Promise.withResolvers<void>();
+    await connect('slack');
+    read.mockImplementation(url => {
+      if (url.includes('channel=D1')) { started.resolve(); return slow.promise; }
+      return fakeRead(url);
+    });
+    const pass = sync.syncNow(false);
+    try {
+      await started.promise;
+      const fast = await sync.syncT3Fast({ force: true });
+      expect(fast.ran).toBe(true);
+      expect(store.getCardByFingerprint('t3:synthetic-thread:ask')?.status).toBe('open');
+    } finally {
+      slow.resolve(fakeRead('conversations.history?channel=D1'));
+      await pass;
+      spy.mockRestore();
+    }
+  });
+
+  it('bounds concurrent Slack reads, stops on 429 and observes Retry-After on the next pass', async () => {
+    const { sync, connect, read, store } = await fixture();
+    await connect('slack');
+    await sync.syncNow(false);
+    let active = 0, peak = 0, calls = 0;
+    const channels = Array.from({length: 10}, (_, i) => ({id: 'D' + i, is_im: true}));
+    read.mockImplementation(async url => {
+      if (url.includes('conversations.list')) return { status: 200, body: { ok: true, channels } };
+      if (!url.includes('conversations.history')) return fakeRead(url);
+      calls++;
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      active--;
+      return {status: 429, retryAfterMs: 60_000, body: {ok: false, error: 'ratelimited'}};
+    });
+    await sync.syncNow(false);
+    await sync.syncNow(false);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(3);
+    expect(calls).toBe(peak);
+    expect(store.listComms()[0].state).toBe('needs_reply');
   });
 });

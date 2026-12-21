@@ -24,6 +24,7 @@ export interface LinkedCredentialSource {
 }
 
 export interface LinkedHttpRequest {
+  signal?: AbortSignal;
   url: string;
   method: 'GET' | 'POST';
   headers: Record<string, string>;
@@ -31,6 +32,7 @@ export interface LinkedHttpRequest {
 }
 
 export interface LinkedHttpResponse {
+  retryAfterMs?: number;
   status: number;
   body: unknown;
 }
@@ -61,7 +63,7 @@ export interface LinkedItem {
 }
 
 export interface LinkedReadResult {
-  /** A partial mailbox read can only resolve these conversations. */
+  /** A partial read can only resolve these conversation keys or individual Comms IDs. */
   scanned?: string[];
   items: LinkedItem[];
   /** Set when the service refused the credential, so the user must sign in again. */
@@ -75,6 +77,7 @@ export interface LinkedReadResult {
 }
 
 export interface LinkedReaderContext {
+  signal?: AbortSignal;
   http: LinkedHttp;
   ghApi: GhApi;
 }
