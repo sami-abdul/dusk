@@ -16,6 +16,9 @@ import type { OnboardingMode } from './onboarding-types';
 import { StepLayout } from './StepLayout';
 
 /** The calls this screen makes. Tests pass their own. */
+/** Shown when Connect is pressed in a replay of setup. */
+export const PREVIEW_TEXT = 'This is a preview, so nothing is saved here. Connect it in Settings, Connectors.';
+
 export interface ConnectorsStepApi {
   getSetup: () => Promise<ConnectorSetupResponse>;
   runMachineCheck: () => Promise<ConnectorSetupResponse>;
@@ -110,7 +113,15 @@ export function ConnectorsStep({
     }
   };
 
+  // A replay of setup saves nothing, so connecting waits for Settings.
+  const previewBlocked = (service: ConnectorSetupService) => {
+    if (mode !== 'preview') return false;
+    setRowError((prev) => ({ ...prev, [service.id]: PREVIEW_TEXT }));
+    return true;
+  };
+
   const connect = async (service: ConnectorSetupService, request: ConnectRequest) => {
+    if (previewBlocked(service)) return;
     setBusy(service.id);
     setRowError(({ [service.id]: _drop, ...rest }) => rest);
     try {
@@ -127,6 +138,7 @@ export function ConnectorsStep({
   };
 
   const signIn = async (service: ConnectorSetupService) => {
+    if (previewBlocked(service)) return;
     setBusy(service.id);
     setRowError(({ [service.id]: _drop, ...rest }) => rest);
     try {

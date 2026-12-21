@@ -341,7 +341,16 @@ export class ConnectorHealthMonitor {
     let ok: boolean;
     let account: string | null = null;
     if (mode === 'gh_cli') {
-      const gh = await this.ghSignIn().catch(() => ({ installed: false, login: null }));
+      const gh = await this.ghSignIn().catch(() => ({ installed: true, login: null, unknown: true }));
+      // Without the gh command, or without a clear answer from it, nothing is concluded: no alert.
+      if (!gh.installed || ('unknown' in gh && gh.unknown)) {
+        const current = this.connectorStore.getConnector(connectorId)?.status;
+        const status = current && current !== 'disabled' ? current : 'connected';
+        return {
+          connectorId, ok: false, status, latencyMs: Math.max(0, this.now() - startMs), checkedAt,
+          summary: 'The GitHub CLI could not be checked right now.', needsReconnect: false, alertCard: null,
+        };
+      }
       ok = Boolean(gh.login);
       account = gh.login;
     } else {

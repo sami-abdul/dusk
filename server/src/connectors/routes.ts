@@ -310,7 +310,7 @@ export function registerConnectorRoutes(app: FastifyInstance, deps: ConnectorRou
     if (!parsed.success) return reply.code(400).send({ error: 'Choose how to connect.' });
     try {
       const service = await deps.setup.connect(id, parsed.data);
-      deps.healthMonitor.clearRecoveryAlert(id, true);
+      deps.healthMonitor.clearRecoveryAlert(id, false);
       return { ok: true, service } satisfies ConnectResponse;
     } catch (err) {
       return sendConnectorError(reply, err);

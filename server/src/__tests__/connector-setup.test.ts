@@ -27,7 +27,7 @@ afterEach(() => {
 
 function setup(opts: {
   probe?: HealthProbeTransport['probe'];
-  gh?: { installed: boolean; login: string | null };
+  gh?: { installed: boolean; login: string | null; unknown?: boolean };
   files?: () => ReturnType<typeof readAgentMcpFiles>;
   settings?: (id: 'linear' | 'plane') => boolean;
   t3?: { state: 'ok'; servers: { name: string; host: string | null; agents: string[] }[] } | { state: 'unpaired' };
@@ -68,6 +68,11 @@ describe('the GitHub CLI adapter', () => {
     expect(run.mock.calls[0][0]).not.toContain('--show-token');
     expect(await ghSignIn(async () => null)).toEqual({ installed: false, login: null });
     expect(await ghSignIn(async () => ({ code: 1, stdout: '', stderr: 'not logged in' }))).toEqual({ installed: true, login: null });
+    // A timeout or network error is not a sign-out, and a bad token on another account does not hide the login.
+    expect(await ghSignIn(async () => ({ code: -1, stdout: '', stderr: '' }))).toEqual({ installed: true, login: null, unknown: true });
+    expect(
+      await ghSignIn(async () => ({ code: 1, stdout: 'github.com\n  ✓ Logged in to github.com account octocat (keyring)\n  - Active account: true\n', stderr: '' }))
+    ).toEqual({ installed: true, login: 'octocat' });
   });
 });
 
@@ -194,6 +199,12 @@ describe('connecting on the spot', () => {
     expect(runtime.healthMonitor.scanAllConnectors().alerts).toEqual([]);
     const overview = (await app.inject({ method: 'GET', url: '/api/connectors' })).json();
     expect(overview.connectors.find((c: { id: string }) => c.id === 'github').status).toBe('connected');
+    // No answer from gh, or no gh at all, files no alert.
+    setGh({ installed: true, login: null, unknown: true });
+    expect(await runtime.healthMonitor.probeConnector('github')).toMatchObject({ status: 'connected', needsReconnect: false, alertCard: null });
+    setGh({ installed: false, login: null });
+    expect(await runtime.healthMonitor.probeConnector('github')).toMatchObject({ status: 'connected', needsReconnect: false, alertCard: null });
+    expect(runtime.healthMonitor.listRecoveryAlertCards()).toEqual([]);
     setGh({ installed: true, login: null });
     const probe = await runtime.healthMonitor.probeConnector('github');
     expect(probe).toMatchObject({ ok: false, status: 'expired', needsReconnect: true });
@@ -212,6 +223,17 @@ describe('connecting on the spot', () => {
     expect(file.statusCode).toBe(409);
   });
 
+  it('does not read the settings files before the check the user starts', async () => {
+    const settings = vi.fn(() => true);
+    const { app } = setup({ settings });
+    const before = (await app.inject({ method: 'GET', url: '/api/connectors/setup' })).json();
+    expect(settings).not.toHaveBeenCalled();
+    expect(before.services.find((s: { id: string }) => s.id === 'linear').methods).not.toContain('settings_file');
+    await app.inject({ method: 'POST', url: '/api/connectors/machine-check', payload: { consent: true } });
+    const after = (await app.inject({ method: 'GET', url: '/api/connectors/setup' })).json();
+    expect(after.services.find((s: { id: string }) => s.id === 'linear').methods).toContain('settings_file');
+  });
+
   it('keeps the settings file path for Linear and Plane, and alerts when the key goes', async () => {
     let present = true;
     const { app, runtime } = setup({ settings: () => present });
@@ -220,6 +242,15 @@ describe('connecting on the spot', () => {
     expect(runtime.healthMonitor.scanAllConnectors().alerts).toEqual([]);
     present = false;
     expect(runtime.healthMonitor.scanAllConnectors().alerts.map((a) => a.connectorId)).toEqual(['plane']);
+  });
+
+  it('refuses a send through a key connection with the true reason', async () => {
+    const { app, runtime } = setup({ probe: async () => ({ status: 200, ok: true, body: '{"ok":true,"user":"me","team":"Team"}' }) });
+    const res = await app.inject({ method: 'POST', url: '/api/connectors/slack/connect', payload: { method: 'api_key', values: { apiKey: SECRET } } });
+    expect(res.statusCode).toBe(200);
+    expect(() => runtime.sendGuard.issueConfirmationToken({ connectorId: 'slack', recipient: '#general', body: 'hi' } as never)).toThrow(
+      /connected with a key/
+    );
   });
 
   it('probes a stored key the same way it was checked, and alerts when the key is refused', async () => {

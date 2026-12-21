@@ -202,7 +202,8 @@ export class ConnectorSetup {
   methods(id: string): ConnectMethod[] {
     const methods: ConnectMethod[] = [];
     if (id === 'github' && this.last?.ghLogin) methods.push('gh_cli');
-    if (isSettingsFileService(id) && this.settingsFileHasKey(id)) methods.push('settings_file');
+    // Only what the check the user started found: the settings files are not read before it.
+    if (isSettingsFileService(id) && this.last?.settingsFileServices.includes(id)) methods.push('settings_file');
     if (apiKeyService(id)) methods.push('api_key');
     if (this.deps.oauthManager.isOAuthConfigured(id)) methods.push('oauth');
     return methods;

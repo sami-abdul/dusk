@@ -16,7 +16,8 @@ export const runGh: GhRunner = (args) =>
       (error, stdout, stderr) => {
         const err = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
         if (err && err.code === 'ENOENT') return resolve(null);
-        const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
+        // A timeout or a kill leaves no exit code; -1 marks it so it is not read as a sign-out.
+        const code = err ? (typeof err.code === 'number' ? err.code : -1) : 0;
         resolve({ code, stdout: String(stdout), stderr: String(stderr) });
       }
     );
@@ -49,13 +50,21 @@ export interface GhSignIn {
   /** False when the `gh` command is not installed. */
   installed: boolean;
   login: string | null;
+  /** True when `gh` ran but its answer says neither signed in nor signed out: a timeout or a network error. */
+  unknown?: boolean;
 }
+
+const SIGNED_OUT = /not logged in|not logged into any|Failed to log in to github\.com/i;
 
 /** Whether the GitHub CLI is signed in to github.com, and as whom. */
 export async function ghSignIn(run: GhRunner = runGh): Promise<GhSignIn> {
   const result = await run(['auth', 'status', '--hostname', 'github.com']);
   if (!result) return { installed: false, login: null };
-  if (result.code !== 0) return { installed: true, login: null };
-  // `gh` writes this report to stderr on older versions and to stdout on newer ones.
-  return { installed: true, login: parseGhAuthStatus(`${result.stdout}\n${result.stderr}`) };
+  // `gh` writes this report to stderr on older versions and to stdout on newer ones. Newer versions
+  // also exit 1 when any other account on the host has a bad token, so the output decides.
+  const output = `${result.stdout}\n${result.stderr}`;
+  const login = parseGhAuthStatus(output);
+  if (login) return { installed: true, login };
+  if (result.code === 0 || SIGNED_OUT.test(output)) return { installed: true, login: null };
+  return { installed: true, login: null, unknown: true };
 }

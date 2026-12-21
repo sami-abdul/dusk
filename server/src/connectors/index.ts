@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { BRAND } from '@dusk/shared';
 import {
   ConnectorHealthMonitor,
   createDefaultHealthProbeTransport,
@@ -115,7 +116,15 @@ export function createConnectorRuntime(opts: CreateConnectorRuntimeOptions): Con
     const generation = connectorStore.getGeneration(connectorId);
     const meta = tokenStore.getTokenMetadata(connectorId, now());
     if (!meta.hasToken) {
+      const mode = connectorStore.getConnector(connectorId)?.authMode;
+      if (mode === 'gh_cli' || mode === 'settings_file') {
+        const via = mode === 'gh_cli' ? 'the GitHub CLI' : `the key in ${connectorId}.env`;
+        return { linked: false, account: null, generation, reason: `${name} is connected through ${via}, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
+      }
       return { linked: false, account: null, generation, reason: `${name} is not connected, so nothing can be sent through it.` };
+    }
+    if (meta.authMode === 'api_key') {
+      return { linked: false, account: null, generation, reason: `${name} is connected with a key, which ${BRAND.name} uses only to read. Connect it with sign-in to send.` };
     }
     if (meta.authMode !== 'oauth_pkce') {
       return {

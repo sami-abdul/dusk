@@ -231,9 +231,9 @@ describe('screen 4: connectors', () => {
     services, plan: [{ source: 'gh_cli', label: 'GitHub CLI', detail: 'Runs gh auth status.' }], lastCheck: null, t3Reachable: false, ...patch,
   });
 
-  async function mountConnectors(api: ConnectorsStepApi) {
+  async function mountConnectors(api: ConnectorsStepApi, mode: 'first-run' | 'preview' = 'first-run') {
     const onContinue = vi.fn();
-    const screen = await mount(() => ConnectorsStep({ mode: 'first-run', touch: false, onContinue, onBack: vi.fn(), api }));
+    const screen = await mount(() => ConnectorsStep({ mode, touch: false, onContinue, onBack: vi.fn(), api }));
     await settle();
     return { screen, onContinue };
   }
@@ -301,6 +301,21 @@ describe('screen 4: connectors', () => {
     await settle();
     expect(connect).toHaveBeenCalledWith('github', { method: 'gh_cli' });
     expect(screen.markup()).toContain('Connected as octocat through the GitHub CLI');
+  });
+
+  it('connects nothing in a replay of setup', async () => {
+    const connect = vi.fn();
+    const startOAuth = vi.fn();
+    const api: ConnectorsStepApi = {
+      getSetup: vi.fn(async () => setupOf([service({ id: 'github', name: 'GitHub', methods: ['gh_cli', 'api_key'], ghLogin: 'octocat' })])),
+      runMachineCheck: vi.fn(), connect, startOAuth,
+    };
+    const { screen } = await mountConnectors(api, 'preview');
+    await click(byAttr(screen.view(), 'data-onb-connect', 'github'));
+    await call(byType(screen.view(), ConnectPanel).onConnect, { method: 'gh_cli' });
+    await settle();
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.markup()).toContain('This is a preview, so nothing is saved here.');
   });
 
   it('continues with nothing connected', async () => {
