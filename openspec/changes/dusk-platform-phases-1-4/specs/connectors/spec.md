@@ -76,6 +76,17 @@ Dusk SHALL show recent Slack direct messages and mentions, Missive inbox email a
 - **AND** a single deadline covers the account's reads and preserves its cards on timeout
 - **AND** Slack reads use bounded concurrency and respect the service's retry delay
 
+#### Scenario: Slack histories finish at different times
+- **WHEN** one history stalls or a sender lookup hits a rate limit
+- **THEN** Dusk keeps completed results and visits later conversations before retrying slow ones
+- **AND** incomplete reads cannot settle unseen messages
+
+#### Scenario: Slack asks and answers span several pages
+- **WHEN** a mention or a direct answer falls behind newer posts
+- **THEN** Dusk reads back to the previous visit in bounded batches and resumes unfinished pages
+- **AND** a thread answer stays effective for earlier asks while later mentions in that thread remain open
+- **AND** an edit that removes a mention clears its card
+
 #### Scenario: Confirmed reply
 - **WHEN** the user reviews a linked reply and completes the confirmation gesture
 - **THEN** Slack posts a thread reply, Missive sends an email reply or Outlook saves a draft without sending it

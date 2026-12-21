@@ -72,6 +72,7 @@
 - [x] 8.12 Drop what a linked account read when it was disconnected or linked again during the read, give a refused linked tracker key one sign-in card, and name the site in Jira and GitLab card ids
 - [x] 8.13 Preserve unanswered Slack mentions and keep fast T3 updates running during bounded account reads
 - [x] 8.14 Keep nothing from an account swapped out mid-read: Workstreams caches and returns rows only for the account read now, a key check or GitHub CLI sign-in saves only if the account is unchanged, and a settings-file tracker read takes the same check as a linked one
+- [x] 8.15 Keep completed Slack reads, catch up on history and thread mentions, and settle edited or answered asks
 
 ## 9. Joining the phases
 
