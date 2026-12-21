@@ -3,7 +3,7 @@ import { Cloud, Laptop, Link2, List, Map as MapIcon, Network, Plus, RefreshCw, S
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsItem, TabsPanel } from '@/components/ui/tabs';
 import {
-  discoveredMachines, environmentsApi as api, linkStatusLabel, routeLabels, type Discovered, type Machine, type MachineList,
+  discoveredMachines, environmentsApi as api, linkStatusLabel, listMatches, routeLabels, type Discovered, type Machine, type MachineList,
   type RouteKind,
 } from '@/lib/environments-api';
 import { EnvironmentsListView, MachineActions, MachineName, type Controls } from './EnvironmentsListView';
@@ -121,6 +121,7 @@ export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
   const search = query.toLowerCase().trim();
   const machines = (data?.environments ?? []).filter((m) => m.name.toLowerCase().includes(search));
   const discovered = discoveredMachines(data?.environments ?? []).filter((d) => d.link.label.toLowerCase().includes(search));
+  const listed = listMatches(data?.environments ?? [], search);
   const summary = data?.summary;
   const empty = <p className="py-10 text-center">{query ? 'No matching machines.' : 'No machines linked yet.'}</p>;
   return <section className="env-view" aria-labelledby="env-heading">
@@ -156,7 +157,7 @@ export function EnvironmentsMapView({ initialData, initialMode = 'map' }: {
           controls={controls} details={(m) => { setQuery(m.name); setMode(1); }} /> : empty}
       </TabsPanel>
       <TabsPanel index={1} selectedIndex={mode} idPrefix="env-mode">
-        {machines.length ? <EnvironmentsListView machines={machines} controls={controls} /> : empty}
+        {listed.length ? <EnvironmentsListView machines={listed} controls={controls} /> : empty}
       </TabsPanel>
     </>}
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3">

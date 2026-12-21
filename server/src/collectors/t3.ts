@@ -10,7 +10,7 @@ import { isImplicitReferenceApproval, proposedDefaultAction } from '../services/
 import { expandReplyContextLinks, formatReplyContextSummary } from '../services/reply-context.js';
 import { evaluateCardWithRules } from '../services/preferences.js';
 import { normalizeCommsChannel } from '../db.js';
-import { isFile } from '../adapters/files.js';
+import { localHistoryPresent, noteLocalHistoryCheck, t3HistoryAvailable, t3HistoryDbArgs } from '../adapters/t3-history.js';
 import type {
   ActiveRunInfo,
   CardKind,
@@ -2844,11 +2844,11 @@ async function runT3SqlDetailed<T>(
   const clampedMaxRows = Math.max(1, Math.min(1000, Math.floor(maxRows)));
   // A host without the reader reads T3 through its own interface. Starting a missing program on
   // every sync only fails, and an error, never an empty answer, keeps every stored card as it is.
-  if (!isFile(config.t3HistoryBin)) return { rows: [], error: 't3-history is not installed', stderr: '' };
+  if (!t3HistoryAvailable(config)) return { rows: [], error: 't3-history is not installed', stderr: '' };
   try {
     const { stdout } = await execFileAsync(
       config.t3HistoryBin,
-      ['sql', '--json', '--max-rows', String(clampedMaxRows), '--timeout', '15', query],
+      ['sql', '--json', ...t3HistoryDbArgs(config), '--max-rows', String(clampedMaxRows), '--timeout', '15', query],
       { maxBuffer: 32 * 1024 * 1024, timeout: 20000 }
     );
     const parsed = JSON.parse(stdout);
@@ -2867,6 +2867,17 @@ async function runT3SqlDetailed<T>(
     // Errors can include a CLI command or a fragment of the response.
     return { rows: [], error: 't3-history sql failed', stderr };
   }
+}
+
+/**
+ * Reads this device's T3 history once through the reader and records whether that worked. Only a
+ * reader that reads counts as working: one that is installed but fails is not used for
+ * compatibility mode, and the paired stream keeps this device's asks.
+ */
+export async function checkLocalHistory(config: RuntimeConfig): Promise<boolean> {
+  const worked = localHistoryPresent(config) && (await runT3SqlDetailed(config, 'SELECT 1 AS ok', 1)).error === null;
+  noteLocalHistoryCheck(config, worked);
+  return worked;
 }
 
 export async function runT3Sql<T>(

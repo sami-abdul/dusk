@@ -220,6 +220,26 @@ export function OnboardingFlow({
   const next = useCallback(() => go(flowRef.current.step + 1), [go]);
   const back = useCallback(() => go(flowRef.current.step - 1), [go]);
 
+  const loadScan = useCallback(
+    async (refresh = false) => {
+      const id = ++scanSeq.current;
+      dispatch({ type: 'scan-start' });
+      try {
+        // Raw clusters: renames and merges apply here, so they show at once and can be undone.
+        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
+        if (!mounted.current || id !== scanSeq.current) return;
+        dispatch({ type: 'scan-done', result });
+        if (flowRef.current.prefs.maintenanceModel === null) {
+          updatePrefs({ maintenanceModel: result.maintenance.smartDefault });
+        }
+      } catch (err) {
+        if (!mounted.current || id !== scanSeq.current) return;
+        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
+      }
+    },
+    [updatePrefs]
+  );
+
   // Leaving the connect screen in a first run pairs this device first, when T3 was found here and
   // Connections does not list it yet. Pressing on after a failure goes on without it.
   const [localConnect, setLocalConnectState] = useState<LocalConnectState>({ status: 'idle' });
@@ -246,37 +266,46 @@ export function OnboardingFlow({
     try {
       await connect();
       setLocalConnect({ status: 'idle' });
+      // Read T3 again now that it is paired: a scan read before showed the sample threads.
+      void loadScan(true);
       go(3);
     } catch (err) {
       const message = err instanceof Error && err.message ? err.message : 'This device did not connect.';
       setLocalConnect({ status: 'failed', message });
     }
-  }, [firstRun, go, setLocalConnect]);
+  }, [firstRun, go, loadScan, setLocalConnect]);
 
-  const loadScan = useCallback(
-    async (refresh = false) => {
-      const id = ++scanSeq.current;
-      dispatch({ type: 'scan-start' });
-      try {
-        // Raw clusters: renames and merges apply here, so they show at once and can be undone.
-        const result = await onboardingApi.scanPreview({ workspaceOverrides: [], refresh });
-        if (!mounted.current || id !== scanSeq.current) return;
-        dispatch({ type: 'scan-done', result });
-        if (flowRef.current.prefs.maintenanceModel === null) {
-          updatePrefs({ maintenanceModel: result.maintenance.smartDefault });
-        }
-      } catch (err) {
-        if (!mounted.current || id !== scanSeq.current) return;
-        dispatch({ type: 'scan-failed', error: errorMessage(err, 'The scan did not finish. Try again.') });
-      }
-    },
-    [updatePrefs]
-  );
-
-  // Start reading T3 on the connect screen, so the import screen is ready when it opens.
+  // Start reading T3 on the connect screen, so the import screen is ready when it opens. A first
+  // run with nothing paired waits: a scan read now would show the sample threads, and a pairing on
+  // this screen reads T3 again in any case.
+  const unpaired = firstRun && !thisDevice;
   useEffect(() => {
-    if (flow.step >= 2 && flow.scan.status === 'idle') void loadScan();
-  }, [flow.step, flow.scan.status, loadScan]);
+    if (flow.step < 2 || flow.scan.status !== 'idle') return;
+    if (flow.step === 2 && unpaired) return;
+    void loadScan();
+  }, [flow.step, flow.scan.status, loadScan, unpaired]);
+
+  // A machine paired on the connect screen changes what the import screen should show.
+  const directPair = useMemo(
+    () =>
+      onDirectPair &&
+      (async (request: DirectPairRequest) => {
+        const result = await onDirectPair(request);
+        void loadScan(true);
+        return result;
+      }),
+    [loadScan, onDirectPair]
+  );
+  const signInConnect = useMemo<ConnectSignInHandler | undefined>(
+    () =>
+      onSignInT3Connect &&
+      (async (session) => {
+        const result = await onSignInT3Connect(session);
+        void loadScan(true);
+        return result;
+      }),
+    [loadScan, onSignInT3Connect]
+  );
 
   const finish = useCallback(async () => {
     if (done.current || finishing.current) return;
@@ -378,8 +407,8 @@ export function OnboardingFlow({
           mode={mode}
           environment={environment}
           environments={environments}
-          onSignInT3Connect={onSignInT3Connect}
-          onDirectPair={onDirectPair}
+          onSignInT3Connect={signInConnect}
+          onDirectPair={directPair}
           selection={environmentSelection}
           onEnvironmentsChange={onEnvironmentsChange}
           connectAvailable={connectAvailable}

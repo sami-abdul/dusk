@@ -1,10 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { AddEnvironmentModal } from '@/components/environments/AddEnvironmentModal';
+import { AddEnvironmentModal, expectedMachine } from '@/components/environments/AddEnvironmentModal';
 import { EnvironmentsMapView } from '@/components/environments/EnvironmentsMapView';
 import { EnvironmentCard } from '@/components/environments/EnvironmentCard';
 import { FluidProvider } from '@/lib/fluid-provider';
-import type { MachineList, Machine, Source } from '@/lib/environments-api';
+import { discoveredMachines, listMatches, type MachineList, type Machine, type Source } from '@/lib/environments-api';
 
 const route = {
   health: 'healthy', mode: 'rpc', successes: 3, latencyMs: 12, checkedAt: null, lastSuccessAt: null,
@@ -36,6 +36,35 @@ const withLinks: MachineList = {
 const render = (child: React.ReactNode) => renderToStaticMarkup(<FluidProvider>{child}</FluidProvider>);
 
 describe('Connections', () => {
+  it('keeps the report of a linked machine that says how to reach it when several machines report it', () => {
+    const bare = { ...linked, status: 'unknown' as const, routeHints: [] };
+    const first: Machine = { ...host, linkedEnvironments: [bare] };
+    const second: Machine = { ...host, id: 'home-lab', name: 'Home lab', linkedEnvironments: [linked] };
+    expect(discoveredMachines([first, second])).toEqual([{ link: linked, via: second }]);
+    // An equal report keeps the first one listed.
+    expect(discoveredMachines([second, { ...first, linkedEnvironments: [linked] }])).toEqual([{ link: linked, via: second }]);
+    // A paired machine is never offered again.
+    expect(discoveredMachines([first, { ...second, id: linked.environmentId }])).toEqual([]);
+  });
+
+  it('finds a machine linked in T3 in the list, under the machine that links to it', () => {
+    const other = { ...linked, environmentId: 'render-box', label: 'Render box', routeHints: [] };
+    const machines = [{ ...host, linkedEnvironments: [linked, other] }];
+    expect(listMatches(machines, '')).toEqual(machines);
+    expect(listMatches(machines, 'studio')).toEqual(machines);
+    expect(listMatches(machines, ' BUILD ')).toEqual([{ ...host, linkedEnvironments: [linked] }]);
+    expect(listMatches(machines, 'nothing')).toEqual([]);
+  });
+
+  it('pairs this device with its own ID, and a linked machine only on the tabs that reach it', () => {
+    const discovered = { link: linked, via: host };
+    expect(expectedMachine(0, undefined, discovered)).toBeUndefined();
+    expect(expectedMachine(1, undefined, discovered)).toBe('build-box');
+    expect(expectedMachine(2, undefined, discovered)).toBe('build-box');
+    expect(expectedMachine(1, host)).toBe(host.id);
+    expect(expectedMachine(1)).toBeUndefined();
+  });
+
   it('shows the actual links in the map, highlights only active routes and names the machine controls', () => {
     const html = render(<EnvironmentsMapView initialData={initialData} />);
     for (const label of ['This app', 'This device', 'LAN', 'Tailscale', 'T3 Connect', 'Studio', 'Find a machine',

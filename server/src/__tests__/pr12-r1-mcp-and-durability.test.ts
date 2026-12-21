@@ -906,11 +906,19 @@ if (args[0] === 'mcp' && args.includes('--json')) {
   });
 
   it.each(['SIGTERM', 'SIGINT'] as const)('revokes the issued session before exiting on %s', async (signal) => {
+    // An install already in use may ask T3 for the catalog. Its T3 folder is empty and it has no t3
+    // command, so starting it reaches no real T3.
+    const dbPath = file('in-use.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE kv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO kv_meta VALUES ('last_synced_at', '2026-12-20T00:00:00.000Z')");
+    db.close();
+    fs.mkdirSync(file('t3-empty'), { recursive: true });
+    const configOverride = { apiToken: null, t3DataDir: file('t3-empty'), t3CliBin: file('no-t3'), t3HistoryBin: file('no-reader') };
     // Signal only the child. It uses the real Fastify lifecycle and a synthetic MCP session.
     const code = `
       import { createApp, installShutdownHandlers } from './src/index.ts';
       const { app } = await createApp({
-        dbPath: ':memory:', disableTimer: true, configOverride: { apiToken: null },
+        dbPath: ${JSON.stringify(dbPath)}, disableTimer: true, configOverride: ${JSON.stringify(configOverride)},
         mcpTransport: {
           resolveMcpUrl: async () => 'http://127.0.0.1/mcp',
           issueSessionToken: async () => ({ token: crypto.randomUUID(), sessionId: 'issued' }),

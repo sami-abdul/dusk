@@ -48,9 +48,18 @@ const DEFAULT_META_PATTERNS = [
 const T3_MARKERS = ['environment-id', 'server-runtime.json', 'statev2.sqlite'] as const;
 
 /** `~` and `~/...` as T3 itself reads them. Any other path is used as it is. */
-function expandHome(value: string, homeDir: string): string {
+export function expandHome(value: string, homeDir: string): string {
   if (value === '~') return homeDir;
   return value.startsWith('~/') ? path.join(homeDir, value.slice(2)) : value;
+}
+
+/**
+ * The folder T3 and its tools use when no folder is named to them: `$T3CODE_HOME`, else `~/.t3`.
+ * Its `userdata` holds T3's runtime state.
+ */
+export function defaultT3Home(env: NodeJS.ProcessEnv = process.env, homeDir: string = os.homedir()): string {
+  const t3Home = env.T3CODE_HOME?.trim();
+  return t3Home ? expandHome(t3Home, homeDir) : path.join(homeDir, '.t3');
 }
 
 export function hasT3Marker(dir: string): boolean {
@@ -78,8 +87,7 @@ export function resolveT3DataDir(
   // The settings file is written by hand and read without a schema.
   const explicit = env.T3_DATA_DIR?.trim() || (typeof configured === 'string' ? configured.trim() : '');
   if (explicit) return expandHome(explicit, homeDir);
-  const t3Home = env.T3CODE_HOME?.trim();
-  if (t3Home) return path.join(expandHome(t3Home, homeDir), 'userdata');
+  if (env.T3CODE_HOME?.trim()) return path.join(defaultT3Home(env, homeDir), 'userdata');
   const fallback = path.join(homeDir, '.t3', 'userdata');
   const candidates = [
     fallback,

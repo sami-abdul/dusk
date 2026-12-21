@@ -455,10 +455,15 @@ export class ProviderCatalogService {
   private lastCatalogHash: string | null = null;
   private inFlight: Promise<unknown | null> | null = null;
 
+  /**
+   * `live` says whether the catalog may ask T3 itself. Asking runs the `t3` command and opens a
+   * session in T3, so a new install reads only T3's files until the operator finishes setup.
+   */
   constructor(
     private readonly config: Config,
     private readonly mcpClient: T3McpClient | null,
-    private readonly ttlMs = DEFAULT_LIVE_CATALOG_TTL_MS
+    private readonly ttlMs = DEFAULT_LIVE_CATALOG_TTL_MS,
+    private readonly live: () => boolean = () => true
   ) {}
 
   invalidate(): void {
@@ -475,7 +480,7 @@ export class ProviderCatalogService {
   }
 
   private async fetchLivePayload(forceRefresh: boolean): Promise<unknown | null> {
-    if (!this.mcpClient) return null;
+    if (!this.mcpClient || !this.live()) return null;
     const now = Date.now();
     if (!forceRefresh && this.livePayload !== null && now - this.liveFetchedAtMs < this.ttlMs) {
       return this.livePayload;

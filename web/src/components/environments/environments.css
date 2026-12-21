@@ -61,7 +61,7 @@
 .env-route[data-active="true"] { box-shadow: 0 2px 13px color-mix(in srgb, var(--success) 18%, transparent); }
 .env-machine { position: absolute; left: 62%; right: 2%; transform: translateY(-50%); border-radius: 16px; padding: 13px; gap: 2px; }
 .env-detail { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-.env-detail:hover strong { color: var(--brand-ink); }
+button.env-detail:hover strong { color: var(--brand-ink); }
 .env-machine-icon { position: relative; flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; background: var(--surface-subtle); border-radius: 10px; }
 .env-machine-icon i { position: absolute; right: -1px; bottom: -1px; border-radius: 50%; width: 10px; height: 10px; border: 2px solid var(--surface); background: var(--ink-tertiary); }
 .env-machine-icon i:is([data-status="online"], [data-status="compatibility"]) { background: var(--success); }

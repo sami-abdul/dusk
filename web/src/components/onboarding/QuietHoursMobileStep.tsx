@@ -128,7 +128,7 @@ export function QuietHoursMobileStep({
           </div>
           <span className="onb-note" data-onb-zone>
             {quiet.enabled
-              ? `${zone ? zone.replace(/_/g, ' ') : 'Pakistan time'}. Urgent blockers still come through.`
+              ? `${zone ? zone.replace(/_/g, ' ') : 'Server time'}. Urgent blockers still come through.`
               : 'Alerts can arrive at any hour.'}
           </span>
         </>

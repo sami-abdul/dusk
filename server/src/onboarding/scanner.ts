@@ -223,6 +223,11 @@ export interface OnboardingScannerDeps {
    * Read when `t3-history` cannot answer, so a host without it still previews its real threads.
    */
   machineThreads?: () => readonly MachineThreadList[];
+  /**
+   * Waits a little for machines still connecting, such as one paired a moment ago, so their first
+   * thread list counts. Resolves early once none is connecting.
+   */
+  machinesSettled?: () => Promise<void>;
   canRunMaintenance?: (providerInstanceId: string, driver: string) => boolean;
   now?: () => Date;
   cacheTtlMs?: number;
@@ -306,7 +311,7 @@ export class OnboardingScanner {
       ) GROUP BY bucket`,
       10
     );
-    if (buckets.error) return this.pairedThreads() ?? this.syntheticThreads();
+    if (buckets.error) return (await this.pairedThreads()) ?? this.syntheticThreads();
 
     const count = (bucket: string) => Number(buckets.rows.find((r) => r.bucket === bucket)?.n ?? 0);
     const notes: string[] = [];
@@ -348,7 +353,7 @@ export class OnboardingScanner {
         LIMIT ${MAX_ROWS}`,
         MAX_ROWS
       );
-      if (rows.error) return this.pairedThreads() ?? this.syntheticThreads();
+      if (rows.error) return (await this.pairedThreads()) ?? this.syntheticThreads();
     }
 
     let filtered = 0;
@@ -433,7 +438,8 @@ export class OnboardingScanner {
    * counted. A connected machine with no threads is a real, empty T3. Null only when no machine is
    * connected and none has listed a thread, so the preview falls back to its sample.
    */
-  private pairedThreads(): Omit<BaseScan, 'scannedAt' | 'maintenance'> | null {
+  private async pairedThreads(): Promise<Omit<BaseScan, 'scannedAt' | 'maintenance'> | null> {
+    await this.deps.machinesSettled?.();
     const machines = this.deps.machineThreads?.() ?? [];
     const lists = machines.filter((list) => list.threads.length > 0);
     if (!lists.length) {

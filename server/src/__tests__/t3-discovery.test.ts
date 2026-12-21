@@ -2,8 +2,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import os from 'node:os';
 import path from 'node:path';
 import { BRAND } from '@dusk/shared/brand';
-import { afterEach, describe, expect, it } from 'vitest';
-import { runT3Sql } from '../collectors/t3.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { localHistoryPresent, localHistoryReadable, t3HistoryDbArgs } from '../adapters/t3-history.js';
+import { checkLocalHistory, runT3Sql } from '../collectors/t3.js';
 import { isExecutableFile, loadConfig, readEnvironmentId, resolveT3Cli, resolveT3DataDir } from '../config.js';
 import { detectLocalT3 } from '../onboarding/routes.js';
 import { MIN_NODE_MAJOR, nodeVersionProblem } from '../start.js';
@@ -168,6 +169,69 @@ describe('Without the history reader', () => {
     // A folder at the reader's path is not a program either.
     mkdirSync(path.join(home, 'folder'));
     expect((await runT3Sql({ ...config, t3HistoryBin: path.join(home, 'folder') }, 'SELECT 1')).error).toBe('t3-history is not installed');
+  });
+});
+
+describe('The history reader reads the folder this server found', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('names the database only when the reader would look elsewhere on its own', () => {
+    const home = temporary();
+    expect(t3HistoryDbArgs({ t3DataDir: path.join(home, '.t3', 'userdata') }, {}, home)).toEqual([]);
+    expect(t3HistoryDbArgs({ t3DataDir: path.join(home, 't3-home', 'userdata') }, { T3CODE_HOME: '~/t3-home' }, home)).toEqual([]);
+    expect(t3HistoryDbArgs({ t3DataDir: '/srv/t3/userdata' }, { T3CODE_HOME: ' /srv/t3 ' }, home)).toEqual([]);
+    // T3_DATA_DIR, the settings file or a macOS folder: the reader would read ~/.t3 without the flag.
+    const mac = path.join(home, 'Library', 'Application Support', 'T3 Code', 'userdata');
+    expect(t3HistoryDbArgs({ t3DataDir: mac }, {}, home)).toEqual(['--db', path.join(mac, 'statev2.sqlite')]);
+    expect(t3HistoryDbArgs({ t3DataDir: path.join(home, '.t3', 'userdata') }, { T3CODE_HOME: '/srv/t3' }, home))
+      .toEqual(['--db', path.join(home, '.t3', 'userdata', 'statev2.sqlite')]);
+    expect(t3HistoryDbArgs({ t3DataDir: undefined }, {}, home)).toEqual([]);
+  });
+
+  it('passes that database on every query, and counts history readable only once a query through it worked', async () => {
+    const home = temporary();
+    vi.stubEnv('T3CODE_HOME', path.join(home, 't3-home'));
+    const tools = temporary();
+    const reader = put(
+      tools,
+      't3-history',
+      "#!/usr/bin/env node\nrequire('node:fs').writeFileSync(require('node:path').join(__dirname, 'args.json'), JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write('[]');\n",
+      0o755
+    );
+    const args = () => JSON.parse(readFileSync(path.join(tools, 'args.json'), 'utf8')) as string[];
+    const config = { ...loadConfig(home, { PATH: '' }, 'linux'), t3HistoryBin: reader };
+
+    const usual = path.join(home, 't3-home', 'userdata');
+    expect(await runT3Sql({ ...config, t3DataDir: usual }, 'SELECT 1')).toEqual({ rows: [], error: null });
+    expect(args()).not.toContain('--db');
+    expect(args().at(-1)).toBe('SELECT 1');
+
+    const elsewhere = path.join(home, 'custom-t3');
+    await runT3Sql({ ...config, t3DataDir: elsewhere }, 'SELECT 2');
+    expect(args().slice(0, 4)).toEqual(['sql', '--json', '--db', path.join(elsewhere, 'statev2.sqlite')]);
+    expect(args().at(-1)).toBe('SELECT 2');
+
+    // Only the database the reader opens counts: an older T3's files do not.
+    const at = { ...config, t3DataDir: elsewhere };
+    put(elsewhere, 'state.sqlite');
+    expect(localHistoryPresent(at)).toBe(false);
+    expect(await checkLocalHistory(at)).toBe(false);
+    put(elsewhere, 'statev2.sqlite');
+    expect(localHistoryPresent(at)).toBe(true);
+    // A database is not history until a query through the reader has worked.
+    expect(localHistoryReadable(at)).toBe(false);
+    expect(await checkLocalHistory(at)).toBe(true);
+    expect(args().slice(0, 4)).toEqual(['sql', '--json', '--db', path.join(elsewhere, 'statev2.sqlite')]);
+    expect(localHistoryReadable(at)).toBe(true);
+    expect(localHistoryReadable({ ...at, t3HistoryBin: path.join(tools, 'missing') })).toBe(false);
+
+    // A reader that cannot read takes the history away again at the next check.
+    const broken = { ...at, t3HistoryBin: reader };
+    put(tools, 't3-history', '#!/bin/sh\necho "database is locked" >&2\nexit 2\n', 0o755);
+    expect(await checkLocalHistory(broken)).toBe(false);
+    expect(localHistoryReadable(broken)).toBe(false);
   });
 });
 

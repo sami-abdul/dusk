@@ -235,6 +235,11 @@ export function useOnboardingSources(mode: OnboardingMode | null): OnboardingSou
   );
 
   const onConnectLocal = useCallback(async () => {
+    // The list may not have loaded when the step is left, and each pairing adds a client in T3:
+    // a device the server already lists is not paired again.
+    const latest = await refresh();
+    const listed = latest ? toLocalMachine(latest) : null;
+    if (listed) return `Connected ${listed.name}.`;
     const { environment } = await environmentsApi.pair({ mode: 'local' });
     await refresh();
     return `Connected ${environment.name}.`;

@@ -89,13 +89,16 @@ describe('the setup flow', () => {
 
   it('walks a first run through all five screens and commits every choice once', async () => {
     vi.useFakeTimers();
-    const flow = await mountFlow('first-run');
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
     expect(flow.markup()).toContain('1 of 5');
     expect(flow.markup()).toContain('Sample inbox');
 
     await call(byType(flow.view(), SampleInboxStep).onContinue);
     expect(step(flow)).toBe(2);
-    // The scan starts on the connect screen and asks for raw workspaces.
+    // With this device paired, the scan starts on the connect screen and asks for raw workspaces.
     expect(sent('POST /api/onboarding/scan-preview')).toEqual([{ workspaceOverrides: [], refresh: false }]);
     await settle();
 
@@ -455,6 +458,55 @@ describe('the setup flow', () => {
     await call(byType(replay.view(), ConnectT3Step).onContinue);
     expect(step(replay)).toBe(3);
     expect(onConnectLocal).not.toHaveBeenCalled();
+  });
+
+  it('reads T3 in a first run only once something is paired, so a fresh T3 does not show the sample', async () => {
+    const scans = () => sent('POST /api/onboarding/scan-preview');
+    const onConnectLocal = vi.fn(async () => 'Connected build-host.');
+    const local = await atConnect({ onConnectLocal });
+    await settle();
+    expect(scans()).toEqual([]);
+    await call(byType(local.view(), ConnectT3Step).onContinue);
+    await settle();
+    expect(onConnectLocal).toHaveBeenCalledTimes(1);
+    expect(step(local)).toBe(3);
+    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    expect(byType(local.view(), ImportPreviewStep).scan).toMatchObject({ status: 'ready' });
+    await unmountAll();
+    http.mockClear();
+
+    // A machine paired on the connect screen, by link or by signing in, reads T3 again.
+    const onDirectPair = vi.fn(async () => 'Paired build-box.');
+    const onSignInT3Connect = vi.fn(async () => 'Paired render-box.');
+    const paired = await atConnect({ onDirectPair, onSignInT3Connect });
+    await settle();
+    expect(scans()).toEqual([]);
+    await call(byType(paired.view(), ConnectT3Step).onDirectPair!, { kind: 'link', value: 'https://t3.example/pair#token=x' });
+    await settle();
+    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: true }]);
+    const session = { onPrompt: () => {}, signal: new AbortController().signal };
+    await call(byType(paired.view(), ConnectT3Step).onSignInT3Connect!, session);
+    await settle();
+    expect(onSignInT3Connect).toHaveBeenCalledWith(session);
+    expect(scans()).toHaveLength(2);
+    expect(scans()[1]).toEqual({ workspaceOverrides: [], refresh: true });
+    await unmountAll();
+    http.mockClear();
+
+    // A pairing that fails reads nothing, and going on unpaired reads T3 on the import screen.
+    const failing = await atConnect({
+      onDirectPair: vi.fn(async () => { throw new Error('That link has expired.'); }),
+      state: stateDto({ status: 'in_progress', currentStep: 2, environment: { localT3Detected: false, hostLabel: 'x' } }),
+    });
+    await settle();
+    const pair = byType(failing.view(), ConnectT3Step).onDirectPair as (request: unknown) => Promise<unknown>;
+    await expect(pair({ kind: 'link', value: 'https://t3.example/pair#token=x' })).rejects.toThrow('That link has expired.');
+    await settle();
+    expect(scans()).toEqual([]);
+    await call(byType(failing.view(), ConnectT3Step).onContinue);
+    await settle();
+    expect(step(failing)).toBe(3);
+    expect(scans()).toEqual([{ workspaceOverrides: [], refresh: false }]);
   });
 
   it('jumps back through the step dashes but not ahead', async () => {

@@ -143,6 +143,38 @@ describe('onboarding store: install detection', () => {
     reopened.close();
   });
 
+  it('keeps the hours of quiet hours an earlier build committed without a zone, and pins them only once', () => {
+    const dbPath = file('upgraded.sqlite');
+    const earlier = new Store(dbPath);
+    const before = new OnboardingStore(earlier);
+    const noZone = { enabled: true, start: '23:00', end: '07:00', timezone: null };
+    before.complete({ expectedVersion: before.read().version, preferences: { quietHours: noZone } });
+    // An earlier build left no marker: it read these hours in PKT.
+    earlier.deleteMeta('onboarding_quiet_zone_pinned');
+    earlier.close();
+
+    const upgraded = new Store(dbPath);
+    const after = new OnboardingStore(upgraded);
+    expect(after.committedPreferences()?.quietHours).toEqual({ ...noZone, timezone: 'Asia/Karachi' });
+    // The draft is not in force: setup fills in the browser's zone when it is completed.
+    expect(after.read().preferences.quietHours.timezone).toBeNull();
+    // Hours committed by this build without a zone read in the server's own zone, and stay that way.
+    after.complete({ expectedVersion: after.read().version, preferences: { quietHours: noZone } });
+    upgraded.close();
+
+    const restarted = new Store(dbPath);
+    expect(new OnboardingStore(restarted).committedPreferences()?.quietHours).toEqual(noZone);
+    restarted.close();
+  });
+
+  it('leaves a fresh install\'s choices without a zone', () => {
+    const store = new Store(':memory:');
+    const onboarding = new OnboardingStore(store);
+    expect(onboarding.committedPreferences()).toBeNull();
+    expect(store.getMeta('onboarding_quiet_zone_pinned')).toBe('1');
+    store.close();
+  });
+
   it('lets fixtures that seed after startup keep onboarding closed', () => {
     const store = new Store(':memory:');
     const onboarding = new OnboardingStore(store, { autoStartFreshInstall: false });
@@ -387,6 +419,8 @@ describe('committed preferences in the running inbox', () => {
   it('maps quiet hours in the operator zone to whole PKT hours, growing the window when rounding', () => {
     const at = new Date('2026-01-15T12:00:00.000Z');
     expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: null }, at, 'Asia/Karachi')).toEqual({ start: 22, end: 8 });
+    // On a server kept in UTC, the same hours without a zone are five hours later in PKT.
+    expect(quietHoursToPkt({ enabled: true, start: '23:00', end: '06:00', timezone: null }, at, 'UTC')).toEqual({ start: 4, end: 11 });
     expect(quietHoursToPkt({ enabled: true, start: '22:00', end: '08:00', timezone: 'Asia/Karachi' }, at)).toEqual({
       start: 22,
       end: 8,
@@ -478,9 +512,12 @@ describe('committed preferences in the running inbox', () => {
     expect(await push.notifyForCard(card, NOW)).toBe(false);
     expect(base).toHaveBeenCalledTimes(1);
 
-    committed = { ...prefs, quietHours: { enabled: true, start: '23:00', end: '06:00', timezone: null } };
+    const quiet = { enabled: true, start: '23:00', end: '06:00', timezone: null };
+    committed = { ...prefs, quietHours: quiet };
     expect(await push.notifyForCard(card, NOW)).toBe(true);
-    expect(config.quietHoursPkt).toEqual({ start: 23, end: 6 });
+    // Saved without a zone, the hours read in the server's own zone, whichever zone the tests run in.
+    const serverZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(config.quietHoursPkt).toEqual(quietHoursToPkt({ ...quiet, timezone: serverZone }, NOW));
     store.close();
   });
 });

@@ -544,6 +544,9 @@ function buildCommsConfirmReceiptKeys(
   return keys;
 }
 
+/** The longest a setup preview waits for a machine paired a moment ago to send its first thread list. */
+const MACHINE_SETTLE_MS = 4_000;
+
 export async function createApp(opts?: {
   dbPath?: string;
   uploadsDir?: string;
@@ -577,8 +580,14 @@ export async function createApp(opts?: {
   const hostAdapters = createHostAdapters(config, voice);
   const contexts = new ContextService(store, config);
   const sync = new SyncEngine(store, config, push, voice, hostAdapters, contexts);
+  // Someone already using the app, or who finished setup, has agreed to this server reaching T3. A
+  // new install waits until the operator finishes setup.
+  const t3Consented = () => {
+    const state = onboarding.read();
+    return state.installKind === 'existing' || state.status === 'completed';
+  };
   const mcpClient = new T3McpClient(config, opts?.mcpTransport);
-  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs);
+  const catalogService = new ProviderCatalogService(config, mcpClient, opts?.catalogTtlMs, t3Consented);
 
   // A configured reader can serve an external projection. Even on cold start
   // a missing or inaccessible reader must fail the live check before sending.
@@ -1019,12 +1028,7 @@ export async function createApp(opts?: {
   }>();
   const environments = registerEnvironmentRoutes(app, {
     config, dbPath, store, sync, disableTimer: opts?.disableTimer, listening: () => sseClients.size > 0,
-    // Someone already using the app, or who finished setup, has this device added on its own. A new
-    // install waits until the operator finishes setup.
-    autoRegister: () => {
-      const state = onboarding.read();
-      return state.installKind === 'existing' || state.status === 'completed';
-    },
+    autoRegister: t3Consented,
   });
   const broadcastCatalog = (providers: ProviderCatalogEntry[]) => {
     for (const client of Array.from(sseClients)) {
@@ -1607,6 +1611,7 @@ export async function createApp(opts?: {
       config,
       store,
       machineThreads: () => environments.threadLists(),
+      machinesSettled: () => environments.settled(MACHINE_SETTLE_MS),
       getCatalog: async () => {
         const { providers, changed } = await catalogService.getCatalog(store);
         if (changed) broadcastCatalog(providers);

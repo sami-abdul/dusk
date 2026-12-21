@@ -17,6 +17,14 @@ export type PairOptions = {
 };
 type Props = PairOptions & { connectAvailable: boolean; onClose(): void; onLinked(): void };
 const tabs = ['This device', 'T3 Connect', 'Direct pair'];
+
+/**
+ * The machine a pairing on a tab must reach, when the dialog was opened for one. "This device" never
+ * takes the ID of a machine linked in T3: that machine is another one.
+ */
+export function expectedMachine(tab: number, machine?: Machine, discovered?: Discovered): string | undefined {
+  return tab === 0 ? machine?.id : machine?.id ?? discovered?.link.environmentId;
+}
 const errorText = (err: unknown) => err instanceof Error ? err.message : 'Check the connection and try again.';
 
 export function AddEnvironmentModal({
@@ -46,7 +54,8 @@ export function AddEnvironmentModal({
       try {
         const result = await api.poll(flow!.flowId);
         if (!active) return;
-        if (result.machines) setChoices(result.machines.filter((m) => !machine || machine.id === m.environmentId));
+        const wanted = expectedMachine(1, machine, discovered);
+        if (result.machines) setChoices(result.machines.filter((m) => !wanted || m.environmentId === wanted));
         else timer = setTimeout(poll, result.retryMs ?? flow!.retryMs);
       } catch (err) {
         if (active) { setError(errorText(err)); setFlow(undefined); }
@@ -54,7 +63,7 @@ export function AddEnvironmentModal({
     }
     timer = setTimeout(poll, flow.retryMs);
     return () => { active = false; clearTimeout(timer); };
-  }, [flow, tab, choices, machine]);
+  }, [flow, tab, choices, machine, discovered]);
 
   async function act(action: () => Promise<void>) {
     setBusy(true);
@@ -70,7 +79,7 @@ export function AddEnvironmentModal({
     const data = new FormData(form);
     const value = (name: string) => String(data.get(name) ?? '').trim();
     const name = value('name') || undefined;
-    const environmentId = machine?.id ?? discovered?.link.environmentId;
+    const environmentId = expectedMachine(tab, machine, discovered);
     const kind = value('kind') as Machine['kind'] || undefined;
     await act(async () => {
       if (several) {

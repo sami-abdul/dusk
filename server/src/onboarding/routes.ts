@@ -72,7 +72,6 @@ export function toStateDto(record: OnboardingRecord, environment: OnboardingEnvi
   });
 }
 
-/** Whether T3 runs on this machine: its database or its CLI is present. */
 /**
  * Whether T3 looks installed here: its data folder holds a file T3 writes at runtime, or the
  * resolved `t3` command is an executable file. Both paths come from the config, which already

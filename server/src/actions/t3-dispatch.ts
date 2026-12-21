@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { t3CliBaseArgs } from '../adapters/t3-cli.js';
 import { type T3McpClient, t3MutationStatus } from '../services/t3-mcp.js';
 import type { RuntimeConfig } from '../types.js';
 
@@ -114,7 +115,7 @@ export async function dispatchToT3Thread(
   }
 
   return new Promise((resolve) => {
-    const child = spawn(config.t3CliBin, ['thread', 'send', '--json', threadId, '-'], {
+    const child = spawn(config.t3CliBin, ['thread', 'send', ...t3CliBaseArgs(config), '--json', threadId, '-'], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -232,6 +233,7 @@ export async function configureT3Thread(
       [
         'thread',
         'configure',
+        ...t3CliBaseArgs(config),
         '--json',
         threadId,
         '--provider',
@@ -449,7 +451,7 @@ export async function startT3Thread(
     }
   }
 
-  const args: string[] = ['thread', 'start', '--json'];
+  const args: string[] = ['thread', 'start', ...t3CliBaseArgs(config), '--json'];
   const cleanTitle = opts.title?.replace(/[\r\n\0\t]+/g, ' ').trim();
   if (cleanTitle) {
     args.push(`--title=${cleanTitle.slice(0, 160)}`);
@@ -603,7 +605,7 @@ export async function getT3ThreadMessages(
   try {
     const { stdout } = await execFileAsync(
       config.t3CliBin,
-      ['thread', 'show', '--json', '--messages', String(safeLimit), threadId],
+      ['thread', 'show', ...t3CliBaseArgs(config), '--json', '--messages', String(safeLimit), threadId],
       { timeout: 15000, maxBuffer: 8 * 1024 * 1024 }
     );
     return { ok: true, data: JSON.parse(stdout) };

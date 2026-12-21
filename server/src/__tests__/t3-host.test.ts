@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { checkLocalHistory } from '../collectors/t3.js';
 import { createApp } from '../index.js';
 import { ConnectLogin } from '../t3-host/connect.js';
 import { EnvironmentStore } from '../t3-host/store.js';
@@ -290,13 +291,20 @@ async function mockServer(id: string) {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as AddressInfo).port;
-  cleanup.push(async () => {
+  /** Stops this T3: its port no longer answers. */
+  const close = async () => {
     for (const client of ws.clients) client.terminate();
     ws.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-  });
-  return { state, code, auth, update, port, origin: 'http://127.0.0.1:' + port, id, drop: () => socket.terminate() };
+  };
+  cleanup.push(close);
+  return { state, code, auth, update, port, origin: 'http://127.0.0.1:' + port, id, drop: () => socket.terminate(), close };
 }
+
+/** A history reader that reads and finds no rows, as the real one answers an empty query. */
+const WORKING_READER = "#!/bin/sh\nprintf '[]'\nexit 1\n";
+/** A history reader that is installed but fails every read. */
+const BROKEN_READER = '#!/bin/sh\nexit 1\n';
 
 async function fixture() {
   const host = await mockServer('dev-laptop');
@@ -305,7 +313,7 @@ async function fixture() {
   writeFileSync(path.join(dir, 'server-runtime.json'), JSON.stringify({ port: host.port }));
   // The reader is configured but not installed. A test that needs it writes this file.
   const reader = path.join(dir, 'bin', 't3-history');
-  const { app, store, sync } = await createApp({ dbPath: ':memory:', disableTimer: true,
+  const { app, store, sync, config } = await createApp({ dbPath: ':memory:', disableTimer: true,
     configOverride: { t3EnvironmentId: host.id, t3DataDir: dir, t3CliBin: 'missing-cli', t3HistoryBin: reader, apiToken: null } });
   cleanup.push(async () => { await app.close(); });
   const call = async (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url = '', payload?: object) => {
@@ -321,8 +329,19 @@ async function fixture() {
       expect((await call('GET', '/feed')).body.cards).toHaveLength(1);
     });
   };
-  return { host, dir, reader, call, pair, store, sync, app };
+  return { host, dir, reader, call, pair, store, sync, app, config };
 }
+
+describe('Setup preview right after pairing', () => {
+  it('waits for a machine paired a moment ago and shows its real threads, not the sample', async () => {
+    const f = await fixture();
+    expect((await f.call('POST', '/pair', { mode: 'direct', url: f.host.origin, code: f.host.code })).status).toBe(200);
+    // The machine is still connecting when setup asks: the preview waits for its first thread list.
+    const res = await f.app.inject({ method: 'POST', url: '/api/onboarding/scan-preview', payload: { refresh: true } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().preview).toMatchObject({ source: 'live', totals: { userThreads: 1 } });
+  });
+});
 
 describe('Authenticated RPC and environment routes', () => {
   it('pairs a second transport with the existing host and switches back only after recovery', async () => {
@@ -488,8 +507,13 @@ describe('Authenticated RPC and environment routes', () => {
     expect((await call('POST', '/discover-local')).status).toBe(404);
     expect((await call('POST', '/pair', { mode: 'local' })).status).toBe(404);
     expect((await call('GET')).body.environments).toEqual([]);
+    // A reader that is installed but fails every read is not readable history either.
     mkdirSync(path.dirname(reader), { recursive: true });
-    writeFileSync(reader, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(reader, BROKEN_READER, { mode: 0o755 });
+    expect((await call('POST', '/discover-local')).status).toBe(404);
+    expect((await call('POST', '/pair', { mode: 'local', compatibility: true })).status).toBe(404);
+    expect((await call('GET')).body.environments).toEqual([]);
+    writeFileSync(reader, WORKING_READER, { mode: 0o755 });
     expect((await call('POST', '/discover-local')).body.mode).toBe('compatibility');
     expect((await call('POST', '/pair', { mode: 'local' })).body.environment.status).toBe('compatibility');
   });
@@ -1931,9 +1955,9 @@ describe('This device joins Connections on its own', () => {
       root, dir, cli, reader,
       /** Every argument the command was called with, one per line. */
       args: () => { try { return readFileSync(args, 'utf8').split('\n'); } catch { return []; } },
-      /** Installs the history reader and leaves T3's database in the folder, so local history can be read. */
+      /** Installs a history reader that reads, and leaves T3's database in the folder, so local history can be read. */
       readable: () => {
-        writeFileSync(reader, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+        writeFileSync(reader, WORKING_READER, { mode: 0o755 });
         writeFileSync(path.join(dir, 'statev2.sqlite'), '');
       },
     };
@@ -2006,6 +2030,19 @@ describe('This device joins Connections on its own', () => {
     expect(await machines()).toEqual([]);
     expect((await finish({})).statusCode).toBe(200);
     await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ id: host.id, status: 'online' }), { timeout: 5000 });
+  });
+
+  it('starts this device with the local fallback on when setup completes and the history reader reads', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    const { machines, app } = await boot(path.join(t3.root, 'inbox.sqlite'), t3, { t3EnvironmentId: host.id });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await machines()).toEqual([]);
+    const version = (await app.inject({ method: 'GET', url: '/api/onboarding/state' })).json().state.version;
+    expect((await app.inject({ method: 'POST', url: '/api/onboarding/complete', payload: { expectedVersion: version } })).statusCode).toBe(200);
+    // The reader was not needed before setup, so the check after it reads through it first.
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({ id: host.id, status: 'online', localFallback: true }), { timeout: 5000 });
   });
 
   it('remembers a disconnect of this device across a restart until the operator pairs it again', async () => {
@@ -2093,6 +2130,135 @@ describe('This device joins Connections on its own', () => {
     await vi.waitFor(() => expect(pairings()).toBe(3), { timeout: 5000 });
   });
 
+  it('leaves this device\'s settings alone when T3 stops before a renewal, and renews once T3 answers', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    const { machines, environments, call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    const pairings = () => t3.args().filter((arg) => arg === 'create').length;
+    expect(pairings()).toBe(1);
+    // The reader works, so the device starts out falling back to it. The operator turns that off.
+    expect((await machines())[0]?.localFallback).toBe(true);
+    expect((await call('PATCH', '/' + host.id, { localFallback: false })).status).toBe(200);
+    const now = Date.now.bind(Date);
+    const later = (ms: number) => vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
+
+    // T3 stops while the session nears its end: the check waits for T3 and does not read local history instead.
+    host.state.reject = true;
+    host.drop();
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: 1024 }));
+    later(6 * 60_000);
+    await environments.checkLocal();
+    expect(pairings()).toBe(1);
+    expect((await machines())[0]).toMatchObject({ localFallback: false, routes: [{ kind: 'local', mode: 'rpc' }] });
+
+    // T3 answers again, and the next check half a minute later renews the session.
+    host.state.reject = false;
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: host.port }));
+    later(6 * 60_000 + 31_000);
+    await environments.checkLocal();
+    expect(pairings()).toBe(2);
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    expect((await machines())[0]?.localFallback).toBe(false);
+  });
+
+  it('keeps a disconnect the operator makes while a renewal runs, across a restart', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    const dbPath = existingDatabase(t3.root);
+    const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await first.machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    // The next code takes a while to mint, so the renewal is still running when the operator disconnects.
+    writeFileSync(t3.cli, `#!/bin/sh\nsleep 1\nprintf '{"credential":"${host.code}"}'\n`);
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 6 * 60_000);
+    const renewal = first.environments.checkLocal();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect((await first.call('DELETE', '/' + host.id)).status).toBe(200);
+    await renewal;
+    expect(await first.machines()).toEqual([]);
+    await first.close();
+
+    const second = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(await second.machines()).toEqual([]);
+  });
+
+  it('mints no second code within five minutes when T3 does not accept the first', async () => {
+    const host = await mockServer('dev-laptop');
+    // T3 takes the code but rejects the session it gives.
+    host.state.reject = true;
+    const t3 = localT3(host);
+    const { machines, environments } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    const pairings = () => t3.args().filter((arg) => arg === 'create').length;
+    await vi.waitFor(() => expect(pairings()).toBe(1), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await machines()).toEqual([]);
+    const now = Date.now.bind(Date);
+    const later = (ms: number) => vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
+    later(40_000);
+    await environments.checkLocal();
+    expect(pairings()).toBe(1);
+    host.state.reject = false;
+    later(6 * 60_000);
+    await environments.checkLocal();
+    expect(pairings()).toBe(2);
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+  });
+
+  it('moves from local history to T3\'s interface at the next check once T3 answers', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: 1024 }));
+    const { machines, environments } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('compatibility'), { timeout: 5000 });
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: host.port }));
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 40_000);
+    await environments.checkLocal();
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({
+      status: 'online', routes: [{ kind: 'local', mode: 'rpc', origin: host.origin }],
+    }), { timeout: 5000 });
+  });
+
+  it('pairs with T3 again when it starts on another port while the session still holds', async () => {
+    const first = await mockServer('dev-laptop');
+    const t3 = localT3(first);
+    const exchange = transport.exchange;
+    vi.spyOn(transport, 'exchange').mockImplementation(async (...args: Parameters<typeof exchange>) =>
+      ({ ...(await exchange(...args)), expiresAt: Date.now() + 60 * 60_000 }));
+    const { machines, environments, call } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: first.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    // T3 stops, then starts again on another port with the same identity.
+    await first.close();
+    await call('POST', '/probe-all');
+    await vi.waitFor(async () => expect((await machines())[0]?.routes[0]?.health).toBe('offline'), { timeout: 5000 });
+    const second = await mockServer('dev-laptop');
+    writeFileSync(t3.cli, `#!/bin/sh\nprintf '{"credential":"${second.code}"}'\n`);
+    writeFileSync(path.join(t3.dir, 'server-runtime.json'), JSON.stringify({ port: second.port }));
+    const now = Date.now.bind(Date);
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + 6 * 60_000);
+    await environments.checkLocal();
+    await vi.waitFor(async () => expect((await machines())[0]).toMatchObject({
+      status: 'online', routes: [{ kind: 'local', mode: 'rpc', origin: second.origin }],
+    }), { timeout: 5000 });
+  });
+
+  it('pairs with the usual scopes when T3 offers linked machines but will not grant reading them', async () => {
+    const host = await mockServer('dev-laptop');
+    host.state.capabilities = { peerLinks: true };
+    host.state.grantable = ['orchestration:read', 'orchestration:operate'];
+    const t3 = localT3(host);
+    const { machines } = await boot(existingDatabase(t3.root), t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    expect(host.auth.scopes).toEqual(['orchestration:read', 'orchestration:operate']);
+    // The refused code may be spent, so a second one paired.
+    expect(t3.args().filter((arg) => arg === 'create')).toHaveLength(2);
+    expect(t3.args().filter((arg) => arg === 'access:read')).toHaveLength(1);
+  });
+
   it('reads local history when T3 does not answer, and adds nothing when nothing can be read', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);
@@ -2128,6 +2294,47 @@ describe('This device joins Connections on its own', () => {
     await vi.waitFor(async () => expect((await machines())[0]?.status).toBe('compatibility'), { timeout: 5000 });
   });
 
+  it('moves a placeholder stored before T3 wrote its identity to that identity on the next start', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host, { identity: false });
+    t3.readable();
+    const dbPath = existingDatabase(t3.root);
+    const first = await boot(dbPath, t3, { t3EnvironmentId: 'local' });
+    await vi.waitFor(async () => expect((await first.machines())[0]).toMatchObject({ id: 'local', status: 'compatibility' }), { timeout: 5000 });
+    await first.close();
+
+    // T3 wrote its identity while the server was stopped, so the next start reads it.
+    writeFileSync(path.join(t3.dir, 'environment-id'), host.id);
+    const second = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    // It moves at startup, before T3 is asked anything.
+    expect((await second.machines()).map((m) => m.id)).toEqual([host.id]);
+    await vi.waitFor(async () => expect((await second.machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await second.machines()).map((m) => m.id)).toEqual([host.id]);
+  });
+
+  it('drops a stored placeholder when this device is also stored under T3\'s identity', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host);
+    t3.readable();
+    const dbPath = existingDatabase(t3.root);
+    const first = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    await vi.waitFor(async () => expect((await first.machines())[0]?.status).toBe('online'), { timeout: 5000 });
+    await first.close();
+    // An earlier build also kept the placeholder it read local history under before T3 had an identity.
+    const db = new DatabaseSync(dbPath);
+    const stored = JSON.parse(String((db.prepare('SELECT data FROM t3_environments WHERE id = ?').get(host.id) as { data: string }).data));
+    db.prepare('INSERT INTO t3_environments VALUES (?, ?)').run('local', JSON.stringify({
+      ...stored, id: 'local', localFallback: true, activeRoute: null, preferredRoute: null,
+      routes: [{ ...stored.routes[0], origin: null, latencyMs: null, mode: 'compatibility' }],
+    }));
+    db.close();
+
+    const second = await boot(dbPath, t3, { t3EnvironmentId: host.id });
+    expect((await second.machines()).map((m) => m.id)).toEqual([host.id]);
+    await vi.waitFor(async () => expect((await second.machines())[0]?.status).toBe('online'), { timeout: 5000 });
+  });
+
   it('adopts T3\'s identity when T3 wrote it after the server started, with one card and one thread per ask', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host, { identity: false });
@@ -2158,11 +2365,22 @@ describe('This device joins Connections on its own', () => {
 });
 
 describe('The local reader owns this device\'s asks', () => {
+  it('leaves this device\'s asks to the stream when the reader is installed but does not read', async () => {
+    const f = await fixture();
+    mkdirSync(path.dirname(f.reader), { recursive: true });
+    writeFileSync(f.reader, BROKEN_READER, { mode: 0o755 });
+    writeFileSync(path.join(f.dir, 'statev2.sqlite'), '');
+    expect(await checkLocalHistory(f.config)).toBe(false);
+    // Nothing else reads this device's history, so the stream's ask shows.
+    await f.pair();
+  });
+
   it('shows one card and sends no alert from the stream while the reader reads this device\'s history', async () => {
     const f = await fixture();
     mkdirSync(path.dirname(f.reader), { recursive: true });
-    writeFileSync(f.reader, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(f.reader, WORKING_READER, { mode: 0o755 });
     writeFileSync(path.join(f.dir, 'statev2.sqlite'), '');
+    expect(await checkLocalHistory(f.config)).toBe(true);
     const notify = vi.spyOn(f.sync, 'notifyCards');
     const res = await f.call('POST', '/pair', { mode: 'direct', url: f.host.origin, code: f.host.code });
     expect(res.status).toBe(200);

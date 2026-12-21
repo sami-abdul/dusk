@@ -217,7 +217,30 @@ describe('setup with live sources', () => {
     });
     expect(message).toBe('Connected New box.');
     expect(sent.find(({ name }) => name === 'POST /api/environments/pair')?.body).toEqual({ mode: 'local' });
-    expect(sent.filter(({ name }) => name === 'GET /api/environments')).toHaveLength(2);
+    // Loaded, checked again before pairing, then refreshed.
+    expect(sent.filter(({ name }) => name === 'GET /api/environments')).toHaveLength(3);
+  });
+
+  it('does not pair this device again when the server lists it before the screen has', async () => {
+    const { box } = await mountSources('first-run');
+    expect(box.sources!.thisDevice).toBeNull();
+    // The server paired this device on its own after the screen loaded its list.
+    const here = machine({ id: 'env-here', name: 'This laptop', routes: [route('local')], activeRoute: 'local' });
+    const answer = http.getMockImplementation()!;
+    http.mockImplementation(async (url, init) => {
+      if (`${init?.method ?? 'GET'} ${String(url)}` === 'GET /api/environments') {
+        sent.push({ name: 'GET /api/environments', body: undefined });
+        return json(list([machine(), here]));
+      }
+      return answer(url, init);
+    });
+    let message = '';
+    await call(async () => {
+      message = await box.sources!.onConnectLocal!();
+    });
+    expect(message).toBe('Connected This laptop.');
+    expect(sent.filter(({ name }) => name === 'POST /api/environments/pair')).toEqual([]);
+    expect(box.sources!.thisDevice).toEqual({ name: 'This laptop', status: 'online' });
   });
 
   it('lets a preview read but never pair or change a machine', async () => {

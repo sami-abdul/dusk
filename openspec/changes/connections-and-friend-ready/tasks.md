@@ -35,3 +35,15 @@
 
 - [x] 5.1 Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm test:ui`, `openspec validate --all --strict` and `git diff --check`, and check that `web/src/components/liquid-glass/` is unchanged
 - [x] 5.2 Check the tree for private names, host names, local paths and secrets, and replace realistic message IDs and addresses in `server/src/__tests__/core.test.ts` and `server/src/__tests__/t3-host.test.ts` with synthetic ones
+
+## 6. Review fixes
+
+- [x] 6.1 Name the folder the server found to the history reader (`--db`) and the `t3` command (`--base-dir`) through `server/src/adapters/t3-history.ts` and `server/src/adapters/t3-cli.ts`, with tests
+- [x] 6.2 Keep the provider catalog from opening a T3 session before the install gate holds, in `server/src/services/provider-catalog.ts`, with a test
+- [x] 6.3 Count local history readable only after a query through the reader worked, start a new local pairing with `localFallback` on when it has, and leave asks to the stream otherwise, with tests
+- [x] 6.4 Cancel the server's own check when the operator disconnects this device, and clear the removal mark only on the operator's pairing, with a restart test
+- [x] 6.5 Mint codes at most once every five minutes whatever the outcome, let a pairing for local history move to T3's interface at the next check, pair again when T3 moves to another port, and retry with the usual scopes when T3 refuses `access:read`, with tests
+- [x] 6.6 Move a stored placeholder to T3's ID at startup, with tests
+- [x] 6.7 Read T3 in setup only after a pairing on the connect screen, and wait briefly in the scan for a machine still connecting, with tests
+- [x] 6.8 Keep quiet hours an earlier build committed in Pakistan time, call the fallback server time, make the onboarding tests pass in any zone, and test the web time helpers in other zones
+- [x] 6.9 Keep the most informative report of a linked environment, find linked environments in the List search, and send the right expected ID from each tab of the add-machine dialog, with tests

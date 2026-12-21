@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RuntimeConfig } from '../types.js';
+import { t3CliBaseArgs } from '../adapters/t3-cli.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -24,9 +25,9 @@ export interface T3McpAuthSession {
 }
 
 export interface T3McpTransport {
-  resolveMcpUrl(config: Pick<RuntimeConfig, 't3CliBin'>): Promise<string | null>;
-  issueSessionToken?(config: Pick<RuntimeConfig, 't3CliBin'>): Promise<T3McpAuthSession | null>;
-  revokeSession?(config: Pick<RuntimeConfig, 't3CliBin'>, sessionId: string): Promise<void>;
+  resolveMcpUrl(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>): Promise<string | null>;
+  issueSessionToken?(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>): Promise<T3McpAuthSession | null>;
+  revokeSession?(config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>, sessionId: string): Promise<void>;
   readonly authOnChallenge?: boolean;
   endSession?(url: string, headers: Record<string, string>): Promise<void>;
   postJson(
@@ -129,7 +130,8 @@ export function createDefaultT3McpTransport(): T3McpTransport {
     get authOnChallenge() { return plainEndpoint; },
 
     async resolveMcpUrl(config) {
-      for (const args of [['mcp', 'url'], ['mcp', 'url', '--json']]) {
+      const base = t3CliBaseArgs(config);
+      for (const args of [['mcp', 'url', ...base], ['mcp', 'url', ...base, '--json']]) {
         try {
           const { stdout } = await execFileAsync(config.t3CliBin, args, {
             timeout: 5_000, maxBuffer: MAX_CLI_BYTES,
@@ -160,6 +162,7 @@ export function createDefaultT3McpTransport(): T3McpTransport {
             'auth',
             'session',
             'issue',
+            ...t3CliBaseArgs(config),
             '--scope',
             'orchestration:read',
             '--scope',
@@ -201,7 +204,7 @@ export function createDefaultT3McpTransport(): T3McpTransport {
       try {
         await execFileAsync(
           config.t3CliBin,
-          ['auth', 'session', 'revoke', sessionId],
+          ['auth', 'session', 'revoke', ...t3CliBaseArgs(config), sessionId],
           { timeout: 3_000, maxBuffer: MAX_CLI_BYTES }
         );
       } catch {
@@ -497,7 +500,7 @@ export class T3McpClient {
   private inFlightInit: Promise<InitResult> | null = null;
 
   constructor(
-    private readonly config: Pick<RuntimeConfig, 't3CliBin'>,
+    private readonly config: Pick<RuntimeConfig, 't3CliBin' | 't3DataDir'>,
     transport?: T3McpTransport
   ) {
     this.transport = transport ?? createDefaultT3McpTransport();

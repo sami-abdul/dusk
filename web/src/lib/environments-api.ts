@@ -27,16 +27,38 @@ export type Discovered = { link: Linked; via: Machine };
 export const linkStatusLabel: Record<LinkedEnvironmentStatus, string> = {
   reachable: 'Reachable', unreachable: 'Not reachable', expired: 'Link expired', unknown: 'Linked in T3',
 };
-/** Every machine the paired machines link to, once each, in the order they are listed. */
+/** How much a report of a linked machine says about reaching it: an address counts most, then a known status. */
+const linkDetail = (link: Linked) => (link.routeHints.length > 0 ? 2 : 0) + (link.status !== 'unknown' ? 1 : 0);
+
+/**
+ * Every machine the paired machines link to, once each, in the order first listed. When several
+ * paired machines report the same one, the report that says most about reaching it is kept.
+ */
 export function discoveredMachines(machines: readonly Machine[]): Discovered[] {
-  const seen = new Set(machines.map((m) => m.id));
-  const out: Discovered[] = [];
+  const paired = new Set(machines.map((m) => m.id));
+  const found = new Map<string, Discovered>();
   for (const via of machines) {
     for (const link of via.linkedEnvironments ?? []) {
-      if (seen.has(link.environmentId)) continue;
-      seen.add(link.environmentId);
-      out.push({ link, via });
+      if (paired.has(link.environmentId)) continue;
+      const kept = found.get(link.environmentId);
+      if (!kept || linkDetail(link) > linkDetail(kept.link)) found.set(link.environmentId, { link, via });
     }
+  }
+  return [...found.values()];
+}
+
+/**
+ * The machines the list shows for a search: a machine whose name matches, with every machine it
+ * links to, and a machine that links to a match, with only the matching ones.
+ */
+export function listMatches(machines: readonly Machine[], search: string): Machine[] {
+  const query = search.toLowerCase().trim();
+  if (!query) return [...machines];
+  const out: Machine[] = [];
+  for (const machine of machines) {
+    if (machine.name.toLowerCase().includes(query)) { out.push(machine); continue; }
+    const linked = (machine.linkedEnvironments ?? []).filter((link) => link.label.toLowerCase().includes(query));
+    if (linked.length) out.push({ ...machine, linkedEnvironments: linked });
   }
   return out;
 }

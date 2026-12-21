@@ -64,7 +64,8 @@ export class EnvironmentStore {
       .run(host.id, JSON.stringify(environment.parse(host)));
   }
 
-  pair(host: Environment, kind: RouteKind, session: AuthSession | null) {
+  /** `operator` marks a pairing the operator asked for, which alone takes back a disconnect of this device. */
+  pair(host: Environment, kind: RouteKind, session: AuthSession | null, operator = false) {
     const label = this.label(host, kind);
     const sealed = session && this.seal(label, authSession.parse(session));
     this.db.exec('SAVEPOINT pair_environment');
@@ -72,8 +73,8 @@ export class EnvironmentStore {
       this.save(host);
       this.db.prepare('DELETE FROM t3_route_sessions WHERE environment_id=? AND kind=?').run(host.id, kind);
       if (sealed) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, kind, sealed);
-      // Pairing this device again is the operator taking back a disconnect.
-      if (kind === 'local') this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'local_removed'").run();
+      // Pairing this device again is the operator taking back a disconnect. The server's own checks never are.
+      if (kind === 'local' && operator) this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'local_removed'").run();
       this.db.exec('RELEASE pair_environment');
     } catch (error) {
       this.db.exec('ROLLBACK TO pair_environment; RELEASE pair_environment');

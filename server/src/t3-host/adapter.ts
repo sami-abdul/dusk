@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { dispatchToT3Thread } from '../actions/t3-dispatch.js';
 import { isFile } from '../adapters/files.js';
+import { t3BaseDir } from '../adapters/t3-cli.js';
 import { localHistoryReadable } from '../adapters/t3-history.js';
 import { checkThreadExclusionStatus, getThreadTimelineMessagesWithMeta, runT3Sql } from '../collectors/t3.js';
 import { isExcludedThreadTitle, isOperatorRootThread, type ThreadOrigin } from '../config.js';
@@ -41,10 +42,7 @@ export async function discoverLocal(config: RuntimeConfig, signal: AbortSignal) 
   return { target: to, info };
 }
 
-/** The folder `t3 --base-dir` takes: T3 keeps its runtime state in `userdata` under it. */
-export function t3BaseDir(dataDir: string | undefined): string | null {
-  return dataDir && path.basename(dataDir) === 'userdata' ? path.dirname(dataDir) : null;
-}
+export { t3BaseDir } from '../adapters/t3-cli.js';
 
 /**
  * A short-lived pairing code for this device's T3, minted by its own `t3` command. Only a data folder
@@ -131,8 +129,11 @@ export class T3HostAdapter {
     const supported = info.capabilities?.peerLinks === true;
     if (supported === this.peerLinks) return;
     this.peerLinks = supported;
-    if (!supported) this.links = [];
-    else void this.refreshLinks(true);
+    if (!supported) {
+      const had = this.links.length > 0;
+      this.links = [];
+      if (had) this.event();
+    } else void this.refreshLinks(true);
   }
 
   /**

@@ -72,7 +72,7 @@ const timeZone = z
   .regex(/^[A-Za-z][A-Za-z0-9_+/-]*$/, 'Unknown time zone')
   .refine(isValidTimeZone, 'Unknown time zone');
 
-/** Quiet hours in the operator's own time zone. `timezone: null` reads the times as PKT. */
+/** Quiet hours in the operator's own time zone. `timezone: null` reads the times in the server's own zone. */
 export const quietHoursConfigSchema = z
   .object({
     enabled: z.boolean(),
