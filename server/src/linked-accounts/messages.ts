@@ -21,6 +21,7 @@ interface Inbound {
   id: string;
   sender: string;
   senderId?: string;
+  slackThreadTs?: string;
   recipient: string;
   from?: string;
   subject: string;
@@ -36,7 +37,12 @@ interface Page {
 
 const slackMessage = z.object({
   user: z.string().optional(), text: z.string().optional(), ts: z.string().regex(/^\d+\.\d+$/),
+  thread_ts: z.string().regex(/^\d+\.\d+$/).optional(), reply_count: z.number().optional(),
   bot_id: z.string().optional(), subtype: z.string().optional(),
+});
+const slackHistory = z.object({
+  messages: z.array(slackMessage), has_more: z.boolean().optional(),
+  response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
 });
 
 interface SlackPage {
@@ -44,53 +50,131 @@ interface SlackPage {
   cursor: string;
   offset: number;
   names: Map<string, string>;
+  retryAt: number;
+  olderOffsets: Map<string, number>;
+  joined: Set<string>;
+  threadCursors: Map<string, string>;
 }
 
-async function slack(read: Read, state: SlackPage): Promise<Page> {
+async function forReadBatch<T>(batch: T[], visit: (item: T) => Promise<void>) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(3, batch.length) }, async () => {
+    while (next < batch.length) await visit(batch[next++]);
+  }));
+}
+
+async function slack(read: Read, state: SlackPage, pending: CommsItem[], signal?: AbortSignal): Promise<Page> {
   const me = z.object({ user_id: z.string().min(1) }).parse(await read('auth.test')).user_id;
   const { channels, response_metadata } = z.object({
     response_metadata: z.object({ next_cursor: z.string().optional() }).optional(), channels: z.array(z.object({
-    id: z.string().regex(/^[DC][A-Z0-9]+$/), name: z.string().optional(),
-    is_im: z.boolean().optional(), is_member: z.boolean().optional(),
-  })) }).parse(await read('conversations.list?types=im,public_channel&exclude_archived=true&limit=200' +
+      id: z.string().regex(/^[DC][A-Z0-9]+$/), name: z.string().optional(),
+      is_im: z.boolean().optional(), is_member: z.boolean().optional(),
+    })),
+  }).parse(await read('conversations.list?types=im,public_channel&exclude_archived=true&limit=200' +
     (state.cursor ? '&cursor=' + encodeURIComponent(state.cursor) : '')));
   const items: Inbound[] = [];
-  // History is per conversation. Bound the fan-out on large teams and prefer direct messages.
+  const scanned: string[] = [];
   const joined = channels.filter(c => c.is_im || c.is_member).sort((a,b) => Number(!!b.is_im) - Number(!!a.is_im));
+  for (const channel of joined) state.joined.add(channel.id);
   const page = joined.slice(state.offset, state.offset + 10);
-  for (const channel of page) {
-    const { messages } = z.object({ messages: z.array(slackMessage) }).parse(
-      await read(`conversations.history?channel=${channel.id}&limit=15`));
-    for (const m of messages) {
-      if (m.user === me) break;
-      if (!m.user || !m.text || m.bot_id || m.subtype) continue;
-      if (!channel.is_im && !m.text.includes(`<@${me}>`)) continue;
-      if (!state.names.has(m.user)) {
-        // A missing profile or users:read permission must not suppress the actual message.
-        const result = await read('users.info?user=' + encodeURIComponent(m.user)).catch(() => null);
-        const profile = z.object({ user: z.object({
-          real_name: z.string().optional(), name: z.string().optional(),
-          profile: z.object({ display_name: z.string().optional(), real_name: z.string().optional() }).optional(),
-        }) }).safeParse(result);
-        const user = profile.data?.user;
-        const name = user?.profile?.display_name || user?.profile?.real_name || user?.real_name || user?.name;
-        if (name) state.names.set(m.user, name);
+  await forReadBatch(page, async channel => {
+    const history = slackHistory.parse(await read(`conversations.history?channel=${channel.id}&limit=15`));
+    const { messages } = history;
+    const partial = history.has_more || history.response_metadata?.next_cursor || messages.length >= 15;
+    // Slack history is newest first. Only an unthreaded DM can answer earlier asks
+    // across the conversation. A channel post never answers another thread.
+    const fromMe = (m: z.infer<typeof slackMessage>) => m.user === me && !m.bot_id &&
+      (m.subtype === 'file_share' || (m.text && (!m.subtype || m.subtype === 'thread_broadcast' || m.subtype === 'me_message')));
+    const own = messages.filter(fromMe);
+    const direct = channel.is_im && own.find(m => !m.thread_ts || m.thread_ts === m.ts);
+    const earlier = pending.filter(c => c.conversationKey === channel.id);
+    const replies = own.filter(m => m.thread_ts && m.thread_ts !== m.ts);
+    const missing = new Set<string>();
+    const checked = new Set<string>();
+    const answered = (ts: string, root = ts) => (direct && direct.ts > ts) ||
+      replies.some(r => r.thread_ts === root && r.ts > ts);
+    // Check at most two pages per thread per pass. Keep the cursor for busy threads.
+    const checkThread = async (root: string) => {
+      if (checked.has(root)) return;
+      checked.add(root);
+      const key = channel.id + ':' + root;
+      for (let page = 0; page < 2; page++) {
+        const cursor = state.threadCursors.get(key);
+        const result = await read(`conversations.replies?channel=${channel.id}&ts=${root}&limit=15` +
+          (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), true).catch(() => null);
+        signal?.throwIfAborted();
+        // Only thread_not_found means the ask is gone. A missing scope leaves it open.
+        if (result === undefined) missing.add(root);
+        const history = slackHistory.safeParse(result).data;
+        const next = history?.response_metadata?.next_cursor;
+        for (const r of history?.messages ?? []) {
+          if (fromMe(r) && r.thread_ts === root && r.ts !== root) replies.push(r);
+        }
+        if (!next || next === cursor) {
+          state.threadCursors.delete(key);
+          return;
+        }
+        state.threadCursors.set(key, next);
       }
+    };
+    if (channel.is_im && !partial) scanned.push(channel.id);
+    for (const m of messages) {
+      if (m.user === me || !m.user || !m.text || m.bot_id || (m.subtype && m.subtype !== 'thread_broadcast')) continue;
+      if (!channel.is_im && !m.text.includes(`<@${me}>`)) continue;
+      const root = m.thread_ts ?? m.ts;
+      if ((m.reply_count || root !== m.ts) && !answered(m.ts, root)) await checkThread(root);
+      if (answered(m.ts, root)) continue;
       items.push({
-        thread: channel.id, id: m.ts, sender: state.names.get(m.user) ?? m.user, senderId: m.user, recipient: channel.id,
+        thread: channel.id, id: m.ts, sender: m.user, senderId: m.user, recipient: channel.id,
+        slackThreadTs: root !== m.ts ? root : undefined,
         subject: channel.is_im ? 'Direct message' : '#' + (channel.name ?? channel.id),
         at: new Date(Number(m.ts) * 1000).toISOString(), text: m.text,
       });
-      break;
     }
-  }
-  const partial = state.cursor || state.offset || joined.length > page.length || response_metadata?.next_cursor;
+    // Rotate through one off-page thread per channel. A missing or unreadable
+    // thread stays open until we actually see our reply.
+    const older = earlier.flatMap(({ sourceMessageId: ts, linkedReply }) => {
+      const root = linkedReply?.slackThreadTs ?? ts;
+      return ts && root && !messages.some(m => m.ts === ts) && !answered(ts, root) ? [root] : [];
+    });
+    if (older.length && (!channel.is_im || partial)) {
+      const index = (state.olderOffsets.get(channel.id) ?? 0) % older.length;
+      await checkThread(older[index]);
+      signal?.throwIfAborted();
+      state.olderOffsets.set(channel.id, index + 1);
+    }
+    for (const old of earlier) {
+      const ts = old.sourceMessageId;
+      const root = old.linkedReply?.slackThreadTs ?? ts;
+      if (ts && root && (answered(ts, root) || missing.has(root) || messages.some(m => m.ts === ts))) scanned.push(old.id);
+    }
+  });
+  const missing = [...new Set(items.map(m => m.sender))].filter(id => !state.names.has(id));
+  await forReadBatch(missing, async id => {
+    const result = await read('users.info?user=' + encodeURIComponent(id)).catch(() => null);
+    const profile = z.object({ user: z.object({
+      real_name: z.string().optional(), name: z.string().optional(),
+      profile: z.object({ display_name: z.string().optional(), real_name: z.string().optional() }).optional(),
+    }) }).safeParse(result);
+    const user = profile.data?.user;
+    const name = user?.profile?.display_name || user?.profile?.real_name || user?.real_name || user?.name;
+    if (name) state.names.set(id, name);
+  });
+  for (const item of items) item.sender = state.names.get(item.sender) ?? item.sender;
+  signal?.throwIfAborted();
   state.offset += page.length;
   if (state.offset >= joined.length) {
     state.cursor = response_metadata?.next_cursor ?? '';
     state.offset = 0;
+    // Membership is authoritative only after a complete walk of the channel list.
+    if (!state.cursor) {
+      for (const row of pending) {
+        if (row.conversationKey && !state.joined.has(row.conversationKey)) scanned.push(row.id);
+      }
+      state.joined.clear();
+    }
   }
-  return { items, scanned: partial ? page.map(c => c.id) : undefined };
+  return { items, scanned };
 }
 
 const email = z.object({ address: z.string().email() });
@@ -104,13 +188,13 @@ async function missive(read: Read): Promise<Page> {
     id: z.string().regex(/^[a-zA-Z0-9-]+$/), messages_count: z.number().optional(),
   })) }).parse(await read('conversations?inbox=true&limit=10'));
   const items: Inbound[] = [];
-  for (const c of conversations.slice(0, 10)) {
-    if (c.messages_count === 0) continue;
+  await forReadBatch(conversations.slice(0, 10), async c => {
+    if (c.messages_count === 0) return;
     const { messages } = z.object({ messages: z.array(z.unknown()) }).parse(
       await read(`conversations/${c.id}/messages?limit=1`));
     // Only inbound email. A teammate's outgoing message has an author.
     const parsed = missiveMessage.safeParse(messages[0]);
-    if (!parsed.success) continue;
+    if (!parsed.success) return;
     const m = parsed.data;
     items.push({
       thread: c.id, id: m.id, sender: m.from_field.address,
@@ -118,7 +202,7 @@ async function missive(read: Read): Promise<Page> {
       from: m.to_fields.length === 1 ? m.to_fields[0].address : undefined,
       subject: m.subject ?? '', text: m.preview, at: new Date(m.delivered_at * 1000).toISOString(),
     });
-  }
+  });
   return { items, scanned: conversations.length >= 10 ? conversations.slice(0, 10).map(c => c.id) : undefined };
 }
 
@@ -157,7 +241,7 @@ async function outlook(read: Read): Promise<Page> {
 function messageItem(id: Provider, generation: number, m: Inbound): LinkedItem | null {
   if (!m.text.trim() || m.subject.length > 296 || /[\r\n]/.test(m.subject)) return null;
   const reply: Reply = {
-    connectorId: id, generation, recipient: m.recipient, from: m.from,
+    connectorId: id, generation, recipient: m.recipient, from: m.from, slackThreadTs: m.slackThreadTs,
     subject: id === 'slack' ? m.subject : /^re:/i.test(m.subject) ? m.subject : 'Re: ' + m.subject,
   };
   // Reconnecting cannot turn an answered message into a new ask. Session checks live on the
@@ -219,28 +303,38 @@ export function messageReaders(
 ): Record<Provider, LinkedReader> {
   let slackPage: SlackPage | undefined;
   const offsets = { missive: 0, 'outlook-zoho': 0 };
-  const reader = (id: Provider, collect: (read: Read) => Promise<Page>): LinkedReader => async (cred, ctx) => {
+  const reader = (id: Provider, collect: (read: Read, signal?: AbortSignal) => Promise<Page>): LinkedReader => async (cred, ctx) => {
     const generation = generationOf(id);
     let authFailed = false;
     try {
       const read: Read = async (path, allowMissing) => {
-        if (!cred.token || generation !== generationOf(id)) throw new Error();
+        ctx.signal?.throwIfAborted();
+        if (!cred.token || generation !== generationOf(id) || authFailed) throw new Error();
+        if (id === 'slack' && slackPage && slackPage.retryAt > Date.now()) throw new Error();
         const res = await ctx.http({
           url: messageServices[id] + path, method: path === 'auth.test' ? 'POST' : 'GET', headers: { Authorization: `Bearer ${cred.token}` },
         });
-        if (allowMissing && res.status === 404) return undefined;
+        if (id === 'slack' && slackPage && slackPage.generation === generation &&
+            (res.status === 429 || (res.body as { error?: string } | null)?.error === 'ratelimited')) {
+          slackPage.retryAt = Math.max(slackPage.retryAt, Date.now() + (res.retryAfterMs || 60_000));
+          throw new Error();
+        }
+        if (allowMissing && id === 'slack' && res.status === 200 &&
+            (res.body as { error?: string } | null)?.error === 'thread_not_found') return undefined;
+        if (allowMissing && id !== 'slack' && res.status === 404) return undefined;
         authFailed ||= refused(id, res);
         if (res.status !== 200 || (id === 'slack' && slackProbeVerdict(JSON.stringify(res.body)).kind !== 'ok')) {
           throw new Error();
         }
         return res.body;
       };
-      const { items, scanned } = await collect(read);
+      const { items, scanned } = await collect(read, ctx.signal);
+      ctx.signal?.throwIfAborted();
       if (scanned) {
         const pending = openMessages().filter(row => row.linkedReply?.connectorId === id && row.state === 'needs_reply');
         // Never query a previous account's message IDs with a replacement account's credentials.
         for (const row of pending) {
-          if (row.linkedReply?.generation !== generation && row.conversationKey) scanned.push(row.conversationKey);
+          if (row.linkedReply?.generation !== generation && row.conversationKey) scanned.push(id === 'slack' ? row.id : row.conversationKey);
         }
         if (id !== 'slack') {
           try {
@@ -252,7 +346,7 @@ export function messageReaders(
           }
         }
       }
-      if (authFailed || generation !== generationOf(id)) throw new Error();
+      if (authFailed || generation !== generationOf(id) || (id === 'slack' && slackPage && slackPage.retryAt > Date.now())) throw new Error();
       return { items: items.map(m => messageItem(id, generation, m)).filter(m => m !== null), scanned };
     } catch {
       return authFailed && generation === generationOf(id)
@@ -260,14 +354,22 @@ export function messageReaders(
     }
   };
   return {
-    slack: reader('slack', async read => {
+    slack: reader('slack', async (read, signal) => {
       const generation = generationOf('slack');
-      if (slackPage?.generation !== generation) slackPage = { generation, cursor: '', offset: 0, names: new Map() };
+      if (slackPage?.generation !== generation) {
+        slackPage = {
+          generation, cursor: '', offset: 0, names: new Map(), retryAt: 0,
+          olderOffsets: new Map(), joined: new Set(), threadCursors: new Map(),
+        };
+      }
+      const page = slackPage;
       try {
-        return await slack(read, slackPage);
+        const pending = openMessages().filter(c => c.linkedReply?.connectorId === 'slack' &&
+          c.linkedReply.generation === generation && c.state === 'needs_reply');
+        return await slack(read, page, pending, signal);
       } catch (error) {
         // Cursors may expire between polls. Restart listing with the next sync.
-        slackPage = undefined;
+        if (!signal?.aborted && slackPage === page && page.retryAt <= Date.now()) slackPage = undefined;
         throw error;
       }
     }),

@@ -222,6 +222,82 @@ describe('linked-account readers', () => {
 describe('linked-account feed', () => {
   const route = () => ({ mode: 'all' as const, workspaceIds: [], updatedAt: null });
 
+  it('allows a paged code host to finish several reads under its total deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const feed = collectLinkedAccounts({ workspaces: [] }, {
+        credentials: { list: () => [cred('github')] },
+        readers: { github: async (_, ctx) => {
+          for (let i = 0; i < 7; i++) await ctx.ghApi('fake');
+          return { items: [] };
+        } },
+        knownConnectorIds: ['github'], signInAlerts: () => [], route,
+        ghApi: async () => { await new Promise(resolve => setTimeout(resolve, 800)); return null; },
+      });
+      await vi.advanceTimersByTimeAsync(6000);
+      expect([...(await feed).settledConnectorIds]).toEqual(['github']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops a timed-out read if Slack changed accounts while the history was pending', async () => {
+    vi.useFakeTimers();
+    const slow = Promise.withResolvers<{ items: [], authFailed: boolean }>();
+    try {
+      let generation = 1;
+      const started = Promise.withResolvers<void>();
+      const feed = collectLinkedAccounts({ workspaces: [] }, {
+        credentials: { list: () => [cred('slack', { generation })] },
+        readers: { slack: async () => { started.resolve(); return slow.promise; } },
+        knownConnectorIds: ['slack'], signInAlerts: () => [], route, generation: () => generation,
+      });
+      await started.promise;
+      generation++;
+      await vi.advanceTimersByTimeAsync(4100);
+      const result = await feed;
+      expect(result.changedConnectorIds.has('slack')).toBe(true);
+      expect(result.generations.has('slack')).toBe(false);
+      expect(result.health).toEqual([]);
+      expect(result.settledConnectorIds.has('slack')).toBe(false);
+      expect(result.scanned?.has('slack')).toBe(false);
+      slow.resolve({ items: [], authFailed: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result.alertCards).toEqual([]);
+      expect(result.cards).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives the whole account one deadline, keeps its cards and lets another account succeed', async () => {
+    vi.useFakeTimers();
+    try {
+      const http = vi.fn(async () => {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        return { status: 200, body: {} };
+      });
+      const feed = collectLinkedAccounts({ workspaces: [] }, {
+        credentials: { list: () => [cred('slack'), cred('missive')] },
+        readers: {
+          slack: async (_, ctx) => {
+            for (let i = 0; i < 5; i++) await ctx.http({ method: 'GET', url: 'https://fake.invalid/', headers: {} });
+            return { items: [] };
+          },
+          missive: async () => ({ items: [] }),
+        },
+        knownConnectorIds: ['slack', 'missive'], signInAlerts: () => [], route, http, ghApi: noGh,
+      });
+      await vi.advanceTimersByTimeAsync(16000);
+      const result = await feed;
+      expect([...result.settledConnectorIds]).toEqual(['missive']);
+      expect(result.health.find(h => h.id === 'linked:slack')?.summary).toContain('timed out');
+      expect(http.mock.calls.length).toBeLessThan(5);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a refused account keeps its cards, raises one sign-in alert and tells the connector store', async () => {
     const failed: string[] = [];
     const { http } = fakeHttp(() => ({ status: 403, body: null }));
