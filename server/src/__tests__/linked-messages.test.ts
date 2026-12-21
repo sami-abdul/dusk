@@ -10,6 +10,7 @@ const subject = 'Review date';
 const ids = ['slack', 'missive', 'outlook-zoho'] as const;
 const reply = '  Thursday <3 & Friday.\nPlease confirm.  ';
 function fakeRead(url: string): LinkedHttpResponse {
+  if (url.includes('conversations.replies')) return { status: 200, body: { ok: true, messages: [] } };
   if (url.includes('users.info')) return { status: 200, body: { ok: true, user: { profile: { display_name: 'Teammate' } } } };
   if (url.endsWith('auth.test')) return { status: 200, body: { ok: true, user_id: 'U1' } };
   if (url.includes('conversations.list')) return { status: 200, body: { ok: true, channels: [
@@ -786,7 +787,7 @@ describe('Slack catch-up', () => {
         },
       });
     };
-    await pass();
+    (await pass()).afterStored?.();
     burst = true;
     expect((await pass(true)).error).toBeTruthy();
     expect((await pass()).items).toHaveLength(1);
@@ -810,6 +811,111 @@ describe('Slack catch-up', () => {
       expect(open()).toEqual([msg(2).ts]);
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  it('replays a backlog page when the full pass fails before storing cards', async () => {
+    let burst = false;
+    const { sync } = await slack(q => {
+      if (!burst) return { messages: [msg(0, 'U2', 'noise')] };
+      if (q.has('cursor')) return { messages: [msg(1), msg(0, 'U2', 'noise')] };
+      return { messages: [msg(2, 'U2', 'noise')], response_metadata: { next_cursor: 'older' } };
+    });
+    await sync.syncNow(false);
+    burst = true;
+    const t3 = await import('../collectors/t3.js');
+    const spy = vi.spyOn(t3, 'collectFromT3').mockRejectedValueOnce(new Error('failed snapshot'));
+    try {
+      await expect(sync.syncNow(false)).rejects.toThrow('failed snapshot');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(open()).toEqual([]);
+    await sync.syncNow(false);
+    expect(open()).toEqual([msg(1).ts]);
+  });
+
+  it('gives a deferred name a full turn even with consistently slow histories', async () => {
+    const { sync, read } = await slack(async () => {
+      await new Promise(resolve => setTimeout(resolve, 2800));
+      return { messages: [msg(0)] };
+    });
+    const base = read.getMockImplementation()!;
+    read.mockImplementation(async url => {
+      if (url.includes('users.info')) await new Promise(resolve => setTimeout(resolve, 1200));
+      return base(url);
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      for (let i = 0; i < 2; i++) {
+        const pass = sync.syncNow(false);
+        await vi.advanceTimersByTimeAsync(4100);
+        await pass;
+      }
+      expect(open()).toEqual([msg(0).ts]);
+      expect(instance.store.listComms()[0].contact).toBe('Teammate');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds replies across the whole account and gives every busy channel a turn', async () => {
+    const channels = Array.from({ length: 10 }, (_, i) => 'C' + i);
+    const touched = new Set<string>();
+    const { sync, read } = await slack(() => ({
+      messages: Array.from({ length: 5 }, (_, i) => ({ ...msg(5-i), reply_count: 1 })),
+    }), q => {
+      touched.add(q.get('channel')!);
+      return { messages: [] };
+    }, channels);
+    for (let i = 0; i < 5; i++) {
+      read.mockClear();
+      await sync.syncNow(false);
+      expect(read.mock.calls.filter(([url]) => url.includes('conversations.replies')).length).toBeLessThanOrEqual(4);
+    }
+    expect(touched.size).toBe(10);
+  });
+
+  it('leaves an idle answered thread alone until Slack reports a later reply', async () => {
+    let followUp = false;
+    const root = msg(0);
+    const { sync, read } = await slack(() => ({ messages: [{
+      ...root, reply_count: followUp ? 2 : 1, latest_reply: msg(followUp ? 2 : 1).ts,
+    }] }), () => ({ messages: [
+      { ...msg(1, 'U1', 'Yes'), thread_ts: root.ts },
+      ...(followUp ? [{ ...msg(2), thread_ts: root.ts }] : []),
+    ] }));
+    await sync.syncNow(false);
+    expect(open()).toEqual([]);
+    read.mockClear();
+    await sync.syncNow(false);
+    expect(read.mock.calls.some(([url]) => url.includes('conversations.replies'))).toBe(false);
+    followUp = true;
+    await sync.syncNow(false);
+    expect(open()).toEqual([msg(2).ts]);
+  });
+
+  it('delivers deferred unanswered mentions after their roots move off the first page', async () => {
+    let burst = true;
+    const { sync } = await slack(() => ({ has_more: true,
+      messages: burst ? Array.from({ length: 6 }, (_, i) => ({ ...msg(10-i), reply_count: 1 })) : [],
+    }), q => ({ messages: [{ ...msg(20, 'U3', 'A teammate'), thread_ts: q.get('ts') }] }));
+    await sync.syncNow(false);
+    expect(open()).toHaveLength(4);
+    burst = false;
+    await sync.syncNow(false);
+    expect(open()).toHaveLength(6);
+  });
+
+  it('does not publish unchecked mentions from a burst of already answered threads', async () => {
+    const messages = Array.from({ length: 6 }, (_, i) => ({ ...msg(10-i), reply_count: 1 }));
+    const { sync, store } = await slack(() => ({ messages }), q => ({
+      messages: [{ ...msg(20, 'U1', 'Done'), thread_ts: q.get('ts') }],
+    }));
+    for (let i = 0; i < 3; i++) {
+      await sync.syncNow(false);
+      expect(open()).toEqual([]);
+      expect(store.listCards('open').filter(c => c.kind === 'linked_item')).toHaveLength(0);
     }
   });
 

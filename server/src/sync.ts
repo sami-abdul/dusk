@@ -2092,6 +2092,8 @@ export class SyncEngine {
       });
     }
     if (linkedRes) {
+      // A failure before these writes must leave the reader at its previous page.
+      linkedRes.afterStored?.();
       this.store.resolveStaleLinkedItems(
         linkedRes.seenFingerprints,
         linkedRes.settledConnectorIds

@@ -73,6 +73,8 @@ export interface LinkedItem {
 }
 
 export interface LinkedReadResult {
+  /** Acknowledge reader progress only after sync stores the rows and cards. */
+  afterStored?: () => void;
   /** A partial read can only resolve these conversation keys or individual Comms IDs. */
   scanned?: string[];
   items: LinkedItem[];
