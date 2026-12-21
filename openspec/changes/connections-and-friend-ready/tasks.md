@@ -101,3 +101,4 @@
 - [x] 11.1 Give a failed run's card no summary or body from another run's FAILED report: the run's own report, or an untied one until the store shows another run holds it, else "Run failed", with tests on a paired machine and on the upgrade from `main`
 - [x] 11.2 On an install not bound yet, treat the operator's deletion of the placeholder as removing this device, so it never rejoins on its own under the ID T3 writes later, and let the operator's own pairing of this device clear both marks, with a test
 - [x] 11.3 Before setup, read quiet hours as setup's default night, 22:00 to 08:00, in the host's own zone instead of 22:00 to 07:00 in Karachi, keeping hours `workspaces.json` names, with a test
+- [x] 11.4 Run the server suite with an empty home folder and none of the T3 or inbox variables, so no test reads this host's settings, trackers, kit or T3, and give the source-closure test its reads in process so its pace no longer hangs on starting 45 processes

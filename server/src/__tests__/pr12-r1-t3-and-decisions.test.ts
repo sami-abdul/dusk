@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as dispatch from '../actions/t3-dispatch.js';
+import * as history from '../adapters/t3-history.js';
 import {
   checkLiveT3ThreadAskState,
   classifyDefaultAction,
@@ -5140,6 +5141,19 @@ if (args[0] === 'sql') {
       const sendSpy = vi
         .spyOn(dispatch, 'dispatchToT3Thread')
         .mockResolvedValue({ ok: true, stdout: JSON.stringify({ messageId: 'ok-1' }), stderr: '' });
+      // The fake reader's answer, given in this process: started as a process per read, its 45 reads
+      // took 3 seconds on an idle host and passed the test's 5 second bound on a busy one.
+      const readSpy = vi.spyOn(history, 'runReader').mockImplementation(async (_config, args) => {
+        const db = new DatabaseSync(file('statev2.sqlite'), { readOnly: true });
+        try {
+          const rows = db.prepare(String(args.at(-1))).all();
+          return { code: rows.length === 0 ? 1 : 0, stdout: JSON.stringify(rows), stderr: '', failure: null };
+        } catch (error) {
+          return { code: 1, stdout: '', stderr: String(error), failure: null };
+        } finally {
+          db.close();
+        }
+      });
       const server = await createApp({
         configOverride: config,
         dbPath: file('inbox.db'),
@@ -5266,6 +5280,7 @@ if (args[0] === 'sql') {
         expect(liveReplyRes.statusCode).toBe(409);
       } finally {
         sendSpy.mockRestore();
+        readSpy.mockRestore();
         await server.app.close();
         projDb.close();
         fs.rmSync(tmpDir, { recursive: true, force: true });
