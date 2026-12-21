@@ -105,7 +105,8 @@ describe('the setup flow', () => {
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS));
     // One draft save: the step and the smart default together.
     expect(sent('PATCH /api/onboarding/state')).toEqual([
-      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, expectedVersion: 1 },
+      // A preselection is not agreed to, so it carries no consent.
+      { currentStep: 2, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: false, expectedVersion: 1 },
     ]);
 
     await call(byType(flow.view(), ConnectT3Step).onContinue);
@@ -122,6 +123,8 @@ describe('the setup flow', () => {
     expect(commit).toEqual({
       preferences: {
         maintenanceModel: scanResult().maintenance.smartDefault,
+        // The plan and the sentence on what tidying sends were on screen when Import was pressed.
+        maintenanceConsent: true,
         quietHours: { enabled: true, start: '22:00', end: '08:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone },
         alerts: { humanBlockingAsks: true, urgentFailures: true, routineAgentTurnsMuted: true },
         workspaceOverrides: [{ clusterId: 'ws:design-system', mergeInto: 'ws:payments-api' }],
@@ -134,6 +137,59 @@ describe('the setup flow', () => {
     const before = sent('PATCH /api/onboarding/state').length;
     await act(async () => vi.advanceTimersByTime(SAVE_DELAY_MS * 4));
     expect(sent('PATCH /api/onboarding/state')).toHaveLength(before);
+  });
+
+  it('records no consent when the plan was not on screen as the person left the import step', async () => {
+    vi.useFakeTimers();
+    let release!: (res: Response) => void;
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      // The scan is still reading when the person presses Continue on the import step.
+      'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto(), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    expect((byType(flow.view(), ImportPreviewStep).scan as { status: string }).status).not.toBe('ready');
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    expect(step(flow)).toBe(4);
+    // The plan arrives later and is preselected, but nobody saw it next to what tidying sends.
+    release(reply({ ok: true, preview: scanResult() }));
+    await settle();
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect(commit.preferences).toMatchObject({ maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: false });
+  });
+
+  it('clears consent carried over from an earlier pass when the plan is not on screen this time', async () => {
+    vi.useFakeTimers();
+    let release!: (res: Response) => void;
+    route({
+      'PATCH /api/onboarding/state': () => reply({ ok: true, state: stateDto({ status: 'in_progress' }) }),
+      'POST /api/onboarding/scan-preview': () => new Promise<Response>((resolve) => { release = resolve; }),
+      'POST /api/onboarding/complete': () => reply({ ok: true, state: completed, applied: true, applyError: null }),
+    });
+    const agreed = { ...stateDto().preferences, maintenanceModel: scanResult().maintenance.smartDefault, maintenanceConsent: true };
+    const flow = await mount(() => OnboardingFlow({
+      mode: 'first-run', state: stateDto({ preferences: agreed }), dark: false, onToggleTheme, onDone: (r) => done.push(r),
+      thisDevice: { name: 'build-host', status: 'online' },
+    }));
+    await call(byType(flow.view(), SampleInboxStep).onContinue);
+    await call(byType(flow.view(), ConnectT3Step).onContinue);
+    await call(byType(flow.view(), ImportPreviewStep).onContinue);
+    release(reply({ ok: true, preview: scanResult() }));
+    await settle();
+    await call(byType(flow.view(), ConnectorsStep).onContinue);
+    await call(byType(flow.view(), QuietHoursMobileStep).onFinish);
+    await settle();
+    const [commit] = sent('POST /api/onboarding/complete');
+    expect((commit as { preferences: unknown }).preferences).toMatchObject({ maintenanceConsent: false });
   });
 
   it('replays without saving anything', async () => {

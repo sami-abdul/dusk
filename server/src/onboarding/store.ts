@@ -123,6 +123,8 @@ export function coercePreferences(raw: unknown): OnboardingPreferences {
   const overrides = workspaceOverridesSchema.safeParse(source.workspaceOverrides ?? []);
   return {
     maintenanceModel: maintenance.success ? maintenance.data : null,
+    // Only a record that says so carries consent, and only with a plan.
+    maintenanceConsent: source.maintenanceConsent === true && maintenance.success && maintenance.data !== null,
     quietHours: quiet.success ? quiet.data : defaults.quietHours,
     alerts: alerts.success ? alerts.data : defaults.alerts,
     workspaceOverrides: overrides.success ? overrides.data : [],

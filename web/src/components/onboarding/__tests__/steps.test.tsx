@@ -92,7 +92,7 @@ describe('screen 3: import preview', () => {
     expect(html).not.toContain('subagents');
     expect(html).not.toContain('Read-only until you send');
     expect(html).toContain('Rename or merge below');
-    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', '82% left', '12% left', 'Recommended', 'Background tidying', 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans']) {
+    for (const label of ['Payments API', 'Mobile Checkout', 'Design System', '82% left', '12% left', 'Recommended', 'Background tidying', 'Tidying sends the text of waiting messages to the plan you pick, and to another of your plans when that one can&#x27;t run.']) {
       expect(html).toContain(label);
     }
     expect(html).toContain('closes reviews of pull requests that merged or closed');

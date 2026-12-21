@@ -79,6 +79,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
 export function preferencesPatch(prefs: OnboardingPreferences): OnboardingPreferencesPatch {
   return {
     maintenanceModel: prefs.maintenanceModel,
+    maintenanceConsent: prefs.maintenanceConsent,
     quietHours: { ...prefs.quietHours },
     alerts: { ...prefs.alerts },
     workspaceOverrides: prefs.workspaceOverrides.map((o) => ({ ...o })),

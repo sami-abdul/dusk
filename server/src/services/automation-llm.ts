@@ -10,7 +10,14 @@ import { resolveProviderHomePath } from './provider-catalog.js';
 
 export const EFFORT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/;
 
-export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string };
+/**
+ * A failed call. `refused` marks a call the send check stopped before any process started: the run
+ * ends quietly with the reason, it is not an error.
+ */
+export type LlmResult<T> = { ok: true; data: T } | { ok: false; error: string; refused?: true };
+
+/** Why a call may not go out now, or null when it may. Called right before the process starts. */
+export type SendCheck = () => string | null;
 
 function execute(binary: string, args: string[], env: NodeJS.ProcessEnv, prompt: string, signal?: AbortSignal) {
   return new Promise<string>((resolve, reject) => {
@@ -30,7 +37,8 @@ export async function runStructuredLlm<T>(
   prompt: string,
   schema: Record<string, unknown>,
   validator: z.ZodType<T>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  allow?: SendCheck
 ): Promise<LlmResult<T>> {
   const { provider, model, effort } = settings;
   if (!isValidProviderOrModel(model) || (effort && !EFFORT_PATTERN.test(effort))) {
@@ -38,8 +46,8 @@ export async function runStructuredLlm<T>(
   }
   // Checked again here, at the moment of running: the T3 folder may have moved to another profile
   // since the plan was picked, and that profile's account must not read this inbox's conversations.
-  const refused = t3ProfileProblem(config);
-  if (refused) return { ok: false, error: refused };
+  const refused = t3ProfileProblem(config) ?? allow?.() ?? null;
+  if (refused) return { ok: false, error: refused, refused: true };
   const profile = resolveProviderHomePath(config, provider);
   if (!profile?.binaryPath || !['claudeAgent', 'claude', 'codex'].includes(profile.driver)) {
     return { ok: false, error: 'The selected automation provider is unavailable or unsupported.' };
@@ -65,6 +73,10 @@ export async function runStructuredLlm<T>(
       args = ['--print', '--output-format', 'json', '--json-schema', schemaJson,
         '--tools', '', '--model', model, ...(effort ? ['--effort', effort] : [])];
     }
+    // The last check, after every await of the preparation: the T3 folder is read again, since it may
+    // have been replaced while the schema was written, then the caller's own check runs.
+    const late = (signal?.aborted ? 'Automation was interrupted.' : null) ?? t3ProfileProblem(config) ?? allow?.() ?? null;
+    if (late) return { ok: false, error: late, refused: true };
     const raw = await execute(profile.binaryPath, args, env, prompt, signal);
     try {
       const envelope = JSON.parse(raw);
