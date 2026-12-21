@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
+import { hasWhatsAppMedia, isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
@@ -534,11 +534,12 @@ export function messagesForAttention<T extends { text: string; isOperator?: bool
 }
 
 /**
- * Whether a message from the user can answer anything. A sticker or other note with no words says
+ * Whether a message from the user can answer anything. A sticker or a vault log's stub says
  * nothing, so the rules here and the tidy-up's model gate both look past it.
  */
 export function countsAsUserAnswer(message: { isOperator: boolean; text: string }): boolean {
-  return message.isOperator && !isBridgeStubText(message.text);
+  // A voice note or photo the user sends is an answer; a sticker or a vault log's stub is not.
+  return message.isOperator && (hasWhatsAppMedia(message.text) || !isBridgeStubText(message.text));
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {

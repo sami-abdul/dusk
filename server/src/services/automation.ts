@@ -561,7 +561,8 @@ export function buildReconcileCommsEvidence(item: CommsItem): ReconcileCommsEvid
   const unansweredFrom = msgs.findLastIndex(countsAsUserAnswer) + 1;
   const unreadMedia =
     isWhatsAppMacConversation(item.conversationKey) &&
-    msgs.slice(unansweredFrom).some((m) => !m.isOperator && hasWhatsAppMedia(m.text ?? ''));
+    // A sticker from the user after the last real answer is not one either, so the model never reads it as one.
+    msgs.slice(unansweredFrom).some((m) => m.isOperator || hasWhatsAppMedia(m.text ?? ''));
   return {
     complete: !omittedInbound && !truncatedText && !unreadMedia,
     messages: formatted,
