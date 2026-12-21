@@ -353,8 +353,17 @@ export class OnboardingScanner {
       else clusters.set(cluster.id, { ...cluster, projects: new Set<string>() });
     }
     if (machineClusters.clusters.length) {
-      const names = others.map((m) => m.label.trim() || 'A paired machine');
+      const shown = new Set(machineClusters.clusters.map((c) => c.id));
+      const names = others.filter((m) => shown.has(clusterIdFor(m.label.trim() || UNSORTED_LABEL)))
+        .map((m) => m.label.trim() || 'A paired machine');
       notes.push(`Includes the threads of ${names.join(', ')}, one workspace per machine.`);
+    }
+    // A paired machine still connecting has sent no threads yet: say so, as the scan without the reader does.
+    const waiting = (this.deps.machineThreads?.() ?? [])
+      .filter((m) => !m.off && !m.thisDevice && !m.connected && m.threads.length === 0)
+      .map((m) => m.label.trim() || 'A paired machine');
+    if (waiting.length) {
+      notes.push(`${waiting.join(', ')} ${waiting.length === 1 ? 'has' : 'have'} not sent ${waiting.length === 1 ? 'its' : 'their'} threads yet. Scan again to include them.`);
     }
     const list = sortClusters(
       [...clusters.values()].map(({ projects, ...cluster }) => ({ ...cluster, projectCount: projects.size }))

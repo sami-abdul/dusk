@@ -48,6 +48,8 @@ export function parseTailnetPeers(raw: unknown): TailnetPeer[] {
     const p = peer.safeParse(entry);
     if (!p.success || !p.data.Online) continue;
     const name = p.data.DNSName.replace(/\.$/, '').toLowerCase();
+    // Mullvad exit nodes show as hundreds of online peers and run no T3: they would fill the cap below.
+    if (name.endsWith('.mullvad.ts.net')) continue;
     const dnsName = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.ts\.net$/.test(name) ? name : null;
     const ip = p.data.TailscaleIPs.find((value) => isIPv4(value)) ?? null;
     if (!dnsName && !ip) continue;

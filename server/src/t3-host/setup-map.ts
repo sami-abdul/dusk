@@ -137,7 +137,10 @@ export function buildSetupMap(input: {
       routes: m.routes.map((r) => ({ kind: r.kind, origin: r.origin })),
     });
   }
-  for (const m of input.machines) {
+  // This device's links first, so a machine it links to keeps its Pair button even when another
+  // paired machine, listed earlier, links to it too.
+  const linking = [...input.machines].sort((a, b) => Number(b.thisDevice) - Number(a.thisDevice));
+  for (const m of linking) {
     for (const link of m.linkedEnvironments) {
       if (out.has(link.environmentId)) continue;
       out.set(link.environmentId, {

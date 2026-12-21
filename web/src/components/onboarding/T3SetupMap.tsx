@@ -12,6 +12,9 @@ export interface SetupMapApi {
   pair: (input: PairRequest) => Promise<unknown>;
 }
 
+/** How often the open screen reads the map again. */
+export const MAP_RECHECK_MS = 5_000;
+
 /** Sent on `window` after a pairing here, so the rest of setup reads the machine list again. */
 export const MACHINES_CHANGED = 'dusk:environments-changed';
 
@@ -43,7 +46,12 @@ function pairingAddress(machine: SetupMapMachine): string | null {
  * servers on the tailnet once the user asks Dusk to look. A machine this device's T3 links to pairs
  * with one press; any other pairs with a code from its own T3. With `readOnly` it only shows.
  */
-export function T3SetupMap({ api = environmentsApi, readOnly = false }: { api?: SetupMapApi; readOnly?: boolean }) {
+export function T3SetupMap({ api = environmentsApi, readOnly = false, refreshKey = '' }: {
+  api?: SetupMapApi;
+  readOnly?: boolean;
+  /** Changes when the machine list changes, such as when this device finishes pairing, so the map reads again. */
+  refreshKey?: string;
+}) {
   const [map, setMap] = useState<SetupMap | null>(null);
   const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -56,14 +64,20 @@ export function T3SetupMap({ api = environmentsApi, readOnly = false }: { api?: 
     return () => void (alive.current = false);
   }, []);
 
-  // Read once when the screen opens. A caller that passes a new `api` on each render reads no more.
+  // Read when the screen opens and when the machine list changes. A caller that passes a new `api`
+  // on each render reads no more.
   const apiRef = useRef(api);
   apiRef.current = api;
   useEffect(() => {
-    apiRef.current.setupMap().then((next) => alive.current && setMap(next), () => {
+    const read = () => apiRef.current.setupMap().then((next) => alive.current && setMap(next), () => {
       // The map is a guide. Without it, setup still pairs this device and moves on.
     });
-  }, []);
+    void read();
+    // Links and online states change on their own, such as T3's links arriving after this device
+    // connects, so the map is read again every few seconds while the screen is open.
+    const timer = setInterval(() => void read(), MAP_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [refreshKey]);
 
   const paired = (next: SetupMap | null, label: string) => {
     if (!alive.current) return;

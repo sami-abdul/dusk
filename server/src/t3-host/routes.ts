@@ -384,7 +384,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     const local = await discover(abort);
     if (!local) throw new HostError('Start T3 on this device and try again.', 503);
     const scopes = ['orchestration:read', 'access:write'] as const;
-    const session = await exchange(local.target, await mint(scopes, abort), abort, undefined, scopes);
+    // The operator's press is not the server's own check: it leaves that check's five-minute wait as it was.
+    const before = mintedAt;
+    let code: string;
+    try {
+      code = await mint(scopes, abort);
+    } finally {
+      mintedAt = before;
+    }
+    const session = await exchange(local.target, code, abort, undefined, scopes);
     const answer = await callOnce(local.target, session, local.info.environmentId, 'peerLinks.pairClient', { environmentId: id }, abort);
     const { credential, urls } = readPairClient(answer, id);
     let last: unknown = new HostError('T3 gave no address to pair over. Pair it with a code from its T3 instead.', 409);

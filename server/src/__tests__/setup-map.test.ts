@@ -29,6 +29,7 @@ describe('Tailnet scan', () => {
       b: { HostName: 'phone', DNSName: 'phone.example.ts.net.', TailscaleIPs: ['100.64.0.3'], Online: false },
       c: { HostName: 'odd', DNSName: 'bad name', TailscaleIPs: ['100.64.0.4'], Online: true },
       d: { HostName: 'lab', DNSName: 'lab.example.ts.net.', TailscaleIPs: ['100.64.0.5'], Online: true },
+      e: { HostName: 'se-sto-wg-001', DNSName: 'se-sto-wg-001.mullvad.ts.net.', TailscaleIPs: ['100.64.0.6'], Online: true },
     },
   };
 
@@ -98,6 +99,19 @@ describe('The map', () => {
       ['new', 'tailnet', false, true, false, null],
     ]);
     expect(map.machines[2].routes).toEqual([{ kind: 'tailscale', origin: 'https://lab.example.ts.net' }]);
+  });
+
+  it('offers Pair through T3 for a machine this device links to, even when a paired machine listed first links to it too', () => {
+    const map = buildSetupMap({
+      thisDeviceId: 'here', thisDeviceName: 'laptop', scannedAt: null,
+      machines: [
+        machine({ id: 'srv', name: 'Server', linkedEnvironments: [{ environmentId: 'lab', label: 'Lab', status: 'reachable', routeHints: [] }] }),
+        machine({ id: 'here', name: 'Laptop', thisDevice: true, linkedEnvironments: [{ environmentId: 'lab', label: 'Lab', status: 'reachable', routeHints: [] }] }),
+      ],
+      found: [],
+    });
+    expect(map.machines.find((m) => m.environmentId === 'lab')).toMatchObject({ pairThroughT3: true });
+    expect(map.machines.find((m) => m.environmentId === 'lab')?.via).toBeUndefined();
   });
 
   it('shows this device unpaired when it is not in Connections yet', () => {
