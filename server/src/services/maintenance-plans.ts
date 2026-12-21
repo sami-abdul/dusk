@@ -193,6 +193,11 @@ export interface PlannerDeps {
   t3Limits?: () => Promise<readonly T3ProviderLimits[] | null>;
   listSubscriptions: () => SubscriptionStatus[];
   canRun: (providerInstanceId: string, driver: string) => boolean;
+  /**
+   * Why no plan may run, such as the T3 data folder now being another profile than this inbox's, or
+   * null when plans may run. While it names a reason the planner offers no plan.
+   */
+  profileProblem?: () => string | null;
   now?: () => number;
   /** How long T3's answer is reused. `server.getConfig` is large, so it is read at most once a minute. */
   t3TtlMs?: number;
@@ -220,6 +225,8 @@ export class MaintenancePlanner {
 
   /** Every plan, with notes for anything that could not be read. Never throws. */
   async candidates(): Promise<{ candidates: MaintenanceModelCandidate[]; notes: string[] }> {
+    const refused = this.deps.profileProblem?.();
+    if (refused) return { candidates: [], notes: [refused] };
     const notes: string[] = [];
     let providers: ProviderCatalogEntry[] = [];
     try {

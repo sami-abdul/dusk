@@ -1621,11 +1621,12 @@ export async function createApp(opts?: {
     t3Limits: () => environments.localProviderLimits(),
     listSubscriptions: () => store.listSubscriptions(),
     canRun: (id) => Boolean(resolveProviderHomePath(config, id)?.binaryPath),
+    profileProblem: () => t3ProfileProblem(config),
   });
   const automation = new AutomationService(store, config, () => sync.emitSnapshot(), maintenancePlanner);
-  // An install with no tidying plan, such as one upgraded from the rules-only choice, gets the plan
-  // with the most room once this device's T3 has had time to connect and report its quota. A new
-  // install waits for setup.
+  // An install with no tidying plan, such as one upgraded from the rules-only choice, is asked to pick
+  // one in Needs You once this device's T3 has had time to report its quota. Nothing is saved for it,
+  // and nothing goes to a model until the person picks. A new install waits for setup.
   if (!automation.settings.provider && t3Consented() && !opts?.disableTimer) {
     setTimeout(() => {
       if (automation.settings.provider) return;
