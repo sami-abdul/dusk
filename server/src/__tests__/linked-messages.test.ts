@@ -48,6 +48,8 @@ async function fixture() {
     },
     connectors: {
       now: () => clock,
+      probeTransport: { probe: async () => ({ status: 200, ok: true, body: JSON.stringify({ ok: true, users: [] }) }) },
+      setup: { ghSignIn: async () => ({ installed: false, login: null }), readAgentFiles: () => [] },
       env: Object.fromEntries(ids.map(id => ['DUSK_OAUTH_' + id.toUpperCase().replace('-', '_') + '_CLIENT_ID', 'fake'])),
       oauthTransport: { postForm: async () => ({ status: 200, body: JSON.stringify({ access_token: 'fake-credential', expires_in: 3600 }) }) },
     },
@@ -163,6 +165,21 @@ describe('linked mail and chat', () => {
     expect(await sending).toBe(200);
     expect(posts).toHaveLength(1);
     expect(JSON.parse(posts[0].body!)).toMatchObject({ channel: 'C2', thread_ts: '1793536203.000001' });
+  });
+
+  it('uses keys from setup for confirmed Slack and Missive replies only', async () => {
+    const { submit, sync, review, posts } = await fixture();
+    for (const id of ['slack', 'missive']) {
+      const result = await submit(id, 'connect', { method: 'api_key', values: { apiKey: 'fake-credential' } });
+      expect(result.statusCode).toBe(200);
+      expect((await submit(id, 'send/confirm-token', { recipient: 'other', body: reply })).statusCode).toBe(409);
+    }
+    await sync.syncNow(false);
+    for (const id of ['slack', 'missive']) {
+      const exact = await review(id);
+      expect((await submit(id, 'send', exact)).json()).toMatchObject({ sent: true });
+    }
+    expect(posts).toHaveLength(2);
   });
 
   it('raises one alert for expired access without calling the provider', async () => {

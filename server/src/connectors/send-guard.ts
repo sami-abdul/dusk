@@ -126,22 +126,22 @@ export class OutboundSendGuard {
   private readonly tokens = new Map<string, PendingConfirmationRecord>();
   private readonly ttlMs: number;
   private readonly now: () => number;
-  private readonly linkedAccount?: (connectorId: string) => LinkedAccountState;
+  private readonly linkedAccount?: (connectorId: string, commsId?: string) => LinkedAccountState;
 
   constructor(opts?: {
     ttlMs?: number;
     now?: () => number;
     /** Reports the connector's linked account. Without it the guard checks the message only. */
-    linkedAccount?: (connectorId: string) => LinkedAccountState;
+    linkedAccount?: (connectorId: string, commsId?: string) => LinkedAccountState;
   }) {
     this.ttlMs = opts?.ttlMs ?? DEFAULT_CONFIRMATION_TTL_MS;
     this.now = opts?.now ?? (() => Date.now());
     this.linkedAccount = opts?.linkedAccount;
   }
 
-  private requireLinked(connectorId: string, name: string): LinkedAccountState | null {
+  private requireLinked(connectorId: string, name: string, commsId?: string): LinkedAccountState | null {
     if (!this.linkedAccount) return null;
-    const link = this.linkedAccount(connectorId);
+    const link = this.linkedAccount(connectorId, commsId);
     if (!link.linked) {
       throw new ConnectorNotLinkedError(
         connectorId,
@@ -191,7 +191,7 @@ export class OutboundSendGuard {
       );
     }
 
-    const link = this.requireLinked(entry.id, entry.name);
+    const link = this.requireLinked(entry.id, entry.name, payload.commsId);
 
     this.pruneExpired();
     if (this.tokens.size >= MAX_PENDING_CONFIRMATIONS) {
@@ -286,7 +286,7 @@ export class OutboundSendGuard {
       );
     }
 
-    const link = this.requireLinked(entry.id, entry.name);
+    const link = this.requireLinked(entry.id, entry.name, req.commsId);
     if (link && (record.account !== link.account || record.generation !== link.generation)) {
       throw new ConfirmationRequiredError(
         'CONFIRMATION_REQUIRED',
