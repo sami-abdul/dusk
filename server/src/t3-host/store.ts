@@ -86,6 +86,8 @@ export class EnvironmentStore {
       if (sealed) this.db.prepare('INSERT INTO t3_route_sessions VALUES (?,?,?)').run(host.id, kind, sealed);
       // Pairing a machine again is the operator taking back a disconnect of it. The server's own checks never are.
       if (operator) this.db.prepare('DELETE FROM t3_environment_settings WHERE key = ?').run('removed:' + host.id);
+      // Pairing this device takes back a disconnect of its placeholder too, which stood for this device.
+      if (operator && kind === 'local') this.db.prepare("DELETE FROM t3_environment_settings WHERE key = 'removed:local'").run();
       this.db.exec('RELEASE pair_environment');
     } catch (error) {
       this.db.exec('ROLLBACK TO pair_environment; RELEASE pair_environment');

@@ -2518,6 +2518,35 @@ describe('This device joins Connections on its own', () => {
     expect((await second.machines()).map((m) => m.id)).toEqual([host.id]);
   });
 
+  it('keeps this device out after the operator deletes the placeholder, when T3 writes its identity later, until the operator pairs it', async () => {
+    const host = await mockServer('dev-laptop');
+    const t3 = localT3(host, { identity: false });
+    t3.readable();
+    const dbPath = existingDatabase(t3.root);
+    const first = await boot(dbPath, t3);
+    expect((await first.call('POST', '/pair', { mode: 'local', compatibility: true })).status).toBe(200);
+    // The operator deletes the placeholder, the only record of this device on an install not bound yet.
+    expect((await first.call('DELETE', '/local')).status).toBe(200);
+    expect(await first.machines()).toEqual([]);
+    // T3 writes its identity while the server runs, and again before the next start.
+    writeFileSync(path.join(t3.dir, 'environment-id'), host.id);
+    await first.environments.registerLocal();
+    await first.call('POST', '/probe-all');
+    expect(await first.machines()).toEqual([]);
+    await first.close();
+    const second = await boot(dbPath, t3);
+    await second.environments.registerLocal();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([await second.machines(), second.config.t3BoundEnvironmentId, host.state.sockets]).toEqual([[], undefined, 0]);
+    expect(t3.args().filter((arg) => arg === 'pairing')).toEqual([]);
+    // Only the operator's own pairing brings it back, and binds the install.
+    const paired = await second.call('POST', '/pair', { mode: 'local' });
+    expect(paired.status, JSON.stringify(paired.body)).toBe(200);
+    expect((await second.machines()).map((m) => m.id)).toEqual([host.id]);
+    expect(second.config.t3BoundEnvironmentId).toBe(host.id);
+    expect(second.store.db.prepare("SELECT key FROM t3_environment_settings WHERE key LIKE 'removed:%'").all()).toEqual([]);
+  }, 15_000);
+
   it('drops a stored placeholder when this device is also stored under T3\'s identity', async () => {
     const host = await mockServer('dev-laptop');
     const t3 = localT3(host);

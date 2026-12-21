@@ -312,7 +312,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     await reading;
     abort.throwIfAborted();
     // A disconnect the operator made while the check ran stands: the check adds nothing back.
-    if (auto && sessions.removed(id)) throw new HostError('This device was disconnected.', 409);
+    if (auto && (sessions.removed(id) || placeholderRemoved())) throw new HostError('This device was disconnected.', 409);
     // Read after I/O so simultaneous pairings of the same host cannot lose each other's routes.
     const prior = hosts.get(id)?.host;
     const now = new Date().toISOString();
@@ -341,6 +341,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     adapter.manager.select(true);
     if (kind === 'local') bindLocal(id);
     return { environment: view(adapter) };
+  }
+
+  /**
+   * The operator disconnected this device: under its ID, or, on an install not bound yet, as the
+   * placeholder, which stands for this device whatever ID T3 writes later. Only the operator's own
+   * pairing of this device takes either back.
+   */
+  function disconnected() {
+    return sessions.removed(config.t3EnvironmentId) || placeholderRemoved();
+  }
+  function placeholderRemoved() {
+    return !config.t3BoundEnvironmentId && sessions.removed('local');
   }
 
   let registering: Promise<void> | undefined;
@@ -382,7 +394,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
     // Nothing is registered, paired or renewed on a T3 that is another profile or cannot be identified.
     if (t3ProfileProblem(config)) return Promise.resolve();
     if (config.t3EnvironmentId === 'local' && config.t3DataDir) adoptIdentity(readEnvironmentId(config.t3DataDir));
-    if (config.t3EnvironmentId === 'local' || sessions.removed(config.t3EnvironmentId)) return Promise.resolve();
+    if (config.t3EnvironmentId === 'local' || disconnected()) return Promise.resolve();
     const cancel = new AbortController();
     registration = cancel;
     const auto: Automatic = { force, signal: cancel.signal };
@@ -427,7 +439,7 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: Dependenci
    * added. A pass that ends after the server began closing does nothing more.
    */
   async function checkPass(force: boolean) {
-    const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !sessions.removed(config.t3EnvironmentId));
+    const readerMatters = localAdapter() !== undefined || (Boolean(deps.autoRegister?.()) && !disconnected());
     await Promise.all([refresh(), readerMatters && checkReader()]);
     if (closing.signal.aborted) return;
     if (!force) void refreshLinks();
