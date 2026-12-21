@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { isWhatsAppMacConversation } from '@dusk/shared/whatsapp';
+import { isWhatsAppMacConversation, isWhatsAppMediaLabel } from '@dusk/shared/whatsapp';
 import { classifyWorkspace } from '../config.js';
 import type { CommsItem, CommsMessage, CommsWaitReason, RuntimeConfig } from '../types.js';
 
@@ -528,7 +528,7 @@ export function messagesForAttention<T extends { text: string }>(
   messages: readonly T[]
 ): T[] {
   if (!isWhatsAppMacConversation(conversationKey)) return [...messages];
-  return messages.map((message) => (isBridgeStubText(message.text) ? { ...message, text: message.text.trim().slice(1, -1) } : message));
+  return messages.map((message) => (isWhatsAppMediaLabel(message.text) ? { ...message, text: message.text.slice(1, -1) } : message));
 }
 
 function mentionsOperatorDirectly(text: string, operatorNames: string[] = []): boolean {

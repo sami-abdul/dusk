@@ -253,6 +253,7 @@ export class WhatsAppIntake {
     // A photo or voice note is a real message here, not a bridge stub: the same rule as the tidy-up.
     const forAttention = messagesForAttention(whatsappMacConversationKey(chat.id), commsMessages);
     const attentionLast = forAttention.at(-1)!;
+    const workspace = classifyWorkspace(this.config, chat.name, 'comms');
     const attention = classifyCommsAttention({
       channel: 'WhatsApp',
       parsed: {
@@ -262,14 +263,15 @@ export class WhatsAppIntake {
         isOperatorLast: attentionLast.isOperator,
         messages: forAttention,
       },
-      operatorNames: [],
+      operatorNames: this.config.operatorNames,
+      teamMemberNames: this.config.workspaces.find((ws) => ws.id === workspace)?.teamMemberNames ?? [],
     });
     const inbound = commsMessages.findLast((message) => !message.isOperator);
     const fullText = commsMessages.map((message) => `${message.sender}: ${message.text}`).join('\n');
     const updatedAt = last.sentAt ?? chat.lastMessageAt ?? new Date().toISOString();
     return {
       id: itemId(chat.id),
-      workspace: classifyWorkspace(this.config, chat.name, 'comms'),
+      workspace,
       channel: 'WhatsApp',
       direction: attention.direction,
       state: attention.state,

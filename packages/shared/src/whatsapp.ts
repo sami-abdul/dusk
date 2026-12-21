@@ -6,6 +6,24 @@
 /** Prefix of the conversation key of a chat read from the desktop app's database. */
 export const WHATSAPP_MAC_KEY_PREFIX = 'whatsapp-mac:';
 
+/** The note a WhatsApp app message with media and no text gets, keyed by its `ZMESSAGETYPE`. */
+export const WHATSAPP_MEDIA_LABELS: Readonly<Record<number, string>> = {
+  1: '[Photo]',
+  2: '[Video]',
+  3: '[Voice note]',
+  4: '[Contact]',
+  5: '[Location]',
+  8: '[Document]',
+  11: '[Video]',
+  15: '[Sticker]',
+};
+const MEDIA_LABEL_TEXTS: ReadonlySet<string> = new Set(Object.values(WHATSAPP_MEDIA_LABELS));
+
+/** Whether a message's text is one of the media notes above, written by Dusk and not typed. */
+export function isWhatsAppMediaLabel(text: string): boolean {
+  return MEDIA_LABEL_TEXTS.has(text);
+}
+
 /** The System Settings pane that lists Full Disk Access. */
 export const FULL_DISK_ACCESS_SETTINGS_URL =
   'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';

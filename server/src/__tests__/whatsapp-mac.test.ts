@@ -391,7 +391,7 @@ describe('WhatsApp intake', () => {
 
     // The tidy-up reads the stored item with the same rule, while a vault log's stub still waits on nobody.
     expect(classifyStoredCommsItem(item)).toMatchObject({ state: 'needs_reply', waitReason: null });
-    const fromVault = { ...item, conversationKey: 'whatsapp:2026-12-20-jordan-lee', sourceFile: '2026-12-20-jordan-lee-whatsapp.md' };
+    const fromVault = { ...item, conversationKey: 'whatsapp:2026-12-20-example-contact', sourceFile: '2026-12-20-example-contact-whatsapp.md' };
     expect(classifyStoredCommsItem(fromVault)).toMatchObject({ state: 'waiting', waitReason: 'bridge_stub' });
   });
 
@@ -510,6 +510,7 @@ describe('WhatsApp routes', () => {
     expect(tidy.statusCode).toBe(200);
     expect(await voiceNote()).toMatchObject({ state: 'needs_reply', waitReason: null });
 
+    // The next read must not bring back a cleared state either.
     await sync();
     expect(await voiceNote()).toMatchObject({ state: 'needs_reply', waitReason: null });
   });
